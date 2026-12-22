@@ -863,13 +863,23 @@ impl Engine {
         self.set_machine_identity(Ok(key));
     }
 
+    /// The memory everything held for the mesh's members is charged to.
+    pub(crate) fn mesh_budget(&self) -> &pu_transport::budget::Budget {
+        &self.mesh_budget
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_mesh_budget(&mut self, budget: pu_transport::budget::Budget) {
+        self.mesh_budget = budget;
+    }
+
     /// The live mesh sessions (C22).
     pub(crate) fn mesh_sessions(&self) -> &Arc<crate::mesh::sessions::Sessions> {
         &self.mesh_sessions
     }
 
     /// Whether phones and tablets can connect here: on the mesh listener
-    /// (`pu-device/2` is always offered on it) or through the hub, which this
+    /// (`pu-device/3` is always offered on it) or through the hub, which this
     /// computer dials back for them (C34). Or why they can't.
     pub(crate) fn mesh_device_access(&self) -> pu_core::protocol::MeshDeviceAccess {
         let offered =
@@ -1011,7 +1021,7 @@ impl Engine {
     }
 
     /// What the edge presents: [`Self::mesh_edge`], `pu-enroll/1`'s
-    /// configuration (C46) and `pu-device/2`'s (C45).
+    /// configuration (C46) and `pu-device/3`'s (C45).
     pub(crate) fn mesh_edge_state(&self) -> Result<crate::mesh::EdgeState, Refusal> {
         let mut cache = self
             .mesh_edge

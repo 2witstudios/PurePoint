@@ -170,21 +170,8 @@ extension ConversationSnapshot {
     }
 }
 
-nonisolated struct AgentChatAttachmentChunk: Decodable, Sendable {
-    let data: Data
-    let done: Bool
-
-    private enum CodingKeys: String, CodingKey {
-        case data = "data_base64"
-        case done
-    }
-}
-
 /// Fetches the daemon's stored copy of a sent image by conversation item.
 nonisolated enum AgentChatAttachmentPreview {
-    static let chunkSize = 512 * 1024
-    static let byteLimit = 64 * 1024 * 1024
-
     @MainActor
     static func load(
         item: ConversationItem, index: Int, fetch: (String, Int) async -> Data?
@@ -193,19 +180,5 @@ nonisolated enum AgentChatAttachmentPreview {
             item.attachments[index].mime.hasPrefix("image/")
         else { return nil }
         return await fetch(item.id, index)
-    }
-
-    @MainActor
-    static func download(next: (Int) async -> AgentChatAttachmentChunk?) async -> Data? {
-        var data = Data()
-        while !Task.isCancelled {
-            guard let chunk = await next(data.count), !Task.isCancelled,
-                chunk.data.count <= min(chunkSize, byteLimit - data.count)
-            else { return nil }
-            data.append(chunk.data)
-            if chunk.done { return data.isEmpty ? nil : data }
-            guard !chunk.data.isEmpty else { return nil }
-        }
-        return nil
     }
 }

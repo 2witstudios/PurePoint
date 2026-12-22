@@ -5,14 +5,59 @@ use pu_core::read::{
     ReadError, ReadRecord, ReadReport, RecordKind, Runtime, SourceKind, Transcript, paginate,
 };
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
+use pu_transport::budget::{Limits, physical_memory};
+use tokio::sync::{Semaphore, SemaphorePermit};
+
+use crate::parts::Room;
 use crate::read_source::{
     Binding, SourceError, commit_binding, discover_codex, load_binding, read_jsonl, read_opencode,
     resolve_exact,
 };
 
 use super::Engine;
+
+/// A transcript over this many bytes is long.
+const LONG: u64 = 8 * 1024 * 1024;
+
+/// A turn to load a transcript. It goes where the load goes, for that can't be
+/// stopped: a client that leaves and asks again waits for its own first load.
+struct LoadTurn {
+    _any: SemaphorePermit<'static>,
+    _long: Option<SemaphorePermit<'static>>,
+}
+
+/// Wait for a turn to load the transcript at `path`. Each takes several times
+/// its size meanwhile, so few are loaded at once, whoever asks (one on a
+/// machine with less than 4 GiB, two with less than 8, then four), and only
+/// one that is long.
+async fn load_turn(path: &Path) -> LoadTurn {
+    static LONGS: Semaphore = Semaphore::const_new(1);
+    static LOADS: LazyLock<Semaphore> =
+        LazyLock::new(|| Semaphore::new(Limits::for_memory(physical_memory()).builds));
+    let bytes = tokio::fs::metadata(path).await.map_or(0, |file| file.len());
+    // The long one's first: those that wait for it leave the rest to others.
+    let long = match bytes > LONG {
+        true => Some(LONGS.acquire().await.expect("never closed")),
+        false => None,
+    };
+    LoadTurn {
+        _any: LOADS.acquire().await.expect("never closed"),
+        _long: long,
+    }
+}
+
+/// Run `load` off the async runtime. It keeps `held`, its turn and the room it
+/// takes, until what it loaded is dropped, whether anybody still waits for it
+/// or not. The turn is what bounds how much loads take together; the room only
+/// keeps this one charged.
+async fn load_with<T: Send + 'static, H: Send + 'static>(
+    held: H,
+    load: impl FnOnce() -> T + Send + 'static,
+) -> Result<(T, H), tokio::task::JoinError> {
+    tokio::task::spawn_blocking(move || (load(), held)).await
+}
 
 /// Records an agent's native session in the manifest, then tells status
 /// subscribers: the session id is on the agent's status report, and nothing
@@ -140,6 +185,7 @@ impl Engine {
         limit: usize,
         since: Option<&str>,
         requested_session: Option<&str>,
+        room: Option<Room>,
     ) -> Response {
         if !(1..=200).contains(&limit) {
             return read_error(ReadError::InvalidLimit.into());
@@ -320,11 +366,16 @@ impl Engine {
             binding.path.display()
         );
         let session_id = binding.session_id.clone();
-        let transcript = tokio::task::spawn_blocking(move || match runtime {
+        let turn = load_turn(&binding.path).await;
+        let load = move || match runtime {
             Runtime::Opencode => read_opencode(&binding),
             _ => read_jsonl(&binding),
-        })
-        .await;
+        };
+        // The turn is kept until the page is cut from it.
+        let (transcript, _held) = match load_with((turn, room), load).await {
+            Ok((transcript, held)) => (Ok(transcript), Some(held)),
+            Err(error) => (Err(error), None),
+        };
         match transcript {
             Ok(Ok(transcript)) => {
                 if needs_bind && !project_root.is_empty() {
@@ -385,9 +436,115 @@ fn read_error(error: SourceError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::super::Engine;
+    use super::{LONG, Runtime, load_turn, load_with, paginate};
     use crate::read_source::Binding;
     use pu_core::canon::CanonicalPath;
     use pu_core::protocol::{Request, Response};
+
+    /// What `docs/product/machines.md` counts for a transcript being loaded.
+    #[test]
+    fn given_a_transcript_should_take_eight_times_its_size_at_most_to_load() {
+        use std::fmt::Write as _;
+        let mut lines = String::new();
+        let mut parent = "null".to_owned();
+        for n in 0.. {
+            let text = "a line of an answer. ".repeat(n % 40);
+            writeln!(
+                lines,
+                r#"{{"type":"assistant","uuid":"u{n}","parentUuid":{parent},"sessionId":"s","cwd":"/w","version":"2.0","timestamp":"2026-12-22T10:00:00Z","message":{{"id":"m{n}","role":"assistant","model":"opus","content":[{{"type":"text","text":"{text}"}}],"usage":{{"input_tokens":1,"cache_read_input_tokens":2,"output_tokens":3}}}}}}"#
+            )
+            .unwrap();
+            parent = format!("\"u{n}\"");
+            if lines.len() > 6 * 1024 * 1024 {
+                break;
+            }
+        }
+        let size = lines.len();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        std::fs::write(&path, lines).unwrap();
+        let (runtime, heap) = crate::heap_count::Heap::runtime(1);
+        let before = heap.live();
+        heap.peak();
+
+        let load = move || {
+            let bytes = std::fs::read(path).unwrap();
+            let transcript = pu_core::read::parse_jsonl(Runtime::Claude, &bytes).unwrap();
+            paginate("s", &transcript, None, 200).unwrap().records.len()
+        };
+        let records = runtime.block_on(runtime.spawn_blocking(load)).unwrap();
+
+        let peak = heap.peak().saturating_sub(before);
+        assert_eq!(records, 200);
+        assert!(peak > size, "it is counted: {peak}");
+        assert!(peak <= 8 * size, "{peak} for {size}");
+    }
+
+    /// A device that drops a request and asks again doesn't stack loads: one
+    /// that runs keeps its turn and stays charged, though nobody waits for it.
+    #[tokio::test]
+    async fn given_a_device_that_drops_a_load_and_asks_again_should_not_stack_them() {
+        use crate::parts::Parts;
+        use pu_transport::budget::{Making, Member};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let long = dir.path().join("long");
+        let file = std::fs::File::create(&long).unwrap();
+        file.set_len(LONG + 1).unwrap();
+        let member = Member::standalone(64 * 1024 * 1024);
+        let (stream, _end) = crate::ipc_server::conn::channel_for(member.clone()).await;
+        let account = stream.reader.account();
+        account.prove();
+        let idle = member.used();
+        let (end, ended) = mpsc::channel::<()>();
+        let (began, ended) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(ended)));
+        let ask = || {
+            let (account, long) = (account.clone(), long.clone());
+            let (began, ended) = (began.clone(), ended.clone());
+            tokio::spawn(async move {
+                let (parts, _rx) = Parts::wire(Some(account));
+                let read = || async {
+                    let room = parts.room_in_use();
+                    let held = (load_turn(&long).await, room);
+                    let (began, ended) = (began.clone(), ended.clone());
+                    let load = move || {
+                        began.fetch_add(1, Ordering::SeqCst);
+                        let _ = ended.lock().unwrap().recv();
+                    };
+                    load_with(held, load).await.unwrap().0
+                };
+                parts.build(Making::Read, read).await.is_ok()
+            })
+        };
+        let loads = async |count: usize| {
+            let wait = async {
+                while began.load(Ordering::SeqCst) < count {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(30), wait)
+                .await
+                .expect("the load never starts");
+        };
+
+        let first = ask();
+        loads(1).await;
+        first.abort();
+        assert!(first.await.is_err(), "dropped mid-load");
+        assert!(member.used() > idle, "it runs on uncharged");
+        let again = ask();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(began.load(Ordering::SeqCst), 1, "they stack");
+
+        end.send(()).unwrap();
+        loads(2).await;
+        end.send(()).unwrap();
+        assert!(again.await.unwrap());
+        assert_eq!(member.used(), idle, "all of it is given back");
+    }
 
     // Ownership by held descriptor (`exec 3<`); the Windows counterpart below
     // proves the same binding with creation-time ownership.

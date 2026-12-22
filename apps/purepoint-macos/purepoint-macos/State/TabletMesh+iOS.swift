@@ -2,7 +2,7 @@
 import Combine
 import Foundation
 
-/// The iPad's mesh: its membership, and one `pu-device/2` session kept open for as long as the app
+/// The iPad's mesh: its membership, and one `pu-device/3` session kept open for as long as the app
 /// is in use. Any machine of the mesh reaches all the others, so this opens the last one used and
 /// moves on to the next when that one can't be reached. The machines are the sidebar's
 /// (`AppState.meshMachines`), reached through `MeshMachineSessions`.

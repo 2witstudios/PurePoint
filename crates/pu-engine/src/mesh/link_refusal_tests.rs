@@ -11,8 +11,8 @@ use pu_core::protocol::{Request, Response};
 use pu_transport::mux::{MuxClient, MuxWriter};
 use tokio::sync::mpsc;
 
-use super::Control;
 use super::tests::{listen, set_hub, start_link, until, version};
+use super::{Control, Line};
 use crate::mesh::peer::{PeerError, write_json};
 use crate::test_helpers::MeshComputer;
 
@@ -69,7 +69,7 @@ fn rank(version: u64) -> pu_core::mesh::policy::Rank {
 /// A link from `m` to `r` spoken by hand: the hello claims `claimed` as
 /// m's policy version.
 struct Raw {
-    lines: mpsc::Receiver<String>,
+    lines: mpsc::Receiver<Line>,
     write: MuxWriter,
     _mux: MuxClient,
 }

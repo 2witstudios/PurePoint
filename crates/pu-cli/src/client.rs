@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{Batches, Request, Response};
 
 use crate::error::CliError;
 
@@ -123,8 +123,8 @@ async fn send_raw_request(socket: &Path, request: &Request) -> Result<Response, 
 }
 
 async fn exchange(socket: &Path, request: &Request, json: String) -> Result<Response, CliError> {
-    let timeout = timeout_for(request);
-    let result = tokio::time::timeout(timeout, async {
+    let limit = timeout_for(request);
+    let sent = async {
         let stream = connect(socket).await.map_err(|e| match e.kind() {
             std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
                 CliError::DaemonNotRunning
@@ -132,24 +132,54 @@ async fn exchange(socket: &Path, request: &Request, json: String) -> Result<Resp
             _ => CliError::Io(e),
         })?;
         let (reader, mut writer) = stream.into_split();
-        let mut reader = BufReader::new(reader);
+        writer.write_all(json.as_bytes()).await?;
+        writer.write_all(b"\n").await?;
+        Ok((reader, writer))
+    };
+    let (reader, _writer) = within(limit, sent).await?;
+    read_reply(&mut BufReader::new(reader), &mut Batches::default(), limit)
+        .await?
+        .ok_or_else(closed_early)
+}
 
-        writer
-            .write_all(json.as_bytes())
-            .await
-            .map_err(CliError::Io)?;
-        writer.write_all(b"\n").await.map_err(CliError::Io)?;
+async fn within<T>(
+    limit: Duration,
+    work: impl Future<Output = Result<T, CliError>>,
+) -> Result<T, CliError> {
+    match tokio::time::timeout(limit, work).await {
+        Ok(done) => done,
+        Err(_) => Err(CliError::RequestTimeout(limit.as_secs())),
+    }
+}
 
+fn closed_early() -> CliError {
+    CliError::Io(std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "the daemon closed the connection before its final reply",
+    ))
+}
+
+/// Reads one reply, putting its batches together (`None` at end of stream).
+/// `batches` keeps what arrived when a caller drops this midway. Each line
+/// gets the whole `limit`: a long reply over a slow link isn't a daemon that
+/// stopped answering.
+pub(crate) async fn read_reply<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    batches: &mut Batches,
+    limit: Duration,
+) -> Result<Option<Response>, CliError> {
+    loop {
         let mut line = String::new();
-        reader.read_line(&mut line).await.map_err(CliError::Io)?;
-        let response: Response = serde_json::from_str(line.trim())?;
-        Ok::<Response, CliError>(response)
-    })
-    .await;
-
-    match result {
-        Ok(inner) => inner,
-        Err(_) => Err(CliError::RequestTimeout(timeout.as_secs())),
+        let read = async { Ok(reader.read_line(&mut line).await?) };
+        if within(limit, read).await? == 0 {
+            return Ok(None);
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(response) = batches.take(serde_json::from_str(line.trim())?) {
+            return Ok(Some(response));
+        }
     }
 }
 
@@ -178,10 +208,7 @@ pub async fn send_streaming(
     writer.write_all(b"\n").await.map_err(CliError::Io)?;
     match read_until_final(BufReader::new(reader), &is_update, &mut on_update).await? {
         Some(response) => Ok(response),
-        None => Err(CliError::Io(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "the daemon closed the connection before its final reply",
-        ))),
+        None => Err(closed_early()),
     }
 }
 

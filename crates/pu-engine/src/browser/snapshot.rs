@@ -11,6 +11,7 @@ use serde_json::Value;
 
 /// Agents read the outline as text; past this the page is cut off with a note.
 const MAX_LINES: usize = 3000;
+const MAX_BYTES: usize = 2 * 1024 * 1024;
 /// Nodes visited, printed or not: ignored and flattened nodes cost work too, and a
 /// page can nest them arbitrarily deep.
 const MAX_NODES: usize = 200_000;
@@ -158,7 +159,7 @@ impl<'a> Writer<'a> {
             "RootWebArea" | "WebArea" => ("document", name),
             other => (other, name),
         };
-        if self.lines >= MAX_LINES {
+        if self.lines >= MAX_LINES || self.snapshot.tree.len() >= MAX_BYTES {
             self.truncated = true;
             return false;
         }
@@ -390,6 +391,25 @@ mod tests {
             "{}",
             snapshot.tree
         );
+    }
+
+    #[test]
+    fn given_long_names_in_any_script_should_cut_the_outline_at_its_most_bytes() {
+        let name = "\u{1f600}".repeat(MAX_NAME);
+        let ids: Vec<String> = (2..3000).map(|id| id.to_string()).collect();
+        let children: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut nodes = vec![node("1", None, "RootWebArea", "", &children)];
+        nodes.extend(ids.iter().map(|id| {
+            let mut field = node(id, Some("1"), "textbox", &name, &[]);
+            field["value"] = json!({"type": "string", "value": name});
+            field
+        }));
+
+        let tree = format(&nodes).tree;
+
+        assert!(tree.contains("outline truncated"));
+        assert!(tree.len() >= MAX_BYTES, "{}", tree.len());
+        assert!(tree.len() < MAX_BYTES + 4096, "{}", tree.len());
     }
 
     #[test]

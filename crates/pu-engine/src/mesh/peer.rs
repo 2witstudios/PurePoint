@@ -17,8 +17,8 @@ use std::time::Duration;
 use pu_core::mesh::policy::Standing;
 use pu_core::mesh::root::MemberCert;
 use pu_transport::mux::{
-    self, ClientConfig, MuxClient, MuxReader, MuxWriter, OpenError, OpenRefusal, ServerConfig,
-    frame,
+    self, ClientConfig, MuxClient, MuxReader, MuxStream, MuxWriter, OpenError, OpenRefusal,
+    ServerConfig, frame,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -28,17 +28,17 @@ use crate::engine::Engine;
 use crate::engine_state::codes::{
     CERT_EXPIRED, PEER_BUSY, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION,
 };
-use crate::mesh::link::read_lines;
+use crate::mesh::link::control_lines;
 use crate::mesh::sessions::SessionGuard;
 use crate::mesh::spread::{End, converse};
 use crate::principal::{PeerContext, Principal};
 
 /// The peer protocol versions this build speaks.
-pub const VERSIONS: &[u32] = &[1];
+pub const VERSIONS: &[u32] = &[2];
 /// What this build offers in the hello (C22): operation requests and
 /// terminal streams. `policy_push` is P4.
 pub const FEATURES: &[&str] = &["ops", "attach"];
-/// The longest hello read, and the control channel's buffer.
+/// The longest hello read.
 const CONTROL_LINE_LIMIT: u64 = 64 * 1024;
 /// How long a closing session waits for the peer to take its notice.
 const CLOSING_GRACE: Duration = Duration::from_millis(500);
@@ -217,7 +217,6 @@ pub(crate) async fn write_json<W: AsyncWrite + Unpin, T: Serialize>(
 #[derive(Debug, Clone, Copy)]
 pub struct InboundLimits {
     pub hello: Duration,
-    pub in_flight: usize,
     pub idle: Duration,
 }
 
@@ -225,7 +224,6 @@ impl Default for InboundLimits {
     fn default() -> Self {
         Self {
             hello: Duration::from_secs(5),
-            in_flight: 32,
             idle: Duration::from_secs(60),
         }
     }
@@ -234,29 +232,26 @@ impl Default for InboundLimits {
 /// Answer a machine whose certificate is good but which this machine's
 /// roster doesn't list (V9) with `closing` in place of a hello, so its
 /// person sees why. Nothing else is exchanged with it, and it has
-/// `deadline` for the whole of it.
-pub(crate) async fn refuse_unlisted<S>(tls: S, closing: Closing, deadline: Duration)
-where
+/// `deadline` for the whole of it, charged to `budget`'s unproven part.
+pub(crate) async fn refuse_unlisted<S>(
+    tls: S,
+    budget: pu_transport::budget::Member,
+    closing: Closing,
+    deadline: Duration,
+) where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
     let (read, write) = tokio::io::split(tls);
-    let (control_end, mux_end) = tokio::io::duplex(CONTROL_LINE_LIMIT as usize);
-    let mut mux_end = Some(mux_end);
-    let connect = move || {
-        std::future::ready(mux_end.take().ok_or_else(|| {
-            io::Error::other(OpenRefusal {
-                reason: frame::REASON_OTHER,
-                message: "not in this machine's roster".into(),
-            })
-        }))
-    };
-    let serve = mux::serve(read, write, connect, ServerConfig::default());
+    let (accept, control) = super::only_channel("not in this machine's roster".into());
+    let serve = mux::serve(read, write, accept, ServerConfig::new(budget));
     let answer = async move {
-        let (read, mut write) = tokio::io::split(control_end);
+        let Some(MuxStream { reader, mut writer }) = control.await else {
+            return std::future::pending().await;
+        };
         // Its hello, read so that the answer is one, and not used.
-        if read_control_line(&mut BufReader::new(read)).await.is_ok() {
-            let _ = write_json(&mut write, &closing).await;
-            let _ = write.shutdown().await;
+        if read_control_line(&mut BufReader::new(reader)).await.is_ok() {
+            let _ = write_json(&mut writer, &closing).await;
+            let _ = writer.shutdown().await;
             // It closes the session once it has read the notice.
             std::future::pending::<()>().await;
         }
@@ -299,18 +294,16 @@ pub async fn serve_inbound<S>(
         Principal::Peer(PeerContext::new(peer.cert.clone())),
         guard.as_ref().map_or(0, |guard| guard.id),
     );
-    let connect = {
+    let accept = {
         let hello_done = hello_done.clone();
         let cert = peer.cert.clone();
-        let sessions = engine.mesh_sessions().clone();
         let refused = refusal.clone();
         let engine = Arc::downgrade(&engine);
-        move || {
-            let result = if let Some((hello_tx, notice_rx)) = control.take() {
-                let (ours_end, theirs_end) = tokio::io::duplex(CONTROL_LINE_LIMIT as usize);
+        move |stream: MuxStream| {
+            if let Some((hello_tx, notice_rx)) = control.take() {
                 tokio::spawn(server_control(
                     engine.clone(),
-                    ours_end,
+                    stream,
                     ours.clone(),
                     cert.clone(),
                     hello_tx,
@@ -319,41 +312,32 @@ pub async fn serve_inbound<S>(
                     // opens for requests.
                     refused.is_none().then(|| hello_done.clone()),
                 ));
-                Ok(theirs_end)
+                Ok(())
             } else if let Some(code) = &refused {
                 // Over a cap (C25): every request channel is refused as
                 // busy, even one opened before the notice arrives.
-                Err(io::Error::other(OpenRefusal {
+                Err(OpenRefusal {
                     reason: frame::REASON_TOO_MANY_CHANNELS,
                     message: format!("{code}: this session is over its member's cap"),
-                }))
+                })
             } else if !hello_done.load(Ordering::Acquire) {
-                Err(io::Error::other(OpenRefusal {
+                Err(OpenRefusal {
                     reason: frame::REASON_OTHER,
                     message: "the peer hello comes first".into(),
-                }))
+                })
             } else {
-                match sessions.begin_request(&cert.member_id, limits.in_flight) {
-                    Some(in_flight) => Ok(ingress.open_channel(in_flight)),
-                    None => Err(io::Error::other(OpenRefusal {
-                        reason: frame::REASON_TOO_MANY_CHANNELS,
-                        message: format!(
-                            "{PEER_BUSY}: {} requests already in flight",
-                            limits.in_flight
-                        ),
-                    })),
-                }
-            };
-            std::future::ready(result)
+                ingress.serve_channel(stream);
+                Ok(())
+            }
         }
     };
     let serve = mux::serve(
         read,
         write,
-        connect,
+        accept,
         ServerConfig {
             idle_timeout: limits.idle,
-            ..ServerConfig::default()
+            ..ServerConfig::new(engine.mesh_budget().member(&peer.cert.member_id))
         },
     );
     tokio::pin!(serve);
@@ -437,15 +421,15 @@ fn until(expires_at: i64) -> Duration {
 /// `session_closing` notice.
 async fn server_control(
     engine: Weak<Engine>,
-    stream: tokio::io::DuplexStream,
+    stream: MuxStream,
     ours: Hello,
     peer: MemberCert,
     agreed_tx: oneshot::Sender<Result<Agreed, PeerError>>,
     mut notices: mpsc::Receiver<String>,
     open: Option<Arc<AtomicBool>>,
 ) {
-    let (read, mut write) = tokio::io::split(stream);
-    let mut read = BufReader::new(read);
+    let mut write = stream.writer;
+    let mut read = BufReader::new(stream.reader);
     let theirs = match read_control_line(&mut read).await {
         Ok(line) => serde_json::from_str::<Hello>(line.trim())
             .map_err(|e| PeerError::new(PEER_VERSION, format!("not a peer hello: {e}"))),
@@ -460,6 +444,7 @@ async fn server_control(
     if agreed.is_ok()
         && let Some(open) = &open
     {
+        read.get_ref().prove();
         open.store(true, Ordering::Release);
     }
     if write_json(&mut write, &ours).await.is_err() {
@@ -481,7 +466,7 @@ async fn server_control(
             return;
         }
     };
-    let mut lines = read_lines(read);
+    let mut lines = control_lines(read);
     let talked = converse(
         engine,
         &peer.member_id,
@@ -518,7 +503,8 @@ pub struct Outbound {
 
 impl Outbound {
     /// Run the hello over an established TLS stream to `peer` and start
-    /// the session. The caller has checked `peer` against the policy.
+    /// the session. The caller has checked `peer` against the policy; what
+    /// the session holds here is charged to `budget`.
     pub async fn start<S>(
         engine: Weak<Engine>,
         tls: S,
@@ -526,6 +512,7 @@ impl Outbound {
         ours: Hello,
         mut guard: SessionGuard,
         hello_deadline: Duration,
+        budget: pu_transport::budget::Member,
     ) -> Result<Self, PeerError>
     where
         S: AsyncRead + AsyncWrite + Send + 'static,
@@ -533,7 +520,7 @@ impl Outbound {
         let unreachable =
             |e: &dyn std::fmt::Display| PeerError::new(PEER_UNREACHABLE, e.to_string());
         let (read, write) = tokio::io::split(tls);
-        let mux = MuxClient::handshake(read, write, ClientConfig::default())
+        let mux = MuxClient::handshake(read, write, ClientConfig::new(budget))
             .await
             .map_err(|e| unreachable(&e))?;
         let hello = async {
@@ -587,7 +574,7 @@ impl Outbound {
             let member = peer.member_id.clone();
             let theirs = peer_standing.clone();
             tokio::spawn(async move {
-                let mut lines = read_lines(control_read);
+                let mut lines = control_lines(control_read);
                 let talk = converse(
                     engine,
                     &member,
@@ -680,8 +667,8 @@ impl Outbound {
         self.closing_code()
     }
 
-    /// Open one request channel (C24). A peer over its in-flight limit
-    /// answers `PEER_BUSY`; a closed session answers its closing code.
+    /// Open one request channel (C24). A peer with too many channels
+    /// open answers `PEER_BUSY`; a closed session answers its closing code.
     pub async fn open(&self) -> Result<(MuxReader, MuxWriter), PeerError> {
         self.mux.open().await.map_err(|error| match error {
             OpenError::TooManyChannels(message) => PeerError::new(PEER_BUSY, message),

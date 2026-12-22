@@ -7,7 +7,7 @@ use pu_core::conversation::{
     Conversation, Decision, Delivery, DeliveryState, Event, ItemStatus, OptionKind, RequestKind,
     RequestOption, RuntimeRequest, Snapshot, TurnStatus,
 };
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{Batches, Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::error::CliError;
@@ -27,7 +27,11 @@ struct Stream {
     reader: BufReader<pu_transport::ReadHalf>,
     _writer: pu_transport::WriteHalf,
     mirror: Conversation,
+    batches: Batches,
 }
+
+/// How long the daemon may take over each line of the first snapshot.
+const FIRST_REPLY: Duration = Duration::from_secs(30);
 
 impl Stream {
     async fn open(socket: &Path, agent_id: &str) -> Result<Self, CliError> {
@@ -41,12 +45,12 @@ impl Stream {
         })?;
         writer.write_all(request.as_bytes()).await?;
         writer.write_all(b"\n").await?;
-        let mut line = String::new();
-        reader.read_line(&mut line).await?;
-        match serde_json::from_str::<Response>(line.trim())? {
-            Response::ConversationSubscribed { snapshot } => Ok(Self {
+        let reply = client::read_reply(&mut reader, &mut Batches::default(), FIRST_REPLY).await?;
+        match reply.ok_or_else(|| CliError::Other("the daemon closed the stream".into()))? {
+            Response::ConversationSubscribed { snapshot, .. } => Ok(Self {
                 reader,
                 _writer: writer,
+                batches: Batches::default(),
                 mirror: Conversation::mirror(*snapshot),
             }),
             Response::Error {
@@ -70,7 +74,10 @@ impl Stream {
             if self.reader.read_line(&mut line).await? == 0 {
                 return Ok(None);
             }
-            match serde_json::from_str::<Response>(line.trim())? {
+            let Some(response) = self.batches.take(serde_json::from_str(line.trim())?) else {
+                continue;
+            };
+            match response {
                 Response::ConversationUpdate { event, .. } => {
                     self.mirror
                         .apply(&event, chrono::Utc::now().timestamp_millis());
@@ -78,7 +85,12 @@ impl Stream {
                 }
                 // The daemon starts over with a full snapshot if this client fell
                 // behind. Returned as a change so the caller looks at the new state.
-                Response::ConversationSubscribed { snapshot } => {
+                whole @ Response::ConversationSubscribed { .. } => {
+                    // One line, however many batches it came in.
+                    let line = serde_json::to_string(&whole)? + "\n";
+                    let Response::ConversationSubscribed { snapshot, .. } = whole else {
+                        unreachable!("matched above");
+                    };
                     let thread = snapshot.thread.clone();
                     self.mirror = Conversation::mirror(*snapshot);
                     return Ok(Some((Event::Thread { thread }, line)));
@@ -357,10 +369,10 @@ pub async fn show(socket: &Path, agent_id: &str, json: bool) -> Result<(), CliEr
     )
     .await?;
     match response {
-        Response::Conversation { snapshot } if json => {
+        Response::Conversation { snapshot, .. } if json => {
             println!("{}", serde_json::to_string_pretty(&snapshot)?)
         }
-        Response::Conversation { snapshot } => print_snapshot(&snapshot),
+        Response::Conversation { snapshot, .. } => print_snapshot(&snapshot),
         other => output::print_response(&other, json)?,
     }
     Ok(())
@@ -404,7 +416,7 @@ async fn pending(
         false,
     )
     .await?;
-    let Response::Conversation { snapshot } = response else {
+    let Response::Conversation { snapshot, .. } = response else {
         return Err(CliError::Other("unexpected reply".into()));
     };
     let mut matching: Vec<RuntimeRequest> = snapshot

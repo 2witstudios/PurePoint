@@ -150,14 +150,12 @@ final class AgentConversation {
     }
 
     func fetchAttachment(itemId: String, index: Int) async -> Data? {
-        guard let client else { return nil }
-        return await AgentChatAttachmentPreview.download { offset in
-            guard self.client?.socketPath == client.socketPath,
-                case .conversationAttachmentData(let chunk)? = try? await client.send(
-                    .conversationAttachmentRead(agentId: agentId, itemId: itemId, attachmentIndex: index, offset: offset))
-            else { return nil }
-            return chunk
-        }
+        guard let client,
+            case .conversationAttachmentData(let data)? = try? await client.send(
+                .conversationAttachmentRead(agentId: agentId, itemId: itemId, attachmentIndex: index, offset: 0)),
+            self.client?.socketPath == client.socketPath, !data.isEmpty
+        else { return nil }
+        return data
     }
 
     /// Submit a message with files uploaded by `attach_file` and files named with `@`.

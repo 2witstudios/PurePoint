@@ -1,4 +1,4 @@
-//! C1, C2.1: a device's `pu-device/2` session carries the daemon's own
+//! C1, C2.1: a device's `pu-device/3` session carries the daemon's own
 //! protocol, one daemon connection per mux channel, every request and
 //! stream frame authorized as the device. These drive a real device over
 //! TLS and the MACH-013 mux.
@@ -10,7 +10,7 @@ use pu_core::protocol::{
 };
 use pu_transport::mux::{ClientConfig, MuxClient, MuxReader, MuxWriter};
 
-/// A phone on `pu-device/2`: its mux, from which it opens channels.
+/// A phone on `pu-device/3`: its mux, from which it opens channels.
 pub(super) struct Phone {
     mux: MuxClient,
 }
@@ -113,7 +113,7 @@ fn code(response: &Response) -> Option<&str> {
 }
 
 /// Grant `device` `ops` on `a` (adding to what it holds), in force at once.
-fn grant(a: &MeshComputer, device: &Credentials, ops: &[&str]) {
+pub(super) fn grant(a: &MeshComputer, device: &Credentials, ops: &[&str]) {
     a.store
         .grant(
             pu_core::mesh::policy::Grant {
@@ -202,8 +202,8 @@ async fn given_pu_device_2_should_serve_the_daemon_protocol() {
             .get(&hello.session)
             .is_some()
     );
-    let audit = audit_lines(&a, |text| text.contains("alpn=pu-device/2")).await;
-    assert!(audit.contains("alpn=pu-device/2 outcome=ok"), "{audit}");
+    let audit = audit_lines(&a, |text| text.contains("alpn=pu-device/3")).await;
+    assert!(audit.contains("alpn=pu-device/3 outcome=ok"), "{audit}");
 }
 
 /// Approval point 4: another protocol version is a typed error the phone
@@ -508,7 +508,7 @@ async fn given_a_withdrawn_push_grant_should_still_let_the_device_unregister() {
     assert_eq!(left, ["local-0001"]);
 }
 
-/// MESH-AGG on `pu-device/2`: a device reaches another machine with
+/// MESH-AGG on `pu-device/3`: a device reaches another machine with
 /// `MeshPeerCall`, relayed as `AsDevice`, so that machine authorizes the
 /// device (and this machine) itself. One hop, operations only.
 #[tokio::test]
@@ -624,19 +624,12 @@ async fn given_a_revocation_mid_stream_should_end_every_channel_with_revoked() {
         .expect("the session ends");
 }
 
-/// The `Bound` a phone's session holds here, from its own `DeviceHello`.
-async fn bound_of(a: &MeshComputer, phone: &Phone) -> crate::mesh::device::Bound {
-    let Response::DeviceHello(hello) = phone.call(&hello()).await else {
-        panic!("no hello")
-    };
-    a.engine.mesh_device_sessions().get(&hello.session).unwrap()
-}
-
-/// Whether every channel permit of the device is back within `wait`: no
+/// Whether everything held for the device is given back within `wait`: no
 /// channel task of it is left anywhere.
-async fn channels_all_back(bound: &crate::mesh::device::Bound, wait: Duration) -> bool {
+async fn all_given_back(a: &MeshComputer, member_id: &str, wait: Duration) -> bool {
     let until = tokio::time::Instant::now() + wait;
-    while bound.channels.available_permits() != crate::mesh::device::CHANNELS {
+    let account = a.engine.mesh_budget().member(member_id);
+    while account.used() != 0 {
         if tokio::time::Instant::now() > until {
             return false;
         }
@@ -687,7 +680,6 @@ async fn given_shutdown_with_a_channel_out_of_credit_should_say_shutdown_and_lea
     let device = device_of(&a, "phone");
     grant(&a, &device, &["attach"]);
     let phone = Phone::dial(&a, address, &device).await;
-    let bound = bound_of(&a, &phone).await;
     let (_dir, agent) = spawn_terminal(&a, "/usr/bin/yes").await;
     let mut flooded = phone.channel().await;
     flooded
@@ -704,14 +696,15 @@ async fn given_shutdown_with_a_channel_out_of_credit_should_say_shutdown_and_lea
     ));
     // The phone reads nothing more of the terminal: its window runs out.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let busy = crate::mesh::device::CHANNELS - bound.channels.available_permits();
+    let held = a.engine.mesh_budget().member(&device.member_id).used();
 
     a.engine.mesh_sessions().close_all("SHUTDOWN");
     tokio::time::sleep(Duration::from_millis(100)).await;
     let during = phone.mux.open().await;
     let last = idle.next().await;
 
-    assert_eq!(busy, 2, "the two channels each hold a permit");
+    let channel = pu_transport::mux::CHANNEL_COST + pu_transport::mux::FLOOR_WINDOW;
+    assert!(held >= 2 * channel, "the two channels are charged: {held}");
     assert!(
         matches!(during, Err(pu_transport::mux::OpenError::Refused(_))),
         "{:?}",
@@ -723,86 +716,125 @@ async fn given_shutdown_with_a_channel_out_of_credit_should_say_shutdown_and_lea
         .await
         .expect("the session ends");
     assert!(
-        channels_all_back(&bound, Duration::from_secs(3)).await,
+        all_given_back(&a, &device.member_id, Duration::from_secs(3)).await,
         "a channel task of the device was left"
     );
     drop(flooded);
 }
 
-/// MAJOR 3: a device holds at most `CHANNELS` channels across all its
-/// sessions (each a request it can have running); past that, `open_fail`
-/// too-many-channels (`PEER_BUSY`), on either session, until one ends.
+/// V7: every session of a device is charged to one account. Channels on
+/// which nothing was authorized yet fit in a small part of it together: one
+/// past that waits, on either session, until another ends, and a channel with
+/// an authorized request takes none of it.
 #[tokio::test]
-async fn given_two_sessions_of_one_device_should_share_its_channel_budget() {
+async fn given_two_sessions_of_one_device_should_share_its_budget() {
     let a = MeshComputer::create();
     let (_listener, address) = listen(&a).await;
     let device = device_of(&a, "phone");
+    grant(&a, &device, &["health"]);
     let first = Phone::dial(&a, address, &device).await;
     let second = Phone::dial(&a, address, &device).await;
-    let mut held = Vec::new();
-    for n in 0..crate::mesh::device::CHANNELS {
-        let phone = if n % 2 == 0 { &first } else { &second };
-        let mut channel = phone.channel().await;
-        channel
-            .send(&Request::DeviceGrants { subscribe: true })
-            .await;
-        assert!(matches!(
-            channel.next().await,
-            Some(Response::DeviceGrants(_))
-        ));
-        held.push(channel);
-    }
+    let mut granted = first.channel().await;
+    granted.call(&Request::Health).await;
+    let account = a.engine.mesh_budget().member(&device.member_id);
+    let channel = pu_transport::mux::CHANNEL_COST + pu_transport::mux::FLOOR_WINDOW;
+    let unproven = a.engine.mesh_budget().limits().unproven;
+    let _taken = account
+        .try_charge(unproven - channel, true)
+        .expect("the granted channel takes nothing of it");
 
-    let over_first = first.mux.open().await;
-    let over_second = second.mux.open().await;
-    drop(held.pop());
-    let mut again = None;
-    for _ in 0..100 {
-        if let Ok(channel) = second.mux.open().await {
-            again = Some(channel);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let held = second.channel().await;
+    let over_first = tokio::time::timeout(Duration::from_millis(200), first.mux.open()).await;
+    let over_second = tokio::time::timeout(Duration::from_millis(200), second.mux.open()).await;
+    drop(held);
+    let again = tokio::time::timeout(Duration::from_secs(5), first.mux.open()).await;
 
-    for over in [over_first, over_second] {
-        match over {
-            Err(pu_transport::mux::OpenError::TooManyChannels(message)) => {
-                assert!(message.contains("PEER_BUSY"), "{message}");
-            }
-            other => panic!("{:?}", other.err()),
-        }
-    }
-    assert!(again.is_some(), "a channel's end returns its permit");
+    assert!(over_first.is_err() && over_second.is_err());
+    assert!(matches!(again, Ok(Ok(_))), "a channel's end makes room");
+    assert!(matches!(
+        granted.call(&Request::Health).await,
+        Response::HealthReport { .. }
+    ));
 }
 
-/// V3.2: a channel keeps its permit for as long as the mux keeps it, not
-/// just its server task. Here the device, granted nothing, takes a window of
-/// answers it never reads, then sends a line that ends the server task.
+/// V7: a channel whose server ended while its last answers wait for the
+/// device's window stays charged to the device, or a device could leave
+/// any number of them behind. It loses nothing: the device reads every
+/// answer and then the end, or closes it, and either gives the charge back.
 #[tokio::test]
-async fn given_a_channel_whose_server_ended_out_of_credit_should_keep_its_permit() {
+async fn given_a_channel_whose_server_ended_out_of_credit_should_keep_its_charge() {
     let a = MeshComputer::create();
     let (_listener, address) = listen(&a).await;
     let device = device_of(&a, "phone");
     let phone = Phone::dial(&a, address, &device).await;
-    let bound = bound_of(&a, &phone).await;
     let answer = serde_json::to_vec(&phone.call(&Request::MeshPolicyGet).await).unwrap();
-    assert!(channels_all_back(&bound, Duration::from_secs(3)).await);
+    assert!(all_given_back(&a, &device.member_id, Duration::from_secs(5)).await);
+    // One answer past the window, which the mux keeps for the channel.
+    let window = pu_transport::mux::FLOOR_WINDOW;
+    let answers = window / (answer.len() + 1) + 1;
 
+    let mut read = phone.channel().await;
     let mut left = phone.channel().await;
-    // Past the mux's window, and within the pipe behind it.
-    for _ in 0..(256 * 1024 / answer.len() + 2) {
-        left.send(&Request::MeshPolicyGet).await;
+    for channel in [&mut read, &mut left] {
+        for _ in 0..answers {
+            channel.send(&Request::MeshPolicyGet).await;
+        }
+        channel.write.write_all(b"\xff\xfe\n").await.unwrap();
     }
-    left.write.write_all(b"\xff\xfe\n").await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let held = crate::mesh::device::CHANNELS - bound.channels.available_permits();
+    let both = a.engine.mesh_budget().member(&device.member_id).used();
+    let mut got = 0;
+    while read.next().await.is_some() {
+        got += 1;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let one = a.engine.mesh_budget().member(&device.member_id).used();
     drop(left);
 
-    assert_eq!(held, 1, "the mux still holds the channel");
+    let channel = pu_transport::mux::CHANNEL_COST + window;
+    assert!(both >= 2 * channel, "the mux still holds both: {both}");
+    assert_eq!(got, answers, "every answer, then the end");
+    assert!(one >= channel && one < both, "one was given back: {one}");
     assert!(
-        channels_all_back(&bound, Duration::from_secs(3)).await,
-        "the device closing it gives the permit back"
+        all_given_back(&a, &device.member_id, Duration::from_secs(5)).await,
+        "the device closing it gives the charge back"
+    );
+}
+
+/// V7: a device has four folder listings running or being sent; the next
+/// waits for one to end instead of being refused.
+#[tokio::test]
+async fn given_four_listings_of_a_device_should_have_the_fifth_wait() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    grant(&a, &device, &["fs_list"]);
+    let phone = Phone::dial(&a, address, &device).await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = pu_core::canon::CanonicalPath::canonical(dir.path()).unwrap();
+    let root = root.display().to_string();
+    let init = Request::Init {
+        project_root: root.clone(),
+    };
+    a.engine.handle_request(init).await;
+    let list = serde_json::json!({"type": "fs_list", "path": root});
+    let list: Request = serde_json::from_value(list).unwrap();
+    let account = a.engine.mesh_budget().member(&device.member_id);
+    let mut running = Vec::new();
+    for _ in 0..4 {
+        running.push(account.listing().await);
+    }
+
+    let mut channel = phone.channel().await;
+    channel.send(&list).await;
+    let early = tokio::time::timeout(Duration::from_millis(300), channel.next()).await;
+    running.pop();
+    let listed = channel.next().await;
+
+    assert!(early.is_err(), "{early:?}");
+    assert!(
+        matches!(listed, Some(Response::FsListResult { .. })),
+        "{listed:?}"
     );
 }
 
@@ -942,8 +974,8 @@ async fn given_a_certificate_just_expired_should_tell_the_device_cert_expired() 
 }
 
 /// C2.2: a device past its sessions hears `PEER_BUSY`. The refusal takes no
-/// session and no channel permit: with the channel budget all in use it is
-/// still told, and the sessions it holds go on.
+/// session and nothing of its budget: with all of that in use it is still
+/// told, and the sessions it holds go on.
 #[tokio::test]
 async fn given_a_full_device_pool_should_tell_the_device_peer_busy() {
     let a = MeshComputer::create();
@@ -956,17 +988,17 @@ async fn given_a_full_device_pool_should_tell_the_device_peer_busy() {
     let Response::DeviceHello(open) = held[0].call(&hello()).await else {
         panic!("no hello")
     };
-    let bound = a.engine.mesh_device_sessions().get(&open.session).unwrap();
-    let budget = tokio::time::timeout(
-        Duration::from_secs(5),
-        bound
-            .channels
-            .clone()
-            .acquire_many_owned(crate::mesh::device::CHANNELS as u32),
-    )
-    .await
-    .expect("the hello's channel ended")
-    .unwrap();
+    drop(open);
+    let account = a.engine.mesh_budget().member(&device.member_id);
+    let ended = async {
+        while account.used() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), ended)
+        .await
+        .expect("the hello's channel ended");
+    let budget = account.exhaust();
 
     let refused = Phone::dial(&a, address, &device).await;
     assert_refused(&refused, crate::engine_state::codes::PEER_BUSY).await;
@@ -1139,7 +1171,7 @@ async fn given_a_refused_device_flooding_should_take_a_bounded_input_and_end() {
             if ping {
                 Frame::Ping { data: [0; 8] }.to_bytes()
             } else {
-                Frame::Open { id: n }.to_bytes()
+                Frame::Open { id: n, credit: 0 }.to_bytes()
             }
         })
     };

@@ -188,11 +188,19 @@ pub fn server_config(
             name: super::server_name(&me.member_id),
             key: me.certified_key(),
         }));
-    // `pu-hub/1` is accepted here and refused after the handshake by a
+    // `pu-hub/2` is accepted here and refused after the handshake by a
     // computer that isn't the hub (C35): the refusal is audited as
     // NOT_THE_HUB and the connection closed; the linking member sees the
     // link fail and keeps retrying.
-    config.alpn_protocols = vec![super::ALPN_PEER.to_vec(), super::ALPN_HUB.to_vec()];
+    // v0.17's are accepted only to say this one is newer.
+    config.alpn_protocols = [
+        super::ALPN_PEER,
+        super::ALPN_HUB,
+        super::outdated::PEER,
+        super::outdated::HUB,
+    ]
+    .map(<[u8]>::to_vec)
+    .to_vec();
     config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.max_early_data_size = 0;
@@ -204,7 +212,8 @@ pub fn server_config(
 }
 
 /// A device's TLS configuration (C45, C1): as the listener's, for a device
-/// certificate only (ruling 21), offering only `pu-device/2`.
+/// certificate only (ruling 21), offering `pu-device/3`, and v0.17's
+/// `pu-device/1` only to refuse it.
 pub fn device_config(
     trust: &Trust,
     me: &Credentials,
@@ -220,7 +229,10 @@ pub fn device_config(
             name: super::server_name(&me.member_id),
             key: me.certified_key(),
         }));
-    config.alpn_protocols = vec![super::ALPN_DEVICE.to_vec()];
+    config.alpn_protocols = vec![
+        super::ALPN_DEVICE.to_vec(),
+        super::outdated::DEVICE.to_vec(),
+    ];
     config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.max_early_data_size = 0;
@@ -278,7 +290,7 @@ pub fn client_config(
     client_config_for(trust, me, expected, clock, super::ALPN_PEER)
 }
 
-/// [`client_config`] offering `alpn` only (`pu-hub/1` for a link, C35).
+/// [`client_config`] offering `alpn` only (`pu-hub/2` for a link, C35).
 pub fn client_config_for(
     trust: &Trust,
     me: &Credentials,
@@ -320,8 +332,6 @@ pub struct Limits {
     pub sessions: usize,
     /// Inbound sessions per member (4).
     pub member_sessions: usize,
-    /// Requests in flight per member across its sessions (32).
-    pub member_in_flight: usize,
     /// New sessions per minute per source address, then per member (20).
     pub new_per_minute: usize,
     /// An inbound session with nothing received for this long ends (60 s).
@@ -335,7 +345,6 @@ impl Default for Limits {
             hello: Duration::from_secs(5),
             sessions: 64,
             member_sessions: 4,
-            member_in_flight: 32,
             new_per_minute: 20,
             idle: Duration::from_secs(60),
         }
@@ -352,7 +361,6 @@ impl Limits {
         Self {
             sessions: count(settings.sessions, defaults.sessions),
             member_sessions: count(settings.member_sessions, defaults.member_sessions),
-            member_in_flight: count(settings.member_in_flight, defaults.member_in_flight),
             new_per_minute: count(settings.new_sessions_per_minute, defaults.new_per_minute),
             ..defaults
         }
@@ -1096,14 +1104,14 @@ async fn serve_tls<S>(
         super::enroll::serve(engine.clone(), tls, address, via_hub, Some(slot), hint).await;
         return;
     }
-    // `pu-device/2` alone (C1) takes the device configuration, whose
+    // `pu-device/3` alone (C1) takes the device configuration, whose
     // verifier takes only a device certificate (ruling 21). Anything else gets the member
     // configuration, which answers `no_application_protocol` for an ALPN it
     // doesn't offer.
     let config = {
         let hello = start.client_hello();
         let offered: Vec<&[u8]> = hello.alpn().map(Iterator::collect).unwrap_or_default();
-        if offered == [super::ALPN_DEVICE] {
+        if offered == [super::ALPN_DEVICE] || offered == [super::outdated::DEVICE] {
             device
         } else {
             config
@@ -1111,7 +1119,7 @@ async fn serve_tls<S>(
     };
     // Steps 2 and 3: the handshake, with the chain and binding checked by
     // the verifier, within the deadline.
-    let tls = match tokio::time::timeout_at(deadline, start.into_stream(config)).await {
+    let mut tls = match tokio::time::timeout_at(deadline, start.into_stream(config)).await {
         Ok(Ok(tls)) => tls,
         Ok(Err(error)) => {
             shared.refused_with_detail(address, "error:handshake", error);
@@ -1152,6 +1160,11 @@ async fn serve_tls<S>(
             super::ingress::field(outcome)
         ));
     };
+    if tls.get_ref().1.alpn_protocol() == Some(super::outdated::DEVICE) {
+        audit("-", "error:PEER_VERSION");
+        super::outdated::refuse_device(&mut tls).await;
+        return;
+    }
     if tls.get_ref().1.alpn_protocol() == Some(super::ALPN_DEVICE) {
         // Ruling 34: what a B2 device's proof signs, this session's alone.
         let Ok(exporter) = tls.get_ref().1.export_keying_material(
@@ -1176,13 +1189,18 @@ async fn serve_tls<S>(
         .await;
         return;
     }
-    // C21: nothing falls back to a default protocol, and `pu-peer/1` is
-    // between computers (a device speaks `pu-device/2`, above).
-    let link = tls.get_ref().1.alpn_protocol() == Some(super::ALPN_HUB);
-    if !link && tls.get_ref().1.alpn_protocol() != Some(super::ALPN_PEER) {
-        audit("-", "error:alpn");
-        return;
-    }
+    // C21: nothing falls back to a default protocol, and `pu-peer/2` is
+    // between computers (a device speaks `pu-device/3`, above).
+    let (link, outdated) = match tls.get_ref().1.alpn_protocol() {
+        Some(alpn) if alpn == super::ALPN_PEER => (false, false),
+        Some(alpn) if alpn == super::ALPN_HUB => (true, false),
+        Some(alpn) if alpn == super::outdated::PEER => (false, true),
+        Some(alpn) if alpn == super::outdated::HUB => (true, true),
+        _ => {
+            audit("-", "error:alpn");
+            return;
+        }
+    };
     if cert.kind != pu_core::mesh::root::MemberKind::Computer {
         audit("-", "error:not_a_computer");
         return;
@@ -1220,11 +1238,23 @@ async fn serve_tls<S>(
                         "{name} doesn't know this machine yet. It will once it gets the mesh policy that added this machine."
                     )),
                 };
-                super::peer::refuse_unlisted(tls, closing, shared.limits.hello).await;
+                let budget = engine.mesh_budget().member(&member);
+                super::peer::refuse_unlisted(tls, budget, closing, shared.limits.hello).await;
             }
             return;
         }
     };
+    if outdated {
+        audit("-", "error:PEER_VERSION");
+        if link {
+            let hello = super::link::Control::hello(&identity);
+            super::outdated::refuse_computer(&mut tls, &hello).await;
+        } else {
+            let hello = super::peer::Hello::ours(&identity);
+            super::outdated::refuse_computer(&mut tls, &hello).await;
+        }
+        return;
+    }
     // A link to the hub (C35): only the computer the policy names, and
     // it holds no session-registry entry (C37 bounds links on their own).
     if link {
@@ -1267,7 +1297,6 @@ async fn serve_tls<S>(
     };
     let inbound = super::peer::InboundLimits {
         hello: shared.limits.hello,
-        in_flight: shared.limits.member_in_flight,
         idle: shared.limits.idle,
     };
     // Step 5: the per-member caps; over them, the peer is told PEER_BUSY.

@@ -2527,7 +2527,7 @@ fn given_a_conversation_with_an_item_type_this_client_does_not_know_should_read_
     let update = serde_json::from_str::<Response>(update);
 
     // then
-    let Ok(Response::Conversation { snapshot }) = snapshot else {
+    let Ok(Response::Conversation { snapshot, .. }) = snapshot else {
         panic!("{snapshot:?}");
     };
     assert!(
@@ -2558,7 +2558,7 @@ fn given_a_protocol_16_snapshot_should_decode_with_empty_session_queue_and_new_c
     let parsed = serde_json::from_str::<Response>(json);
 
     // then
-    let Ok(Response::Conversation { snapshot }) = parsed else {
+    let Ok(Response::Conversation { snapshot, .. }) = parsed else {
         panic!("{parsed:?}");
     };
     assert!(snapshot.session.is_empty());

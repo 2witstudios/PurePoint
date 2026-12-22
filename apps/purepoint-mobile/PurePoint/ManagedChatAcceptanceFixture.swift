@@ -188,9 +188,7 @@ import SwiftUI
     nonisolated private var unsupported: AgentControlFailure { AgentControlFailure(message: "Unsupported fixture request") }
     @MainActor func openTerminal(machine: String, agent: String) async throws -> any AgentTerminalStream { throw unsupported }
     @MainActor func prompt(machine: String, agent: String, text: String) async throws -> AgentPromptResult { throw unsupported }
-    @MainActor func attach(machine: String, upload: String, name: String, offset: Int, data: Data, done: Bool) async throws -> AgentAttachReply {
-        throw unsupported
-    }
+    @MainActor func attach(machine: String, file: AgentAttachment) async throws -> String { throw unsupported }
     @MainActor func openBrowser(machine: String, project: String, tab: String) async throws -> (tab: BrowserTabInfo, stream: any AgentBrowserStream) {
         throw unsupported
     }

@@ -146,7 +146,7 @@ nonisolated enum MeshEnrollWire {
 
     /// The second ALPN a redial offers.
     static func redialALPN(hint: String) -> String { "pu-redial/" + hint }
-    /// The longest line the device reads: an approval carries a signed policy (pu-peer/1's limit).
+    /// The longest line the device reads: an approval carries a signed policy (pu-peer/2's limit).
     static let maxLine = 1 << 20
     /// The device's acknowledgement once it has stored an approval (ruling 30). Until it arrives,
     /// or the pending entry's 24 h run out, the computer keeps the bundle, and a redial (no token)
@@ -241,7 +241,7 @@ nonisolated struct MeshJoinBundle: Equatable, Sendable {
     let policyEnvelope: Data
 }
 
-/// A checked approval: what the device stores in its Keychain and opens `pu-device/2` with.
+/// A checked approval: what the device stores in its Keychain and opens `pu-device/3` with.
 nonisolated struct MeshEnrollment: Equatable, Sendable {
     let meshID: String
     let memberID: String

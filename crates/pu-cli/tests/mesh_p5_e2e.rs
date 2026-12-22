@@ -731,7 +731,7 @@ mod device {
     pub struct Device {
         pub key: EcdsaKeyPair,
         pub spki: Vec<u8>,
-        /// The key, for TLS client authentication (`pu-device/2`).
+        /// The key, for TLS client authentication (`pu-device/3`).
         pub pkcs8: Vec<u8>,
     }
 
@@ -1267,7 +1267,7 @@ async fn given_bad_enrolments_should_each_be_refused() {
     h.stop().await;
 }
 
-/// C49 steps 4–5's test device on `pu-device/2`: mutual TLS with its own
+/// C49 steps 4–5's test device on `pu-device/3`: mutual TLS with its own
 /// member certificate, then the MACH-013 mux, each channel one daemon
 /// connection speaking the daemon's own protocol.
 mod phone {
@@ -1282,7 +1282,7 @@ mod phone {
     use serde_json::Value;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-    pub const ALPN: &[u8] = b"pu-device/2";
+    pub const ALPN: &[u8] = b"pu-device/3";
 
     pub type Tls = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
 
@@ -1631,7 +1631,7 @@ async fn sync_policy(h: &Daemon, on: &Daemon) {
 }
 
 /// C49 steps 4–5 (C45, C1): an enrolled device reaches A through the hub on
-/// `pu-device/2` and speaks A's own protocol. View opens A's terminal but
+/// `pu-device/3` and speaks A's own protocol. View opens A's terminal but
 /// can't type into it; Control can; A's audit names the device. Either
 /// kind's certificate on the other's protocol, and a revocation (closed
 /// within a second), are each refused.
@@ -1695,7 +1695,7 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     let audit = a.audit();
     assert!(
         audit.contains(&format!("event=open peer={member}"))
-            && audit.contains(&format!("alpn=pu-device/2 outcome=ok via_hub={h_id}")),
+            && audit.contains(&format!("alpn=pu-device/3 outcome=ok via_hub={h_id}")),
         "{audit}"
     );
     let sessions = device_sessions(&mut watching).await;
@@ -1824,7 +1824,7 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     let (_, computer) = signed(&h, &rogue, MemberKind::Computer, "rogue").await;
     let refused = phone::refusal(&computer, &hub_address, &a_id, phone::ALPN).await;
     assert!(refused.contains("BadCertificate"), "{refused}");
-    let refused = phone::refusal(&me, &hub_address, &a_id, b"pu-peer/1").await;
+    let refused = phone::refusal(&me, &hub_address, &a_id, b"pu-peer/2").await;
     assert!(refused.contains("BadCertificate"), "{refused}");
 
     // A session on B too, so revocation is seen to end both (C49 step 5).
@@ -1938,7 +1938,7 @@ async fn given_a_b2_device_should_prove_its_secure_enclave_key_through_the_hub()
     let audit = a.audit();
     assert!(
         audit.contains(&format!("event=open peer={member}"))
-            && audit.contains("alpn=pu-device/2 outcome=ok via_hub="),
+            && audit.contains("alpn=pu-device/3 outcome=ok via_hub="),
         "{audit}"
     );
 
@@ -2026,9 +2026,9 @@ async fn device_session(
 /// devices on A keeping 32 requests in flight between them A's local
 /// `status` p99 stays within C15 of its own without them (the same
 /// process's baseline, MESH-ISSUE.43). Quiet and loaded samples alternate in
-/// rounds, so the host's own load (other builds) falls on both alike. The per-device in-flight cap (128) and the
-/// enrolment caps are held by the daemon's own tests (`mesh/device_tests.rs`,
-/// `ipc_server/device_tests.rs`, `mesh/enroll_tests.rs`).
+/// rounds, so the host's own load (other builds) falls on both alike. The
+/// memory budget (MACH-013) and the enrolment caps are held by the daemon's
+/// own tests (`mesh/device_protocol_tests.rs`, `mesh/enroll_tests.rs`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_c48s_device_caps_should_hold_at_their_boundaries_and_keep_status_within_c15() {
     // Every test device dials from 127.0.0.1: C25's per-source rate (20 new

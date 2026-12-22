@@ -1231,7 +1231,7 @@ async fn given_a_chat_reopened_within_the_release_grace_should_be_followed_and_h
         let session = ChatSession::new(
             "ag-reopen",
             "/project",
-            crate::chat::tests::fake_launch(tmp.path(), "sleep 30"),
+            crate::chat::fake_launch(tmp.path(), "sleep 30"),
             None,
             None,
             Arc::new(|| {}),

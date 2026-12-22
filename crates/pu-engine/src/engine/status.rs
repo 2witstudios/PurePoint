@@ -1,10 +1,13 @@
 use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
 
 use pu_core::protocol::{AgentStatusReport, Response};
 use pu_core::types::{AgentEntry, AgentStatus, WorktreeEntry, WorktreeStatus};
 
 use crate::agent_monitor;
 use crate::git;
+use crate::parts::TooLarge;
 use crate::pty_manager::AgentHandle;
 
 use super::Engine;
@@ -23,7 +26,42 @@ fn diff_base(worktree: &WorktreeEntry) -> Option<std::borrow::Cow<'_, str>> {
     )
 }
 
+/// The most an `inventory` for a peer is made from: the manifests it reads,
+/// together. What it takes while it is made is about four times that. An
+/// agent takes 2 KB of a manifest, 5 KB with a long prompt, so this is about
+/// 8,000 agents, or 3,300 with long prompts.
+const INVENTORY_MAX: usize = 16 * 1024 * 1024;
+
+/// The size of `project_root`'s manifest, which says how much a reply made
+/// from it may take. 0 when it can't be told soon: a disk that hangs is
+/// noticed by whoever reads it.
+pub(super) async fn manifest_len(project_root: &str) -> usize {
+    let path = pu_core::paths::manifest_path(Path::new(project_root));
+    match tokio::time::timeout(Duration::from_secs(2), tokio::fs::metadata(path)).await {
+        Ok(Ok(meta)) => usize::try_from(meta.len()).unwrap_or(usize::MAX),
+        _ => 0,
+    }
+}
+
 impl Engine {
+    /// Whether an inventory of `project_root`, or of every project, is one a
+    /// peer may ask for.
+    pub(super) async fn inventory_fits(&self, project_root: Option<&str>) -> Result<(), TooLarge> {
+        let roots = match project_root {
+            Some(root) => vec![root.to_owned()],
+            None => self.registered_projects(),
+        };
+        let sizes = futures_util::future::join_all(roots.iter().map(|root| manifest_len(root)));
+        let all = sizes.await.into_iter().fold(0, usize::saturating_add);
+        if all > INVENTORY_MAX {
+            return Err(TooLarge {
+                bytes: all,
+                most: INVENTORY_MAX,
+            });
+        }
+        Ok(())
+    }
+
     pub(super) async fn handle_status(
         &self,
         project_root: &str,
@@ -212,7 +250,7 @@ impl Engine {
                 (0, 0, 0, Some(UNTRUSTED_WORKTREE.to_string()))
             } else if wt_path.exists() {
                 let base = diff_base(wt);
-                match git::diff_worktree(&wt_path, base.as_deref(), true).await {
+                match git::diff_worktree(&wt_path, base.as_deref(), true, git::MAX_DIFF).await {
                     Ok(output) => (
                         output.files_changed,
                         output.insertions,
@@ -280,6 +318,7 @@ impl Engine {
 
         let is_targeted = worktree_id.is_some();
         let mut diffs = Vec::new();
+        let mut left = git::MAX_DIFF;
         for wt in &worktrees {
             let wt_path = std::path::PathBuf::from(&wt.path);
             // Only a worktree the daemon made: the manifest is client-writable.
@@ -320,8 +359,9 @@ impl Engine {
                 continue;
             }
             let base = diff_base(wt);
-            match git::diff_worktree(&wt_path, base.as_deref(), stat).await {
+            match git::diff_worktree(&wt_path, base.as_deref(), stat, left).await {
                 Ok(output) => {
+                    left = left.saturating_sub(output.diff.len());
                     diffs.push(pu_core::protocol::WorktreeDiffEntry {
                         worktree_id: wt.id.clone(),
                         worktree_name: wt.name.clone(),

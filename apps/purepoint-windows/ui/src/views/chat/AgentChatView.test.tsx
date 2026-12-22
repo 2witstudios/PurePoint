@@ -671,8 +671,6 @@ describe('AgentChatView: transcript', () => {
     const path = '/home/u/.pu/attachments/upload/shot.png';
     const data =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip9sAAAAASUVORK5CYII=';
-    const bytes = atob(data);
-    const firstChunk = 32;
     const { client, sent } = daemon(
       () =>
         idle({
@@ -691,12 +689,7 @@ describe('AgentChatView: transcript', () => {
         }),
       (request) => {
         if (request.type !== 'conversation_attachment_read') return;
-        const done = request.offset !== 0;
-        return {
-          type: 'conversation_attachment_data',
-          data_base64: btoa(done ? bytes.slice(firstChunk) : bytes.slice(0, firstChunk)),
-          done,
-        };
+        return { type: 'conversation_attachment_data', data_base64: data };
       },
     );
     renderChat(client);
@@ -706,15 +699,15 @@ describe('AgentChatView: transcript', () => {
       `data:image/png;base64,${data}`,
     );
     expect(bubble).toHaveTextContent('');
-    expect(sent.filter((request) => request.type === 'conversation_attachment_read')).toEqual(
-      [0, firstChunk].map((offset) => ({
+    expect(sent.filter((request) => request.type === 'conversation_attachment_read')).toEqual([
+      {
         type: 'conversation_attachment_read',
         agent_id: 'ag-1',
         item_id: 'image',
         attachment_index: 1,
-        offset,
-      })),
-    );
+        offset: 0,
+      },
+    ]);
   });
 });
 

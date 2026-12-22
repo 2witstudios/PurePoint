@@ -1309,7 +1309,7 @@ final class MeshEnrollNetworkTests: XCTestCase {
     }
 
     func testGivenAComputerWithoutPuEnrollShouldFailTheHandshake() async throws {
-        let server = try LoopbackEnrollServer(identity: F.computerIdentity, alpn: "pu-peer/1", reply: #"{"type":"join_expired"}"#)
+        let server = try LoopbackEnrollServer(identity: F.computerIdentity, alpn: "pu-peer/2", reply: #"{"type":"join_expired"}"#)
         defer { server.stop() }
         let port = try await server.start()
         do {

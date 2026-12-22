@@ -9,16 +9,18 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use pu_core::manifest;
-use pu_core::protocol::{FsEntry, Request, Response};
+use pu_core::protocol::{BATCH_BYTES, CHUNK_BYTES, DataPart, FsEntry, Request, Response, json_len};
 use pu_core::worktree_layout::WorktreeLayout;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::Engine;
+use crate::parts::{Gone, Parts, Room};
 
 /// Agent transcript directories, relative to the daemon user's `$HOME`.
 const TRANSCRIPT_DIRS: [&str; 3] = [
@@ -33,6 +35,9 @@ const GIT_EXEC_PROGRAMS: [&str; 2] = ["git", "gh"];
 const FS_READ_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Upper bound on `fs_list`'s `max_entries`.
 const FS_LIST_MAX_ENTRIES: usize = 100_000;
+/// The longest JSON one `fs_list` is: past it the listing is cut short, as it
+/// is past its entries.
+const FS_LIST_MAX_BYTES: usize = 32 * 1024 * 1024;
 /// Upper bound on `git_exec`'s `timeout_ms`.
 const GIT_EXEC_MAX_TIMEOUT_MS: u64 = 120_000;
 /// How long `fs_list` waits for `git check-ignore`.
@@ -635,6 +640,7 @@ fn fs_list(
     recursive: bool,
     include_hidden: bool,
     max_entries: usize,
+    most: usize,
 ) -> Response {
     let dir = match resolve_confined(path, roots, true) {
         Ok(dir) => dir,
@@ -652,6 +658,7 @@ fn fs_list(
     }
 
     let mut entries = Vec::new();
+    let mut bytes = 0;
     let mut truncated = false;
     let mut queue = VecDeque::from([dir.clone()]);
     'walk: while let Some(current) = queue.pop_front() {
@@ -669,11 +676,11 @@ fn fs_list(
             if !include_hidden && name.starts_with('.') {
                 continue;
             }
+            let child_path = child.path();
             if entries.len() >= max_entries {
                 truncated = true;
                 break 'walk;
             }
-            let child_path = child.path();
             let Ok(link_meta) = std::fs::symlink_metadata(&child_path) else {
                 continue;
             };
@@ -688,7 +695,7 @@ fn fs_list(
             if recursive && is_dir && !is_symlink && name != ".git" {
                 queue.push_back(child_path.clone());
             }
-            entries.push(FsEntry {
+            let entry = FsEntry {
                 name,
                 path: path_string(&child_path),
                 is_dir,
@@ -696,7 +703,13 @@ fn fs_list(
                 size: if is_dir { 0 } else { meta.len() },
                 modified_ms: modified_ms(&meta),
                 ignored: false,
-            });
+            };
+            bytes += json_len(&entry) + 1;
+            if bytes > most {
+                truncated = true;
+                break 'walk;
+            }
+            entries.push(entry);
         }
     }
 
@@ -723,6 +736,7 @@ fn fs_browse(
     path: &str,
     include_hidden: bool,
     max_entries: usize,
+    most: usize,
     home: Option<&Path>,
 ) -> Response {
     let expanded = match (path.strip_prefix('~'), home) {
@@ -754,6 +768,7 @@ fn fs_browse(
     let mut children: Vec<_> = read.filter_map(Result::ok).collect();
     children.sort_by_key(|e| e.file_name());
     let mut entries = Vec::new();
+    let mut bytes = 0;
     let mut truncated = false;
     for child in children {
         let name = child.file_name().to_string_lossy().into_owned();
@@ -769,11 +784,7 @@ fn fs_browse(
         if !(link_meta.is_dir() || is_symlink && child_path.is_dir()) {
             continue;
         }
-        if entries.len() >= max_entries {
-            truncated = true;
-            break;
-        }
-        entries.push(FsEntry {
+        let entry = FsEntry {
             name,
             path: path_string(&child_path),
             is_dir: true,
@@ -781,7 +792,13 @@ fn fs_browse(
             size: 0,
             modified_ms: 0,
             ignored: false,
-        });
+        };
+        bytes += json_len(&entry) + 1;
+        if entries.len() >= max_entries || bytes > most {
+            truncated = true;
+            break;
+        }
+        entries.push(entry);
     }
     Response::FsListResult {
         path: path_string(&dir),
@@ -816,20 +833,47 @@ fn fs_stat(path: &str, roots: &[PathBuf]) -> Response {
     }
 }
 
-fn fs_read(path: &str, roots: &[PathBuf], max_bytes: u64) -> Response {
-    let resolved = match resolve_confined(path, roots, true) {
-        Ok(p) => p,
-        Err(e) => return e,
-    };
-    // Check before opening: opening a FIFO blocks until a writer appears.
-    match std::fs::metadata(&resolved) {
-        Ok(meta) => {
-            if let Err(response) = check_regular_file(&resolved, &meta) {
-                return response;
-            }
-        }
-        Err(e) => return io_error(&resolved, &e),
+/// A file being read for `fs_read`, a chunk at a time.
+struct OpenRead {
+    file: std::fs::File,
+    path: PathBuf,
+    /// As the read began: what the reply says of the file.
+    meta: std::fs::Metadata,
+    read: u64,
+    max_bytes: u64,
+}
+
+impl OpenRead {
+    /// The next [`CHUNK_BYTES`], or fewer at the end, and whether it is.
+    fn next(&mut self) -> std::io::Result<(Vec<u8>, bool)> {
+        let left = self.max_bytes - self.read;
+        let mut data = Vec::new();
+        (&mut self.file)
+            .take(left.min(CHUNK_BYTES as u64))
+            .read_to_end(&mut data)?;
+        self.read += data.len() as u64;
+        let short = data.len() < CHUNK_BYTES;
+        let end = short || self.read == self.max_bytes || self.read == self.meta.len();
+        Ok((data, end))
     }
+
+    fn close(&self, last: &[u8]) -> Response {
+        Response::FsReadResult {
+            path: path_string(&self.path),
+            data_base64: BASE64_STANDARD.encode(last),
+            size: self.meta.len(),
+            modified_ms: modified_ms(&self.meta),
+            truncated: self.meta.len() > self.read,
+        }
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn open_read(path: &str, roots: &[PathBuf], max_bytes: u64) -> Result<OpenRead, Response> {
+    let resolved = resolve_confined(path, roots, true)?;
+    // Check before opening: opening a FIFO blocks until a writer appears.
+    let meta = std::fs::metadata(&resolved).map_err(|e| io_error(&resolved, &e))?;
+    check_regular_file(&resolved, &meta)?;
     // O_NONBLOCK too, in case the path was swapped for a FIFO since. Windows
     // has no FIFOs in the file system (pipes live under `\\.\pipe\`, which
     // confinement never resolves to), and `resolved` is already canonical, so
@@ -841,31 +885,103 @@ fn fs_read(path: &str, roots: &[PathBuf], max_bytes: u64) -> Response {
         .open(&resolved);
     #[cfg(windows)]
     let opened = std::fs::OpenOptions::new().read(true).open(&resolved);
-    let file = match opened {
-        Ok(f) => f,
-        Err(e) => return io_error(&resolved, &e),
+    let file = opened.map_err(|e| io_error(&resolved, &e))?;
+    let meta = file.metadata().map_err(|e| io_error(&resolved, &e))?;
+    check_regular_file(&resolved, &meta)?;
+    Ok(OpenRead {
+        file,
+        path: resolved,
+        meta,
+        read: 0,
+        max_bytes: max_bytes.min(FS_READ_MAX_BYTES),
+    })
+}
+
+/// Run `f` off the async runtime.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Response> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| fs_error("INTERNAL_ERROR", format!("task join error: {e}")))
+}
+
+/// [`blocking`] for a peer's `walk` through a folder, in turn with the others.
+/// The walk keeps its turn and `room` to its end, for it can't be stopped:
+/// devices that leave and ask again don't stack walks.
+async fn walking<T: Send + 'static>(
+    room: Room,
+    walk: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Response> {
+    static WALKS: tokio::sync::Semaphore =
+        tokio::sync::Semaphore::const_new(pu_transport::budget::LISTING_BUILDS);
+    let turn = WALKS.acquire().await.expect("never closed");
+    blocking(move || {
+        let _held = (turn, room);
+        walk()
+    })
+    .await
+}
+
+/// Serve `fs_list`, `most` bytes of JSON at most.
+fn list(request: &Request, roots: &[PathBuf], most: usize) -> Response {
+    match *request {
+        Request::FsList {
+            ref path,
+            include_hidden,
+            max_entries,
+            directories_only: true,
+            ..
+        } => fs_browse(
+            path,
+            include_hidden,
+            max_entries.min(FS_LIST_MAX_ENTRIES),
+            most,
+            pu_core::paths::home_dir().ok().as_deref(),
+        ),
+        Request::FsList {
+            ref path,
+            recursive,
+            include_hidden,
+            max_entries,
+            directories_only: false,
+        } => fs_list(
+            path,
+            roots,
+            recursive,
+            include_hidden,
+            max_entries.min(FS_LIST_MAX_ENTRIES),
+            most,
+        ),
+        ref other => fs_error("INTERNAL_ERROR", format!("not a listing: {other:?}")),
+    }
+}
+
+/// Serve `fs_read`, each chunk read once the last one was taken.
+async fn fs_read(path: String, roots: Vec<PathBuf>, max_bytes: u64, parts: &Parts) -> Response {
+    let run = async {
+        let mut open = blocking(move || open_read(&path, &roots, max_bytes)).await??;
+        let room = parts.room(BATCH_BYTES).await;
+        loop {
+            let (after, read) = blocking(move || {
+                let read = open.next();
+                (open, read)
+            })
+            .await?;
+            open = after;
+            let (data, end) = read.map_err(|e| io_error(&open.path, &e))?;
+            if end {
+                parts.hold(room);
+                return Ok(open.close(&data));
+            }
+            let chunk = Response::DataChunk {
+                part: DataPart::Data,
+                data_base64: BASE64_STANDARD.encode(&data),
+            };
+            parts.send(chunk).await.map_err(|_| crate::parts::gone())?;
+        }
     };
-    let meta = match file.metadata() {
-        Ok(m) => m,
-        Err(e) => return io_error(&resolved, &e),
-    };
-    if let Err(response) = check_regular_file(&resolved, &meta) {
-        return response;
-    }
-    let mut data = Vec::new();
-    if let Err(e) = file
-        .take(max_bytes.min(FS_READ_MAX_BYTES))
-        .read_to_end(&mut data)
-    {
-        return io_error(&resolved, &e);
-    }
-    Response::FsReadResult {
-        path: path_string(&resolved),
-        data_base64: BASE64_STANDARD.encode(&data),
-        size: meta.len(),
-        modified_ms: modified_ms(&meta),
-        truncated: meta.len() > data.len() as u64,
-    }
+    run.await.unwrap_or_else(|response: Response| response)
 }
 
 /// `fs_read` serves regular files only (not FIFOs, sockets or devices).
@@ -1584,24 +1700,41 @@ fn kill_process_group(pid: u32) {
     }
 }
 
-/// Reads a stream to the end, keeping at most `cap` bytes.
-async fn read_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> (Vec<u8>, bool) {
-    let mut kept = Vec::new();
-    let mut truncated = false;
-    let mut buf = vec![0u8; 64 * 1024];
+/// Send a stream to its end as `part`, at most `cap` bytes of it, in the room
+/// the caller has for a chunk of it. Returns what is left for the closing
+/// reply, and whether any of it was cut.
+async fn send_stream<R: AsyncRead + Unpin>(
+    reader: Option<R>,
+    part: DataPart,
+    cap: usize,
+    parts: &Parts,
+) -> Result<(Vec<u8>, bool), Gone> {
+    let Some(mut reader) = reader else {
+        return Ok((Vec::new(), false));
+    };
+    let mut left = cap;
+    let mut chunk = Vec::new();
     loop {
-        match reader.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let room = cap.saturating_sub(kept.len());
-                if n > room {
-                    truncated = true;
-                }
-                kept.extend_from_slice(&buf[..n.min(room)]);
-            }
+        let want = left.min(CHUNK_BYTES - chunk.len()) as u64;
+        let read = (&mut reader).take(want).read_buf(&mut chunk).await;
+        match read {
+            Ok(n @ 1..) => left -= n,
+            _ => break,
+        }
+        if chunk.len() == CHUNK_BYTES && left > 0 {
+            let data_base64 = BASE64_STANDARD.encode(&chunk);
+            chunk.clear();
+            parts
+                .send(Response::DataChunk { part, data_base64 })
+                .await?;
         }
     }
-    (kept, truncated)
+    // Past the cap: read on, so the program can finish.
+    let cut = left == 0
+        && tokio::io::copy(&mut reader, &mut tokio::io::sink())
+            .await
+            .is_ok_and(|n| n > 0);
+    Ok((chunk, cut))
 }
 
 impl Engine {
@@ -1645,7 +1778,7 @@ impl Engine {
         .unwrap_or_else(|e| Err(fs_error("INTERNAL_ERROR", format!("task join error: {e}"))))
     }
 
-    pub(super) async fn handle_fs_request(&self, request: Request) -> Response {
+    pub(super) async fn handle_fs_request(&self, request: Request, parts: &Parts) -> Response {
         match request {
             Request::SubscribeFs { root, .. } => {
                 return match self.resolve_fs_dir(&root).await {
@@ -1667,6 +1800,7 @@ impl Engine {
                         args,
                         stdin_base64,
                         timeout_ms.min(GIT_EXEC_MAX_TIMEOUT_MS),
+                        parts,
                     )
                     .await;
             }
@@ -1693,7 +1827,31 @@ impl Engine {
             }
             _ => Vec::new(),
         };
-        tokio::task::spawn_blocking(move || match request {
+        let request = match request {
+            Request::FsRead { path, max_bytes } => {
+                return fs_read(path, roots.all, max_bytes, parts).await;
+            }
+            request => request,
+        };
+        if matches!(request, Request::FsList { .. }) {
+            let asked = Arc::new((request, roots.all));
+            let most = parts.most_line().min(FS_LIST_MAX_BYTES);
+            let make = || {
+                let asked = Arc::clone(&asked);
+                async move {
+                    let walk = move || list(&asked.0, &asked.1, most);
+                    let listed = match parts.room_in_use() {
+                        Some(room) => walking(room, walk).await,
+                        None => blocking(walk).await,
+                    };
+                    listed.unwrap_or_else(|response| response)
+                }
+            };
+            return parts.listing(make).await.unwrap_or_else(|too_large| {
+                too_large.tell("the listing", "list a folder inside it")
+            });
+        }
+        blocking(move || match request {
             Request::FsWrite { ref path, .. } | Request::FsDelete { ref path }
                 if in_builtin_skill(path, &builtins) =>
             {
@@ -1702,33 +1860,7 @@ impl Engine {
                     "this skill is built into PurePoint and updates with the app; duplicate it to edit",
                 )
             }
-            Request::FsList {
-                path,
-                include_hidden,
-                max_entries,
-                directories_only: true,
-                ..
-            } => fs_browse(
-                &path,
-                include_hidden,
-                max_entries.min(FS_LIST_MAX_ENTRIES),
-                pu_core::paths::home_dir().ok().as_deref(),
-            ),
-            Request::FsList {
-                path,
-                recursive,
-                include_hidden,
-                max_entries,
-                directories_only: false,
-            } => fs_list(
-                &path,
-                &roots.all,
-                recursive,
-                include_hidden,
-                max_entries.min(FS_LIST_MAX_ENTRIES),
-            ),
             Request::FsStat { path } => fs_stat(&path, &roots.all),
-            Request::FsRead { path, max_bytes } => fs_read(&path, &roots.all, max_bytes),
             Request::FsWrite {
                 path,
                 data_base64,
@@ -1745,7 +1877,7 @@ impl Engine {
             other => fs_error("INTERNAL_ERROR", format!("not a file request: {other:?}")),
         })
         .await
-        .unwrap_or_else(|e| fs_error("INTERNAL_ERROR", format!("task join error: {e}")))
+        .unwrap_or_else(|response| response)
     }
 
     async fn handle_git_exec(
@@ -1755,6 +1887,7 @@ impl Engine {
         args: Vec<String>,
         stdin_base64: Option<String>,
         timeout_ms: u64,
+        parts: &Parts,
     ) -> Response {
         if !GIT_EXEC_PROGRAMS.contains(&program) {
             return fs_error(
@@ -1845,6 +1978,9 @@ impl Engine {
         if let Some(ceiling) = ceiling {
             command.env("GIT_CEILING_DIRECTORIES", ceiling);
         }
+        // A batch of each stream, asked for as one: a call that held one while
+        // it waited for the other could wait for good.
+        parts.hold(parts.room(2 * BATCH_BYTES).await);
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => return fs_error("io_error", format!("failed to run {program}: {e}")),
@@ -1855,34 +1991,55 @@ impl Engine {
                 let _ = stdin.write_all(&data).await;
             });
         }
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            return fs_error("io_error", format!("failed to capture {program} output"));
-        };
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let run = async {
-            let ((out, out_cut), (err, err_cut), status) = tokio::join!(
-                read_capped(stdout, GIT_EXEC_OUTPUT_CAP),
-                read_capped(stderr, GIT_EXEC_OUTPUT_CAP),
-                child.wait()
-            );
-            (out, err, out_cut || err_cut, status)
+            tokio::try_join!(
+                send_stream(stdout, DataPart::Stdout, GIT_EXEC_OUTPUT_CAP, parts),
+                send_stream(stderr, DataPart::Stderr, GIT_EXEC_OUTPUT_CAP, parts),
+                async { Ok(child.wait().await) },
+            )
         };
-        match tokio::time::timeout(Duration::from_millis(timeout_ms), run).await {
-            Ok((stdout, stderr, truncated, Ok(status))) => Response::GitExecResult {
-                exit_code: status.code().unwrap_or(-1),
-                stdout_base64: BASE64_STANDARD.encode(stdout),
-                stderr_base64: BASE64_STANDARD.encode(stderr),
-                truncated,
-            },
-            Ok((_, _, _, Err(e))) => fs_error("io_error", format!("{program} failed: {e}")),
-            Err(_) => {
-                if let Some(pgid) = pgid {
-                    kill_process_group_async(pgid).await;
+        let failed = match within(Duration::from_millis(timeout_ms), parts, run).await {
+            Some(Ok(((stdout, out_cut), (stderr, err_cut), Ok(status)))) => {
+                return Response::GitExecResult {
+                    exit_code: status.code().unwrap_or(-1),
+                    stdout_base64: BASE64_STANDARD.encode(stdout),
+                    stderr_base64: BASE64_STANDARD.encode(stderr),
+                    truncated: out_cut || err_cut,
+                };
+            }
+            Some(Ok((_, _, Err(e)))) => {
+                return fs_error("io_error", format!("{program} failed: {e}"));
+            }
+            Some(Err(Gone)) => crate::parts::gone(),
+            None => fs_error(
+                "timeout",
+                format!("{program} did not finish within {timeout_ms} ms"),
+            ),
+        };
+        if let Some(pgid) = pgid {
+            kill_process_group_async(pgid).await;
+        }
+        let _ = child.start_kill();
+        failed
+    }
+}
+
+/// `run`, or `None` when it takes longer than `limit`, not counting the time
+/// it waited on the client.
+async fn within<T>(limit: Duration, parts: &Parts, run: impl Future<Output = T>) -> Option<T> {
+    let started = tokio::time::Instant::now();
+    let before = parts.waited();
+    let mut run = std::pin::pin!(run);
+    loop {
+        let deadline = started + limit + (parts.waited() - before);
+        tokio::select! {
+            biased;
+            done = &mut run => return Some(done),
+            () = tokio::time::sleep_until(deadline) => {
+                if started + limit + (parts.waited() - before) <= deadline {
+                    return None;
                 }
-                let _ = child.start_kill();
-                fs_error(
-                    "timeout",
-                    format!("{program} did not finish within {timeout_ms} ms"),
-                )
             }
         }
     }

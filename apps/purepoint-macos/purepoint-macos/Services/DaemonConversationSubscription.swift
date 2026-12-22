@@ -76,8 +76,7 @@ actor DaemonConversationSubscription {
 
         do {
             while !stopped {
-                let line = try await reader.readLine()
-                switch DaemonClient.parse(line) {
+                switch try await reader.readReply() {
                 case .conversationSubscribed(let snapshot):
                     // Changes read before this snapshot belong before it.
                     await coalescer.flush()

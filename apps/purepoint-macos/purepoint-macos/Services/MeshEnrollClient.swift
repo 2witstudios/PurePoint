@@ -468,7 +468,7 @@ nonisolated enum MeshRouteFailure: Error, Equatable, CustomStringConvertible {
     /// A tokenless redial's computer refused `pu-enroll/1`: under ruling 32 it holds no join for
     /// this hint any more.
     case notHeld
-    /// The machine refused `pu-device/2`: it takes no device sessions (ruling 26; `pu mesh status`
+    /// The machine refused `pu-device/3`: it takes no device sessions (ruling 26; `pu mesh status`
     /// there says why).
     case notOffered
 

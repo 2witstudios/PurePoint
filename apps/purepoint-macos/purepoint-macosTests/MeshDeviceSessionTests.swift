@@ -6,7 +6,7 @@ import XCTest
 
 // C45 on the device (MESH-PHONE; ruling 20): both Secure Enclave outcomes' keys and join requests,
 // B2's per-session proof, the machine checked against the pinned root and cached policy,
-// `device_hello`, and real `pu-device/2` sessions over loopback TLS 1.3 with the device's
+// `device_hello`, and real `pu-device/3` sessions over loopback TLS 1.3 with the device's
 // certificate. Software keys stand in for the Secure Enclave.
 
 private typealias F = MeshEnrollmentFixtures
@@ -303,7 +303,7 @@ private nonisolated final class Once: @unchecked Sendable {
     func take() -> Bool { lock.withLock { defer { taken = true }; return !taken } }
 }
 
-/// A machine's `pu-device/2` edge as small as the device needs: TLS 1.3 with the given identity, ALPN
+/// A machine's `pu-device/3` edge as small as the device needs: TLS 1.3 with the given identity, ALPN
 /// as given, the client's certificate required. It records the device's certificate and its
 /// `device_proof`, then runs the mux and answers `DeviceHello` with `hello`, or not at all.
 private nonisolated final class LoopbackDeviceServer: @unchecked Sendable {

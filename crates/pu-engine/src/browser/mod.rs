@@ -41,6 +41,8 @@ use launch::platform;
 use session_cookies::NotKept;
 use tab::{Page, Tab, Viewport};
 
+use crate::parts::Parts;
+
 /// How long `open`, `navigate` and history moves wait for the page to load.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a starting browser may take to answer its first commands. A cold
@@ -1025,6 +1027,28 @@ impl BrowserManager {
 
     pub async fn handle(&self, project: &str, op: BrowserOp, caller: Caller) -> Response {
         self.shared.answer(project, op, caller, None).await
+    }
+
+    /// [`Self::handle`] with what a long reply takes set aside in `parts`.
+    pub(crate) async fn reply(
+        &self,
+        project: &str,
+        op: BrowserOp,
+        caller: Caller,
+        parts: &Parts,
+    ) -> Response {
+        match op {
+            BrowserOp::Snapshot { .. } => {
+                let page = || self.handle(project, op.clone(), caller);
+                parts.page(page).await.unwrap_or_else(|too_large| {
+                    too_large.tell("the page's outline", "read a part of it with `eval`")
+                })
+            }
+            BrowserOp::Eval { .. } | BrowserOp::Console { .. } => {
+                parts.once(self.handle(project, op, caller)).await
+            }
+            _ => parts.cover(self.handle(project, op, caller).await),
+        }
     }
 
     /// A viewer stream's `resize`, applied only while the stream lives: `ended` is

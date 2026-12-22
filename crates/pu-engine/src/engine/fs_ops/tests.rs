@@ -601,7 +601,7 @@ async fn given_directory_outside_any_repo_should_list_without_ignored_flags() {
     std::fs::create_dir_all(&transcripts).unwrap();
     std::fs::write(transcripts.join("t.jsonl"), "{}").unwrap();
     let roots = allowed_roots(&engine.registered_projects(), Some(&home));
-    match fs_list(&p(&transcripts), &roots.all, false, true, 10) {
+    match fs_list(&p(&transcripts), &roots.all, false, true, 10, usize::MAX) {
         Response::FsListResult { entries, .. } => {
             assert_eq!(entries.len(), 1);
             assert!(!entries[0].ignored);
@@ -671,7 +671,7 @@ fn given_directories_only_should_expand_home_and_refuse_files_and_relative_paths
     let home = home.path().canonical().unwrap();
     std::fs::create_dir_all(home.join("code/app")).unwrap();
     std::fs::write(home.join("notes.txt"), "x").unwrap();
-    match fs_browse("~", true, 10, Some(&home)) {
+    match fs_browse("~", true, 10, usize::MAX, Some(&home)) {
         Response::FsListResult { path, entries, .. } => {
             assert_eq!(path, p(&home));
             assert_eq!(entries.len(), 1);
@@ -679,23 +679,99 @@ fn given_directories_only_should_expand_home_and_refuse_files_and_relative_paths
         }
         other => panic!("unexpected {other:?}"),
     }
-    match fs_browse("~/code", true, 10, Some(&home)) {
+    match fs_browse("~/code", true, 10, usize::MAX, Some(&home)) {
         Response::FsListResult { path, entries, .. } => {
             assert_eq!(path, p(&home.join("code")));
             assert_eq!(entries[0].path, p(&home.join("code/app")));
         }
         other => panic!("unexpected {other:?}"),
     }
-    assert_error(fs_browse("~", true, 10, None), "path_not_allowed");
-    assert_error(fs_browse("code", true, 10, Some(&home)), "path_not_allowed");
     assert_error(
-        fs_browse(&p(&home.join("notes.txt")), true, 10, Some(&home)),
+        fs_browse("~", true, 10, usize::MAX, None),
+        "path_not_allowed",
+    );
+    assert_error(
+        fs_browse("code", true, 10, usize::MAX, Some(&home)),
+        "path_not_allowed",
+    );
+    assert_error(
+        fs_browse(
+            &p(&home.join("notes.txt")),
+            true,
+            10,
+            usize::MAX,
+            Some(&home),
+        ),
         "not_a_directory",
     );
     assert_error(
-        fs_browse(&p(&home.join("missing")), true, 10, Some(&home)),
+        fs_browse(&p(&home.join("missing")), true, 10, usize::MAX, Some(&home)),
         "not_found",
     );
+}
+
+/// Devices that drop their listings and ask again don't stack walks.
+#[tokio::test]
+async fn given_walks_nobody_waits_for_should_keep_their_turns_until_they_end() {
+    use pu_transport::budget::LISTING_BUILDS;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    let room = || crate::parts::Room::now(None, 0).expect("a caller in this process has room");
+    let (end, ended) = mpsc::channel::<()>();
+    let ended = Arc::new(Mutex::new(ended));
+    for _ in 0..LISTING_BUILDS {
+        let (began, begun) = tokio::sync::oneshot::channel();
+        let ended = ended.clone();
+        let walk = tokio::spawn(walking(room(), move || {
+            began.send(()).unwrap();
+            let _ = ended.lock().unwrap().recv();
+        }));
+        begun.await.unwrap();
+        walk.abort();
+        assert!(walk.await.is_err());
+    }
+
+    let wait = Duration::from_millis(200);
+    let next = tokio::time::timeout(wait, walking(room(), || ())).await;
+    assert!(next.is_err(), "it walks beside the others");
+    end.send(()).unwrap();
+    let wait = Duration::from_secs(30);
+    let next = tokio::time::timeout(wait, walking(room(), || ())).await;
+    assert!(next.is_ok(), "the turn never comes back");
+}
+
+/// A peer's listing is as long as its budget lets it be, not refused.
+#[test]
+fn given_a_listing_over_its_most_bytes_should_cut_it_short() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonical().unwrap();
+    for n in 0..50 {
+        std::fs::create_dir(root.join(format!("folder-{n:02}"))).unwrap();
+    }
+    let listings = [
+        fs_list(
+            &p(&root),
+            std::slice::from_ref(&root),
+            true,
+            true,
+            100,
+            4_000,
+        ),
+        fs_browse(&p(&root), true, 100, 4_000, None),
+    ];
+    for listing in listings {
+        let Response::FsListResult {
+            entries, truncated, ..
+        } = listing
+        else {
+            panic!("unexpected {listing:?}");
+        };
+        assert!(truncated);
+        assert!((5..50).contains(&entries.len()), "{}", entries.len());
+        assert!(json_len(&entries) <= 4_001);
+        assert_eq!(entries[0].name, "folder-00");
+    }
 }
 
 #[test]
@@ -704,7 +780,7 @@ fn given_directories_only_over_max_should_truncate() {
     for name in ["a", "b", "c"] {
         std::fs::create_dir(dir.path().join(name)).unwrap();
     }
-    match fs_browse(&p(dir.path()), true, 2, None) {
+    match fs_browse(&p(dir.path()), true, 2, usize::MAX, None) {
         Response::FsListResult {
             entries, truncated, ..
         } => {
@@ -1691,12 +1767,129 @@ async fn given_stdin_and_failing_command_should_pass_input_and_exit_code() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn given_output_over_cap_should_truncate() {
-    let (mut kept, mut cut) = read_capped(&b"abcdef"[..], 4).await;
-    assert_eq!(kept, b"abcd");
-    assert!(cut);
-    (kept, cut) = read_capped(&b"abc"[..], 4).await;
-    assert_eq!(kept, b"abc");
-    assert!(!cut);
+    let parts = Parts::collect();
+    let end = async |output: &'static [u8]| {
+        send_stream(Some(output), DataPart::Stdout, 4, &parts)
+            .await
+            .unwrap()
+    };
+    assert_eq!(end(b"abcdef").await, (b"abcd".to_vec(), true));
+    assert_eq!(end(b"abcd").await, (b"abcd".to_vec(), false));
+    assert_eq!(end(b"abc").await, (b"abc".to_vec(), false));
+}
+
+/// What `request` answers over a connection: how many bytes each batch line
+/// took, and the reply put together from them.
+async fn in_batches(engine: &Engine, request: Request) -> (Vec<usize>, Response) {
+    let (parts, mut batches) = Parts::wire(None);
+    let mut whole = pu_core::protocol::Batches::default();
+    let mut sizes = Vec::new();
+    let principal = crate::principal::Principal::Local;
+    let mut answer = std::pin::pin!(engine.answer_in_parts(&principal, request, &parts));
+    loop {
+        let part = tokio::select! {
+            biased;
+            Some(part) = batches.recv() => part,
+            closing = &mut answer => {
+                return (sizes, whole.take(closing).expect("a closing reply"));
+            }
+        };
+        sizes.push(pu_core::protocol::json_len(&part.response));
+        assert!(whole.take(*part.response).is_none());
+        let _ = part.written.send(());
+    }
+}
+
+/// `n` bytes that differ from place to place.
+fn pattern(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i / 7 % 251) as u8).collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_large_file_should_read_it_in_batches() {
+    let (engine, _tmp, root, _) = setup().await;
+    for (size, chunks) in [
+        (CHUNK_BYTES - 1, 0),
+        (CHUNK_BYTES, 0),
+        (CHUNK_BYTES + 1, 1),
+        (1_000_000, 20),
+    ] {
+        let data = pattern(size);
+        std::fs::write(root.join("large.bin"), &data).unwrap();
+        let request = Request::FsRead {
+            path: path_string(&root.join("large.bin")),
+            max_bytes: FS_READ_MAX_BYTES,
+        };
+        let (sizes, reply) = in_batches(&engine, request).await;
+        assert_eq!(sizes.len(), chunks, "{size} bytes");
+        assert!(sizes.iter().all(|bytes| *bytes < BATCH_BYTES + 100));
+        let Response::FsReadResult {
+            data_base64,
+            truncated: false,
+            ..
+        } = reply
+        else {
+            panic!("unexpected {reply:?}");
+        };
+        assert!(BASE64_STANDARD.decode(data_base64).unwrap() == data);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn given_long_git_output_should_send_it_in_batches() {
+    let (engine, _tmp, root, _) = setup().await;
+    let line = "one line of a long file\n";
+    std::fs::write(root.join("long.txt"), "").unwrap();
+    git(&root, &["add", "long.txt"]);
+    std::fs::write(root.join("long.txt"), line.repeat(20_000)).unwrap();
+    let request = Request::GitExec {
+        cwd: path_string(&root),
+        program: "git".into(),
+        args: ["diff"].map(String::from).to_vec(),
+        stdin_base64: None,
+        timeout_ms: 30_000,
+    };
+    let (sizes, reply) = in_batches(&engine, request).await;
+    let Response::GitExecResult {
+        exit_code: 0,
+        stdout_base64,
+        truncated: false,
+        ..
+    } = reply
+    else {
+        panic!("unexpected {reply:?}");
+    };
+    let output = BASE64_STANDARD.decode(stdout_base64).unwrap();
+    assert_eq!(sizes.len(), output.len() / CHUNK_BYTES);
+    let added = format!("+{line}").repeat(20_000);
+    assert!(output.ends_with(added.as_bytes()));
+}
+
+/// The client's own slowness never times a command out, and a client that
+/// goes away ends it.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn given_a_slow_client_should_not_count_its_time_against_the_limit() {
+    let limit = Duration::from_secs(1);
+    let (parts, mut batches) = Parts::wire(None);
+    let chunk = || Response::DataChunk {
+        part: DataPart::Stdout,
+        data_base64: String::new(),
+    };
+    let client = async {
+        let part = batches.recv().await.unwrap();
+        tokio::time::sleep(limit * 5).await;
+        part.written.send(()).unwrap();
+        // It takes no more.
+        drop(batches.recv().await);
+    };
+    let run = async {
+        parts.send(chunk()).await?;
+        parts.send(chunk()).await
+    };
+    let (done, ()) = tokio::join!(within(limit, &parts, run), client);
+    assert_eq!(done, Some(Err(Gone)));
+    let stuck = within(limit, &parts, std::future::pending::<()>()).await;
+    assert_eq!(stuck, None);
 }
 
 // --- subscribe_fs ---

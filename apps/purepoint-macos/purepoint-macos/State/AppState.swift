@@ -133,7 +133,7 @@ final class AppState {
     var pendingFocusAgentId: String?
 
     #if os(iOS)
-    /// The iPad's mesh membership and its `pu-device/2` session (C45, C46).
+    /// The iPad's mesh membership and its `pu-device/3` session (C45, C46).
     @ObservationIgnored lazy var deviceMesh = TabletMesh()
     #endif
     /// Each workspace root's Files/Changes panel, so a switch shows it from cache (PERF-NAV-3).

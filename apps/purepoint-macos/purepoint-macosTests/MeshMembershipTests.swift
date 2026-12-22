@@ -6,7 +6,7 @@ import XCTest
 private typealias F = MeshEnrollmentFixtures
 
 // The phone's and the tablet's mesh after joining (MESH-PHONE wiring): the stored membership, its
-// key mode, and the lifecycle of its `pu-device/2` session.
+// key mode, and the lifecycle of its `pu-device/3` session.
 
 private nonisolated enum Fixture {
     static let hub = "hub.example.net:7443"

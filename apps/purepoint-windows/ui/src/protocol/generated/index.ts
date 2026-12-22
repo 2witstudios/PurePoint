@@ -46,6 +46,7 @@ export type * from './ContextCategory';
 export type * from './ConversationAccess';
 export type * from './ConversationAction';
 export type * from './Cost';
+export type * from './DataPart';
 export type * from './Decision';
 export type * from './Delivery';
 export type * from './DeliveryState';

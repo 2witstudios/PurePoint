@@ -92,9 +92,6 @@ pub struct MeshLimits {
     /// Inbound sessions per member (default 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_sessions: Option<u32>,
-    /// Requests in flight per member across its sessions (default 32).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub member_in_flight: Option<u32>,
     /// New sessions per minute from one source address, and then from one
     /// member (default 20).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -7,7 +7,7 @@ enum MobileRoute: Hashable { case agent, browser(PhoneBrowserRoute) }
 
 /// App root: the open mesh computer's sidebar is the home screen; its agents and browsers push over
 /// it. Devices opens a computer (C47). The root owns the device's mesh (`DeviceMesh`), which holds the
-/// one `pu-device/2` session and drives the agent model.
+/// one `pu-device/3` session and drives the agent model.
 struct PhoneRootView: View {
     @StateObject private var actions = WorkspaceActions()
     @StateObject private var mesh = DeviceMesh()

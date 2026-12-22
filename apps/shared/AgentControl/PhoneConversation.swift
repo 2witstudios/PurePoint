@@ -397,14 +397,12 @@ final class PhoneConversation: AgentConversationControls {
     }
 
     func fetchAttachment(itemId: String, index: Int) async -> Data? {
-        await AgentChatAttachmentPreview.download { offset in
-            guard access != .off,
-                case let .conversationAttachmentData(chunk)? = try? await answer(
-                    .conversationAttachmentRead(agentId: scope.agent, itemId: itemId, attachmentIndex: index, offset: offset)),
-                access != .off
-            else { return nil }
-            return chunk
-        }
+        guard access != .off,
+            case let .conversationAttachmentData(data)? = try? await answer(
+                .conversationAttachmentRead(agentId: scope.agent, itemId: itemId, attachmentIndex: index, offset: 0)),
+            access != .off, !data.isEmpty
+        else { return nil }
+        return data
     }
 
     func interrupt() { perform(.conversationInterrupt(agentId: scope.agent)) }
@@ -447,16 +445,9 @@ final class PhoneConversation: AgentConversationControls {
             throw AgentControlFailure(message: "\(name) is larger than 20 MB.")
         }
         let file = AgentAttachment(name: AgentAttachment.fittedName(name), data: data)
-        let uploadId = UUID().uuidString.lowercased()
-        var path: String?
-        for chunk in file.chunks {
-            let request = DaemonRequest.attachFile(
-                uploadId: uploadId, name: file.name, offset: chunk.offset, data: chunk.data, done: chunk.done)
-            guard case let .attachFileResult(_, stored) = try await ask(request) else { throw unexpected }
-            guard canAct else { throw readOnly }
-            path = stored
-        }
-        guard let path else { throw AgentControlFailure(message: "The agent's machine did not accept \(name).") }
+        let client = client
+        let path = try await ReplyDeadline.within(replyLimit) { try await file.upload(to: client, onReceive: $0.extend) }
+        guard canAct else { throw readOnly }
         return ConversationAttachment(path: path, mime: mime, name: file.name)
     }
 
@@ -512,7 +503,13 @@ final class PhoneConversation: AgentConversationControls {
     }
 
     private static func answer(_ client: DaemonClient, _ limit: Double, _ request: DaemonRequest) async throws -> DaemonResponse {
-        try await ReplyDeadline.within(limit) { try await client.send(request) }
+        try await ReplyDeadline.within(limit) { deadline in
+            do {
+                return try await client.sendTracked(request, onReceive: deadline.extend)
+            } catch let failure as DaemonSendFailure {
+                throw failure.underlying
+            }
+        }
     }
 
     /// The daemon's answer; its refusal throws.

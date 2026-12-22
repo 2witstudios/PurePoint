@@ -34,12 +34,28 @@ Responses use the same `"type"` field convention. Error responses have `"type": 
 {"type": "error", "code": "AGENT_NOT_FOUND", "message": "no agent with id ag-abc"}
 ```
 
+### Long replies
+
+From protocol 25, a reply that may be long comes as any number of batch lines of about 64 KiB each, then the closing reply they belong to. The daemon builds a batch only once the one before it was taken. A short reply is its closing line alone. A client keeps the batches and puts them into the closing reply:
+
+| Batch | Before | Joined |
+|---|---|---|
+| `{"type": "conversation_items", "agent_id", "start", "items"}` | `conversation`, `conversation_subscribed` | `start` drops the items kept so far. An item sent again replaces its earlier copy. The closing reply's `first_item_id` names the snapshot's first item among the batches, and its own `items` bring them up to its exact `revision`. Without `first_item_id`, its `items` are all there is |
+| `{"type": "inventory_rows", "projects", "agents", "worktrees"}` | `inventory` | the closing reply's own rows come last |
+| `{"type": "data_chunk", "part", "data_base64"}`, `part` one of `data`, `stdout`, `stderr` | `fs_read_result`, `conversation_attachment_data`, `git_exec_result` | the pieces of a part join as base64 text, the closing reply's own last |
+| `{"type": "read_records", "records"}` | `read_result` | the closing reply's own records come last |
+
+An `error` may come in place of the closing reply; the batches before it are then dropped.
+
 ## Error codes
 
 | Code | When |
 |---|---|
 | `PARSE_ERROR` | Malformed JSON request (the connection stays open) |
 | `FRAME_TOO_LARGE` | Request line over 1 MB; the connection is closed right after |
+| `REPLY_TOO_LARGE` | Over the mesh: the reply is more than the machine's memory budget lets one member have at once ([MACH-013](../product/machines.md#session-multiplexing-mach-013)); the message says what was too large and what to ask for instead |
+| `REPLY_DROPPED` | Over the mesh: the request **was carried out**; only its long reply is missing, because this device hasn't read what it asked for before and there was no memory left, or because it is too long. An error is never dropped: its message is cut. Never send the request again by itself: look at what it did |
+| `OPENING_ENDED` | Over the mesh: a terminal or chat this device was opening lost its memory to another it opened, because the device had not read it for 2 s (or nothing of it had moved for 15 s) while its other unread replies used up its budget ([MACH-013](../product/machines.md)). The channel closes after it. Open it again. |
 | `AGENT_NOT_FOUND` | Agent ID does not exist |
 | `WORKTREE_NOT_FOUND` | Worktree ID does not exist |
 | `NOT_FOUND` | Template, agent def, swarm def, or trigger not found |
@@ -415,7 +431,7 @@ Protocol 17 adds, all optional so a protocol 16 snapshot still decodes:
 
 **Request**: `{"type": "conversation_subscribe", "agent_id": "ag-xyz", "limit": 400}` (`limit` is optional and applies to each snapshot sent)
 
-**Response**: `{"type": "conversation_subscribed", "snapshot": {...}}`, then one `{"type": "conversation_update", "agent_id": "ag-xyz", "revision": 12, "event": {...}}` per change. `revision` is the snapshot's revision after the event. A subscriber that falls behind is sent `conversation_subscribed` again with a full snapshot. When the agent is killed the stream ends with `{"type": "error", "code": "CONVERSATION_CLOSED"}`. Any later request on the connection ends the stream.
+**Response**: `{"type": "conversation_subscribed", "snapshot": {...}}`, then one `{"type": "conversation_update", "agent_id": "ag-xyz", "revision": 12, "event": {...}}` per change. `revision` is the snapshot's revision after the event. A subscriber that falls behind is sent the full snapshot again, in batches when it is long ([Long replies](#long-replies)). When the agent is killed the stream ends with `{"type": "error", "code": "CONVERSATION_CLOSED"}`. Any later request on the connection ends the stream.
 
 Events: `thread`, `turn_started`, `turn_acknowledged`, `turn_ended` (`status`, and `error`, `failure`, `retry_at_ms` when it failed), `capabilities`, `item` (insert or replace by `id`), `text_delta` (append to an item's text or output) and `request` (insert or replace; one that is no longer `pending` is removed).
 

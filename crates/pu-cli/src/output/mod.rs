@@ -103,7 +103,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 crate::commands::push::test_line(result, reason.as_deref())
             );
         }
-        Response::Conversation { snapshot } | Response::ConversationSubscribed { snapshot } => {
+        Response::Conversation { snapshot, .. }
+        | Response::ConversationSubscribed { snapshot, .. } => {
             conversation::print_snapshot(snapshot);
         }
         Response::ConversationUpdate { .. } | Response::ConversationUpdates { .. } => {}
@@ -579,6 +580,10 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::FsStatResult { .. }
         | Response::FsReadResult { .. }
         | Response::ConversationAttachmentData { .. }
+        | Response::ConversationItems { .. }
+        | Response::DataChunk { .. }
+        | Response::InventoryRows { .. }
+        | Response::ReadRecords { .. }
         | Response::ConversationActionResult { .. }
         | Response::ConversationReviewSources { .. }
         | Response::FsWriteResult { .. }

@@ -2,7 +2,7 @@
 //!
 //! - Every member whose policy names a hub, other than the hub itself,
 //!   keeps one outbound link: a mutually authenticated TLS 1.3 session,
-//!   ALPN `pu-hub/1`, SNI the hub's own name, carrying the MACH-013 mux.
+//!   ALPN `pu-hub/2`, SNI the hub's own name, carrying the MACH-013 mux.
 //!   Its one channel is control (ruling 1: the link carries no
 //!   operations), with JSON lines: the `hub_hello` each way, then
 //!   presence, policy and dial-back messages.
@@ -25,7 +25,8 @@ use std::time::Duration;
 use pu_core::mesh::policy::Envelope;
 use pu_core::mesh::root::{MemberCert, MemberKind};
 use pu_core::protocol::PresenceEntry;
-use pu_transport::mux::{self, ClientConfig, MuxClient, OpenRefusal, ServerConfig, frame};
+use pu_transport::budget::{Charge, Member};
+use pu_transport::mux::{self, ChannelAccount, ClientConfig, MuxClient, MuxReader, MuxStream};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::mpsc;
@@ -107,7 +108,7 @@ pub enum Control {
 }
 
 impl Control {
-    fn hello(identity: &super::Identity) -> Self {
+    pub(super) fn hello(identity: &super::Identity) -> Self {
         let hello = Hello::ours(identity);
         Self::HubHello {
             versions: hello.versions,
@@ -443,6 +444,8 @@ pub const LOOKUP_DEADLINE: Duration = Duration::from_secs(2);
 const SETUP_DEADLINE: Duration = Duration::from_secs(10);
 /// The longest control line on a link: a presence list of 256 members.
 const LINE_LIMIT: u64 = 1024 * 1024;
+/// What of a line is read before its memory is asked for.
+const SHORT_LINE: usize = 8 * 1024;
 
 /// An established link, its hello done.
 struct Opened {
@@ -450,7 +453,7 @@ struct Opened {
     hub: MemberCert,
     key: SpliceKey,
     address: SocketAddr,
-    lines: mpsc::Receiver<String>,
+    lines: mpsc::Receiver<Line>,
     write: pu_transport::mux::MuxWriter,
     /// Where the hub's policy stands, from its hello.
     hub_policy: Standing,
@@ -481,11 +484,11 @@ async fn open(
     let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(name, tcp)
         .await
-        .map_err(|e| unreachable(&e))?;
+        .map_err(|e| super::route::classify(&address.to_string(), &e))?;
     if tls.get_ref().1.alpn_protocol() != Some(super::ALPN_HUB) {
         return Err(PeerError::new(
             PEER_VERSION,
-            "the hub did not select pu-hub/1",
+            "the hub did not select pu-hub/2",
         ));
     }
     let cert = super::verify::peer_member(
@@ -503,12 +506,16 @@ async fn open(
     engine.admit_peer(&cert).map_err(super::route::refusal)?;
     let key = exported::<rustls::client::ClientConnectionData>(tls.get_ref().1)?;
     let (read, write) = tokio::io::split(tls);
-    let mux = MuxClient::handshake(read, write, ClientConfig::default())
-        .await
-        .map_err(|e| unreachable(&e))?;
+    let mux = MuxClient::handshake(
+        read,
+        write,
+        ClientConfig::new(Member::standalone(super::CONTROL_BUDGET)),
+    )
+    .await
+    .map_err(|e| unreachable(&e))?;
     let setup = async {
         let (read, mut write) = mux.open().await.map_err(|e| unreachable(&e))?;
-        let mut lines = read_lines(read);
+        let mut lines = control_lines(BufReader::new(read));
         let ours = Control::hello(identity);
         write_json(&mut write, &ours)
             .await
@@ -539,37 +546,89 @@ async fn open(
     }
 }
 
-/// Read control lines off `read` in a task of their own, so a line is
+/// One control line, charged to the sender's budget until it is dropped.
+pub(crate) struct Line {
+    text: String,
+    _charge: Option<Charge>,
+}
+
+impl std::ops::Deref for Line {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Debug for Line {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.text.fmt(f)
+    }
+}
+
+/// The lines of a control channel, each charged to the channel's budget from
+/// before it is held until it is dropped: a sender whose lines aren't handled
+/// yet waits.
+pub(super) fn control_lines(read: BufReader<MuxReader>) -> mpsc::Receiver<Line> {
+    let account = read.get_ref().account();
+    read_lines(read, Some(account))
+}
+
+/// The lines of `read`, read in a task of their own so that a partial line is
 /// never lost to another `select!` branch winning mid-line (P4 gate). The
 /// channel closes at the end of the stream, on an error, or on a line over
 /// [`LINE_LIMIT`].
-pub(super) fn read_lines<R: AsyncRead + Unpin + Send + 'static>(read: R) -> mpsc::Receiver<String> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+pub(super) fn read_lines<R: AsyncRead + Unpin + Send + 'static>(
+    mut read: BufReader<R>,
+    account: Option<ChannelAccount>,
+) -> mpsc::Receiver<Line> {
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(async move {
-        let mut read = BufReader::new(read);
         loop {
-            let mut line = Vec::new();
-            let mut limited = (&mut read).take(LINE_LIMIT);
-            let read = tokio::select! {
-                read = limited.read_until(b'\n', &mut line) => read,
+            let line = tokio::select! {
+                line = read_line(&mut read, account.as_ref()) => line,
                 // Nobody is listening: let go of the stream.
                 () = tx.closed() => return,
             };
-            match read {
-                Ok(0) | Err(_) => return,
-                Ok(_) if line.last() != Some(&b'\n') => return,
-                Ok(_) => {}
-            }
-            let Ok(line) = String::from_utf8(line) else {
-                return;
-            };
+            let Some(line) = line else { return };
             if tx.send(line).await.is_err() {
                 return;
             }
         }
     });
     rx
+}
+
+/// The next line, or `None` when there are no more. One over [`SHORT_LINE`]
+/// waits for its memory before the rest of it is read.
+async fn read_line<R: AsyncRead + Unpin>(
+    read: &mut BufReader<R>,
+    account: Option<&ChannelAccount>,
+) -> Option<Line> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    let mut line = Vec::new();
+    let short = SHORT_LINE as u64;
+    read.take(short).read_until(b'\n', &mut line).await.ok()?;
+    let mut charge = None;
+    if line.len() == SHORT_LINE && !line.ends_with(b"\n") {
+        let place = match account {
+            Some(account) => Some(account.clone().reserve_line(LINE_LIMIT as usize).await),
+            None => None,
+        };
+        let mut rest = read.take(LINE_LIMIT - short);
+        rest.read_until(b'\n', &mut line).await.ok()?;
+        charge = place.map(|place| place.read(line.len()));
+    } else if let Some(account) = account {
+        charge = Some(account.reserve(line.len()).await);
+    }
+    // The end of the stream, one cut short, or one over the limit.
+    if !line.ends_with(b"\n") {
+        return None;
+    }
+    Some(Line {
+        text: String::from_utf8(line).ok()?,
+        _charge: charge,
+    })
 }
 
 /// How long until a certificate expiring at `expires_at` (unix seconds).
@@ -639,7 +698,7 @@ async fn serve_member(
             line = lines.recv() => {
                 let Some(line) = line else { break };
                 let Ok(control) = serde_json::from_str::<Control>(line.trim()) else {
-                    tracing::debug!(%line, "an unknown control line from the hub");
+                    tracing::debug!(line = &*line, "an unknown control line from the hub");
                     continue;
                 };
                 if let Control::NotTheHub { .. } = control {
@@ -815,7 +874,7 @@ impl std::fmt::Display for Exchange {
 /// The control lines a refusal reads after the hello (ruling 13).
 const REFUSAL_LINES: usize = 3;
 
-/// Refuse a `pu-hub/1` link on a computer whose policy doesn't name it the
+/// Refuse a `pu-hub/2` link on a computer whose policy doesn't name it the
 /// hub (ruling 13, MESH-ISSUE.48), after one policy exchange: the hello,
 /// `not_the_hub`, then whichever side holds the newer policy hands it to
 /// the other, checked by C19 like any policy from a link. So a new hub
@@ -836,22 +895,11 @@ where
         return Exchange::None;
     };
     let (read, write) = tokio::io::split(tls);
-    let (control_end, mux_end) = tokio::io::duplex(64 * 1024);
-    let mut mux_end = Some(mux_end);
-    let connect = move || {
-        let result = match mux_end.take() {
-            Some(end) => Ok(end),
-            None => Err(std::io::Error::other(OpenRefusal {
-                reason: frame::REASON_OTHER,
-                message: "not the hub (C35)".into(),
-            })),
-        };
-        std::future::ready(result)
-    };
-    let serve = mux::serve(read, write, connect, ServerConfig::default());
+    let (accept, control) = super::only_channel("not the hub (C35)".into());
+    let serve = mux::serve(read, write, accept, super::control_config());
     let exchange = tokio::time::timeout(
         HELLO_DEADLINE,
-        refusal_control(&engine, &identity, control_end, &cert),
+        refusal_control(&engine, &identity, control, &cert),
     );
     tokio::pin!(serve, exchange);
     tokio::select! {
@@ -866,11 +914,16 @@ where
 async fn refusal_control(
     engine: &Arc<Engine>,
     identity: &super::Identity,
-    stream: tokio::io::DuplexStream,
+    control: impl Future<Output = Option<MuxStream>>,
     cert: &MemberCert,
 ) -> Exchange {
-    let (read, mut write) = tokio::io::split(stream);
-    let mut lines = read_lines(read);
+    let Some(control) = control.await else {
+        return Exchange::None;
+    };
+    // An admitted member's: its policy may be longer than a window.
+    control.reader.prove();
+    let mut write = control.writer;
+    let mut lines = control_lines(BufReader::new(control.reader));
     let Some(line) = lines.recv().await else {
         return Exchange::None;
     };
@@ -1169,7 +1222,7 @@ pub fn dialable(addresses: &[String], mesh_port: u16) -> Vec<SocketAddr> {
 }
 
 /// Serve one member's link on the hub, on an accepted TLS session whose
-/// ALPN is `pu-hub/1` and whose peer is admitted.
+/// ALPN is `pu-hub/2` and whose peer is admitted.
 pub async fn serve_hub<S>(
     engine: Arc<Engine>,
     tls: S,
@@ -1183,23 +1236,12 @@ pub async fn serve_hub<S>(
         return;
     };
     let (read, write) = tokio::io::split(tls);
-    let (control_end, mux_end) = tokio::io::duplex(64 * 1024);
-    let mut mux_end = Some(mux_end);
-    let connect = move || {
-        let result = match mux_end.take() {
-            Some(end) => Ok(end),
-            None => Err(std::io::Error::other(OpenRefusal {
-                reason: frame::REASON_OTHER,
-                message: "a link carries control only (C35)".into(),
-            })),
-        };
-        std::future::ready(result)
-    };
-    let serve = mux::serve(read, write, connect, ServerConfig::default());
+    let (accept, control) = super::only_channel("a link carries control only (C35)".into());
+    let serve = mux::serve(read, write, accept, super::control_config());
     let control = serve_hub_control(
         engine.clone(),
         identity,
-        control_end,
+        control,
         key,
         cert.clone(),
         address,
@@ -1214,13 +1256,18 @@ pub async fn serve_hub<S>(
 async fn serve_hub_control(
     engine: Arc<Engine>,
     identity: super::Identity,
-    stream: tokio::io::DuplexStream,
+    control: impl Future<Output = Option<MuxStream>>,
     key: SpliceKey,
     cert: MemberCert,
     address: SocketAddr,
 ) {
-    let (read, mut write) = tokio::io::split(stream);
-    let mut lines = read_lines(read);
+    let Ok(Some(control)) = tokio::time::timeout(HELLO_DEADLINE, control).await else {
+        return;
+    };
+    // An admitted member's: its lines may be longer than a window.
+    control.reader.prove();
+    let mut write = control.writer;
+    let mut lines = control_lines(BufReader::new(control.reader));
     let Ok(Some(line)) = tokio::time::timeout(HELLO_DEADLINE, lines.recv()).await else {
         return;
     };
@@ -1244,7 +1291,7 @@ async fn serve_hub_control(
     hub_self(&engine, links);
     let member = cert.member_id.clone();
     engine.mesh_audit(format!(
-        "session=- event=link peer={} address={} alpn=pu-hub/1 outcome=ok",
+        "session=- event=link peer={} address={} alpn=pu-hub/2 outcome=ok",
         super::ingress::field(&member),
         super::ingress::field(&address.to_string()),
     ));

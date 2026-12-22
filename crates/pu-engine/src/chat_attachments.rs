@@ -12,7 +12,7 @@ use crate::chat::ChatError;
 
 // The same bound as AttachFile, also across all parts in a single message.
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
-const CHUNK_BYTES: u64 = 128 * 1024;
+const CHUNK_BYTES: u64 = pu_core::protocol::CHUNK_BYTES as u64;
 pub(crate) const CACHE_DIR: &str = ".conversation";
 
 pub(crate) fn prepare(

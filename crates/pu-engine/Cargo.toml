@@ -82,6 +82,10 @@ windows-sys = { version = "0.101", features = [
 name = "pu-engine"
 path = "src/main.rs"
 
+[[bench]]
+name = "mesh_streams"
+harness = false
+
 [dev-dependencies]
 # This crate's integration tests (tests/*.rs) embed an Engine too.
 pu-engine = { path = ".", features = ["test-support"] }

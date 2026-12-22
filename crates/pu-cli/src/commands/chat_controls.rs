@@ -24,7 +24,7 @@ async fn snapshot(socket: &Path, agent_id: &str, json: bool) -> Result<Snapshot,
     )
     .await?
     {
-        Response::Conversation { snapshot } => Ok(*snapshot),
+        Response::Conversation { snapshot, .. } => Ok(*snapshot),
         other => Err(CliError::Other(format!("unexpected response: {other:?}"))),
     }
 }

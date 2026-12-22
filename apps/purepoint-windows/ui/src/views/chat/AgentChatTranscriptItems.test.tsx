@@ -230,7 +230,7 @@ describe('generated images', () => {
       ],
       (request) =>
         request.type === 'conversation_attachment_read'
-          ? { type: 'conversation_attachment_data', data_base64: btoa('png'), done: true }
+          ? { type: 'conversation_attachment_data', data_base64: btoa('png') }
           : undefined,
     );
     const button = await screen.findByRole('button', {

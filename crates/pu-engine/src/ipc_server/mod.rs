@@ -4,9 +4,13 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, Semaphore};
 
+use pu_transport::budget::Opening;
 use pu_transport::{Endpoint, Listener, PeerIdentity, Stream};
 
 const MAX_MESSAGE_SIZE: u64 = 1024 * 1024; // 1MB
+/// The part of a line that needs no memory set aside: it is in what every
+/// channel is charged ([`pu_transport::mux::CHANNEL_COST`]).
+const SHORT_LINE: usize = 8 * 1024;
 /// The app holds a status and a workspace stream per open project plus one attach
 /// stream per terminal pane, all for as long as they are open, so this must sit
 /// well above what a busy session uses.
@@ -20,6 +24,7 @@ const FIRST_LINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 const OPEN_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 use crate::engine::Engine;
+use crate::parts::{Part, Parts};
 use crate::principal::Principal;
 use pu_core::protocol::{Request, Response};
 
@@ -56,8 +61,13 @@ enum StreamMode {
     Status(String),
     Conversation(String, Option<usize>),
     Projects,
-    Fs { root: String, recursive: bool },
+    Fs {
+        root: String,
+        recursive: bool,
+    },
     Browser(String),
+    /// An upload with more chunks to come, by upload ID.
+    Upload(String),
 }
 
 impl StreamMode {
@@ -79,6 +89,11 @@ impl StreamMode {
                 recursive: *recursive,
             },
             Request::BrowserAttach { project_root, .. } => Self::Browser(project_root.clone()),
+            Request::AttachFile {
+                upload_id,
+                done: false,
+                ..
+            } => Self::Upload(upload_id.clone()),
             _ => Self::None,
         }
     }
@@ -99,9 +114,24 @@ enum Frame {
 /// branch resumes where it stopped instead of losing bytes. The size limit
 /// is applied to raw bytes before UTF-8 decoding, and invalid UTF-8 in a
 /// complete line is an `InvalidData` error.
+///
+/// A peer's line longer than [`SHORT_LINE`] waits for its memory in the
+/// member's budget before the rest is read. What it turns out not to take is
+/// given back at once, the rest when the next line is asked for.
 async fn read_frame(reader: &mut IpcReader, pending: &mut Vec<u8>) -> std::io::Result<Frame> {
-    let budget = MAX_MESSAGE_SIZE.saturating_sub(pending.len() as u64);
-    reader.take(budget).read_until(b'\n', pending).await?;
+    if pending.is_empty() {
+        reader.get_mut().release_line();
+    }
+    if pending.len() < SHORT_LINE {
+        let short = (SHORT_LINE - pending.len()) as u64;
+        reader.take(short).read_until(b'\n', pending).await?;
+    }
+    if pending.len() >= SHORT_LINE && !pending.ends_with(b"\n") {
+        reader.get_mut().line_room(MAX_MESSAGE_SIZE as usize).await;
+        let budget = MAX_MESSAGE_SIZE.saturating_sub(pending.len() as u64);
+        reader.take(budget).read_until(b'\n', pending).await?;
+        reader.get_mut().line_read(pending.len());
+    }
     // Without a newline, read_until stopped at the size limit or at EOF.
     if !pending.ends_with(b"\n") && pending.len() as u64 >= MAX_MESSAGE_SIZE {
         return Ok(Frame::TooLarge);
@@ -127,6 +157,16 @@ async fn reject_frame_too_large(writer: &mut IpcWriter) {
         detail: None,
     };
     let _ = write_response(writer, &resp).await;
+}
+
+/// Commands for an app that subscribed to a workspace.
+type WorkspaceRequests = tokio::sync::mpsc::Receiver<crate::engine::WorkspaceRequest>;
+
+/// How far a request got before its stream, if it has one.
+enum Answered {
+    /// It is over; whether the connection goes on to its next request.
+    Done(bool),
+    Stream(StreamMode, Box<Response>, Option<WorkspaceRequests>),
 }
 
 /// What one peer request channel carried, for the audit (C26): the request,
@@ -339,13 +379,12 @@ impl IpcServer {
     /// cancels the request as a local hang-up does. Returns what the audit
     /// records.
     pub(crate) async fn serve_peer_channel(
-        stream: tokio::io::DuplexStream,
+        stream: pu_transport::mux::MuxStream,
         engine: Arc<Engine>,
         principal: Principal,
     ) -> PeerExchange {
-        let (read, write) = tokio::io::split(stream);
-        let mut reader = BufReader::new(conn::ConnReader::peer(read));
-        let mut writer = conn::ConnWriter::peer(write);
+        let mut reader = BufReader::new(conn::ConnReader::peer(stream.reader));
+        let mut writer = conn::ConnWriter::peer(stream.writer);
         let mut pending = Vec::new();
         // A peer can never shut the daemon down (an admin request), so
         // nothing listens here.
@@ -430,6 +469,7 @@ impl IpcServer {
                 let device = Principal::Peer(device);
                 // A grant check is the device's own (ruling 25); anything else
                 // runs as the device, checked for the relaying computer too.
+                let parts = Parts::wire(writer.account()).0;
                 let answer = match &request {
                     Some(Request::CheckGrant {
                         op,
@@ -441,12 +481,13 @@ impl IpcServer {
                     // Its grants here, once (C2.1): a subscription is served
                     // only on the device's own session.
                     Some(Request::DeviceGrants { subscribe: false }) => {
-                        Some(engine.device_grants_report(&device))
+                        let report = || async { engine.device_grants_report(&device) };
+                        Some(parts.again(0, report).await.unwrap_or_else(Response::from))
                     }
                     _ => None,
                 };
                 if let Some(answer) = answer {
-                    let _ = write_response(&mut writer, &answer).await;
+                    let _ = write_end(&mut writer, &parts, &answer).await;
                     let _ = writer.shutdown().await;
                     return PeerExchange {
                         request,
@@ -514,6 +555,33 @@ impl IpcServer {
         shutdown: &Notify,
         principal: &Principal,
     ) -> bool {
+        // Each in memory of its own, held only as long as it runs: most
+        // channels wait for a request, or stream.
+        let answered = Box::pin(Self::answer(
+            line, reader, pending, writer, engine, shutdown, principal,
+        ))
+        .await;
+        match answered {
+            Answered::Done(more) => more,
+            Answered::Stream(mode, response, workspace) => {
+                Self::stream(
+                    mode, *response, workspace, reader, pending, writer, engine, principal,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Answer a request, up to the start of the stream it asks for.
+    async fn answer(
+        line: &str,
+        reader: &mut IpcReader,
+        pending: &mut Vec<u8>,
+        writer: &mut IpcWriter,
+        engine: &Arc<Engine>,
+        shutdown: &Notify,
+        principal: &Principal,
+    ) -> Answered {
         let mut request: Request = match serde_json::from_str(line.trim()) {
             Ok(r) => r,
             Err(e) => {
@@ -522,7 +590,7 @@ impl IpcServer {
                     message: e.to_string(),
                     detail: None,
                 };
-                return write_response(writer, &resp).await.is_ok();
+                return Answered::Done(write_response(writer, &resp).await.is_ok());
             }
         };
 
@@ -531,10 +599,11 @@ impl IpcServer {
         // subscriptions), and an admin request a principal may not call must neither
         // shut the daemon down nor open a stream.
         if let Err(refusal) = engine.authorize_request(principal, &request).await {
-            return write_response(writer, &refusal).await.is_ok();
+            return Answered::Done(write_response(writer, &refusal).await.is_ok());
         }
+        reader.get_ref().prove();
         if let Err(response) = engine.prepare_request(&mut request).await {
-            return write_response(writer, &response).await.is_ok();
+            return Answered::Done(write_response(writer, &response).await.is_ok());
         }
         // A device's attach client ID is its own (C2.1), before the stream
         // reads it.
@@ -544,29 +613,44 @@ impl IpcServer {
             request: call,
         } = &request
         {
-            return relay::handle_peer_call(reader, pending, writer, engine, member, call).await;
+            return Answered::Done(
+                Box::pin(relay::handle_peer_call(
+                    reader, pending, writer, engine, member, call,
+                ))
+                .await,
+            );
         }
         if matches!(request, Request::SubscribeMesh) {
-            return streams::handle_mesh_stream(reader, pending, writer, engine).await;
+            return Answered::Done(
+                Box::pin(streams::handle_mesh_stream(reader, pending, writer, engine)).await,
+            );
         }
         if matches!(request, Request::SubscribeMachineStats) {
-            return streams::handle_machine_stats_stream(reader, pending, writer, engine).await;
+            return Answered::Done(
+                Box::pin(streams::handle_machine_stats_stream(
+                    reader, pending, writer, engine,
+                ))
+                .await,
+            );
         }
         // The hub's project mirror (MESH-MIRROR): a bundle out, or one in.
         if matches!(request, Request::MirrorFetch { .. }) {
-            return engine
-                .serve_mirror_fetch(writer, &request, &principal.launched_by())
-                .await
-                .is_ok();
+            let by = principal.launched_by();
+            return Answered::Done(
+                Box::pin(engine.serve_mirror_fetch(writer, &request, &by))
+                    .await
+                    .is_ok(),
+            );
         }
         if matches!(request, Request::MirrorPush { .. }) {
             if !pending.is_empty() {
-                return false;
+                return Answered::Done(false);
             }
-            return engine
-                .serve_mirror_push(reader, writer, &request)
-                .await
-                .is_ok();
+            return Answered::Done(
+                Box::pin(engine.serve_mirror_push(reader, writer, &request))
+                    .await
+                    .is_ok(),
+            );
         }
         if let Request::CloneProject {
             request_id,
@@ -574,10 +658,12 @@ impl IpcServer {
             dest_dir,
         } = &request
         {
-            return streams::handle_clone_stream(
-                reader, pending, writer, engine, principal, request_id, remote_url, dest_dir,
-            )
-            .await;
+            return Answered::Done(
+                Box::pin(streams::handle_clone_stream(
+                    reader, pending, writer, engine, principal, request_id, remote_url, dest_dir,
+                ))
+                .await,
+            );
         }
         let is_shutdown = matches!(request, Request::Shutdown);
         let stream_mode = StreamMode::from_request(&request);
@@ -599,16 +685,28 @@ impl IpcServer {
             }
         );
         if cancel_on_disconnect && operation_disconnected(reader) {
-            return false;
+            return Answered::Done(false);
         }
+        // What a long reply holds until its end is written.
+        let (parts, mut batches) = Parts::wire(writer.account());
+        // Boxed, or a request that waits for room holds this twice over.
+        let reply = Box::pin(engine.answer_in_parts(principal, request, &parts));
         let response = if cancel_on_disconnect {
             tokio::select! {
                 biased;
-                _ = reader.read_u8() => return false,
-                response = engine.handle_prepared_request_as(principal, request) => response,
+                _ = reader.read_u8() => return Answered::Done(false),
+                response = write_batches(writer, &parts, &mut batches, reply) => response,
             }
         } else {
-            engine.handle_prepared_request_as(principal, request).await
+            write_batches(writer, &parts, &mut batches, reply).await
+        };
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                drop(parts);
+                end_opening(writer, &error).await;
+                return Answered::Done(false);
+            }
         };
         // Listen before acknowledging, so a command sent right after the ack reaches this app.
         let workspace_rx = match (&stream_mode, &response) {
@@ -628,15 +726,16 @@ impl IpcServer {
         ) {
             Ok(())
         } else if opened_browser_in.is_some() {
-            match tokio::time::timeout(OPEN_REPLY_TIMEOUT, write_response(writer, &response)).await
-            {
-                Ok(written) => written.map_err(|_| ()),
-                Err(_) => Err(()),
+            let write = write_end(writer, &parts, &response);
+            match tokio::time::timeout(OPEN_REPLY_TIMEOUT, write).await {
+                Ok(written) => written,
+                Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
             }
         } else {
-            write_response(writer, &response).await.map_err(|_| ())
+            write_end(writer, &parts, &response).await
         };
-        if written.is_err() {
+        drop(parts);
+        if let Err(error) = written {
             // A reused tab was open before this request; it stays.
             if let (Some(root), Response::BrowserTab { tab, reused: false }) =
                 (&opened_browser_in, &response)
@@ -652,28 +751,46 @@ impl IpcServer {
             if is_shutdown {
                 shutdown.notify_one();
             }
-            return false;
+            drop(response);
+            end_opening(writer, &error).await;
+            return Answered::Done(false);
         }
 
         if is_shutdown {
             shutdown.notify_one();
-            return false;
+            return Answered::Done(false);
         }
 
+        Answered::Stream(stream_mode, Box::new(response), workspace_rx)
+    }
+
+    /// Serve the stream an answered request asked for, if any. Returns
+    /// whether the connection goes on to its next request.
+    #[allow(clippy::too_many_arguments)]
+    async fn stream(
+        stream_mode: StreamMode,
+        response: Response,
+        workspace_rx: Option<WorkspaceRequests>,
+        reader: &mut IpcReader,
+        pending: &mut Vec<u8>,
+        writer: &mut IpcWriter,
+        engine: &Arc<Engine>,
+        principal: &Principal,
+    ) -> bool {
         match stream_mode {
             StreamMode::Attach(agent_id, replay, client_id) => {
                 if !matches!(response, Response::AttachReady { .. }) {
                     let _ = write_response(writer, &response).await;
                     return false;
                 }
-                return streams::handle_attach_stream(
+                return Box::pin(streams::handle_attach_stream(
                     reader, pending, writer, engine, principal, &agent_id, replay, client_id,
-                )
+                ))
                 .await;
             }
             StreamMode::Workspace(project_root) => {
                 if let Some(rx) = workspace_rx {
-                    return streams::handle_workspace_stream(
+                    return Box::pin(streams::handle_workspace_stream(
                         reader,
                         pending,
                         writer,
@@ -681,36 +798,39 @@ impl IpcServer {
                         principal,
                         &project_root,
                         rx,
-                    )
+                    ))
                     .await;
                 }
             }
             StreamMode::Status(project_root) => {
                 if matches!(response, Response::StatusSubscribed) {
-                    return streams::handle_status_stream(
+                    return Box::pin(streams::handle_status_stream(
                         reader,
                         pending,
                         writer,
                         engine,
                         &project_root,
-                    )
+                    ))
                     .await;
                 }
             }
             StreamMode::Conversation(agent_id, limit) => {
                 // The stream writes its own first frame, taken under the same
                 // lock as its subscription, so no change falls between them.
-                if !matches!(response, Response::Conversation { .. }) {
+                if !matches!(response, Response::Ok) {
                     return write_response(writer, &response).await.is_ok();
                 }
-                return streams::handle_conversation_stream(
+                return Box::pin(streams::handle_conversation_stream(
                     reader, pending, writer, engine, &agent_id, limit,
-                )
+                ))
                 .await;
             }
             StreamMode::Projects => {
                 if matches!(response, Response::ProjectsSubscribed) {
-                    return streams::handle_projects_stream(reader, pending, writer, engine).await;
+                    return Box::pin(streams::handle_projects_stream(
+                        reader, pending, writer, engine,
+                    ))
+                    .await;
                 }
             }
             StreamMode::Fs { root, recursive } => {
@@ -718,14 +838,16 @@ impl IpcServer {
                     // A watch stream never returns to request mode: if the
                     // watcher fails after `FsSubscribed`, closing the
                     // connection is the client's unambiguous resubscribe signal.
-                    streams::handle_fs_stream(reader, pending, writer, engine, &root, recursive)
-                        .await;
+                    Box::pin(streams::handle_fs_stream(
+                        reader, pending, writer, engine, &root, recursive,
+                    ))
+                    .await;
                     return false;
                 }
             }
             StreamMode::Browser(project_root) => {
                 if let Response::BrowserAttached { tab } = &response {
-                    return streams::handle_browser_stream(
+                    return Box::pin(streams::handle_browser_stream(
                         reader,
                         pending,
                         writer,
@@ -733,7 +855,15 @@ impl IpcServer {
                         principal,
                         &project_root,
                         &tab.tab_id,
-                    )
+                    ))
+                    .await;
+                }
+            }
+            StreamMode::Upload(upload_id) => {
+                if matches!(response, Response::AttachFileResult { .. }) {
+                    return Box::pin(streams::handle_upload_stream(
+                        reader, pending, writer, engine, principal, &upload_id,
+                    ))
                     .await;
                 }
             }
@@ -783,9 +913,110 @@ fn reject_busy(stream: Stream) {
     }
 }
 
+/// Write one reply. A peer's long one has its memory set aside in the
+/// member's budget, for itself and for its line, before the line is built.
 async fn write_response(writer: &mut IpcWriter, response: &Response) -> std::io::Result<()> {
+    let _room = match writer.account() {
+        Some(account) => match pu_core::protocol::json_len(response) {
+            ..SHORT_LINE => None,
+            bytes if 2 * bytes > account.largest() => {
+                let too_large = crate::parts::TooLarge {
+                    bytes: 2 * bytes,
+                    most: account.largest(),
+                };
+                return write_covered(writer, &too_large.into()).await;
+            }
+            bytes => Some(account.reserve(2 * bytes).await),
+        },
+        None => None,
+    };
+    write_covered(writer, response).await
+}
+
+/// Write one line whose memory `parts` already set aside: a batch, or the end
+/// of a reply that came in batches.
+async fn write_covered(writer: &mut IpcWriter, response: &Response) -> std::io::Result<()> {
+    writer.write_all(&line_of(response)?).await
+}
+
+/// Write a reply's end.
+async fn write_end(
+    writer: &mut IpcWriter,
+    parts: &Parts,
+    response: &Response,
+) -> std::io::Result<()> {
+    if parts.holds_room() {
+        let opening = parts.opening();
+        unless_ended(opening.as_deref(), write_covered(writer, response)).await
+    } else {
+        write_response(writer, response).await
+    }
+}
+
+/// Run `write`, unless its `opening` loses its place meanwhile: then it is
+/// dropped with all it holds, and the error is one [`end_opening`] knows.
+async fn unless_ended<T>(
+    opening: Option<&Opening>,
+    write: impl Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    let ended = async {
+        match opening {
+            Some(opening) => opening.ended().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        written = write => written,
+        () = ended => Err(std::io::ErrorKind::ResourceBusy.into()),
+    }
+}
+
+/// A write failed. If that is because an opening lost its place, say so on a
+/// line of its own, for when the client reads again. Call it once nothing of
+/// the opening is held any more; the connection ends after it.
+async fn end_opening(writer: &mut IpcWriter, error: &std::io::Error) {
+    if error.kind() != std::io::ErrorKind::ResourceBusy
+        || !writer.at_line_start() && writer.write_all(b"\n").await.is_err()
+    {
+        return;
+    }
+    let _ = write_response(writer, &crate::parts::opening_ended()).await;
+}
+
+fn line_of(response: &Response) -> std::io::Result<Vec<u8>> {
     let mut json = serde_json::to_vec(response)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     json.push(b'\n');
-    writer.write_all(&json).await
+    // It doubled as it grew, and waits for a client that may be slow.
+    json.shrink_to_fit();
+    Ok(json)
+}
+
+/// Run `reply` to its end, writing each batch it sends. A client that went
+/// away ends the reply too; the error is the write's.
+async fn write_batches<T>(
+    writer: &mut IpcWriter,
+    parts: &Parts,
+    batches: &mut tokio::sync::mpsc::Receiver<Part>,
+    reply: impl Future<Output = T>,
+) -> std::io::Result<T> {
+    let mut reply = std::pin::pin!(reply);
+    loop {
+        let part = tokio::select! {
+            biased;
+            Some(part) = batches.recv() => part,
+            done = &mut reply => return Ok(done),
+        };
+        let opening = parts.opening();
+        let write = write_covered(writer, &part.response);
+        if let Err(error) = unless_ended(opening.as_deref(), write).await {
+            // The reply sees this and winds up what it was doing.
+            batches.close();
+            drop((part, opening));
+            reply.await;
+            return Err(error);
+        }
+        let _ = part.written.send(());
+    }
 }

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use pu_core::protocol::{Request, Response};
 
+use super::{BufReader, ClientConfig, Member, MuxClient, control_lines, mux};
 use crate::mesh::edge::{Limits, ListenConfig, Listener};
 use crate::test_helpers::MeshComputer;
 
@@ -834,7 +835,6 @@ async fn given_32_concurrent_splices_should_keep_the_hubs_status_within_c15() {
     let roomy = Limits {
         sessions: 128,
         member_sessions: 64,
-        member_in_flight: 128,
         new_per_minute: 1000,
         ..Limits::default()
     };
@@ -1530,4 +1530,60 @@ async fn given_an_admin_behind_the_hub_should_sign_v017_grants_only_once_caught_
     };
     assert!(policy.grants.contains(&upgraded), "{:?}", policy.grants);
     assert!(b.store.conflict().unwrap().is_none());
+}
+
+/// V7: control lines that aren't handled yet are charged to their sender,
+/// so a flood of policies waits on the sender's side instead of filling the
+/// daemon's memory. Nothing is lost: every line comes, in order.
+#[tokio::test]
+async fn given_a_flood_of_long_control_lines_should_hold_no_more_than_the_budget() {
+    use pu_transport::mux::{MuxStream, ServerConfig};
+    fn line_of(n: usize) -> String {
+        format!("{n} {}\n", "x".repeat(700 * 1024))
+    }
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let (accept, control) = super::super::only_channel("one only".into());
+    let budget = Member::standalone(super::super::CONTROL_BUDGET);
+    let config = ServerConfig::new(budget.clone());
+    let (read, write) = tokio::io::split(far);
+    let served = tokio::spawn(async move { mux::serve(read, write, accept, config).await });
+    let (read, write) = tokio::io::split(near);
+    let client = MuxClient::handshake(read, write, ClientConfig::default())
+        .await
+        .unwrap();
+    let (_client_read, mut client_write) = client.open().await.unwrap();
+    let MuxStream { reader, writer } = control.await.unwrap();
+    reader.prove();
+    let mut lines = control_lines(BufReader::new(reader));
+    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sending = tokio::spawn({
+        let sent = sent.clone();
+        async move {
+            use tokio::io::AsyncWriteExt as _;
+            for n in 0..20 {
+                client_write.write_all(line_of(n).as_bytes()).await.unwrap();
+                sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            client_write.shutdown().await.unwrap();
+        }
+    });
+
+    // Nobody handles a line until the sender can send no more.
+    let mut before = usize::MAX;
+    while before != sent.load(std::sync::atomic::Ordering::Relaxed) || before == 0 {
+        before = sent.load(std::sync::atomic::Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let held = budget.used();
+    let mut came = Vec::new();
+    while let Some(line) = lines.recv().await {
+        came.push(*line == *line_of(came.len()));
+    }
+    sending.await.unwrap();
+
+    assert!(before < 10, "the sender waits: it sent {before}");
+    assert!(held > 700 * 1024, "the lines are charged: {held}");
+    assert_eq!(came, vec![true; 20]);
+    drop((client, writer));
+    served.abort();
 }

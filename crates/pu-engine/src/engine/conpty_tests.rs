@@ -100,8 +100,9 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
     let (buffer, pty, _exit) = engine.get_attach_handles(&id).await.unwrap();
     let (attachment, mut size_rx) = engine.register_attachment(&id, Some("viewer".into())).await;
     let (data, offset, size) = engine
-        .attachment_replay(&id, &buffer, true, &mut size_rx)
-        .await;
+        .attachment_replay(&id, &buffer, true, &mut size_rx, usize::MAX)
+        .await
+        .unwrap();
     let mut parser = vt100::Parser::new(size.1, size.0, 0);
     parser.process(&data);
     let mut viewer = Viewer {
@@ -110,6 +111,8 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
             size,
             snapshot: true,
             identified: true,
+            sizes: Vec::new(),
+            lagged: false,
         },
         parser,
         sizes: vec![],
@@ -136,8 +139,9 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
             let update = engine
-                .attachment_update(id, buffer, &mut viewer.cursor, size_rx, None)
-                .await;
+                .attachment_update(id, buffer, &mut viewer.cursor, size_rx, None, usize::MAX)
+                .await
+                .unwrap();
             if update.resync {
                 viewer.resyncs += 1;
                 let (cols, rows, _) = viewer.cursor.size.clone();

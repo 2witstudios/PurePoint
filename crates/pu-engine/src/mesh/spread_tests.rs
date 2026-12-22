@@ -11,7 +11,7 @@ use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 
 use super::super::edge::{Limits, ListenConfig, Listener};
-use super::super::link::{Control, read_lines};
+use super::super::link::{Control, Line, read_lines};
 use super::super::peer::write_json;
 use super::super::sessions::{Caps, Direction};
 use super::super::unix_now;
@@ -57,7 +57,7 @@ fn talk(
     let (member, ours) = (other.member_id.clone(), standing(computer));
     tokio::spawn(async move {
         let (read, mut write) = tokio::io::split(stream);
-        let mut lines = read_lines(read);
+        let mut lines = read_lines(tokio::io::BufReader::new(read), None);
         let never = std::future::pending();
         converse(engine, &member, ours, theirs, &mut lines, &mut write, never).await
     })
@@ -65,7 +65,7 @@ fn talk(
 
 /// The other side of a session, spoken by hand.
 struct Raw {
-    lines: mpsc::Receiver<String>,
+    lines: mpsc::Receiver<Line>,
     write: WriteHalf<DuplexStream>,
 }
 
@@ -73,7 +73,7 @@ impl Raw {
     fn new(stream: DuplexStream) -> Self {
         let (read, write): (ReadHalf<DuplexStream>, _) = tokio::io::split(stream);
         Self {
-            lines: read_lines(read),
+            lines: read_lines(tokio::io::BufReader::new(read), None),
             write,
         }
     }

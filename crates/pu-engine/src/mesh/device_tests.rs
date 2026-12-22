@@ -1,4 +1,4 @@
-//! C45, C1: `pu-device/2` at the edge, and the session registry.
+//! C45, C1: `pu-device/3` at the edge, and the session registry.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -167,7 +167,7 @@ async fn audit_lines(computer: &MeshComputer, until: impl Fn(&str) -> bool) -> S
     std::fs::read_to_string(&path).unwrap_or_default()
 }
 
-/// Ruling 21: a computer's certificate on `pu-device/2` fails in the
+/// Ruling 21: a computer's certificate on `pu-device/3` fails in the
 /// handshake with `bad_certificate`, and no session is registered.
 #[tokio::test]
 async fn given_a_computer_certificate_on_pu_device_should_fail_the_handshake() {
@@ -186,7 +186,7 @@ async fn given_a_computer_certificate_on_pu_device_should_fail_the_handshake() {
     assert_eq!(a.engine.mesh_device_sessions().count(), 0);
 }
 
-/// Ruling 21, the other way: a device's certificate on `pu-peer/1` fails
+/// Ruling 21, the other way: a device's certificate on `pu-peer/2` fails
 /// in the handshake with `bad_certificate`.
 #[tokio::test]
 async fn given_a_device_certificate_on_pu_peer_should_fail_the_handshake() {
@@ -204,7 +204,7 @@ async fn given_a_device_certificate_on_pu_peer_should_fail_the_handshake() {
     assert!(a.engine.mesh_sessions().list().is_empty());
 }
 
-/// C1: `pu-device/2` is the only device protocol. A device offering
+/// C1: `pu-device/3` is the only device protocol. A device offering
 /// another gets `no_application_protocol`.
 #[tokio::test]
 async fn given_another_device_protocol_should_refuse_it_with_no_application_protocol() {
@@ -212,13 +212,116 @@ async fn given_another_device_protocol_should_refuse_it_with_no_application_prot
     let (_listener, address) = listen(&a).await;
     let device = device_of(&a, "phone");
 
-    let ended = match connect(&a, address, &device, b"pu-device/1").await {
+    let ended = match connect(&a, address, &device, b"pu-device/9").await {
         Ok(mut tls) => read_all(&mut tls).await.map(|_| ()),
         Err(error) => Err(error),
     };
 
     let error = ended.expect_err("no device session on another protocol");
     assert!(error.contains("NoApplicationProtocol"), "{error}");
+}
+
+/// V7: a v0.17 phone is told to update. It shows an answer that isn't HTTP
+/// as "Update PurePoint on both"; an HTTP refusal as removed from the mesh.
+#[tokio::test]
+async fn given_a_v0_17_phone_should_tell_it_to_update() {
+    let a = MeshComputer::create();
+    let (_listener, address) = listen(&a).await;
+    let device = device_of(&a, "phone");
+    let mut tls = connect(&a, address, &device, b"pu-device/1").await.unwrap();
+    tls.write_all(b"GET /v1 HTTP/1.1\r\nUpgrade: websocket\r\n\r\n")
+        .await
+        .unwrap();
+    // It reads until the end of a response head.
+    let mut answer = Vec::new();
+    while !answer.ends_with(b"\r\n\r\n") {
+        answer.push(tls.read_u8().await.unwrap());
+    }
+    assert!(answer.starts_with(b"Update PurePoint"), "{answer:?}");
+    let audit = audit_lines(&a, |text| text.contains("PEER_VERSION")).await;
+    assert!(audit.contains("alpn=pu-device/1"), "{audit}");
+}
+
+/// V7: a v0.17 computer is told `PEER_VERSION`: it sends its hello on its
+/// first channel and reads one whose versions it doesn't speak.
+#[tokio::test]
+async fn given_a_v0_17_computer_should_answer_with_versions_it_does_not_speak() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let (_listener, address) = listen(&a).await;
+    let me = b.engine.mesh_identity().unwrap().me.clone();
+    for alpn in [&b"pu-peer/1"[..], b"pu-hub/1"] {
+        let mut tls = connect(&a, address, &me, alpn).await.unwrap();
+        let mut preface = [0u8; 8];
+        tls.read_exact(&mut preface).await.unwrap();
+        assert_eq!(&preface, b"PUMUX 1\n");
+        let hello = b"{\"versions\":[1]}\n";
+        let mut sent = b"PUMUX 1\n".to_vec();
+        sent.extend_from_slice(&[0, 0, 0, 5, 1, 0, 0, 0, 7]);
+        sent.extend_from_slice(&[0, 0, 0, 5 + hello.len() as u8, 4, 0, 0, 0, 7]);
+        sent.extend_from_slice(hello);
+        tls.write_all(&sent).await.unwrap();
+
+        let mut open_ok = [0u8; 9];
+        tls.read_exact(&mut open_ok).await.unwrap();
+        assert_eq!(open_ok, [0, 0, 0, 5, 2, 0, 0, 0, 7]);
+        let len = tls.read_u32().await.unwrap() as usize - 5;
+        assert_eq!(tls.read_u8().await.unwrap(), 4);
+        assert_eq!(tls.read_u32().await.unwrap(), 7);
+        let mut line = vec![0u8; len];
+        tls.read_exact(&mut line).await.unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(answer["versions"], serde_json::json!([2]));
+        assert_eq!(answer["member_id"], a.member_id.as_str());
+    }
+    assert!(a.engine.mesh_sessions().list().is_empty());
+}
+
+/// V7: the other way round, a computer still on v0.17 is named as the one
+/// to update.
+#[tokio::test]
+async fn given_a_dial_to_a_v0_17_computer_should_say_to_update_it() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let identity = a.engine.mesh_identity().unwrap();
+    let mut old = crate::mesh::edge::server_config(
+        &identity.trust,
+        &identity.me,
+        crate::mesh::edge::system_clock(),
+    )
+    .unwrap();
+    old.alpn_protocols = vec![b"pu-peer/1".to_vec(), b"pu-hub/1".to_vec()];
+    let socket = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let address = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (tcp, _) = socket.accept().await.unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(old));
+        let _ = acceptor.accept(tcp).await;
+    });
+    let me = b.engine.mesh_identity().unwrap();
+    let config = crate::mesh::edge::client_config(
+        &me.trust,
+        &me.me,
+        &a.member_id,
+        crate::mesh::edge::system_clock(),
+    )
+    .unwrap();
+    let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+    let name =
+        rustls::pki_types::ServerName::try_from(crate::mesh::server_name(&a.member_id)).unwrap();
+    let error = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+        .expect_err("no protocol in common");
+    let error = crate::mesh::route::classify("a", &error);
+    assert_eq!(error.code, crate::engine_state::codes::PEER_VERSION);
+    assert!(
+        error.message.contains("update PurePoint"),
+        "{}",
+        error.message
+    );
 }
 
 /// `MeshStatus` says phones can't connect, and why, while the mesh
@@ -251,7 +354,7 @@ async fn given_a_device_session_should_hold_it_open_until_the_device_closes() {
 
     drop(phone);
     let audit = audit_lines(&a, |text| text.contains("event=close")).await;
-    assert!(audit.contains("alpn=pu-device/2 outcome=ok"), "{audit}");
+    assert!(audit.contains("alpn=pu-device/3 outcome=ok"), "{audit}");
     assert!(audit.contains("event=close"), "{audit}");
     for _ in 0..100 {
         if a.engine.mesh_device_sessions().get(&session).is_none() {
@@ -418,9 +521,6 @@ fn bound(
             cert,
             closed,
             mesh_session: 0,
-            in_flight: Arc::new(tokio::sync::Semaphore::new(1)),
-            channels: Arc::new(tokio::sync::Semaphore::new(1)),
-            long_lines: Arc::new(tokio::sync::Semaphore::new(1)),
             from: here(),
         },
         close,
@@ -756,3 +856,7 @@ async fn given_device_sessions_should_tell_subscribers_each_open_and_close() {
 #[path = "device_protocol_tests.rs"]
 mod protocol;
 use protocol::Phone;
+
+#[cfg(unix)]
+#[path = "stream_load_tests.rs"]
+mod stream_load;

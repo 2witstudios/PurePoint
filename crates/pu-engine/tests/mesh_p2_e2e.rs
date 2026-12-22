@@ -270,18 +270,135 @@ fn sample_status(
     (stop, task)
 }
 
+/// Two machines of one mesh, both listening.
+struct Pair {
+    a: Daemon,
+    b: Daemon,
+    a_id: String,
+    b_id: String,
+    a_address: String,
+}
+
+impl Pair {
+    async fn start() -> Self {
+        let a = Daemon::start(fresh_home(), &[("PU_COMPUTER_NAME", "a")]).await;
+        let b = Daemon::start(fresh_home(), &[("PU_COMPUTER_NAME", "b")]).await;
+        let a_id = mesh_member(
+            &a.send_json(json!({"type": "mesh_create", "name": "a"}))
+                .await,
+        );
+        let b_id = mesh_join::join(&a.socket, &b.socket).await;
+        let a_address = a.listening().await;
+        b.listening().await;
+        Self {
+            a,
+            b,
+            a_id,
+            b_id,
+            a_address,
+        }
+    }
+}
+
+/// Every chunk of `bytes`, as one connection sends them without waiting.
+fn chunks(upload: &str, bytes: &[u8]) -> Vec<Value> {
+    use base64::Engine as _;
+    let parts = bytes.chunks(48 * 1024);
+    let last = parts.len() - 1;
+    parts
+        .enumerate()
+        .map(|(at, part)| {
+            json!({
+                "type": "attach_file", "upload_id": upload, "name": "photo.png",
+                "offset": at * 48 * 1024, "done": at == last,
+                "data_base64": base64::engine::general_purpose::STANDARD.encode(part),
+            })
+        })
+        .collect()
+}
+
+/// `lines` written at once on a connection to `daemon`, and `count` answers.
+async fn exchange(daemon: &Daemon, lines: &[Value], count: usize) -> Vec<Value> {
+    let endpoint = Endpoint::for_socket(&daemon.socket).unwrap();
+    let stream = pu_transport::connect(&endpoint).await.unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let sent: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let writing = async {
+        writer.write_all(sent.as_bytes()).await.unwrap();
+        writer
+    };
+    let reading = async {
+        let mut lines = BufReader::new(reader).lines();
+        let mut answers = Vec::new();
+        while answers.len() < count {
+            let line = lines.next_line().await.unwrap().expect("an answer");
+            answers.push(serde_json::from_str(&line).unwrap());
+        }
+        answers
+    };
+    let both = async { tokio::join!(writing, reading) };
+    let (_writer, answers) = tokio::time::timeout(Duration::from_secs(20), both)
+        .await
+        .expect("every chunk is answered");
+    answers
+}
+
+/// V7: a file goes on one connection, its chunks sent without waiting for
+/// their answers, to the daemon itself and through it to another machine; a
+/// chunk of something else in between ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_an_uploads_chunks_at_once_should_store_the_file_here_and_on_a_peer() {
+    let Pair {
+        a,
+        b,
+        a_id,
+        a_address,
+        ..
+    } = Pair::start().await;
+    b.send_json(json!({"type": "mesh_peer_add", "member": a_id, "address": a_address}))
+        .await;
+    let photo: Vec<u8> = (0..1_000_000u32).map(|at| (at * 7 % 251) as u8).collect();
+    let stored = |answers: &[Value]| {
+        let received = answers.last().unwrap()["received"].as_u64();
+        assert_eq!(received, Some(photo.len() as u64), "{answers:?}");
+        std::fs::read(answers.last().unwrap()["path"].as_str().unwrap()).unwrap() == photo
+    };
+
+    // To A itself: the connection takes its next request afterwards.
+    let mut lines = chunks("here", &photo);
+    lines.push(json!({"type": "health"}));
+    let mut local = exchange(&a, &lines, lines.len()).await;
+    let after = local.pop().unwrap();
+    // Through B to A: the first chunk names the machine, the rest follow.
+    let mut lines = chunks("relayed", &photo);
+    lines[0] = json!({"type": "mesh_peer_call", "member": a_id, "request": lines[0]});
+    let relayed = exchange(&b, &lines, lines.len()).await;
+    // Another upload's chunk in the middle.
+    let mut mixed = chunks("first", &photo);
+    mixed[1] = chunks("second", &photo).swap_remove(0);
+    let refused = exchange(&a, &mixed[..2], 2).await;
+
+    assert_eq!(after["type"], "health_report", "{after}");
+    assert!(stored(&local), "the file differs");
+    assert!(stored(&relayed), "the relayed file differs");
+    let path = relayed.last().unwrap()["path"].as_str().unwrap();
+    assert!(path.contains("relayed"), "{path}");
+    assert_eq!(refused[0]["type"], "attach_file_result", "{refused:?}");
+    assert_eq!(code(&refused[1]), Some("INVALID_ARGUMENT"), "{refused:?}");
+    b.stop().await;
+    a.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_two_daemons_should_meet_c27() {
     // 1. A makes the mesh; B joins with a code. Both listen.
-    let a = Daemon::start(fresh_home(), &[("PU_COMPUTER_NAME", "a")]).await;
-    let b = Daemon::start(fresh_home(), &[("PU_COMPUTER_NAME", "b")]).await;
-    let a_id = mesh_member(
-        &a.send_json(json!({"type": "mesh_create", "name": "a"}))
-            .await,
-    );
-    let b_id = mesh_join::join(&a.socket, &b.socket).await;
-    let a_address = a.listening().await;
-    b.listening().await;
+    let Pair {
+        a,
+        b,
+        a_id,
+        b_id,
+        a_address,
+    } = Pair::start().await;
 
     // A project with a terminal agent on A.
     let project = TempDir::new().unwrap();
@@ -305,9 +422,9 @@ async fn given_two_daemons_should_meet_c27() {
     };
     let (stop_sampling, sampler) = sample_status(a.socket.clone(), root.clone());
 
-    // 6. A hello offering only version 2 fails closed (a copy of B, before
+    // 6. A hello offering only version 1 fails closed (a copy of B, before
     // B holds the one session the cap allows).
-    let b_old = Daemon::start(b.clone_home(), &[("PU_MESH_PEER_VERSIONS", "2")]).await;
+    let b_old = Daemon::start(b.clone_home(), &[("PU_MESH_PEER_VERSIONS", "1")]).await;
     b_old
         .send_json(json!({"type": "mesh_peer_add", "member": a_id, "address": a_address}))
         .await;
@@ -369,8 +486,7 @@ async fn given_two_daemons_should_meet_c27() {
         "the peer's input arrived as often as one local input"
     );
 
-    // 8 (A4 load): with 32 peer requests in flight from B (the member's
-    // in-flight limit), A's local status stays within C15's 50 ms p99.
+    // 8 (A4 load): with 32 peer requests in flight from B, A's local status stays within C15's 50 ms p99.
     let (stop_window, window) = sample_status(a.socket.clone(), root.clone());
     let until = Instant::now() + Duration::from_secs(3);
     let status = json!({"type": "status", "project_root": root});
@@ -380,12 +496,8 @@ async fn given_two_daemons_should_meet_c27() {
             let mut answered = 0;
             while Instant::now() < until {
                 let response = b.call(a_id, status.clone()).await;
-                match code(&response) {
-                    None => answered += 1,
-                    // Over the limit for a moment: the next one goes in.
-                    Some("PEER_BUSY") => {}
-                    Some(_) => panic!("{response}"),
-                }
+                assert_eq!(code(&response), None, "{response}");
+                answered += 1;
             }
             answered
         }

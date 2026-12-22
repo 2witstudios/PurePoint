@@ -42,14 +42,14 @@ fn complete(buf: &[u8]) -> (ClientHello, usize) {
 
 #[test]
 fn given_a_rustls_hello_should_read_its_name_and_alpn() {
-    let bytes = rustls_hello("m-abcdefghijklmnop.mesh.pu", &[b"pu-peer/1"]);
+    let bytes = rustls_hello("m-abcdefghijklmnop.mesh.pu", &[b"pu-peer/2"]);
     let (hello, len) = complete(&bytes);
     assert_eq!(len, bytes.len());
     assert_eq!(
         hello.server_name.as_deref(),
         Some("m-abcdefghijklmnop.mesh.pu")
     );
-    assert_eq!(hello.alpn, vec![b"pu-peer/1".to_vec()]);
+    assert_eq!(hello.alpn, vec![b"pu-peer/2".to_vec()]);
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn given_a_duplicate_server_name_should_refuse_it() {
 
 #[tokio::test]
 async fn given_segments_should_accumulate_until_the_record_is_complete() {
-    let bytes = rustls_hello("m-x.mesh.pu", &[b"pu-peer/1"]);
+    let bytes = rustls_hello("m-x.mesh.pu", &[b"pu-peer/2"]);
     let (mut client, mut hub) = tokio::io::duplex(64);
     let sent = bytes.clone();
     tokio::spawn(async move {
@@ -184,7 +184,7 @@ fn seeds() -> &'static [Vec<u8>] {
         let mut seeds: Vec<Vec<u8>> = OPENSSL.iter().map(|(_, b)| b.to_vec()).collect();
         seeds.push(rustls_hello(
             "m-abcdefghijklmnop.mesh.pu",
-            &[b"pu-peer/1", b"pu-hub/1"],
+            &[b"pu-peer/2", b"pu-hub/2"],
         ));
         seeds.push(rustls_hello("a.b", &[]));
         seeds

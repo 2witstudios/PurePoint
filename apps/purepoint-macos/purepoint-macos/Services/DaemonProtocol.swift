@@ -105,7 +105,7 @@ nonisolated extension DaemonRequest {
 
 nonisolated enum DaemonRequest: Encodable, Sendable {
     case health
-    /// A device's first request on its `pu-device/2` session: this app's protocol version.
+    /// A device's first request on its `pu-device/3` session: this app's protocol version.
     case deviceHello(protocolVersion: Int = DaemonProtocol.version)
     /// What this device may do on the machine; with `subscribe`, again on every change.
     case deviceGrants(subscribe: Bool)
@@ -1006,7 +1006,9 @@ nonisolated enum DaemonResponse: Decodable {
     case attachFileResult(received: UInt64, path: String?)
     /// A chat agent's whole conversation.
     case conversation(ConversationSnapshot)
-    case conversationAttachmentData(AgentChatAttachmentChunk)
+    case conversationAttachmentData(Data)
+    /// Part of an answer sent in batches; only `DaemonReplyBatches` sees one.
+    case batch(DaemonReplyBatch)
     case conversationReviewSources(AgentChatReviewSourcesReply)
     /// First frame of a conversation stream; sent again if this client fell behind.
     case conversationSubscribed(ConversationSnapshot)
@@ -1204,13 +1206,24 @@ nonisolated enum DaemonResponse: Decodable {
             let p = try AttachFileResultPayload(from: decoder)
             self = .attachFileResult(received: p.received, path: p.path)
         case "conversation_attachment_data":
-            self = .conversationAttachmentData(try AgentChatAttachmentChunk(from: decoder))
+            self = .conversationAttachmentData(try DataBase64Payload(from: decoder).data)
+        case "conversation_items":
+            let p = try ConversationItemsPayload(from: decoder)
+            self = .batch(.items(p.items, start: p.start))
+        case "data_chunk":
+            let p = try DataBase64Payload(from: decoder)
+            self = .batch(.bytes(p.part ?? .data, p.data))
+        case "inventory_rows":
+            self = .batch(.inventory(try InventoryReportPayload(from: decoder)))
         case "conversation_review_sources":
             self = .conversationReviewSources(try AgentChatReviewSourcesReply(from: decoder))
         case "conversation":
-            self = .conversation(try ConversationSnapshotPayload(from: decoder).snapshot)
+            let p = try ConversationSnapshotPayload(from: decoder)
+            self = p.firstItemId.map { .batch(.conversation(p.snapshot, first: $0, subscribed: false)) } ?? .conversation(p.snapshot)
         case "conversation_subscribed":
-            self = .conversationSubscribed(try ConversationSnapshotPayload(from: decoder).snapshot)
+            let p = try ConversationSnapshotPayload(from: decoder)
+            self = p.firstItemId.map { .batch(.conversation(p.snapshot, first: $0, subscribed: true)) }
+                ?? .conversationSubscribed(p.snapshot)
         case "conversation_update":
             let p = try ConversationUpdatePayload(from: decoder)
             self = .conversationUpdate(agentId: p.agentId, revision: p.revision, event: p.event)
@@ -1287,6 +1300,28 @@ nonisolated struct AgentHealthReportPayload: Decodable {
 
 nonisolated struct ConversationSnapshotPayload: Decodable {
     let snapshot: ConversationSnapshot
+    let firstItemId: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case snapshot
+        case firstItemId = "first_item_id"
+    }
+}
+
+nonisolated private struct ConversationItemsPayload: Decodable {
+    let start: Bool
+    let items: [ConversationItem]
+}
+
+/// Bytes as base64, and what they are part of when more follow.
+nonisolated private struct DataBase64Payload: Decodable {
+    let data: Data
+    let part: DaemonReplyBatch.Part?
+
+    private enum CodingKeys: String, CodingKey {
+        case data = "data_base64"
+        case part
+    }
 }
 
 nonisolated struct ConversationUpdatePayload: Decodable {
@@ -1932,9 +1967,20 @@ nonisolated struct InventoryWorktreePayload: Decodable, Sendable {
 nonisolated struct InventoryReportPayload: Decodable, Sendable {
     let projectRoot: String?
     let complete: Bool
-    let projects: [InventoryProjectPayload]
-    let agents: [InventoryAgentPayload]
-    let worktrees: [InventoryWorktreePayload]
+    private(set) var projects: [InventoryProjectPayload]
+    private(set) var agents: [InventoryAgentPayload]
+    private(set) var worktrees: [InventoryWorktreePayload]
+
+    mutating func append(_ rows: InventoryReportPayload) {
+        projects += rows.projects
+        agents += rows.agents
+        worktrees += rows.worktrees
+    }
+    mutating func prepend(_ rows: InventoryReportPayload) {
+        projects = rows.projects + projects
+        agents = rows.agents + agents
+        worktrees = rows.worktrees + worktrees
+    }
 
     enum CodingKeys: String, CodingKey {
         case complete, projects, agents, worktrees

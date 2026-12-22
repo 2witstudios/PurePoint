@@ -938,6 +938,9 @@ impl ChatSession {
             revision: selected.revision,
             event: Event::SnapshotChanged,
         };
+        inner
+            .changes
+            .applied(&update.event, update.revision, Vec::new());
         inner.recent.clear();
         inner.recent.push_back(update.clone());
         let _ = self.updates.send(update);
@@ -1506,7 +1509,11 @@ done
             let inner = chat.inner.lock().await;
             assert!(ChatSession::check_expected_session(&inner, None).is_ok());
         }
-        assert!(chat.updates_since(original.revision, false).await.is_none());
+        assert!(
+            chat.updates_since(original.revision, false, usize::MAX)
+                .await
+                .is_none()
+        );
         chat.stop().await;
         drop(chat);
 

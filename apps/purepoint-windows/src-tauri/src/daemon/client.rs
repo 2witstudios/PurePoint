@@ -20,7 +20,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{Batches, Request, Response};
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
@@ -216,11 +216,14 @@ impl Connector for LocalConnector {
     }
 }
 
-/// The longest reply line read. The largest reply the daemon sends is `git_exec` with its
-/// 8 MiB stdout and stderr caps, base64 (about 22 MiB of JSON); a longer line means a broken
-/// or hostile peer (another machine's daemon), and is refused instead of
-/// growing the buffer without bound.
+/// The longest reply line read. Long replies come in batches of about 64 KiB, and the largest
+/// single item of one is a few MiB; a longer line means a broken or hostile peer (another
+/// machine's daemon), and is refused instead of growing the buffer without bound.
 pub const MAX_REPLY_LINE: usize = 32 * 1024 * 1024;
+
+/// The most a reply may add up to over its batches. The daemon's largest are long
+/// conversations; past this it is broken or hostile, as with [`MAX_REPLY_LINE`].
+const MAX_REPLY: usize = 512 * 1024 * 1024;
 
 /// A line buffer that grew past this is released after its line, so one large reply does
 /// not pin its memory for the life of a stream.
@@ -231,6 +234,9 @@ pub struct LineReader {
     reader: BufReader<BoxRead>,
     line: Vec<u8>,
     max_line: usize,
+    /// The batches of the reply being read, and how many bytes they took.
+    batches: Batches,
+    batched: usize,
 }
 
 impl LineReader {
@@ -244,6 +250,8 @@ impl LineReader {
             reader: BufReader::new(read),
             line: Vec::new(),
             max_line,
+            batches: Batches::default(),
+            batched: 0,
         }
     }
 
@@ -294,14 +302,45 @@ impl LineReader {
         Ok(Some(&self.line))
     }
 
-    /// The next reply. A closed stream is [`DaemonError::Eof`].
+    /// The next reply, put together from its batches. A closed stream is
+    /// [`DaemonError::Eof`].
     pub async fn next_response(&mut self) -> Result<Response, DaemonError> {
-        match self.next_line().await {
-            Ok(Some(line)) => parse(line),
-            Ok(None) => Err(DaemonError::Eof),
-            Err(e) => Err(DaemonError::Io(format!(
-                "Reading from the daemon failed: {e}"
-            ))),
+        self.whole_response(None).await
+    }
+
+    /// [`Self::next_response`], with at most `limit` for each line: a long reply over a slow
+    /// link isn't a daemon that stopped answering.
+    pub async fn next_response_within(&mut self, limit: Duration) -> Result<Response, DaemonError> {
+        self.whole_response(Some(limit)).await
+    }
+
+    async fn whole_response(&mut self, limit: Option<Duration>) -> Result<Response, DaemonError> {
+        loop {
+            let line = match limit {
+                Some(limit) => tokio::time::timeout(limit, self.next_line())
+                    .await
+                    .map_err(|_| DaemonError::Timeout(limit))?,
+                None => self.next_line().await,
+            };
+            let (response, bytes) = match line {
+                Ok(Some(line)) => (parse(line)?, line.len()),
+                Ok(None) => return Err(DaemonError::Eof),
+                Err(e) => {
+                    return Err(DaemonError::Io(format!(
+                        "Reading from the daemon failed: {e}"
+                    )));
+                }
+            };
+            if let Some(whole) = self.batches.take(response) {
+                self.batched = 0;
+                return Ok(whole);
+            }
+            self.batched += bytes;
+            if self.batched > MAX_REPLY {
+                return Err(DaemonError::Io(format!(
+                    "the daemon sent a reply longer than {MAX_REPLY} bytes"
+                )));
+            }
         }
     }
 }
@@ -370,8 +409,8 @@ impl DaemonClient {
             .await
     }
 
-    /// Send one request and read its reply. The connect, write and read all count against
-    /// `timeout`; a connect alone may take at most [`CONNECT_TIMEOUT`].
+    /// Send one request and read its reply. The connect and write have `timeout`, then so does
+    /// each line of the reply; a connect alone may take at most [`CONNECT_TIMEOUT`].
     pub async fn request_with_timeout(
         &self,
         request: &Request,
@@ -393,19 +432,24 @@ impl DaemonClient {
         timeout: Duration,
     ) -> Result<Response, RequestFailure> {
         let mut may_have_reached_daemon = false;
-        let exchange = async {
+        let sent = async {
             let (read, mut write) = self.open().await?;
             may_have_reached_daemon = true;
             write_request(&mut write, request).await?;
-            LineReader::new(read).next_response().await
+            Ok((LineReader::new(read), write))
         };
-        tokio::time::timeout(timeout, exchange)
+        let sent = tokio::time::timeout(timeout, sent)
             .await
-            .unwrap_or(Err(DaemonError::Timeout(timeout)))
-            .map_err(|source| RequestFailure {
-                source,
-                may_have_reached_daemon,
-            })
+            .unwrap_or(Err(DaemonError::Timeout(timeout)));
+        let reply = match sent {
+            // The write half stays open until the reply is read.
+            Ok((mut reader, _write)) => reader.next_response_within(timeout).await,
+            Err(error) => Err(error),
+        };
+        reply.map_err(|source| RequestFailure {
+            source,
+            may_have_reached_daemon,
+        })
     }
 
     /// A long-lived connection: a line reader and the write half.
@@ -716,6 +760,22 @@ pub(crate) mod tests {
         assert!(reader.buffer_capacity() > KEEP_LINE_CAPACITY);
         assert_eq!(reader.next_line().await.unwrap(), Some(&b"small"[..]));
         assert!(reader.buffer_capacity() <= KEEP_LINE_CAPACITY);
+    }
+
+    #[tokio::test]
+    async fn given_a_reply_in_batches_should_put_it_together() {
+        let lines = [
+            r#"{"type":"data_chunk","part":"stdout","data_base64":"QUJD"}"#,
+            r#"{"type":"git_exec_result","exit_code":0,"stdout_base64":"RA==","stderr_base64":"","truncated":false}"#,
+            r#"{"type":"ok"}"#,
+        ];
+        let mut reader = reader_over((lines.join("\n") + "\n").into_bytes(), 1024);
+        let whole = reader.next_response().await.unwrap();
+        assert!(
+            matches!(&whole, Response::GitExecResult { stdout_base64, .. } if stdout_base64 == "QUJDRA=="),
+            "{whole:?}"
+        );
+        assert!(matches!(reader.next_response().await, Ok(Response::Ok)));
     }
 
     #[tokio::test]

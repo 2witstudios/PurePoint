@@ -16,6 +16,40 @@ pub(crate) struct AttachmentCursor {
     pub size: PtySize,
     pub snapshot: bool,
     pub identified: bool,
+    /// Sizes reported and not yet passed on, and whether some were missed.
+    pub sizes: Vec<PtySize>,
+    pub lagged: bool,
+}
+
+/// What was to be read takes this many bytes, more than the caller has room
+/// for. Nothing was read, and nothing is lost: ask again with room for it.
+#[derive(Debug)]
+pub(crate) struct NeedsRoom(pub usize);
+
+/// How much of a terminal the caller has room for.
+#[derive(Clone, Copy)]
+pub(crate) struct OutputRoom {
+    pub bytes: usize,
+    /// There is no more to be had: leave out a screen's oldest history.
+    pub all: bool,
+}
+
+impl From<usize> for OutputRoom {
+    fn from(bytes: usize) -> Self {
+        Self { bytes, all: false }
+    }
+}
+
+/// The screen as [`OutputBuffer::attach_snapshot`] draws it, if `room` holds
+/// it. It is drawn to find that out, and dropped at once when it doesn't fit.
+fn screen_within(buffer: &OutputBuffer, room: OutputRoom) -> Result<(Vec<u8>, usize), NeedsRoom> {
+    let most = if room.all { room.bytes } else { usize::MAX };
+    let (data, offset) = buffer.attach_snapshot_within(most);
+    if data.len() > room.bytes {
+        // The terminal goes on meanwhile: a little more than it takes now.
+        return Err(NeedsRoom(data.len() + data.len() / 4 + 4096));
+    }
+    Ok((data, offset))
 }
 
 pub(crate) struct AttachmentUpdate {
@@ -97,31 +131,34 @@ impl Engine {
         (id, state.tx.as_ref().unwrap().subscribe())
     }
 
-    /// Serialize the initial screen/offset and size report with ownership changes.
+    /// The start of an attachment, read under one lock with the size it was
+    /// drawn at. With `snapshot` it is the screen, which `room` must hold;
+    /// otherwise nothing yet, and the cursor stands at the oldest output held.
     pub(crate) async fn attachment_replay(
         &self,
         agent_id: &str,
         buffer: &OutputBuffer,
         snapshot: bool,
         size_rx: &mut tokio::sync::broadcast::Receiver<PtySize>,
-    ) -> (Vec<u8>, usize, (u16, u16, Option<String>)) {
+        room: impl Into<OutputRoom>,
+    ) -> Result<(Vec<u8>, usize, PtySize), NeedsRoom> {
         let sizes = self.sizes.lock().await;
         let (data, offset) = if snapshot {
-            buffer.attach_snapshot()
+            screen_within(buffer, room.into())?
         } else {
-            let (data, offset, _) = buffer.read_from(0);
-            (data, offset)
+            (Vec::new(), buffer.held().0)
         };
         // The snapshot includes all size changes up to this capture.
         while let Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) =
             size_rx.try_recv()
         {}
         let size = sizes.get(agent_id).unwrap().current.clone();
-        (data, offset, size)
+        Ok((data, offset, size))
     }
 
     /// Capture output and geometry under the same lock used by applied resizes.
     /// A geometry change replaces unread old-size bytes with a fresh snapshot.
+    /// Reads at most `room` bytes: the cursor says how far it got.
     pub(crate) async fn attachment_update(
         &self,
         agent_id: &str,
@@ -129,45 +166,56 @@ impl Engine {
         cursor: &mut AttachmentCursor,
         size_rx: &mut tokio::sync::broadcast::Receiver<PtySize>,
         first: Option<Result<PtySize, tokio::sync::broadcast::error::RecvError>>,
-    ) -> AttachmentUpdate {
+        room: impl Into<OutputRoom>,
+    ) -> Result<AttachmentUpdate, NeedsRoom> {
+        let room = room.into();
         let states = self.sizes.lock().await;
-        let mut sizes = Vec::new();
-        let mut lagged = false;
+        let AttachmentCursor { sizes, lagged, .. } = cursor;
         match first {
             Some(Ok(size)) => sizes.push(size),
-            Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => lagged = true,
+            Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => *lagged = true,
             _ => (),
         }
         loop {
             match size_rx.try_recv() {
                 Ok(size) => sizes.push(size),
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => lagged = true,
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => *lagged = true,
                 _ => break,
             }
         }
         let current = &states.get(agent_id).unwrap().current;
-        if lagged && sizes.last() != Some(current) {
+        if *lagged && sizes.last() != Some(current) {
             sizes.push(current.clone());
         }
         let geometry_changed = cursor.identified
-            && sizes
+            && cursor
+                .sizes
                 .iter()
                 .any(|size| size.0 != cursor.size.0 || size.1 != cursor.size.1);
-        let (mut data, mut offset, gap) = buffer.read_from(cursor.offset);
-        let reset = geometry_changed || (cursor.identified && lagged) || (cursor.snapshot && gap);
-        if reset {
-            (data, offset) = buffer.attach_snapshot();
+        let mut reset = geometry_changed || (cursor.identified && cursor.lagged);
+        let mut read = (Vec::new(), cursor.offset);
+        if !reset {
+            let (data, offset, gap) = buffer.read_some(cursor.offset, room.bytes);
+            reset = cursor.snapshot && gap;
+            read = (data, offset);
         }
+        if reset {
+            drop(read);
+            read = screen_within(buffer, room)?;
+        }
+        let (data, offset) = read;
+        let mut sizes = std::mem::take(&mut cursor.sizes);
+        cursor.lagged = false;
         cursor.offset = offset;
         cursor.size = current.clone();
         if !cursor.identified {
             sizes.clear();
         }
-        AttachmentUpdate {
+        Ok(AttachmentUpdate {
             data,
             sizes,
             resync: cursor.snapshot && reset,
-        }
+        })
     }
 
     #[cfg(all(test, unix))]
@@ -248,7 +296,12 @@ impl Engine {
         }
     }
 
-    pub(super) async fn handle_logs(&self, agent_id: &str, tail: usize) -> Response {
+    pub(super) async fn handle_logs(
+        &self,
+        agent_id: &str,
+        tail: usize,
+        parts: &crate::parts::Parts,
+    ) -> Response {
         let buf = {
             let sessions = self.sessions.lock().await;
             match sessions.get(agent_id) {
@@ -256,18 +309,30 @@ impl Engine {
                 None => return Self::agent_not_found(agent_id),
             }
         };
-        let data = buf.read_tail(tail);
-        let text = String::from_utf8_lossy(&data);
-        if let std::borrow::Cow::Owned(_) = &text {
-            tracing::warn!(
-                agent_id,
-                "logs output contained non-UTF-8 bytes (lossy conversion applied)"
-            );
-        }
-        Response::LogsResult {
-            agent_id: agent_id.to_string(),
-            data: text.into_owned(),
-        }
+        // The bytes, the text, and its line with what JSON escapes; more of
+        // these is set aside once they are counted.
+        let bytes = tail.min(buf.len());
+        let logs = || async {
+            let data = buf.read_tail(bytes);
+            let text = String::from_utf8_lossy(&data);
+            if let std::borrow::Cow::Owned(_) = &text {
+                tracing::warn!(
+                    agent_id,
+                    "logs output contained non-UTF-8 bytes (lossy conversion applied)"
+                );
+            }
+            Response::LogsResult {
+                agent_id: agent_id.to_string(),
+                data: text.into_owned(),
+            }
+        };
+        let logs = parts.sized(bytes.saturating_mul(4), logs).await;
+        logs.unwrap_or_else(|too_large| {
+            too_large.tell(
+                "this much of the terminal's output",
+                "ask for a shorter tail",
+            )
+        })
     }
 
     pub(super) async fn handle_attach(&self, agent_id: &str) -> Response {
@@ -1013,8 +1078,9 @@ mod tests {
         sizes.recv().await.unwrap();
         for _ in 0..50 {
             let (data, _, (cols, rows, _)) = engine
-                .attachment_replay(&id, &buffer, true, &mut sizes)
-                .await;
+                .attachment_replay(&id, &buffer, true, &mut sizes, usize::MAX)
+                .await
+                .unwrap();
             let mut parser = vt100::Parser::new(rows, cols, 0);
             parser.process(&data);
             assert_eq!(

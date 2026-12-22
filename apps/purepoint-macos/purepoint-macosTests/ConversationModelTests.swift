@@ -685,8 +685,7 @@ struct AgentConversationHostTests {
                  "commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}
                 """#.replacingOccurrences(of: "\n", with: "")],  // one JSON line, as the daemon frames it
             "conversation_attachment_read": [
-                #"{"type":"conversation_attachment_data","data_base64":"AQI=","done":false}"#,
-                #"{"type":"conversation_attachment_data","data_base64":"Aw==","done":true}"#,
+                #"{"type":"conversation_attachment_data","data_base64":"AQID"}"#,
             ],
         ])
         let client = DaemonClient(socketPath: "/tmp/pu-host-test.sock", transport: daemon)
@@ -723,8 +722,42 @@ struct AgentConversationHostTests {
     }
 }
 
+/// A chat whose opening is ended (the device's memory went to another it opened) opens again by
+/// itself, after a pause.
+struct ConversationSubscriptionTests {
+    @Test(.timeLimit(.minutes(1))) func givenAnEndedOpeningShouldOpenAgainByItselfAfterAPause() async throws {
+        let snapshot = #"{"schema_version":1,"agent_id":"ag-1","revision":3,"thread":{"driver":"claude"},"#
+            + #""capabilities":{"streaming":true,"interrupt":true,"approvals":true,"questions":true,"resume":true},"#
+            + #""items":[],"requests":[]}"#
+        let daemon = RoutingDaemon(replies: ["conversation_subscribe": [
+            #"{"type":"error","code":"OPENING_ENDED","message":"open it again"}"#,
+            #"{"type":"conversation_subscribed","snapshot":\#(snapshot)}"#,
+        ]])
+        let client = DaemonClient(socketPath: "/tmp/pu-host-test.sock", transport: daemon)
+        let subscription = DaemonConversationSubscription(agentId: "ag-1", client: client)
+        let (shown, continuation) = AsyncStream.makeStream(of: Result<Int, ConversationSubscriptionError>.self)
+        let began = ContinuousClock.now
+        let following = Task {
+            await subscription.start(
+                onSnapshot: { continuation.yield(.success($0.revision)) },
+                onEvents: { _, _ in },
+                onUnavailable: { continuation.yield(.failure(.refused($0))) })
+        }
+
+        var results = shown.makeAsyncIterator()
+        let first = await results.next()
+        #expect(try first?.get() == 3)
+        #expect(ContinuousClock.now - began >= .milliseconds(500))
+        #expect(daemon.requests.count == 2)
+
+        await subscription.stop()
+        following.cancel()
+    }
+}
+
 /// A daemon that answers each request by its type, in order, and records every request. The
-/// conversation's live subscription stream is held open, as the daemon does.
+/// conversation's live subscription stream is held open, as the daemon does, once what is scripted
+/// for it was said.
 private final class RoutingDaemon: DaemonTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var replies: [String: [String]]
@@ -743,7 +776,7 @@ private final class RoutingDaemon: DaemonTransport, @unchecked Sendable {
             let object = (try? JSONSerialization.jsonObject(with: request) as? [String: Any]) ?? [:]
             recorded.append(object)
             let type = object["type"] as? String ?? ""
-            if type == "conversation_subscribe" { return nil }
+            if type == "conversation_subscribe", replies[type]?.isEmpty ?? true { return nil }
             guard var queue = replies[type], !queue.isEmpty else {
                 return Data(#"{"type":"error","code":"NOT_FOUND","message":"unscripted"}"#.utf8) + [0x0A]
             }

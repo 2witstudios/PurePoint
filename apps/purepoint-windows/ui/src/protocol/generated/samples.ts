@@ -662,7 +662,7 @@ export const responseOutputs: Response[] = [
     type: 'health_report',
     pid: 1,
     uptime_seconds: 10,
-    protocol_version: 24,
+    protocol_version: 25,
     projects: ['/a'],
     agent_count: 2,
   },
@@ -1179,6 +1179,16 @@ export const responseOutputs: Response[] = [
     truncated: false,
   },
   { type: 'attach_file_result', received: 2, path: null },
+  { type: 'data_chunk', part: 'stdout', data_base64: 'QUJD' },
+  { type: 'conversation_attachment_data', data_base64: 'QUJD' },
+  {
+    type: 'conversation_items',
+    agent_id: 'ag-1',
+    start: true,
+    items: [{ id: 'a1', status: 'completed', type: 'assistant_message', text: 'hi' }],
+  },
+  { type: 'inventory_rows', projects: [], agents: [], worktrees: [] },
+  { type: 'read_records', records: [] },
   {
     type: 'browser_tab',
     tab: {

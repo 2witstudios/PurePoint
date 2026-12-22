@@ -8,6 +8,8 @@ pub(crate) use pu_core::process::HELPER_CREATION_FLAGS;
 /// Longest any single git command may run. Worktree checkouts of large repos
 /// are the slow case; a held index.lock or a credential prompt is the hang case.
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// The most one `diff` reply holds of git's output, over all its worktrees.
+pub const MAX_DIFF: usize = 16 * 1024 * 1024;
 
 /// Paths in a worktree can exceed Windows' 260-character MAX_PATH, which Git
 /// for Windows only crosses with `core.longpaths`.
@@ -882,6 +884,7 @@ pub async fn diff_worktree(
     worktree_path: &Path,
     base: Option<&str>,
     stat: bool,
+    most: usize,
 ) -> Result<DiffOutput, std::io::Error> {
     // Resolve the comparison target: use merge-base when a base branch is given
     // so we only see the worktree's own changes, not upstream commits.
@@ -899,9 +902,10 @@ pub async fn diff_worktree(
     let target = merge_base.as_deref().unwrap_or("HEAD");
 
     // Get the stat summary (always needed for counts)
-    let stat_output = run_git_allow_empty(
+    let stat_output = run_git_up_to(
         &[GUARD, &["diff", "--stat", target]].concat(),
         worktree_path,
+        most,
     )
     .await?;
     let (files_changed, insertions, deletions) = parse_diff_stat(&stat_output);
@@ -909,7 +913,7 @@ pub async fn diff_worktree(
     let diff = if stat {
         stat_output
     } else {
-        run_git_allow_empty(&[GUARD, &["diff", target]].concat(), worktree_path).await?
+        run_git_up_to(&[GUARD, &["diff", target]].concat(), worktree_path, most).await?
     };
 
     Ok(DiffOutput {
@@ -1070,6 +1074,58 @@ async fn run_git_allow_empty(args: &[&str], cwd: &Path) -> Result<String, std::i
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// Like [`run_git_allow_empty`], but git is stopped, and it is an error, once
+/// it wrote more than `most` bytes.
+async fn run_git_up_to(args: &[&str], cwd: &Path, most: usize) -> Result<String, std::io::Error> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt as _;
+    let mut child = noninteractive_git(args, cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let stdout = child.stdout.take().expect("piped");
+    let mut stderr = child.stderr.take().expect("piped");
+    let read = async {
+        let out = async {
+            let mut out = Vec::new();
+            stdout.take(most as u64 + 1).read_to_end(&mut out).await?;
+            if out.len() > most {
+                return Err(std::io::Error::other(format!(
+                    "the diff is over {} MiB; ask for its summary (--stat), or for one worktree",
+                    MAX_DIFF / (1024 * 1024)
+                )));
+            }
+            Ok(out)
+        };
+        let err = async {
+            let mut err = Vec::new();
+            stderr.read_to_end(&mut err).await?;
+            Ok::<_, std::io::Error>(err)
+        };
+        let (out, err) = tokio::try_join!(out, err)?;
+        Ok::<_, std::io::Error>((child.wait().await?, out, err))
+    };
+    let (status, out, err) = tokio::time::timeout(GIT_TIMEOUT, read)
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("git {} timed out", args.join(" ")),
+            )
+        })??;
+    if !status.success() {
+        return Err(std::io::Error::other(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&err)
+        )));
+    }
+    Ok(String::from_utf8(out)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// Parse the summary line of `git diff --stat` to extract counts.
@@ -1506,7 +1562,7 @@ mod tests {
             .unwrap();
 
         // Diff against base (HEAD of main)
-        let result = diff_worktree(&wt_path, Some("HEAD~1"), false).await;
+        let result = diff_worktree(&wt_path, Some("HEAD~1"), false, MAX_DIFF).await;
         assert!(result.is_ok(), "diff_worktree failed: {result:?}");
         let output = result.unwrap();
         assert!(output.diff.contains("hello"));
@@ -1629,6 +1685,27 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn given_a_diff_over_the_limit_should_stop_git_and_say_so() {
+        let tmp = TempDir::new().unwrap();
+        init_git_repo(tmp.path());
+        let wt_path = tmp.path().join("wt-long");
+        create_worktree(tmp.path(), &wt_path, "pu/long-test", "HEAD")
+            .await
+            .unwrap();
+        std::fs::write(wt_path.join("long"), "0123456789\n".repeat(200_000)).unwrap();
+        run_git(&["add", "long"], &wt_path).await.unwrap();
+
+        let over = diff_worktree(&wt_path, None, false, 1_000_000).await;
+        let whole = diff_worktree(&wt_path, None, false, MAX_DIFF).await;
+
+        let Err(over) = over else {
+            panic!("it is cut");
+        };
+        assert!(over.to_string().contains("--stat"), "{over}");
+        assert!(whole.unwrap().diff.len() > 2_000_000);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn given_worktree_with_no_changes_should_return_empty_diff() {
         let tmp = TempDir::new().unwrap();
         init_git_repo(tmp.path());
@@ -1638,7 +1715,7 @@ mod tests {
             .await
             .unwrap();
 
-        let result = diff_worktree(&wt_path, None, false).await;
+        let result = diff_worktree(&wt_path, None, false, MAX_DIFF).await;
         assert!(result.is_ok());
         let output = result.unwrap();
         assert!(output.diff.trim().is_empty());
@@ -1675,7 +1752,7 @@ mod tests {
             .output()
             .unwrap();
 
-        let result = diff_worktree(&wt_path, Some("HEAD~1"), true).await;
+        let result = diff_worktree(&wt_path, Some("HEAD~1"), true, MAX_DIFF).await;
         assert!(result.is_ok());
         let output = result.unwrap();
         assert!(output.diff.contains("file.txt"));

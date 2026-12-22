@@ -11,10 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pu_core::conversation::{
-    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, RemoteControl, Snapshot,
-    TurnStatus, UserMessage,
+    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, RemoteControl, TurnStatus,
+    UserMessage,
 };
-use pu_core::protocol::Response;
+use pu_core::protocol::{BATCH_BYTES, DataPart, Response};
 use pu_core::signals::{
     AttentionActionability, AttentionKind, ObservationState, OutcomeKind, PendingAttention,
     SIGNAL_SCHEMA_VERSION, SignalActivity, SignalConfidence, SignalEvidence, SignalIdentity,
@@ -24,7 +24,15 @@ use pu_core::types::{AgentConfig, AgentEntry, AgentLocation};
 use pu_core::{config, paths};
 
 use super::Engine;
-use crate::chat::{ChatError, ChatSession, Launch, Recovery, Restore, StoredConversation, Update};
+use crate::chat::{
+    Ask, ChatError, ChatSession, Launch, Recovery, Restore, StoredConversation, TransferError,
+    Update,
+};
+use crate::parts::Parts;
+
+/// The most of the changes since a revision that one `conversation_poll`
+/// answers with; the next poll brings the rest.
+const POLL_BYTES: usize = 256 * 1024;
 
 /// Status reports carry a lease; this is how long one stays current.
 const SIGNAL_LEASE_MS: i64 = 30_000;
@@ -76,80 +84,24 @@ pub(super) fn sent_or_error(agent_id: &str, result: Result<String, ChatError>) -
     }
 }
 
-pub(super) async fn conversation_page(
-    session: &ChatSession,
-    limit: Option<usize>,
-    before_item_id: Option<&str>,
-    queue_preview: bool,
-) -> Response {
-    let mut snapshot = session.snapshot().await;
-    if let Some(id) = before_item_id {
-        let Some(index) = snapshot.items.iter().position(|item| item.id == id) else {
-            return Response::Error {
-                code: "NOT_FOUND".into(),
-                message: format!("conversation item {id} is no longer available"),
-                detail: None,
-            };
-        };
-        snapshot.items.truncate(index);
-    }
-    if queue_preview {
-        project_queue(&mut snapshot);
-    }
-    Response::Conversation {
-        snapshot: Box::new(match limit {
-            Some(limit) => snapshot.tail(limit),
-            None => snapshot,
-        }),
-    }
-}
-
-pub(super) async fn conversation_updates(
-    session: &ChatSession,
-    after_revision: u64,
-    limit: Option<usize>,
-    queue_preview: bool,
-) -> Response {
-    match session.updates_since(after_revision, queue_preview).await {
-        Some(updates) => Response::ConversationUpdates {
-            agent_id: session.agent_id.clone(),
-            revision: updates
-                .last()
-                .map_or(after_revision, |update| update.revision),
-            events: updates.into_iter().map(|update| update.event).collect(),
+/// The conversation `ask` asks for, in batches where it is long.
+async fn send_conversation(session: &ChatSession, ask: Ask<'_>, parts: &Parts) -> Response {
+    let before = ask.before_item_id.map(str::to_owned);
+    match session.transfer(ask, parts).await {
+        Ok(closing) => Response::Conversation {
+            snapshot: closing.snapshot,
+            first_item_id: closing.first_item_id,
         },
-        None => conversation_page(session, limit, None, queue_preview).await,
+        Err(TransferError::NoSuchItem) => Response::Error {
+            code: "NOT_FOUND".into(),
+            message: format!(
+                "conversation item {} is no longer available",
+                before.unwrap_or_default()
+            ),
+            detail: None,
+        },
+        Err(TransferError::Gone) => crate::parts::gone(),
     }
-}
-
-const QUEUE_PREVIEW_ROWS: usize = 64;
-const QUEUE_TEXT_BYTES: usize = 512;
-const QUEUE_PREVIEW_BYTES: usize = 256 * 1024;
-
-fn project_queue(snapshot: &mut Snapshot) {
-    snapshot.queued_total = Some(snapshot.queued.len());
-    snapshot.queued.truncate(QUEUE_PREVIEW_ROWS);
-    let mut bytes = 2; // JSON array brackets
-    let mut count = 0;
-    for message in &mut snapshot.queued {
-        if message.text.len() > QUEUE_TEXT_BYTES {
-            let mut end = QUEUE_TEXT_BYTES;
-            while !message.text.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.text.truncate(end);
-            message.text.push('…');
-        }
-        let row_bytes = serde_json::to_vec(message)
-            .expect("queue preview rows serialize to JSON")
-            .len();
-        bytes += row_bytes + usize::from(count > 0);
-        if bytes > QUEUE_PREVIEW_BYTES {
-            break;
-        }
-        count += 1;
-    }
-    snapshot.queued.truncate(count);
 }
 
 fn not_chat(agent_id: &str) -> Response {
@@ -605,6 +557,13 @@ impl Engine {
             .cloned()
     }
 
+    /// `session` as the agent it names, without a launch.
+    #[cfg(test)]
+    pub(crate) fn add_chat(&self, session: Arc<ChatSession>) {
+        let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        chats.insert(session.agent_id.clone(), session);
+    }
+
     /// Find the registered project that owns the agent.
     async fn find_chat_project(&self, agent_id: &str) -> Option<String> {
         let roots = self.agent_storage_roots();
@@ -978,9 +937,24 @@ impl Engine {
         limit: Option<usize>,
         before_item_id: Option<&str>,
         queue_preview: bool,
+        parts: &Parts,
     ) -> Response {
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(error) => return error,
+        };
+        let ask = Ask {
+            limit,
+            before_item_id,
+            queue_preview,
+        };
+        send_conversation(&session, ask, parts).await
+    }
+
+    /// Whether `agent_id` has a conversation to subscribe to.
+    pub(super) async fn check_conversation(&self, agent_id: &str) -> Response {
         match self.chat(agent_id).await {
-            Ok(session) => conversation_page(&session, limit, before_item_id, queue_preview).await,
+            Ok(_) => Response::Ok,
             Err(error) => error,
         }
     }
@@ -992,22 +966,71 @@ impl Engine {
         after_revision: u64,
         limit: Option<usize>,
         queue_preview: bool,
+        parts: &Parts,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => {
-                conversation_updates(&session, after_revision, limit, queue_preview).await
-            }
-            Err(error) => error,
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(error) => return error,
+        };
+        let room = parts.room(POLL_BYTES).await;
+        if let Some(updates) = session
+            .updates_since(after_revision, queue_preview, POLL_BYTES)
+            .await
+        {
+            parts.hold(room);
+            return Response::ConversationUpdates {
+                agent_id: session.agent_id.clone(),
+                revision: updates
+                    .last()
+                    .map_or(after_revision, |update| update.revision),
+                events: updates.into_iter().map(|update| update.event).collect(),
+            };
+        }
+        drop(room);
+        let ask = Ask {
+            limit,
+            before_item_id: None,
+            queue_preview,
+        };
+        send_conversation(&session, ask, parts).await
+    }
+
+    /// The conversation as it is now, sent as [`Self::handle_conversation_get`]
+    /// does, and every change after it, with no gap between.
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn subscribe_conversation(
+        &self,
+        agent_id: &str,
+        limit: Option<usize>,
+        parts: &Parts,
+    ) -> Result<(Response, tokio::sync::broadcast::Receiver<Update>), Response> {
+        let session = self.chat(agent_id).await?;
+        let ask = Ask {
+            limit,
+            ..Ask::default()
+        };
+        match session.transfer(ask, parts).await {
+            Ok(closing) => Ok((
+                Response::ConversationSubscribed {
+                    snapshot: closing.snapshot,
+                    first_item_id: closing.first_item_id,
+                },
+                closing.updates,
+            )),
+            Err(TransferError::Gone | TransferError::NoSuchItem) => Err(crate::parts::gone()),
         }
     }
 
-    /// The snapshot and update stream for the IPC server's conversation stream.
-    #[allow(clippy::result_large_err)]
-    pub async fn subscribe_conversation(
+    /// The changes after `revision`, `most` bytes of them at most. `None` when
+    /// only the conversation as it is now can bring a client up to date.
+    pub(crate) async fn conversation_changes(
         &self,
         agent_id: &str,
-    ) -> Result<(Snapshot, tokio::sync::broadcast::Receiver<Update>), Response> {
-        Ok(self.chat(agent_id).await?.subscribe().await)
+        revision: u64,
+        most: usize,
+    ) -> Option<Vec<Update>> {
+        let session = self.chat(agent_id).await.ok()?;
+        session.updates_since(revision, false, most).await
     }
 
     pub(super) async fn handle_conversation_send(&self, agent_id: &str, text: &str) -> Response {
@@ -1146,19 +1169,33 @@ impl Engine {
         agent_id: &str,
         item_id: &str,
         index: usize,
-        offset: u64,
+        mut offset: u64,
+        parts: &Parts,
     ) -> Response {
         use base64::Engine as _;
         let session = match self.chat(agent_id).await {
             Ok(session) => session,
             Err(error) => return error,
         };
-        match session.read_attachment(item_id, index, offset).await {
-            Ok((bytes, done)) => Response::ConversationAttachmentData {
-                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                done,
-            },
-            Err(error) => chat_error(error),
+        let room = parts.room(BATCH_BYTES).await;
+        loop {
+            let (bytes, done) = match session.read_attachment(item_id, index, offset).await {
+                Ok(read) => read,
+                Err(error) => return chat_error(error),
+            };
+            offset += bytes.len() as u64;
+            let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+            if done {
+                parts.hold(room);
+                return Response::ConversationAttachmentData { data_base64 };
+            }
+            let chunk = Response::DataChunk {
+                part: DataPart::Data,
+                data_base64,
+            };
+            if parts.send(chunk).await.is_err() {
+                return crate::parts::gone();
+            }
         }
     }
 
@@ -2352,7 +2389,7 @@ mod tests {
             })
             .await
         {
-            Response::Conversation { snapshot } => *snapshot,
+            Response::Conversation { snapshot, .. } => *snapshot,
             other => panic!("expected Conversation, got {other:?}"),
         }
     }
@@ -4031,7 +4068,7 @@ done
         let mut revision = waiting.revision;
         for response in [get, poll] {
             assert!(serde_json::to_vec(&response).unwrap().len() < 256 * 1024);
-            let Response::Conversation { snapshot } = response else {
+            let Response::Conversation { snapshot, .. } = response else {
                 panic!("expected a snapshot");
             };
             assert_eq!(snapshot.items.len(), 0);
@@ -4069,7 +4106,7 @@ done
                 .await,
             Response::Ok
         ));
-        let Response::Conversation { snapshot } = engine
+        let Response::Conversation { snapshot, .. } = engine
             .handle_request(Request::ConversationPoll {
                 agent_id: agent_id.clone(),
                 after_revision: revision,
@@ -4185,7 +4222,7 @@ done
 
         // then
         assert!(
-            matches!(&response, Response::Conversation { snapshot } if snapshot.revision == done.revision),
+            matches!(&response, Response::Conversation { snapshot, .. } if snapshot.revision == done.revision),
             "{response:?}"
         );
     }
@@ -4210,7 +4247,7 @@ done
             .await;
 
         // then
-        let Response::Conversation { snapshot } = response else {
+        let Response::Conversation { snapshot, .. } = response else {
             panic!("expected Conversation, got {response:?}");
         };
         assert_eq!(snapshot.items, done.items[done.items.len() - 1..]);
@@ -4231,7 +4268,7 @@ done
         }))
         .unwrap();
 
-        let Response::Conversation { snapshot } = engine.handle_request(request).await else {
+        let Response::Conversation { snapshot, .. } = engine.handle_request(request).await else {
             panic!("expected a page of the conversation")
         };
         assert_eq!(snapshot.items, done.items[last - 1..last]);
@@ -4313,7 +4350,7 @@ done
                 limit: None,
             })
             .await;
-        let Response::Conversation { snapshot } = reply else {
+        let Response::Conversation { snapshot, .. } = reply else {
             panic!("expected a corrected snapshot, got {reply:?}");
         };
         assert!(snapshot.revision > delivered.revision);
@@ -4348,7 +4385,7 @@ done
             })
             .await;
 
-        let Response::Conversation { snapshot } = reply else {
+        let Response::Conversation { snapshot, .. } = reply else {
             panic!("expected a refreshed snapshot, got {reply:?}");
         };
         assert_eq!(snapshot.revision, running.revision + 1);
@@ -4713,7 +4750,16 @@ done
                 limit: None,
             })
             .await;
-        let (start, mut events) = reader.subscribe_conversation(&agent_id).await.unwrap();
+        let (start, mut events) = reader
+            .subscribe_conversation(&agent_id, None, &crate::parts::Parts::collect())
+            .await
+            .unwrap();
+        let Response::ConversationSubscribed {
+            snapshot: start, ..
+        } = start
+        else {
+            panic!("unexpected {start:?}");
+        };
         assert_eq!(start.queued.len(), 1);
         assert_eq!(conversation(&reader, &agent_id).await.queued.len(), 1);
         assert!(

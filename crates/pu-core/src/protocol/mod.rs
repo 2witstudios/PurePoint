@@ -1,3 +1,4 @@
+mod batches;
 mod browser;
 mod encoding;
 mod inventory;
@@ -12,6 +13,7 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+pub use batches::*;
 pub use browser::*;
 pub use inventory::*;
 pub use payloads::*;
@@ -1125,7 +1127,7 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         any_project: bool,
     },
-    /// A device's first request on its `pu-device/2` session (C1, C2.1):
+    /// A device's first request on its `pu-device/3` session (C1, C2.1):
     /// the session it holds here. `protocol_version` is the device's own
     /// [`PROTOCOL_VERSION`]; a different one answers `PROTOCOL_MISMATCH`
     /// (an `Error`, which every version decodes) so the device can say
@@ -1289,13 +1291,13 @@ pub struct UnboundMachineSocket {
     pub error: String,
 }
 
-/// Whether phones and tablets can connect to this computer (`pu-device/2`,
+/// Whether phones and tablets can connect to this computer (`pu-device/3`,
 /// C1), in `MeshStatus`: they can while its mesh listener is bound or its
 /// link to the hub is up (the hub splices them through, C34).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MeshDeviceAccess {
-    /// Whether a device can reach `pu-device/2` here, directly or through
+    /// Whether a device can reach `pu-device/3` here, directly or through
     /// the hub.
     pub offered: bool,
     /// Why it isn't, when it isn't.
@@ -1452,7 +1454,7 @@ pub struct DeviceGrantsReport {
     pub push: bool,
 }
 
-/// A phone or tablet's `pu-device/2` session open on this computer (C45,
+/// A phone or tablet's `pu-device/3` session open on this computer (C45,
 /// ruling 33). Only this computer's: sessions never travel in peer state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1859,13 +1861,35 @@ pub enum Response {
     WorkspaceResult {
         answer: WorkspaceAnswer,
     },
+    /// Part of a conversation's items, before the `conversation` or
+    /// `conversation_subscribed` that closes it. An item sent again replaces
+    /// the earlier copy.
+    ConversationItems {
+        agent_id: String,
+        /// The first batch of a snapshot: drop any items kept so far.
+        start: bool,
+        items: Vec<crate::conversation::Item>,
+    },
     Conversation {
         snapshot: Box<crate::conversation::Snapshot>,
+        /// With `conversation_items` before it: the snapshot's items are those
+        /// batches', from this one on, brought up to date with `items` here.
+        /// Without it, `items` is all there is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        first_item_id: Option<String>,
     },
-    /// First frame of a conversation stream; also sent again if the
-    /// subscriber fell behind and must start over from a full snapshot.
+    /// Closes the first snapshot of a conversation stream; also sent again
+    /// if the subscriber fell behind and must start over from a full
+    /// snapshot.
     ConversationSubscribed {
         snapshot: Box<crate::conversation::Snapshot>,
+        /// With `conversation_items` before it: the snapshot's items are those
+        /// batches', from this one on, brought up to date with `items` here.
+        /// Without it, `items` is all there is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        first_item_id: Option<String>,
     },
     ConversationUpdate {
         agent_id: String,
@@ -1885,7 +1909,23 @@ pub enum Response {
     },
     ConversationAttachmentData {
         data_base64: String,
-        done: bool,
+    },
+    /// Bytes of a `fs_read_result`, `git_exec_result` or
+    /// `conversation_attachment_data` that follows. The pieces of one part
+    /// join as base64 text, the closing reply's own last.
+    DataChunk {
+        part: DataPart,
+        data_base64: String,
+    },
+    /// Rows of an `inventory` that follows; its own come last.
+    InventoryRows {
+        projects: Vec<ProjectInventoryEntry>,
+        agents: Vec<AgentInventoryEntry>,
+        worktrees: Vec<WorktreeInventoryEntry>,
+    },
+    /// Records of a `read_result` that follows; its own come last.
+    ReadRecords {
+        records: Vec<crate::read::ReadRecord>,
     },
     ConversationActionResult {
         agent_id: String,

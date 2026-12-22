@@ -129,7 +129,6 @@ pub struct Sessions {
     state: Mutex<State>,
     #[cfg(test)]
     before_register: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-    in_flight: Mutex<HashMap<String, usize>>,
     next_id: AtomicU64,
     /// Bumped when a member opens a session to this computer: it has just
     /// come online, and C44's monitor probes at once (MESH-ISSUE.58).
@@ -338,31 +337,6 @@ impl Sessions {
         list
     }
 
-    /// Start one request from `member_id` if it has fewer than `limit` in
-    /// flight across its sessions (C25); the guard ends it.
-    pub fn begin_request(self: &Arc<Self>, member_id: &str, limit: usize) -> Option<InFlight> {
-        let mut in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        let count = in_flight.entry(member_id.to_string()).or_default();
-        if *count >= limit {
-            return None;
-        }
-        *count += 1;
-        Some(InFlight {
-            sessions: self.clone(),
-            member_id: member_id.to_string(),
-        })
-    }
-
-    fn end_request(&self, member_id: &str) {
-        let mut in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = in_flight.get_mut(member_id) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                in_flight.remove(member_id);
-            }
-        }
-    }
-
     fn remove(&self, id: u64) {
         self.state
             .lock()
@@ -408,18 +382,6 @@ impl SessionGuard {
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         self.sessions.remove(self.id);
-    }
-}
-
-/// One request in flight; dropping it ends the request.
-pub struct InFlight {
-    sessions: Arc<Sessions>,
-    member_id: String,
-}
-
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        self.sessions.end_request(&self.member_id);
     }
 }
 
@@ -491,17 +453,6 @@ mod tests {
         sessions.close_all("LEFT");
         assert_eq!(inbound.closed().await, "REVOKED");
         assert_eq!(other.watch().borrow().as_deref(), Some("LEFT"));
-    }
-
-    #[test]
-    fn given_the_in_flight_limit_should_refuse_the_next_request_until_one_ends() {
-        let sessions = Sessions::new();
-        let first = sessions.begin_request("m-a", 2).unwrap();
-        let _second = sessions.begin_request("m-a", 2).unwrap();
-        assert!(sessions.begin_request("m-a", 2).is_none());
-        assert!(sessions.begin_request("m-b", 2).is_some());
-        drop(first);
-        assert!(sessions.begin_request("m-a", 2).is_some());
     }
 
     #[test]

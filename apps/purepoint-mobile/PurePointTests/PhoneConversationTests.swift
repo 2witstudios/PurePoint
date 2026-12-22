@@ -493,14 +493,14 @@ final class PhoneConversationTests: XCTestCase {
 
     func testGivenAnUploadShouldSendChunksAndReturnThePathToSend() async throws {
         let machine = machine()
-        let data = Data(repeating: 7, count: AgentAttachment.chunkBytes + 10)
-        machine.next("attach_file", #"{"type":"attach_file_result","received":131072}"#)
-        machine.next("attach_file", #"{"type":"attach_file_result","received":131082,"path":"/u/.pu/attachments/x/shot.png"}"#)
+        let data = Data(repeating: 7, count: DaemonUpload.chunkBytes + 10)
+        machine.next("attach_file", #"{"type":"attach_file_result","received":49152}"#)
+        machine.next("attach_file", #"{"type":"attach_file_result","received":49162,"path":"/u/.pu/attachments/x/shot.png"}"#)
         let conversation = conversation(machine)
         let attachment = try await conversation.upload(name: "shot.png", mime: "image/png", data: data)
         XCTAssertEqual(attachment, ConversationAttachment(path: "/u/.pu/attachments/x/shot.png", mime: "image/png", name: "shot.png"))
         let chunks = machine.requests("attach_file")
-        XCTAssertEqual(chunks.map { $0["offset"] as? Int }, [0, AgentAttachment.chunkBytes])
+        XCTAssertEqual(chunks.map { $0["offset"] as? Int }, [0, DaemonUpload.chunkBytes])
         XCTAssertEqual(chunks.map { $0["done"] as? Bool }, [false, true])
         XCTAssertEqual(Set(chunks.map { $0["upload_id"] as? String }).count, 1)
         XCTAssertEqual(chunks.compactMap { Data(base64Encoded: $0["data_base64"] as? String ?? "") }.reduce(Data(), +), data)
@@ -511,13 +511,12 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertEqual(machine.requests.count, 2)
     }
 
-    func testGivenAnImageInTheTranscriptShouldReadItsBytesInOrder() async throws {
+    func testGivenAnImageInTheTranscriptShouldReadItsBytes() async throws {
         let machine = machine()
-        machine.next("conversation_attachment_read", #"{"type":"conversation_attachment_data","data_base64":"AQI=","done":false}"#)
-        machine.next("conversation_attachment_read", #"{"type":"conversation_attachment_data","data_base64":"Aw==","done":true}"#)
+        machine.next("conversation_attachment_read", #"{"type":"conversation_attachment_data","data_base64":"AQID"}"#)
         let data = await conversation(machine, access: .read).fetchAttachment(itemId: "image", index: 0)
         XCTAssertEqual(data, Data([1, 2, 3]))
-        XCTAssertEqual(machine.requests.map { $0["offset"] as? Int }, [0, 2])
+        XCTAssertEqual(machine.requests.map { $0["offset"] as? Int }, [0])
     }
 
     func testGivenTheAgentsFolderShouldListItsFilesOnceAndHideTheMenuWhenItCannot() async throws {

@@ -12,9 +12,6 @@ import Combine
         var stream = ""
         var text = ""
         var bytes = Data()
-        var upload = ""
-        var offset = 0
-        var done = false
     }
 
     /// A mesh of machines in memory, answering when a scenario says so.
@@ -80,12 +77,10 @@ import Combine
             calls.append(Call(name: .prompt, text: text))
             return try await withCheckedThrowingContinuation { prompts.append($0) }
         }
-        @MainActor func attach(
-            machine: String, upload: String, name: String, offset: Int, data: Data, done: Bool
-        ) async throws -> AgentAttachReply {
-            calls.append(Call(name: .attach, text: name, bytes: data, upload: upload, offset: offset, done: done))
+        @MainActor func attach(machine: String, file: AgentAttachment) async throws -> String {
+            calls.append(Call(name: .attach, text: file.name, bytes: file.data))
             if failAttach { throw AgentControlFailure(message: "The disk is full") }
-            return AgentAttachReply(received: offset + data.count, path: done ? "/home/u/.pu/attachments/\(upload)/\(name)" : nil)
+            return "/home/u/.pu/attachments/\(count(.attach))/\(file.name)"
         }
         @MainActor func openBrowser(
             machine: String, project: String, tab: String
@@ -915,23 +910,19 @@ extension AgentControlScenarios {
         }
     }
 
-    static func attachmentsUploadInChunksAndAddPathsToTheDraft() async throws {
+    static func attachmentsUploadInOrderAndAddPathsToTheDraft() async throws {
         let (model, mesh, defaults, suite) = try await setup()
         defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }
         try await open(model, mesh); try finishOpen(mesh)
         try await wait { model.streamId != nil }
         model.editDraft("Look at", screen: model.screenToken)
-        let photo = AgentAttachment(name: "Photo.jpg", data: Data(repeating: 7, count: AgentAttachment.chunkBytes + 5))
+        let photo = AgentAttachment(name: "Photo.jpg", data: Data(repeating: 7, count: 5))
         model.attach([photo, AgentAttachment(name: "it's.txt", data: Data("hi".utf8))], screen: model.screenToken)
         try await wait { model.attachState == .idle }
-        let chunks = mesh.calls.filter { $0.name == .attach }
-        try check(chunks.count == 3, "A file larger than one chunk is sent in order, then the next file")
-        try check(chunks.map(\.offset) == [0, AgentAttachment.chunkBytes, 0], "Offsets count bytes already sent")
-        try check(chunks.map(\.done) == [false, true, true], "Only each file's last chunk is done")
-        try check(chunks[0].upload == chunks[1].upload
-            && chunks[1].upload != chunks[2].upload, "Each file is its own upload")
-        let first = "'/home/u/.pu/attachments/\(chunks[0].upload)/Photo.jpg'"
-        let second = "'/home/u/.pu/attachments/\(chunks[2].upload)/it'\\''s.txt'"
+        let sentFiles = mesh.calls.filter { $0.name == .attach }
+        try check(sentFiles.map(\.text) == ["Photo.jpg", "it's.txt"], "The files are sent in order")
+        let first = "'/home/u/.pu/attachments/1/Photo.jpg'"
+        let second = "'/home/u/.pu/attachments/2/it'\\''s.txt'"
         try check(model.draft == "Look at \(first) \(second) ", "Paths join the draft, shell-quoted, ready for more text")
         try check(mesh.count(.prompt) == 0 && mesh.count(.input) == 0, "Attaching never sends or types")
 
