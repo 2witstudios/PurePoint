@@ -1293,9 +1293,11 @@ impl MeshStore {
         let mut policy = current.next(now);
         policy.members.retain(|entry| entry.id != member_id);
         policy.members.extend(before.member(member_id).cloned());
-        policy
-            .grants
-            .retain(|grant| grant.from != member_id || before.grants.contains(grant));
+        // The approval signed a v0.17 preset grant it had as today's.
+        let today = super::policy::upgrade_v017_grants(&before.grants).unwrap_or_default();
+        policy.grants.retain(|grant| {
+            grant.from != member_id || before.grants.contains(grant) || today.contains(grant)
+        });
         self.audit(now, &format!("withdraw member={member_id} serial={serial}"));
         self.publish(policy, now).map(Some)
     }

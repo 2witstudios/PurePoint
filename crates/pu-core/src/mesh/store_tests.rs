@@ -1223,6 +1223,38 @@ fn given_an_undelivered_approval_should_withdraw_it() {
     assert_eq!(policy.member(&id), had.member(&id));
     assert!(policy.grants.contains(&grant));
     assert!(!policy.grants.contains(&extra));
+
+    // So is a preset grant v0.17 signed, which the approval made today's.
+    let todays = crate::mesh::policy::presets::ops("view").unwrap();
+    let mut v017: Vec<String> = todays
+        .iter()
+        .filter(|op| !op.ends_with("machine_stats"))
+        .cloned()
+        .collect();
+    v017.push("point_guard".into());
+    let old = Grant {
+        ops: v017,
+        ..grant.clone()
+    };
+    admin.store.grant(old.clone(), now()).unwrap();
+    let had = admin.store.policy().unwrap().unwrap();
+    assert!(had.grants.contains(&old));
+    let (_, fourth) = admin
+        .store
+        .approve_member(&request, vec![extra.clone()], now())
+        .unwrap();
+    admin
+        .store
+        .withdraw_member(&id, &fourth.cert_serial, &had, now())
+        .unwrap()
+        .unwrap();
+    let policy = admin.store.policy().unwrap().unwrap();
+    let view = Grant {
+        ops: todays,
+        ..grant
+    };
+    assert!(policy.grants.contains(&view), "{:?}", policy.grants);
+    assert!(!policy.grants.contains(&extra));
 }
 
 /// Code review 6: the root key's seal opens again in the same process

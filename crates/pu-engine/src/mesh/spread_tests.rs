@@ -651,7 +651,7 @@ async fn given_no_other_machine_should_sign_v017_grants_at_once() {
                 .sign(|bytes| key.sign(bytes))
                 .unwrap();
             a.store
-                .approve_device(&request, Vec::new(), unix_now())
+                .approve_member(&request, Vec::new(), unix_now())
                 .unwrap();
         }
         a.engine.invalidate_mesh_edge();
