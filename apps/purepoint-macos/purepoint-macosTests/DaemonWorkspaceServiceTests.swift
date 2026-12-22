@@ -21,12 +21,51 @@ struct DaemonWorkspaceServiceTests {
 
         for expected in ["migrated", "updated"] {
             try Data(expected.utf8).write(to: manifest, options: .atomic)
-            let deadline = ContinuousClock.now + .seconds(5)
-            while !snapshots.contains(expected), ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await waitUntil { snapshots.contains(expected) }
             #expect(snapshots.contains(expected))
         }
+    }
+
+    /// Five seconds, then one more look: a blocked main thread can use them all up while the
+    /// watcher's report waits for that same thread.
+    @MainActor private func waitUntil(_ done: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !done(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        if !done() { try await Task.sleep(for: .milliseconds(500)) }
+    }
+
+    /// The kernel watches a file only some time after the watcher asks. Holding the watcher's queue
+    /// makes that time long enough to write in.
+    @MainActor @Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true])
+    func givenAWriteBeforeTheKernelWatchesShouldStillReportIt(exists: Bool, atomic: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("manifest-watch-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("manifest-v2.json")
+        if exists { try Data("old".utf8).write(to: file) }
+        var snapshots: [String] = []
+        let queue = DispatchQueue(label: "manifest-watch-test")
+        queue.suspend()
+        let watcher = ManifestWatcher(path: file.path, queue: queue) {
+            if let snapshot = try? String(contentsOf: file, encoding: .utf8) { snapshots.append(snapshot) }
+        }
+        let written = Result { try Data("written".utf8).write(to: file, options: atomic ? .atomic : []) }
+        queue.resume()
+        defer { watcher.stop() }
+        try written.get()
+        try await waitUntil { snapshots.contains("written") }
+        #expect(snapshots.contains("written"))
+    }
+
+    @MainActor @Test func givenAFileThatDoesNotChangeShouldReportNothing() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("manifest-watch-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("old".utf8).write(to: file)
+        var reports = 0
+        let watcher = ManifestWatcher(path: file.path) { reports += 1 }
+        defer { watcher.stop() }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(reports == 0, "a report restarts the daemon or reloads a project")
     }
     #endif
 
