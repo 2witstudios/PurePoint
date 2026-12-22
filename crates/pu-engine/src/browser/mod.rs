@@ -1089,8 +1089,7 @@ impl Shared {
     /// Remembers what `browser` lost of the session cookies as it last started or closed.
     fn note_lost(&self, browser: &Instance) {
         if let Some(lost) = browser.not_kept() {
-            let mut first = self.sign_in_lost.lock().unwrap_or_else(|e| e.into_inner());
-            first.get_or_insert(lost);
+            self.lose(lost);
         }
     }
 
@@ -1413,6 +1412,14 @@ impl Shared {
             .clone()
     }
 
+    /// Notes a loss for Done to report. An earlier one keeps its reason.
+    fn lose(&self, lost: NotKept) {
+        self.sign_in_lost
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(lost);
+    }
+
     /// Whether the sign-ins all made it through.
     fn sign_ins_kept(&self) -> Result<()> {
         let lost = self
@@ -1444,8 +1451,7 @@ impl Shared {
         let closing = self.closing.load(std::sync::atomic::Ordering::SeqCst);
         if closing || (tabs.is_empty() && !unchecked) {
             if unchecked {
-                let mut lost = self.sign_in_lost.lock().unwrap_or_else(|e| e.into_inner());
-                lost.get_or_insert(NotKept::Unchecked);
+                self.lose(NotKept::Unchecked);
             }
             return self.finish_sign_in(self.sign_ins_kept());
         }
@@ -1465,9 +1471,15 @@ impl Shared {
         self.note_lost(&instance);
         if tabs.is_empty() {
             // Closed before the sign-in ends, so Done can say what that lost.
+            if !instance.is_usable() {
+                self.lose(NotKept::Gone); // by itself: nothing asks it for its cookies
+            }
             if !instance.stop_and_wait(self.exit_wait).await {
                 *self.browser.lock().await = Some(instance);
-                return self.abandon_tabs(still_exiting_error());
+                return self.abandon_tabs(BrowserError::new(
+                    "BROWSER_LAUNCH_FAILED",
+                    "the sign-in ended, but its browser has not exited; open the page again shortly",
+                ));
             }
             self.note_lost(&instance);
             return self.finish_sign_in(self.sign_ins_kept());

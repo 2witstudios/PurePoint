@@ -855,6 +855,17 @@ async fn given_done_with_no_tab_left_should_keep_the_cookies_and_leave_no_browse
     let url = serve().await;
     let tmp = TempDir::new().unwrap();
     let manager = manager(&tmp);
+    #[cfg(unix)]
+    let starts = tmp.path().join("starts");
+    #[cfg(unix)]
+    let manager = manager.with_executable(wrapper(
+        tmp.path(),
+        &format!(
+            "echo start >> '{}'\nexec '{}' \"$@\"",
+            starts.display(),
+            installed_browser().display()
+        ),
+    ));
     let a = open_in(&manager, A, &url).await;
     manager
         .handle(A, sign_in_op(Some(&a.tab_id), None, false), Caller::Viewer)
@@ -868,6 +879,12 @@ async fn given_done_with_no_tab_left_should_keep_the_cookies_and_leave_no_browse
         .handle(A, sign_in_op(None, None, true), Caller::Viewer)
         .await;
     assert!(matches!(done, Response::Ok), "{done:?}");
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::read_to_string(&starts).unwrap().lines().count(),
+        3,
+        "the headless browser, the window, and the one that took the cookies"
+    );
     assert!(tabs(&manager, A).await.is_empty());
     // Its session cookies are saved as it closes: written only once it has been asked.
     let file = tmp
