@@ -2,6 +2,14 @@
 
 All notable changes to PurePoint are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Upgrading from v0.17
+
+- **Update every machine, iPhone and iPad together**, each with its app, CLI and daemon. An iPhone or iPad on v0.17 can't connect to a machine on v0.18, or the other way round. Devices already in your mesh stay in it: there is nothing to pair again. Between machines and desktop apps the daemon protocol is still version 24, so a mix of versions isn't refused up front, but it isn't supported.
+- **Point Guard is gone.** To have one agent direct others, start any agent and give it the `pu-orchestrate` skill. If you use Pi, install it yourself and add it like any other agent, with the command `pi`, in Settings › Agents. PurePoint doesn't touch your own Pi's sign-ins and conversations in `~/.pi/agent`. Point Guard tabs disappear from your saved layouts, and other tabs and agents stay.
+- **`pu phone` is gone, and phones need nothing in its place.** The daemon serves iPhones and iPads itself. If you set up phone access, its files are removed on the first start after the update: on Linux the daemon also stops and deletes the `pu-pointguard.service` unit, and on Windows the app deletes the `PurePoint Point Guard` sign-in entry. On a Windows PC with only the CLI, delete that entry yourself, from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, along with `%LOCALAPPDATA%\PurePoint\point-guard`. Take `pu phone`, `PU_WITH_PHONE` and `PU_PHONE_ARCHIVE` out of your scripts: the installer now ignores both settings.
+- **The Agents hub is in Settings › Agents**, on the Mac, iPad and Windows. Its shortcut still opens it (⌃2, or Alt+Shift+2 on Windows).
+- **The sidebar's location filter is gone.** The sidebar always shows every machine and project.
+
 ## Upgrading from v0.16
 
 - **Your skills move to `~/.agents/skills` once.** On its first start after the update, the daemon merges the skills in `~/.claude/skills`, `~/.codex/skills` (or `$CODEX_HOME/skills`) and `~/.agents/skills` into `~/.agents/skills`, and links each one back into `~/.claude/skills` so Claude Code still sees it. Nothing is deleted without asking: when two copies of a skill differ, the newest stays and the others are kept under `~/.pu/skill-conflicts/`. Choose which to keep in the Agents hub's **Skills** tab (macOS and Windows), or with `pu skills conflicts` and `pu skills resolve <id> <copy>`.
@@ -50,11 +58,33 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-22
+
+### Added
+
+- **Any machine in your mesh can serve your iPhone and iPad with nothing extra installed.** The daemon does it itself, so the desktop app doesn't need to be open, and a Linux server no longer needs the separate phone access download, or the glibc 2.28 and `libatomic` that came with it.
+
 ### Changed
 
-- **The iPhone and iPad talk to your machines' daemons directly.** A phone or tablet in your mesh opens one session to a machine and reaches every other machine through it, each with this device's own grants there. A dropped session reopens by itself, and a machine that ends one says why: the device was removed from the mesh, its certificate expired, or PurePoint is restarting there. Update PurePoint on your machines, your iPhone and your iPad together: a device and a machine on different versions ask you to update.
-- An iPhone or iPad that was removed from the mesh stops trying to connect, and says how to add it again.
+- **The iPhone and iPad talk to your machines' daemons directly.** A device opens one session to a machine and reaches every other machine through it, each with this device's own grants there. A dropped session reopens by itself.
+- An iPhone or iPad that can't connect says why, and what to do. One that was removed from the mesh, or whose certificate expired, stops trying and says how to add it again. One that a machine doesn't know yet says to let that machine sync, then try again. It also says when a machine is busy or restarting, or needs a PurePoint update.
 - The iPhone registers for push with every machine in the mesh whose grants include it, not only those the open machine knows.
+- **The sidebar starts with your machines**, then your projects, on the Mac, iPad and Windows. The Point Guard and Agents rows above them are gone.
+- **The Agents hub moved into Settings › Agents**, on the Mac, iPad and Windows, together with the agent settings that were already there, now under **General**. The other tabs are Skills (Mac and Windows), Prompts, Agents, Swarms and Triggers. The Settings window can be larger to fit them.
+- On the iPad, a row's + shows only under the pointer or on the selected row, as on the Mac. **New Agent…** is also in the row's menu.
+- The "Use point guard names" setting is now called **Name agents automatically**. It keeps the value you chose.
+
+### Removed
+
+- **Point Guard**: its chat, sidebar row, tabs, settings and keyboard shortcuts in the Mac, iPad, iPhone and Windows apps, and the copies of Pi and Node.js that PurePoint shipped to run it. The `pu-orchestrate` skill covers directing other agents, and Pi still works as an agent you install yourself. The daemon and apps delete what Point Guard saved when they start, including its Keychain and Windows Credential Manager items. `~/.pi/agent` is never touched.
+- **`pu phone`**, and the installer's `PU_WITH_PHONE` and `PU_PHONE_ARCHIVE` settings. The daemon serves phones itself.
+- **The phone access downloads.** Releases no longer include `purepoint-pointguard-<version>-x86_64-linux-gnu.tar.gz` and `purepoint-pointguard-<version>-aarch64-linux-gnu.tar.gz` (with their `.sha256` and `.minisig` files) or `purepoint-<version>-point-guard-npm.cdx.json`, and the Linux archives no longer contain `pu-point-guard-lock`.
+- The sidebar's location filter (All Locations, Local or one machine), on the Mac, iPad and Windows.
+
+### Fixed
+
+- Withdrawing a phone's or tablet's push permission stops its notifications from that machine. Before, they kept coming, and the device couldn't remove its own registration; now it always can.
+- On Windows, a laptop with a touchscreen no longer shows + on every sidebar row. A row's + shows on hover, on keyboard focus or when the row is selected.
 
 ## [0.17.0] — 2026-12-21
 
