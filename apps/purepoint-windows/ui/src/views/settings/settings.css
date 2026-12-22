@@ -715,6 +715,13 @@
   font-weight: 600;
 }
 
+.machines-group-hint {
+  margin: 0;
+  padding: 4px 12px;
+  color: var(--secondary-text);
+  font-size: 12px;
+}
+
 .machines-row {
   display: flex;
   align-items: center;

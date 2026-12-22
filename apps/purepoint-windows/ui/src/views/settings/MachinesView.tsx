@@ -42,8 +42,9 @@ import { localMachineName } from '../../model/meshName.ts';
 import {
   type StatusTone,
   EVERY_MACHINE,
-  PRESET_NAMES,
+  PAGE_WORDS,
   accessInForce,
+  pageWords,
   countLine,
   deviceAccess,
   deviceLine,
@@ -217,11 +218,16 @@ export function MachinesView({
     );
 
   /** Each waiting join, with Approve… and Refuse…: in the list, and in the invite sheet over it. */
-  const joinBanners = (rows: readonly PendingRow[]): ReactNode =>
+  const joinBanners = (rows: readonly PendingRow[], inSheet = false): ReactNode =>
     rows.map((row) => (
       <PendingBanner
         key={row.memberId}
         row={row}
+        title={
+          inSheet
+            ? pageWords(PAGE_WORDS.joinArrived, { name: row.name })
+            : `${row.name} wants to join`
+        }
         admin={admin}
         nowSeconds={nowSeconds}
         onApprove={() => {
@@ -246,6 +252,7 @@ export function MachinesView({
               waitingJoins().filter(
                 (row) => isMachineJoin(row.memberId) === (sheet.of === 'computer'),
               ),
+              true,
             )}
             onDone={close}
           />
@@ -333,13 +340,17 @@ export function MachinesView({
       case 'becomeAdmin':
         return (
           <RecoveryKeyDialog
-            title={admin ? 'Settle with the recovery key' : 'Make this PC an admin'}
+            title={
+              admin
+                ? 'Settle with the recovery key'
+                : pageWords(PAGE_WORDS.adminOpen).replace('…', '')
+            }
             message={
               admin
                 ? 'Enter the recovery key you saved when you made the mesh. The mesh keeps what this PC has now, admins included.'
                 : 'Enter the recovery key you saved when you made the mesh. This PC can then add, rename and remove machines and devices.'
             }
-            confirm={admin ? 'Settle' : 'Make Admin'}
+            confirm={admin ? 'Settle' : PAGE_WORDS.adminConfirm}
             onSubmit={(recoveryKey) => {
               close();
               void run([{ type: 'mesh_recover', recovery_key: recoveryKey }], thisName);
@@ -380,15 +391,12 @@ export function MachinesView({
       case 'replace': {
         if (roster === null) return null;
         const targets = targetsOf(deviceAccess(roster.grants, sheet.row.id, nowSeconds).targets);
-        const where = targets.includes(EVERY_MACHINE)
-          ? 'every machine'
-          : targets.map((id) => rosterName(roster, id) ?? id).join(', ');
         return (
           <SidebarConfirmationDialog
             confirmation={{
-              title: `Replace ${sheet.row.name}'s custom access?`,
-              message: `It gets ${PRESET_NAMES[sheet.preset]} on ${where}. PurePoint doesn't keep the access it has now.`,
-              confirmTitle: 'Replace',
+              title: PAGE_WORDS.replaceCustomTitle,
+              message: PAGE_WORDS.replaceCustomText,
+              confirmTitle: PAGE_WORDS.replaceCustomConfirm,
             }}
             onConfirm={() => {
               close();
@@ -673,15 +681,19 @@ export function MachinesView({
         confirm(
           on
             ? {
-                title: 'Use this PC as the hub?',
-                message: `Machines and phones that can't reach each other directly will go through this PC, while it's on${current === null ? '' : `, instead of ${current}`}. They need an address of this PC they can reach.`,
-                confirmTitle: 'Use This PC',
+                title: pageWords(PAGE_WORDS.hubMakeTitle),
+                message: [
+                  pageWords(PAGE_WORDS.hubMakeText),
+                  ...(current === null
+                    ? []
+                    : [pageWords(PAGE_WORDS.hubMakeReplaces, { hub: current })]),
+                ].join(' '),
+                confirmTitle: PAGE_WORDS.hubMakeConfirm,
               }
             : {
-                title: 'Turn the hub off?',
-                message:
-                  "Machines and phones that can't reach each other directly lose their connection.",
-                confirmTitle: 'Turn Off',
+                title: pageWords(PAGE_WORDS.hubStopTitle),
+                message: PAGE_WORDS.hubStopText,
+                confirmTitle: PAGE_WORDS.hubStopConfirm,
               },
           [{ type: 'mesh_hub_set', member: on ? roster.thisMember : null, addresses: [] }],
           thisName,
@@ -699,9 +711,13 @@ export function MachinesView({
           );
         confirm(
           {
-            title: 'Leave the mesh?',
-            message: `This PC stops reaching your other machines, and they stop reaching it. Its projects and agents stay.${onlyAdmin ? ' It is the only admin: without your recovery key, nobody can manage this mesh again.' : ''}${roster.hub?.isHub === true ? ' It is the hub: machines and phones that go through it lose that path until you choose another.' : ''}`,
-            confirmTitle: 'Leave',
+            title: pageWords(PAGE_WORDS.leaveTitle),
+            message: [
+              pageWords(PAGE_WORDS.leaveText),
+              ...(roster.hub?.isHub === true ? [PAGE_WORDS.leaveHub] : []),
+              ...(onlyAdmin ? [PAGE_WORDS.leaveOnlyAdmin] : []),
+            ].join('\n\n'),
+            confirmTitle: PAGE_WORDS.leaveConfirm,
           },
           // The daemon refuses to leave with the mesh's root key on disk unless told to forget it,
           // and a PC that is no longer an admin may still hold it.
@@ -770,22 +786,23 @@ export function MachinesView({
               />
             ))}
           </ListGroup>
-          {catalog.devices.length > 0 && (
-            <ListGroup title="Phones & tablets" count={catalog.devices.length}>
-              {catalog.devices.map((row) => (
-                <ListRow
-                  key={row.id}
-                  id={row.id}
-                  icon="iphone"
-                  tone={isActive(row) ? 'ok' : 'off'}
-                  name={row.name}
-                  line={deviceLine(deviceAccess(roster.grants, row.id, nowSeconds), isActive(row))}
-                  selected={row === device}
-                  onSelect={setSelected}
-                />
-              ))}
-            </ListGroup>
-          )}
+          <ListGroup title="Phones & tablets" count={catalog.devices.length}>
+            {catalog.devices.map((row) => (
+              <ListRow
+                key={row.id}
+                id={row.id}
+                icon="iphone"
+                tone={isActive(row) ? 'ok' : 'off'}
+                name={row.name}
+                line={deviceLine(deviceAccess(roster.grants, row.id, nowSeconds), isActive(row))}
+                selected={row === device}
+                onSelect={setSelected}
+              />
+            ))}
+            {catalog.devices.length === 0 && (
+              <p className="machines-group-hint">{PAGE_WORDS.devicesEmpty}</p>
+            )}
+          </ListGroup>
         </div>
         {/* Keyed, so a new selection starts at the top with its folds closed. */}
         <div className="machines-detail" key={device?.id ?? machine?.id ?? 'this'}>
@@ -878,8 +895,10 @@ function PendingBanner({
   nowSeconds,
   onApprove,
   onRefuse,
+  title,
 }: {
   row: PendingRow;
+  title: string;
   admin: boolean;
   nowSeconds: number;
   onApprove: () => void;
@@ -890,7 +909,7 @@ function PendingBanner({
     <div className="machines-pending" data-testid={`machines-pending-${row.memberId}`}>
       <b>
         <Icon name={machine ? 'desktopcomputer' : 'iphone'} size={14} />
-        <span>{row.name} wants to join</span>
+        <span>{title}</span>
       </b>
       <small>
         {[
@@ -969,14 +988,14 @@ function FirstRun({
   if (joining !== null && waiting) {
     return (
       <div className="machines-first" data-testid="machines-joining">
-        <h2>Waiting for an admin to approve this PC</h2>
+        <h2>{pageWords(PAGE_WORDS.waitingTitle)}</h2>
         <p>
           On the machine that gave you the code, or any admin, approve the request that shows{' '}
           <b className="settings-mono">{joining.fingerprint}</b>. You can close this page; PurePoint
           keeps waiting.
         </p>
         <button type="button" className="settings-button" onClick={onCancelJoin}>
-          Cancel Request
+          {PAGE_WORDS.waitingCancel}
         </button>
       </div>
     );

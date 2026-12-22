@@ -7,6 +7,7 @@ import type { Request } from '../protocol';
 import type { MeshComputerRow } from './meshDeviceCatalog.ts';
 import { MESH_PRESETS, type MeshPolicyGrant, type MeshPreset } from './meshGrants.ts';
 import {
+  PAGE_WORDS,
   capabilities,
   type Capability,
   deviceAccess,
@@ -53,6 +54,7 @@ const fixture = JSON.parse(fixtureText) as {
   versions: { version: string | null; mine: string; older: boolean }[];
   networks: { address: string; network: string }[];
   joinCodes: { pasted: string; code: string }[];
+  words: Record<string, string>;
 };
 
 const policyGrant = ({ preset, ops = [], ...grant }: FixtureGrant): MeshPolicyGrant => ({
@@ -114,6 +116,13 @@ describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
       }),
     ];
     expect(setAccessRequests(held, 'd-phone', ops, targets)).toEqual(expected);
+  });
+
+  it("the page's words", () => {
+    // Windows never shows the recovery key again: its sheet stays up until the key is saved.
+    const { recoveryKeyAgain, ...words } = fixture.words;
+    expect(recoveryKeyAgain).toBeDefined();
+    expect(PAGE_WORDS).toEqual(words);
   });
 
   it('versions, networks and pasted codes', () => {

@@ -18,6 +18,7 @@ import type { MeshPreset } from '../../model/meshGrants.ts';
 import type { DaemonRefusal } from '../../model/meshMachines.ts';
 import {
   EVERY_MACHINE,
+  PAGE_WORDS,
   PRESETS,
   PRESET_HELP,
   PRESET_NAMES,
@@ -204,7 +205,11 @@ export function MeshApproveSheet({
         </>
       ) : (
         <>
-          <div className="machines-choices" role="radiogroup" aria-label="What it can do">
+          <div
+            className="machines-choices"
+            role="radiogroup"
+            aria-label={PAGE_WORDS.deviceAccessTitle}
+          >
             {PRESETS.map((candidate) => (
               <label key={candidate}>
                 <input
@@ -374,7 +379,7 @@ export function JoinMeshSheet({
         </p>
       )}
       <DialogButtons
-        confirm={joining ? 'Contacting the other machine…' : 'Join'}
+        confirm={joining ? PAGE_WORDS.joinWorking : 'Join'}
         disabled={joining || code === ''}
         onConfirm={() => {
           setJoining(true);

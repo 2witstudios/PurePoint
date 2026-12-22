@@ -104,7 +104,7 @@ export function machineHelp(row: MeshComputerRow): MachineHelp | null {
     title: `${meshRowState(row) ?? 'Something went wrong'}.`,
     text: meshRowProblem(row) ?? HELP_WITHOUT_ERROR[row.state] ?? "PurePoint can't use it for now.",
     // The two share no protocol, so an update can't be asked for from here.
-    steps: row.state === 'version' ? [`Update PurePoint on ${row.name} itself.`] : [],
+    steps: row.state === 'version' ? [PAGE_WORDS.needsUpdate] : [],
   };
 }
 
@@ -305,6 +305,56 @@ export function accessInForce(
     ? 'every machine'
     : access.targets.map(machineName).join(', ');
   return `${name} still has ${what} on ${where}.`;
+}
+
+// MARK: - Words
+
+/**
+ * The page's words, the same in the Apple apps (docs/reference/fixtures/machines-page, `words`).
+ * The fixture's `recoveryKeyAgain` has no place here: the key's sheet never closes until it is saved.
+ */
+export const PAGE_WORDS = {
+  hubMakeOpen: 'Make It the Hub…',
+  hubMakeTitle: 'Make <here> the hub?',
+  hubMakeText:
+    'The other machines and your phones connect through <here>. Keep it on, and on a network they can all reach.',
+  hubMakeReplaces: 'It replaces <hub>.',
+  hubMakeConfirm: 'Make It the Hub',
+  hubStopOpen: 'Stop Being the Hub…',
+  hubStopTitle: 'Stop using <here> as the hub?',
+  hubStopText:
+    "The other machines and your phones lose it. Those that can't reach each other directly lose touch until another machine is the hub.",
+  hubStopConfirm: 'Stop Being the Hub',
+  adminOpen: 'Make <here> an admin…',
+  adminConfirm: 'Make Admin',
+  waitingTitle: 'Waiting for an admin to approve <here>',
+  waitingCancel: 'Cancel Request',
+  joinWorking: 'Contacting the other machine…',
+  joinArrived: '<name> wants to join. Compare the characters it shows, then approve it.',
+  deviceAccessTitle: 'What this device can do',
+  memberId: 'Member ID',
+  devicesEmpty: "Add your phone to watch and steer agents when you're away.",
+  replaceCustomTitle: 'Replace custom access?',
+  replaceCustomText: 'Its limits on projects, dates and machines are lost.',
+  replaceCustomConfirm: 'Replace',
+  needsUpdate: 'Update PurePoint on that machine.',
+  leaveTitle: 'Leave the mesh on <here>?',
+  leaveText:
+    '<this> stops reaching the other machines, and your phones stop reaching it. Its own agents and projects stay. Coming back takes a new code.',
+  leaveHub:
+    "It is the mesh's hub. Machines and phones that meet through it lose touch until another machine is the hub.",
+  leaveOnlyAdmin:
+    "It is the mesh's only admin. Without the recovery key, nobody can approve, change or remove anything in the mesh after this.",
+  leaveConfirm: 'Leave',
+} as const;
+
+/** `text` for this PC, with the hub or member it names. */
+export function pageWords(text: string, { hub = '', name = '' } = {}): string {
+  return text
+    .replaceAll('<this>', 'This PC')
+    .replaceAll('<here>', 'this PC')
+    .replaceAll('<hub>', () => hub)
+    .replaceAll('<name>', () => name);
 }
 
 /** The list's line under a device's name: "Can control · active now". */

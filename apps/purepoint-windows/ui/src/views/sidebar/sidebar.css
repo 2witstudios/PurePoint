@@ -567,6 +567,7 @@
 
 .sidebar-confirm-message {
   margin: 0 0 16px;
+  white-space: pre-line;
   font: 12px var(--pp-font-ui);
   line-height: 1.4;
 }

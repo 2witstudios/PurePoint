@@ -17,6 +17,7 @@ import {
   type DeviceAccess,
   EVERY_DEVICE,
   EVERY_MACHINE,
+  PAGE_WORDS,
   PRESETS,
   PRESET_NAMES,
   type StatusTone,
@@ -25,6 +26,7 @@ import {
   isOlderVersion,
   machineHelp,
   machineStatus,
+  pageWords,
   policyLine,
   reachableAddresses,
 } from '../../model/machinesPage.ts';
@@ -370,7 +372,7 @@ export function MachineDetail({
           <MemberFacts
             memberId={row.memberId}
             certNotAfter={row.certNotAfter}
-            idLabel="Member ID"
+            idLabel={PAGE_WORDS.memberId}
             nowSeconds={nowSeconds}
           />
           {row.policyVersion !== null && (
@@ -440,7 +442,7 @@ export function DeviceDetail({
       />
       <div className="machines-cards">
         <Card
-          title="What it can do"
+          title={PAGE_WORDS.deviceAccessTitle}
           testId="machines-access"
           action={
             admin ? (
@@ -619,7 +621,7 @@ export function ThisPcDetail({
                       onHub(hub?.isHub !== true);
                     }}
                   >
-                    {hub?.isHub === true ? 'Turn Off…' : 'Use This PC…'}
+                    {hub?.isHub === true ? PAGE_WORDS.hubStopOpen : PAGE_WORDS.hubMakeOpen}
                   </button>
                 ) : undefined
               }
@@ -638,7 +640,7 @@ export function ThisPcDetail({
             action={
               admin ? undefined : (
                 <button type="button" className="settings-button" onClick={onBecomeAdmin}>
-                  Make This PC an Admin…
+                  {pageWords(PAGE_WORDS.adminOpen)}
                 </button>
               )
             }
@@ -670,7 +672,7 @@ export function ThisPcDetail({
           <MemberFacts
             memberId={row.memberId}
             certNotAfter={row.certNotAfter}
-            idLabel="Member ID"
+            idLabel={PAGE_WORDS.memberId}
             nowSeconds={nowSeconds}
           />
           <Fact label="Mesh policy">{`Version ${String(roster.policyVersion)}`}</Fact>

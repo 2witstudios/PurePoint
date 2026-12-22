@@ -1,5 +1,5 @@
 // Settings › Machines & devices (V5): the list, each detail pane, joins and first run.
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MachineState } from '../../state/appState.ts';
 import { AppStateContext } from '../shell/appContext.ts';
@@ -384,7 +384,7 @@ describe('a machine', () => {
     renderPage({ mesh: mesh.follower });
     const detail = await openDetail('m-studio');
     mesh.send(meshSnapshot({ members: [{ ...OFFLINE, state: 'version', tried: [] }] }));
-    expect(detail).toHaveTextContent('Update PurePoint on studio itself.');
+    expect(detail).toHaveTextContent('Update PurePoint on that machine.');
     expect(within(detail).queryByRole('button', { name: 'Wake' })).toBeNull();
     expect(menuTitles(detail)).toEqual(['Rename…', 'Remove from mesh…']);
   });
@@ -599,9 +599,8 @@ describe('a phone or tablet', () => {
     renderPage({ mesh: mesh.follower });
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('radio', { name: 'Control' }));
-    const asked = screen.getByRole('alertdialog', { name: "Replace phone's custom access?" });
-    // It says where: this gives both machines the same.
-    expect(asked).toHaveTextContent('It gets Control on studio, attic.');
+    const asked = screen.getByRole('alertdialog', { name: 'Replace custom access?' });
+    expect(asked).toHaveTextContent('Its limits on projects, dates and machines are lost.');
     fireEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
     expect(mesh.request).not.toHaveBeenCalled();
 
@@ -789,8 +788,8 @@ describe('this PC', () => {
     renderPage({ mesh: mesh.follower });
     const detail = await screen.findByTestId('machines-this-pc');
     fireEvent.click(within(detail).getByRole('button', { name: 'Leave…' }));
-    const asked = screen.getByRole('alertdialog', { name: 'Leave the mesh?' });
-    expect(asked).toHaveTextContent('It is the only admin');
+    const asked = screen.getByRole('alertdialog', { name: 'Leave the mesh on this PC?' });
+    expect(asked).toHaveTextContent("It is the mesh's only admin");
     fireEvent.click(within(asked).getByRole('button', { name: 'Leave' }));
     await waitFor(() => {
       expect(sent(mesh)).toEqual([{ type: 'mesh_leave', forget_root: true }]);
@@ -802,12 +801,38 @@ describe('this PC', () => {
     renderPage({ mesh: mesh.follower });
     const detail = await screen.findByTestId('machines-this-pc');
     fireEvent.click(within(detail).getByRole('button', { name: 'Leave…' }));
-    const asked = screen.getByRole('alertdialog', { name: 'Leave the mesh?' });
+    const asked = screen.getByRole('alertdialog', { name: 'Leave the mesh on this PC?' });
     expect(asked).not.toHaveTextContent('only admin');
     fireEvent.click(within(asked).getByRole('button', { name: 'Leave' }));
     await waitFor(() => {
       expect(sent(mesh)).toEqual([{ type: 'mesh_leave', forget_root: true }]);
     });
+  });
+
+  it('given no phone or tablet yet, should keep the group and say what one is for', async () => {
+    renderPage({ mesh: meshFollower(rosterReply({ members: MEMBERS.slice(0, 2) })).follower });
+    const group = await screen.findByRole('region', { name: 'Phones & tablets' });
+    expect(group).toHaveTextContent("Add your phone to watch and steer agents when you're away.");
+  });
+
+  it('given another hub, should name the one it replaces; the hub itself can stop', async () => {
+    const hub = (member_id: string, is_hub: boolean) =>
+      meshFollower(rosterReply({ status: { hub: { member_id, is_hub } } })).follower;
+    renderPage({ mesh: hub('m-studio', false) });
+    fireEvent.click(
+      within(await screen.findByTestId('machines-hub')).getByText('Make It the Hub…'),
+    );
+    expect(screen.getByRole('alertdialog', { name: 'Make this PC the hub?' })).toHaveTextContent(
+      'It replaces studio.',
+    );
+    cleanup();
+    renderPage({ mesh: hub('m-this', true) });
+    fireEvent.click(
+      within(await screen.findByTestId('machines-hub')).getByText('Stop Being the Hub…'),
+    );
+    expect(
+      screen.getByRole('alertdialog', { name: 'Stop using this PC as the hub?' }),
+    ).toHaveTextContent('your phones lose it');
   });
 
   it.each([true, false])('given Leave… with hub %s, should warn only the hub', async (isHub) => {
@@ -817,17 +842,17 @@ describe('this PC', () => {
     renderPage({ mesh: mesh.follower });
     const detail = await screen.findByTestId('machines-this-pc');
     fireEvent.click(within(detail).getByRole('button', { name: 'Leave…' }));
-    const asked = screen.getByRole('alertdialog', { name: 'Leave the mesh?' });
-    expect(asked.textContent.includes('It is the hub')).toBe(isHub);
+    const asked = screen.getByRole('alertdialog', { name: 'Leave the mesh on this PC?' });
+    expect(asked.textContent.includes("It is the mesh's hub")).toBe(isHub);
   });
 
-  it('given Use This PC…, should make it the hub after asking', async () => {
+  it('given Make It the Hub…, should make it the hub after asking', async () => {
     const mesh = meshFollower(rosterReply());
     renderPage({ mesh: mesh.follower });
     const hub = within(await screen.findByTestId('machines-hub'));
-    fireEvent.click(hub.getByText('Use This PC…'));
+    fireEvent.click(hub.getByText('Make It the Hub…'));
     fireEvent.click(
-      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Use This PC' }),
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Make It the Hub' }),
     );
     await waitFor(() => {
       expect(sent(mesh)).toEqual([{ type: 'mesh_hub_set', member: 'm-this', addresses: [] }]);
@@ -839,7 +864,7 @@ describe('this PC', () => {
     renderPage({ mesh: mesh.follower });
     const detail = await screen.findByTestId('machines-this-pc');
     expect(within(detail).queryByRole('button', { name: 'Rename…' })).toBeNull();
-    fireEvent.click(within(detail).getByRole('button', { name: 'Make This PC an Admin…' }));
+    fireEvent.click(within(detail).getByRole('button', { name: 'Make this PC an admin…' }));
     const dialog = screen.getByRole('dialog', { name: 'Make this PC an admin' });
     fireEvent.change(within(dialog).getByLabelText('Recovery key'), { target: { value: 'paper' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Make Admin' }));
@@ -936,6 +961,10 @@ describe('adding and approving (C46, V8)', () => {
     // A phone's request is not what this sheet is for.
     expect(within(sheet).queryByRole('button', { name: /^Approve/ })).toBeNull();
     mesh.send(meshSnapshot({ pending: [PHONE, SERVER] }));
+    expect(sheet).toHaveTextContent(
+      'server wants to join. Compare the characters it shows, then approve it.',
+    );
+    expect(within(sheet).getByText('CODE-computer')).toBeVisible();
     fireEvent.click(await within(sheet).findByRole('button', { name: 'Approve… server' }));
     expect(screen.getByRole('dialog', { name: 'Add server to the mesh?' })).toBeVisible();
   });
