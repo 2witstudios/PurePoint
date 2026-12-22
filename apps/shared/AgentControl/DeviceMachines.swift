@@ -133,7 +133,7 @@ nonisolated final class DeviceMachines: AgentService {
         }
         async let projects = try? inventory(machine.id, "projects")
         async let worktrees = try? inventory(machine.id, "worktrees")
-        async let layouts = layouts(machine.id, agents, listsBrowsers: grants.permission == .control)
+        async let layouts = layouts(machine.id, agents)
         async let home = home(machine.id, grants)
         let metadata = ProjectMetadata(projects: await projects, worktrees: await worktrees, agents: agents, layouts: await layouts)
         let homeFound = await home
@@ -155,16 +155,14 @@ nonisolated final class DeviceMachines: AgentService {
 
     /// Each available project's saved workspaces. One that can't be read is left out, and its
     /// agents are listed instead.
-    private func layouts(
-        _ machine: String, _ report: InventoryReportPayload, listsBrowsers: Bool
-    ) async -> [String: [SavedWorkspace]] {
+    private func layouts(_ machine: String, _ report: InventoryReportPayload) async -> [String: [SavedWorkspace]] {
         let agents = Set(report.agents.map(\.id))
         return await withTaskGroup(of: (String, [SavedWorkspace])?.self) { group in
             for project in report.projects.filter(\.available).prefix(Self.maxLayouts) {
                 group.addTask {
                     await self.layoutSlots.take()
                     var saved = Task.isCancelled ? nil : try? await self.layoutFile(machine, project.projectRoot).file.summaries
-                    if listsBrowsers, let all = saved {
+                    if let all = saved {
                         saved = await self.withOpenBrowsers(all, machine: machine, project: project.projectRoot, agents: agents)
                     }
                     await self.layoutSlots.give()
@@ -177,7 +175,7 @@ nonisolated final class DeviceMachines: AgentService {
 
     /// `saved` with only the browser tabs the machine still has open: a saved tab outlives its
     /// browser. Asked only when a workspace has nothing else to show, and as saved if it can't be
-    /// told (listing needs Control).
+    /// told.
     private func withOpenBrowsers(
         _ saved: [SavedWorkspace], machine: String, project: String, agents: Set<String>
     ) async -> [SavedWorkspace] {

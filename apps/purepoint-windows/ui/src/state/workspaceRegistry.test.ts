@@ -7,12 +7,14 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  adoptingWorkspace,
   agentContent,
   browserContent,
   fileContent,
   focusedSurface,
   locationOfAgent,
   paneCount,
+  setSurfaceContent,
   splitPane,
   surfaceById,
   tabCount,
@@ -121,6 +123,42 @@ describe('WorkspaceRegistryTests', () => {
     registry.reconcile(root, [], [], true);
 
     expect(ids(registry)).toEqual(['ws-ag-a']);
+  });
+
+  it('aDroppedWorkspaceIsSavedOnce', () => {
+    const persistence = new MemoryWorkspacePersistence();
+    const registry = newRegistry(persistence);
+    registry.reconcile(root, [], [worktree([agent('ag-a')])]);
+    registry.newTab('ws-ag-a', 0, browserContent('T-1', null));
+    registry.saveAll();
+
+    registry.reconcile(root, [], [], true);
+    expect(registry.hasPendingSave(root)).toBe(true);
+    registry.saveAll();
+    expect(persistence.loadForRegistry(root)).toEqual([]);
+
+    registry.reconcile(root, [], [], true);
+    expect(registry.hasPendingSave(root)).toBe(false);
+  });
+
+  it('aLayoutAdoptedInTheSamePassKeepsAWorktreeTheStatusDoesNotListYet', () => {
+    const project = root + '-adopted-worktree';
+    const persistence = new MemoryWorkspacePersistence();
+    const registry = makeRegistry(project, ['ag-a'], persistence);
+    registry.saveAll();
+    const theirs = adoptingWorkspace('ag-gone', { kind: 'worktree', worktreeId: 'wt-new' });
+    writeLayoutFromAnotherMac(
+      persistence,
+      [ws(registry, 'ws-ag-a'), setSurfaceContent(theirs, browserContent('T-1', null), 0)],
+      project,
+    );
+
+    registry.reconcile(project, [agent('ag-a')], [], true);
+    expect(ids(registry, project)).toEqual(['ws-ag-a', 'ws-ag-gone']);
+
+    // Nothing new to adopt: this status is the later word.
+    registry.reconcile(project, [agent('ag-a')], [], true);
+    expect(ids(registry, project)).toEqual(['ws-ag-a']);
   });
 
   // MARK: - Reservations

@@ -149,7 +149,7 @@ pub mod presets {
         "fs_list",
         "fs_stat",
         "fs_read",
-        // Watch a browser tab; driving it is `browser` (Control).
+        // List browser tabs and watch one; driving it is `browser` (Control).
         "browser_attach",
     ];
     /// View, plus driving agents and terminals.
@@ -182,7 +182,7 @@ pub mod presets {
         "conversation_set_effort",
         "conversation_set_setting",
         "conversation_action",
-        // Drive a browser tab, on a stream or not.
+        // Drive a browser tab, on a stream or not (listing is `browser_attach`).
         "browser",
     ];
     /// Control, plus changing the computer: its projects, files, git and

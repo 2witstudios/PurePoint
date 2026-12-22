@@ -110,14 +110,17 @@ final class DeviceMachinesTests: XCTestCase {
         XCTAssertEqual(open, ["ws-live"])
         XCTAssertEqual((studio.requests("browser").first?["op"] as? Frame)?["action"] as? String, "list")
 
-        // A View device may watch a tab but not list them, so it isn't asked to.
-        studio.forget()
+        // Listing is a read, so a View device asks too.
         studio.always("device_grants") { _ in
             [["type": "device_grants", "terminals": "view", "machine_terminals": "off", "workspace_management": false, "machine_home": false, "push": false]]
         }
         let viewed = try await rows()
-        XCTAssertEqual(viewed, ["ws-dead", "ws-live"])
-        XCTAssertTrue(studio.requests("browser").isEmpty)
+        XCTAssertEqual(viewed, ["ws-live"])
+
+        // Refused (an older daemon allows it only with Control): the saved tabs stay.
+        studio.always("browser") { _ in [Self.error("not_granted", "not granted")] }
+        let refused = try await rows()
+        XCTAssertEqual(refused, ["ws-dead", "ws-live"])
     }
 
     func testGivenAMachineThatDoesNotAnswerOnlyItShouldBeOffline() async throws {

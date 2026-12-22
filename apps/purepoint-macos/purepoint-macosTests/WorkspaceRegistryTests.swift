@@ -44,6 +44,58 @@ struct WorkspaceRegistryTests {
         #expect(registry.workspaces(forProject: root).isEmpty)
     }
 
+    @Test func removingAWorktreeKeepsATabWithUnsavedEdits() throws {
+        let project = root + "-unsaved"
+        let registry = WorkspaceRegistry(loadWorkspaces: { _ in [] })
+        let worktree = WorktreeModel(
+            id: "wt-1", name: "wt-1", path: "/tmp/wt-1", branch: "pu/wt-1", status: "active", agents: [agent("ag-a")])
+        registry.reconcile(projectRoot: project, rootAgents: [], worktrees: [worktree])
+        let tab = try #require(registry.newTab(workspaceId: "ws-ag-a", leafId: 0, content: .file(path: "/tmp/wt-1/a.md")))
+        let session = registry.fileTabs.session(workspaceId: "ws-ag-a", surfaceId: tab, initialPath: nil)
+        session.editor.currentFile = EditorTab(
+            id: "/tmp/wt-1/a.md", name: "a.md", content: "x", isDirty: true, lastModified: nil, isBinary: false,
+            language: .plaintext)
+
+        registry.reconcile(projectRoot: project, rootAgents: [], worktrees: [], worktreesConfirmed: true)
+
+        #expect(registry.workspaces(forProject: project).map(\.id) == ["ws-ag-a"])
+    }
+
+    @Test func aDroppedWorkspaceIsSavedOnce() {
+        let project = ProjectKey(machineId: UUID(), root: "/srv/app").id
+        let registry = WorkspaceRegistry(loadWorkspaces: { _ in [] })
+        var gone = Workspace.adopting(agentId: "ag-gone", container: .worktree("wt-1"))
+        gone.setContent(.browser(tabId: "T-1", url: nil), forSurface: 0)
+        var saves: [[Workspace]] = []
+        registry.registerRemoteProject(project, restored: [gone]) { workspaces, _ in saves.append(workspaces) }
+
+        registry.reconcile(projectRoot: project, rootAgents: [], worktrees: [], worktreesConfirmed: true)
+        registry.saveAll()
+        registry.reconcile(projectRoot: project, rootAgents: [], worktrees: [], worktreesConfirmed: true)
+        registry.saveAll()
+
+        #expect(saves == [[]])
+        registry.forgetProject(project)
+    }
+
+    @Test func aLayoutAdoptedInTheSamePassKeepsAWorktreeTheStatusDoesNotListYet() throws {
+        let project = root + "-adopted-worktree"
+        defer { try? FileManager.default.removeItem(atPath: project) }
+        let registry = makeRegistry(root: project, agents: ["ag-a"])
+        registry.saveAll()
+        var theirs = Workspace.adopting(agentId: "ag-gone", container: .worktree("wt-new"))
+        theirs.setContent(.browser(tabId: "T-1", url: nil), forSurface: 0)
+        let ours = try #require(registry.workspace(id: "ws-ag-a"))
+        try writeLayoutFromAnotherMac([ours, theirs], projectRoot: project)
+
+        registry.reconcile(projectRoot: project, rootAgents: [agent("ag-a")], worktrees: [], worktreesConfirmed: true)
+        #expect(registry.workspaces(forProject: project).map(\.id) == ["ws-ag-a", "ws-ag-gone"])
+
+        // Nothing new to adopt: this status is the later word.
+        registry.reconcile(projectRoot: project, rootAgents: [agent("ag-a")], worktrees: [], worktreesConfirmed: true)
+        #expect(registry.workspaces(forProject: project).map(\.id) == ["ws-ag-a"])
+    }
+
     // MARK: - Reservations
 
     @Test func pendingReservationDoesNotAdoptUnrelatedAgent() {
