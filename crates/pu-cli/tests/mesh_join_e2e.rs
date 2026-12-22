@@ -157,6 +157,24 @@ impl Daemon {
         assert_ne!(added["type"], "error", "{added}");
     }
 
+    /// The addresses this machine keeps for others, as its store has them.
+    fn peers(&self) -> Value {
+        std::fs::read(self.home.join(".pu/mesh/peers.json"))
+            .map_or(Value::Null, |bytes| serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// Lose the address of `member`, and any session with it.
+    async fn forget(&mut self, member: &str) {
+        let removed = ask(
+            &self.socket,
+            json!({"type": "mesh_peer_remove", "member": member}),
+        )
+        .await;
+        assert_ne!(removed["type"], "error", "{removed}");
+        self.kill().await;
+        self.launch().await;
+    }
+
     fn audit(&self) -> String {
         std::fs::read_to_string(self.home.join(".pu/mesh/audit.log")).unwrap_or_default()
     }
@@ -357,6 +375,7 @@ async fn given_a_code_that_does_not_work_should_say_why() {
     .await;
     assert_eq!(ended["joining"]["reason"], "JOIN_REFUSED", "{ended}");
     assert!(ended["mesh"].is_null());
+    assert_eq!(b.peers(), Value::Null, "a refused join keeps no address");
     assert!(
         b.pu(&["mesh", "status"])
             .await
@@ -416,10 +435,13 @@ async fn given_a_removed_machine_should_join_again_with_a_new_key() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_machine_that_has_not_heard_of_the_new_one_should_say_so_until_it_has() {
     let a = Daemon::start("alpha", 0, true).await;
-    let b = Daemon::start("bravo", 0, true).await;
+    let mut b = Daemon::start("bravo", 0, true).await;
     let c = Daemon::start("charlie", 0, true).await;
-    ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
+    let created = ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
+    assert_ne!(created["type"], "error", "{created}");
     let b_id = join(&a.socket, &b.socket).await;
+    let a_id = a.status().await["mesh"]["member_id"].clone();
+    b.forget(a_id.as_str().unwrap()).await;
     join(&a.socket, &c.socket).await;
     // C reaches B, but nothing has told B of C.
     c.can_dial(&b).await;
@@ -584,4 +606,50 @@ async fn given_a_lost_first_answer_should_still_join() {
     c.pu(&["mesh", "leave"]).await.unwrap();
     assert!(c.status().await["joining"].is_null());
     assert!(!c.home.join(".pu/mesh/joining.json").exists());
+    assert_eq!(c.peers(), Value::Null, "a cancelled join keeps no address");
+}
+
+/// No hub, no discovery and nobody typing an address: the code's own is
+/// kept, so the new machine still finds the one that invited it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_no_hub_or_discovery_should_reach_the_inviter_and_hear_of_later_changes() {
+    let a = Daemon::start("alpha", 0, true).await;
+    let mut b = Daemon::start("bravo", 0, true).await;
+    ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
+    let made = code(&a.socket).await;
+    let parsed = JoinCode::parse(&made, now()).unwrap();
+    let held = ask(&b.socket, json!({"type": "mesh_join", "code": made})).await;
+    assert_eq!(held["joining"]["state"], "waiting", "{held}");
+    assert_eq!(b.peers(), Value::Null, "nothing kept before the approval");
+    let b_id = held["joining"]["member_id"].as_str().unwrap();
+    a.pu(&["mesh", "approve", b_id]).await.unwrap();
+    ask_until(&b.socket, json!({"type": "mesh_status"}), |status| {
+        !status["mesh"].is_null()
+    })
+    .await;
+
+    // The machine the code pinned, at the code's addresses, and no other.
+    let kept = ask(&b.socket, json!({"type": "mesh_peers"})).await;
+    assert_eq!(
+        kept["peers"],
+        json!([{"member_id": parsed.computer, "addresses": parsed.endpoints}]),
+        "{kept}"
+    );
+    let reached = ask(
+        &b.socket,
+        json!({"type": "mesh_peer_call", "member": parsed.computer,
+               "request": {"type": "health"}}),
+    )
+    .await;
+    assert_eq!(reached["type"], "health_report", "{reached}");
+
+    // A change made while B is off: only B can dial, so B gets it itself.
+    b.kill().await;
+    a.pu(&["mesh", "rename", b_id, "attic"]).await.unwrap();
+    let latest = a.status().await["mesh"]["policy_version"].clone();
+    b.launch().await;
+    ask_until(&b.socket, json!({"type": "mesh_status"}), |status| {
+        status["mesh"]["policy_version"] == latest
+    })
+    .await;
 }

@@ -194,18 +194,9 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// `computer` joins `admin`'s mesh, and knows where to dial it, as discovery
-/// would say.
+/// `computer` joins `admin`'s mesh, and so knows where to dial it.
 async fn join(admin: &Daemon, computer: &Daemon) {
     mesh_join::join(&admin.socket, &computer.socket).await;
-    let status = admin.status().await;
-    let added = computer
-        .send(
-            json!({"type": "mesh_peer_add", "member": status["mesh"]["member_id"],
-                     "address": status["listening"][0]}),
-        )
-        .await;
-    assert_ne!(added["type"], "error", "{added}");
 }
 
 /// Waits until each of `members` holds the admin's newest policy, which
