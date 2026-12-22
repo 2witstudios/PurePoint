@@ -400,7 +400,7 @@ extension SidebarOutlineViewControllerTests {
             projectRoot: "/tmp/example", service: SidebarTestWorkspaceService(), registry: nil,
             endpoint: .machine(UUID()), host: UnavailableProjectHost())
         project.worktrees = [makeSidebarWorktree("wt-0")]
-        let machine = MachineState(machine: Machine(name: "Lab", sshHost: "lab"), appState: nil, registry: nil)
+        let machine = MachineState(machine: Machine(name: "Lab", meshMemberId: "m-lab"), appState: nil, registry: nil)
         machine.replaceProjectsForTesting([project])
         machine.setStateForTesting(.connected(.running))
         func updateSignal(_ state: String) {

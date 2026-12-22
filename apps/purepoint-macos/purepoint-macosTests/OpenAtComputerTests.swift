@@ -46,7 +46,7 @@ private func machine(
     protocol version: Int? = DaemonProtocol.projectPlacementProtocol
 ) -> MachineState {
     let machine = MachineState(
-        machine: Machine(name: name, sshHost: name), appState: nil, registry: nil,
+        machine: Machine(name: name, meshMemberId: "m-\(name)"), appState: nil, registry: nil,
         snapshots: MachineCheckoutSnapshotStore(defaults: nil))
     machine.replaceProjectsForTesting(projects)
     machine.setStateForTesting(state)
@@ -152,8 +152,8 @@ struct OpenAtComputerTests {
         studio.replaceProjectsForTesting([held])
         let lab = machine("lab")
         let attic = machine("attic", state: .offline("Connection refused"))
-        let stopped = machine("basement", state: .connected(.stopped))
-        let app = try app([], machines: [studio, lab, attic, stopped])
+        let outdated = machine("basement", state: .connected(.incompatible(1)))
+        let app = try app([], machines: [studio, lab, attic, outdated])
 
         let nodes = SidebarTree.build(projects: [], machines: app.machines, workspacesByProject: [:])
         let group = try #require(nodes.first { $0.id == SidebarNode.projectGroupID(projectId) })

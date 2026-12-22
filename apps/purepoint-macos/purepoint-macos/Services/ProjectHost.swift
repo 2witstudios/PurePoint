@@ -84,7 +84,7 @@ nonisolated enum HostError: LocalizedError, Equatable {
 // MARK: - Blocking I/O
 
 /// Runs a host's blocking calls on a dedicated queue. A remote call can wait tens of seconds
-/// on a degraded SSH link; on Swift's shared concurrency pool, a few of those would stall
+/// on a degraded link; on Swift's shared concurrency pool, a few of those would stall
 /// every task in the app, local projects included.
 nonisolated enum HostIO {
     private static let queue = DispatchQueue(
@@ -348,7 +348,7 @@ nonisolated struct LocalProjectHost: ProjectHost {
     #endif
 }
 
-// MARK: - Remote (daemon over SSH)
+// MARK: - Remote (daemon over the mesh)
 
 /// A project on another machine: files and git go through that machine's daemon
 /// (`fs_*`, `subscribe_fs`, `git_exec`), which confines every path to its registered projects.

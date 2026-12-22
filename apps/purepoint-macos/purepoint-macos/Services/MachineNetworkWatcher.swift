@@ -9,7 +9,7 @@ import AppKit
 /// (MACH-016): a network path change (`NWPathMonitor`) on both platforms, and on the Mac also
 /// waking from sleep and the app becoming active. The iPad's return to the foreground already
 /// probes every machine (`AppState.refreshAfterBackground`). It also keeps
-/// `NetworkPathStatus` current, so no SSH attempt starts while there is no usable path.
+/// `NetworkPathStatus` current, so no attempt starts while there is no usable path.
 @MainActor
 final class MachineNetworkWatcher {
     /// Path updates often come in bursts (an interface going down, then another taking over);

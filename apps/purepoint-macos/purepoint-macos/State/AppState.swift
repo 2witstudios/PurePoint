@@ -16,8 +16,7 @@ import os
 final class AppState {
     /// Local projects, in sidebar order. Remote projects belong to their machine.
     var projects: [ProjectState] = []
-    /// Other computers, each with the projects its daemon has registered: SSH machines from
-    /// `machines.json`, and on macOS the mesh's computers (C41).
+    /// The mesh's other computers (C41), each with the projects its daemon has registered.
     var machines: [MachineState] = []
     /// This computer's mesh roster (`mesh_status`), the last one the daemon answered (C41).
     var meshRoster: MeshRoster = .none
@@ -164,15 +163,10 @@ final class AppState {
     #if os(macOS)
     @ObservationIgnored private var binaryWatcher: ManifestWatcher?
     #endif
-    @ObservationIgnored private var machineRegistryWatcher: MachineRegistryWatcher?
     /// Wake, network path and app-activation events that make every machine reconnect or
     /// probe at once (MACH-016).
     @ObservationIgnored private var machineNetworkWatcher: MachineNetworkWatcher?
     @ObservationIgnored var meshSubscription: MeshSubscription?
-    #if os(iOS)
-    /// The computer the iPad's SubscribeMesh goes through (`followMeshDaemon`).
-    @ObservationIgnored var meshSubscriptionMachine: UUID?
-    #endif
     #if os(macOS)
     /// Follows the local daemon's registered projects, which decide this Mac's sidebar.
     @ObservationIgnored private var localProjectsSubscription: DaemonProjectsSubscription?
@@ -759,7 +753,7 @@ final class AppState {
     /// The exact commit a new top-level worktree at `checkout` starts at when the checkout is on a
     /// mesh computer (MESH-BRIDGE R2): that daemon takes the app as a peer, which must pin it. As
     /// `pu spawn --at` does, it is this computer's checkout's HEAD, else (no checkout here) that
-    /// checkout's own HEAD. Nil on this computer or an SSH one, or with no HEAD to name.
+    /// checkout's own HEAD. Nil on this computer, or with no HEAD to name.
     func pinnedBaseCommit(at checkout: ProjectState) -> String? {
         pinSource(at: checkout)?.commit
     }
@@ -788,7 +782,7 @@ final class AppState {
         let group = projectGroup(containing: checkout)
         let location = group?.checkouts.first { $0.project === checkout }?.location
         guard let machineId = location.map(\.machineId) ?? checkout.endpoint.machineId,
-            machines.first(where: { $0.machine.id == machineId })?.machine.isMesh == true
+            machines.contains(where: { $0.machine.id == machineId })
         else { return nil }
         if let here = group?.checkouts.first(where: { $0.location.isLocal })?.project,
             let head = here.identity?.head, WorktreeLocationPicker.isFullCommit(head)
@@ -1037,7 +1031,7 @@ final class AppState {
     }
 
     /// A picker location's key in `ProjectLocations`: `local`, or the mesh computer's member ID
-    /// (nil for an SSH computer, which the report doesn't name).
+    /// (nil for one no longer listed).
     func locationReportKey(_ locationId: String) -> String? {
         if locationId == ProjectSettings.localValue { return locationId }
         return machines.first { $0.machine.id.uuidString == locationId }?.machine.meshMemberId
@@ -1103,28 +1097,17 @@ final class AppState {
 
     // MARK: - Machines
 
-    /// Read `~/.pu/machines.json` and connect every machine the user has not disconnected.
-    /// Starts a file watcher so later CLI or other-instance edits show up without a restart.
+    /// Follow the mesh and connect every machine of it the user has not disconnected.
     func loadMachines() {
         FileIOService.removeLocalCopies()
-        reloadMachines()
-        startMachineRegistryWatcher()
         startMachineNetworkWatcher()
         startMeshFollowing()
     }
 
-    /// Re-read `~/.pu/machines.json` and diff against the current machines: connect any new
-    /// ones, update existing ones whose name or SSH host changed, and remove any that are no
-    /// longer registered. Called at startup and by the registry file watcher.
+    /// Diff the roster against the current machines: connect any new ones, update the names of the
+    /// others, and remove any that left. Called whenever the roster changes.
     func reloadMachines() {
-        var registered: [Machine]
-        do {
-            registered = try MachineRegistryStore.load()
-        } catch {
-            reportBackground(error, context: "reading machines from \(MachineRegistryStore.displayPath)")
-            return
-        }
-        registered += meshMachines()
+        let registered = meshMachines()
         for machine in registered {
             if let existing = machines.first(where: { $0.machine.id == machine.id }) {
                 existing.update(from: machine)
@@ -1134,11 +1117,10 @@ final class AppState {
                 if !MachineState.isUserDisconnected(machine.id) { state.connect() }
             }
         }
-        // Remove machines no longer in the registry (CLI remove or another instance).
-        // KeepUnsaved preserves projects with unsaved tabs as unavailable.
         let registeredIds = Set(registered.map(\.id))
-        // A computer removed anywhere (here, the CLI, another instance) leaves no snapshot behind.
-        MachineCheckoutSnapshotStore.shared.retain(machineIds: registeredIds, keepingMesh: !meshRosterLoaded)
+        // A computer that left the mesh leaves no snapshot behind.
+        MachineCheckoutSnapshotStore.shared.retain(machineIds: registeredIds)
+        // KeepUnsaved preserves projects with unsaved tabs as unavailable.
         let removed = machines.filter { !registeredIds.contains($0.machine.id) }
         for state in removed {
             state.disconnect(keepUnsaved: true, forgetting: true)
@@ -1147,9 +1129,6 @@ final class AppState {
                 activeProjectRoot = projects.first?.projectRoot
             }
         }
-        #if os(iOS)
-        settleMergedMachines()
-        #endif
     }
 
     /// Show `agentId` once its workspace is known, on `machineId` when given.
@@ -1173,14 +1152,6 @@ final class AppState {
         return (agentId, workspaceId)
     }
 
-    /// Watch `~/.pu/machines.json` for changes from the CLI or another app instance.
-    private func startMachineRegistryWatcher() {
-        guard machineRegistryWatcher == nil else { return }
-        machineRegistryWatcher = MachineRegistryWatcher { [weak self] in
-            self?.reloadMachines()
-        }
-    }
-
     /// Tell every machine when a wake, a network path change or the app becoming active
     /// makes waiting out its reconnect backoff pointless.
     private func startMachineNetworkWatcher() {
@@ -1195,60 +1166,10 @@ final class AppState {
         machineNetworkWatcher = watcher
     }
 
-    /// The registry update takes a file lock shared with `pu machine`, so it runs off the
-    /// main thread.
-    @discardableResult
-    func addMachine(name: String, sshHost: String, id: UUID = UUID()) async throws -> MachineState {
-        let machine = try await Task.detached {
-            try MachineRegistryStore.update { machines in
-                try MachineRegistryStore.add(name: name, sshHost: sshHost, id: id, to: &machines)
-            }
-        }.value
-        // The watcher may have reloaded between the registry write and this resume, adding
-        // this machine already; reuse that state rather than creating a duplicate.
-        if let existing = machines.first(where: { $0.machine.id == machine.id }) {
-            existing.update(from: machine)
-            if !MachineState.isUserDisconnected(machine.id) { existing.connect() }
-            return existing
-        }
-        let state = MachineState(machine: machine, appState: self, registry: registry)
-        machines.append(state)
-        state.connect()
-        return state
-    }
-
     /// Show Settings at `section` (the key bindings open Agents this way).
     func openSettings(_ section: SettingsSection) {
         requestedSettingsSection = section
         showSettings = true
-    }
-
-    /// Forget a machine: close its forward and drop it from the shared registry. Its daemon,
-    /// projects and agents on the machine are untouched.
-    func removeMachine(_ state: MachineState) {
-        // A mesh computer is the roster's, never machines.json's (ruling 6).
-        guard !state.machine.isMesh else { return }
-        state.disconnect(forgetting: true)
-        machines.removeAll { $0 === state }
-        let id = state.machine.id
-        let name = state.machine.name
-        #if os(iOS)
-        // A removed machine's host key is trusted no longer (REQ-IPAD-026).
-        try? HostKeyPinStore.shared.reset(machineId: id)
-        #endif
-        Task {
-            do {
-                try await Task.detached {
-                    try MachineRegistryStore.update { machines in machines.removeAll { $0.id == id } }
-                }.value
-            } catch {
-                // The machine is already gone from the sidebar; if the file keeps it, it comes back.
-                showError("Could not remove \(name) from \(MachineRegistryStore.displayPath): \(error.localizedDescription)")
-            }
-        }
-        if let active = activeProjectRoot, ProjectKey(id: active).machineId == id {
-            activeProjectRoot = projects.first?.projectRoot
-        }
     }
 
     // MARK: - Active Project Routing
@@ -1422,16 +1343,14 @@ final class AppState {
         for project in managedProjects {
             project.stopWatching()
         }
-        // Remote daemons own their agents (MACH-004): only the SSH forwards close — after
-        // the layout saves saveAll just queued have gone through them (2 s at most overall).
+        // Remote daemons own their agents (MACH-004): nothing there stops, and the layout saves
+        // saveAll just queued go out first (2 s at most overall).
         let remoteSaveDeadline = DispatchTime.now() + 2.0
         for machine in machines {
             machine.disconnectForTermination(deadline: remoteSaveDeadline)
         }
         binaryWatcher?.stop()
         binaryWatcher = nil
-        machineRegistryWatcher?.stop()
-        machineRegistryWatcher = nil
         machineNetworkWatcher?.stop()
         machineNetworkWatcher = nil
         FileIOService.removeLocalCopies()
@@ -1492,7 +1411,7 @@ final class AppState {
 
     private func refreshAfterBackground() {
         for machine in machines {
-            machine.checkAfterForeground()
+            machine.networkChanged()
         }
         for machine in machines where machine.state.isDaemonRunning {
             Task { await machine.refreshProjects() }

@@ -56,9 +56,9 @@ final class MachineAddressFixtureTests: XCTestCase {
         for row in cases {
             let name = try XCTUnwrap(row["name"] as? String)
             let machine = try XCTUnwrap(row["machine"] as? String)
-            let places = try Self.places(try XCTUnwrap(placesByName[try XCTUnwrap(row["places"] as? String)]))
+            let mesh = try Self.mesh(try XCTUnwrap(placesByName[try XCTUnwrap(row["places"] as? String)]))
             let expect = try XCTUnwrap(row["expect"] as? [String: Any])
-            let result = MachineAddress.resolve(machine, in: places)
+            let result = MachineAddress.resolve(machine, in: mesh)
             if let code = expect["error"] as? String {
                 guard case let .failure(unresolved) = result else { XCTFail("\(name): expected \(code), got \(result)"); continue }
                 XCTAssertEqual(unresolved.code, code, name)
@@ -75,9 +75,7 @@ final class MachineAddressFixtureTests: XCTestCase {
             case "local": target = .local
             case "mesh":
                 target = .mesh(memberID: try XCTUnwrap(expect["member_id"] as? String),
-                               name: try XCTUnwrap(expect["name"] as? String),
-                               shadowsSSH: try XCTUnwrap(expect["shadows_ssh"] as? Bool))
-            case "ssh": target = .ssh(name: try XCTUnwrap(expect["name"] as? String))
+                               name: try XCTUnwrap(expect["name"] as? String))
             default: XCTFail("\(name): unknown target \(String(describing: expect["target"]))"); continue
             }
             XCTAssertEqual(result, .success(target), name)
@@ -95,44 +93,29 @@ final class MachineAddressFixtureTests: XCTestCase {
         }
     }
 
-    private static func places(_ json: [String: Any]) throws -> MachinePlaces {
-        let ssh = try XCTUnwrap(json["ssh"] as? [[String: Any]]).map { machine in
-            MachinePlaces.SSHMachine(name: try XCTUnwrap(machine["name"] as? String),
-                                     memberID: machine["member_id"] as? String,
-                                     trusted: machine["trusted"] as? Bool ?? false)
-        }
-        guard let me = json["me"] as? String else { return MachinePlaces(mesh: nil, ssh: ssh) }
+    private static func mesh(_ json: [String: Any]) throws -> MachineMesh? {
+        guard let me = json["me"] as? String else { return nil }
         let roster = try XCTUnwrap(json["roster"] as? [[String: String]]).map { member in
             MeshRosterMember(id: try XCTUnwrap(member["id"]),
                              kind: try XCTUnwrap(MeshRosterMember.Kind(rawValue: try XCTUnwrap(member["kind"]))),
                              name: try XCTUnwrap(member["name"]))
         }
-        return MachinePlaces(mesh: MachinePlaces.Mesh(me: me, roster: roster), ssh: ssh)
+        return MachineMesh(me: me, roster: roster)
     }
 }
 
 // MARK: - C28: what the table leaves to each client
 
 final class MachineAddressTests: XCTestCase {
-    private let mesh = MachinePlaces(
-        mesh: MachinePlaces.Mesh(me: "m-me", roster: [
-            MeshRosterMember(id: "m-me", kind: .computer, name: "laptop"),
-            MeshRosterMember(id: "m-studio", kind: .computer, name: "studio"),
-        ]),
-        ssh: [MachinePlaces.SSHMachine(name: "studio")])
-
-    func testGivenAMeshComputerThatShadowsAnSSHMachineShouldSaySoOnce() {
-        let target = try? MachineAddress.resolve("studio", in: mesh).get()
-        XCTAssertEqual(target?.note,
-                       "note: studio is both a mesh machine (m-studio) and an SSH machine that is another machine; using the mesh machine")
-        XCTAssertNil(MachineTarget.local.note)
-        XCTAssertNil(MachineTarget.ssh(name: "studio").note)
-    }
+    private let mesh = MachineMesh(me: "m-me", roster: [
+        MeshRosterMember(id: "m-me", kind: .computer, name: "laptop"),
+        MeshRosterMember(id: "m-studio", kind: .computer, name: "studio"),
+    ])
 
     func testGivenAnUnknownNameShouldNameEveryPlaceItLooked() {
         guard case let .failure(unresolved) = MachineAddress.resolve("nowhere", in: mesh) else { return XCTFail("resolved") }
         XCTAssertEqual(unresolved.message,
-                       "no machine is called \"nowhere\": looked in the mesh roster (laptop, studio) and the SSH machines (studio); `local` means this machine")
+                       "no machine is called \"nowhere\": looked in the mesh roster (laptop, studio); `local` means this machine")
     }
 
     func testGivenAMachineFlagThatDisagreesShouldNameBoth() {

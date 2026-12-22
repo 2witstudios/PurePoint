@@ -42,7 +42,7 @@ private func machine(
     _ name: String, state: MachineConnectionState = .connected(.running), projects: [ProjectState]
 ) -> MachineState {
     let machine = MachineState(
-        machine: Machine(name: name, sshHost: name), appState: nil, registry: nil,
+        machine: Machine(name: name, meshMemberId: "m-\(name)"), appState: nil, registry: nil,
         snapshots: MachineCheckoutSnapshotStore(defaults: nil))
     machine.replaceProjectsForTesting(projects)
     machine.setStateForTesting(state)

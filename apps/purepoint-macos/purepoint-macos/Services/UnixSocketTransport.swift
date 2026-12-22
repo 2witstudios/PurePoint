@@ -1,5 +1,5 @@
 // The Mac's local and forwarded daemons only: iOS has no Unix-socket daemon to reach, so the
-// type does not exist there and no iOS path can build one (machines go over SSH).
+// type does not exist there and no iOS path can build one (machines go over the mesh).
 #if os(macOS)
 import Darwin
 import Foundation

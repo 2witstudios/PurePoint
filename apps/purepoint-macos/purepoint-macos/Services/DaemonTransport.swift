@@ -3,8 +3,8 @@ import Foundation
 // MARK: - Byte streams
 
 /// One duplex connection to a daemon. `DaemonClient` frames newline-delimited JSON over it;
-/// the stream itself only moves bytes. On macOS it is a Unix socket; elsewhere it can be any
-/// relay that carries the same bytes (an SSH exec channel running `pu daemon proxy`).
+/// the stream itself only moves bytes. On macOS it is a Unix socket; on the iPad a
+/// channel of the mesh session, which carries the same bytes.
 nonisolated protocol DaemonByteStream: AnyObject, Sendable {
     /// Write all of `data`, completing once the transport has accepted it.
     func send(_ data: Data) async throws

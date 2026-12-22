@@ -71,14 +71,20 @@ nonisolated struct ProjectSettings: Decodable, Equatable, Sendable {
     /// Local's stored value outside a mesh, where the document is this computer's alone.
     static let localValue = "local"
 
+    /// The value a location is stored as, so every client of the mesh reads it the same way: another
+    /// machine is its member ID, this one its own (`local` outside a mesh).
+    static func storedLocation(memberId: String?, thisMember: String?) -> String {
+        memberId ?? thisMember ?? localValue
+    }
+
     /// The picker's location ID (`WorktreeLocationPicker.locationId`) for a stored value; nil when
     /// it names no location this client knows.
     static func pickerLocation(
-        _ stored: String?, thisMember: String?, machines: [(id: UUID, memberId: String?)]
+        _ stored: String?, thisMember: String?, machines: [(id: UUID, memberId: String)]
     ) -> String? {
         guard let stored else { return nil }
         if stored == localValue || stored == thisMember { return localValue }
-        if let machine = machines.first(where: { $0.memberId == stored || $0.id.uuidString == stored }) {
+        if let machine = machines.first(where: { $0.memberId == stored }) {
             return machine.id.uuidString
         }
         return nil

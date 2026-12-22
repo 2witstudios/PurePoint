@@ -17,8 +17,8 @@ nonisolated struct CheckoutLocation: Hashable, Sendable {
         case needsAttention(String)
         /// The user disconnected it: its last-known checkouts stay, greyed, with a Connect action.
         case disconnected
-        /// Reachable over SSH but not answering for its checkouts: "Daemon stopped", "Needs
-        /// update", or "Not connected yet" (shown from its last snapshot since launch).
+        /// Not answering for its checkouts: "Needs update", or "Not connected yet" (shown from its
+        /// last snapshot since launch).
         case unavailable(String)
     }
 
@@ -73,7 +73,6 @@ extension CheckoutLocation {
         // Each state its own reason. Rows seeded from the last snapshot read "Not connected yet"
         // until the computer's first live inventory, whatever the link is doing meanwhile.
         switch machine.state {
-        case .connected(.stopped): health = .unavailable("Daemon stopped")
         case .connected(.incompatible): health = .unavailable("Needs update")
         case .disconnected: health = .disconnected
         case _ where machine.showsSnapshot: health = .unavailable("Not connected yet")
@@ -82,18 +81,6 @@ extension CheckoutLocation {
         case .offline: health = .offline(machine.state.offlineDescription)
         }
         return CheckoutLocation(machineId: machine.machine.id, name: machine.machine.name, health: health)
-    }
-}
-
-nonisolated extension ProjectSettings {
-    /// The value a location is stored as, so every client of the mesh reads it the same way: this
-    /// computer is its member ID (`local` outside a mesh), a mesh computer its member ID, and an
-    /// SSH computer the machine ID only this client knows.
-    static func storedLocation(
-        _ location: CheckoutLocation, thisMember: String?, memberId: (UUID) -> String?
-    ) -> String {
-        guard let machineId = location.machineId else { return thisMember ?? localValue }
-        return memberId(machineId) ?? machineId.uuidString
     }
 }
 

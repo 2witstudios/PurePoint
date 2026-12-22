@@ -100,7 +100,7 @@ enum SidebarMenus {
     /// `entries` with each action the mesh computer's effective grants don't allow greyed, saying
     /// why (C43 "Before acting"): a hint, so nothing is greyed while the grants aren't known.
     static func meshGated(_ entries: [SidebarMenuEntry], project: ProjectState?) -> [SidebarMenuEntry] {
-        guard let project, let machine = project.appState?.machine(for: project), machine.machine.isMesh else {
+        guard let project, let machine = project.appState?.machine(for: project) else {
             return entries
         }
         return entries.map { entry in
@@ -262,16 +262,6 @@ struct SidebarConfirmation: Equatable {
 
 @MainActor
 extension SidebarConfirmation {
-    static func removeMachine(_ machine: MachineState) -> SidebarConfirmation {
-        SidebarConfirmation(
-            title: "Remove \(machine.machine.name)?",
-            message:
-                "PurePoint will close its connection and forget it. The daemon, projects and agents on "
-                + "\(machine.machine.name) keep running and are not changed."
-                + unsavedWarning(machine.unsavedFileNames),
-            confirmTitle: "Remove")
-    }
-
     /// Convert…'s confirmation, from the migration's preview.
     static func convertProject(_ project: ProjectState, preview: WorktreeMigration.Report) -> SidebarConfirmation {
         let count = preview.worktrees.count

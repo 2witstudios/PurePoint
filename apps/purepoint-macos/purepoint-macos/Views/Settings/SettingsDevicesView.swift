@@ -1,42 +1,24 @@
 #if os(macOS)
 import SwiftUI
 
-/// Settings › Devices on the Mac: the computers that run agents (this Mac, SSH-added computers)
-/// and the mesh's members. Phones and tablets join only through the mesh (pu-device/2, C46):
-/// they are listed, invited and given access in the Mesh group (C47: no LANP pairing).
+/// Settings › Devices on the Mac: this Mac and the mesh's members. Phones and tablets join only
+/// through the mesh (pu-device/2, C46): they are listed, invited and given access in the Mesh group (C47: no LANP pairing).
 struct SettingsDevicesView: View {
     @Environment(AppState.self) private var appState
-    @State private var removing: MachineState?
-    /// The computer whose Connection Log is open.
-    @State private var showingLog: MachineState?
-    /// The SSH machine being enrolled, and the last enrolment or trust failure, by machine.
-    @State private var enrolling: UUID?
-    @State private var sshFailure: (machine: UUID, message: String)?
-
-    private var catalog: DeviceCatalog {
-        DeviceCatalog.build(
-            thisComputer: (name: appState.localMachineName, endpoints: []),
-            // Mesh computers have their own group below; an SSH machine that is one of them (R14)
-            // shows there, on its mesh row.
-            sshComputers: sshMachines.map {
-                DeviceCatalog.SSHComputer(id: $0.id.uuidString.lowercased(), name: $0.machine.name, sshHost: $0.machine.sshHost)
-            })
-    }
-
-    private var sshMachines: [MachineState] { appState.sidebarMachines.filter { !$0.machine.isMesh } }
 
     var body: some View {
-        let catalog = catalog
         VStack(alignment: .leading, spacing: 20) {
             Text("Devices").font(.system(size: 18, weight: .semibold))
             Text("Machines run agents. Phones and tablets join your mesh and control them with the access you choose.")
                 .font(.callout).foregroundStyle(.secondary)
 
             GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(catalog.computers.enumerated()), id: \.element.id) { index, entry in
-                        if index > 0 { Divider() }
-                        computerRow(entry)
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "desktopcomputer").foregroundStyle(Color.accentColor).frame(width: 20)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(appState.localMachineName).lineLimit(1)
+                        Text("This Mac").font(.caption).foregroundStyle(.secondary)
+                        MachineHomeButton(machine: nil)
                     }
                 }
             } label: {
@@ -48,82 +30,7 @@ struct SettingsDevicesView: View {
                 MeshDevicesGroup(
                     catalog: appState.meshCatalog, live: appState.meshStreamLive,
                     warnings: appState.meshRoster.unboundSocketWarnings,
-                    mergedSSH: appState.mergedSSHMachinesByMember, removing: $removing,
                     admin: MeshAdminActions(roster: appState.meshRoster))
-            }
-        }
-        .confirmationDialog(
-            removing.map { SidebarConfirmation.removeMachine($0).title } ?? "",
-            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-            presenting: removing
-        ) { machine in
-            Button(SidebarConfirmation.removeMachine(machine).confirmTitle, role: .destructive) {
-                appState.removeMachine(machine)
-                removing = nil
-            }
-            Button("Cancel", role: .cancel) { removing = nil }
-        } message: { machine in
-            Text(SidebarConfirmation.removeMachine(machine).message)
-        }
-        .sheet(item: $showingLog) { machine in
-            MachineConnectionLogView(machine: machine) { showingLog = nil }
-        }
-    }
-
-    @ViewBuilder private func computerRow(_ entry: DeviceEntry) -> some View {
-        switch entry.kind {
-        case .thisComputer:
-            VStack(alignment: .leading, spacing: 6) {
-                DeviceRowLabel(entry: entry, caption: "This Mac", highlighted: true)
-                MachineHomeButton(machine: nil)
-            }
-        default:
-            if let machine = appState.machines.first(where: { $0.id.uuidString.lowercased() == entry.id }) {
-                sshRow(entry, machine)
-            }
-        }
-    }
-
-    /// An SSH computer (MESH-SSH): Enrol puts it in the mesh, where it is reached under the mesh
-    /// policy with SSH as one route; Trusted SSH forwards its daemon socket with full authority.
-    private func sshRow(_ entry: DeviceEntry, _ machine: MachineState) -> some View {
-        let id = machine.machine.id
-        let busy = enrolling == id
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top) {
-                DeviceRowLabel(entry: entry, caption: machine.deviceStatus)
-                Spacer()
-                if machine.machine.enrolledMemberId == nil && appState.meshRoster.isAdmin {
-                    Button(busy ? "Enrolling…" : "Enrol in mesh") {
-                        enrolling = id
-                        sshFailure = nil
-                        Task {
-                            if let failure = await appState.meshEnrolMachine(machine) {
-                                sshFailure = (id, failure)
-                            }
-                            enrolling = nil
-                        }
-                    }
-                    .disabled(busy)
-                    .accessibilityIdentifier("devices-enrol-\(machine.machine.name)")
-                }
-                Button("Remove…", role: .destructive) { removing = machine }
-            }
-            Toggle("Trusted SSH", isOn: Binding(
-                get: { machine.machine.trusted },
-                set: { on in
-                    if let failure = appState.setTrustedSSH(machine, on) { sshFailure = (id, failure) }
-                }
-            ))
-            .disabled(busy)
-            SSHMachineControls(machine: machine, showLog: { showingLog = machine }) {
-                MachineHomeButton(machine: machine)
-            }
-            Text("Forwards this machine's PurePoint daemon over SSH with full authority, as if you were at it. "
-                 + "Without it, the machine is reached only through the mesh, under the mesh's access rules.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let failure = sshFailure, failure.machine == id {
-                Text(failure.message).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
         }
     }
@@ -137,9 +44,6 @@ private struct MeshDevicesGroup: View {
     let live: Bool
     /// One line for each virtual socket the daemon could not bind (ruling 15).
     let warnings: [String]
-    /// The SSH machine merged into each mesh computer, by member ID: removed from its mesh row.
-    let mergedSSH: [String: MachineState]
-    @Binding var removing: MachineState?
     /// The admin actions (C44): grant a preset, list each member's grants, remove a member.
     let admin: MeshAdminActions
     @Environment(AppState.self) private var appState
@@ -182,7 +86,7 @@ private struct MeshDevicesGroup: View {
                         .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
-                ForEach(Array(catalog.computers.filter { $0.source != .ssh }.enumerated()), id: \.element.id) {
+                ForEach(Array(catalog.computers.enumerated()), id: \.element.id) {
                     index, row in
                     if index > 0 { Divider() }
                     computerRow(row)
@@ -448,20 +352,14 @@ private struct MeshDevicesGroup: View {
                         .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 }
-                if let host = row.sshHost {
-                    Text("Also added over SSH as \(host)").font(.caption).foregroundStyle(.secondary)
-                }
                 adminControls(memberId: row.memberId, offline: row.offline)
                 if row.source != .this, let machine = appState.machines.first(where: {
-                    $0.machine.meshMemberId != nil && $0.machine.meshMemberId == row.memberId
+                    $0.machine.meshMemberId == row.memberId
                 }) {
                     MachineHomeButton(machine: machine)
                 }
             }
             Spacer()
-            if let member = row.memberId, let ssh = mergedSSH[member] {
-                Button("Remove SSH entry…", role: .destructive) { removing = ssh }
-            }
         }
     }
 

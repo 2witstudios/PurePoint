@@ -1,7 +1,7 @@
 import Foundation
 
 /// Whether the device has a usable network path, from `MachineNetworkWatcher`'s
-/// `NWPathMonitor`. Machine supervisors read it before every SSH attempt: with no path they
+/// `NWPathMonitor`. Machine supervisors read it before every attempt: with no path they
 /// report the machine as waiting for the network and make no attempt (MACH-016). It reads
 /// satisfied until the monitor says otherwise.
 nonisolated final class NetworkPathStatus: @unchecked Sendable {
@@ -20,7 +20,7 @@ nonisolated final class NetworkPathStatus: @unchecked Sendable {
 /// Which machines currently report a running daemon, readable from any actor. A remote
 /// machine's streams (status, grid and project subscriptions, terminal attaches) that fail
 /// while it is not connected wait here for it to come back instead of retrying on their own,
-/// so only the machine's supervisor logs in over SSH during an outage (MACH-014, MACH-015).
+/// so only the machine's supervisor probes during an outage (MACH-014, MACH-015).
 /// `MachineState` keeps it current.
 nonisolated final class MachineConnectivity: @unchecked Sendable {
     static let shared = MachineConnectivity()

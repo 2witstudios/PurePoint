@@ -67,8 +67,6 @@ describe('machine addresses (docs/reference/fixtures/machine-address)', () => {
       if (place === undefined) throw new Error(`no place ${row.places}`);
       const result = resolveMachine(row.machine, meshOf(place));
       const { contains = [], excludes = [], error, ...target } = row.expect;
-      // The Apple apps' SSH machines; gone with them.
-      delete target.shadows_ssh;
       if (error !== undefined) {
         expect('error' in result && result.error).toBe(error);
         const message = 'message' in result ? result.message : '';

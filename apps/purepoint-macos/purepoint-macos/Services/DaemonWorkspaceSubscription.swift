@@ -36,7 +36,7 @@ actor DaemonWorkspaceSubscription {
                 break
             } catch {
                 #if os(iOS)
-                // A suspended app loses its SSH streams: reconnect when it returns to the foreground,
+                // A suspended app loses its streams: reconnect when it returns to the foreground,
                 // without spending retries while it is in the background.
                 if await AppActivity.shared.isInBackground {
                     await AppActivity.shared.untilForeground()

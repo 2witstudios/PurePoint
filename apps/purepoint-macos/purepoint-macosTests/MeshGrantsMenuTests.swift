@@ -25,9 +25,9 @@ struct MeshGrantsMenuTests {
         let project: ProjectState
     }
 
-    private func fixture(mesh: Bool, grants: MeshGrants.Effective?) -> Fixture {
+    private func fixture(grants: MeshGrants.Effective?) -> Fixture {
         let machine = MachineState(
-            machine: Machine(name: "studio", sshHost: mesh ? "" : "me@studio", meshMemberId: mesh ? "m-studio" : nil),
+            machine: Machine(name: "studio", meshMemberId: "m-studio"),
             appState: nil, registry: nil, snapshots: MachineCheckoutSnapshotStore(defaults: nil))
         let project = ProjectState(
             projectRoot: "/srv/app", service: GrantsTestWorkspaceService(), registry: nil,
@@ -56,7 +56,7 @@ struct MeshGrantsMenuTests {
 
     @Test func givenControlOnAMeshComputerShouldGreyWhatItDoesNotAllowAndSayWhy() {
         let control = MeshGrants.Effective(all: false, ops: MeshGrants.Preset.control.ops.map { .init(op: $0) })
-        let f = fixture(mesh: true, grants: control)
+        let f = fixture(grants: control)
         let shown = states(SidebarMenus.meshGated(entries, project: f.project))
         #expect(shown["Rename\u{2026}"] == .some(nil))
         #expect(shown["Remove from studio\u{2026}"] == .some("Not allowed on studio. projects needs a grant from an admin."))
@@ -66,17 +66,15 @@ struct MeshGrantsMenuTests {
 
     @Test func givenAGrantForAnotherProjectShouldGreyTheProjectActions() {
         let scoped = MeshGrants.Effective(all: false, ops: [.init(op: "rename", projects: ["p-bbbbbbbbbbbbbbbb"])])
-        let f = fixture(mesh: true, grants: scoped)
+        let f = fixture(grants: scoped)
         #expect(states(SidebarMenus.meshGated(entries, project: f.project))["Rename\u{2026}"]
             == .some("Not allowed on studio. rename needs a grant from an admin."))
     }
 
-    @Test func givenGrantsNotKnownAnAdminOrAnSSHMachineShouldGreyNothing() {
-        let none = MeshGrants.Effective(all: false, ops: [])
+    @Test func givenGrantsNotKnownOrAnAdminShouldGreyNothing() {
         for f in [
-            fixture(mesh: true, grants: nil),
-            fixture(mesh: true, grants: .init(all: true, ops: [])),
-            fixture(mesh: false, grants: none),
+            fixture(grants: nil),
+            fixture(grants: .init(all: true, ops: [])),
         ] {
             #expect(SidebarMenus.meshGated(entries, project: f.project) == entries)
         }

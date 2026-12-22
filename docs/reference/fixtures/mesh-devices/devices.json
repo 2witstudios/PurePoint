@@ -1,12 +1,11 @@
 {
-  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `ssh` (always empty, as `sshHost` is always null: left from the removed SSH machines, only the Apple apps still read them); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps every entry, its `skipped` reason as sent (`identity`, `rule`, `timeout`, `version`, `unreachable`, or one a newer daemon adds, never dropped) and its `route` (`direct` or `hub`, else null; #564). `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name (C47: no LANP phones). Each case's `expect.text` is the words Settings › Devices shows for each computer row, at `textNow` (Unix seconds): `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words), `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error), `details` (route and address, round trip, PurePoint and policy versions, and last seen when not ok) and `tried` (the routes skipped, each with \" through the hub\" on the hub route and its reason in words: wrong identity, not allowed by a rule, timed out, no common protocol, unreachable, and \"skipped\" for a reason not listed).",
+  "about": "Settings › Devices for the mesh (C44, plan §9 P5 block, Rev 2.8.1: ruling 8): the deviceCatalog model's mesh rows. Loaded by the macOS/iPad Swift tests (MeshDeviceCatalogFixtureTests) and the Windows vitest (meshDeviceCatalogFixture.test.ts). Inputs per case: `thisMember` (this computer's member ID, null outside a mesh) and `thisName` (its name when it is not in the roster); `roster` (the signed policy's members: id, kind, name, admin, cert_not_after when sent); `stream` (SubscribeMesh messages in order: a `snapshot` of entries, replacing every entry, or one `event`, replacing its member's entry; an entry is {member_id, state, route?, address?, rtt_ms?, since, last_seen?, daemon_version?, policy_version?, tried?: [{candidate, skipped}], error?: {code, message}}, and an event replaces its member's whole entry). Rows: computers list this computer first (state `self`), then roster computers by name (case-insensitive, then ID). A computer with no entry, or an entry whose state is not one of C31's (`linking` is only this computer's hub link, so it doesn't count), has state null, `checking` true (it shows \"Checking…\") and no probe fields. `address` is kept only on a `direct` route; `tried` keeps every entry, its `skipped` reason as sent (`identity`, `rule`, `timeout`, `version`, `unreachable`, or one a newer daemon adds, never dropped) and its `route` (`direct` or `hub`, else null; #564). `route` is `direct` or `hub`, else null. `certNotAfter` is the roster's cert_not_after (Unix seconds), on computer and device rows. Entries for this computer, devices and members not in the roster are ignored. A row is `offline` in states unreachable, timeout, revoked, identity, version and expired; not_granted stays online (C43). State `error` (any other refusal, `pu_core::mesh::reach`) is never offline: the client shows it as an error with its code's mesh-errors row and message (Rev 2.8.3 ruling 13). Devices list roster devices by name (C47: no LANP phones). Each case's `expect.text` is the words Settings › Devices shows for each computer row, at `textNow` (Unix seconds): `state` (\"Checking…\" before the first probe; the C43 table's title when an error names a listed code; else the C31 state in words), `problem` (the table's message for a listed code, else the daemon's message and its code; null with no error), `details` (route and address, round trip, PurePoint and policy versions, and last seen when not ok) and `tried` (the routes skipped, each with \" through the hub\" on the hub route and its reason in words: wrong identity, not allowed by a rule, timed out, no common protocol, unreachable, and \"skipped\" for a reason not listed).",
   "cases": [
     {
       "name": "outside a mesh: this machine alone",
       "thisMember": null,
       "thisName": "Desk",
       "roster": [],
-      "ssh": [],
       "stream": [],
       "expect": {
         "computers": [
@@ -28,8 +27,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           }
         ],
         "devices": [],
@@ -83,7 +81,6 @@
           "admin": false
         }
       ],
-      "ssh": [],
       "stream": [],
       "expect": {
         "computers": [
@@ -105,8 +102,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-attic",
@@ -126,8 +122,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-studio",
@@ -147,8 +142,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           }
         ],
         "devices": [
@@ -231,7 +225,6 @@
           "admin": false
         }
       ],
-      "ssh": [],
       "stream": [
         {
           "type": "snapshot",
@@ -315,8 +308,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-attic",
@@ -339,8 +331,7 @@
               "code": "PEER_UNREACHABLE",
               "message": "no candidate answered"
             },
-            "offline": true,
-            "sshHost": null
+            "offline": true
           },
           {
             "id": "m-studio",
@@ -376,8 +367,7 @@
               }
             ],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           }
         ],
         "devices": [
@@ -465,7 +455,6 @@
           "admin": false
         }
       ],
-      "ssh": [],
       "stream": [
         {
           "type": "event",
@@ -513,8 +502,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-attic",
@@ -534,8 +522,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-studio",
@@ -558,8 +545,7 @@
               "code": "REVOKED",
               "message": "revoked"
             },
-            "offline": true,
-            "sshHost": null
+            "offline": true
           }
         ],
         "devices": [
@@ -642,7 +628,6 @@
           "admin": false
         }
       ],
-      "ssh": [],
       "stream": [
         {
           "type": "snapshot",
@@ -702,8 +687,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-attic",
@@ -723,8 +707,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-studio",
@@ -744,8 +727,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           }
         ],
         "devices": [
@@ -846,7 +828,6 @@
           "admin": false
         }
       ],
-      "ssh": [],
       "stream": [
         {
           "type": "snapshot",
@@ -918,8 +899,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-expired",
@@ -939,8 +919,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": true,
-            "sshHost": null
+            "offline": true
           },
           {
             "id": "m-identity",
@@ -960,8 +939,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": true,
-            "sshHost": null
+            "offline": true
           },
           {
             "id": "m-not_granted",
@@ -981,8 +959,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-not_listed",
@@ -1005,8 +982,7 @@
               "code": "NOT_IN_ROSTER",
               "message": "not_listed doesn't know this machine yet."
             },
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-revoked",
@@ -1026,8 +1002,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": true,
-            "sshHost": null
+            "offline": true
           },
           {
             "id": "m-timeout",
@@ -1047,8 +1022,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": true,
-            "sshHost": null
+            "offline": true
           },
           {
             "id": "m-version",
@@ -1068,8 +1042,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": true,
-            "sshHost": null
+            "offline": true
           }
         ],
         "devices": [],
@@ -1138,7 +1111,6 @@
       "thisMember": null,
       "thisName": "Desk",
       "roster": [],
-      "ssh": [],
       "stream": [
         {
           "type": "event",
@@ -1167,8 +1139,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           }
         ],
         "devices": [],
@@ -1209,7 +1180,6 @@
           "cert_not_after": 1798000000
         }
       ],
-      "ssh": [],
       "stream": [
         {
           "type": "snapshot",
@@ -1254,8 +1224,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-attic",
@@ -1275,8 +1244,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-studio",
@@ -1296,8 +1264,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           }
         ],
         "devices": [],
@@ -1365,7 +1332,6 @@
           "admin": false
         }
       ],
-      "ssh": [],
       "stream": [
         {
           "type": "snapshot",
@@ -1430,8 +1396,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-bare",
@@ -1451,8 +1416,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-busy",
@@ -1475,8 +1439,7 @@
               "code": "PEER_BUSY",
               "message": "busy"
             },
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-hubless",
@@ -1499,8 +1462,7 @@
               "code": "HUB_UNREACHABLE",
               "message": "no hub link"
             },
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-odd",
@@ -1523,8 +1485,7 @@
               "code": "INTERNAL",
               "message": "boom"
             },
-            "offline": false,
-            "sshHost": null
+            "offline": false
           }
         ],
         "devices": [],
@@ -1591,7 +1552,6 @@
           "admin": false
         }
       ],
-      "ssh": [],
       "stream": [
         {
           "type": "snapshot",
@@ -1669,8 +1629,7 @@
             "policyVersion": null,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           },
           {
             "id": "m-attic",
@@ -1714,8 +1673,7 @@
               "code": "PEER_UNREACHABLE",
               "message": "no candidate answered"
             },
-            "offline": true,
-            "sshHost": null
+            "offline": true
           },
           {
             "id": "m-studio",
@@ -1735,8 +1693,7 @@
             "policyVersion": 7,
             "tried": [],
             "error": null,
-            "offline": false,
-            "sshHost": null
+            "offline": false
           }
         ],
         "devices": [],

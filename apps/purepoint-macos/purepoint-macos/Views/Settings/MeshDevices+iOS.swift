@@ -50,7 +50,7 @@ struct MeshDevicesBox: View {
                         Button("Show…") { showJoin = true }.accessibilityIdentifier("mesh-join-status")
                     }
                 } else {
-                    Text("Not in a mesh. To join one, choose Add machine › Join a mesh and scan the code a mesh machine shows under Add a phone or tablet.")
+                    Text("Not in a mesh. To join one, choose Add machine and scan the code a mesh machine shows under Add a phone or tablet.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if let error = membership.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
@@ -78,7 +78,7 @@ struct MeshDevicesBox: View {
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            SSHMachineControls(machine: machine, showLog: { showLog(machine) })
+            MachineControls(machine: machine, showLog: { showLog(machine) })
         }
     }
 }
@@ -108,7 +108,7 @@ private struct MeshMembershipScreen: View {
     }
 }
 
-/// Add computer › Join a mesh: scan or paste a mesh computer's invite, then join.
+/// Add machine: scan or paste a mesh computer's invite, then join.
 struct MeshInviteEntry: View {
     @ObservedObject var membership: MeshMembershipModel
     let onDone: () -> Void

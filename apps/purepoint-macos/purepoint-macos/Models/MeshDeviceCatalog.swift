@@ -1,8 +1,7 @@
 import Foundation
 
-/// The deviceCatalog's mesh rows for Settings › Devices (C44, plan §9 P5 block, Rev 2.8.1, ruling 8): from
-/// the roster, the SubscribeMesh stream, SSH machines and legacy LANP phones. Pure: no daemon
-/// yet. Shared fixture: docs/reference/fixtures/mesh-devices/devices.json. Windows:
+/// The mesh rows for Settings › Devices (C44, plan §9 P5 block, Rev 2.8.1, ruling 8): from the
+/// roster and the SubscribeMesh stream. Pure: no daemon. Shared fixture: docs/reference/fixtures/mesh-devices/devices.json. Windows:
 /// `ui/src/model/meshDeviceCatalog.ts`.
 nonisolated enum MeshDeviceCatalog {
     /// C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). `error` is any
@@ -131,17 +130,9 @@ nonisolated enum MeshDeviceCatalog {
         }
     }
 
-    struct SSHMachine: Equatable, Sendable {
-        let id: String
-        let name: String
-        let host: String
-        /// The `Health.machine_id` its daemon answered; nil when not known.
-        let machineId: String?
-    }
-
     struct ComputerRow: Equatable, Sendable {
-        /// `this`, `mesh` or `ssh`.
-        enum Source: String, Sendable { case this, mesh, ssh }
+        /// This computer, or another of the mesh.
+        enum Source: String, Sendable { case this, mesh }
 
         let id: String
         let memberId: String?
@@ -149,7 +140,7 @@ nonisolated enum MeshDeviceCatalog {
         let source: Source
         let admin: Bool
         let certNotAfter: Int64?
-        /// Nil before the first probe, or for an SSH-only machine.
+        /// Nil before the first probe.
         let state: State?
         /// A mesh computer not probed yet: the row shows "Checking…".
         var checking: Bool { source == .mesh && state == nil }
@@ -165,8 +156,6 @@ nonisolated enum MeshDeviceCatalog {
         var tried: [TriedRoute] = []
         var error: EntryError? = nil
         var offline: Bool { state?.isOffline ?? false }
-        /// The SSH host of a machines.json entry that is this computer.
-        let sshHost: String?
     }
 
     /// A roster device (phones and tablets are mesh devices only, C47).
@@ -206,24 +195,20 @@ nonisolated enum MeshDeviceCatalog {
     /// Settings › Devices' mesh rows (C44). `thisMember` is nil outside a mesh; `thisName` names
     /// this computer when the roster doesn't hold it.
     static func build(
-        thisMember: String?, thisName: String, roster: [RosterMember], ssh: [SSHMachine],
-        entries: [String: Entry]
+        thisMember: String?, thisName: String, roster: [RosterMember], entries: [String: Entry]
     ) -> Catalog {
         let me = thisMember.flatMap { id in roster.first { $0.id == id } }
         let name = me?.name ?? thisName
         var catalog = Catalog()
         catalog.computers.append(ComputerRow(
             id: thisMember ?? "this-computer", memberId: me?.id, name: name, source: .this, admin: me?.admin ?? false,
-            certNotAfter: me?.certNotAfter, state: .current, sshHost: nil))
-        var merged: Set<String> = []
+            certNotAfter: me?.certNotAfter, state: .current))
         for member in roster.filter({ $0.kind == "computer" && $0.id != thisMember }).sorted(by: byName) {
             let entry = entries[member.id]
             // A state this build doesn't know reads as not probed yet.
             let state = entry.flatMap { State(rawValue: $0.state) }.flatMap { $0 == .current ? nil : $0 }
             let known = state == nil ? nil : entry
             let route = known?.route.flatMap(Route.init(rawValue:))
-            let machine = ssh.first { $0.machineId == member.id && !merged.contains($0.id) }
-            if let machine { merged.insert(machine.id) }
             catalog.computers.append(ComputerRow(
                 id: member.id, memberId: member.id, name: member.name, source: .mesh, admin: member.admin,
                 certNotAfter: member.certNotAfter, state: state, route: route,
@@ -232,12 +217,7 @@ nonisolated enum MeshDeviceCatalog {
                 tried: (known?.tried ?? []).map { tried in
                     TriedRoute(candidate: tried.candidate, skipped: tried.skipped, route: tried.route.flatMap(Route.init))
                 },
-                error: known?.error, sshHost: machine?.host))
-        }
-        for machine in ssh where !merged.contains(machine.id) {
-            catalog.computers.append(ComputerRow(
-                id: machine.id, memberId: nil, name: machine.name, source: .ssh, admin: false, certNotAfter: nil,
-                state: nil, sshHost: machine.host))
+                error: known?.error))
         }
         catalog.devices = roster.filter { $0.kind == "device" }.sorted(by: byName).map {
             DeviceRow(id: $0.id, memberId: $0.id, name: $0.name, admin: $0.admin, certNotAfter: $0.certNotAfter)

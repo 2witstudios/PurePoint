@@ -47,7 +47,7 @@ final class ProjectState: Identifiable {
         if old != new { appState?.migrateProjectGroup(from: old, to: new) }
     }
 
-    /// The daemon this project belongs to; remote projects reach theirs over an SSH forward.
+    /// The daemon this project belongs to; remote projects reach theirs over the mesh.
     @ObservationIgnored let endpoint: DaemonEndpoint
     @ObservationIgnored let client: DaemonClient
     /// Where the project's files live and its git runs.
@@ -138,7 +138,7 @@ final class ProjectState: Identifiable {
     @ObservationIgnored private let service: any WorkspaceService
     #if os(macOS)
     @ObservationIgnored private var manifestWatcher: ManifestWatcher?
-    /// Watches this project's `.pu/workspaces.json`, which a Mac working on it over SSH writes too.
+    /// Watches this project's `.pu/workspaces.json`, which a Mac working on it over the mesh writes too.
     @ObservationIgnored private var layoutWatcher: ManifestWatcher?
     #endif
     @ObservationIgnored private var workspaceSubscription: DaemonWorkspaceSubscription?
@@ -470,7 +470,7 @@ final class ProjectState: Identifiable {
 
     #if os(iOS)
     /// Re-open the daemon streams and re-read status after the app was in the background,
-    /// where iOS suspends it and its SSH streams drop or stall. Nothing to do for a project
+    /// where iOS suspends it and its streams drop or stall. Nothing to do for a project
     /// that is not being watched.
     func resumeStreams() {
         guard !isUnavailable, statusSubscription != nil || workspaceSubscription != nil else { return }

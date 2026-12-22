@@ -1,25 +1,10 @@
 #if os(iOS)
 import Foundation
 
-/// What `MachineState` drives on the iPad: an SSH machine (`MachineConnection`) or a mesh one.
-protocol MachineLink: Actor {
-    nonisolated var forward: MachineConnection.Forward { get }
-    func connect()
-    func stopSupervising()
-    func disconnect() async
-    nonisolated func terminateForQuit()
-    func startDaemon() async -> String?
-    func reconnectNow() async
-    func nudge() async
-}
-
-extension MachineConnection: MachineLink {}
-
-/// A mesh machine's row on the iPad: `health` over the mesh session is its state, with the Mac's
+/// A machine's row on the iPad: `health` over the mesh session is its state, with the Mac's
 /// verdicts and pacing (`MeshProbe`, C41). It opens no session: `TabletMesh` does, and this probes
 /// again whenever that changes.
-actor MeshMachineConnection: MachineLink {
-    nonisolated let forward = MachineConnection.Forward()
+actor MeshMachineConnection {
     private let machine: Machine
     private let sessions: MeshMachineSessions
     private let onState: @Sendable (MachineConnectionState) -> Void
@@ -29,18 +14,20 @@ actor MeshMachineConnection: MachineLink {
     private var observer: UUID?
     private var lastReported = MachineConnectionState.disconnected
     private var track = MeshProbe.Track()
-    private var backoff = SSHReconnectBackoff()
+    private var backoff = ReconnectBackoff()
     private var sleeper: Task<Void, Never>?
     /// Something changed since the loop last looked.
     private var woken = false
 
     /// A refusal is asked about again this often: an iPad isn't told when the policy changes.
     static let refusedInterval: TimeInterval = 30
+    /// Seconds a probe has to answer.
+    static let probeTimeout: TimeInterval = 8
     static let noSession = "No mesh connection"
 
     init(
         machine: Machine, sessions: MeshMachineSessions = .shared,
-        probeTimeout: TimeInterval = MachineConnection.probeTimeout,
+        probeTimeout: TimeInterval = MeshMachineConnection.probeTimeout,
         onState: @escaping @Sendable (MachineConnectionState) -> Void
     ) {
         self.machine = machine
@@ -69,14 +56,6 @@ actor MeshMachineConnection: MachineLink {
         stopSupervising()
         report(.disconnected)
     }
-
-    nonisolated func terminateForQuit() {}
-
-    func startDaemon() -> String? {
-        "\(machine.name) is reached through the mesh, which never starts its daemon."
-    }
-
-    func reconnectNow() { connect() }
 
     func nudge() { wake() }
 
@@ -117,7 +96,7 @@ actor MeshMachineConnection: MachineLink {
             return nil
         case .failed(let reason):
             track = MeshProbe.Track()
-            report(.offline(reason, cause: .other, title: Self.noSession))
+            report(.offline(reason, title: Self.noSession))
             return nil
         case .open:
             let outcome = await probe()
@@ -137,7 +116,7 @@ actor MeshMachineConnection: MachineLink {
                 report(.connected(DaemonProtocol.supportsRemote(version) ? .running : .incompatible(version)))
             }
         case .offline:
-            report(.offline(verdict.message ?? "", cause: .other, title: verdict.title))
+            report(.offline(verdict.message ?? "", title: verdict.title))
         case .keep, .strike:
             break
         }
@@ -146,7 +125,7 @@ actor MeshMachineConnection: MachineLink {
     }
 
     private func probe() async -> MeshProbe.Outcome {
-        guard let member = machine.meshMemberId else { return .noAnswer }
+        let member = machine.meshMemberId
         let client = DaemonClient(
             socketPath: "mesh:\(member)", over: MeshMachineTransport(machineId: machine.id, sessions: sessions))
         guard let line = try? await ReplyDeadline.within(probeTimeout, { try await client.sendRaw(.health) }) else {

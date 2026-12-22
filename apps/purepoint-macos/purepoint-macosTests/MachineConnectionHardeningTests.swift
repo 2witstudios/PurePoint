@@ -6,130 +6,48 @@ import Testing
 // Connection hardening (MACH-014 – MACH-018) shared by the Mac and the iPad. Runs in both test
 // targets.
 
-// MARK: - Failure classification (MACH-018)
+// MARK: - Offline wording (MACH-018)
 
-/// The cases of `crates/pu-core/src/ssh_failure.rs`, so the two classifiers stay in step.
-struct SSHFailureCauseTests {
-    @Test func givenPreAuthCloseShouldReportServerRefused() {
-        // given
-        let samples = [
-            "kex_exchange_identification: Connection closed by remote host\r\nConnection closed by 10.0.0.5 port 22",
-            "kex_exchange_identification: read: Connection reset by peer",
-            "ssh_exchange_identification: Connection closed by remote host",
-        ]
-
-        // when / then
-        for stderr in samples {
-            #expect(SSHFailureCause.classify(exit: 255, stderr: stderr) == .serverRefused, "\(stderr)")
-        }
-    }
-
-    @Test func givenNetworkErrorsShouldReportNetwork() {
-        // given
-        let samples = [
-            "ssh: connect to host studio port 22: Operation timed out",
-            "ssh: connect to host 10.0.0.5 port 22: No route to host",
-            "ssh: connect to host 10.0.0.5 port 22: Network is unreachable",
-            "ssh: Could not resolve hostname studio: Name or service not known",
-            "ssh: connect to host studio port 22: Connection refused",
-            "Timeout, server studio not responding.",
-            "client_loop: send disconnect: Broken pipe",
-            "client_loop: send disconnect: Connection reset by peer",
-            "read: Connection reset by peer",
-        ]
-
-        // when / then
-        for stderr in samples {
-            #expect(SSHFailureCause.classify(exit: 255, stderr: stderr) == .network, "\(stderr)")
-        }
-    }
-
-    @Test func givenAuthAndHostKeyFailuresShouldNameThem() {
-        #expect(SSHFailureCause.classify(exit: 255, stderr: "user@studio: Permission denied (publickey).") == .auth)
-        #expect(SSHFailureCause.classify(exit: 255, stderr: "Host key verification failed.") == .hostKey)
-        #expect(
-            SSHFailureCause.classify(
-                exit: 255,
-                stderr: "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.")
-                == .hostKey)
-    }
-
-    @Test func givenRelayExitCodesShouldWinOverStderr() {
-        #expect(SSHFailureCause.classify(exit: 69, stderr: "error: cannot connect to the daemon") == .daemonStopped)
-        #expect(SSHFailureCause.classify(exit: 127, stderr: "sh: pu: not found") == .puMissing)
-        #expect(SSHFailureCause.classify(exit: 9009, stderr: "") == .puMissing)
-    }
-
-    @Test func givenUnknownMessageShouldReportOther() {
-        #expect(SSHFailureCause.classify(exit: nil, stderr: "something odd") == .other)
-        #expect(SSHFailureCause.fromStderr("") == nil)
-    }
-
-    @Test func givenCausesShouldSayWhichNeedTheUser() {
-        #expect(SSHFailureCause.serverRefused.isTransient)
-        #expect(SSHFailureCause.network.isTransient)
-        #expect(!SSHFailureCause.auth.isTransient)
-        #expect(!SSHFailureCause.hostKey.isTransient)
-        #expect(!SSHFailureCause.puMissing.isTransient)
-        #expect(!SSHFailureCause.daemonStopped.isTransient)
-    }
-
-    @Test func givenServerRefusedShouldPointAtDoctor() {
-        #expect(SSHFailureCause.serverRefused.summary.contains("pu doctor --machine"))
-    }
-
-    @Test func givenCauseShouldUseTheRustNames() {
-        #expect(SSHFailureCause.allCases.map(\.rawValue) == [
-            "server_refused", "network", "auth", "host_key", "pu_missing", "daemon_stopped", "other",
-        ])
-    }
-
-    @Test func givenOfflineStateShouldDescribeTheCauseThenSSHsWords() {
-        let refused = MachineConnectionState.offline("Connection closed by 10.0.0.5 port 22", cause: .serverRefused)
-        #expect(refused.offlineDescription == SSHFailureCause.serverRefused.summary + " Connection closed by 10.0.0.5 port 22")
-        #expect(MachineConnectionState.offline("odd").offlineDescription == "odd")
-        #expect(MachineConnectionState.offline("", cause: .network).offlineDescription == SSHFailureCause.network.summary)
-        #expect(MachineConnectionState.connecting.offlineDescription == nil)
-    }
-
+struct MachineConnectionStateTests {
     @Test func givenAMeshRefusalShouldShowTheTablesTitleInPlaceOfOffline() {
-        let refused = MachineConnectionState.offline(
-            "studio refused the connection.", cause: .other, title: "Can't reach studio")
+        let refused = MachineConnectionState.offline("studio refused the connection.", title: "Can't reach studio")
         #expect(refused.offlineStatus == "Can't reach studio")
         #expect(refused.offlineDescription == "studio refused the connection.")
         #expect(MachineConnectionState.offline("odd").offlineStatus == "Offline")
+        #expect(MachineConnectionState.offline("odd").offlineDescription == "odd")
         #expect(MachineConnectionState.connecting.offlineStatus == nil)
+        #expect(MachineConnectionState.connecting.offlineDescription == nil)
     }
 }
 
 // MARK: - Backoff (MACH-016)
 
-struct SSHReconnectBackoffTests {
+struct ReconnectBackoffTests {
     @Test func givenConsecutiveFailuresShouldStepOneTwoFourEightThenFifteen() {
-        #expect((0...8).map { SSHReconnectBackoff.step(afterFailures: $0) } == [0, 1, 2, 4, 8, 15, 15, 15, 15])
+        #expect((0...8).map { ReconnectBackoff.step(afterFailures: $0) } == [0, 1, 2, 4, 8, 15, 15, 15, 15])
     }
 
     @Test func givenJitterShouldScaleEachStepBetweenHalfAndAll() {
-        #expect(SSHReconnectBackoff.delay(afterFailures: 4, factor: 0.5) == 4)
-        #expect(SSHReconnectBackoff.delay(afterFailures: 5, factor: 1) == 15)
+        #expect(ReconnectBackoff.delay(afterFailures: 4, factor: 0.5) == 4)
+        #expect(ReconnectBackoff.delay(afterFailures: 5, factor: 1) == 15)
         // Out-of-range factors are clamped to equal jitter's [0.5, 1].
-        #expect(SSHReconnectBackoff.delay(afterFailures: 3, factor: 0.1) == 2)
-        #expect(SSHReconnectBackoff.delay(afterFailures: 3, factor: 3) == 4)
+        #expect(ReconnectBackoff.delay(afterFailures: 3, factor: 0.1) == 2)
+        #expect(ReconnectBackoff.delay(afterFailures: 3, factor: 3) == 4)
     }
 
     @Test func givenRandomJitterShouldStayInRange() {
-        var backoff = SSHReconnectBackoff()
+        var backoff = ReconnectBackoff()
         let start = Date(timeIntervalSince1970: 0)
         for failures in 1...20 {
             let delay = backoff.recordFailure(at: start)
-            let step = SSHReconnectBackoff.step(afterFailures: failures)
+            let step = ReconnectBackoff.step(afterFailures: failures)
             #expect(delay >= step * 0.5 && delay <= step, "\(delay) for step \(step)")
         }
     }
 
     @Test func givenFailuresShouldDelayAndSuccessShouldReset() {
         let start = Date(timeIntervalSince1970: 0)
-        var backoff = SSHReconnectBackoff(jitter: { 0.75 })
+        var backoff = ReconnectBackoff(jitter: { 0.75 })
         #expect(backoff.remainingDelay(at: start) == 0)
         #expect(backoff.recordFailure(at: start) == 0.75)
         #expect(backoff.recordFailure(at: start) == 1.5)
@@ -152,7 +70,7 @@ struct MachineConnectionLogTests {
 
         // when
         for index in 0..<60 {
-            log.recordFailure(cause: .network, message: "drop \(index)", at: start + Double(index))
+            log.recordFailure(title: "Network", message: "drop \(index)", at: start + Double(index))
             log.recordRecovery(at: start + Double(index) + 0.5)
         }
 
@@ -165,18 +83,18 @@ struct MachineConnectionLogTests {
 
     @Test func givenTheSameFailureAgainShouldCountItOnce() {
         var log = MachineConnectionLog()
-        log.recordFailure(cause: .network, message: "timed out", at: start)
-        log.recordFailure(cause: .network, message: "timed out", at: start + 2)
-        log.recordFailure(cause: .serverRefused, message: "kex_exchange_identification", at: start + 4)
-        #expect(log.entries.map(\.cause) == [.network, .serverRefused])
+        log.recordFailure(title: "Network", message: "timed out", at: start)
+        log.recordFailure(title: "Network", message: "timed out", at: start + 2)
+        log.recordFailure(title: "Can't reach studio", message: "no route", at: start + 4)
+        #expect(log.entries.map(\.title) == ["Network", "Can't reach studio"])
         #expect(log.entries[0].repeats == 1)
         #expect(log.isDown)
     }
 
     @Test func givenRecoveryShouldRecordHowLongEachFailureTook() {
         var log = MachineConnectionLog()
-        log.recordFailure(cause: .network, message: "timed out", at: start)
-        log.recordFailure(cause: .serverRefused, message: "kex", at: start + 4)
+        log.recordFailure(title: "Network", message: "timed out", at: start)
+        log.recordFailure(title: "Can't reach studio", message: "no route", at: start + 4)
         log.recordRecovery(at: start + 10)
         #expect(log.entries.map(\.recoveredAfter) == [10, 6])
         #expect(!log.isDown)
@@ -185,13 +103,13 @@ struct MachineConnectionLogTests {
         log.recordRecovery(at: start + 100)
         #expect(log.entries.map(\.recoveredAfter) == [10, 6])
         // The same failure after a recovery is a new drop.
-        log.recordFailure(cause: .network, message: "timed out", at: start + 200)
+        log.recordFailure(title: "Network", message: "timed out", at: start + 200)
         #expect(log.entries.count == 3)
     }
 
     @Test func givenUserDisconnectShouldEndTheOutageWithoutRecovery() {
         var log = MachineConnectionLog()
-        log.recordFailure(cause: .auth, message: "Permission denied", at: start)
+        log.recordFailure(title: "Offline", message: "refused", at: start)
         #expect(MachineConnectionLog.outcome(of: log.entries[0]) == "Not recovered yet")
         log.recordEnded()
         log.recordRecovery(at: start + 5)
@@ -266,7 +184,9 @@ struct MachineConnectivityTests {
     }
 
     @Test func givenClientShouldKnowItsMachine() {
-        #expect(DaemonEndpoint.machine(machineId).makeClient().machineId == machineId)
+        MeshMachines.register([MeshDeviceCatalog.RosterMember(id: "m-client", kind: "computer", name: "client", admin: false)])
+        let id = MeshMachines.uuid(memberId: "m-client")
+        #expect(DaemonEndpoint.machine(id).makeClient().machineId == id)
         #expect(DaemonClient(socketPath: "/tmp/elsewhere/daemon.sock", transport: NeverTransport()).machineId == nil)
         #expect(DaemonClient(transport: NeverTransport()).machineId == nil)
     }

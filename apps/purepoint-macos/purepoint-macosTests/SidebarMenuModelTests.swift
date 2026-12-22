@@ -61,7 +61,7 @@ struct SidebarMenuModelTests {
     @Test func givenEachRowTypeShouldOfferTheMacContextMenu() throws {
         let project = makeProject(root: "/tmp/menus", worktreeCount: 1)
         let single = Workspace.adopting(agentId: "agent-0", container: .worktree("wt-0"))
-        let machine = MachineState(machine: Machine(name: "m", sshHost: "m"), appState: nil, registry: nil)
+        let machine = MachineState(machine: Machine(name: "m", meshMemberId: "m-m"), appState: nil, registry: nil)
         machine.setStateForTesting(.connected(.running))
         let nodes = SidebarTree.build(
             projects: [project], machines: [machine], workspacesByProject: [project.projectId: [single]])
@@ -89,7 +89,7 @@ struct SidebarMenuModelTests {
 
     @Test func givenAnOfflineComputerShouldDisableItsCheckoutsDaemonActionsAndSayWhy() throws {
         let project = makeProject(root: "/tmp/offline-menu", worktreeCount: 1)
-        let machine = MachineState(machine: Machine(name: "studio", sshHost: "studio"), appState: nil, registry: nil)
+        let machine = MachineState(machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil)
         machine.replaceProjectsForTesting([project])
         machine.setStateForTesting(.offline("Connection refused"))
         let nodes = SidebarTree.build(projects: [], machines: [machine], workspacesByProject: [:])
@@ -105,7 +105,7 @@ struct SidebarMenuModelTests {
         let a = makeProject(root: "/tmp/a", worktreeCount: 0)
         let b = makeProject(root: "/tmp/b", worktreeCount: 0)
         let c = makeProject(root: "/tmp/c", worktreeCount: 0)
-        let machine = MachineState(machine: Machine(name: "m", sshHost: "m"), appState: nil, registry: nil)
+        let machine = MachineState(machine: Machine(name: "m", meshMemberId: "m-m"), appState: nil, registry: nil)
         let roots = SidebarTree.build(projects: [a, b, c], machines: [machine], workspacesByProject: [:])
         let drop = { (id: String, parent: SidebarNode?, index: Int) in
             SidebarTree.projectDrop(groupId: id, parent: parent, childIndex: index, roots: roots)

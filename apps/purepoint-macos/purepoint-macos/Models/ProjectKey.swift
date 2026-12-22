@@ -48,7 +48,7 @@ nonisolated struct ProjectKey: Hashable, Sendable {
 }
 
 /// Where a project's daemon listens. Local is `~/.pu/daemon.sock`; a machine's endpoint is the
-/// local end of its SSH forward, `~/.pu/machines/<id>/daemon.sock`.
+/// local daemon's virtual socket for that member (C41).
 nonisolated struct DaemonEndpoint: Hashable, Sendable {
     let machineId: UUID?
     let socketPath: String
@@ -68,34 +68,18 @@ nonisolated struct DaemonEndpoint: Hashable, Sendable {
         #endif
     }
 
-    /// A machine's endpoint: its SSH forward's socket, or for a mesh computer the local
-    /// daemon's virtual socket for that member (C41).
     static func machine(_ id: UUID) -> DaemonEndpoint {
         DaemonEndpoint(machineId: id, socketPath: MachinePaths.socketPath(machineId: id))
     }
 
-    /// Whether this endpoint is a mesh computer's virtual socket, served by the local daemon.
-    var isMesh: Bool {
-        MeshMachines.memberId(socketPath: socketPath, puDirectory: MachinePaths.puDirectory) != nil
-    }
-
-    /// How this endpoint is reached. With no provider installed (macOS) it is the Unix socket
-    /// at `socketPath`; a platform that reaches machines another way (the iPad, over SSH)
-    /// installs `transportProvider` and every client made from an endpoint uses it. The iPad
-    /// reaches a mesh machine over its mesh session instead.
+    /// How this endpoint is reached: on the Mac the Unix socket at `socketPath`; on the iPad the
+    /// machine's mesh session.
     var transport: any DaemonTransport {
         if let provided = Self.transportOverride?(self) { return provided }
         #if os(iOS)
-        // A mesh machine is reached over this iPad's own mesh session.
-        if let machineId, MeshMachines.isMachineId(machineId) { return MeshMachineTransport(machineId: machineId) }
-        #endif
-        if let provided = Self.transportProvider?(self) { return provided }
-        #if os(iOS)
-        // iOS has no Unix-socket daemon: a machine is always reached over its SSH session (the
-        // provider's transport, also when no provider is installed yet, as in unit tests), and
-        // the local endpoint never answers.
+        // iOS has no local daemon: the local endpoint never answers.
         guard let machineId else { return UnreachableLocalTransport() }
-        return SSHExecTransport(machineId: machineId, sessions: SSHMachineSessions.shared)
+        return MeshMachineTransport(machineId: machineId)
         #else
         return UnixSocketTransport(socketPath: socketPath)
         #endif
@@ -105,35 +89,17 @@ nonisolated struct DaemonEndpoint: Hashable, Sendable {
 
     typealias TransportProvider = @Sendable (DaemonEndpoint) -> any DaemonTransport
 
-    /// A provider scoped to the current task and its children, consulted before
-    /// `transportProvider`. Tests use it so nothing outside the test observes their transport.
+    /// A transport scoped to the current task and its children. Tests use it so nothing outside
+    /// the test observes their transport.
     @TaskLocal static var transportOverride: TransportProvider?
-
-    /// The platform's transport hook. Nil on macOS.
-    static var transportProvider: TransportProvider? {
-        get { providerLock.withLock { installedProvider } }
-        set { providerLock.withLock { installedProvider = newValue } }
-    }
-
-    private static let providerLock = NSLock()
-    nonisolated(unsafe) private static var installedProvider: TransportProvider?
 }
 
 nonisolated extension DaemonEndpoint {
-    /// The endpoint a socket path names: a machine's when it is `MachinePaths.socketPath` for
-    /// that machine (an SSH forward or a mesh computer's virtual socket), otherwise the local one
-    /// (unreachable on iOS).
+    /// The endpoint a socket path names: a machine's when it is that member's virtual socket,
+    /// otherwise the local one (unreachable on iOS).
     init(socketPath: String) {
-        let parts = socketPath.split(separator: "/")
-        if let member = MeshMachines.memberId(socketPath: socketPath, puDirectory: MachinePaths.puDirectory) {
-            self.init(machineId: MeshMachines.uuid(memberId: member), socketPath: socketPath)
-        } else if parts.count >= 2, parts.last == "daemon.sock", let id = UUID(uuidString: String(parts[parts.count - 2])),
-            MachinePaths.socketPath(machineId: id) == socketPath
-        {
-            self.init(machineId: id, socketPath: socketPath)
-        } else {
-            self.init(machineId: nil, socketPath: socketPath)
-        }
+        let member = MeshMachines.memberId(socketPath: socketPath, puDirectory: MachinePaths.puDirectory)
+        self.init(machineId: member.map { MeshMachines.uuid(memberId: $0) }, socketPath: socketPath)
     }
 }
 
@@ -144,40 +110,12 @@ nonisolated enum MachinePaths {
     #else
     static var puDirectory: String { NSHomeDirectory() + "/.pu" }
     #endif
-    #if os(macOS)
-    static var registryPath: String { puDirectory + "/machines.json" }
-    #else
-    /// The iPad keeps its own registry in its container, not synced with any Mac (MACH-011).
-    static var registryPath: String {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return support.appendingPathComponent("PurePoint/machines.json").path
-    }
-    #endif
-    static var machinesDirectory: String { puDirectory + "/machines" }
 
-    /// Machine ids are written lowercase, as the CLI's UUID formatter does, so both name the
-    /// same directory.
-    static func directory(machineId: UUID) -> String {
-        machinesDirectory + "/" + machineId.uuidString.lowercased()
-    }
-
-    /// An SSH machine's forward socket, or a mesh computer's virtual socket
-    /// (`~/.pu/mesh/machines/<member-id>/daemon.sock`, C41), which the local daemon creates.
+    /// A machine's virtual socket (`~/.pu/mesh/machines/<member-id>/daemon.sock`, C41), which the
+    /// local daemon creates. A machine no roster has listed yet has none: its path never answers.
     static func socketPath(machineId: UUID) -> String {
-        if let member = MeshMachines.memberId(for: machineId) {
-            return MeshMachines.socketPath(memberId: member, puDirectory: puDirectory)
-        }
-        return directory(machineId: machineId) + "/daemon.sock"
-    }
-
-    /// Create `~/.pu/machines/<id>` with both levels at mode 0700.
-    static func ensureDirectory(machineId: UUID) throws -> String {
-        let fm = FileManager.default
-        for dir in [machinesDirectory, directory(machineId: machineId)] {
-            try fm.createDirectory(
-                atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
-        }
-        return directory(machineId: machineId)
+        MeshMachines.socketPath(
+            memberId: MeshMachines.memberId(for: machineId) ?? machineId.uuidString.lowercased(),
+            puDirectory: puDirectory)
     }
 }

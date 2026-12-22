@@ -119,7 +119,7 @@ final class BrowserCanvasNSView: NSView, ChatComposerTypeAheadExempt {
     override func otherMouseUp(with event: NSEvent) { mouse(.up, .middle, event) }
 
     override func mouseMoved(with event: NSEvent) {
-        // Hover only needs to keep up with the eye; over SSH every line costs.
+        // Hover only needs to keep up with the eye; over the mesh every line costs.
         let now = Date()
         guard now.timeIntervalSince(lastMove) > 1.0 / 30 else { return }
         lastMove = now

@@ -31,7 +31,7 @@ struct SidebarOutlineView: NSViewControllerRepresentable {
         // Rebuild tree when data changes
         vc.projectGroupRenames = appState.projectGroupRenames
         vc.rebuildNodes(
-            projects: appState.projects, machines: appState.sidebarMachines,
+            projects: appState.projects, machines: appState.machines,
             localName: appState.localMachineName, localHome: appState.localMachineHome,
             order: appState.projectSettings.order, localHealth: appState.localDaemonHealth,
             showsHeadings: !compact)

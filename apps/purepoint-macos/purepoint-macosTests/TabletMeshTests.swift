@@ -322,7 +322,7 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
         try await until("the session's own machine") { studio.last == .connected(.running) }
         try await until("the one that's off") { if case .offline = laptop.last { true } else { false } }
         sessions.set(.failed("No route"))
-        try await until("no session") { studio.last == .offline("No route", cause: .other, title: MeshMachineConnection.noSession) }
+        try await until("no session") { studio.last == .offline("No route", title: MeshMachineConnection.noSession) }
         for row in rows { await row.disconnect() }
         XCTAssertEqual(studio.last, .disconnected)
     }
@@ -352,7 +352,7 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
 /// These go through the app's own sessions, as every client of a mesh machine does.
 @MainActor
 final class TabletMeshAppTests: TabletMeshTestCase {
-    /// The app on a mesh, with no SSH machine, once its machines are up.
+    /// The app on a mesh, once its machines are up.
     private func app() async throws -> AppState {
         let sessions = MeshMachineSessions.shared
         let app = AppState(startProject: { _ in }, followsLocalDaemon: false)
@@ -365,7 +365,7 @@ final class TabletMeshAppTests: TabletMeshTestCase {
             sessions.set(.none)
         }
         app.startMeshFollowing()
-        try await until("the mesh's machines") { app.sidebarMachines.count == 2 }
+        try await until("the mesh's machines") { app.machines.count == 2 }
         return app
     }
 
@@ -373,75 +373,17 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         try XCTUnwrap(app.machines.first { $0.machine.meshMemberId == member })
     }
 
-    func testGivenAMeshAndNoSSHMachineItsMachinesShouldBeTheSidebars() async throws {
+    func testGivenAMeshItsMachinesShouldBeTheSidebars() async throws {
         fleet.withoutPush(Fleet.laptop)
         let app = try await app()
-        XCTAssertEqual(Set(app.sidebarMachines.map(\.machine.name)), ["studio", "laptop"])
+        XCTAssertEqual(Set(app.machines.map(\.machine.name)), ["studio", "laptop"])
         try await until("both to run") { app.machines.allSatisfy(\.state.isDaemonRunning) }
         try await until("their grants") { app.machines.allSatisfy { $0.allowsPush != nil } }
         XCTAssertEqual(try machine(Fleet.studio, in: app).allowsPush, true)
         XCTAssertEqual(try machine(Fleet.laptop, in: app).allowsPush, false)
         XCTAssertNil(try machine(Fleet.studio, in: app).meshGate(.terminalInput, project: nil), "it may control terminals")
         XCTAssertNil(app.deviceMesh.membership.adoptPolicy(try Fleet.policy(version: 8, revoked: [Fleet.laptop])))
-        try await until("the laptop to go") { app.sidebarMachines.map(\.machine.name) == ["studio"] }
-    }
-
-    /// R14: reached both ways, a machine is one row, through the mesh.
-    func testGivenAnSSHMachineInTheMeshOnlyItsMeshRowShouldShow() async throws {
-        let app = try await app()
-        var ssh = Machine(id: UUID(), name: "studio-ssh", sshHost: "studio")
-        ssh.enrolledMemberId = Fleet.studio
-        app.machines.append(MachineState(machine: ssh, appState: app, registry: nil))
-        XCTAssertEqual(app.machines.count, 3)
-        XCTAssertEqual(Set(app.sidebarMachines.map(\.machine.name)), ["studio", "laptop"])
-        XCTAssertEqual(app.mergedSSHMachinesByMember[Fleet.studio]?.id, ssh.id)
-    }
-
-    /// Merging drops the SSH row's projects, but never one with unsaved edits: it stays, and in reach.
-    func testGivenUnsavedEditsOnAnSSHMachineNowInTheMeshTheyShouldBeKept() async throws {
-        let app = try await app()
-        var machine = Machine(id: UUID(), name: "studio-ssh", sshHost: "studio")
-        machine.enrolledMemberId = Fleet.studio
-        let ssh = MachineState(
-            machine: machine, appState: app, registry: nil, snapshots: MachineCheckoutSnapshotStore(defaults: nil))
-        func project(_ root: String) -> ProjectState {
-            let endpoint = DaemonEndpoint.machine(ssh.id)
-            return ProjectState(
-                projectRoot: root, service: DaemonWorkspaceService(), registry: nil, endpoint: endpoint,
-                host: DaemonProjectHost(client: endpoint.makeClient(), machineId: ssh.id))
-        }
-        let edited = project("/srv/edited"), clean = project("/srv/clean")
-        ssh.replaceProjectsForTesting([edited, clean])
-        ssh.setStateForTesting(.connected(.running))
-        let editor = EditorState()
-        editor.host = edited.host
-        editor.currentFile = EditorTab(
-            id: "/srv/edited/main.rs", name: "main.rs", content: "x", isDirty: true, lastModified: nil,
-            isBinary: false, language: .plaintext)
-        app.machines.append(ssh)
-        app.settleMergedMachines()
-        try await until("SSH to end") { ssh.state == .disconnected }
-        XCTAssertEqual(ssh.projects.map(\.projectRoot), ["/srv/edited"])
-        XCTAssertTrue(edited.isUnavailable)
-        XCTAssertEqual(ssh.unsavedFileNames, ["main.rs"])
-        XCTAssertTrue(app.sidebarMachines.contains { $0 === ssh }, "its row stays while it holds them")
-        editor.currentFile = nil
-        XCTAssertFalse(app.sidebarMachines.contains { $0 === ssh })
-    }
-
-    /// At launch its SSH connection is queued before the mesh's machines are known: it ends too,
-    /// and what was chosen on it is its mesh machine's from then on.
-    func testGivenAnSSHMachineNotYetConnectedItShouldEndAndTheLibraryShouldUseItsMeshMachine() async throws {
-        let app = try await app()
-        var machine = Machine(id: UUID(), name: "studio-ssh", sshHost: "studio")
-        machine.enrolledMemberId = Fleet.studio
-        let ssh = MachineState(machine: machine, appState: app, registry: nil)
-        XCTAssertEqual(ssh.state, .disconnected)
-        app.machines.append(ssh)
-        app.pickedLibraryMachineId = ssh.id
-        app.settleMergedMachines()
-        try await until("its connection to end") { ssh.isUserDisconnecting }
-        XCTAssertTrue(app.libraryMachine === (try self.machine(Fleet.studio, in: app)))
+        try await until("the laptop to go") { app.machines.map(\.machine.name) == ["studio"] }
     }
 
     // MARK: Push
@@ -488,56 +430,6 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         for member in [Fleet.studio, Fleet.laptop] {
             XCTAssertEqual(fleet.requests("push_unregister", to: member).map { $0["device_id"] as? String }, ["device-\(F.device)"])
         }
-    }
-
-    /// R14: once the mesh reaches a machine, its SSH registration goes, or each event would arrive twice.
-    func testGivenAnSSHMachineNowInTheMeshItShouldForgetItsSSHRegistration() async throws {
-        let defaults = try defaults(), sent = Lines()
-        let ssh = MachineState(machine: Machine(id: UUID(), name: "studio-ssh", sshHost: "studio"), appState: nil, registry: nil)
-        ssh.setStateForTesting(.connected(.running))
-        defaults.set([ssh.id.uuidString], forKey: "PP_push_registered_machines")
-        let push = PushRegistrar(defaults: defaults, config: config, replyLimit: 2, previewKey: { _ in "key" })
-        XCTAssertTrue(push.covers(machineID: ssh.id))
-        let transport = InMemoryTransport { server in
-            sent.add(try await DaemonLineReader(stream: server).readLine())
-            try await server.send(Data(#"{"type":"ok"}"#.utf8) + [0x0A])
-        }
-        await DaemonEndpoint.$transportOverride.withValue({ _ in transport }) {
-            let gone = await push.withdraw(ssh)
-            XCTAssertTrue(gone)
-        }
-        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(sent.all.first)) as? [String: Any])
-        XCTAssertEqual(request["type"] as? String, "push_unregister")
-        XCTAssertEqual(request["device_id"] as? String, PushSettings.deviceID(defaults), "the ID it registered over SSH")
-        XCTAssertFalse(push.covers(machineID: ssh.id))
-    }
-
-    /// A machine that didn't take the withdrawal still pushes, so it is asked again later.
-    func testGivenAFailedWithdrawalTheSSHRegistrationShouldBeKept() async throws {
-        let defaults = try defaults()
-        let ssh = MachineState(machine: Machine(id: UUID(), name: "studio-ssh", sshHost: "studio"), appState: nil, registry: nil)
-        defaults.set([ssh.id.uuidString], forKey: "PP_push_registered_machines")
-        let push = PushRegistrar(defaults: defaults, config: config, replyLimit: 2, previewKey: { _ in "key" })
-        ssh.setStateForTesting(.offline("Connection refused"))
-        let whileOffline = await push.withdraw(ssh)
-        XCTAssertFalse(whileOffline)
-        ssh.setStateForTesting(.connected(.running))
-        let transport = InMemoryTransport { server in
-            _ = try await DaemonLineReader(stream: server).readLine()
-            try await server.send(Data(#"{"type":"error","code":"INTERNAL","message":"no"}"#.utf8) + [0x0A])
-        }
-        await DaemonEndpoint.$transportOverride.withValue({ _ in transport }) {
-            let refused = await push.withdraw(ssh)
-            XCTAssertFalse(refused)
-        }
-        XCTAssertTrue(push.registeredMachines.contains(ssh.id))
-    }
-
-    private nonisolated final class Lines: @unchecked Sendable {
-        private let lock = NSLock()
-        private var lines: [Data] = []
-        var all: [Data] { lock.withLock { lines } }
-        func add(_ line: Data) { lock.withLock { lines.append(line) } }
     }
 
     private func route(_ tag: String) throws -> PushRoute {

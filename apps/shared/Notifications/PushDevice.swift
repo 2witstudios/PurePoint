@@ -38,7 +38,6 @@ nonisolated struct PushSettings: Equatable, Sendable {
     static let finishedKey = "PP_push_finished"
     static let errorKey = "PP_push_error"
     static let previewsKey = "PP_push_previews"
-    static let deviceIDKey = "PP_push_device_id"
 
     var enabled: Bool
     var kinds: PushKinds
@@ -58,15 +57,6 @@ nonisolated struct PushSettings: Equatable, Sendable {
 
     /// Whether any daemon should keep this device: on, with at least one kind chosen.
     var wantsPush: Bool { enabled && (kinds.question || kinds.permission || kinds.finished || kinds.error) }
-
-    /// This install's stable id, made on first use. The daemon keys devices by it, so
-    /// re-registering replaces rather than duplicates.
-    static func deviceID(_ defaults: UserDefaults = .standard) -> String {
-        if let existing = defaults.string(forKey: deviceIDKey), !existing.isEmpty { return existing }
-        let id = UUID().uuidString.lowercased()
-        defaults.set(id, forKey: deviceIDKey)
-        return id
-    }
 }
 
 /// Where this build sends pushes from, read from Info.plist so the Apple and Vercel setup

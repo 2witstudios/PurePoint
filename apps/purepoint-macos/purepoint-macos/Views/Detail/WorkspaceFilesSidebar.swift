@@ -271,7 +271,7 @@ private struct InlineFilePreview: View {
         .task(id: WorkspaceFilesState.identity(rootPath: path, host: host)) {
             var lastModified: Date?
             while !Task.isCancelled {
-                // A remote check is an SSH round trip: skip it while the app is in the
+                // A remote check is a network round trip: skip it while the app is in the
                 // background, like the other remote pollers (the first read always runs).
                 #if os(macOS)
                 let checkNow = hunks == nil || host.isLocal || NSApplication.shared.isActive
@@ -304,7 +304,7 @@ private struct InlineFilePreview: View {
                         message = error.localizedDescription
                     }
                 }
-                // Remote polling is a daemon round trip over SSH; poll less often, as the
+                // Remote polling is a daemon round trip over the mesh; poll less often, as the
                 // changes list does.
                 do { try await Task.sleep(for: .seconds(host.isLocal ? 2 : 5)) } catch { return }
             }

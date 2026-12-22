@@ -21,7 +21,7 @@ nonisolated extension DaemonClient {
         #if os(iOS)
         // No local daemon on iOS: a client that names neither a socket nor a transport fails
         // loudly (see `UnreachableLocalTransport`). A socket path resolves to the endpoint it
-        // names, so a machine's socket path reaches that machine over SSH, never a Unix socket.
+        // names, so a machine's socket path reaches that machine over the mesh, never a Unix socket.
         self.init(
             socketPath: socketPath,
             over: transport

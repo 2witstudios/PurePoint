@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A machine's Connection Log (MACH-018): its last 50 drops and failed attempts, newest first,
-/// each with its cause, ssh's message and how long the machine took to recover. Opened from
+/// each with its reason and how long the machine took to recover. Opened from
 /// its row in Settings › Devices on both platforms; it follows the log as it changes.
 struct MachineConnectionLogView: View {
     let machine: MachineState
@@ -42,7 +42,7 @@ private struct MachineConnectionLogRow: View {
             HStack(spacing: 8) {
                 Text(entry.time, format: .dateTime.month().day().hour().minute().second())
                     .monospacedDigit()
-                Text(entry.cause.label).fontWeight(.semibold)
+                Text(entry.title).fontWeight(.semibold)
                 if entry.repeats > 0 {
                     Text("\u{00D7}\(entry.repeats + 1)").foregroundStyle(.secondary)
                 }
@@ -51,12 +51,9 @@ private struct MachineConnectionLogRow: View {
                     .foregroundStyle(entry.recoveredAfter == nil ? Color.orange : Color.secondary)
             }
             .font(.system(size: 12))
-            Text(entry.cause.summary)
-                .font(.system(size: 11))
-                .fixedSize(horizontal: false, vertical: true)
             if !entry.message.isEmpty {
                 Text(entry.message)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

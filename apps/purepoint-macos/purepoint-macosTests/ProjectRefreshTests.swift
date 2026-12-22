@@ -311,20 +311,18 @@ struct ManifestWriteRefreshTests {
 
     #if os(macOS)
     @Test func aMachineReportsALiveInventoryOnlyOnlineLoadedAndReachedDirectly() {
-        func known(online: Bool = true, loaded: Bool = true, ssh: Bool = false, state: String = "ok", route: String?) -> Bool {
+        func known(online: Bool = true, loaded: Bool = true, state: String = "ok", route: String?) -> Bool {
             MachineState.reportsLiveInventory(
-                online: online, loaded: loaded, overSSH: ssh,
+                online: online, loaded: loaded,
                 entry: MeshDeviceCatalog.Entry(memberId: "m-a", state: state, route: route, since: 1))
         }
         #expect(known(route: "direct"))
-        #expect(known(ssh: true, route: nil))
         #expect(!known(online: false, route: "direct"))
         #expect(!known(loaded: false, route: "direct"))
-        #expect(!known(online: false, ssh: true, route: nil))
         #expect(!known(state: "unreachable", route: "direct"))
         #expect(!known(route: "hub"))
         #expect(!known(route: nil))
-        #expect(!MachineState.reportsLiveInventory(online: true, loaded: true, overSSH: false, entry: nil))
+        #expect(!MachineState.reportsLiveInventory(online: true, loaded: true, entry: nil))
     }
     #endif
 

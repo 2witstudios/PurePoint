@@ -17,7 +17,7 @@ Tell the person on their iPhone or iPad when an agent needs them, even when Pure
 ```
 iPhone/iPad ──APNs token──► relay /v1/register ──ticket──► app
      app ──push_register (ticket, preview key, kinds)──► each machine's daemon
-         (over the device's mesh session; an iPad's SSH machines over their own connection)
+         (over the device's mesh session)
 daemon ──signal change──► event ──sealed preview──► relay /v1/send ──► APNs ──► device
                                                 └─ or, with sender: direct ──► APNs
 ```
@@ -62,7 +62,7 @@ daemon ──signal change──► event ──sealed preview──► relay /v
 
 ### Apps
 
-- REQ-PUSH-012: Given push on in the app (the default in builds that name a relay), should ask for notification permission, get an APNs token, get a ticket from the relay named in the build's `PPPushRelayURL`, and register with every machine whose daemon speaks protocol 22 or later. An iPhone or iPad in a mesh registers as `device-<its member ID>` with every machine in it whose grants include push, through its open device session. The iPad also registers with each SSH machine over that machine's connection, unless the machine is in the mesh: then it withdraws the SSH registration, so each event arrives once, and asks again when the machine is next up if that failed.
+- REQ-PUSH-012: Given push on in the app (the default in builds that name a relay), should ask for notification permission, get an APNs token, get a ticket from the relay named in the build's `PPPushRelayURL`, and register with every machine whose daemon speaks protocol 22 or later. An iPhone or iPad in a mesh registers as `device-<its member ID>` with every machine in it whose grants include push, through its open device session.
 - REQ-PUSH-013: Given push turned off, or the device revoked on its machine, should unregister the device from every machine, including machines that were offline at the time.
 - REQ-PUSH-014: Given a tap, should connect the machine named by the host tag if needed and open the agent on that machine, also when the tap launches the app. For a mesh machine the tag is its member ID. If the open session can't reach that machine, should open one to it directly.
 - REQ-PUSH-015: Given a machine that pushes to this device, should not also post local notifications for it (iPad). Given a push while the app is open, should show it unless that agent is on screen.

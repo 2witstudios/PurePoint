@@ -715,16 +715,13 @@ struct DaemonEndpointTransportTests {
 
     #if os(macOS)
     @Test func macOSEndpointsResolveToUnixSocketsAtTodaysPaths() {
-        // The Mac app never installs a provider.
-        #expect(DaemonEndpoint.transportProvider == nil)
-
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let local = DaemonEndpoint.local
         #expect(local.transport as? UnixSocketTransport == UnixSocketTransport(socketPath: home + "/.pu/daemon.sock"))
         #expect(local.makeClient().transport as? UnixSocketTransport == UnixSocketTransport(socketPath: home + "/.pu/daemon.sock"))
         #expect(local.makeClient().socketPath == DaemonEndpoint.localSocketPath)
 
-        let machinePath = home + "/.pu/machines/6f1c2b3a-1111-4222-8333-944455556666/daemon.sock"
+        let machinePath = home + "/.pu/mesh/machines/6f1c2b3a-1111-4222-8333-944455556666/daemon.sock"
         let machine = DaemonEndpoint.machine(machineId)
         #expect(machine.transport as? UnixSocketTransport == UnixSocketTransport(socketPath: machinePath))
         #expect(machine.makeClient().transport as? UnixSocketTransport == UnixSocketTransport(socketPath: machinePath))
@@ -748,14 +745,16 @@ struct DaemonEndpointTransportTests {
     }
 
     #if os(iOS)
-    @Test func iOSMachineEndpointsGoOverSSH() {
-        #expect((DaemonEndpoint.machine(machineId).transport as? SSHExecTransport)?.machineId == machineId)
+    @Test func iOSMachineEndpointsGoOverTheMesh() {
+        #expect((DaemonEndpoint.machine(machineId).transport as? MeshMachineTransport)?.machineId == machineId)
         #expect(DaemonEndpoint.local.transport is UnreachableLocalTransport)
     }
 
-    @Test func iOSClientNamingAMachineSocketReachesThatMachineOverSSH() {
-        let client = DaemonClient(socketPath: MachinePaths.socketPath(machineId: machineId))
-        #expect((client.transport as? SSHExecTransport)?.machineId == machineId)
+    @Test func iOSClientNamingAMachineSocketReachesThatMachineOverTheMesh() {
+        MeshMachines.register([MeshDeviceCatalog.RosterMember(id: "m-socket", kind: "computer", name: "socket", admin: false)])
+        let id = MeshMachines.uuid(memberId: "m-socket")
+        let client = DaemonClient(socketPath: MachinePaths.socketPath(machineId: id))
+        #expect((client.transport as? MeshMachineTransport)?.machineId == id)
     }
 
     @Test func iOSClientNamingAnyOtherSocketNeverOpensAUnixSocket() async {

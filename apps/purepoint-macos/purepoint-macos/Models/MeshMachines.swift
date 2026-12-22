@@ -3,13 +3,13 @@ import Foundation
 
 /// Mesh computers as machines (C41, plan §9 P5): every roster computer other than this one, not
 /// revoked, is reached through the local daemon's virtual socket
-/// `~/.pu/mesh/machines/<member-id>/daemon.sock`, which speaks today's IPC. Such a machine is
-/// never written to `machines.json` (ruling 6) and never offers Start daemon (MACH-003).
+/// `~/.pu/mesh/machines/<member-id>/daemon.sock`, which speaks today's IPC; the iPad reaches it
+/// over its own mesh session.
 /// Windows: `ui/src/model/meshMachines.ts`.
 nonisolated enum MeshMachines {
     /// The stable machine ID for a member: the apps key machines by UUID (hidden projects,
     /// checkout snapshots, project keys), so a member always maps to the same one. A version 8
-    /// UUID from SHA-256 of the member ID; it can never equal a random (version 4) SSH machine ID.
+    /// UUID from SHA-256 of the member ID.
     static func uuid(memberId: String) -> UUID {
         var bytes = Array(SHA256.hash(data: Data(("purepoint-mesh-member:" + memberId).utf8)).prefix(16))
         bytes[6] = (bytes[6] & 0x0F) | 0x80
@@ -19,15 +19,9 @@ nonisolated enum MeshMachines {
             bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 
-    /// Whether `id` is a mesh computer's machine ID (version 8), whether or not its roster has
-    /// been read yet.
-    static func isMachineId(_ id: UUID) -> Bool {
-        id.uuid.6 >> 4 == 8
-    }
-
     /// The machine for a roster computer.
     static func machine(for member: MeshDeviceCatalog.RosterMember) -> Machine {
-        Machine(id: uuid(memberId: member.id), name: member.name, sshHost: "", meshMemberId: member.id)
+        Machine(name: member.name, meshMemberId: member.id)
     }
 
     // MARK: - Which machine IDs are mesh members
@@ -37,8 +31,7 @@ nonisolated enum MeshMachines {
 
     /// Record the roster: computers' endpoints then resolve to their virtual sockets, and a
     /// refusal naming a member shows its name. Members are only ever added: a client made for a
-    /// member that left keeps its (dead) socket path rather than turning into an SSH forward
-    /// path.
+    /// member that left keeps its (dead) socket path.
     static func register(_ roster: [MeshDeviceCatalog.RosterMember]) {
         lock.withLock {
             for member in roster {
@@ -48,7 +41,7 @@ nonisolated enum MeshMachines {
         for member in roster { MeshNames.register(member.name, memberId: member.id) }
     }
 
-    /// The member a machine ID stands for, nil for an SSH machine.
+    /// The member a machine ID stands for, nil for one no roster has listed yet.
     static func memberId(for machineId: UUID) -> String? {
         lock.withLock { members[machineId] }
     }
@@ -92,26 +85,6 @@ nonisolated enum MeshMachines {
         case .pending, .deviceSessions, .projectSettings, .joining:
             return false
         }
-    }
-
-    // MARK: - Merge (R14)
-
-    /// SSH machines to leave out of the sidebar: one whose daemon answered `Health.machine_id`
-    /// equal to a listed mesh member is the same computer, and the mesh endpoint is used.
-    static func mergedSSHMachines(sshMachineIds: [UUID: String], meshMemberIds: Set<String>) -> Set<UUID> {
-        Set(sshMachineIds.compactMap { meshMemberIds.contains($0.value) ? $0.key : nil })
-    }
-
-    /// The SSH machines merged into each mesh computer, by member ID: a merged machine has no row
-    /// of its own, so its mesh row offers to remove it (its forward stays up otherwise).
-    static func mergedSSHMachinesByMember(sshMachineIds: [UUID: String], meshMemberIds: Set<String>) -> [String: UUID] {
-        var byMember: [String: UUID] = [:]
-        for (machine, member) in sshMachineIds where meshMemberIds.contains(member) {
-            // Two entries for one computer: either can go first; keep the choice stable.
-            if let other = byMember[member], other.uuidString < machine.uuidString { continue }
-            byMember[member] = machine
-        }
-        return byMember
     }
 }
 
