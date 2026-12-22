@@ -11,7 +11,7 @@ The iPad app is the macOS app minus the local machine. It is the desktop app as 
 - command palette, hotkeys and the menu bar;
 - Settings, with the Agents hub and Triggers.
 
-Every project lives on a machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). The iPad reaches it through its mesh (IPAD-016), or over SSH. In a mesh it needs no SSH machine at all. When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
+Every project lives on a machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). The iPad reaches it through its mesh (IPAD-018), or over SSH. In a mesh it needs no SSH machine at all. When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
 
 This is not a variant of the iPhone app (`apps/purepoint-mobile`). That app is a drawer-based agent viewer.
 
@@ -25,7 +25,7 @@ iPad app (target purepoint-ipad, same source groups as purepoint-macos)
   Machine (SSH)       one primary SSH connection per machine (+ overflow connections, IPAD-005)
     └─ exec channel per daemon connection: `pu daemon proxy` ⇄ remote ~/.pu/daemon.sock
   DaemonTransport     SSHExecTransport (iPad) | UnixSocketTransport (Mac)
-  Mesh (IPAD-016)     one pu-device/2 session to any machine of the mesh; the others through it
+  Mesh (IPAD-018)     one pu-device/2 session to any machine of the mesh; the others through it
   Projects            always machine-backed: (machineId, projectRoot), DaemonProjectHost
 ```
 
@@ -80,7 +80,7 @@ Alternatives considered:
 
 ! [IPAD-014] Local notifications while running, pushes otherwise — agent-signal notifications and the app badge are posted with `UNUserNotificationCenter` while the app is running or suspended (DEC-10). Machines whose daemons push to this iPad ([push notifications](push-notifications.md)) reach it while the app is closed or the device is locked, and the iPad skips local alerts for those machines so nothing arrives twice (REQ-PUSH-015).
 
-! [IPAD-016] The mesh is a source of machines, like the SSH registry. While the app is in use the iPad keeps one `pu-device/2` session open (`TabletMesh`), to the machine it used last, and moves on to the next when that one can't be reached. Every other machine is called through it. Each of the mesh's machines is a sidebar machine with its projects, terminals, files and chats (`MeshMachineConnection`, `MeshMachineTransport`), under the grants this iPad has there. A machine that is also in the SSH registry is reached through the mesh only. Rationale: the Mac already shows mesh machines this way (C41), so the views need nothing new.
+! [IPAD-018] The mesh is a source of machines, like the SSH registry. While the app is in use the iPad keeps one `pu-device/2` session open (`TabletMesh`), to the machine it used last, and moves on to the next when that one can't be reached. Every other machine is called through it. Each of the mesh's machines is a sidebar machine with its projects, terminals, files and chats (`MeshMachineConnection`, `MeshMachineTransport`), under the grants this iPad has there. A machine that is also in the SSH registry is reached through the mesh only. Rationale: the Mac already shows mesh machines this way (C41), so the views need nothing new.
 
 ! [IPAD-015] Legacy chat guarded — `SessionListState` and `StreamAccumulator` are unused in the Mac app and are guarded `#if os(macOS)`, not ported (DEC-9). `ChatState`, `ChatAreaView`, `ChatInputView` and the views only they reached were deleted in CHAT-3.1, and `ConversationSidebarView` with Point Guard; the iPad shows chat agents in the shared `apps/shared/AgentChat` views.
 

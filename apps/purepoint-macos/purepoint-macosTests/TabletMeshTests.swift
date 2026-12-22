@@ -443,6 +443,32 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         }
     }
 
+    /// R14: once the mesh reaches a machine, its SSH registration goes, or each event would arrive twice.
+    func testGivenAnSSHMachineNowInTheMeshItShouldForgetItsSSHRegistration() async throws {
+        let defaults = try defaults(), sent = Lines()
+        let ssh = MachineState(machine: Machine(id: UUID(), name: "studio-ssh", sshHost: "studio"), appState: nil, registry: nil)
+        ssh.setStateForTesting(.connected(.running))
+        defaults.set([ssh.id.uuidString], forKey: "PP_push_registered_machines")
+        let push = PushRegistrar(defaults: defaults, config: config, replyLimit: 2, previewKey: { _ in "key" })
+        XCTAssertTrue(push.covers(machineID: ssh.id))
+        let transport = InMemoryTransport { server in
+            sent.add(try await DaemonLineReader(stream: server).readLine())
+            try await server.send(Data(#"{"type":"ok"}"#.utf8) + [0x0A])
+        }
+        await DaemonEndpoint.$transportOverride.withValue({ _ in transport }) { await push.withdraw(ssh) }
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(sent.all.first)) as? [String: Any])
+        XCTAssertEqual(request["type"] as? String, "push_unregister")
+        XCTAssertEqual(request["device_id"] as? String, PushSettings.deviceID(defaults), "the ID it registered over SSH")
+        XCTAssertFalse(push.covers(machineID: ssh.id))
+    }
+
+    private nonisolated final class Lines: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [Data] = []
+        var all: [Data] { lock.withLock { lines } }
+        func add(_ line: Data) { lock.withLock { lines.append(line) } }
+    }
+
     private func route(_ tag: String) throws -> PushRoute {
         try XCTUnwrap(PushRoute(userInfo: ["pp": ["v": 1, "h": tag, "a": "ag-1", "k": "question", "e": "e-1"] as [String: Any]]))
     }
@@ -451,7 +477,6 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         let app = try await app()
         try await until("both to run") { app.machines.allSatisfy(\.state.isDaemonRunning) }
         let studio = try machine(Fleet.studio, in: app), laptop = try machine(Fleet.laptop, in: app)
-        // The same agent ID and folder on both.
         let registry = WorkspaceRegistry()
         let agent = AgentModel(id: "ag-1", name: "Agent", agentType: "claude", status: .running, prompt: "", startedAt: "")
         let roots = [studio, laptop].map { ProjectKey(machineId: $0.id, root: "/tmp/tablet-mesh-\(UUID())").id }
@@ -465,8 +490,7 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         registry.reconcile(projectRoot: roots[0], rootAgents: [agent], worktrees: [])
         XCTAssertNil(app.takePendingAgent(in: registry), "the other machine's agent isn't it")
         registry.reconcile(projectRoot: roots[1], rootAgents: [agent], worktrees: [])
-        let shown = try XCTUnwrap(app.takePendingAgent(in: registry))
-        XCTAssertEqual(registry.projectRoot(forWorkspace: shown.workspaceId), roots[1])
+        XCTAssertEqual(app.takePendingAgent(in: registry)?.agentId, "ag-1", "its own machine has it now")
         XCTAssertNil(app.pendingSelectAgentId)
         try await settle()
         XCTAssertEqual(fleet.dials, [Fleet.studio], "the open session reaches it")

@@ -503,6 +503,23 @@ struct LocationPickerTests {
 
     // MARK: - Pinned base (MESH-BRIDGE R2)
 
+    #if os(iOS)
+    /// Only a computer pins: a device's worktree starts where the machine's own would.
+    @Test func givenAMeshMachineAnIPadShouldPinNothing() throws {
+        let head = "2222222222222222222222222222222222222222"
+        let studio = machine(
+            "studio",
+            projects: [
+                checkout(
+                    "/srv/notes", machine: UUID(),
+                    identity: ProjectIdentity(
+                        projectId: "p-abcdefghijklmnop", remoteKey: "github.com/me/notes",
+                        remoteURL: "git@github.com:me/notes.git", defaultBranch: "main", currentBranch: "main", head: head))
+            ], meshMemberId: "m-studio")
+        let app = app([], machines: [studio])
+        #expect(app.pinnedBaseCommit(at: try #require(studio.projects.first)) == nil)
+    }
+    #else
     @Test func givenAMeshComputerShouldPinItsNewWorktreeToThisComputersHeadWithNoC6Flags() async throws {
         let localHead = "1111111111111111111111111111111111111111"
         let local = checkout(
@@ -546,6 +563,7 @@ struct LocationPickerTests {
         let swarm = try json(DaemonRequest.runSwarm(projectRoot: "/srv/notes", swarmName: "s", vars: [:], baseCommit: localHead))
         #expect(swarm["base_commit"] as? String == localHead)
     }
+    #endif
 
     @Test func givenAnSSHComputerShouldPinNothing() throws {
         let (app, _, studio, _) = threeLocations()

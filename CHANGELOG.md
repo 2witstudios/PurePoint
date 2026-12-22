@@ -61,6 +61,12 @@ relaunch. If recovery already ran, you're done.
 ### Added
 
 - **Rename a machine.** An admin can rename any machine in the mesh from Settings › Devices or with `pu mesh rename`. Every machine shows the new name, and each app now calls itself by its mesh name too, so a Windows PC no longer shows as "Windows" on itself and as `DESKTOP-…` everywhere else.
+- **The iPad works over your mesh, with no SSH machines needed.** Every machine in the mesh is in its sidebar, with its projects, terminals, files and chats, as far as each machine lets this iPad. The iPad keeps one session open and reaches the other machines through it. When that machine can't be reached, it moves to the next one by itself.
+- **Mesh machines push to the iPad**, as they do to the iPhone, when they allow it. Tapping a notification opens the agent on its own machine, also when the tap launches the app. A machine you also reach over SSH pushes once.
+
+### Changed
+
+- A device can have 128 requests open on a machine at once, up from 32, so an iPad with many terminals and chats open isn't told the machine is busy.
 
 ### Fixed
 
