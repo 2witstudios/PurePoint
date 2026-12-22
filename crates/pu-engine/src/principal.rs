@@ -284,6 +284,18 @@ pub fn operation_name(request: &Request) -> String {
     snake(variant_name(request))
 }
 
+/// Starting or ending a browser sign-in opens or closes a window on this computer's
+/// screen, so only a client on it may, whatever a grant says.
+fn is_browser_sign_in(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Browser {
+            op: pu_core::protocol::BrowserOp::SignIn { .. },
+            ..
+        }
+    )
+}
+
 /// The variants C42 grants by group name, never by their own tag.
 const GROUPED: &[&str] = &[
     "Init",
@@ -563,7 +575,7 @@ impl Principal {
         let Principal::Peer(peer) = self else {
             return Ok(());
         };
-        if classify(request) != RequestClass::Operation {
+        if classify(request) != RequestClass::Operation || is_browser_sign_in(request) {
             return Err(Denied::NotGranted);
         }
         let Some(grants) = grants else {
@@ -616,6 +628,7 @@ impl Principal {
         };
         let cert = &peer.cert;
         if classify(request) != RequestClass::Operation
+            || is_browser_sign_in(request)
             || cert.mesh_id != grants.policy.mesh_id
             || grants.now >= cert.expires_at
         {

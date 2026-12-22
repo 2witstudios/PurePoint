@@ -290,9 +290,7 @@ async fn given_a_killed_daemon_should_end_the_browser_tree_and_reopen_the_same_p
     let root = root.to_str().unwrap();
     let socket = home.join(".pu/daemon.sock");
     let base = home.join(".pu/browser");
-    let profile = base
-        .join("profiles")
-        .join(pu_engine::browser::launch::profile_key(root));
+    let profile = base.join("profile");
     let page = serve().await;
     let request = browser(
         root,

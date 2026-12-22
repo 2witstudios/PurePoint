@@ -136,17 +136,18 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
 }
 
 /// The old profile whose cookies changed last: the one the person signed in to most
-/// recently. One with no cookies at all is chosen only when none has any.
+/// recently. None if no profile has any, so there is nothing to keep.
 fn newest_profile(old: &Path) -> std::io::Result<Option<PathBuf>> {
-    let mut newest: Option<(Option<SystemTime>, PathBuf)> = None;
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
     for entry in std::fs::read_dir(old)? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
             continue;
         }
         let path = entry.path();
-        let used = last_signed_in(&path);
-        if newest.as_ref().is_none_or(|(best, _)| used > *best) {
+        if let Some(used) = last_signed_in(&path)
+            && newest.as_ref().is_none_or(|(best, _)| used > *best)
+        {
             newest = Some((used, path));
         }
     }
@@ -157,7 +158,6 @@ fn last_signed_in(profile: &Path) -> Option<SystemTime> {
     [
         &["Default", "Network", "Cookies"][..],
         &["Default", "Cookies"][..],
-        &[super::session_cookies::FILE][..],
     ]
     .iter()
     .filter_map(|parts| {
@@ -332,6 +332,17 @@ mod tests {
         adopt(base.path()).unwrap();
         assert_eq!(adopted(base.path()).as_deref(), Some("newest"));
         assert!(!has_old(base.path()));
+    }
+
+    // BSI-5
+    #[test]
+    fn given_no_profile_ever_signed_in_to_should_delete_them_and_adopt_none() {
+        let base = TempDir::new().unwrap();
+        old_profile(base.path(), "never", None);
+        old_profile(base.path(), "empty", None);
+        adopt(base.path()).unwrap();
+        assert!(!has_old(base.path()));
+        assert!(!base.path().join(SHARED).exists());
     }
 
     // BSI-5

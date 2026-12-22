@@ -810,6 +810,8 @@ impl BrowserManager {
     }
 
     /// Sign in without showing a window, so tests need no display and put none on one.
+    /// Not in a release build: a person could not see what they sign in to.
+    #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn with_windowless_sign_in(self) -> Self {
         self.configure(|shared| shared.windowless_sign_in = true)
@@ -875,6 +877,14 @@ impl BrowserManager {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = None;
         }
+    }
+
+    /// A tab of `project` with no page, for tests of who may reach it.
+    #[cfg(test)]
+    pub(crate) fn add_tab_for_test(&self, project: &str) -> Arc<Tab> {
+        let tab = Arc::new(new_tab(project));
+        self.shared.tabs.insert(&tab);
+        tab
     }
 
     pub(crate) fn available(&self) -> bool {
@@ -1034,12 +1044,14 @@ impl Shared {
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Self::closing_error());
         }
-        let moved = tab_id
-            .map(|id| self.tabs.resolve(project, Some(id)))
-            .transpose()?;
-        let url = url
-            .filter(|url| !url.trim().is_empty())
-            .or_else(|| moved.as_ref().and_then(|tab| tab.sign_in_address()));
+        let url = url.filter(|url| !url.trim().is_empty());
+        let requested = url.is_some();
+        let mut moved = match tab_id {
+            Some(id) => Some(self.tabs.resolve(project, Some(id))?),
+            None if url.is_none() => self.tabs.resolve(project, None).ok(),
+            None => None,
+        };
+        let mut url = url.or_else(|| moved.as_ref().and_then(|tab| tab.sign_in_address()));
         let open = self
             .running()
             .await
@@ -1049,6 +1061,15 @@ impl Shared {
             None => self.open_window(project).await?,
         };
         window.touch();
+        if moved.as_ref().is_some_and(|tab| tab.page().is_some()) {
+            // Already in the window, where the person may be typing: never reload it. A
+            // new address gets a tab of its own.
+            if requested {
+                moved = None;
+            } else {
+                url = None;
+            }
+        }
         let tab = moved.unwrap_or_else(|| Arc::new(new_tab(project)));
         if let Some(starter) = &window.sign_in {
             tab.begin_sign_in(starter);

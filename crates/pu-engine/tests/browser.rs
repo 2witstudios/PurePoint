@@ -7,11 +7,14 @@
 #[path = "browser/windows.rs"]
 mod windows;
 
+#[path = "browser/shared.rs"]
+mod shared;
+
 use std::time::Duration;
 
 use pu_core::protocol::{
-    BrowserDriver, BrowserInputEvent, BrowserMouseAction, BrowserMouseButton, BrowserOp, Request,
-    Response,
+    BrowserDriver, BrowserInputEvent, BrowserMouseAction, BrowserMouseButton, BrowserOp,
+    BrowserSignInNeeded, BrowserSignInReason, Request, Response,
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -865,7 +868,7 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
         other => panic!("open: {other:?}"),
     };
     // The daemon's own handle on the tab: whether a viewer is still attached.
-    let (_, handle) = engine
+    let handle = engine
         .browsers()
         .attach(&root, Some(&tab.tab_id))
         .await
@@ -1261,9 +1264,7 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
             Response::BrowserTab { tab, .. } => tab,
             other => panic!("open: {other:?}"),
         };
-        let profile = base
-            .join("profiles")
-            .join(pu_engine::browser::launch::profile_key("/p"));
+        let profile = base.join("profile");
         #[cfg(unix)]
         let pid: i32 = std::fs::read_link(profile.join("SingletonLock"))
             .expect("Chromium's SingletonLock")
@@ -1337,10 +1338,7 @@ async fn given_shutdown_during_a_launch_whose_exit_is_unconfirmed_should_keep_th
         }
     });
     // The launch has begun once the daemon owns the profile (just before Chromium starts).
-    let owned = base
-        .join("profiles")
-        .join(pu_engine::browser::launch::profile_key("/p"))
-        .join(".pu-daemon.lock");
+    let owned = base.join("profile.lock");
     tokio::time::timeout(Duration::from_secs(20), async {
         while !owned.exists() {
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -1661,7 +1659,7 @@ async fn set_session_cookie(manager: &pu_engine::browser::BrowserManager, url: &
     tab
 }
 
-// Chromium drops session cookies when it exits, and the project browser exits
+// Chromium drops session cookies when it exits, and the machine browser exits
 // after 30 idle minutes: a site whose sign-in is a session cookie would sign the
 // person out each time. The daemon keeps them across its own browser restarts.
 
@@ -1680,15 +1678,10 @@ async fn given_a_session_cookie_should_keep_it_across_a_browser_restart() {
     manager.shutdown().await;
     drop(manager);
 
-    let saved = std::fs::read_dir(base.join("profiles"))
-        .unwrap()
-        .map(|e| {
-            e.unwrap()
-                .path()
-                .join(pu_engine::browser::session_cookies::FILE)
-        })
-        .find(|p| p.exists())
-        .expect("session cookies saved in the profile");
+    let saved = base
+        .join("profile")
+        .join(pu_engine::browser::session_cookies::FILE);
+    assert!(saved.exists(), "session cookies saved in the profile");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1770,6 +1763,7 @@ async fn given_a_sign_in_window_should_hand_its_sign_ins_back_to_the_headless_br
         .handle(
             "/p",
             BrowserOp::SignIn {
+                tab_id: None,
                 url: Some(url.clone()),
                 done: false,
             },
@@ -1819,6 +1813,7 @@ async fn given_a_sign_in_window_should_hand_its_sign_ins_back_to_the_headless_br
         .handle(
             "/p",
             BrowserOp::SignIn {
+                tab_id: None,
                 url: None,
                 done: true,
             },
@@ -1886,11 +1881,16 @@ async fn given_a_passkey_request_should_refuse_it_at_once_and_tell_the_panes() {
     );
     let refused = || async {
         match manager.handle("/p", BrowserOp::List, Caller::Agent).await {
-            Response::BrowserTabs { tabs } => tabs[0].passkey_refused.clone(),
+            Response::BrowserTabs { tabs } => tabs[0].sign_in_needed.clone(),
             other => panic!("list: {other:?}"),
         }
     };
-    assert_eq!(refused().await.as_deref(), Some("localhost"));
+    let asked = Some(BrowserSignInNeeded {
+        site: "localhost".into(),
+        reason: BrowserSignInReason::Passkey,
+        url: format!("http://{url}/"),
+    });
+    assert_eq!(refused().await, asked);
     let console = manager
         .handle(
             "/p",
@@ -1918,7 +1918,7 @@ async fn given_a_passkey_request_should_refuse_it_at_once_and_tell_the_panes() {
         )
     };
     navigate(format!("http://{url}/second")).await;
-    assert_eq!(refused().await.as_deref(), Some("localhost"));
+    assert_eq!(refused().await, asked);
     navigate(format!("http://{}", url.replace("localhost", "127.0.0.1"))).await;
     assert_eq!(refused().await, None);
     manager.shutdown().await;

@@ -108,9 +108,7 @@ async fn given_a_failed_browser_whose_exit_is_not_confirmed_should_not_relaunch_
 
     // The profile's locks belong to that process: a retry must neither remove them
     // nor start a second browser on the profile.
-    let profile = base
-        .join("profiles")
-        .join(pu_engine::browser::launch::profile_key("/p"));
+    let profile = base.join("profile");
     let lock = profile.join("SingletonLock");
     std::fs::write(&lock, "held").unwrap();
     let retry = open(&manager).await;
@@ -143,10 +141,7 @@ async fn given_another_daemon_owns_the_profile_should_refuse_to_touch_it() {
         matches!(&opened, Response::Error { code, .. } if code == "BROWSER_LAUNCH_FAILED"),
         "{opened:?}"
     );
-    let lock = base
-        .join("profiles")
-        .join(pu_engine::browser::launch::profile_key("/p"))
-        .join("SingletonLock");
+    let lock = base.join("profile").join("SingletonLock");
     std::fs::write(&lock, "first daemon's browser").unwrap();
     // The second is refused before it removes the first's singleton files.
     let refused = open(&second).await;
