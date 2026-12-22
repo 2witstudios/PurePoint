@@ -767,7 +767,8 @@ pub(crate) struct Accepting {
     limits: Limits,
     per_ip: RateLimit,
     pub(super) per_member: RateLimit,
-    /// Refusals before TLS are audited at most once per source a minute (A3).
+    /// Refusals before a session are audited at most once a minute per
+    /// source and reason (A3).
     refusal_lines: RateLimit,
     /// Connections between accept and admission, at most the global
     /// session cap: unauthenticated handshakes are bounded too (review #3).
@@ -775,13 +776,46 @@ pub(crate) struct Accepting {
 }
 
 impl Accepting {
-    fn refused_before_tls(&self, address: SocketAddr, why: &str) {
-        if self.refusal_lines.allow(&address.ip().to_string()) {
-            self.engine.mesh_audit(format!(
-                "session=- event=refuse peer=- address={address} alpn=- outcome={}",
-                super::ingress::field(why)
-            ));
+    /// Audit a refusal of `address` as `reason`, at most once a minute for
+    /// the two together: one kind of refusal never hides another from the
+    /// same source, such as a failed handshake hiding a flood shed as
+    /// `PEER_BUSY`.
+    fn refused_before_tls(&self, address: SocketAddr, reason: &'static str) {
+        self.audit_refusal(address, reason, None);
+    }
+
+    /// [`Self::refused_before_tls`] with what went wrong. `detail` is on the
+    /// line but doesn't count toward the limit: a peer can influence it, so
+    /// it must not buy the peer more lines.
+    fn refused_with_detail(
+        &self,
+        address: SocketAddr,
+        reason: &'static str,
+        detail: impl std::fmt::Display,
+    ) {
+        self.audit_refusal(address, reason, Some(&detail));
+    }
+
+    fn audit_refusal(
+        &self,
+        address: SocketAddr,
+        reason: &'static str,
+        detail: Option<&dyn std::fmt::Display>,
+    ) {
+        if !self
+            .refusal_lines
+            .allow(&format!("{} {reason}", address.ip()))
+        {
+            return;
         }
+        let outcome = match detail {
+            Some(detail) => format!("{reason}:{detail}"),
+            None => reason.to_string(),
+        };
+        self.engine.mesh_audit(format!(
+            "session=- event=refuse peer=- address={address} alpn=- outcome={}",
+            super::ingress::field(&outcome)
+        ));
     }
 }
 
@@ -872,7 +906,7 @@ async fn front_door(
     let (hello, read) = match super::hub::hello::read(&mut tcp, FRONT_DOOR_DEADLINE).await {
         Ok(read) => read,
         Err(refused) => {
-            shared.refused_before_tls(address, &format!("error:hello:{refused:?}"));
+            shared.refused_with_detail(address, "error:hello", format_args!("{refused:?}"));
             return;
         }
     };
@@ -1012,7 +1046,7 @@ async fn serve_tls<S>(
     let start = match tokio::time::timeout_at(deadline, start).await {
         Ok(Ok(start)) => start,
         Ok(Err(error)) => {
-            shared.refused_before_tls(address, &format!("error:handshake:{error}"));
+            shared.refused_with_detail(address, "error:handshake", error);
             return;
         }
         Err(_) => {
@@ -1080,7 +1114,7 @@ async fn serve_tls<S>(
     let tls = match tokio::time::timeout_at(deadline, start.into_stream(config)).await {
         Ok(Ok(tls)) => tls,
         Ok(Err(error)) => {
-            shared.refused_before_tls(address, &format!("error:handshake:{error}"));
+            shared.refused_with_detail(address, "error:handshake", error);
             return;
         }
         Err(_) => {
@@ -1095,7 +1129,7 @@ async fn serve_tls<S>(
     ) {
         Ok(cert) => cert,
         Err(error) => {
-            shared.refused_before_tls(address, &format!("error:certificate:{error}"));
+            shared.refused_with_detail(address, "error:certificate", error);
             return;
         }
     };
