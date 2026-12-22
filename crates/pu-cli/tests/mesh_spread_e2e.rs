@@ -189,8 +189,12 @@ async fn given_no_hub_should_carry_a_revocation_through_another_machine() {
     let all = a.version().await;
     c.has(&all).await;
     let (c_id, d_id) = (c.id().await, d.id().await);
-    let before = d.call(&c_id).await;
-    assert_eq!(before["type"], "health_report", "{before}");
+    // Delta may have asked before charlie knew it, and holds that answer for
+    // a few seconds.
+    eventually("charlie lets delta in", async || {
+        d.call(&c_id).await["type"] == "health_report"
+    })
+    .await;
 
     a.ok(json!({"type": "mesh_revoke", "member": d_id, "reason": "lost"}))
         .await;
