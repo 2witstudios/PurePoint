@@ -87,6 +87,7 @@ relaunch. If recovery already ran, you're done.
 - **Sign in to a site once per machine.** Every project's browser panes and agents now share one browser and its sign-ins, instead of each project having its own. Tabs still belong to their project: no other project can see or use them. An agent in any project on that machine can therefore use a site as you once you have signed in. Dev servers on `localhost` now share cookies between projects, as in any browser.
 - While you sign in, every project's browser pauses, and its agents are told to wait. When you close the window, all your pages come back by themselves, without a Reopen click.
 - Agents are told when a page needs you to sign in, and to ask you to use Sign In… rather than for a password.
+- Only someone at the machine can start or end its sign-in. The window opens on that machine's own screen, so a request from another machine, an iPhone or an iPad is refused, whatever it is allowed to do there.
 - An iPhone or iPad that can't connect says why, and what to do. One that was removed from the mesh, or whose certificate expired, stops trying and says how to add it again. One that a machine doesn't know yet says to let that machine sync, then try again. It also says when a machine is busy or restarting, or needs a PurePoint update.
 - The iPhone registers for push with every machine in the mesh whose grants include it, not only those the open machine knows.
 - **The sidebar starts with your machines**, then your projects, on the Mac, iPad and Windows. The Point Guard and Agents rows above them are gone.
