@@ -1,27 +1,10 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/SidebarView.swift (WIN-7.2).
 //
-// The sidebar column: the Point Guard header (which doubles as the Dashboard button), the other
-// nav items, the location filter, the project outline, and the footer.
+// The sidebar column: the outline (Machines, then Projects) and the footer.
 
 import { useStore } from 'zustand';
-import {
-  type SidebarLocationFilter,
-  locationFilterRaw,
-  parseLocationFilter,
-  resolvedLocationFilter,
-} from '../../model/projectGroup.ts';
-import { useSidebarLocationFilterStore } from '../../state/sidebarLocationFilterStore.ts';
-import {
-  SIDEBAR_NAV_ITEMS,
-  type SidebarNavItem,
-  type SidebarSelection,
-  navItemTitle,
-  selection as sidebarSelection,
-  selectionsEqual,
-} from '../../model/sidebarItem.ts';
-import type { SfSymbolName } from '../../theme/icons.ts';
+import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import { Icon } from '../../theme/Icon.tsx';
-import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import { SidebarFooter } from './SidebarFooter.tsx';
 import { AddMachineSheet } from './AddMachineSheet.tsx';
@@ -32,17 +15,11 @@ import { OpenAtComputerSheet } from './OpenAtComputerSheet.tsx';
 import { cloneRemoteUrl } from '../../model/openAtComputer.ts';
 import { useMachineSheets } from './machineSheets.ts';
 import { SidebarOutlineView } from './SidebarOutlineView.tsx';
-import { sidebarMachines } from '../../model/meshMachines.ts';
 import type {
   SidebarExpansionStoreApi,
   SidebarSelectOptions,
 } from './SidebarOutlineViewController.tsx';
 import './sidebar.css';
-
-/** The SF Symbols the nav items draw (Swift `SidebarNavItem.icon`; `NAV_ITEM_ICONS` in Lucide). */
-const NAV_SYMBOLS: Record<Exclude<SidebarNavItem, 'dashboard'>, SfSymbolName> = {
-  agents: 'cpu',
-};
 
 export interface SidebarViewProps {
   readonly selection: SidebarSelection | null;
@@ -62,136 +39,30 @@ export function SidebarView({
   rail = false,
   onOpenProjects,
 }: SidebarViewProps) {
-  const dashboard = sidebarSelection.nav('dashboard');
-
   return (
     <nav className="sidebar-view" aria-label="Sidebar" data-rail={rail}>
-      {/* App branding — doubles as the Dashboard button. */}
-      <button
-        type="button"
-        className="sidebar-brand"
-        data-testid="sidebar-nav-dashboard"
-        aria-label="Point Guard"
-        title="Point Guard"
-        aria-current={selectionsEqual(selection, dashboard) ? 'page' : undefined}
-        onClick={() => {
-          onSelectionChange(dashboard);
-        }}
-      >
-        <PurePointLogo size={16} />
-        <span>Point Guard</span>
-      </button>
-
-      {/* Nav items — fixed, non-scrollable. */}
-      <div className="sidebar-nav">
-        {SIDEBAR_NAV_ITEMS.filter((item) => item !== 'dashboard').map((item) => {
-          const row = sidebarSelection.nav(item);
-          return (
-            <button
-              type="button"
-              key={item}
-              className="sidebar-nav-button"
-              data-testid={`sidebar-nav-${item}`}
-              aria-label={navItemTitle(item)}
-              title={navItemTitle(item)}
-              aria-current={selectionsEqual(selection, row) ? 'page' : undefined}
-              onClick={() => {
-                onSelectionChange(row);
-              }}
-            >
-              <Icon name={NAV_SYMBOLS[item]} size={14} />
-              <span>{navItemTitle(item)}</span>
-            </button>
-          );
-        })}
-      </div>
-
       {rail ? (
         <button
-          className="sidebar-nav-button sidebar-projects-button"
+          className="sidebar-projects-button"
           type="button"
           title="Open Projects"
           aria-label="Open Projects"
-          data-current={selection !== null && selection.kind !== 'nav'}
+          data-current={selection !== null}
           onClick={onOpenProjects}
         >
           <Icon name="folder" size={16} />
         </button>
       ) : (
-        <>
-          <SidebarLocationFilterMenu />
-          <SidebarOutlineView
-            selection={selection}
-            onSelectionChange={onSelectionChange}
-            {...(expansionStore === undefined ? {} : { expansionStore })}
-          />
-        </>
+        <SidebarOutlineView
+          selection={selection}
+          onSelectionChange={onSelectionChange}
+          {...(expansionStore === undefined ? {} : { expansionStore })}
+        />
       )}
 
       <SidebarFooter selection={selection} />
       <MachineSheets />
     </nav>
-  );
-}
-
-export interface LocationFilterOption {
-  readonly filter: SidebarLocationFilter;
-  readonly title: string;
-}
-
-/** All Locations, Local, then each computer by name. */
-export function locationFilterOptions(
-  machines: readonly { readonly id: string; readonly name: string }[],
-): LocationFilterOption[] {
-  return [
-    { filter: { kind: 'all' }, title: 'All Locations' },
-    { filter: { kind: 'local' }, title: 'Local' },
-    ...[...machines]
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
-      .map((machine) => ({
-        filter: { kind: 'machine', id: machine.id } as const,
-        title: machine.name,
-      })),
-  ];
-}
-
-/**
- * The location filter in the sidebar header (D-H18): choosing a location shows only the checkouts
- * there; offline ones inside it stay, greyed. With no other computer there is only one location,
- * so it is not shown.
- */
-function SidebarLocationFilterMenu() {
-  const app = useAppState();
-  const machines = sidebarMachines(useStore(app.store, (state) => state.machines));
-  // A machine's own state (its daemon's machine id, R14) changing re-renders the menu.
-  useStore(app.store, (state) => state.projectRevision);
-  const stored = useSidebarLocationFilterStore((state) => state.filter);
-  const setFilter = useSidebarLocationFilterStore((state) => state.setFilter);
-  if (machines.length === 0) return null;
-  const known = machines.map((machine) => ({ id: machine.machine.id, name: machine.machine.name }));
-  const filter = resolvedLocationFilter(
-    stored,
-    known.map((machine) => machine.id),
-  );
-  const options = locationFilterOptions(known);
-  return (
-    <label className="sidebar-location-filter" title="Show the checkouts at one location">
-      <Icon name="line.3.horizontal.decrease" size={12} />
-      <select
-        data-testid="sidebar-location-filter"
-        aria-label="Location filter"
-        value={locationFilterRaw(filter)}
-        onChange={(event) => {
-          setFilter(parseLocationFilter(event.target.value));
-        }}
-      >
-        {options.map((option) => (
-          <option key={locationFilterRaw(option.filter)} value={locationFilterRaw(option.filter)}>
-            {option.title}
-          </option>
-        ))}
-      </select>
-    </label>
   );
 }
 

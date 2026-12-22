@@ -175,14 +175,9 @@ async fn given_newer_signed_release_should_offer_download_and_verify_it() {
         UpdaterStatus::Downloading { downloaded, .. } if *downloaded == PAYLOAD.len() as u64
     )));
     // The verified bytes are what the installer would run; nothing is installed here.
-    let (update, bytes) = service.take_for_install().expect("ready to install");
+    let (_update, bytes) = service.take_for_install().expect("ready to install");
     assert_eq!(bytes, PAYLOAD);
     assert!(matches!(service.status(), UpdaterStatus::Installing { .. }));
-    service.restore(update, bytes);
-    assert!(matches!(
-        service.status(),
-        UpdaterStatus::ReadyToRestart { .. }
-    ));
 }
 
 #[tokio::test]

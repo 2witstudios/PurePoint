@@ -3,7 +3,7 @@
 // (`src-tauri/src/conversations/`); these wrap its commands. Dates are Unix milliseconds.
 import { invoke } from '@tauri-apps/api/core';
 
-import type { ChatMessage as ModelChatMessage, TranscriptContentBlock } from '../model/content';
+import type { ChatMessage as ModelChatMessage, ContentBlock } from '../model/content';
 
 /** `AgentSource`. */
 export type AgentSource = 'claude' | 'codex' | 'opencode';
@@ -46,16 +46,12 @@ export interface ListConversationsOptions {
   excluding?: readonly string[];
 }
 
-// The message model lives in `model/content.ts` (WIN-8.16); transcripts never hold `pulse` blocks.
-export type {
-  ChatRole,
-  ToolUseStatus,
-  TranscriptContentBlock as ContentBlock,
-} from '../model/content';
+// The message model lives in `model/content.ts` (WIN-8.16).
+export type { ChatRole, ToolUseStatus, ContentBlock } from '../model/content';
 
 /** `ChatMessage` as a transcript yields it. */
 export type ChatMessage = Omit<ModelChatMessage, 'contentBlocks'> & {
-  contentBlocks: TranscriptContentBlock[];
+  contentBlocks: ContentBlock[];
 };
 
 /** One source's sessions, newest first. */

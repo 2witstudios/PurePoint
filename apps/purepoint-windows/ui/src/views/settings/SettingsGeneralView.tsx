@@ -89,7 +89,7 @@ export function SettingsGeneralView({
         />
         <hr className="settings-divider" />
         <SettingsToggle
-          label="Use point guard names"
+          label="Name agents automatically"
           checked={settings.usePointGuardNames}
           onChange={settings.setUsePointGuardNames}
         />

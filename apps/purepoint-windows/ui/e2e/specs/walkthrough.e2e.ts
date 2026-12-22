@@ -6,9 +6,8 @@
 // The journey: open a project, the sidebar tree and its context menus, spawn a terminal in a
 // worktree, type, resize, scroll, select and copy in the terminal, split panes and drag a tab, the
 // file tree, edit and save with highlighting, the Markdown preview, review the changes and their
-// diffs, the command palette, hotkeys and the menu bar, the Agents hub, Triggers, Settings,
-// notifications and the taskbar badge, and a Point Guard chat answered by the loopback fixture
-// provider (wdio.conf.ts gives this spec the Point Guard spec's runtime).
+// diffs, the command palette, hotkeys and the menu bar, the Agents hub and Triggers in
+// Settings › Agents, Settings, notifications and the taskbar badge.
 //
 // Native surfaces WebDriver cannot see (the folder picker, toasts, the taskbar overlay) are
 // driven through the same hooks the deep specs use, or checked by their closest observable effect.
@@ -18,6 +17,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { browser, $, $$, expect } from '@wdio/globals';
+import { hubSheet, openAgentsHub } from '../fixtures/agentsHub.ts';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { workspace } from '../fixtures/paths.ts';
 import { waitForSavedFile } from '../fixtures/savedFile.ts';
@@ -229,10 +229,6 @@ async function focusMain(): Promise<void> {
   await browser.execute(() => {
     document.querySelector<HTMLElement>('main.detail-column')?.focus();
   });
-}
-
-async function navCurrent(item: 'dashboard' | 'agents'): Promise<boolean> {
-  return (await $(`[data-testid="sidebar-nav-${item}"]`).getAttribute('aria-current')) === 'page';
 }
 
 describe('Parity walkthrough', () => {
@@ -535,7 +531,9 @@ describe('Parity walkthrough', () => {
   it('14 runs hotkeys and the menu bar', async () => {
     await focusMain();
     await browser.keys(['Alt', 'Shift', '2']);
-    await browser.waitUntil(() => navCurrent('agents'), { timeoutMsg: 'Alt+Shift+2' });
+    await expect($('[data-testid="settings-agents"]')).toBeDisplayed({ wait: 10_000 });
+    await browser.keys(['Escape']);
+    await expect($('[data-testid="settings-view"]')).not.toBeExisting({ wait: 10_000 });
 
     await $('[role="menubar"] button[data-menu="view"]').click();
     const menu = $('[role="menu"][aria-label="View"]');
@@ -548,11 +546,9 @@ describe('Parity walkthrough', () => {
   });
 
   it('15 creates a prompt in the Agents hub', async () => {
-    await $('[data-testid="sidebar-nav-agents"]').click();
-    await expect($('[data-testid="agents-hub"]')).toBeDisplayed();
-    await $('button[role="tab"]=Prompts').click();
+    await openAgentsHub('Prompts');
     await $('button[aria-label="New prompt"]').click();
-    const dialog = $('[role="dialog"]');
+    const dialog = hubSheet();
     await dialog.$('[aria-label="Name"]').setValue('walk-prompt');
     await dialog.$('select[aria-label="Agent type"]').selectByAttribute('value', 'terminal');
     await dialog.$('[aria-label="Prompt body"]').setValue('echo from-walkthrough');
@@ -565,9 +561,9 @@ describe('Parity walkthrough', () => {
   });
 
   it('16 creates a trigger', async () => {
-    await $('button[role="tab"]=Triggers').click();
+    await openAgentsHub('Triggers');
     await $('button[aria-label="New trigger"]').click();
-    const dialog = $('[role="dialog"]');
+    const dialog = hubSheet();
     await dialog.$('[aria-label="Name"]').setValue('walk-idle');
     await dialog.$('button[role="radio"]=Agent Idle').click();
     await dialog.$('[aria-label="Inject text 1"]').setValue('echo walk-nudge');
@@ -582,6 +578,8 @@ describe('Parity walkthrough', () => {
     const { stdout } = await fixture.pu(['trigger', 'list', '--json']);
     expect(stdout).toContain('walk-idle');
     await shot('triggers');
+    await browser.keys(['Escape']);
+    await expect($('[data-testid="settings-view"]')).not.toBeExisting({ wait: 10_000 });
   });
 
   it('17 changes Settings', async () => {
@@ -626,36 +624,6 @@ describe('Parity walkthrough', () => {
     expect(results).toEqual(['ok', 'ok']);
     await browser.keys('Escape');
     await $('[data-testid="settings-view"]').waitForExist({ reverse: true });
-  });
-
-  it('19 chats with Point Guard', async function () {
-    this.timeout(300_000);
-    await $('[data-testid="sidebar-nav-dashboard"]').click();
-    await expect($('[data-testid="pg-chat"]')).toBeDisplayed({ wait: 30_000 });
-    await $('.pg-connection-dot[data-connected="true"]').waitForExist({
-      timeout: 240_000,
-      timeoutMsg: 'Point Guard never connected (is the dev runtime built?)',
-    });
-    const composer = $('[data-testid="pg-composer-input"]');
-    await composer.click();
-    await composer.setValue('Hello fixture');
-    await browser.keys('Enter');
-    await expect($('[data-testid="agent-chat-user"]')).toHaveText(
-      expect.stringContaining('Hello fixture'),
-      { wait: 30_000 },
-    );
-    await browser.waitUntil(
-      async () => {
-        const replies = await $$('[data-testid="agent-chat-section"]');
-        const last = replies.at(-1);
-        return (
-          last !== undefined &&
-          (await last.getText()).includes('streamed from the loopback provider.')
-        );
-      },
-      { timeout: 60_000, timeoutMsg: 'the fixture reply never arrived' },
-    );
-    await shot('point-guard');
   });
 
   after(async () => {

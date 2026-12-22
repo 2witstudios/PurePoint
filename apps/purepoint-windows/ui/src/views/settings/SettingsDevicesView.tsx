@@ -3,10 +3,6 @@
 // mesh's) run agents; phones and tablets are mesh devices only, joined with a device invite (C46)
 // and given access by mesh grants. LANP phone pairing is gone (C47).
 //
-// Differences from Swift:
-// - A stopped Point Guard is not started here (REQ-WINAPP-086); this PC's row offers Start /
-//   Retry instead.
-//
 // In a mesh (C44) the computers are the roster's, each with its state from the local daemon's
 // `SubscribeMesh` stream (`services/meshStream.ts`, `model/meshDeviceCatalog.ts`); SSH machines
 // that are a mesh computer show once, as it; the roster's devices are listed under Mesh devices.
@@ -16,7 +12,6 @@
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import type { AppState, MachineState } from '../../state/appState.ts';
-import type { PointGuardServiceState } from '../../state/pointGuardService.ts';
 import { buildDeviceCatalog, type DeviceEntry } from '../../state/deviceCatalog.ts';
 import {
   buildMeshDeviceCatalog,
@@ -77,21 +72,21 @@ import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.
 import { Icon } from '../../theme/Icon.tsx';
 import './settings.css';
 
+/** This PC's row without a mesh name; its caption with one. */
+const THIS_PC = 'This PC';
+
 export function SettingsDevicesView({
   app,
-  service,
   mesh = sharedMeshFollower(),
   now = () => Date.now() / 1000,
 }: {
   app: AppState;
-  service: PointGuardServiceState;
   /** This computer's mesh (C44). */
   mesh?: MeshFollower;
   /** Unix seconds, for "last seen" and certificate expiry. */
   now?: () => number;
 }) {
   const meshState = useStore(mesh.store);
-  const pg = useStore(service.store);
   const machines = useStore(app.store, (state) => state.machines);
   // A machine's own state changing (connected, offline) re-renders its row.
   useStore(app.store, (state) => state.projectRevision);
@@ -139,7 +134,9 @@ export function SettingsDevicesView({
           member.kind === 'computer' && member.id !== except && !roster?.revoked.has(member.id),
       )
       .map((member) => ({ id: member.id, name: member.name }));
-  const thisName = pg.hostLabel ?? 'This PC';
+  // The roster names this computer in a mesh; outside one it has no other name to go by.
+  const thisName =
+    roster?.members.find((member) => member.id === roster.thisMember)?.name ?? THIS_PC;
   // A computer's failed action, with Dismiss Error and, on an admin, Grant… on its refusal.
   const machineError = (machine: MachineState | undefined) => {
     if (machine === undefined) return null;
@@ -344,11 +341,6 @@ export function SettingsDevicesView({
       <SettingsCaption>
         Machines run agents. Phones and tablets control them with the access you choose.
       </SettingsCaption>
-      {pg.error !== null && (
-        <p className="settings-error" role="alert">
-          {pg.error}
-        </p>
-      )}
       <SettingsGroup
         testId="devices-computers"
         label={
@@ -361,19 +353,13 @@ export function SettingsDevicesView({
           entry.kind === 'thisComputer' ? (
             <div key={entry.id} className="devices-row" data-testid="devices-this-pc">
               <div className="settings-row devices-row-top">
-                <DeviceRowLabel entry={entry} caption="This PC · runs Point Guard" highlighted />
+                <DeviceRowLabel
+                  entry={entry}
+                  {...(entry.name === THIS_PC ? {} : { caption: THIS_PC })}
+                  highlighted
+                />
                 <span className="settings-spacer" />
                 <HomeButton app={app} machineId="local" name={entry.name} />
-                {!pg.ready && <span className="settings-caption-inline">{pg.phase}</span>}
-                {!pg.running && (
-                  <button
-                    type="button"
-                    className="settings-button"
-                    onClick={() => void service.start()}
-                  >
-                    Start / Retry
-                  </button>
-                )}
               </div>
             </div>
           ) : meshCatalog === null ||

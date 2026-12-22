@@ -57,13 +57,6 @@ describe('SpawnTargetResolverTests', () => {
     expect(resolve()).toEqual({ root: true, worktree: null });
   });
 
-  it('navSelectionReturnsRoot', () => {
-    expect(resolve({ selection: { kind: 'nav', item: 'dashboard' } })).toEqual({
-      root: true,
-      worktree: null,
-    });
-  });
-
   it('projectSelectionReturnsRoot', () => {
     expect(resolve({ selection: { kind: 'project', id: '/some/path' } })).toEqual({
       root: true,

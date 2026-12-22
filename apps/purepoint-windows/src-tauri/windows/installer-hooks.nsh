@@ -2,25 +2,24 @@
 ; through bundle.windows.nsis.installerHooks.
 ;
 ; Install and uninstall first stop what runs from the install dir, so no file is locked:
-;   1. the app itself (so it does not restart the daemon or Point Guard in between),
+;   1. the app itself (so it does not restart the daemon in between),
 ;   2. the daemon, gracefully with `pu.exe daemon stop` (agents are suspended and resume on the
 ;      next start),
-;   3. what is still running of ours: a daemon that did not stop, the CLI, and Point Guard's
-;      node.exe and lock helper.
+;   3. what is still running of ours: a daemon that did not stop, the CLI, and the
+;      phone bridge's (`pu phone`) node.exe and lock helper.
 ; Only when $INSTDIR holds our app (an install over an empty or foreign folder, or an uninstaller
 ; pointed at the wrong one, stops nothing), and only the images we ship, each at its own path:
 ; another program that happens to run from under $INSTDIR is left alone.
 ; Uninstall (not the uninstall an update runs) also deletes the HKCU Run values `pu daemon
-; install` and `pu phone` write. %USERPROFILE%\.pu (the installed CLI, projects, Point Guard
-; payloads) is never touched; Tauri's template already deletes the app's own Run value.
+; install` and `pu phone` write. %USERPROFILE%\.pu (the installed CLI, projects, phone
+; bridge payloads) is never touched; Tauri's template already deletes the app's own Run value.
 ; scripts/installer-hooks.test.mjs checks these rules (the installer itself is never run there).
 ;
-; Windows Firewall (LANP-7): with Allow phones on this network on, Point Guard's node.exe listens on
-; private LAN addresses. The hooks add no firewall rule: this is a per-user install (installMode
+; Windows Firewall (LANP-7): the phone bridge's node.exe (`pu phone`) can listen on private LAN
+; addresses. The hooks add no firewall rule: this is a per-user install (installMode
 ; currentUser) that runs, and updates silently, without elevation, and `netsh advfirewall` or
 ; New-NetFirewallRule need an administrator. Windows itself asks once, the first time node.exe
-; listens, with Private networks checked and Public unchecked, so Public stays blocked; Settings ›
-; Devices tells the user to allow it on private networks when a phone cannot connect.
+; listens, with Private networks checked and Public unchecked, so Public stays blocked.
 
 !define PUREPOINT_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define PUREPOINT_STARTUP_APPROVED_KEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"

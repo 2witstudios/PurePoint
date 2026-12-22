@@ -142,7 +142,7 @@ pub enum ToolUseStatus {
     Failed,
 }
 
-/// `ContentBlock`, minus the Point Guard-only `pulse` case (never in a transcript).
+/// `ContentBlock`: what a transcript holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
     tag = "type",

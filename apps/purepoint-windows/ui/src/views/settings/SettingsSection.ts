@@ -6,7 +6,6 @@ import type { SfSymbolName } from '../../theme/icons.ts';
 export const SETTINGS_SECTIONS = [
   'general',
   'devices',
-  'pointGuard',
   'agents',
   'hotkeys',
   'display',
@@ -17,7 +16,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export const SECTION_TITLES: Record<SettingsSection, string> = {
   general: 'General',
   devices: 'Devices',
-  pointGuard: 'Point Guard',
   agents: 'Agents',
   hotkeys: 'Hotkeys',
   display: 'Display',
@@ -27,7 +25,6 @@ export const SECTION_TITLES: Record<SettingsSection, string> = {
 export const SECTION_ICONS: Record<SettingsSection, SfSymbolName> = {
   general: 'gear',
   devices: 'laptopcomputer.and.iphone',
-  pointGuard: 'terminal',
   agents: 'cpu',
   hotkeys: 'keyboard',
   display: 'paintbrush',

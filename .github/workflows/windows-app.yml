@@ -58,9 +58,7 @@ jobs:
         with:
           node-version: "26.13.0"
           cache: npm
-          cache-dependency-path: |
-            apps/purepoint-windows/package-lock.json
-            apps/purepoint-mobile/package-lock.json
+          cache-dependency-path: apps/purepoint-windows/package-lock.json
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: "1.91"
@@ -108,8 +106,7 @@ jobs:
   # (with the bundled UI), sets up the drivers (ui/e2e/setup-drivers.ps1: tauri-driver and the
   # msedgedriver matching the runner's WebView2) and stages the app beside the workspace-built
   # daemon and CLI. Every spec runs, the parity walkthrough (WIN-11.1, specs/walkthrough.e2e.ts)
-  # included; it and the Point Guard spec chat through the development runtime, which runs the
-  # repo's bridge on the runner's node.
+  # included.
   e2e:
     name: Windows e2e
     runs-on: windows-latest
@@ -126,9 +123,7 @@ jobs:
         with:
           node-version: "26.13.0"
           cache: npm
-          cache-dependency-path: |
-            apps/purepoint-windows/package-lock.json
-            apps/purepoint-mobile/package-lock.json
+          cache-dependency-path: apps/purepoint-windows/package-lock.json
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: "1.91"
@@ -142,9 +137,6 @@ jobs:
       - name: Build pu and pu-engine
         working-directory: .
         run: cargo build --locked -p pu-cli -p pu-engine
-      - name: Install the Point Guard bridge dependencies
-        working-directory: apps/purepoint-mobile
-        run: npm ci --ignore-scripts
       - name: End-to-end tests
         run: npm run e2e
       - name: Retain e2e screenshots and logs

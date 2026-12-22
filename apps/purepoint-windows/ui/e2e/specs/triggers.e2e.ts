@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { browser, $, expect } from '@wdio/globals';
+import { hubSheet as dialog, openAgentsHub } from '../fixtures/agentsHub.ts';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 
 interface SpyWindow {
@@ -20,7 +21,6 @@ interface ListedTrigger {
 }
 
 const fixture = DaemonFixture.existing();
-const dialog = () => $('[role="dialog"]');
 
 async function listedTriggers(): Promise<ListedTrigger[]> {
   const { stdout } = await fixture.pu(['trigger', 'list', '--json']);
@@ -62,8 +62,7 @@ describe('Triggers', () => {
     await browser.execute(() => {
       (window as unknown as SpyWindow).__PU_OPENER_SPY__ = [];
     });
-    await $('[data-testid="sidebar-nav-agents"]').click();
-    await $('button[role="tab"]=Triggers').click();
+    await openAgentsHub('Triggers');
   });
 
   it('creates an agent_idle trigger and lists it', async () => {

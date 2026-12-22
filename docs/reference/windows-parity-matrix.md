@@ -19,7 +19,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | Swift file | Lines | Windows location | Leaf | Status | Exclusion reason |
 |---|---|---|---|---|---|
 | `AppCommands.swift` | 404 | `ui/src/views/shell/appCommands.ts`, `ui/src/views/shell/MenuBar.tsx` (in-app menu bar in the title bar) | WIN-7.1 | ported | — |
-| `Models/DeviceCatalog.swift` | 167 | `ui/src/state/deviceCatalog.ts` (machines only: this PC and SSH machines; LANP phones are gone, C47), `ui/src/model/meshAddressRule.ts` (`hostClass`, the shared address rule) | WIN-9.5 | ported | — |
+| `Models/DeviceCatalog.swift` | 167 | `ui/src/state/deviceCatalog.ts` (machines only: this PC and SSH machines; LANP phones are gone, C47) | WIN-9.5 | ported | — |
 | `Services/ConversationEventCoalescer.swift` | 83 | — | — | excluded | macOS main-actor throttle for the conversation subscription stream (chat-lag Fix 1). Windows has no subscription transport: it polls `conversation_poll`, whose replies are already batches. |
 | `apps/shared/AgentChat/AgentChatApprovalCards.swift` | 750 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatApprovalModel.swift` | 492 | `ui/src/views/chat/AgentChatApprovals.tsx`, `ui/src/model/conversation.ts` | WIN-8.16 | ported | — |
@@ -46,12 +46,12 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/AgentControl/AgentControlModel.swift` | 1040 | — | — | excluded | Phone and tablet agent control over the bridge v1 wire (LANP or `pu-device/1`), one model for iPhone and iPad; Windows drives agents through its own daemon client. |
 | `apps/shared/AgentControl/AgentControlView+iOS.swift` | 392 | — | — | excluded | `+iOS` file: the agent terminal screen the iPhone and iPad share. Windows has its own terminal pane. |
 | `apps/shared/AgentControl/AgentTerminalView+iOS.swift` | 302 | — | — | excluded | `+iOS` file: the SwiftTerm terminal on UIKit for the shared agent screen. Windows has its own terminal pane. |
-| `apps/shared/AgentControl/BridgeWire.swift` | 51 | `ui/src/model/piChatDomain.ts` | WIN-9.4 | ported | The bridge v1 JSON value and envelope, shared by the iPhone, iPad and macOS (was `PiJSONValue`/`PiWireEnvelope` in `Models/PiChatDomain.swift`). |
+| `apps/shared/AgentControl/BridgeWire.swift` | 51 | — | — | excluded | The bridge v1 wire the phones speak. Its Windows client was Point Guard's chat, which is removed. |
 | `apps/shared/AgentControl/MeshAgentControl.swift` | 65 | — | — | excluded | The phone's and tablet's mesh (`DeviceMesh`): a `pu-device/1` session driving the shared agent model. Windows is a machine in the mesh, not a device (C45). |
 | `apps/shared/AgentControl/PhoneConversation.swift` | 640 | — | — | excluded | Phone and tablet agent control over the bridge v1 wire (LANP or `pu-device/1`), one model for iPhone and iPad; Windows drives agents through its own daemon client. |
 | `apps/shared/Browser/BrowserCanvas+iOS.swift` | 268 | — | — | excluded | `+iOS` file (iPad and iPhone touch and UIKit input). |
 | `apps/shared/Browser/BrowserInput.swift` | 89 | `ui/src/model/browser.ts`, `ui/src/protocol/generated/` | WIN-5.2 | ported | Browser tab info and input events, moved from `Services/DaemonProtocol+Browser.swift`. |
-| `apps/shared/ChatMarkdown/ChatBubble.swift` | 120 | `ui/src/views/chat/pointGuardParts.tsx`, `ui/src/views/chat/AgentChatTranscript.tsx` | WIN-9.6 | ported | — |
+| `apps/shared/ChatMarkdown/ChatBubble.swift` | 120 | `ui/src/views/chat/AgentChatTranscript.tsx` | WIN-9.6 | ported | — |
 | `apps/shared/ChatMarkdown/ChatMarkdown.swift` | 336 | `ui/src/model/chatMarkdown.ts` | WIN-9.6 | ported | — |
 | `apps/shared/ChatMarkdown/ChatMarkdownView.swift` | 280 | `ui/src/views/chat/ChatMarkdown.tsx` | WIN-9.6 | ported | — |
 | `apps/shared/ChatMarkdown/DesktopChatPreview.swift` | 79 | — | — | excluded | Apple-only standalone SwiftUI/AppKit preview harness. |
@@ -87,7 +87,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/MeshDeviceCatalog.swift` | 220 | `ui/src/model/meshDeviceCatalog.ts` | WIN-9.5 | ported | MESH-APP (C44): the deviceCatalog's mesh rows, pure until `SubscribeMesh` lands; the shared `docs/reference/fixtures/mesh-devices` table |
 | `Models/MeshDeviceJoin.swift` | 127 | `ui/src/model/meshDeviceJoin.ts` | WIN-9.5 | ported | MESH-APP (C46, rulings 28 and 31): the invite, the pending joins from `SubscribeMesh`, the fingerprint and the words; the shared `docs/reference/fixtures/mesh-device-join` table |
 | `Models/MeshDeviceText.swift` | 95 | `ui/src/model/meshDeviceText.ts` | WIN-9.5 | ported | MESH-APP (C44): Settings › Devices' words for a mesh row, the same strings |
-| `Models/MeshAddressRule.swift` | 108 | `ui/src/model/meshAddressRule.ts` | WIN-9.5 | ported | The shared mesh address rule (LANP-1), out of `PiChatDomain.swift`; the iPhone holds an identical copy in `purepoint-mobile/PurePoint/MeshAddressRule.swift`. |
+| `Models/MeshAddressRule.swift` | 108 | — | — | excluded | The phones' and iPads' mesh address rule (LANP-1). Nothing in the Windows app connects to such an address. |
 | `Models/MeshDeviceKeys.swift` | 71 | — | — | excluded | The device's key arrangement (C45, ruling 20): outcome A or B2 and B2's `device_proof` line (ruling 34). Windows is a machine and never holds a `d-` device key (C45/C46). |
 | `Models/MeshDeviceWire.swift` | 268 | — | — | excluded | The phone's side of pu-device/1 above TLS (C45): the machine checked against the pinned root and cached policy, the v1 WebSocket upgrade and frames, `device_hello`. Windows is a machine; it serves device sessions in the daemon and bridge, never dials them. |
 | `Models/MeshMembership.swift` | 180 | — | — | excluded | What an enrolled phone or tablet keeps of its mesh (C45, C46): the approval, the invite's routes, the roster's machines and the key mode read from its certificate. Windows is a machine and never joins as a `d-` device (C45/C46). |
@@ -98,12 +98,12 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/MeshMachines.swift` | 243 | `ui/src/model/meshMachines.ts`, `src-tauri/src/daemon/mesh.rs` (the virtual socket path, the probe) | WIN-9.5 | ported | MESH-APP (C41): roster machines as machines; macOS keys them by a UUID derived from the member ID, Windows by the member ID itself; R14 merge by `Health.machine_id` |
 | `Models/MeshModels.swift` | 203 | `ui/src/model/machineAddress.ts` | WIN-9.5 | ported | MESH-APP (C43 Labels, C28): the `<machine>:<id>` grammar, resolution order and roster-name rule over `docs/reference/fixtures/machine-address`. `MeshMemberID` (a device deriving its `d-` ID) is device-only. |
 | `Models/PRModel.swift` | 33 | `ui/src/model/pr.ts` (`PullRequestInfo` from `ui/src/services/git.ts`) | WIN-6.0 | ported | — |
-| `Models/PiChatDomain.swift` | 286 | `ui/src/model/piChatDomain.ts`, `ui/src/model/composerAttachment.ts`, `ui/src/services/pointGuardChat.ts` (recovery store, coalesced writer) | WIN-9.4 | ported | — |
-| `Models/PointGuardPlays.swift` | 219 | `ui/src/model/pointGuardPlays.ts` | WIN-8.13 | ported | — |
-| `Models/PointGuardRuntime.swift` | 96 | `src-tauri/src/pointguard/runtime.rs` (manifest, descriptor, private files, startup failure and working folder checks live in the backend, WIN-9.3) | WIN-8.13 | ported | — |
+| `Models/PiChatDomain.swift` | 286 | — | — | excluded | Point Guard is removed from the Windows app. |
+| `Models/PointGuardPlays.swift` | 219 | — | — | excluded | Point Guard is removed from the Windows app. |
+| `Models/PointGuardRuntime.swift` | 96 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Models/OpenAtComputerModel.swift` | 218 | `ui/src/model/openAtComputer.ts` (the C5 request and reply shapes in `ui/src/services/subscriptions.ts`, decoded by `ui/src/services/daemonConnection.ts`; the machines offered, the clone, the refresh and the pinned selection in `AppState.openAtTargets`, `suggestCloneDir`, `cloneProject` and `cancelClone`) | WIN-6.5 | ported | MESH-PROJ.4. The C5 wire types are hand-written until the daemon lane generates them (protocol 24); the clone's frames come through the backend's streamed request (`backendStreamRequester`, the default `cloneStreams`); placement requests go only to a daemon at `PROJECT_PLACEMENT_PROTOCOL` (24) or later. |
 | `Models/PublishProjectModel.swift` | 107 | `ui/src/model/publishProject.ts` (the C4 request and result shapes in `ui/src/services/subscriptions.ts`, decoded by `ui/src/services/daemonConnection.ts`; sent and applied by `AppState.publishProject`, which carries the project's order, closed row and selection from its `l-` ID to its `p-` ID) | WIN-6.5 | ported | MESH-PROJ.3. The C4 wire types are hand-written until the daemon lane generates them (protocol 24). |
-| `Models/ProjectGroup.swift` | 397 | `ui/src/model/projectGroup.ts` (identity decoding, locations, the location filter, grouping, order and the expansion migration; the order is the hub-side one, sent by `ui/src/state/appState.ts` (MESH-PROJ.6), the filter by `ui/src/state/sidebarLocationFilterStore.ts`) | WIN-6.5 | ported | MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2. The Windows app has one main window, so the location filter is stored once rather than per window. |
+| `Models/ProjectGroup.swift` | 397 | `ui/src/model/projectGroup.ts` (identity decoding, locations, grouping, order and the expansion migration; the order is the hub-side one, sent by `ui/src/state/appState.ts` (MESH-PROJ.6)) | WIN-6.5 | ported | MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2. The Windows sidebar has no location filter. |
 | `Models/ProjectKey.swift` | 159 | `ui/src/model/projectKey.ts` | WIN-6.5 | ported | — |
 | `Models/ProjectOrder.swift` | 67 | `ui/src/model/projectOrder.ts` | WIN-6.5 | ported | — |
 | `Models/ProjectSettings.swift` | 106 | `ui/src/model/projectSettings.ts` (followed by `MeshFollower` in `ui/src/services/meshStream.ts`, sent by `ui/src/state/appState.ts`) | WIN-6.5 | ported | MESH-PROJ.6: the hub-side project order and last locations, from `SubscribeMesh`. |
@@ -126,10 +126,10 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/AgentSignalNotifications.swift` | 173 | `ui/src/services/agentSignalNotifications.ts` (AppState glue in `ui/src/state/appState.ts`), `src-tauri/src/taskbar.rs` (taskbar overlay badge); toasts through `tauri-plugin-notification`, routed when the window next gains focus (the plugin delivers no toast click on Windows desktop) | WIN-7.7 | ported | — |
 | `Services/AttachmentUpload.swift` | 102 | `ui/src/services/attachmentUpload.ts` (Command-only paste is Ctrl-only) | WIN-9.7 | ported | — |
 | `Services/BundleFingerprint.swift` | 324 | — | — | excluded | PERF-LAUNCH-4: macOS-only perf cache that skips the code-signature check of an already verified installed bundle; the Windows seal (WIN-9.3) has no Authenticode check to skip |
-| `Services/BundleSeal.swift` | 52 | `src-tauri/src/pointguard/seal.rs` (SHA-256 manifest seal; Authenticode not provisioned) | WIN-9.3 | ported | — |
+| `Services/BundleSeal.swift` | 52 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Services/CLIInstaller.swift` | 215 | `src-tauri/src/installer/cli.rs`, `src-tauri/src/installer/user_path.rs`, `src-tauri/src/installer/mod.rs`, `ui/src/services/installer.ts` | WIN-10.1 | ported | — |
 | `Services/ChatSyntaxHighlighting.swift` | 50 | — | — | excluded | CHAT-3.1: injects tree-sitter into the shared chat code view (`apps/shared/AgentChat`); Windows chat code is highlighted in its own port (CHAT epic, not a WIN leaf) |
-| `Services/CheckForUpdatesViewModel.swift` | 25 | `src-tauri/src/updater.rs` (tauri-plugin-updater; Point Guard and the daemon stop before the installer runs), `ui/src/services/updater.ts`, `ui/src/state/updaterStore.ts`, `ui/src/views/shell/UpdateDialog.tsx` (Sparkle's update window as an in-app dialog, and the About status) | WIN-10.3 | ported | — |
+| `Services/CheckForUpdatesViewModel.swift` | 25 | `src-tauri/src/updater.rs` (tauri-plugin-updater; the daemon stops before the installer runs), `ui/src/services/updater.ts`, `ui/src/state/updaterStore.ts`, `ui/src/views/shell/UpdateDialog.tsx` (Sparkle's update window as an in-app dialog, and the About status) | WIN-10.3 | ported | — |
 | `Services/ClaudeConversationIndex.swift` | 497 | `src-tauri/src/conversations/claude.rs`, `src-tauri/src/conversations/util.rs`, `ui/src/services/conversations.ts` | WIN-8.12 | ported | — |
 | `Services/ClaudeProcess.swift` | 175 | — | — | excluded | DEC-11: legacy chat; nothing constructs it (its only caller, `State/ChatState.swift`, was deleted in CHAT-3.1, which moved `ClaudeProcessProvider` here) and only `ClaudeProcessTests` uses it |
 | `Services/CodexConversationIndex.swift` | 160 | `src-tauri/src/conversations/codex.rs` | WIN-8.12 | ported | — |
@@ -170,9 +170,9 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/NSView+Constraints+iOS.swift` | 18 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Services/NSView+Constraints.swift` | 18 | `ui/src/views/shell/layout.css` (CSS layout replaces Auto Layout pinning) | WIN-7.1 | ported | — |
 | `Services/OpenCodeConversationIndex.swift` | 116 | `src-tauri/src/conversations/opencode.rs` | WIN-8.12 | ported | — |
-| `Services/PiAttachmentImport.swift` | 72 | `ui/src/services/attachmentImport.ts` (canvas JPEG pipeline; PDFs refused, no PDFKit text extraction) | WIN-9.7 | ported | — |
-| `Services/PiPairingSecret.swift` | 41 | `src-tauri/src/secrets/chat.rs` (Credential Manager via `keyring`, loopback chat only), `ui/src/services/chatSecret.ts` | WIN-9.7 | ported | — |
-| `Services/PointGuardApplicationDelegate.swift` | 51 | `src-tauri/src/pointguard/lifecycle.rs` (main window `CloseRequested`) | WIN-9.3 | ported | — |
+| `Services/PiAttachmentImport.swift` | 72 | `ui/src/services/attachmentImport.ts` (images only, canvas JPEG pipeline) | WIN-9.7 | ported | — |
+| `Services/PiPairingSecret.swift` | 41 | — | — | excluded | Point Guard is removed from the Windows app. |
+| `Services/PointGuardApplicationDelegate.swift` | 51 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Services/ProjectHost.swift` | 719 | `src-tauri/src/git/host.rs` (`GitExec` daemon client wired by WIN-5.3; directory watchers live with `watchers/` and `subscriptions/`) | WIN-8.1 | ported | — |
 | `Services/PushRegistrar+iOS.swift` | 146 | — | — | excluded | `+iOS` file (iPad push registration, PUSH-4.1) |
 | `Services/SSH/CitadelSSH.swift` | 257 | — | — | excluded | Whole-file `#if os(iOS)`; Citadel SSH, replaced by system `ssh.exe` (DEC-5, DEC-11) |
@@ -201,7 +201,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/AppState+Home.swift` | 23 | `ui/src/views/settings/SettingsDevicesView.tsx` (each machine's Home… button) | WIN-9.5 | ported | MESH-ONE: Devices' Home opens the machine's newest Home session, else its Home launcher; Windows opens the launcher |
 | `State/AppState+LibraryScope+iOS.swift` | 123 | — | — | excluded | `+iOS` file (iPad build only) |
 | `State/AppState+Mesh.swift` | 89 | `ui/src/services/meshStream.ts` (`MeshFollower`), `ui/src/state/machineState.ts` (`TauriMachineDirectory`) | WIN-9.5 | ported | MESH-APP (C41, C44): the roster read at start, on each snapshot and on an event for an unlisted member; mesh machines merged into the machines list |
-| `State/AppState+PointGuardPlays.swift` | 20 | `ui/src/state/appStatePointGuardPlays.ts`, `ui/src/state/pointGuardSession.ts` (the app's chat, service and playbook) | WIN-8.13 | ported | — |
+| `State/AppState+PointGuardPlays.swift` | 20 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `State/AppState.swift` | 1617 | `ui/src/state/appState.ts` | WIN-6.0 | ported | — |
 | `State/BrowserSession.swift` | 460 | `ui/src/state/browserSession.ts`, `src-tauri/src/browser/session.rs` | WIN-7.4 | ported | Reconnection and stream ownership apply to the existing Windows remote browser client. |
 | `State/CommandPaletteOpenCoordinator.swift` | 18 | `ui/src/state/commandPaletteOpenCoordinator.ts` | WIN-6.6 | ported | — |
@@ -216,8 +216,8 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/MachineState+OpenProject.swift` | 67 | `ui/src/state/machineStateOpenProject.ts` (with `fsBrowseRequest`; the picker is `ui/src/state/remoteFolderBrowser.ts`, `ui/src/views/sidebar/RemoteFolderPicker.tsx`) | WIN-8.14 | ported | — |
 | `State/MachineState.swift` | 716 | `ui/src/state/machineState.ts` (`LiveMachineState`, `TauriMachineDirectory`; the project list is polled, not streamed) | WIN-8.14 | ported | — |
 | `State/OptimisticAgents.swift` | 208 | — | — | excluded | PERF-AG-1 follow-up: Windows has the same gap, a spawn or kill waits for the daemon before the sidebar shows it. Port to `ui/src/state/optimisticAgents.ts` beside `projectState.ts` (PERF epic, not a WIN leaf) |
-| `State/PiChatModel.swift` | 827 | `ui/src/state/piChat.ts`, `src-tauri/src/pointguard/chat.rs` (WebSocket held by the backend), `src-tauri/src/pointguard/recovery.rs` | WIN-9.4 | ported | — |
-| `State/PointGuardServiceModel.swift` | 516 | `src-tauri/src/pointguard/service.rs`, `src-tauri/src/pointguard/runtime.rs`, `src-tauri/src/pointguard/admin.rs`, `ui/src/services/pointguard.ts`, `ui/src/state/pointGuardService.ts` | WIN-9.3 | ported | — |
+| `State/PiChatModel.swift` | 827 | — | — | excluded | Point Guard is removed from the Windows app. |
+| `State/PointGuardServiceModel.swift` | 516 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `State/ProjectState.swift` | 748 | `ui/src/state/projectState.ts`, `ui/src/state/remoteLayoutSaver.ts`, `ui/src/state/cachedWorkspacePersistence.ts`, `ui/src/services/fs.ts`, `src-tauri/src/files/text.rs` | WIN-6.0 | ported | Not yet ported: the optimistic spawn placeholder and kill (PERF-AG-1, `State/OptimisticAgents.swift`) |
 | `State/RemoteFolderBrowser.swift` | 240 | `ui/src/state/remoteFolderBrowser.ts` | WIN-8.14 | ported | Shared folder browser |
 | `State/SessionListState.swift` | 164 | `ui/src/state/sessions.ts` | WIN-8.16 | ported | — |
@@ -248,19 +248,19 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Agents/SwarmCreationSheet.swift` | 144 | `ui/src/views/agents/SwarmCreationSheet.tsx` | WIN-8.7 | ported | — |
 | `Views/Browser/BrowserCanvas.swift` | 219 | `ui/src/views/browser/BrowserPaneView.tsx`, `ui/src/model/browser.ts` | WIN-7.4 | ported | — |
 | `Views/Browser/BrowserPaneView.swift` | 170 | `ui/src/views/browser/BrowserPaneView.tsx`, `ui/src/views/browser/browser.css` | WIN-7.4 | ported | — |
-| `Views/Chat/AcpPointGuardChatView.swift` | 278 | `ui/src/views/chat/AcpPointGuardChat.tsx` uses the shared rich agent chat and dedicated Point Guard routing | WIN-9.5 | ported | — |
+| `Views/Chat/AcpPointGuardChatView.swift` | 278 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Views/Chat/AgentChatPane.swift` | 106 | — | — | excluded | CHAT-3.1: the Mac/iPad host of the shared `apps/shared/AgentChat/AgentChatView.swift`; Windows has its own port, `ui/src/views/chat/AgentChatView.tsx`, under the CHAT epic (CHAT-4.x), not a WIN leaf |
 | `Views/Chat/ConversationSidebarView.swift` | 200 | — | — | excluded | DEC-11: legacy chat (iPad DEC-9) |
-| `Views/Chat/PiPointGuardChatView.swift` | 776 | `ui/src/views/chat/PiPointGuardChatView.tsx`, `ui/src/views/chat/chatSidebarEvents.ts` (Toggle Chat Sidebar); e2e `ui/e2e/specs/pointGuard.e2e.ts` | WIN-9.5 | ported | — |
-| `Views/Chat/PiTranscriptScrollCoordinator.swift` | 65 | `ui/src/views/chat/piTranscriptScrollCoordinator.ts` | WIN-9.5 | ported | — |
-| `Views/Chat/PointGuardConversationLayout.swift` | 165 | `ui/src/views/chat/PointGuardConversationLayout.tsx` | WIN-8.13 | ported | — |
-| `Views/Chat/PointGuardCourtView.swift` | 481 | `ui/src/views/chat/PointGuardCourtView.tsx`, `ui/src/views/chat/pointGuardParts.tsx`, `ui/src/views/chat/pointGuard.css` | WIN-8.13 | ported | — |
-| `Views/Chat/PointGuardPaneControls.swift` | 86 | `ui/src/views/chat/PointGuardPaneControls.tsx` | WIN-8.13 | ported | — |
+| `Views/Chat/PiPointGuardChatView.swift` | 776 | — | — | excluded | Point Guard is removed from the Windows app. |
+| `Views/Chat/PiTranscriptScrollCoordinator.swift` | 65 | — | — | excluded | Point Guard is removed from the Windows app. |
+| `Views/Chat/PointGuardConversationLayout.swift` | 165 | — | — | excluded | Point Guard is removed from the Windows app. |
+| `Views/Chat/PointGuardCourtView.swift` | 481 | — | — | excluded | Point Guard is removed from the Windows app. |
+| `Views/Chat/PointGuardPaneControls.swift` | 86 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Views/Chat/PointGuardSetupView+iOS.swift` | 152 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Chat/PointGuardSetupView+iOSScanner.swift` | 110 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Mesh/MeshMembershipViews+iOS.swift` | 234 | — | — | excluded | `+iOS` file (iPhone and iPad builds only) |
-| `Views/Chat/PointGuardSetupView.swift` | 240 | `ui/src/views/chat/PointGuardSetupView.tsx` (agent options and Allow phones on this network; pairing and devices are in Settings › Devices) | WIN-9.5 | ported | — |
-| `Views/Chat/PointGuardView.swift` | 84 | `ui/src/views/chat/PointGuardView.tsx` | WIN-8.13 | ported | — |
+| `Views/Chat/PointGuardSetupView.swift` | 240 | — | — | excluded | Point Guard is removed from the Windows app. |
+| `Views/Chat/PointGuardView.swift` | 84 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Views/CommandPalette/CommandPalettePanel+iOS.swift` | 195 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/CommandPalette/CommandPalettePanel+iOSContent.swift` | 809 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/CommandPalette/CommandPalettePanel.swift` | 887 | `ui/src/views/palette/CommandPalettePanel.tsx`, `ui/src/views/palette/paletteStore.ts`, `ui/src/views/palette/paletteFilter.ts`, `ui/src/views/palette/openPalette.ts` (in-window overlay; entry points from AppCommands, SidebarFooter, sidebar callbacks and EmptyTabView) | WIN-7.5 | ported | — |
@@ -304,7 +304,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/FilePane/MarkdownPreviewView.swift` | 68 | `ui/src/views/filePane/MarkdownPreviewView.tsx` (iframe sandboxed without scripts; links through the opener or into the pane; relative images not loaded) | WIN-8.6 | ported | — |
 | `Views/MockUI/MockWorkspaceComponents.swift` | 101 | — | — | excluded | DEC-11: `Views/MockUI` is unreferenced |
 | `Views/PaneGrid/DraggableSplit.swift` | 160 | `ui/src/views/panegrid/DraggableSplit.tsx` (geometry in `ui/src/model/paneSplit.ts`; arrow keys on the handle are the adjustable action) | WIN-7.4 | ported | — |
-| `Views/PaneGrid/PaneCellView.swift` | 178 | `ui/src/views/panegrid/PaneCellView.tsx` (file and Point Guard tabs are placeholders until WIN-8.4/8.5 and WIN-9.x; the empty tab's palette is a WIN-7.5 stub; tab drop overlay for centre and edge drops) | WIN-7.4 | ported | — |
+| `Views/PaneGrid/PaneCellView.swift` | 178 | `ui/src/views/panegrid/PaneCellView.tsx` (file tabs are placeholders until WIN-8.4/8.5; the empty tab's palette is a WIN-7.5 stub; tab drop overlay for centre and edge drops) | WIN-7.4 | ported | — |
 | `Views/PaneGrid/PaneGridView.swift` | 74 | `ui/src/views/panegrid/PaneGridView.tsx`, `ui/src/views/panegrid/paneCommands.ts` (Panes and Tabs menu commands, Close Tab) | WIN-7.4 | ported | — |
 | `Views/PaneGrid/PaneSplitNode.swift` | 223 | `ui/src/model/paneSplit.ts` | WIN-6.2 | ported | — |
 | `Views/PaneGrid/PaneTabBar.swift` | 439 | `ui/src/views/panegrid/PaneTabBar.tsx`, `ui/src/views/panegrid/tabDrag.ts` (HTML5 drag and drop), `ui/src/views/panegrid/tabCloseConfirmation.tsx` (in-page alert), `ui/src/model/workspace.ts` (`dropTabOnEdge`) | WIN-7.4 | ported | The PurePoint logo marks live AI agent tabs on the dark strip. Shell tabs use the terminal icon, and dead AI agent tabs show a red x. |
@@ -319,12 +319,12 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Settings/SettingsAboutView.swift` | 74 | `ui/src/views/settings/SettingsAboutView.tsx` (Build is the commit, `__PUREPOINT_BUILD__`) | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsAgentsView.swift` | 296 | `ui/src/views/settings/SettingsAgentsView.tsx` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsDevicesView+iOS.swift` | 159 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Settings/SettingsDevicesView.swift` | 603 | `ui/src/views/settings/SettingsDevicesView.tsx`, `ui/src/views/settings/settings.css` (Allow phones on this network and the Windows Firewall note are here too; Start / Retry instead of starting Point Guard) (LANP-15) | WIN-9.5 | ported | the Mesh group (C44): mesh machines and devices from `SubscribeMesh`; on an admin, each member's Grant…, grants with Revoke… and Remove from Mesh… (`ui/src/views/settings/MeshMemberAdmin.tsx`); Add a phone or tablet…, Waiting to join, Approve… and Refuse… (C46, `ui/src/views/settings/MeshDeviceJoin.tsx`) |
+| `Views/Settings/SettingsDevicesView.swift` | 603 | `ui/src/views/settings/SettingsDevicesView.tsx`, `ui/src/views/settings/settings.css` (this PC, the SSH machines and the mesh) (LANP-15) | WIN-9.5 | ported | the Mesh group (C44): mesh machines and devices from `SubscribeMesh`; on an admin, each member's Grant…, grants with Revoke… and Remove from Mesh… (`ui/src/views/settings/MeshMemberAdmin.tsx`); Add a phone or tablet…, Waiting to join, Approve… and Refuse… (C46, `ui/src/views/settings/MeshDeviceJoin.tsx`) |
 | `Views/Settings/SettingsDisplayView.swift` | 49 | `ui/src/views/settings/SettingsDisplayView.tsx` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsGeneralView.swift` | 128 | `ui/src/views/settings/SettingsGeneralView.tsx` (notification sound toggles not ported: toasts play the Windows sound) | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsHotkeysView+iOS.swift` | 106 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/SettingsHotkeysView.swift` | 221 | `ui/src/views/settings/SettingsHotkeysView.tsx`, `ui/src/views/settings/hotkeyRecorder.ts` (records `KeyboardEvent.code`; refuses reserved terminal chords) | WIN-8.11 | ported | — |
-| `Views/Settings/SettingsPointGuardView.swift` | 20 | `ui/src/views/settings/SettingsPointGuardView.tsx` (hosts `PointGuardSetupView` above the agent launch group) | WIN-9.5 | ported | — |
+| `Views/Settings/SettingsPointGuardView.swift` | 20 | — | — | excluded | Point Guard is removed from the Windows app. |
 | `Views/Settings/SettingsSection.swift` | 41 | `ui/src/views/settings/SettingsSection.ts` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsView.swift` | 138 | `ui/src/views/settings/SettingsView.tsx`, `ui/src/views/settings/SettingsGroup.tsx`, `ui/src/views/settings/settings.css` | WIN-8.11 | ported | — |
 | `Views/Sidebar/AddMachineSheet+iOS.swift` | 390 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -352,7 +352,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Sidebar/SidebarOutlineViewController.swift` | 841 | `ui/src/views/sidebar/SidebarOutlineViewController.tsx` | WIN-7.2 | ported | Windows uses the same row metrics, status glyphs, collapsed attention and counts, and neutral selection. Disclosure and Add appear on hover, selection, or keyboard focus and stay visible on touch. |
 | `Views/Sidebar/SidebarRowStyle.swift` | 91 | — | — | excluded | Native color and animation adapters. Shared theme tokens are recorded in Windows. |
 | `Views/Sidebar/SidebarResizeHandle.swift` | 107 | `ui/src/views/shell/ContentView.tsx`, `ui/src/views/shell/layout.css` | WIN-7.1 | ported | Pointer and keyboard resize. |
-| `Views/Sidebar/SidebarView.swift` | 108 | `ui/src/views/sidebar/SidebarView.tsx` | WIN-7.2 | ported | The Point Guard button uses the theme-aware PurePoint logo at 16px. |
+| `Views/Sidebar/SidebarView.swift` | 108 | `ui/src/views/sidebar/SidebarView.tsx` | WIN-7.2 | ported | No navigation rows or filter above the tree; the Agents hub is in Settings › Agents. |
 | `Views/Terminal/ScrollableTerminal+iOS.swift` | 648 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Terminal/ScrollableTerminal+iOSSupport.swift` | 380 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Terminal/ScrollableTerminal.swift` | 564 | `ui/src/views/terminal/scrollableTerminal.ts`, `ui/src/views/terminal/terminalTheme.ts`, `ui/src/views/terminal/terminalFontStore.ts` (xterm.js + WebGL with DOM fallback; wheel, SGR mouse, hover and autoscroll are xterm.js built-ins; Shift forces selection; Windows Terminal clipboard gestures, Ctrl+V and right-click copy/paste; terminal image paste and file drops upload through the owning daemon and type the resulting paths) | WIN-7.3 | ported | — |
@@ -387,7 +387,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `ConversationBatchApplyTests.swift` | all | — | — | excluded | Tests batched `apply(events:)` with delta-run joining against sequential apply (chat-lag Fix 2). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
 | `ConversationEventCoalescerTests.swift` | all | — | — | excluded | Tests `ConversationEventCoalescer` (excluded). Not a parity gap: Windows polls `conversation_poll`, whose replies are already batches, so it renders once per batch without a coalescer. |
 | `ConversationItemIndexTests.swift` | all | — | — | excluded | Tests the snapshot item id index (chat-lag Fix 3). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
-| `DevicesTests.swift` | all | `ui/src/state/deviceCatalog.test.ts`, `ui/src/state/pointGuardService.test.ts`, `ui/src/views/settings/SettingsDevicesView.test.tsx` and `src-tauri/src/pointguard/service.rs` (#[cfg(test)]) | WIN-9.5 | ported | The iPad paired-computer case has no Windows counterpart. |
+| `DevicesTests.swift` | all | `ui/src/state/deviceCatalog.test.ts`, `ui/src/views/settings/SettingsDevicesView.test.tsx` | WIN-9.5 | ported | The iPad paired-computer case has no Windows counterpart. |
 | `LaunchSnapshotTests.swift` | all | — | — | excluded | Tests `Services/LaunchSnapshot.swift` (PERF-LAUNCH-1, macOS-only launch perf path) |
 | `ProjectLaunchTests.swift` | all | — | — | excluded | PERF-LAUNCH-1 macOS-only launch perf: drawing the last session provisionally, the single first status and the sidebar menu awaiting the daemon |
 | `apps/shared/AgentChat/AgentChatControlsTests.swift` | all | `ui/src/model/agentChatComposer.test.ts`, `ui/src/model/agentChatSession.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows chat control and composer behavior. |
@@ -443,7 +443,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MeshMembershipTests.swift` | all | — | — | excluded | Tests `MeshMembership`, `MeshDeviceChannel`, `MeshDeviceConnection` and `MeshMembershipModel`, excluded device files. |
 | `MeshErrorsFixtureTests.swift` | all | `ui/src/model/meshErrorsFixture.test.ts` | WIN-9.5 | ported | MESH-APP (C43): the shared `docs/reference/fixtures/mesh-errors` table, also loaded by the iPhone and bridge tests in the mobile lane |
 | `MeshGrantsFixtureTests.swift` | all | `ui/src/model/meshGrantsFixture.test.ts`, `src-tauri/src/daemon/mesh.rs` (`#[cfg(test)]`, presets and group ops against pu_core) | WIN-9.5 | ported | MESH-APP (C42–C44): the shared `docs/reference/fixtures/mesh-grants` table |
-| `MeshGrantsMenuTests.swift` | all | `ui/src/model/sidebarMenu.test.ts`, `ui/src/views/sidebar/sidebarMenus.test.tsx`, `ui/src/views/sidebar/SidebarOutlineView.test.tsx`, `ui/src/views/settings/SettingsDevicesView.test.tsx` | WIN-9.5 | ported | MESH-APP (C43 greying, ruling 17 Grant… on a refusal, C44 admin actions) |
+| `MeshGrantsMenuTests.swift` | all | `ui/src/model/sidebarMenu.test.ts`, `ui/src/views/sidebar/sidebarMenus.test.tsx`, `ui/src/views/sidebar/SidebarOutline.test.tsx`, `ui/src/views/settings/SettingsDevicesView.test.tsx` | WIN-9.5 | ported | MESH-APP (C43 greying, ruling 17 Grant… on a refusal, C44 admin actions) |
 | `MeshMachinesTests.swift` | all | `ui/src/model/meshMachines.test.ts`, `ui/src/model/meshDeviceText.test.ts`, `ui/src/services/meshStream.test.ts`, `ui/src/state/machineDirectory.test.ts` | WIN-9.5 | ported | MESH-APP (C41, C44) |
 | `MeshModelsTests.swift` | all | `ui/src/model/machineAddressFixture.test.ts` | WIN-9.5 | ported | MESH-APP (C43, C28): the shared `docs/reference/fixtures/machine-address` table; the `MeshMemberID` cases are device-only. |
 | `NavigationCacheTests.swift` | all | — | — | excluded | Tests the macOS-only caches (PERF-NAV-3/4); see `State/LRUCache.swift`. |
@@ -452,10 +452,10 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `PaneTabDragIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `PaneTabStackTests.swift` | all | `ui/src/state/workspaceRegistry.tabs.test.ts` | WIN-6.2 | ported | — |
 | `PointGuardAttachmentIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
-| `PointGuardPlaysTests.swift` | all | `ui/src/model/pointGuardPlays.test.ts` | WIN-8.13 | ported | — |
-| `PointGuardPresentationTests.swift` | all | `ui/e2e/specs/pointGuard.e2e.ts` | WIN-9.5 | ported | Disposable bundled Pi and ordinary-renderer captures; live Restore scoped to its originating Pi session. Paired-device grants and trust are iPad-only. |
-| `PointGuardRoutingTests.swift` | all | `ui/src/state/pointGuardRouting.test.ts` | WIN-8.13 | ported | — |
-| `PointGuardWorkspaceTests.swift` | all | `ui/src/state/pointGuardWorkspace.test.ts` | WIN-8.13 | ported | — |
+| `PointGuardPlaysTests.swift` | all | — | — | excluded | Point Guard is removed from the Windows app. |
+| `PointGuardPresentationTests.swift` | all | — | — | excluded | Point Guard is removed from the Windows app. |
+| `PointGuardRoutingTests.swift` | all | — | — | excluded | Point Guard is removed from the Windows app. |
+| `PointGuardWorkspaceTests.swift` | all | — | — | excluded | Point Guard is removed from the Windows app. |
 | `ProjectGroupTests.swift` | all | `ui/src/model/projectGroup.test.ts` (with `ui/src/state/appState.test.ts` for the identity push and `ui/src/state/sidebarExpansionStore.test.ts` for the expansion migration) | WIN-6.5 | ported | MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2 |
 | `PushPayloadTests.swift` | all | — | — | excluded | Apple push client (PUSH-4.1): preview decryption, registration encoding, relay config. Windows is not an APNs push target. |
 | `ProjectOrderTests.swift` | all | `ui/src/model/projectOrder.test.ts` | WIN-6.5 | ported | — |

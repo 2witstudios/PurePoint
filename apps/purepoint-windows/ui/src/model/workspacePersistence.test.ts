@@ -12,18 +12,9 @@ import v2Expected from '../../../../../docs/reference/fixtures/workspaces/v2.exp
 import v3 from '../../../../../docs/reference/fixtures/workspaces/v3.json?raw';
 import v3Expected from '../../../../../docs/reference/fixtures/workspaces/v3.expected.json?raw';
 import v4 from '../../../../../docs/reference/fixtures/workspaces/v4.json?raw';
+import v4Expected from '../../../../../docs/reference/fixtures/workspaces/v4.expected.json?raw';
 import { compareSwiftKeys, encodeSwiftJson, swiftNumber, swiftString } from './swiftJson';
-import {
-  POINT_GUARD_CONTENT,
-  PROJECT_ROOT,
-  adoptingWorkspace,
-  agentContent,
-  browserContent,
-  isPointGuard,
-  pointGuardId,
-  pointGuardWorkspace,
-  type Workspace,
-} from './workspace';
+import { PROJECT_ROOT, adoptingWorkspace, browserContent, type Workspace } from './workspace';
 import {
   LayoutWriteConflictError,
   decodeWorkspaceDocument,
@@ -50,17 +41,12 @@ import {
   saveWorkspaceSelection,
 } from './workspaceSelection';
 
-/** The project the fixtures were written for: the Point Guard workspace ID embeds it. */
-const FIXTURE_PROJECT = '/Users/dev/project';
 const ROOT = '/tmp/project';
 
 /** Decode a document and encode it again the way the Mac's `save` would. */
 function reencode(text: string): string | null {
   const document = decodeWorkspaceDocument(text);
-  return documentText(
-    workspacesFromText(text, FIXTURE_PROJECT),
-    document?.activeWorkspaceId ?? null,
-  );
+  return documentText(workspacesFromText(text), document?.activeWorkspaceId ?? null);
 }
 
 describe('swiftJson (JSONEncoder [.prettyPrinted, .sortedKeys])', () => {
@@ -111,17 +97,12 @@ describe('swiftJson (JSONEncoder [.prettyPrinted, .sortedKeys])', () => {
 });
 
 describe('WorkspacePersistence golden fixtures', () => {
-  it('givenVersionFourDocumentShouldReencodeByteIdentically', () => {
-    expect(reencode(v4)).toBe(v4);
+  it('givenVersionFourDocumentShouldRoundTripByteIdentically', () => {
+    expect(reencode(v4Expected)).toBe(v4Expected);
   });
 
-  it('givenVersionFourDocumentShouldKeepPointGuardTabs', () => {
-    const [, pointGuard] = workspacesFromText(v4, FIXTURE_PROJECT);
-    expect(pointGuard?.id).toBe(pointGuardId(FIXTURE_PROJECT));
-    expect(pointGuard?.panes[0]?.tabs.map((tab) => tab.content)).toEqual([
-      POINT_GUARD_CONTENT,
-      agentContent('ag-c'),
-    ]);
+  it('givenVersionFourDocumentWithPointGuardShouldDropItsWorkspace', () => {
+    expect(reencode(v4)).toBe(v4Expected);
   });
 
   it('givenVersionThreeDocumentShouldLoadAndSaveAsVersionFour', () => {
@@ -141,8 +122,8 @@ describe('WorkspacePersistence golden fixtures', () => {
   });
 
   it('givenSavedWorkspacesShouldWriteWhatTheyDecodeBackTo', () => {
-    const workspaces = workspacesFromText(v4, FIXTURE_PROJECT);
-    expect(decodedWorkspaces(workspaces, FIXTURE_PROJECT)).toEqual(workspaces);
+    const workspaces = workspacesFromText(v4);
+    expect(decodedWorkspaces(workspaces)).toEqual(workspaces);
   });
 });
 
@@ -155,23 +136,21 @@ describe('WorkspacePersistence', () => {
 
   it('givenUnknownTabKindShouldLoadItAsAnEmptyTabRatherThanFail', () => {
     const text = v3.replace('"kind" : "file"', '"kind" : "hologram"');
-    const tabs = workspacesFromText(text, ROOT)[0]?.panes[0]?.tabs;
+    const tabs = workspacesFromText(text)[0]?.panes[0]?.tabs;
     expect(tabs?.map((tab) => tab.content.kind)).toEqual(['agent', 'empty']);
   });
 
   it('givenFieldOfTheWrongTypeShouldRejectTheWholeDocumentLikeJSONDecoder', () => {
-    expect(
-      workspacesFromText(v3.replace('"worktreeId" : "wt-1"', '"worktreeId" : 1'), ROOT),
-    ).toEqual([]);
-    expect(
-      workspacesFromText(v3.replace('"axis" : "vertical"', '"axis" : "diagonal"'), ROOT),
-    ).toEqual([]);
-    expect(workspacesFromText('not json', ROOT)).toEqual([]);
+    expect(workspacesFromText(v3.replace('"worktreeId" : "wt-1"', '"worktreeId" : 1'))).toEqual([]);
+    expect(workspacesFromText(v3.replace('"axis" : "vertical"', '"axis" : "diagonal"'))).toEqual(
+      [],
+    );
+    expect(workspacesFromText('not json')).toEqual([]);
   });
 
   it('givenExplicitNullOptionalShouldDecodeAsAbsent', () => {
     const text = v3.replace('"worktreeId" : "wt-1"', '"worktreeId" : null');
-    expect(workspacesFromText(text, ROOT)[0]?.container).toEqual(PROJECT_ROOT);
+    expect(workspacesFromText(text)[0]?.container).toEqual(PROJECT_ROOT);
   });
 
   it('givenAnyDocumentShouldProbeItsVersionBeforeDecoding', () => {
@@ -183,52 +162,118 @@ describe('WorkspacePersistence', () => {
     expect(isNewerThanSupported(null)).toBe(false);
   });
 
-  it('givenPointGuardWorkspaceFromAnotherProjectKeyShouldRekeyItAndPersistTheNewId', async () => {
-    const io = memoryWorkspaceFileIO(new Map([[workspaceFilePath(ROOT), v4]]));
-
-    const restored = await loadWorkspacesForRegistry(io, ROOT);
-
-    expect(restored[1]?.id).toBe(pointGuardId(ROOT));
-    const written = io.files.get(workspaceFilePath(ROOT)) ?? '';
-    expect(written).toContain('"id" : "ws-point-guard:\\/tmp\\/project"');
-    expect(written).toContain('"activeWorkspaceId" : "ws-ag-a"');
-    expect(written).toContain('"version" : 4');
-  });
-
-  it('givenNewerDocumentNeedingAnIdentityMigrationShouldPatchItAndKeepUnknownFields', async () => {
-    const newer = JSON.stringify({
-      version: 9,
-      future: { keep: true },
+  /** A layout with Point Guard's own workspace, and its tab among a kept workspace's panes. */
+  function layoutWithPointGuard(version = 4): string {
+    const pane = (leafId: number, ...tabs: { id: number; kind: string; path?: string }[]) => ({
+      type: 'leaf',
+      leafId,
+      activeTabId: tabs[0]?.id,
+      tabs,
+    });
+    const chat = (id: number) => ({ id, kind: 'point_guard' });
+    const file = (id: number) => ({ id, kind: 'file', path: '/p/a.md' });
+    const workspace = (id: string, tree: object) => ({
+      id,
+      focusedLeafId: 0,
+      nextLeafId: 9,
+      nextSurfaceId: 9,
+      tree,
+    });
+    return JSON.stringify({
+      version,
       activeWorkspaceId: 'ws-point-guard:/elsewhere',
       workspaces: [
+        workspace('ws-point-guard:/elsewhere', pane(0, chat(0), file(1))),
+        workspace('ws-only-chat', pane(0, chat(0))),
+        workspace('ws-mixed', {
+          type: 'split',
+          axis: 'vertical',
+          ratio: 0.5,
+          first: pane(0, chat(0)),
+          second: {
+            type: 'split',
+            axis: 'horizontal',
+            ratio: 0.5,
+            first: pane(1, chat(1), file(2)),
+            second: pane(2, file(3)),
+          },
+        }),
+      ],
+    });
+  }
+
+  it('givenPointGuardInALayoutShouldDropItsWorkspacesTabsAndEmptiedPanesOnLoad', () => {
+    const restored = workspacesFromText(layoutWithPointGuard());
+
+    expect(restored.map((workspace) => workspace.id)).toEqual(['ws-mixed']);
+    const mixed = restored[0];
+    expect(mixed?.root).toMatchObject({ first: { id: 1 }, second: { id: 2 } });
+    expect(mixed?.panes[1]?.tabs.map((tab) => tab.id)).toEqual([2]);
+    expect(mixed?.panes[1]?.activeTabId).toBe(2);
+    expect(mixed?.focusedLeafId).toBe(1);
+  });
+
+  it.each([
+    { active: 1, expected: 0, why: 'its left neighbour' },
+    { active: 3, expected: 2, why: 'its left neighbour past another chat' },
+    { active: 2, expected: 2, why: 'a kept active tab' },
+  ])('givenADroppedActiveTabShouldActivate $why', ({ active, expected }) => {
+    const file = (id: number) => ({ id, kind: 'file' });
+    const chat = (id: number) => ({ id, kind: 'point_guard' });
+    const tabs = active === 3 ? [file(0), file(2), chat(1), chat(3)] : [file(0), chat(1), file(2)];
+    const text = JSON.stringify({
+      version: 4,
+      workspaces: [
         {
-          id: 'ws-point-guard:/elsewhere',
+          id: 'ws-a',
           focusedLeafId: 0,
           nextLeafId: 1,
-          tree: { type: 'leaf', leafId: 0, tabs: [{ id: 0, kind: 'hologram' }] },
+          nextSurfaceId: 4,
+          tree: { type: 'leaf', leafId: 0, activeTabId: active, tabs },
         },
       ],
     });
-    const io = memoryWorkspaceFileIO(new Map([[workspaceFilePath(ROOT), newer]]));
+
+    expect(workspacesFromText(text)[0]?.panes[0]?.activeTabId).toBe(expected);
+  });
+
+  it('givenPointGuardInALayoutShouldWriteItBackWithoutItOnce', async () => {
+    const path = workspaceFilePath(ROOT);
+    const io = memoryWorkspaceFileIO(new Map([[path, layoutWithPointGuard()]]));
+    const write = vi.spyOn(io, 'write');
+
+    const restored = await loadWorkspacesForRegistry(io, ROOT);
+
+    const written = io.files.get(path) ?? '';
+    expect(written).not.toMatch(/point.guard/);
+    expect(written).not.toContain('activeWorkspaceId');
+    expect(await loadWorkspacesForRegistry(io, ROOT)).toEqual(restored);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it('givenALayoutWithoutPointGuardShouldNotRewriteItOnLoad', async () => {
+    const io = memoryWorkspaceFileIO(new Map([[workspaceFilePath(ROOT), v3]]));
+    const write = vi.spyOn(io, 'write');
 
     await loadWorkspacesForRegistry(io, ROOT);
 
-    const written = JSON.parse(io.files.get(workspaceFilePath(ROOT)) ?? '{}') as Record<
-      string,
-      unknown
-    >;
-    expect(written.version).toBe(9);
-    expect(written.future).toEqual({ keep: true });
-    expect(written.activeWorkspaceId).toBe(pointGuardId(ROOT));
-    expect(JSON.stringify(written.workspaces)).toContain('hologram');
+    expect(write).not.toHaveBeenCalled();
   });
 
-  it('givenIdentityMigrationThatCannotBeWrittenShouldFailTheRegistryLoad', async () => {
-    const io = memoryWorkspaceFileIO(new Map([[workspaceFilePath(ROOT), v4]]));
+  it('givenPointGuardInANewerDocumentShouldLoadWithoutItAndLeaveTheFile', async () => {
+    const path = workspaceFilePath(ROOT);
+    const newer = layoutWithPointGuard(9);
+    const io = memoryWorkspaceFileIO(new Map([[path, newer]]));
+
+    expect(await loadWorkspacesForRegistry(io, ROOT)).toHaveLength(1);
+    expect(io.files.get(path)).toBe(newer);
+  });
+
+  it('givenACleanedLayoutThatCannotBeWrittenShouldStillLoad', async () => {
+    const io = memoryWorkspaceFileIO(new Map([[workspaceFilePath(ROOT), layoutWithPointGuard()]]));
     io.write = () => Promise.reject(new Error('disk full'));
 
-    await expect(loadWorkspacesForRegistry(io, ROOT)).rejects.toThrow('disk full');
-    await expect(loadWorkspaces(io, ROOT)).resolves.toEqual([]);
+    expect(await loadWorkspacesForRegistry(io, ROOT)).toHaveLength(1);
   });
 
   it('givenUnreadableFileShouldLoadEmptyRatherThanFail', async () => {
@@ -287,14 +332,6 @@ describe('WorkspacePersistence', () => {
       browserContent('tab-3', 'http://localhost:3000/'),
       browserContent(null, null),
     ]);
-  });
-
-  it('givenPointGuardWorkspaceShouldSaveItsTabAsPointGuard', async () => {
-    const io = memoryWorkspaceFileIO();
-    await saveWorkspaces(io, ROOT, [pointGuardWorkspace(ROOT)]);
-    const [restored] = await loadWorkspaces(io, ROOT);
-    expect(restored !== undefined && isPointGuard(restored)).toBe(true);
-    expect(restored?.panes[0]?.tabs[0]?.content).toEqual(POINT_GUARD_CONTENT);
   });
 });
 
@@ -389,14 +426,14 @@ describe('WorkspacePersistence conditional saves', () => {
   });
 
   it('loadRemote: givenMissingDocumentShouldLoadEmptyAndTruncatedShouldFail', async () => {
-    expect(await loadRemoteLayout(fakeHost(), ROOT, ROOT)).toEqual({
+    expect(await loadRemoteLayout(fakeHost(), ROOT)).toEqual({
       workspaces: [],
       modifiedMs: null,
     });
     const host = fakeHost({ text: v3, modifiedMs: 7 });
-    expect((await loadRemoteLayout(host, ROOT, ROOT)).workspaces).toHaveLength(1);
+    expect((await loadRemoteLayout(host, ROOT)).workspaces).toHaveLength(1);
     host.read = () => Promise.resolve({ text: v3.slice(0, 10), modifiedMs: 7, truncated: true });
-    await expect(loadRemoteLayout(host, ROOT, ROOT)).rejects.toThrow('larger than 4 MB');
+    await expect(loadRemoteLayout(host, ROOT)).rejects.toThrow('larger than 4 MB');
   });
 });
 

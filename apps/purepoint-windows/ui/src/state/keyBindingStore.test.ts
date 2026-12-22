@@ -21,7 +21,6 @@ import {
  */
 describe('KeyBindingStateTests', () => {
   const workspaceToggle = keyBinding('Backslash', 'alt', 'shift');
-  const chatToggle = keyBinding('KeyS', 'ctrl', 'shift');
 
   function expectNoSharedBindings(bindings: Partial<Record<HotkeyAction, KeyBinding>>) {
     const values = Object.values(bindings);
@@ -42,10 +41,10 @@ describe('KeyBindingStateTests', () => {
   });
 
   it('givenASavedShortcutOnANewActionsDefaultShouldKeepItAndMoveTheNewActionOff', () => {
-    const resolved = resolve(defaultBindings(), { toggleChatSidebar: workspaceToggle });
+    const resolved = resolve(defaultBindings(), { navAgents: workspaceToggle });
 
-    expect(resolved.toggleChatSidebar).toEqual(workspaceToggle);
-    expect(resolved.toggleWorkspaceSidebar).toEqual(chatToggle);
+    expect(resolved.navAgents).toEqual(workspaceToggle);
+    expect(resolved.toggleWorkspaceSidebar).toEqual(defaultBinding('navAgents'));
     expect(Object.keys(resolved)).toHaveLength(HOTKEY_ACTIONS.length);
     expectNoSharedBindings(resolved);
   });

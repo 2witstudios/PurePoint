@@ -41,8 +41,8 @@ export interface WorkspacePersistence {
 
   /**
    * The local project's stored layout (migrating older documents), `[]` when there is none.
-   * Throws when the layout exists but cannot be restored safely (an identity migration that
-   * could not be written): the registry then reports the error rather than adopt an empty layout.
+   * Throws when the layout cannot be restored: the registry then reports the error rather than
+   * adopt an empty layout.
    */
   loadForRegistry(projectRoot: string): Workspace[];
 
@@ -53,10 +53,9 @@ export interface WorkspacePersistence {
   ): LayoutDocumentData | null;
 
   /**
-   * Decode a layout document; `[]` when it does not decode. `projectId` keys Point Guard
-   * workspaces. (Swift `workspaces(from:projectId:)`.)
+   * Decode a layout document; `[]` when it does not decode. (Swift `workspaces(from:)`.)
    */
-  workspaces(data: LayoutDocumentData, projectId: string): Workspace[];
+  workspaces(data: LayoutDocumentData): Workspace[];
 
   /** Whether a document was written by a newer build (its version is above the supported one). */
   isNewerThanSupported(data: LayoutDocumentData): boolean;

@@ -137,11 +137,11 @@ describe('ContentView', () => {
     fireEvent.click(within(dropdown).getByRole('menuitem', { name: item }));
   }
 
-  it('lays out the sidebar, the detail and the title bar, starting on the dashboard', () => {
+  it('lays out the sidebar, the detail and the title bar, starting with nothing selected', () => {
     renderShell();
     expect(screen.getByRole('navigation', { name: 'Sidebar' })).toBeInTheDocument();
     expect(screen.getByRole('separator', { name: 'Resize sidebar' })).toBeInTheDocument();
-    expect(screen.getByTestId('point-guard-view')).toBeInTheDocument();
+    expect(screen.getByText('Select an item')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Hide Sidebar' })).toBeInTheDocument();
   });
 
@@ -161,12 +161,6 @@ describe('ContentView', () => {
       'aria-valuenow',
       '240',
     );
-  });
-
-  it('routes nav selections to their screens', () => {
-    renderShell();
-    fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
-    expect(screen.getByTestId('agents-hub')).toBeInTheDocument();
   });
 
   it('shows menu accelerators from the key binding store', () => {
@@ -189,9 +183,11 @@ describe('ContentView', () => {
     fireEvent.keyDown(window, { code: 'Backslash', ctrlKey: true, shiftKey: true });
     expect(screen.getByRole('navigation', { name: 'Sidebar' })).toBeInTheDocument();
 
-    // Alt+Shift+2 is Agents.
+    // Alt+Shift+2 is Agents, in Settings.
     fireEvent.keyDown(window, { code: 'Digit2', altKey: true, shiftKey: true });
-    expect(screen.getByTestId('agents-hub')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-agents')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(app.store.getState().showSettings).toBe(false);
 
     // Ctrl+, opens Settings; Escape closes it.
     fireEvent.keyDown(window, { code: 'Comma', ctrlKey: true });
@@ -205,14 +201,14 @@ describe('ContentView', () => {
     renderShell();
     useKeyBindingStore.getState().setBinding({ code: 'KeyY', modifiers: ['alt'] }, 'navAgents');
     fireEvent.keyDown(window, { code: 'KeyY', altKey: true });
-    expect(screen.getByTestId('agents-hub')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-agents')).toBeInTheDocument();
   });
 
   it('runs pending commands as no-ops', () => {
     renderShell();
     runMenu('Panes', /^Split Right/);
     runMenu('Help', /^Check for Updates/);
-    expect(screen.getByTestId('point-guard-view')).toBeInTheDocument();
+    expect(screen.getByText('Select an item')).toBeInTheDocument();
   });
 
   it('shows the daemon banner over the shell', () => {

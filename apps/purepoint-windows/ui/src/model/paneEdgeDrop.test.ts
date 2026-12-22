@@ -93,7 +93,7 @@ describe('dropTabOnEdge', () => {
     const w = dropTabOnEdge(twoPanes(), 1, 1, 'top').workspace;
     const text = documentText([w], 'ws');
     expect(text).not.toBeNull();
-    const [restored] = workspacesFromText(text ?? '', '/tmp/project');
+    const [restored] = workspacesFromText(text ?? '');
     expect(restored?.root).toEqual(w.root);
     expect(restored?.panes).toEqual(w.panes);
   });

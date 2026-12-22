@@ -19,8 +19,6 @@ import {
   mergeWorkspaceLayouts,
   newTab,
   paneCount,
-  placementRekeyed,
-  pointGuardId,
   reconcileWorkspaces,
   removeSurfaces,
   selectTab,
@@ -93,7 +91,7 @@ function makeGroupedWorkspace(): Workspace {
 function restart(workspaces: Workspace[]): Workspace[] {
   const text = documentText(workspaces);
   if (text === null) throw new Error('layout did not encode');
-  return workspacesFromText(text, ROOT);
+  return workspacesFromText(text);
 }
 
 /**
@@ -536,17 +534,5 @@ describe('WorkspaceReconcilerTests', () => {
     const merged = mergeWorkspaceLayouts([closed], [], [closed], [reconciledHere]);
 
     expect(merged).toEqual([]);
-  });
-
-  it('givenPointGuardPlacementFromAnotherMacShouldBeRekeyedToThisApp', () => {
-    const agent = liveAgent('ag-new', PROJECT_ROOT, {
-      workspace: 'ws-point-guard:machine:abc:/srv/app',
-      surface: 3,
-    });
-
-    const rekeyed = placementRekeyed(agent, '/srv/app');
-
-    expect(rekeyed.placement).toEqual({ workspace: pointGuardId('/srv/app'), surface: 3 });
-    expect(placementRekeyed(liveAgent('ag-x', PROJECT_ROOT), '/p').placement).toBeNull();
   });
 });

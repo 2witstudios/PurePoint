@@ -127,6 +127,16 @@ pub async fn daemon_health(
     to_json(lifecycle.health().await?)
 }
 
+/// The home folder as the daemon resolves it (`%USERPROFILE%`), which is too broad to be a
+/// project. Tauri's own `homeDir` reads the profile known folder, which ignores the environment.
+#[tauri::command]
+pub fn home_folder() -> Option<String> {
+    pu_core::paths::home_dir()
+        .ok()
+        .filter(|h| h.is_absolute())
+        .map(|h| h.display().to_string())
+}
+
 /// The current connection state (the last `daemon-state` payload).
 #[tauri::command]
 pub fn daemon_status(state: State<'_, DaemonState>) -> ConnectionState {

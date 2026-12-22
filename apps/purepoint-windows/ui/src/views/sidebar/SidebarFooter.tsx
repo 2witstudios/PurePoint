@@ -16,9 +16,12 @@ import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import type { AppState } from '../../state/appState.ts';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { Icon } from '../../theme/Icon.tsx';
-import { isPointGuard } from '../../model/workspace.ts';
 import { useAppState } from '../shell/appContext.ts';
-import { type CommandPaletteRequest, openCommandPalette } from '../palette/openPalette.ts';
+import {
+  type CommandPaletteRequest,
+  openCommandPalette,
+  showNewAgentPalette,
+} from '../palette/openPalette.ts';
 import { appLifecycleHooks } from '../../services/appLifecycle.ts';
 import { useMachineSheets } from './machineSheets.ts';
 
@@ -44,11 +47,6 @@ export function footerActiveProjectId(
   }
 }
 
-function isActivePointGuard(app: AppState): boolean {
-  const workspace = app.registry?.activeWorkspace ?? null;
-  return workspace !== null && isPointGuard(workspace);
-}
-
 /** Why New cannot act on a project row's pinned checkout, or null. */
 export function footerPinnedReason(
   app: AppState,
@@ -67,13 +65,13 @@ export function showFooterCommandPalette(
     openCommandPalette(app, request);
   },
 ): void {
-  const onDashboard = selection?.kind === 'nav' && selection.item === 'dashboard';
-  if (onDashboard || isActivePointGuard(app)) {
-    app.newPointGuardTab();
-    return;
-  }
   if (footerPinnedReason(app, selection) !== null) return;
   const projectId = footerActiveProjectId(app, selection);
+  // With nothing selected, New does what File › New Agent… does.
+  if (selection === null) {
+    showNewAgentPalette(app);
+    return;
+  }
   if (projectId === null) return;
   open({ projectId, selection, includeWorktree: true });
 }

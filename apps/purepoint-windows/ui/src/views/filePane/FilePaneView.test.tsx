@@ -84,7 +84,7 @@ describe('FilePaneTests (Swift)', () => {
     const ws = setSurfaceContent(twoPaneWorkspace(), fileContent('C:\\tmp\\x.md'), 1);
     const text = documentText([ws]);
     if (text === null) throw new Error('no document');
-    const loaded = workspacesFromText(text, 'C:\\repo');
+    const loaded = workspacesFromText(text);
     expect(loaded[0] && surfaceById(loaded[0], 1)?.content).toEqual(fileContent('C:\\tmp\\x.md'));
   });
 });

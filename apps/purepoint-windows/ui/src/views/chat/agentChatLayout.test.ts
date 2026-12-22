@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -35,13 +36,8 @@ describe('agent chat layout', () => {
     expect(declaration('.agent-chat-toolbar > .agent-chat-chip-slot', 'min-width')).toBe('0px');
     expect(declaration('.agent-chat-chip-slot > button', 'min-width')).toBe('0px');
     expect(declaration('.agent-chat-chip-slot > button', 'overflow')).toBe('hidden');
-    // The spacers still take the free space (the Point Guard toolbar uses .pg-spacer).
-    expect(
-      declaration(
-        '.agent-chat-toolbar > .agent-chat-spacer, .agent-chat-toolbar > .pg-spacer',
-        'flex-grow',
-      ),
-    ).toBe('1');
+    // The spacer still takes the free space.
+    expect(declaration('.agent-chat-toolbar > .agent-chat-spacer', 'flex-grow')).toBe('1');
     expect(declaration('.agent-chat-chip-label', 'text-overflow')).toBe('ellipsis');
     expect(declaration('.agent-chat-chip-label', 'white-space')).toBe('nowrap');
     expect(declaration('.agent-chat-chip-label', 'overflow')).toBe('hidden');
