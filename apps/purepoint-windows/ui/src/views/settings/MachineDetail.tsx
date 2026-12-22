@@ -395,6 +395,7 @@ export function DeviceDetail({
   onPreset,
   onCustomize,
   onTargets,
+  onRename,
   onRemove,
 }: {
   row: MeshDeviceRow;
@@ -409,6 +410,7 @@ export function DeviceDetail({
   onPreset: (preset: MeshPreset) => void;
   onCustomize: () => void;
   onTargets: () => void;
+  onRename: () => void;
   onRemove: () => void;
 }) {
   const everyDevice = roster.grants.some(
@@ -427,7 +429,14 @@ export function DeviceDetail({
         pill={connected.length > 0 ? 'Active now' : null}
         tone="ok"
         description="Phone or tablet"
-        menu={admin ? present([item(MESH_ADMIN_TEXTS.remove, onRemove, true)]) : []}
+        menu={
+          admin
+            ? present([
+                item(MESH_ADMIN_TEXTS.rename, onRename),
+                item(MESH_ADMIN_TEXTS.remove, onRemove, true),
+              ])
+            : []
+        }
       />
       <div className="machines-cards">
         <Card

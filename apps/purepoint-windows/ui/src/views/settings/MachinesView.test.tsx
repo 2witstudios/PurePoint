@@ -583,10 +583,54 @@ describe('a phone or tablet', () => {
     renderPage({ mesh: mesh.follower });
     const detail = await openDetail('d-phone');
     fireEvent.click(within(detail).getByRole('radio', { name: 'View' }));
+    // Until it is rewritten it is none of today's presets.
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Replace' }),
+    );
     await waitFor(() => {
       expect(mesh.grants()).toEqual([grant(MESH_PRESETS.view)]);
     });
     expect(screen.queryByTestId('machines-error')).toBeNull();
+  });
+
+  it('given custom access, should ask before a preset replaces it', async () => {
+    const custom = [grant(MESH_PRESETS.view, 'm-studio'), grant(['read', 'input'], 'm-attic')];
+    const mesh = grantingDaemon(custom);
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('d-phone');
+    fireEvent.click(within(detail).getByRole('radio', { name: 'Control' }));
+    const asked = screen.getByRole('alertdialog', { name: "Replace phone's custom access?" });
+    // It says where: this gives both machines the same.
+    expect(asked).toHaveTextContent('It gets Control on studio, attic.');
+    fireEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
+    expect(mesh.request).not.toHaveBeenCalled();
+
+    fireEvent.click(within(detail).getByRole('radio', { name: 'Control' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Replace' }),
+    );
+    await waitFor(() => {
+      expect(mesh.grants()).toEqual([
+        grant(MESH_PRESETS.control, 'm-studio'),
+        grant(MESH_PRESETS.control, 'm-attic'),
+      ]);
+    });
+  });
+
+  it('given Rename…, should rename it as a machine is', async () => {
+    const mesh = meshFollower(rosterReply());
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('d-phone');
+    expect(menuTitles(detail)).toEqual(['Rename…', 'Remove from mesh…']);
+    choose(detail, 'Rename…');
+    const dialog = screen.getByRole('dialog', { name: 'Rename phone' });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Name' }), {
+      target: { value: 'pixel' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
+    await waitFor(() => {
+      expect(sent(mesh)).toEqual([{ type: 'mesh_rename', member: 'd-phone', name: 'pixel' }]);
+    });
   });
 
   it("given the new access can't be read back, should take nothing away and say so", async () => {
@@ -799,6 +843,24 @@ describe('adding and approving (C46, V8)', () => {
     expect(await within(sheet).findByRole('button', { name: 'Copied' })).toBeVisible();
     expect(sent(mesh)).toEqual([{ type: 'mesh_invite', for: 'computer' }]);
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['Add a machine…', 'CODE-computer'],
+    ['Add a phone or tablet…', null],
+  ])('given %s with others already waiting, should keep its code in reach', async (title, code) => {
+    const mesh = await withJoins([SERVER, PHONE]);
+    fireEvent.click(screen.getByRole('button', { name: title }));
+    const sheet = await screen.findByTestId('machines-invite');
+    const shown = () =>
+      code === null
+        ? within(sheet).findByRole('img', { name: 'Invite QR code' })
+        : within(sheet).findByText(code);
+    expect(await shown()).toBeVisible();
+    // One more asks to join: the code stays until Done.
+    mesh.send(meshSnapshot({ pending: [SERVER, PHONE, TABLET] }));
+    expect(await shown()).toBeVisible();
+    expect(sent(mesh)).toHaveLength(1);
   });
 
   it('given an invite past its expiry, should say so until New code', async () => {

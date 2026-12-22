@@ -26,6 +26,7 @@ import {
   MESH_GRANT_NOT_FOUND,
   MESH_PRESETS,
   RECOVERY_KEY_NEEDED,
+  type MeshPreset,
   allowsOnComputer,
   meshAdminText,
 } from '../../model/meshGrants.ts';
@@ -41,6 +42,7 @@ import { localMachineName } from '../../model/meshName.ts';
 import {
   type StatusTone,
   EVERY_MACHINE,
+  PRESET_NAMES,
   countLine,
   deviceAccess,
   deviceLine,
@@ -90,6 +92,8 @@ type Sheet =
   | { readonly kind: 'becomeAdmin' }
   | { readonly kind: 'customize'; readonly row: MeshDeviceRow }
   | { readonly kind: 'targets'; readonly row: MeshDeviceRow }
+  /** A preset chosen over access that was customized, which it would replace. */
+  | { readonly kind: 'replace'; readonly row: MeshDeviceRow; readonly preset: MeshPreset }
   | { readonly kind: 'log'; readonly machine: MachineState }
   | {
       readonly kind: 'confirm';
@@ -321,6 +325,27 @@ export function MachinesView({
             machines={machineTargets}
             onSave={(targets) => {
               save([...access.ops], targets);
+            }}
+            onCancel={close}
+          />
+        );
+      }
+      case 'replace': {
+        if (roster === null) return null;
+        const targets = targetsOf(deviceAccess(roster.grants, sheet.row.id, nowSeconds).targets);
+        const where = targets.includes(EVERY_MACHINE)
+          ? 'every machine'
+          : targets.map((id) => rosterName(roster, id) ?? id).join(', ');
+        return (
+          <SidebarConfirmationDialog
+            confirmation={{
+              title: `Replace ${sheet.row.name}'s custom access?`,
+              message: `It gets ${PRESET_NAMES[sheet.preset]} on ${where}. PurePoint doesn't keep the access it has now.`,
+              confirmTitle: 'Replace',
+            }}
+            onConfirm={() => {
+              close();
+              setAccess(sheet.row, MESH_PRESETS[sheet.preset], targets);
             }}
             onCancel={close}
           />
@@ -568,13 +593,17 @@ export function MachinesView({
         admin={admin}
         busy={busy}
         onPreset={(preset) => {
-          setAccess(row, MESH_PRESETS[preset], targetsOf(access.targets));
+          if (access.level === 'custom') open({ kind: 'replace', row, preset });
+          else setAccess(row, MESH_PRESETS[preset], targetsOf(access.targets));
         }}
         onCustomize={() => {
           open({ kind: 'customize', row });
         }}
         onTargets={() => {
           open({ kind: 'targets', row });
+        }}
+        onRename={() => {
+          open({ kind: 'rename', id: row.id, name: row.name });
         }}
         onRemove={() => {
           removeMember(row.id, row.name);
