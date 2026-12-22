@@ -1198,10 +1198,10 @@ async fn given_a_v017_view_grant_on_an_admin_should_sign_it_as_todays_view_once(
     let admin = MeshStore::new(&home).with_key(key.clone());
     let (summary, _) = admin.create("admin", None, now()).unwrap();
     let custom = grant_of("d-phone", &summary.member_id, vec!["status".into()]);
+    admin.grant(custom.clone(), now()).unwrap();
     admin
         .grant(grant_of("d-phone", &summary.member_id, v017_view()), now())
         .unwrap();
-    admin.grant(custom.clone(), now()).unwrap();
     let before = admin.policy().unwrap().unwrap();
     let view = pu_core::mesh::policy::presets::ops("view").unwrap();
     let expected: Vec<_> = before
@@ -1232,6 +1232,32 @@ async fn given_a_v017_view_grant_on_an_admin_should_sign_it_as_todays_view_once(
 
     start().await;
     assert_eq!(admin.policy().unwrap().unwrap(), policy);
+}
+
+/// MESH-LOAD: any policy an admin signs carries v0.17's preset grants as
+/// today's, audited; a grant new in it is signed as it was asked for.
+#[test]
+fn given_a_v017_grant_already_held_the_next_policy_should_carry_todays() {
+    use crate::test_helpers::v017_view;
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("admin");
+    let admin = MeshStore::new(&home).with_key(pu_core::identity::MemoryKey::generate());
+    let (summary, _) = admin.create("admin", None, now()).unwrap();
+    let me = summary.member_id;
+    let held = grant_of("d-phone", &me, v017_view());
+    let asked = grant_of("d-tablet", &me, v017_view());
+    admin.grant(held.clone(), now()).unwrap();
+    assert!(admin.policy().unwrap().unwrap().grants.contains(&held));
+
+    admin.grant(asked.clone(), now()).unwrap();
+    let grants = admin.policy().unwrap().unwrap().grants;
+    let view = pu_core::mesh::policy::presets::ops("view").unwrap();
+    assert!(grants.contains(&grant_of("d-phone", &me, view)));
+    assert!(grants.contains(&asked));
+    assert!(!grants.contains(&held));
+    let audit = std::fs::read_to_string(home.join("mesh/audit.log")).unwrap();
+    assert!(audit.contains(&format!("d-phone->{me}")), "{audit}");
+    assert!(!audit.contains(&format!("d-tablet->{me}")), "{audit}");
 }
 
 /// MESH-LOAD: a computer that isn't an admin signs nothing, even with

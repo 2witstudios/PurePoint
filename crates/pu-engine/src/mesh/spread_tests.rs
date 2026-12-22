@@ -598,18 +598,7 @@ async fn given_two_admins_starting_together_should_sign_v017_grants_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_an_admin_behind_should_sign_v017_grants_after_it_catches_up() {
     let (a, b, x) = two_admins_with_a_v017_grant().await;
-    let revoked = a
-        .engine
-        .handle_request(Request::MeshRevoke {
-            member: x.member_id.clone(),
-            reason: Some("lost".into()),
-            recovery_key: None,
-        })
-        .await;
-    assert!(
-        matches!(revoked, Response::MeshPolicyResult { .. }),
-        "{revoked:?}"
-    );
+    a.revoke_as_v017(&x.member_id).await;
     let (behind, newest) = (standing(&b), standing(&a).rank.version);
     assert_eq!(behind.rank.version, newest - 1);
 
@@ -678,50 +667,59 @@ async fn given_no_other_machine_should_sign_v017_grants_at_once() {
     }
 }
 
-/// Machines that are gone don't hold the signature up for ever: one that
-/// said it holds a newer policy never sends it, or nobody answers the only
-/// admin, which has no other admin's policy to miss.
+/// A machine that says it holds a newer policy and never sends it doesn't
+/// hold the signature up for ever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn given_nobody_to_catch_up_with_should_sign_v017_grants_at_the_limit() {
-    for claimed in [true, false] {
-        let (admin, other) = if claimed {
-            let (a, b, _x) = two_admins_with_a_v017_grant().await;
-            let mut newer = standing(&a);
-            newer.rank.version += 1;
-            b.engine.mesh_spread().note(&a.member_id, &newer);
-            (b, a)
-        } else {
-            let a = MeshComputer::create();
-            let b = MeshComputer::join(&a, "b");
-            grant_v017_view(&a).await;
-            (a, b)
-        };
-        let before = standing(&admin);
-        let limit = Duration::from_secs(4);
-        tokio::spawn(run_with(Arc::downgrade(&admin.engine), limit));
-        tokio::time::sleep(limit / 2).await;
-        assert_eq!(standing(&admin), before, "too early (claimed: {claimed})");
-        until("it signs at the limit", || upgraded(&admin) == Some(true)).await;
-        assert_eq!(standing(&admin).rank.version, before.rank.version + 1);
-        drop(other);
-    }
+async fn given_a_newer_policy_never_sent_should_sign_v017_grants_at_the_limit() {
+    let (a, b, _x) = two_admins_with_a_v017_grant().await;
+    let mut newer = standing(&a);
+    newer.rank.version += 1;
+    b.engine.mesh_spread().note(&a.member_id, &newer);
+    let before = standing(&b);
+    let limit = Duration::from_secs(4);
+    tokio::spawn(run_with(Arc::downgrade(&b.engine), limit));
+    tokio::time::sleep(limit / 2).await;
+    assert_eq!(standing(&b), before, "too early");
+    until("it signs at the limit", || upgraded(&b) == Some(true)).await;
+    assert_eq!(standing(&b).rank.version, before.rank.version + 1);
 }
 
-/// With a conflict noted, signing v0.17's grants again waits for the
-/// signature that settles it: each side would start from its own policy.
+/// An admin whose other machine never answers (offline, or gone for good)
+/// signs nothing for the grants alone, past the limit too. The next policy
+/// it signs for another reason carries them as today's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_nobody_answering_should_carry_v017_grants_in_the_next_policy() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    grant_v017_view(&a).await;
+    let before = standing(&a);
+    let limit = Duration::from_secs(1);
+    tokio::spawn(run_with(Arc::downgrade(&a.engine), limit));
+    tokio::time::sleep(limit * 4).await;
+    assert_eq!(standing(&a), before, "signed without hearing anyone");
+    assert_eq!(upgraded(&a), Some(false));
+
+    rename(&a, &b, "bravo").await;
+    assert_eq!(upgraded(&a), Some(true));
+    assert_eq!(standing(&a).rank.version, before.rank.version + 1);
+}
+
+/// With a conflict noted, nothing is signed for v0.17's grants alone: each
+/// side would start from its own policy. The signature that settles it
+/// carries them.
 #[tokio::test]
 async fn given_a_noted_conflict_should_not_sign_v017_grants_until_it_is_settled() {
     let (a, b, _x) = two_admins_with_a_v017_grant().await;
-    rename(&a, &a, "one").await;
-    let rival = rename(&b, &b, "two").await;
+    a.sign_as_v017(|policy| policy.name = "one".into()).await;
+    let rival = b.sign_as_v017(|policy| policy.name = "two".into()).await;
     a.engine.learn_mesh_policy(&rival).await;
     assert!(a.store.conflict().unwrap().is_some());
     let before = standing(&a);
     a.engine.upgrade_v017_grants().await;
     assert_eq!(standing(&a), before);
+    assert_eq!(upgraded(&a), Some(false));
 
     rename(&a, &a, "three").await;
     assert!(a.store.conflict().unwrap().is_none());
-    a.engine.upgrade_v017_grants().await;
     assert_eq!(upgraded(&a), Some(true));
 }

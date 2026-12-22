@@ -805,7 +805,7 @@ impl MeshStore {
                 policy.grants.push(grant);
             }
         }
-        let envelope = self.publish(&policy)?;
+        let envelope = self.publish(policy, now)?;
         self.audit(
             now,
             &format!(
@@ -989,15 +989,33 @@ impl MeshStore {
 
     /// Sign `policy` with this computer's machine key under the admin set
     /// in force, and apply it here.
-    fn publish(&self, policy: &Policy) -> Result<Envelope, MeshError> {
-        self.publish_under(policy, &self.admins()?)
+    fn publish(&self, policy: Policy, now: i64) -> Result<Envelope, MeshError> {
+        self.publish_under(policy, &self.admins()?, now)
     }
 
+    /// Every policy this computer signs over another is signed here. The
+    /// v0.17 preset grants it carries over become today's presets
+    /// ([`super::policy::upgrade_v017_grants`]), audited by grant, so an
+    /// admin whose other machines are gone needs no signature of its own
+    /// for them. A grant new in `policy` is signed as it was asked for.
     fn publish_under(
         &self,
-        policy: &Policy,
+        mut policy: Policy,
         admins: &SignedAdminSet,
+        now: i64,
     ) -> Result<Envelope, MeshError> {
+        let held = self.current_policy()?.grants;
+        let mut upgraded = Vec::new();
+        for grant in policy.grants.iter_mut().filter(|g| held.contains(g)) {
+            let today = super::policy::upgrade_v017_grants(std::slice::from_ref(grant));
+            if let Some(today) = today.and_then(|grants| grants.into_iter().next()) {
+                upgraded.push(format!("{}->{}", today.from, today.to));
+                *grant = today;
+            }
+        }
+        if !upgraded.is_empty() {
+            self.audit(now, &format!("upgrade v0.17 preset grants {upgraded:?}"));
+        }
         let envelope = policy.sign(self.key()?, admins)?;
         self.write_envelope(&envelope)?;
         Ok(envelope)
@@ -1165,7 +1183,7 @@ impl MeshStore {
         );
         policy.hub = hub;
         policy.hub_addresses = addresses;
-        self.publish(&policy)
+        self.publish(policy, now)
     }
 
     /// `pu mesh rename` on an admin (MESH-NAME.1): the next policy with
@@ -1198,7 +1216,7 @@ impl MeshStore {
                 entry.name = name.to_string();
             }
         }
-        let envelope = self.publish(&policy)?;
+        let envelope = self.publish(policy, now)?;
         self.audit(now, &format!("rename member={id} name={name}"));
         Ok(envelope)
     }
@@ -1216,7 +1234,7 @@ impl MeshStore {
             ),
         );
         policy.grants.push(grant);
-        self.publish(&policy)
+        self.publish(policy, now)
     }
 
     /// This computer's member ID, from its machine key.
@@ -1225,11 +1243,11 @@ impl MeshStore {
     }
 
     /// On an admin holding the newest policy (the daemon decides when): the
-    /// next policy with v0.17's preset grants signed as today's presets
-    /// ([`super::policy::upgrade_v017_grants`]), audited by grant and
-    /// applied here; it spreads like any newer policy. `None` on a computer
-    /// that isn't an admin, holds no mesh, or has no v0.17 preset grant:
-    /// nothing is signed, so running it again changes nothing.
+    /// next policy with nothing changed but v0.17's preset grants, signed
+    /// as today's presets like in any policy signed here (`publish_under`).
+    /// It spreads like any newer policy. `None` on a computer that isn't an
+    /// admin, holds no mesh, or has no v0.17 preset grant: nothing is
+    /// signed, so running it again changes nothing.
     ///
     /// Two admins may do this at the same time, so it depends on nothing but
     /// the policy it starts from: it keeps that policy's `issued_at`, and
@@ -1251,19 +1269,10 @@ impl MeshStore {
             return Ok(None);
         }
         let current = self.current_policy()?;
-        let Some(grants) = super::policy::upgrade_v017_grants(&current.grants) else {
+        if super::policy::upgrade_v017_grants(&current.grants).is_none() {
             return Ok(None);
-        };
-        let upgraded: Vec<String> = grants
-            .iter()
-            .zip(&current.grants)
-            .filter(|(new, old)| new != old)
-            .map(|(grant, _)| format!("{}->{}", grant.from, grant.to))
-            .collect();
-        let mut policy = current.next(current.issued_at);
-        policy.grants = grants;
-        self.audit(now, &format!("upgrade v0.17 preset grants {upgraded:?}"));
-        self.publish(&policy).map(Some)
+        }
+        self.publish(current.next(current.issued_at), now).map(Some)
     }
 
     /// `pu mesh ungrant` on an admin: the next policy without the matching
@@ -1293,7 +1302,7 @@ impl MeshStore {
         policy.members.retain(|entry| entry.id != member_id);
         policy.grants.retain(|grant| grant.from != member_id);
         self.audit(now, &format!("withdraw member={member_id} serial={serial}"));
-        self.publish(&policy).map(Some)
+        self.publish(policy, now).map(Some)
     }
 
     pub fn ungrant(
@@ -1325,7 +1334,7 @@ impl MeshStore {
             now,
             &format!("ungrant from={from} to={to} ops={ops:?} projects={projects:?}"),
         );
-        self.publish(&policy)
+        self.publish(policy, now)
     }
 
     /// `MeshUngrant { exact }` on an admin (Rev 2.8.4 ruling 19): the next
@@ -1347,7 +1356,7 @@ impl MeshStore {
                 exact.from, exact.to, exact.ops, exact.projects, exact.expires_at
             ),
         );
-        self.publish(&policy).map(Some)
+        self.publish(policy, now).map(Some)
     }
 
     /// `pu mesh revoke` on an admin: the next policy, with the member's
@@ -1406,7 +1415,7 @@ impl MeshStore {
             policy.hub = None;
         }
         policy.revoked.push(revoked.clone());
-        let envelope = self.publish_under(&policy, &admins)?;
+        let envelope = self.publish_under(policy, &admins, now)?;
         self.audit(
             now,
             &format!("revoke member={} reason={reason:?}", entry.id),
@@ -1460,7 +1469,7 @@ impl MeshStore {
         let admins = set.sign(recovery)?;
         policy.set_admins(&set);
         self.write("root.key", &seal(root.pkcs8())?)?;
-        let envelope = self.publish_under(&policy, &admins)?;
+        let envelope = self.publish_under(policy, &admins, now)?;
         self.audit(now, &format!("recover admin={}", me.id));
         Ok(envelope)
     }

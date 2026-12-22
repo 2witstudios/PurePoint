@@ -1497,14 +1497,8 @@ async fn given_an_admin_behind_the_hub_should_sign_v017_grants_only_once_caught_
         .handle_request(Request::MeshGrant { grant: old.clone() })
         .await;
     b.learn(&a).await;
-    // v6, while B is off: A revokes C.
-    a.engine
-        .handle_request(Request::MeshRevoke {
-            member: c.member_id.clone(),
-            reason: None,
-            recovery_key: None,
-        })
-        .await;
+    // v6, while B is off: A, still on v0.17, revokes C.
+    a.revoke_as_v017(&c.member_id).await;
     let v6 = version(&a);
     assert_eq!(version(&b), v6 - 1);
     // Another machine's word isn't enough while the hub hasn't answered.

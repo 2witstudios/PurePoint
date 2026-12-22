@@ -420,6 +420,34 @@ impl MeshComputer {
         self.engine.apply_mesh_policy(&envelope).await.unwrap();
     }
 
+    /// Sign and apply this admin's next policy as v0.17 did: `edit`'s
+    /// change alone, with v0.17's preset grants carried over as they are.
+    pub(crate) async fn sign_as_v017(
+        &self,
+        edit: impl FnOnce(&mut pu_core::mesh::policy::Policy),
+    ) -> pu_core::mesh::policy::Envelope {
+        let current = self.engine.mesh_policy().unwrap();
+        let mut policy = current.next(crate::mesh::unix_now());
+        edit(&mut policy);
+        let envelope = self.store.sign(&policy).unwrap();
+        self.engine.apply_mesh_policy(&envelope).await.unwrap();
+        envelope
+    }
+
+    /// Revoke `member` as an admin still on v0.17.
+    pub(crate) async fn revoke_as_v017(&self, member: &str) {
+        self.sign_as_v017(|policy| {
+            policy.members.retain(|entry| entry.id != member);
+            policy.revoked.push(pu_core::mesh::policy::Revoked {
+                id: Some(member.into()),
+                cert_serial: None,
+                at: policy.issued_at,
+                reason: "lost".into(),
+            });
+        })
+        .await;
+    }
+
     /// Grant `peer` `ops` on this computer, and give `peer` the new policy.
     pub(crate) fn grant(&self, peer: &MeshComputer, ops: &[&str]) {
         let envelope = self
