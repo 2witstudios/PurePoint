@@ -714,11 +714,7 @@ impl MeshStore {
         let mut policy = self.current_policy()?.next(now);
         // Names pick a member for `pu mesh revoke <name>`, so one name is
         // one member.
-        if let Some(holder) = policy
-            .members
-            .iter()
-            .find(|m| m.name == request.name && m.id != request.member_id)
-        {
+        if let Some(holder) = name_holder(&policy, &request.name, &request.member_id) {
             return Err(MeshError::Request(format!(
                 "the name {:?} is taken by {}: join with another name",
                 request.name, holder.id
@@ -995,24 +991,21 @@ impl MeshStore {
                 .envelope()?
                 .ok_or_else(|| MeshError::Policy("this machine has no mesh policy".into()));
         }
-        if let Some(holder) = current
-            .members
-            .iter()
-            .find(|m| m.id != id && m.name.eq_ignore_ascii_case(name))
-        {
+        if let Some(holder) = name_holder(&current, name, &id) {
             return Err(MeshError::Request(format!(
                 "the name {name:?} is taken by {} ({})",
                 holder.name, holder.id
             )));
         }
         let mut policy = current.next(now);
-        self.audit(now, &format!("rename member={id} name={name}"));
         for entry in &mut policy.members {
             if entry.id == id {
                 entry.name = name.to_string();
             }
         }
-        self.publish(&policy)
+        let envelope = self.publish(&policy)?;
+        self.audit(now, &format!("rename member={id} name={name}"));
+        Ok(envelope)
     }
 
     /// `pu mesh grant` on an admin.
@@ -1432,6 +1425,15 @@ mod dpapi {
 }
 
 /// Whether `entry` revokes a member of `policy`'s admin set.
+/// The member other than `member_id` that already holds `name`, in any
+/// case: one name is one member, for joins and renames alike (MESH-NAME).
+fn name_holder<'a>(policy: &'a Policy, name: &str, member_id: &str) -> Option<&'a RosterEntry> {
+    policy
+        .members
+        .iter()
+        .find(|m| m.id != member_id && m.name.eq_ignore_ascii_case(name))
+}
+
 fn names_an_admin(policy: &Policy, entry: &Revoked) -> bool {
     policy.members.iter().filter(|m| m.admin).any(|admin| {
         entry.id.as_deref() == Some(admin.id.as_str())

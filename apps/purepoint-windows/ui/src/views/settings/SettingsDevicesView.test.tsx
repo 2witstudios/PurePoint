@@ -598,6 +598,28 @@ describe('SettingsDevicesView admin actions (C44, ruling 16)', () => {
     });
   });
 
+  it("given the daemon's refusal, Rename… should stay open and show it under the field", async () => {
+    const mesh = meshFollower(rosterReply(true), (request) =>
+      Promise.resolve(
+        (request.type === 'mesh_rename'
+          ? { type: 'error', code: 'MESH', message: 'the name "attic2" is taken by attic2 (m-new)' }
+          : { type: 'ok' }) as Response,
+      ),
+    );
+    const studio = await studioRow(mesh);
+    fireEvent.click(within(studio).getByRole('button', { name: 'Rename…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Rename studio' });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Name' }), {
+      target: { value: 'attic2' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
+    expect(await within(dialog).findByTestId('devices-mesh-rename-refusal')).toHaveTextContent(
+      'is taken by attic2',
+    );
+    expect(screen.getByRole('dialog', { name: 'Rename studio' })).toBeVisible();
+    expect(within(dialog).getByRole('textbox', { name: 'Name' })).toHaveValue('attic2');
+  });
+
   it('given an admin, should offer Rename… on this PC by its roster name', async () => {
     const mesh = meshFollower(rosterReply(true));
     await studioRow(mesh);

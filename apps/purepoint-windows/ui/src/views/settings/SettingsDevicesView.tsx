@@ -583,10 +583,16 @@ export function SettingsDevicesView({
           name={renaming.name}
           member={renaming.id}
           roster={roster.members}
-          onRename={(name) => {
-            const { id } = renaming;
-            setRenaming(null);
-            runAdmin([{ type: 'mesh_rename', member: id, name }], renaming.name);
+          onRename={async (name) => {
+            setAdminError(null);
+            const refusal = await mesh.adminRequests([
+              { type: 'mesh_rename', member: renaming.id, name },
+            ]);
+            if (refusal === null) {
+              setRenaming(null);
+              return null;
+            }
+            return refusalMessage(refusal, renaming.name, mesh.roster);
           }}
           onCancel={() => {
             setRenaming(null);

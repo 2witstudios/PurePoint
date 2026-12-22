@@ -1442,6 +1442,21 @@ fn given_a_rename_on_an_admin_should_re_sign_with_only_that_name_changed() {
             .name,
         "pc"
     );
+    let audit = std::fs::read_to_string(admin.store.dir.join("audit.log")).unwrap();
+    assert!(
+        audit.contains(&format!("rename member={member_id} name=studio-pc"))
+            && audit.contains(&format!("rename member={member_id} name=pc")),
+        "{audit}"
+    );
+}
+
+/// One name is one member in any case, for a join as for a rename.
+#[test]
+fn given_a_name_taken_in_another_case_a_join_should_refuse() {
+    let (admin, _member, _) = mesh();
+    let other = computer();
+    let refused = admin.store.sign_join(&other.request("LAPTOP"), now());
+    assert!(refused.is_err(), "{refused:?}");
 }
 
 #[test]
@@ -1480,4 +1495,7 @@ fn given_a_rename_on_a_member_should_refuse_and_keep_the_policy() {
     let version = member.store.policy().unwrap().unwrap().version;
     assert!(member.store.rename("laptop", "pc", now()).is_err());
     assert_eq!(member.store.policy().unwrap().unwrap().version, version);
+    // Nothing was renamed, so nothing is audited as renamed.
+    let audit = std::fs::read_to_string(member.store.dir.join("audit.log")).unwrap_or_default();
+    assert!(!audit.contains("rename"), "{audit}");
 }

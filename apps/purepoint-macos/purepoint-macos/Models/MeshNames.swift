@@ -1,10 +1,11 @@
 import Foundation
 
-/// A machine's name (MESH-NAME): the one its mesh roster entry holds, the same on every machine
+/// A machine's name (MESH-NAME), beside the roster names `MeshNames` keeps for refusals
+/// (`MeshRefusals.swift`): the one its mesh roster entry holds, the same on every machine
 /// and in `<name>:<id>` addresses. Outside a mesh, this Mac goes by its own name. Rename… checks a
 /// new name as the daemon will (`check_member_name` and the roster's uniqueness); the words are
 /// the shared fixture's (`docs/reference/fixtures/mesh-grants`, `nameCases`).
-nonisolated enum MeshNames {
+nonisolated extension MeshNames {
     /// The address word that always means this machine; no member may be called it.
     static let reserved = "local"
 

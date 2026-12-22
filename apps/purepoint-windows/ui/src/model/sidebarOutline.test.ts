@@ -44,6 +44,7 @@ import {
   worktreeNode,
   type ActiveProjectState,
   type WorkspacesByProject,
+  projectCheckouts,
 } from './sidebarOutline.ts';
 
 // The sidebar's shared model: the tree, expansion and selection the outline draws.
@@ -503,5 +504,15 @@ describe('OpenProjectActiveRootTests', () => {
 
   it('secondProjectDoesNotOverrideActiveProjectRoot', () => {
     expect(initializeActiveProjectIfNeeded('/first', '/second')).toBe('/first');
+  });
+});
+
+describe('projectCheckouts local name (MESH-NAME)', () => {
+  it('given no local machine snapshot, should place local checkouts at the name it is given', () => {
+    const project = makeProject('/tmp/named');
+    const [checkout] = projectCheckouts([project], [], { kind: 'online' }, 'studio-pc');
+    expect(checkout?.location.name).toBe('studio-pc');
+    const [unnamed] = projectCheckouts([project], []);
+    expect(unnamed?.location.name).toBe('This PC');
   });
 });

@@ -590,7 +590,7 @@ describe('CommandPaletteHost', () => {
 
     showNewAgentPalette(app);
 
-    await screen.findByText('This machine / Home · /users/example');
+    await screen.findByText('This PC / Home · /users/example');
     expect(screen.getByText('Terminal', { exact: true })).toBeInTheDocument();
     expect(screen.getByText('Add Project…')).toBeInTheDocument();
     expect(screen.queryByText('Worktree', { exact: true })).toBeNull();

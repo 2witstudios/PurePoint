@@ -162,7 +162,7 @@ export function showMachinePalette(app: AppState, machineId: string): void {
         machine === undefined ? await app.discoverLocalHome() : await machine.discoverHome?.();
       const info = home?.homeInfo;
       if (home === undefined || info == null) return;
-      const name = machine?.machine.name ?? 'This machine';
+      const name = machine?.machine.name ?? app.localMachineName;
       const catalog = await home.client.send({ type: 'get_config', project_root: info.scope });
       const available =
         catalog.type === 'config_report' ? catalog.agents.filter((agent) => agent.available) : [];

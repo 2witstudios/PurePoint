@@ -217,7 +217,8 @@ export function MeshGrantSheet({
 
 /**
  * Rename… (MESH-NAME): a new name for member `member`, checked as you type as the daemon will
- * check it (`meshNameProblem`); Rename is off until it passes or while it is the same name.
+ * check it (`meshNameProblem`); Rename is off until it passes or while it is the same name. The
+ * daemon's refusal shows under the field, and the dialog stays open with the name typed.
  */
 export function MeshRenameDialog({
   name,
@@ -229,15 +230,24 @@ export function MeshRenameDialog({
   name: string;
   member: string;
   roster: readonly { readonly id: string; readonly name: string }[];
-  onRename: (name: string) => void;
+  /** Sends the rename: the daemon's refusal as a line, or null once it is signed. */
+  onRename: (name: string) => Promise<string | null>;
   onCancel: () => void;
 }) {
   const [draft, setDraft] = useState(name);
+  const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const title = meshAdminText(MESH_ADMIN_TEXTS.renameTitle, name);
   const trimmed = draft.trim();
   const problem = meshNameProblem(draft, member, roster);
   const submit = () => {
-    if (problem === null && trimmed !== name) onRename(trimmed);
+    if (sending || problem !== null || trimmed === name) return;
+    setSending(true);
+    setRefusal(null);
+    void onRename(trimmed).then((refused) => {
+      setSending(false);
+      setRefusal(refused);
+    });
   };
   return (
     <div
@@ -271,15 +281,22 @@ export function MeshRenameDialog({
           value={draft}
           onChange={(event) => {
             setDraft(event.target.value);
+            setRefusal(null);
           }}
           onKeyDown={(event) => {
             if (event.key === 'Enter') submit();
           }}
         />
-        {problem !== null && trimmed !== '' && (
+        {problem !== null && trimmed !== '' ? (
           <p className="settings-error" role="alert" data-testid="devices-mesh-rename-problem">
             {problem}
           </p>
+        ) : (
+          refusal !== null && (
+            <p className="settings-error" role="alert" data-testid="devices-mesh-rename-refusal">
+              {refusal}
+            </p>
+          )
         )}
         <div className="sidebar-confirm-buttons">
           <button type="button" onClick={onCancel}>
@@ -288,7 +305,7 @@ export function MeshRenameDialog({
           <button
             type="button"
             data-default="true"
-            disabled={problem !== null || trimmed === name}
+            disabled={sending || problem !== null || trimmed === name}
             onClick={submit}
           >
             {MESH_ADMIN_TEXTS.renameConfirm}

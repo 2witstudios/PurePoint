@@ -1162,6 +1162,7 @@ export class AppState implements ProjectStateOwner {
       this.machineSnapshots(),
       this.s.projectGroupOrder,
       this.s.localDaemonHealth,
+      this.localMachineName,
     );
   }
 

@@ -201,7 +201,7 @@ private struct MeshDevicesGroup: View {
         .accessibilityIdentifier("devices-mesh")
         .sheet(item: $renaming) { member in
             MeshRenameSheet(member: member, roster: admin.roster.members.map { (id: $0.id, name: $0.name) }) { name in
-                adminFailure = await appState.meshRename(member: member.id, name: name)
+                await appState.meshRename(member: member.id, name: name)
             }
         }
         .sheet(item: $granting) { member in
@@ -576,14 +576,17 @@ private struct MeshGrantSheet: View {
 }
 
 /// Rename… (MESH-NAME): a new name for a machine, checked as you type as the daemon will check it
-/// (`MeshNames.problem`); Rename is off until it passes or while it is the same name.
+/// (`MeshNames.problem`); Rename is off until it passes or while it is the same name. The daemon's
+/// refusal shows under the field, and the sheet stays open with the name typed.
 private struct MeshRenameSheet: View {
     let member: MeshDeviceCatalog.RosterMember
     let roster: [(id: String, name: String)]
-    let rename: (String) async -> Void
+    /// Sends the rename: the daemon's refusal, or nil once it is signed.
+    let rename: (String) async -> String?
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
     @State private var sending = false
+    @State private var refusal: String?
 
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var problem: String? { MeshNames.problem(name: draft, member: member.id, roster: roster) }
@@ -597,8 +600,12 @@ private struct MeshRenameSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("devices-mesh-rename-field")
                 .onSubmit(submit)
+                .onChange(of: draft) { refusal = nil }
             if let problem, !trimmed.isEmpty {
                 Text(problem).font(.caption).foregroundStyle(.red)
+            } else if let refusal {
+                Text(refusal).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
@@ -617,9 +624,11 @@ private struct MeshRenameSheet: View {
         guard !sending, problem == nil, trimmed != member.name else { return }
         sending = true
         let name = trimmed
+        refusal = nil
         Task {
-            await rename(name)
-            dismiss()
+            let failure = await rename(name)
+            sending = false
+            if let failure { refusal = failure } else { dismiss() }
         }
     }
 }
