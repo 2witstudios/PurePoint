@@ -34,6 +34,34 @@ struct MeshGrantsFixtureTests {
         }
     }
 
+    @Test func givenTheSharedNameCasesShouldCheckNamesAsWindowsDoes() throws {
+        let names = try #require(try Self.fixture()["nameCases"] as? [String: Any])
+        let member = try #require(names["member"] as? String)
+        let roster = try #require(names["roster"] as? [[String: String]]).map {
+            (id: $0["id"] ?? "", name: $0["name"] ?? "")
+        }
+        let texts = try #require(try Self.fixture()["texts"] as? [String: Any])
+        let cases = try #require(names["cases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for test in cases {
+            let name = try #require(test["name"] as? String)
+            var expected = (test["expect"] as? String).flatMap { texts[$0] as? String }
+            if let holder = test["holder"] as? String, let text = expected {
+                expected = MeshGrants.Text.named(text, holder)
+            }
+            #expect(MeshNames.problem(name: name, member: member, roster: roster) == expected, "\(name)")
+        }
+    }
+
+    @Test func givenAMeshThisMachineShouldGoByItsRosterName() {
+        let member = { (id: String, name: String) in
+            MeshDeviceCatalog.RosterMember(id: id, kind: "computer", name: name, admin: false)
+        }
+        let roster = MeshRoster(thisMember: "m-mac", members: [member("m-pc", "desk"), member("m-mac", "studio")], revoked: [])
+        #expect(MeshNames.localName(roster: roster, fallback: "Jono's Mac Studio") == "studio")
+        #expect(MeshNames.localName(roster: .none, fallback: "Jono's Mac Studio") == "Jono's Mac Studio")
+    }
+
     @Test func givenTheSharedCasesShouldGreyTheSameActionsAsWindows() throws {
         let cases = try #require(try Self.fixture()["cases"] as? [[String: Any]])
         #expect(!cases.isEmpty)
@@ -146,6 +174,16 @@ struct MeshGrantsFixtureTests {
         #expect(texts["updateMessage"] as? String == MeshGrants.Text.updateMessage)
         #expect(texts["updateConfirm"] as? String == MeshGrants.Text.updateConfirm)
         #expect(texts["wake"] as? String == MeshGrants.Text.wake)
+        #expect(texts["rename"] as? String == MeshGrants.Text.rename)
+        #expect(texts["renameTitle"] as? String == MeshGrants.Text.renameTitle)
+        #expect(texts["renameMessage"] as? String == MeshGrants.Text.renameMessage)
+        #expect(texts["renameField"] as? String == MeshGrants.Text.renameField)
+        #expect(texts["renameConfirm"] as? String == MeshGrants.Text.renameConfirm)
+        #expect(texts["nameEmpty"] as? String == MeshGrants.Text.nameEmpty)
+        #expect(texts["nameSpace"] as? String == MeshGrants.Text.nameSpace)
+        #expect(texts["nameColon"] as? String == MeshGrants.Text.nameColon)
+        #expect(texts["nameReserved"] as? String == MeshGrants.Text.nameReserved)
+        #expect(texts["nameTaken"] as? String == MeshGrants.Text.nameTaken)
         #expect(texts["notAdmin"] as? String == MeshGrants.Text.notAdmin)
     }
 

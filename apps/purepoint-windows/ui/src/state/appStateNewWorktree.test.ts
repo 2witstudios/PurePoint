@@ -202,7 +202,7 @@ describe("The palette's Location (MESH-FOUNDATION)", () => {
     const { app, project, remote } = setup();
     const choice = app.spawnLocationChoice(project.projectId);
     expect(choice?.options.map((option) => [option.id, option.name])).toEqual([
-      ['local', 'This machine'],
+      ['local', 'This PC'],
       ['s1', 'studio'],
     ]);
     expect(choice?.selectedId).toBe('local');
@@ -245,7 +245,7 @@ describe("The palette's Location (MESH-FOUNDATION)", () => {
     const refined = await app.refinedSpawnLocations(choice);
     expect(asked).toEqual([ROOT]);
     expect(refined?.map((option) => [option.name, option.reason])).toEqual([
-      ['This machine', null],
+      ['This PC', null],
       ['studio', "studio didn't answer in time"],
     ]);
   });

@@ -487,6 +487,7 @@ export type Request =
        */
       recovery_key?: string | null;
     }
+  | { type: 'mesh_rename'; member: string; name: string }
   | { type: 'mesh_recover'; recovery_key: string }
   | { type: 'mesh_policy_get' }
   | { type: 'mesh_peer_add'; member: string; address: string }

@@ -188,7 +188,7 @@ describe('AppState Open at (MESH-PROJ.4)', () => {
     const { app } = setup();
     const [group] = app.projectGroups;
     if (group === undefined) throw new Error('missing project');
-    expect(app.openAtTargets(group)).toEqual([{ machineId: null, name: 'Windows' }]);
+    expect(app.openAtTargets(group)).toEqual([{ machineId: null, name: 'This PC' }]);
   });
 
   it('should list this PC first, then by name each computer whose projects are read', () => {
@@ -204,7 +204,7 @@ describe('AppState Open at (MESH-PROJ.4)', () => {
     const [group] = app.projectGroups;
     if (group === undefined) throw new Error('missing project');
     expect(app.openAtTargets(group).map((target) => target.name)).toEqual([
-      'Windows',
+      'This PC',
       'alpha',
       'zeta',
     ]);
@@ -306,7 +306,7 @@ describe('AppState Open at (MESH-PROJ.4)', () => {
     const { app } = setup([PROGRESS_FIXTURE]);
     await expect(app.cloneProject(null, REMOTE, CLONED_ROOT, 'r-1')).rejects.toMatchObject({
       code: 'UNEXPECTED',
-      message: 'Windows stopped answering before the clone finished.',
+      message: 'This PC stopped answering before the clone finished.',
     });
     expect(app.projects).toHaveLength(0);
   });
@@ -323,7 +323,7 @@ describe('AppState Open at (MESH-PROJ.4)', () => {
     });
     const [group] = app.projectGroups;
     if (group === undefined) throw new Error('missing project');
-    expect(app.openAtTargets(group).map((target) => target.name)).toEqual(['Windows', 'new']);
+    expect(app.openAtTargets(group).map((target) => target.name)).toEqual(['This PC', 'new']);
   });
 
   it('should offer this PC only when its own daemon speaks the project-placement protocol', () => {
@@ -335,7 +335,7 @@ describe('AppState Open at (MESH-PROJ.4)', () => {
     app.noteLocalDaemonProtocol(null);
     expect(app.openAtTargets(group)).toEqual([]);
     app.noteLocalDaemonProtocol(PROJECT_PLACEMENT_PROTOCOL);
-    expect(app.openAtTargets(group)).toEqual([{ machineId: null, name: 'Windows' }]);
+    expect(app.openAtTargets(group)).toEqual([{ machineId: null, name: 'This PC' }]);
   });
 
   it('should send nothing about placement to a daemon below the project-placement protocol', async () => {

@@ -52,7 +52,14 @@ import { type SidebarConfirmation, sidebarConfirmation } from '../../model/sideb
 import { isDaemonRunning } from '../../model/sidebarItem.ts';
 import { showMachinePalette } from '../palette/openPalette.ts';
 import type { MeshAdminRequest } from '../../services/meshStream.ts';
-import { MeshGrantSheet, MeshMemberAdmin, MeshRecoveryKeyDialog } from './MeshMemberAdmin.tsx';
+import {
+  MeshGrantSheet,
+  MeshMemberAdmin,
+  MeshRecoveryKeyDialog,
+  MeshRenameDialog,
+} from './MeshMemberAdmin.tsx';
+import { THIS_PC, localMachineName } from '../../model/meshName.ts';
+import { hostNameStore } from '../../services/hostName.ts';
 import { MeshApproveSheet, MeshInviteSheet, MeshPendingJoins } from './MeshDeviceJoin.tsx';
 import {
   type DeviceSession,
@@ -71,9 +78,6 @@ import { DeviceRowLabel, machineDeviceStatus } from './DeviceRows.tsx';
 import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.tsx';
 import { Icon } from '../../theme/Icon.tsx';
 import './settings.css';
-
-/** This PC's row without a mesh name; its caption with one. */
-const THIS_PC = 'This PC';
 
 export function SettingsDevicesView({
   app,
@@ -108,6 +112,9 @@ export function SettingsDevicesView({
   const [adminError, setAdminError] = useState<string | null>(null);
   // Remove from Mesh… on an admin member: the member waiting for the paper key (MESH-ISSUE.23).
   const [recovering, setRecovering] = useState<{ id: string; name: string } | null>(null);
+  // Rename… (MESH-NAME) on an admin: the member whose name is being changed.
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const hostName = useStore(hostNameStore, (state) => state.hostName);
   // Device joins (C46): the invite sheet, and the join being approved or refused.
   const [inviting, setInviting] = useState(false);
   const [approving, setApproving] = useState<PendingRow | null>(null);
@@ -134,9 +141,7 @@ export function SettingsDevicesView({
           member.kind === 'computer' && member.id !== except && !roster?.revoked.has(member.id),
       )
       .map((member) => ({ id: member.id, name: member.name }));
-  // The roster names this computer in a mesh; outside one it has no other name to go by.
-  const thisName =
-    roster?.members.find((member) => member.id === roster.thisMember)?.name ?? THIS_PC;
+  const thisName = localMachineName(roster, hostName);
   // A computer's failed action, with Dismiss Error and, on an admin, Grant… on its refusal.
   const machineError = (machine: MachineState | undefined) => {
     if (machine === undefined) return null;
@@ -268,6 +273,13 @@ export function SettingsDevicesView({
             name,
           });
         }}
+        onRename={
+          admin && offline !== undefined
+            ? () => {
+                setRenaming({ id: memberId, name });
+              }
+            : undefined
+        }
         onRemove={
           admin
             ? () => {
@@ -360,6 +372,18 @@ export function SettingsDevicesView({
                 />
                 <span className="settings-spacer" />
                 <HomeButton app={app} machineId="local" name={entry.name} />
+                {admin && roster !== null && (
+                  <button
+                    type="button"
+                    className="settings-button"
+                    data-testid="devices-this-pc-rename"
+                    onClick={() => {
+                      setRenaming({ id: roster.thisMember, name: entry.name });
+                    }}
+                  >
+                    {MESH_ADMIN_TEXTS.rename}
+                  </button>
+                )}
               </div>
             </div>
           ) : meshCatalog === null ||
@@ -551,6 +575,27 @@ export function SettingsDevicesView({
           }}
           onCancel={() => {
             setConfirming(null);
+          }}
+        />
+      )}
+      {renaming !== null && roster !== null && (
+        <MeshRenameDialog
+          name={renaming.name}
+          member={renaming.id}
+          roster={roster.members}
+          onRename={async (name) => {
+            setAdminError(null);
+            const refusal = await mesh.adminRequests([
+              { type: 'mesh_rename', member: renaming.id, name },
+            ]);
+            if (refusal === null) {
+              setRenaming(null);
+              return null;
+            }
+            return refusalMessage(refusal, renaming.name, mesh.roster);
+          }}
+          onCancel={() => {
+            setRenaming(null);
           }}
         />
       )}

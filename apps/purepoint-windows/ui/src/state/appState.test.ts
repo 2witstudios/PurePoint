@@ -1139,7 +1139,7 @@ describe('AppState agent signals (WIN-7.7)', () => {
   });
 });
 
-const { buildSidebarTree, selectionFor, sidebarRowPresentation, LOCAL_COMPUTER_NAME } =
+const { buildSidebarTree, selectionFor, sidebarRowPresentation } =
   await import('../model/sidebarOutline');
 const { groupPrimary } = await import('../model/projectGroup');
 
@@ -1265,7 +1265,7 @@ describe('AppState pinned project rows and Local health (#449)', () => {
     const localRow = (health: CheckoutHealth) => {
       const machine = {
         id: 'local',
-        name: LOCAL_COMPUTER_NAME,
+        name: app.localMachineName,
         sshHost: '',
         isLocal: true,
         localHealth: health,
@@ -1295,8 +1295,8 @@ describe('AppState pinned project rows and Local health (#449)', () => {
     app.handleDaemonState({ state: 'failed', kind: 'not_running', message: 'not running' });
     const lost = localRow(app.localDaemonHealth);
     expect(lost.isDimmed).toBe(true);
-    expect(lost.accessibilityLabel).toContain('Windows: Daemon stopped');
-    expect(app.pinnedCheckoutUnavailableReason('C:\\repo')).toBe('Windows: Daemon stopped');
+    expect(lost.accessibilityLabel).toContain('This PC: Daemon stopped');
+    expect(app.pinnedCheckoutUnavailableReason('C:\\repo')).toBe('This PC: Daemon stopped');
     // A restart under way keeps it greyed until the daemon answers.
     app.handleDaemonState({ state: 'starting' });
     expect(app.localDaemonHealth).toEqual({ kind: 'unavailable', reason: 'Daemon stopped' });

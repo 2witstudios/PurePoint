@@ -1820,6 +1820,11 @@ impl Engine {
                 }
             }
             Request::MeshPolicyApply { envelope } => self.apply_policy_locked(&envelope).await?,
+            Request::MeshRename { member, name } => {
+                let envelope = store.rename(&member, &name, now).map_err(mesh_error)?;
+                tracing::info!(%member, %name, "renamed a mesh member");
+                policy_result(envelope, Vec::new())?
+            }
             Request::MeshGrant { grant } => {
                 policy_result(store.grant(grant, now).map_err(mesh_error)?, Vec::new())?
             }

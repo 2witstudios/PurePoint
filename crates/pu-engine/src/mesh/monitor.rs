@@ -67,6 +67,9 @@ struct Inner {
     device_sessions: Vec<MeshDeviceSession>,
     /// The project settings this computer serves (MESH-PROJ.6).
     project_settings: ProjectSettings,
+    /// Every roster member's name, by ID, as last seen: a rename
+    /// (MESH-NAME) is a reset, so clients read the roster again.
+    names: Option<Vec<(String, String)>>,
     subscribers: usize,
     /// When the last subscriber left.
     idle_since: Option<Instant>,
@@ -78,7 +81,7 @@ struct Inner {
 pub enum Change {
     /// One computer's whole entry, changed.
     Entry(Box<MeshMemberState>),
-    /// Computers were dropped: send a fresh snapshot.
+    /// Computers were dropped, or a member renamed: send a fresh snapshot.
     Reset,
     /// The whole pending list, changed.
     Pending(Vec<PendingDevice>),
@@ -207,6 +210,24 @@ impl Monitor {
         dropped
     }
 
+    /// Remember the roster's names; whether a member seen last time is now
+    /// called something else (never on the first look, nor outside a mesh).
+    /// Members joining or leaving are not renames: they have their own frames.
+    fn follow_names(inner: &mut Inner, names: Option<Vec<(String, String)>>) -> bool {
+        let Some(names) = names else {
+            inner.names = None;
+            return false;
+        };
+        let Some(before) = inner.names.replace(names) else {
+            return false;
+        };
+        let now = inner.names.as_deref().unwrap_or_default();
+        before.iter().any(|(id, name)| {
+            now.iter()
+                .any(|(other, renamed)| other == id && renamed != name)
+        })
+    }
+
     /// Subscribe, starting the prober if it isn't running. The snapshot
     /// lists every other roster computer, `null` until probed.
     pub fn subscribe(self: &Arc<Self>, engine: &Arc<Engine>) -> Subscription {
@@ -217,7 +238,8 @@ impl Monitor {
             inner.idle_since = None;
             // Subscribers already open hear of a dropped computer; this one
             // listens only after, and its snapshot is fresh.
-            if Self::follow(&mut inner, roster.as_deref()) {
+            let dropped = Self::follow(&mut inner, roster.as_deref());
+            if Self::follow_names(&mut inner, names(engine)) || dropped {
                 let _ = self.events.send(Change::Reset);
             }
             !std::mem::replace(&mut inner.running, true)
@@ -369,6 +391,18 @@ fn roster(engine: &Engine) -> Option<Vec<(String, bool)>> {
     )
 }
 
+/// Every roster member's ID and name, sorted by ID; `None` outside a mesh.
+fn names(engine: &Engine) -> Option<Vec<(String, String)>> {
+    let policy = engine.mesh_policy()?;
+    let mut names: Vec<(String, String)> = policy
+        .members
+        .iter()
+        .map(|entry| (entry.id.clone(), entry.name.clone()))
+        .collect();
+    names.sort();
+    Some(names)
+}
+
 /// The wait after a round: [`EVERY`] after one that changed something,
 /// else twice the last, up to [`QUIET_EVERY`].
 fn next_every(every: Duration, changed: bool) -> Duration {
@@ -420,7 +454,11 @@ async fn round(monitor: &Arc<Monitor>, engine: &Arc<Engine>) -> bool {
         .rounds
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let roster = roster(engine);
-    let mut changed = Monitor::follow(&mut monitor.lock(), roster.as_deref());
+    let mut changed = {
+        let mut inner = monitor.lock();
+        let dropped = Monitor::follow(&mut inner, roster.as_deref());
+        Monitor::follow_names(&mut inner, names(engine)) || dropped
+    };
     if changed {
         let _ = monitor.events.send(Change::Reset);
     }

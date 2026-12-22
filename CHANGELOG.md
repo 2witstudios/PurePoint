@@ -58,6 +58,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+
+- **Rename a machine.** An admin can rename any machine in the mesh from Settings › Devices or with `pu mesh rename`. Every machine shows the new name, and each app now calls itself by its mesh name too, so a Windows PC no longer shows as "Windows" on itself and as `DESKTOP-…` everywhere else.
+
 ### Fixed
 
 - The iPhone no longer shows a "Browser" row when no browser is open. It lists a browser only while its tab is open on the machine, and never one left behind by a removed worktree. A device allowed only to view agents and terminals can now list a project's open browser tabs, and still can't drive one. That needs this version on the machine too; until then, a view-only iPhone keeps showing a closed browser's row.

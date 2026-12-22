@@ -33,9 +33,11 @@ final class AppState {
     /// computers aren't listed, and their checkout snapshots must not be pruned.
     var meshRosterLoaded = false
     private(set) var localMachineHome: ProjectState?
+    /// This machine's name (MESH-NAME): its roster name in a mesh, else the Mac's own name.
     var localMachineName: String {
         #if os(macOS)
-        Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        MeshNames.localName(
+            roster: meshRoster, fallback: Host.current().localizedName ?? ProcessInfo.processInfo.hostName)
         #else
         "This device"
         #endif

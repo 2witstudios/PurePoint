@@ -129,6 +129,8 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     /// On an admin: revoke a member and re-sign the policy (C20).
     /// On an admin: revoke a member; an admin member takes the paper `recoveryKey` (MESH-ISSUE.23).
     case meshRevoke(member: String, recoveryKey: String? = nil)
+    /// On an admin: give a member a new roster name and re-sign the policy (MESH-NAME).
+    case meshRename(member: String, name: String)
     /// On an admin: enrol the registered SSH machine `machine` into the mesh (MESH-SSH).
     case meshJoinSSH(machine: String)
     /// On an admin: remove exactly one of a member's grants and re-sign (Rev 2.8.4 rulings 16, 19).
@@ -362,6 +364,10 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode("mesh_revoke", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
             try container.encodeIfPresent(recoveryKey, forKey: .key("recovery_key"))
+        case .meshRename(let member, let name):
+            try container.encode("mesh_rename", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+            try container.encode(name, forKey: .key("name"))
         case .meshJoinSSH(let machine):
             try container.encode("mesh_join_ssh", forKey: .key("type"))
             try container.encode(machine, forKey: .key("machine"))

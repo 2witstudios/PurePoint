@@ -430,6 +430,17 @@ export const MESH_ADMIN_TEXTS = {
     '<name> installs the latest release, then restarts its daemon. Its agents stop, and can be resumed once it is back.',
   updateConfirm: 'Update',
   wake: 'Wake',
+  rename: 'Rename…',
+  renameTitle: 'Rename <name>',
+  renameMessage:
+    'Every machine in the mesh shows the new name. Addresses that use the old one stop working.',
+  renameField: 'Name',
+  renameConfirm: 'Rename',
+  nameEmpty: 'Enter a name.',
+  nameSpace: 'A name is one word: no spaces.',
+  nameColon: "A name can't contain “:”.",
+  nameReserved: '“local” always means this machine. Choose another name.',
+  nameTaken: '<name> already has this name.',
   notAdmin: 'Only an admin can change grants or remove members. Ask an admin.',
 } as const;
 

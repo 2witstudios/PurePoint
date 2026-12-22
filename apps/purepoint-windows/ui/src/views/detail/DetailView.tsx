@@ -7,6 +7,7 @@ import { useStore } from 'zustand';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import type { ProjectState } from '../../state/projectState.ts';
 import { useAppState } from '../shell/appContext.ts';
+import { hostNameStore } from '../../services/hostName.ts';
 import { useTitlebarClearance } from '../shell/TitlebarClearance.tsx';
 import { PaneGridView } from '../panegrid/PaneGridView.tsx';
 import { ShowsWorkspaceSidebarToggleContext } from '../panegrid/PaneTabBar.tsx';
@@ -37,13 +38,16 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
   const app = useAppState();
   // Re-render when projects or workspaces change, so a placeholder turns into "not found".
   useStore(app.store, (state) => state.projectRevision);
+  // This PC's name follows its roster entry and host name (MESH-NAME).
+  useStore(app.meshStore, (state) => state.roster);
+  useStore(hostNameStore, (state) => state.hostName);
   const registry = app.registry;
 
   switch (selection.kind) {
     case 'environment': {
       const name = app.machines.find((machine) => machine.machine.id === selection.id)?.machine
         .name;
-      return <ScreenPlaceholder icon="desktopcomputer" title={name ?? 'This machine'} />;
+      return <ScreenPlaceholder icon="desktopcomputer" title={name ?? app.localMachineName} />;
     }
     // Every workspace renders as a grid; a one-pane workspace is a grid of one.
     case 'workspace': {

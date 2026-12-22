@@ -226,6 +226,23 @@ async fn given_a_computer_leaving_the_roster_should_send_a_snapshot_without_it()
     assert!(b.engine.subscribe_mesh().snapshot.is_empty());
 }
 
+/// MESH-NAME: a member renamed in the policy applied here is a fresh
+/// snapshot, so a client reads the roster (and the new name) again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_member_renamed_should_send_a_fresh_snapshot() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let mut subscription = b.engine.subscribe_mesh();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let envelope = a.store.rename(&b.member_id, "studio-pc", now).unwrap();
+    b.engine.apply_mesh_policy(&envelope).await.unwrap();
+    let members = next_snapshot(&mut subscription).await;
+    assert_eq!(members.len(), 1, "{members:?}");
+}
+
 /// MESH-ISSUE.58: with a subscriber held for good and nothing changing,
 /// rounds back off from 30 s, doubling to 15 min; a new subscriber or a
 /// member opening a session to this computer probes at once.

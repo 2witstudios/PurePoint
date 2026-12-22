@@ -714,11 +714,7 @@ impl MeshStore {
         let mut policy = self.current_policy()?.next(now);
         // Names pick a member for `pu mesh revoke <name>`, so one name is
         // one member.
-        if let Some(holder) = policy
-            .members
-            .iter()
-            .find(|m| m.name == request.name && m.id != request.member_id)
-        {
+        if let Some(holder) = name_holder(&policy, &request.name, &request.member_id) {
             return Err(MeshError::Request(format!(
                 "the name {:?} is taken by {}: join with another name",
                 request.name, holder.id
@@ -975,6 +971,41 @@ impl MeshStore {
         policy.hub = hub;
         policy.hub_addresses = addresses;
         self.publish(&policy)
+    }
+
+    /// `pu mesh rename` on an admin (MESH-NAME.1): the next policy with
+    /// `member`'s (an ID, or a name one member alone has) roster name set
+    /// to `name`, applied here. The name follows the join rules and is one
+    /// member's: no other entry may hold it, in any case. Nothing else in
+    /// the policy changes; the same name answers the current policy, not
+    /// re-signed.
+    pub fn rename(&self, member: &str, name: &str, now: i64) -> Result<Envelope, MeshError> {
+        let name = name.trim();
+        super::join::check_member_name(name)?;
+        let _lock = self.lock()?;
+        let current = self.current_policy()?;
+        let entry = current.resolve_member(member, "rename")?;
+        let id = entry.id.clone();
+        if entry.name == name {
+            return self
+                .envelope()?
+                .ok_or_else(|| MeshError::Policy("this machine has no mesh policy".into()));
+        }
+        if let Some(holder) = name_holder(&current, name, &id) {
+            return Err(MeshError::Request(format!(
+                "the name {name:?} is taken by {} ({})",
+                holder.name, holder.id
+            )));
+        }
+        let mut policy = current.next(now);
+        for entry in &mut policy.members {
+            if entry.id == id {
+                entry.name = name.to_string();
+            }
+        }
+        let envelope = self.publish(&policy)?;
+        self.audit(now, &format!("rename member={id} name={name}"));
+        Ok(envelope)
     }
 
     /// `pu mesh grant` on an admin.
@@ -1391,6 +1422,15 @@ mod dpapi {
             )
         })
     }
+}
+
+/// The member other than `member_id` that already holds `name`, in any
+/// case: one name is one member, for joins and renames alike (MESH-NAME).
+fn name_holder<'a>(policy: &'a Policy, name: &str, member_id: &str) -> Option<&'a RosterEntry> {
+    policy
+        .members
+        .iter()
+        .find(|m| m.id != member_id && m.name.eq_ignore_ascii_case(name))
 }
 
 /// Whether `entry` revokes a member of `policy`'s admin set.

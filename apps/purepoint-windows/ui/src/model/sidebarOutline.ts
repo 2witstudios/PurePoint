@@ -45,6 +45,7 @@ import {
   machineLocation,
   unreachableReason,
 } from './projectGroup.ts';
+import { THIS_PC } from './meshName.ts';
 
 /** Workspaces by project key id (`registry.workspacesByProject`). */
 export type WorkspacesByProject = Readonly<Record<string, readonly Workspace[] | undefined>>;
@@ -177,25 +178,21 @@ export function makeSidebarRenderState(
 
 // MARK: - Tree
 
-/** The name this computer goes by in the tree when no local machine snapshot names it. */
-const THIS_COMPUTER = 'This machine';
-
-/** The name this computer's machine row and Local checkouts go by on Windows. */
-export const LOCAL_COMPUTER_NAME = 'Windows';
-
 /**
  * Every checkout the sidebar shows, where it lives: local projects, then each computer's. The
- * local ones take the local machine snapshot's location when there is one, else `localHealth`.
+ * local ones take the local machine snapshot's location when there is one, else this PC's
+ * `localName` (`AppState.localMachineName`, MESH-NAME) and `localHealth`.
  */
 export function projectCheckouts(
   projects: readonly ProjectSnapshot[],
   machines: readonly MachineSnapshot[],
   localHealth?: CheckoutHealth,
+  localName: string = THIS_PC,
 ): ProjectCheckout[] {
   const localMachine = machines.find((machine) => machine.isLocal === true);
   const local =
     localMachine === undefined
-      ? localLocation(THIS_COMPUTER, localHealth)
+      ? localLocation(localName, localHealth)
       : machineLocation(localMachine);
   return [
     ...projects.map((project) => ({ project, location: local })),
@@ -212,8 +209,9 @@ export function sidebarProjectGroups(
   machines: readonly MachineSnapshot[],
   order: readonly string[] = [],
   localHealth?: CheckoutHealth,
+  localName?: string,
 ): ProjectGroup[] {
-  return groupProjects(projectCheckouts(projects, machines, localHealth), order);
+  return groupProjects(projectCheckouts(projects, machines, localHealth, localName), order);
 }
 
 /**

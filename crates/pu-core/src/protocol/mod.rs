@@ -918,6 +918,13 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         recovery_key: Option<String>,
     },
+    /// On an admin: give a member (by ID or name) a new roster name and
+    /// re-sign (MESH-NAME.1). The name follows the join rules and no other
+    /// member holds it, in any case. Answered by `MeshPolicyResult`.
+    MeshRename {
+        member: String,
+        name: String,
+    },
     /// Take the mesh root and recovery key from the paper key; this computer
     /// keeps the root and joins the admin set (MESH-ISSUE.23).
     MeshRecover {
