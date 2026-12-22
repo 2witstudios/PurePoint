@@ -381,6 +381,8 @@ nonisolated enum MeshProbe {
         let kind: Kind
         var title: String? = nil
         var message: String? = nil
+        /// The refusal's code, when one made it offline.
+        var code: String? = nil
         let retry: Next
     }
 
@@ -423,7 +425,8 @@ nonisolated enum MeshProbe {
             // An online row keeps a connected computer as it is; one never connected shows the words
             // rather than Connecting… for good.
             if shown.offline || previous != .connected {
-                return Verdict(kind: .offline, title: shown.title, message: shown.message, retry: Next(shown.retry))
+                return Verdict(
+                    kind: .offline, title: shown.title, message: shown.message, code: code, retry: Next(shown.retry))
             }
             return Verdict(kind: .keep, retry: Next(shown.retry))
         case .local(let running):

@@ -52,13 +52,10 @@ extension AppState {
         }
         #else
         return machines.map { machine in
-            let status = MachinesPage.status(machine.state)
+            let status = MachinesPage.status(machine.machine, machine.state)
             return MachineItem(
                 id: machine.machine.meshMemberId, name: machine.machine.name, isThis: false, status: status,
-                line: status.label, help: machine.state.offlineDescription.map {
-                    MachinesPage.Help(title: (machine.state.offlineStatus ?? status.label) + ".", text: $0)
-                },
-                machine: machine)
+                line: status.label, help: MachinesPage.help(machine.machine, machine.state), machine: machine)
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         #endif

@@ -116,7 +116,7 @@ actor MeshMachineConnection {
                 report(.connected(DaemonProtocol.supportsRemote(version) ? .running : .incompatible(version)))
             }
         case .offline:
-            report(.offline(verdict.message ?? "", title: verdict.title))
+            report(.offline(verdict.message ?? "", title: verdict.title, code: verdict.code))
         case .keep, .strike:
             break
         }

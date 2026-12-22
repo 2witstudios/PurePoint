@@ -14,20 +14,20 @@ nonisolated enum MachineConnectionState: Equatable, Sendable {
     case waitingForNetwork
     case connected(DaemonAvailability)
     /// The last probe failed, or the connection dropped, and why. A refusal carries the C43
-    /// table's title too ("Can't reach studio"), which its row shows in place of "Offline".
-    case offline(String, title: String? = nil)
+    /// table's title too ("Can't reach studio"), which its row shows in place of "Offline", and its code.
+    case offline(String, title: String? = nil, code: String? = nil)
 
     var isDaemonRunning: Bool { self == .connected(.running) }
 
     /// The row's short status while offline: the mesh table's title, else "Offline".
     var offlineStatus: String? {
-        guard case .offline(_, let title) = self else { return nil }
+        guard case .offline(_, let title, _) = self else { return nil }
         return title ?? "Offline"
     }
 
     /// Why the machine is offline, for its row; nil with no reason to show.
     var offlineDescription: String? {
-        guard case .offline(let detail, _) = self else { return nil }
+        guard case .offline(let detail, _, _) = self else { return nil }
         return detail.isEmpty ? nil : detail
     }
 }
@@ -143,7 +143,7 @@ actor MachineConnection {
                 report(.connected(DaemonProtocol.supportsRemote(version) ? .running : .incompatible(version)))
             }
         case .offline:
-            report(.offline(verdict.message ?? "", title: verdict.title))
+            report(.offline(verdict.message ?? "", title: verdict.title, code: verdict.code))
         case .keep, .strike:
             // Busy, the hub link down while direct routes work, or a miss short of the limit: the
             // last report stands.

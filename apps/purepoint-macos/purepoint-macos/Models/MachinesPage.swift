@@ -500,15 +500,49 @@ nonisolated enum MachinesPage {
 #if os(iOS)
 nonisolated extension MachinesPage {
     /// The iPad's own connection to a machine, which is all it knows of one.
-    static func status(_ state: MachineConnectionState) -> Status {
+    static func status(_ machine: Machine, _ state: MachineConnectionState) -> Status {
         switch state {
         case .connected(.running): Status(label: "Connected", tone: .ok)
         case .connected(.incompatible): Status(label: "Needs an update", tone: .warn)
         case .connecting: Status(label: "Connecting…", tone: .off)
         case .waitingForNetwork: Status(label: "Waiting for a network", tone: .off)
         case .disconnected: Status(label: "Disconnected", tone: .off)
-        case .offline: Status(label: "Can't reach", tone: .error)
+        case .offline(_, title: MeshMachineConnection.noSession, _):
+            Status(label: MeshMachineConnection.noSession, tone: .error)
+        case .offline(let detail, _, let code):
+            status(row(machine, refusal: code, message: detail), disconnected: false)
         }
+    }
+
+    /// Why the machine isn't working from here, in a Mac's words; nil unless it is offline.
+    static func help(_ machine: Machine, _ state: MachineConnectionState) -> Help? {
+        guard case .offline(let detail, let title, let code) = state else { return nil }
+        // The iPad's own way into the mesh failed, which says nothing about the machine.
+        if title == MeshMachineConnection.noSession {
+            return Help(title: MeshMachineConnection.noSession + ".", text: detail)
+        }
+        let row = row(machine, refusal: code, message: detail)
+        guard let help = help(row) else { return nil }
+        // The probe's message says whose certificate expired; the code alone doesn't.
+        return row.state == .expired ? Help(title: help.title, text: detail, steps: help.steps) : help
+    }
+
+    /// The row a Mac would have for it: the daemon there names a refusal's state the same way
+    /// (`pu_core::mesh::reach`). No code is no answer.
+    private static func row(_ machine: Machine, refusal code: String?, message: String) -> MeshDeviceCatalog.ComputerRow {
+        let state: MeshDeviceCatalog.State = switch code {
+        case nil, "PEER_UNREACHABLE"?: .unreachable
+        case "not_granted"?: .notGranted
+        case "REVOKED"?: .revoked
+        case "PEER_IDENTITY"?: .identity
+        case "PEER_VERSION"?: .version
+        case "CERT_EXPIRED"?: .expired
+        case "NOT_IN_ROSTER"?: .notListed
+        default: .error
+        }
+        return MeshDeviceCatalog.ComputerRow(
+            id: machine.meshMemberId, memberId: machine.meshMemberId, name: machine.name, source: .mesh, admin: false,
+            certNotAfter: nil, state: state, error: code.map { .init(code: $0, message: message) })
     }
 }
 #endif
