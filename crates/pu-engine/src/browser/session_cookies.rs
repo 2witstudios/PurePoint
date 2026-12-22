@@ -13,8 +13,8 @@
 //! killed rather than closed does not bring back an older session.
 //!
 //! Around a sign-in the persistent cookies go the same way ([`Kept::All`]). Chromium writes
-//! those only every ~30 s and as it exits, and Windows CI saw one lost although Chromium
-//! had closed in time. They are in the file only until the next browser has started.
+//! those only every ~30 s and as it exits, and Windows CI saw one lost across a hand-over.
+//! They are in the file only until the next browser has started.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

@@ -708,7 +708,7 @@ enum Exit {
 fn track_exit(child: &platform::Child) -> bool {
     #[cfg(windows)]
     if let Err(error) = child.remember_processes() {
-        tracing::debug!(%error, "could not track browser shutdown; stopping it instead");
+        tracing::warn!(%error, "could not track browser shutdown; stopping it instead");
         return false;
     }
     #[cfg(not(windows))]
@@ -2910,6 +2910,106 @@ mod tests {
         let saved = std::fs::read(dir.path().join(session_cookies::FILE)).unwrap();
         let saved: Value = serde_json::from_slice(&saved).unwrap();
         assert_eq!(saved[0]["value"], "signed-in");
+    }
+
+    /// A browser that answers every command, `Browser.close` too, and goes on running.
+    #[cfg(unix)]
+    async fn stubborn(shared: &Shared, profile: &Path, sign_in: Option<&str>) -> Arc<Instance> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (out, commands) = tokio::io::duplex(64 * 1024);
+        let (mut answers, input) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let mut commands = tokio::io::BufReader::new(commands);
+            loop {
+                let mut command = Vec::new();
+                if commands.read_until(0, &mut command).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                command.pop();
+                let command: Value = serde_json::from_slice(&command).unwrap();
+                let reply = json!({ "id": command["id"], "result": { "cookies": [] } });
+                if answers
+                    .write_all(format!("{reply}\0").as_bytes())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let running = platform::spawn(Path::new("/bin/sleep"), &["60".into()], None, false);
+        let mut browser = sign_in_window(shared, Cdp::start(input, out), profile.into());
+        let instance = Arc::get_mut(&mut browser).unwrap();
+        instance.child = std::sync::Mutex::new(Some(running.await.unwrap().child));
+        instance.graceful_exit = Duration::from_millis(50);
+        instance.sign_in = sign_in.map(str::to_string);
+        browser
+    }
+
+    #[cfg(unix)]
+    fn sign_in_op(url: Option<&str>) -> BrowserOp {
+        BrowserOp::SignIn {
+            tab_id: None,
+            url: url.map(str::to_string),
+            done: url.is_none(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_window_that_ignores_being_closed_should_tell_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = BrowserManager::new(None);
+        let shared = &manager.shared;
+        let window = stubborn(shared, dir.path(), Some("/a")).await;
+        *shared.browser.lock().await = Some(window);
+        shared.set_signing_in(Some("/a"));
+        let done = manager.handle("/a", sign_in_op(None), Caller::Viewer).await;
+        assert!(
+            matches!(&done, Response::Error { code, .. } if code == "BROWSER_SIGN_IN_NOT_KEPT"),
+            "{done:?}"
+        );
+    }
+
+    // Nobody was told as it closed, so the next Done is, once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_window_closed_by_hand_that_has_to_be_killed_should_tell_the_next_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = BrowserManager::new(None);
+        let shared = &manager.shared;
+        let window = stubborn(shared, dir.path(), Some("/a")).await;
+        *shared.browser.lock().await = Some(window.clone());
+        shared.set_signing_in(Some("/a"));
+        shared.end_sign_in(&window).await;
+        let done = manager.handle("/a", sign_in_op(None), Caller::Viewer).await;
+        assert!(
+            matches!(&done, Response::Error { code, .. } if code == "BROWSER_SIGN_IN_NOT_KEPT"),
+            "{done:?}"
+        );
+        let again = manager.handle("/a", sign_in_op(None), Caller::Viewer).await;
+        assert!(matches!(again, Response::Ok), "{again:?}");
+    }
+
+    // The headless browser, killed as a sign-in starts. No window opens after it here, so
+    // the sign-in ends at once and says it itself.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_headless_browser_killed_as_a_sign_in_starts_should_say_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = BrowserManager::new(Some(dir.path().into()))
+            .with_windowless_sign_in()
+            .with_executable("/nowhere/chromium".into());
+        let shared = &manager.shared;
+        let headless = stubborn(shared, dir.path(), None).await;
+        *shared.browser.lock().await = Some(headless);
+        let sign_in = sign_in_op(Some("https://a.test/"));
+        let started = manager.handle("/a", sign_in, Caller::Viewer).await;
+        assert!(
+            matches!(&started, Response::Error { message, .. }
+                if message.contains("may ask to sign in again")),
+            "{started:?}"
+        );
     }
 
     // A window closed by hand did not exit in time, and lost the tabs. It has exited by the
