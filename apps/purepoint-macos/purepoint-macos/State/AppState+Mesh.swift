@@ -131,7 +131,7 @@ extension AppState {
         guard meshRoster.isAdmin, let refusal = MeshRefusals.find(in: message),
             let grant = MeshGrants.draft(code: refusal.code, detail: refusal.detail, thisMember: meshRoster.thisMember)
         else { return nil }
-        let words = MeshGrants.Text.draft(grant, name: MeshMachines.name(memberId: grant.to) ?? grant.to)
+        let words = MeshGrants.Text.draft(grant, name: MeshNames.name(memberId: grant.to) ?? grant.to)
         return .init(grant: grant, title: words.title, message: words.message)
     }
 

@@ -17,7 +17,7 @@ Tell the person on their iPhone or iPad when an agent needs them, even when Pure
 ```
 iPhone/iPad ──APNs token──► relay /v1/register ──ticket──► app
      app ──push_register (ticket, preview key, kinds)──► each machine's daemon
-         (iPad: over its daemon connection; iPhone: through its paired machine's bridge)
+         (iPad: over its daemon connection; iPhone: over its mesh device session)
 daemon ──signal change──► event ──sealed preview──► relay /v1/send ──► APNs ──► device
                                                 └─ or, with sender: direct ──► APNs
 ```
@@ -60,7 +60,7 @@ daemon ──signal change──► event ──sealed preview──► relay /v
 
 ### Apps
 
-- REQ-PUSH-012: Given push on in the app (the default in builds that name a relay), should ask for notification permission, get an APNs token, get a ticket from the relay named in the build's `PPPushRelayURL`, and register with every machine whose daemon speaks protocol 22 or later. The iPad registers over each daemon connection. The iPhone registers through its paired machine's bridge (`push.register`), which fans out to that machine's machines.
+- REQ-PUSH-012: Given push on in the app (the default in builds that name a relay), should ask for notification permission, get an APNs token, get a ticket from the relay named in the build's `PPPushRelayURL`, and register with every machine whose daemon speaks protocol 22 or later. The iPad registers over each daemon connection. The iPhone registers, as `phone-<its member ID>`, with every machine in its mesh whose grants include push, through its open device session.
 - REQ-PUSH-013: Given push turned off, or the iPhone revoked on its machine, should unregister the device from every machine, including machines that were offline at the time.
 - REQ-PUSH-014: Given a tap, should connect the machine named by the host tag if needed and open the agent.
 - REQ-PUSH-015: Given a machine that pushes to this device, should not also post local notifications for it (iPad). Given a push while the app is open, should show it unless that agent is on screen.
@@ -86,5 +86,5 @@ App settings are kept in `UserDefaults`: `PP_push_enabled`, `PP_push_question`, 
 - Rust: event selection, dedup and gone handling (`crates/pu-engine/src/push/`); the `pp1` seal against the shared vector `seal_vector.txt`; the direct sender against a relay-issued ticket and a loopback HTTP/2 server.
 - Relay: `npm test` in `services/push-relay` (mocked APNs).
 - Swift: `apps/shared/Notifications/check-push.sh` opens the daemon's vector with CryptoKit and typechecks the extension. `PushPayloadTests` covers routing, previews and config.
-- iPhone bridge: `apps/purepoint-mobile/bridge/push.test.js`.
+- iPhone: `PhonePushTests` covers the registration and who is told.
 - On-device proof (locked and terminated iPhone and iPad, tap to open, revoke stops pushes) is the owner's.

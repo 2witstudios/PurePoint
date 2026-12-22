@@ -1,8 +1,7 @@
 import Foundation
 
 // Browser types shared by the Mac and iPad app and the iPhone app. The wire shapes are
-// the daemon's (`crates/pu-core/src/protocol/browser.rs`): the iPhone's bridge relays the
-// daemon's tab object and input events unchanged.
+// the daemon's (`crates/pu-core/src/protocol/browser.rs`).
 
 /// One tab as the daemon reports it.
 nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {

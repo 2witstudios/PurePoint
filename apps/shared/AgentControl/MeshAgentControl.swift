@@ -1,48 +1,28 @@
 import Combine
 import Foundation
 
-// A `pu-device/1` session drives an `AgentControlModel` (C45, MESH-PHONE), each part used only where
-// the computer's `device_hello.features` names it. The iPhone and the iPad wire it the same way.
+// A `pu-device/2` session drives an `AgentControlModel` (C2.1): every machine in the mesh through the
+// one the session is open to. The iPhone and the iPad wire it the same way.
 
 /// The session as anything beside the agent model sees it (the iPhone's push registration).
 struct DeviceSessionLink {
-    /// Names the session apart from every other: `mesh:<mesh>/<computer>`.
+    /// The mesh it reaches (`MeshDeviceConnection.host`).
     let host: String
-    /// The computer's member ID.
-    let computer: String
-    /// This device's member ID, the `clientId` of every request it sends.
-    let memberID: String
-    let features: Set<String>
-    let request: AgentControlModel.Request
+    let service: any AgentService
 }
 
 extension MeshDeviceConnection {
     /// Each session this connection opens becomes `agentControl`'s transport and is handed to
     /// `opened`. Every open and end is a new transport for the model, which drops any answer
-    /// or failure that arrives for work started under an earlier one: switching computers never
-    /// shows the last one's.
-    func drive(_ agentControl: AgentControlModel, opened: @escaping (DeviceSessionLink) -> Void,
+    /// or failure that arrives for work started under an earlier one.
+    func drive(_ agentControl: AgentControlModel, roster: MachineRoster, opened: @escaping (DeviceSessionLink) -> Void,
                ended: @escaping () -> Void) {
-        onOpen = { [weak self] channel, host, features in
-            channel.onEvent = { bytes in
-                // `permissions`, terminal and browser events.
-                guard let envelope = try? JSONDecoder().decode(WireEnvelope.self, from: bytes),
-                      envelope.type == "permissions" || envelope.type.hasPrefix("terminal.") || envelope.type.hasPrefix("browser.")
-                else { return }
-                agentControl.receive(envelope)
-            }
-            let request: AgentControlModel.Request = { [weak channel] op, fields in
-                guard let channel, channel.isOpen else {
-                    throw AgentControlFailure(message: "The session to this machine ended. Open it again from Devices.")
-                }
-                let seconds = Double(MobileRPCTiming.timeoutNanoseconds(for: op)) / 1_000_000_000
-                let data = try await channel.request(op, fields: fields, timeout: seconds)
-                return try JSONDecoder().decode(JSONValue.self, from: data)
-            }
-            agentControl.transport(host: host, connected: true, features: features, request: request)
-            opened(DeviceSessionLink(host: host, computer: self?.computer?.id ?? "", memberID: channel.memberID,
-                                     features: features, request: request))
+        onOpen = { session, host in
+            let service = DeviceMachines(sessionMachine: session.hello.machine, roster: roster) { session.client(for: $0) }
+            agentControl.transport(host: host, connected: true, service: service)
+            opened(DeviceSessionLink(host: host, service: service))
         }
+        onGrants = { agentControl.grantsChanged($0) }
         onEnd = { host in
             agentControl.transport(host: host, connected: false)
             ended()
@@ -58,15 +38,17 @@ extension AgentControlModel {
     }
 }
 
-/// This device's mesh, on the iPhone and the iPad alike: its membership, and one `pu-device/1`
-/// session at a time to a computer in it, driving the mesh's agent model.
+/// This device's mesh, on the iPhone and the iPad alike: its membership, and one `pu-device/2`
+/// session at a time to a machine in it, driving the mesh's agent model.
 @MainActor final class DeviceMesh: ObservableObject {
     let membership: MeshMembershipModel
     let connection: MeshDeviceConnection
     let agentControl: AgentControlModel
     /// The open session, for what else uses it (the iPhone's push registration).
     @Published private(set) var session: DeviceSessionLink?
+    private let roster: MachineRoster
     private var forward: AnyCancellable?
+    private var members: AnyCancellable?
 
     /// Nil arguments are the device's own (tests give theirs).
     init(membership: MeshMembershipModel? = nil, agentControl: AgentControlModel? = nil) {
@@ -74,12 +56,26 @@ extension AgentControlModel {
         let agentControl = agentControl ?? AgentControlModel.forMesh()
         self.membership = membership
         self.agentControl = agentControl
+        let roster = MachineRoster(Self.machines(membership.membership))
+        self.roster = roster
         connection = MeshDeviceConnection(membership: membership)
         connection.drive(
-            agentControl, opened: { [weak self] link in self?.session = link },
+            agentControl, roster: roster, opened: { [weak self] link in self?.session = link },
             ended: { [weak self] in self?.session = nil })
         // Screens that show the open computer follow the connection through the mesh.
         forward = connection.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        members = membership.$membership.dropFirst().sink { next in
+            let before = roster.machines
+            roster.machines = Self.machines(next)
+            Task { @MainActor in
+                // Out of the mesh, nothing seen of its machines stays here.
+                if next == nil { agentControl.revokeAccess() } else if roster.machines != before { await agentControl.refresh() }
+            }
+        }
+    }
+
+    private static func machines(_ membership: MeshMembership?) -> [MachineRoster.Machine] {
+        (membership?.computers ?? []).map { .init(id: $0.id, name: $0.name) }
     }
 
     func setForeground(_ active: Bool) {

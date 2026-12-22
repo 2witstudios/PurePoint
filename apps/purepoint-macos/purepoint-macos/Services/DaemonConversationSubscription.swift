@@ -26,9 +26,9 @@ actor DaemonConversationSubscription {
     /// apply to it, in order, with the revision after the last one.
     /// `onUnavailable` reports why the conversation cannot be followed.
     func start(
-        onSnapshot: @escaping @MainActor (ConversationSnapshot) -> Void,
-        onEvents: @escaping @MainActor ([ConversationEvent], Int) -> Void,
-        onUnavailable: @escaping @MainActor (String) -> Void
+        onSnapshot: @escaping @MainActor @Sendable (ConversationSnapshot) -> Void,
+        onEvents: @escaping @MainActor @Sendable ([ConversationEvent], Int) -> Void,
+        onUnavailable: @escaping @MainActor @Sendable (String) -> Void
     ) async {
         let coalescer = ConversationEventCoalescer { events, revision in
             await onEvents(events, revision)
@@ -66,7 +66,7 @@ actor DaemonConversationSubscription {
     }
 
     private func run(
-        onSnapshot: @escaping @MainActor (ConversationSnapshot) -> Void,
+        onSnapshot: @escaping @MainActor @Sendable (ConversationSnapshot) -> Void,
         coalescer: ConversationEventCoalescer
     ) async throws {
         let (conn, reader) = try await client.connect()
@@ -85,7 +85,8 @@ actor DaemonConversationSubscription {
                 case .conversationUpdate(_, let revision, let event):
                     await coalescer.add(event, revision: revision)
                 case .error(let code, let message, _):
-                    if code == "BUSY" { throw DaemonClientError.busy }
+                    // At its limit, not answering for now, or the session between two machines ended: try again.
+                    if MeshErrors.passingCodes.contains(code) { throw DaemonClientError.busy }
                     throw ConversationSubscriptionError.refused(message)
                 default:
                     break

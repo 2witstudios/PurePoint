@@ -241,7 +241,7 @@ nonisolated struct MeshJoinBundle: Equatable, Sendable {
     let policyEnvelope: Data
 }
 
-/// A checked approval: what the device stores in its Keychain and opens `pu-device/1` with.
+/// A checked approval: what the device stores in its Keychain and opens `pu-device/2` with.
 nonisolated struct MeshEnrollment: Equatable, Sendable {
     let meshID: String
     let memberID: String

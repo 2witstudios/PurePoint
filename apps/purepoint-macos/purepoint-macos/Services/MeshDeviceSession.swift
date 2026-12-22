@@ -3,11 +3,12 @@ import Foundation
 import Network
 import Security
 
-// The device's side of C45 `pu-device/1` over Network.framework (MESH-PHONE; #585, ruling 20): its
-// keys in the keychain under either Secure Enclave outcome, C47's race over the computer's routes
-// with the device's certificate and its own check of the computer's, B2's `device_proof`, the
-// upgrade to the bridge's v1 WebSocket and `device_hello`. The wire's pure parts are in
-// Models/MeshDeviceWire.swift. The iPhone and the iPad both compile this.
+// The device's side of `pu-device/2` (C1, C45) over Network.framework: its keys in the keychain
+// under either Secure Enclave outcome, C47's race over the machine's routes with the device's
+// certificate and its own check of the machine's, B2's `device_proof`, the MACH-013 mux
+// (DeviceMux.swift) and `DeviceHello`. Past that the session is the daemon's own protocol: a
+// `DaemonClient` for the machine at its other end, or for any other through it. The iPhone and the
+// iPad both compile this.
 
 // MARK: - The keychain
 
@@ -145,36 +146,38 @@ extension MeshDeviceKeychain: MeshDeviceKeyStore {}
 
 // MARK: - The dial
 
-/// Opens `pu-device/1` sessions to one computer at a time (C45).
+/// Opens `pu-device/2` sessions to one machine at a time (C1).
 nonisolated struct MeshDeviceDialer: Sendable {
+    static let alpn = "pu-device/2"
     var timing = MeshRaceTiming()
-    /// From the handshake to `device_hello`: the computer's 5 s hand-off (ruling 24) and margin.
+    /// From the TLS handshake to the machine's answer to `DeviceHello`.
     var helloTimeout: Double = 15
 
     enum Failure: Error, Equatable {
+        case notInMesh
         case route(MeshRouteFailure)
-        /// Ruling 24: the computer's bridge didn't take the session in time. Try again later.
-        case busy
-        case refused(status: Int)
-        case upgrade(MeshDeviceUpgrade.Failure)
-        case frames(MeshWebSocketReader.Failure)
-        case hello(MeshDeviceHello.Failure)
+        /// The daemon refused the session or its hello, by code (`REVOKED`, `PROTOCOL_MISMATCH`, …).
+        case refused(code: String, message: String)
+        /// The stream isn't the daemon's mux, or broke its framing.
+        case mux(MuxError)
+        /// The hello names another device, mesh or machine than this session's certificates.
+        case hello(String)
         /// B2 couldn't read the session's exporter.
         case exporter
         case closed
         case timedOut
-        /// The connection failed after the handshake: under TLS 1.3 a computer that refuses the
+        /// The connection failed after the handshake: under TLS 1.3 a machine that refuses the
         /// device's certificate says so only then.
         case connection(String)
     }
 
     /// A session to `computer` over the first of its routes to complete the handshake (C47),
-    /// up to its `device_hello`.
+    /// up to its `DeviceHello`.
     func open(computer: String, direct: [String], hub: [String], preferredRoute: String? = nil,
               trust: MeshDeviceTrust, credentials: MeshDeviceCredentials, now: Int64) async throws -> MeshDeviceSession {
         let direct = MeshRoute.parse(direct), hub = MeshRoute.parse(hub)
         guard !direct.isEmpty || !hub.isEmpty else { throw Failure.route(.noRoute) }
-        let race = MeshRouteRace(timing: timing, alpn: MeshDeviceUpgrade.alpn, onFatalAlert: .notOffered) {
+        let race = MeshRouteRace(timing: timing, alpn: Self.alpn, onFatalAlert: .notOffered) {
             parameters(computer: computer, trust: trust, credentials: credentials, now: now, refused: $0)
         }
         let won: MeshRouteRace.Won
@@ -188,8 +191,9 @@ nonisolated struct MeshDeviceDialer: Sendable {
         defer { timer.cancel() }
         do {
             return try await withTaskCancellationHandler {
-                try await Self.upgrade(bytes, computer: computer, trust: trust, credentials: credentials,
-                                       route: won.route.address)
+                try await Self.prove(bytes, credentials: credentials)
+                return try await MeshDeviceSession.start(
+                    DeviceMux.start(bytes), machine: computer, trust: trust, route: won.route.address)
             } onCancel: {
                 bytes.cancel()
             }
@@ -199,11 +203,11 @@ nonisolated struct MeshDeviceDialer: Sendable {
             // with whatever the transport says; the caller asked for a cancellation, not a failure.
             if Task.isCancelled { throw CancellationError() }
             if timer.fired { throw Failure.timedOut }
-            throw error as? Failure ?? Failure.connection(String(describing: error))
+            throw Self.failure(error)
         }
     }
 
-    /// The TLS options for one candidate (C45): TLS 1.3 only, ALPN exactly `pu-device/1`, SNI
+    /// The TLS options for one candidate (C45): TLS 1.3 only, ALPN exactly `pu-device/2`, SNI
     /// `<computer>.mesh.pu` (the hub splices by it), the device's certificate, no resumption or
     /// tickets, and the computer checked against the pinned root and the cached policy only.
     func parameters(computer: String, trust: MeshDeviceTrust, credentials: MeshDeviceCredentials, now: Int64,
@@ -212,7 +216,7 @@ nonisolated struct MeshDeviceDialer: Sendable {
         let options = tls.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
         sec_protocol_options_set_max_tls_protocol_version(options, .TLSv13)
-        sec_protocol_options_add_tls_application_protocol(options, MeshDeviceUpgrade.alpn)
+        sec_protocol_options_add_tls_application_protocol(options, Self.alpn)
         sec_protocol_options_set_tls_server_name(options, "\(computer).mesh.pu")
         sec_protocol_options_set_tls_tickets_enabled(options, false)
         sec_protocol_options_set_tls_resumption_enabled(options, false)
@@ -234,147 +238,118 @@ nonisolated struct MeshDeviceDialer: Sendable {
         return NWParameters(tls: tls, tcp: tcp)
     }
 
-    /// B2's proof, the upgrade and the hello, on a connection whose handshake completed.
-    private static func upgrade(_ bytes: MeshByteConnection, computer: String, trust: MeshDeviceTrust,
-                                credentials: MeshDeviceCredentials, route: String) async throws -> MeshDeviceSession {
-        if let proofKey = credentials.proofKey {
-            guard let exporter = bytes.exporter(label: MeshDeviceProof.exporterLabel, length: MeshDeviceProof.exporterLength)
-            else { throw Failure.exporter }
-            try await bytes.send(MeshDeviceProof.line(exporter: exporter, key: proofKey))
-        }
-        let key = MeshDeviceUpgrade.key(randomBytes(16))
-        try await bytes.send(MeshDeviceUpgrade.request(host: "\(computer).mesh.pu", memberID: trust.memberID, key: key))
-        var head = Data()
-        var outcome: MeshDeviceUpgrade.Outcome?
-        while outcome == nil {
-            guard let chunk = try await bytes.receive() else { throw Failure.closed }
-            head += chunk
-            do { outcome = try MeshDeviceUpgrade.parse(head, key: key) } catch let failure as MeshDeviceUpgrade.Failure {
-                throw Failure.upgrade(failure)
-            }
-        }
-        switch outcome {
-        case .busy: throw Failure.busy
-        case let .refused(status): throw Failure.refused(status: status)
-        case let .upgraded(rest)?:
-            let session = MeshDeviceSession(bytes: bytes, route: route)
-            guard let first = try await session.receive(seed: rest) else { throw Failure.closed }
-            do { session.hello = try MeshDeviceHello.parse(first, trust: trust, computer: computer) } catch let failure as MeshDeviceHello.Failure {
-                throw Failure.hello(failure)
-            }
-            session.policyNotice = MeshPolicyNotice(ours: trust.policy, theirs: session.hello.policy)
-            return session
-        case nil: throw Failure.closed
+    /// B2's proof, on a connection whose handshake completed.
+    private static func prove(_ bytes: MeshByteConnection, credentials: MeshDeviceCredentials) async throws {
+        guard let proofKey = credentials.proofKey else { return }
+        guard let exporter = bytes.exporter(label: MeshDeviceProof.exporterLabel, length: MeshDeviceProof.exporterLength)
+        else { throw Failure.exporter }
+        try await bytes.send(MeshDeviceProof.line(exporter: exporter, key: proofKey))
+    }
+
+    private static func failure(_ error: Error) -> Failure {
+        switch error {
+        case let error as Failure: error
+        case let error as MuxError: .mux(error)
+        case DaemonClientError.eof: .closed
+        default: .connection(String(describing: error))
         }
     }
 }
 
-/// An open `pu-device/1` session after its `device_hello`: the bridge's v1 wire as text messages.
-/// One reader at a time; sends may come from anywhere.
-nonisolated final class MeshDeviceSession: @unchecked Sendable {
-    private let bytes: any MeshByteStream
-    private let lock = NSLock()
-    private var reader = MeshWebSocketReader()
-    /// Events a read completed beyond the one returned.
-    private var pending: [MeshWebSocketReader.Event] = []
-    private var closed = false
-    /// The bridge's hello, checked against the TLS peer and this device.
-    fileprivate(set) var hello = MeshDeviceHello(features: [], policy: MeshPolicyRank(adminEpoch: 0, version: 0))
+/// An open `pu-device/2` session after its `DeviceHello`: a daemon client for each machine.
+nonisolated final class MeshDeviceSession: Sendable {
+    let mux: DeviceMux
+    /// The machine's hello, checked against the TLS peer and this device.
+    let hello: DeviceHello
     /// The route that worked, to try first next time (C47).
     let route: String
-    /// Set when the computer holds a newer signed policy than the device's cached one, whose
-    /// revocations `verifyComputer` checked: a computer revoked since then still passed here. The
-    /// device can't fetch the newer policy on a device session yet (#585 serves no `policy_get`),
-    /// so the screens say so.
-    fileprivate(set) var policyNotice: MeshPolicyNotice?
+    /// Set when the machine holds a newer signed policy than the device's cached one, whose
+    /// revocations `verifyComputer` checked: a machine revoked since then still passed here.
+    let policyNotice: MeshPolicyNotice?
 
-    /// `bytes` is past the upgrade; the first message read is the hello's. Tests drive it
-    /// directly, and give the hello a dial would have read.
-    init(bytes: any MeshByteStream, route: String, hello: MeshDeviceHello? = nil, policyNotice: MeshPolicyNotice? = nil) {
-        self.bytes = bytes
+    init(mux: DeviceMux, hello: DeviceHello, route: String, policyNotice: MeshPolicyNotice? = nil) {
+        self.mux = mux
+        self.hello = hello
         self.route = route
-        if let hello { self.hello = hello }
         self.policyNotice = policyNotice
     }
 
-    func send(_ text: String) async throws {
-        try await bytes.send(MeshWebSocketFrame.encode(.text, Data(text.utf8), mask: randomBytes(4)))
-    }
-
-    /// The next text message; nil once the bridge closes the session. Cancelling the calling task
-    /// closes the session.
-    func receive() async throws -> String? {
-        try await withTaskCancellationHandler {
-            try await receive(seed: Data())
-        } onCancel: {
-            close()
+    /// Says hello over `mux` and checks the answer: the device, its mesh, and the machine whose
+    /// certificate was accepted. The mux is closed when it doesn't pass.
+    static func start(_ mux: DeviceMux, machine: String, trust: MeshDeviceTrust, route: String) async throws -> MeshDeviceSession {
+        do {
+            switch try await DaemonClient(socketPath: "mesh:\(machine)", over: mux).send(.deviceHello()) {
+            case let .deviceHello(hello):
+                guard hello.memberID == trust.memberID else { throw MeshDeviceDialer.Failure.hello("member_id") }
+                guard hello.meshID == trust.meshID else { throw MeshDeviceDialer.Failure.hello("mesh_id") }
+                guard hello.machine == machine else { throw MeshDeviceDialer.Failure.hello("machine") }
+                guard hello.adminEpoch >= 1 else { throw MeshDeviceDialer.Failure.hello("admin_epoch") }
+                let theirs = MeshPolicyRank(adminEpoch: hello.adminEpoch, version: hello.policyVersion)
+                return MeshDeviceSession(mux: mux, hello: hello, route: route,
+                                         policyNotice: MeshPolicyNotice(ours: trust.policy, theirs: theirs))
+            case let .error(code, message, _):
+                throw MeshDeviceDialer.Failure.refused(code: code, message: message)
+            default:
+                throw MeshDeviceDialer.Failure.hello("type")
+            }
+        } catch {
+            mux.close()
+            throw error
         }
     }
 
-    fileprivate func receive(seed: Data) async throws -> String? {
-        var incoming = seed
-        while true {
-            let event: MeshWebSocketReader.Event?
-            do {
-                event = try lock.withLock { () throws -> MeshWebSocketReader.Event? in
-                    guard !closed else { return .close(code: nil) }
-                    pending += try reader.feed(incoming)
-                    return pending.isEmpty ? nil : pending.removeFirst()
-                }
-            } catch let failure as MeshWebSocketReader.Failure {
-                close()
-                throw MeshDeviceDialer.Failure.frames(failure)
-            }
-            incoming = Data()
-            switch event {
-            case let .text(text)?: return text
-            case .binary?: continue
-            case let .ping(payload)?:
-                try? await bytes.send(MeshWebSocketFrame.encode(.pong, payload, mask: randomBytes(4)))
-            case .close?:
-                close()
-                return nil
-            case nil:
-                let chunk: Data?
-                do {
-                    chunk = try await bytes.receive()
-                } catch {
-                    // A session closed here (a cancelled read, `close()`) cancels the connection under
-                    // this read, which then fails: that is the end of the session, not an error.
-                    if lock.withLock({ closed }) || Task.isCancelled { return nil }
-                    close()
-                    throw error
-                }
-                guard let chunk else {
-                    close()
-                    return nil
-                }
-                incoming = chunk
-            }
-        }
+    /// The daemon on `machine`: the one at the session's other end, or any other in the mesh
+    /// through it (`MeshPeerCall`), with this device's own grants there.
+    func client(for machine: String) -> DaemonClient {
+        DaemonClient(socketPath: "mesh:\(machine)",
+                     over: machine == hello.machine ? mux : MeshPeerTransport(base: mux, member: machine))
     }
 
-    func close() {
+    func close() { mux.close() }
+}
+
+/// Another machine's daemon, reached through the session's: each connection's first line, its
+/// request, goes inside a `MeshPeerCall`, and the rest (a stream's input) as it is.
+nonisolated struct MeshPeerTransport: DaemonTransport {
+    let base: any DaemonTransport
+    let member: String
+
+    func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
+        MeshPeerStream(try await base.openStream(cancellable: cancellable), member: member)
+    }
+}
+
+/// `DaemonClient` sends a connection's request as one whole line, before anything else on it.
+private nonisolated final class MeshPeerStream: DaemonByteStream, @unchecked Sendable {
+    private let base: any DaemonByteStream
+    private let member: String
+    private let lock = NSLock()
+    private var called = false
+
+    init(_ base: any DaemonByteStream, member: String) {
+        self.base = base
+        self.member = member
+    }
+
+    func send(_ data: Data) async throws {
         let first = lock.withLock { () -> Bool in
-            defer { closed = true }
-            return !closed
+            defer { called = true }
+            return !called
         }
-        guard first else { return }
-        bytes.sendAndCancel(MeshWebSocketFrame.encode(.close, Data([0x03, 0xE8]), mask: randomBytes(4)))
+        guard first else { return try await base.send(data) }
+        var line = Data(#"{"type":"mesh_peer_call","member":"#.utf8)
+        line.append(try JSONEncoder().encode(member))
+        line.append(Data(#","request":"#.utf8))
+        line.append(data.last == 0x0A ? data.dropLast() : data)
+        line.append(Data("}\n".utf8))
+        try await base.send(line)
     }
+
+    func receive() async throws -> Data { try await base.receive() }
+    func close() { base.close() }
 }
 
 // MARK: - Bytes over a connection
-
-/// A session's bytes. `receive` gives nil at the end of the stream; after `cancel` a pending
-/// receive may end either way, nil or an error, depending on the transport.
-nonisolated protocol MeshByteStream: AnyObject, Sendable {
-    func send(_ data: Data) async throws
-    func receive() async throws -> Data?
-    /// Sends `data`, then cancels once it is written.
-    func sendAndCancel(_ data: Data)
-    func cancel()
-}
 
 /// An `NWConnection` read and written as bytes.
 nonisolated final class MeshByteConnection: MeshByteStream, @unchecked Sendable {
@@ -418,10 +393,6 @@ nonisolated final class MeshByteConnection: MeshByteStream, @unchecked Sendable 
         return data.count == length ? data : nil
     }
 
-    func sendAndCancel(_ data: Data) {
-        connection.send(content: data, completion: .contentProcessed { [connection] _ in connection.cancel() })
-    }
-
     func cancel() { connection.cancel() }
 }
 
@@ -443,13 +414,4 @@ private nonisolated final class MeshDeadline: @unchecked Sendable {
     }
 
     func cancel() { lock.withLock { state.cancelled = true } }
-}
-
-private nonisolated func randomBytes(_ count: Int) -> [UInt8] {
-    var bytes = [UInt8](repeating: 0, count: count)
-    if SecRandomCopyBytes(kSecRandomDefault, count, &bytes) != errSecSuccess {
-        var generator = SystemRandomNumberGenerator()
-        for index in bytes.indices { bytes[index] = UInt8.random(in: .min ... .max, using: &generator) }
-    }
-    return bytes
 }

@@ -111,7 +111,6 @@ struct AgentControlView: View {
     // Only one banner at a time: errors win over display-accuracy warnings.
     private var notice: String? {
         if let error = model.error { return error }
-        if model.screenMayBeInexact { return "Legacy daemon: replay may be incomplete and the screen size may be inexact." }
         if !model.hasSize && model.streamId != nil { return "Waiting for agent size. Display may be inexact until it arrives." }
         return nil
     }
@@ -141,7 +140,7 @@ private struct AgentControlBar: View {
                         .font(.caption.weight(.semibold)).foregroundStyle(AgentControlTheme.accentText).frame(minHeight: 32)
                 }.buttonStyle(.borderless).padding(.horizontal, 8)
             }
-            if model.permission == .control {
+            if model.selectedPermission == .control {
                 AgentQuickKeys(model: model)
                 if let status { Text(status.text).font(.caption).foregroundStyle(status.warning ? AgentControlTheme.warning : AgentControlTheme.muted).lineLimit(2).textSelection(.enabled).padding(.horizontal, 8) }
                 composerRow(token)

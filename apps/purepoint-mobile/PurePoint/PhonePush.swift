@@ -1,27 +1,37 @@
+import Combine
 import SwiftUI
 import UIKit
 import UserNotifications
 
-/// Remote push on iPhone (PUSH-4.2). The phone cannot reach a machine's daemon, so it hands
-/// its relay ticket and preview key to the open mesh computer's bridge over the device session,
-/// which registers them with every machine there (`push.register`), where the computer serves
-/// push (`DeviceFeature.push`, C47). Push is off until the build names a relay
-/// (`PPPushRelayURL` in Info.plist). It also presents pushes while the app is open, except for
-/// the agent on screen (PUSH-4.3), and opens the agent when one is tapped.
+/// Remote push on iPhone (PUSH-4.2). The phone hands its relay ticket and preview key to every
+/// machine in the mesh whose grants include push, over the device session. Push is off until the
+/// build names a relay (`PPPushRelayURL` in Info.plist). It also presents pushes while the app is
+/// open, except for the agent on screen (PUSH-4.3), and opens the agent when one is tapped.
 @MainActor final class PhonePush: NSObject, UNUserNotificationCenterDelegate {
     static let shared = PhonePush()
 
     weak var mesh: DeviceMesh?
     private let defaults: UserDefaults
     private let config: PushConfig?
+    /// Seconds a machine has to answer, so one that doesn't can't hold up the others.
+    private let replyLimit: Double
     private var token: Data?
-    /// The open session, when its computer serves push: for registering once a token arrives.
-    private var connection: (computerID: String, request: AgentControlModel.Request)?
+    private var session: DeviceSessionLink?
+    private var machines: AnyCancellable?
+    /// What each machine was last told in this session: a registration, or nil to forget this phone.
+    private var told: [String: (device: PushDeviceRegistration?, taken: Bool, at: Date)] = [:]
+    private var ticketTried = Date.distantPast
+    private var syncing = false
+    /// Something changed while the machines were being told.
+    private var syncAgain = false
+    /// Wait this long before asking a machine that refused, or the relay, again.
+    private static let retryAfter: TimeInterval = 60
     private static let ticketKey = "PP_push_ticket"
     private static let ticketTokenKey = "PP_push_ticket_token"
 
-    init(defaults: UserDefaults = .standard, config: PushConfig? = .main) {
+    init(defaults: UserDefaults = .standard, config: PushConfig? = .main, replyLimit: Double = 10) {
         self.defaults = defaults
+        self.replyLimit = replyLimit
         self.config = config
         super.init()
     }
@@ -52,35 +62,59 @@ import UserNotifications
         sync()
     }
 
-    /// A session opened or ended: bring the open computer's machines up to date.
+    /// A session opened or ended. While it is open, each machine is told as it is seen.
     func connected(_ session: DeviceSessionLink?) {
-        guard let session, session.features.contains(DeviceFeature.push), !session.computer.isEmpty else { connection = nil; return }
-        connection = (session.computer, session.request)
-        sync()
+        self.session = session
+        told = [:]
+        machines = session == nil ? nil : mesh?.agentControl.$machines.sink { [weak self] _ in
+            Task { @MainActor in self?.sync() }
+        }
     }
 
     private func sync() {
-        guard let config, let connection else { return }
-        let (computerID, request) = (connection.computerID, connection.request)
+        guard !syncing else { syncAgain = true; return }
+        guard let config, let session, let mesh, let member = mesh.membership.membership?.memberID else { return }
         let settings = PushSettings.load(defaults)
+        let granted = mesh.agentControl.machines.filter { $0.online && mesh.agentControl.grants[$0.id]?.push == true }.map(\.id)
+        guard !granted.isEmpty else { return }
+        syncing = true
         Task {
-            guard settings.wantsPush else {
-                _ = try? await request("push.unregister", [:])
-                return
+            defer {
+                syncing = false
+                if syncAgain { syncAgain = false; sync() }
             }
-            guard let token, let ticket = await ticket(for: token, config: config),
-                let key = PushKeys.previewKey(accessGroup: config.keychainGroup)
-            else { return }
-            let device: [String: Any] = [
-                "label": UIDevice.current.name, "relay": config.relayString, "ticket": ticket,
-                "preview_key": PushKeys.publicKeyBase64(key), "previews": settings.previews,
-                "kinds": [
-                    "question": settings.kinds.question, "permission": settings.kinds.permission,
-                    "finished": settings.kinds.finished, "error": settings.kinds.error,
-                ],
-            ]
-            _ = try? await request("push.register", ["device": device, "host_prefix": computerID])
+            var registration: ((String) -> PushDeviceRegistration)?
+            if settings.wantsPush {
+                guard let token, let ticket = await ticket(for: token, config: config),
+                    let key = PushKeys.previewKey(accessGroup: config.keychainGroup)
+                else { return }
+                let previewKey = PushKeys.publicKeyBase64(key)
+                registration = {
+                    Self.registration(member: member, machine: $0, relay: config.relayString, ticket: ticket, previewKey: previewKey, settings: settings)
+                }
+            }
+            for machine in granted {
+                let device = registration?(machine)
+                if let last = told[machine], last.device == device, last.taken || last.at.timeIntervalSinceNow > -Self.retryAfter { continue }
+                let request: DaemonRequest = device.map { .pushRegister(device: $0) } ?? .pushUnregister(deviceId: Self.deviceID(member: member))
+                let client = session.service.client(for: machine)
+                let reply = try? await ReplyDeadline.within(replyLimit) { try await client.send(request) }
+                guard self.session?.host == session.host else { return }
+                told[machine] = (device, reply.map { if case .error = $0 { false } else { true } } ?? false, Date())
+            }
         }
+    }
+
+    /// One phone is one device to each machine, whichever session it registers through.
+    nonisolated static func deviceID(member: String) -> String { "phone-" + member }
+
+    /// `machine` tags its pushes with its own member ID, which says where they are from.
+    static func registration(
+        member: String, machine: String, relay: String, ticket: String, previewKey: String, settings: PushSettings
+    ) -> PushDeviceRegistration {
+        PushDeviceRegistration(
+            deviceID: deviceID(member: member), label: UIDevice.current.name, relay: relay, ticket: ticket, previewKey: previewKey,
+            hostTag: machine, kinds: settings.kinds, previews: settings.previews)
     }
 
     private func ticket(for token: Data, config: PushConfig) async -> String? {
@@ -88,33 +122,30 @@ import UserNotifications
         if defaults.string(forKey: Self.ticketTokenKey) == hex, let saved = defaults.string(forKey: Self.ticketKey) {
             return saved
         }
+        guard ticketTried.timeIntervalSinceNow < -Self.retryAfter else { return nil }
+        ticketTried = Date()
         guard let ticket = try? await PushRelay.register(config, token: token) else { return nil }
         defaults.set(ticket, forKey: Self.ticketKey)
         defaults.set(hex, forKey: Self.ticketTokenKey)
         return ticket
     }
 
-    /// `computer/machine` as the bridge tags it: the mesh computer's member ID, then the machine.
-    static func destination(_ route: PushRoute) -> (computer: String, machine: String)? {
-        let parts = route.hostTag.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
-        return (parts[0], parts[1])
-    }
-
-    private func open(_ route: PushRoute) {
-        guard let mesh, let membership = mesh.membership.membership, let destination = Self.destination(route),
-            let computer = membership.computers.first(where: { $0.id == destination.computer })
+    /// The machine that sent a push, by the tag it was registered with: its member ID.
+    func open(_ route: PushRoute) {
+        guard let mesh, let membership = mesh.membership.membership,
+            let computer = membership.computers.first(where: { $0.id == route.hostTag })
         else { return }
-        if mesh.connection.computer?.id != computer.id { mesh.connection.open(computer) }
-        mesh.agentControl.openFromPush(host: MeshDeviceConnection.host(mesh: membership.meshID, computer: computer.id),
-                                       machine: destination.machine, agent: route.agentID)
+        // Any open session reaches every machine, unless its own can't reach this one. The one that
+        // just pushed is on.
+        let unreached = mesh.agentControl.machines.first { $0.id == computer.id }?.online == false
+        if !mesh.agentControl.connected || unreached, mesh.connection.computer?.id != computer.id { mesh.connection.open(computer) }
+        mesh.agentControl.openFromPush(
+            host: MeshDeviceConnection.host(mesh: membership.meshID), machine: computer.id, agent: route.agentID)
     }
 
     private func isOnScreen(_ route: PushRoute) -> Bool {
-        guard let mesh, let destination = Self.destination(route),
-            mesh.connection.computer?.id == destination.computer, let selected = mesh.agentControl.selected
-        else { return false }
-        return selected.machine == destination.machine && selected.agent == route.agentID
+        guard let selected = mesh?.agentControl.selected else { return false }
+        return selected.machine == route.hostTag && selected.agent == route.agentID
     }
 
     nonisolated func userNotificationCenter(
@@ -150,7 +181,7 @@ final class PhonePushAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {}
 }
 
-/// Which agent events the computer pushes to this iPhone, under Devices.
+/// Which agent events each machine pushes to this iPhone, under Devices.
 struct PhonePushSection: View {
     @AppStorage(PushSettings.enabledKey) private var enabled = true
     @AppStorage(PushSettings.questionKey) private var question = true

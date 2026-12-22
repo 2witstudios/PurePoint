@@ -32,16 +32,6 @@ nonisolated struct ProjectSettings: Decodable, Equatable, Sendable {
         lastLocations = projects.compactMapValues(\.lastLocation)
     }
 
-    /// The document one SubscribeMesh frame carries (the stream is its only source): a snapshot
-    /// or a project-settings frame replaces it; nil for any other frame, which changes nothing.
-    static func carried(by frame: MeshDeviceCatalog.StreamMessage) -> ProjectSettings? {
-        switch frame {
-        case .snapshot(_, _, _, let settings): settings
-        case .projectSettings(let settings): settings
-        case .event, .pending, .deviceSessions: nil
-        }
-    }
-
     /// One change the client asks its daemon for.
     enum Change: Equatable, Sendable, Encodable {
         /// The project's last location, or nil to forget it.
@@ -80,16 +70,6 @@ nonisolated struct ProjectSettings: Decodable, Equatable, Sendable {
 
     /// Local's stored value outside a mesh, where the document is this computer's alone.
     static let localValue = "local"
-
-    /// The value a location is stored as, so every client of the mesh reads it the same way: this
-    /// computer is its member ID (`local` outside a mesh), a mesh computer its member ID, and an
-    /// SSH computer the machine ID only this client knows.
-    static func storedLocation(
-        _ location: CheckoutLocation, thisMember: String?, memberId: (UUID) -> String?
-    ) -> String {
-        guard let machineId = location.machineId else { return thisMember ?? localValue }
-        return memberId(machineId) ?? machineId.uuidString
-    }
 
     /// The picker's location ID (`WorktreeLocationPicker.locationId`) for a stored value; nil when
     /// it names no location this client knows.

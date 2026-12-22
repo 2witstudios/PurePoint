@@ -79,11 +79,11 @@ struct PhoneMeshSections: View {
         }
     }
 
-    /// The open computer's machine with a Home it can launch in: Home needs the session.
+    /// `computer` with a Home this phone can launch in now.
     private func homeMachine(_ computer: MeshComputer) -> AgentMachine? {
-        guard computer.id == connection.computer?.id, agents.connected, agents.canManage else { return nil }
-        let homes = agents.machines.filter { $0.online && $0.machineHome?.available == true }
-        return homes.first { $0.name == computer.name } ?? (homes.count == 1 ? homes.first : nil)
+        agents.machines.first {
+            $0.id == computer.id && $0.online && $0.machineHome?.available == true && agents.canManage($0.id)
+        }
     }
 
     private var joinTitle: String {

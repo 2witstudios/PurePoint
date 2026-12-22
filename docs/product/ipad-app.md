@@ -46,7 +46,7 @@ iPad app (target purepoint-ipad, same source groups as purepoint-macos)
 Mac-side facts this spec builds on:
 
 - Remote machines (APP-016, `machines.md`) already have full project parity through `DaemonProjectHost`, for files and git over daemon RPC (protocol ≥ 9).
-- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach a machine's agents over its `pu-device/1` session (`apps/shared/AgentControl/MeshAgentControl.swift`), under the device's mesh grants.
+- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach a machine's agents over its `pu-device/2` session (`apps/shared/AgentControl/MeshAgentControl.swift`), under the device's mesh grants.
 
 Alternatives considered:
 

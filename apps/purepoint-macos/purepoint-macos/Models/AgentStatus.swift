@@ -1,8 +1,4 @@
-#if os(macOS)
-import AppKit
-#else
-import UIKit
-#endif
+import Foundation
 
 nonisolated enum AgentStatus: String, CaseIterable, Codable, Sendable {
     // Current observable states
@@ -28,14 +24,6 @@ nonisolated enum AgentStatus: String, CaseIterable, Codable, Sendable {
         switch self {
         case .running, .streaming, .waiting, .spawning, .idle, .suspended: .running
         case .broken, .completed, .failed, .killed, .lost: .broken
-        }
-    }
-
-    var nsColor: NSColor {
-        switch normalized {
-        case .running: .systemGreen
-        case .broken: .systemRed
-        default: .systemGray
         }
     }
 

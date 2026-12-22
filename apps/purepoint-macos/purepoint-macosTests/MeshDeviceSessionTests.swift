@@ -5,9 +5,9 @@ import XCTest
 @testable import PurePoint
 
 // C45 on the device (MESH-PHONE; ruling 20): both Secure Enclave outcomes' keys and join requests,
-// B2's per-session proof, the computer checked against the pinned root and cached policy, the
-// upgrade to the bridge's v1 WebSocket, its frames, `device_hello`, and real sessions over loopback
-// TLS 1.3 with the device's certificate. Software keys stand in for the Secure Enclave.
+// B2's per-session proof, the machine checked against the pinned root and cached policy,
+// `device_hello`, and real `pu-device/2` sessions over loopback TLS 1.3 with the device's
+// certificate. Software keys stand in for the Secure Enclave.
 
 private typealias F = MeshEnrollmentFixtures
 
@@ -276,176 +276,6 @@ final class MeshDeviceProofFixtureTests: XCTestCase {
     }
 }
 
-// MARK: - The upgrade
-
-final class MeshDeviceUpgradeTests: XCTestCase {
-    /// RFC 6455 §1.3's example.
-    private let key = "dGhlIHNhbXBsZSBub25jZQ=="
-    private let accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
-
-    func testGivenTheRFCsKeyTheAcceptShouldMatch() {
-        XCTAssertEqual(MeshDeviceUpgrade.accept(key: key), accept)
-    }
-
-    func testTheRequestNamesTheDeviceAndCarriesNoBearer() {
-        let request = String(decoding: MeshDeviceUpgrade.request(host: "\(F.computer).mesh.pu", memberID: F.device, key: key), as: UTF8.self)
-        XCTAssertTrue(request.hasPrefix("GET /v1 HTTP/1.1\r\n"))
-        XCTAssertTrue(request.contains("\r\nX-PointGuard-Client-ID: \(F.device)\r\n"))
-        XCTAssertTrue(request.contains("\r\nSec-WebSocket-Key: \(key)\r\n"))
-        XCTAssertFalse(request.lowercased().contains("authorization"), "the certificate is the device (C45)")
-        XCTAssertFalse(request.lowercased().contains("origin"), "the bridge refuses an Origin")
-        XCTAssertTrue(request.hasSuffix("\r\n\r\n"))
-    }
-
-    func testGivenA101TheRestIsFrames() throws {
-        let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
-        XCTAssertEqual(try MeshDeviceUpgrade.parse(Data(head.utf8) + Data([0x81, 0x00]), key: key), .upgraded(rest: Data([0x81, 0x00])))
-        XCTAssertNil(try MeshDeviceUpgrade.parse(Data(head.dropLast(2).utf8), key: key), "not yet the whole head")
-        let wrong = head.replacingOccurrences(of: accept, with: "AAAA")
-        XCTAssertThrowsError(try MeshDeviceUpgrade.parse(Data(wrong.utf8), key: key)) {
-            XCTAssertEqual($0 as? MeshDeviceUpgrade.Failure, .badAccept)
-        }
-        let noUpgrade = head.replacingOccurrences(of: "Upgrade: websocket\r\n", with: "")
-        XCTAssertThrowsError(try MeshDeviceUpgrade.parse(Data(noUpgrade.utf8), key: key))
-    }
-
-    /// Ruling 24: the hand-off's 503 before any upgrade.
-    func testGivenA503PeerBusyTheDeviceShouldTryLater() throws {
-        let body = #"{"code":"PEER_BUSY"}"#
-        let busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n"
-        XCTAssertNil(try MeshDeviceUpgrade.parse(Data((busy + body.prefix(5)).utf8), key: key), "waits for the whole body")
-        XCTAssertEqual(try MeshDeviceUpgrade.parse(Data((busy + body).utf8), key: key), .busy)
-        let other = #"{"code":"OTHER"}"#
-        XCTAssertEqual(try MeshDeviceUpgrade.parse(Data(("HTTP/1.1 503 x\r\nContent-Length: \(other.utf8.count)\r\n\r\n" + other).utf8), key: key),
-                       .refused(status: 503))
-        XCTAssertEqual(try MeshDeviceUpgrade.parse(Data("HTTP/1.1 403 Forbidden\r\n\r\n".utf8), key: key), .refused(status: 403))
-    }
-
-    func testGivenGarbageOrAnEndlessHeadShouldFail() {
-        XCTAssertThrowsError(try MeshDeviceUpgrade.parse(Data("SSH-2.0-x\r\n\r\n".utf8), key: key))
-        XCTAssertThrowsError(try MeshDeviceUpgrade.parse(Data("HTTP/1.1 101 ok\r\nno colon\r\n\r\n".utf8), key: key))
-        XCTAssertThrowsError(try MeshDeviceUpgrade.parse(Data(repeating: 0x41, count: MeshDeviceUpgrade.maxHead + 1), key: key)) {
-            XCTAssertEqual($0 as? MeshDeviceUpgrade.Failure, .tooLong)
-        }
-    }
-}
-
-// MARK: - Frames
-
-/// What a server reads from the device's frame: the payload, unmasked.
-private nonisolated func unmask(_ frame: Data) -> (opcode: UInt8, payload: Data)? {
-    let bytes = [UInt8](frame)
-    guard bytes.count >= 6, bytes[0] & 0x80 != 0, bytes[1] & 0x80 != 0 else { return nil }
-    var length = Int(bytes[1] & 0x7F), offset = 2
-    if length == 126 { length = Int(bytes[2]) << 8 | Int(bytes[3]); offset = 4 }
-    else if length == 127 { length = bytes[2..<10].reduce(0) { $0 << 8 | Int($1) }; offset = 10 }
-    let mask = Array(bytes[offset..<(offset + 4)])
-    let body = bytes[(offset + 4)...]
-    guard body.count == length else { return nil }
-    return (bytes[0] & 0x0F, Data(body.enumerated().map { $0.element ^ mask[$0.offset % 4] }))
-}
-
-/// A server frame (never masked).
-private nonisolated func serverFrame(_ opcode: UInt8, _ payload: Data, final: Bool = true) -> Data {
-    var frame = Data([(final ? 0x80 : 0) | opcode])
-    switch payload.count {
-    case ..<126: frame.append(UInt8(payload.count))
-    case ..<65536: frame.append(contentsOf: [126, UInt8(payload.count >> 8), UInt8(payload.count & 0xFF)])
-    default: frame.append(127); frame.append(contentsOf: (0..<8).reversed().map { UInt8((payload.count >> (8 * $0)) & 0xFF) })
-    }
-    return frame + payload
-}
-
-final class MeshWebSocketFrameTests: XCTestCase {
-    func testGivenEachLengthEncodingTheClientFrameIsMaskedAndFinal() throws {
-        for count in [0, 125, 126, 65_535, 65_536] {
-            let payload = Data((0..<count).map { UInt8($0 % 251) })
-            let frame = MeshWebSocketFrame.encode(.text, payload, mask: [1, 2, 3, 4])
-            let read = try XCTUnwrap(unmask(frame), "\(count)")
-            XCTAssertEqual(read.opcode, 1)
-            XCTAssertEqual(read.payload, payload, "\(count)")
-        }
-    }
-
-    func testGivenServerFramesSplitAnywhereTheReaderShouldJoinThem() throws {
-        let stream = serverFrame(1, Data("hello".utf8)) + serverFrame(9, Data("p".utf8))
-            + serverFrame(1, Data("par".utf8), final: false) + serverFrame(10, Data()) + serverFrame(0, Data("ts".utf8))
-            + serverFrame(2, Data([1, 2])) + serverFrame(1, Data(String(repeating: "x", count: 70_000).utf8))
-            + serverFrame(8, Data([0x03, 0xE8]))
-        var reader = MeshWebSocketReader()
-        var events: [MeshWebSocketReader.Event] = []
-        for byte in stream { events += try reader.feed(Data([byte])) }
-        XCTAssertEqual(events, [.text("hello"), .ping(Data("p".utf8)), .text("parts"), .binary(Data([1, 2])),
-                                .text(String(repeating: "x", count: 70_000)), .close(code: 1000)])
-        var whole = MeshWebSocketReader()
-        XCTAssertEqual(try whole.feed(stream), events, "one read gives the same events")
-    }
-
-    func testGivenAViolationTheReaderShouldFail() {
-        let cases: [(String, Data)] = [
-            // Masked, empty and otherwise whole: only the mask bit is wrong.
-            ("masked", Data([0x81, 0x80])),
-            ("reserved bit", Data([0xC1, 0x00])),
-            ("unknown opcode", Data([0x83, 0x00])),
-            ("long ping", serverFrame(9, Data(count: 126))),
-            ("fragmented ping", serverFrame(9, Data(), final: false)),
-            ("lone continuation", serverFrame(0, Data("x".utf8))),
-            ("message inside a fragment", serverFrame(1, Data("a".utf8), final: false) + serverFrame(1, Data("b".utf8))),
-            ("not UTF-8", serverFrame(1, Data([0xFF, 0xFE]))),
-            ("one-byte close", serverFrame(8, Data([0x03]))),
-            ("63-bit length", Data([0x82, 127, 0x80, 0, 0, 0, 0, 0, 0, 0])),
-        ]
-        for (name, bytes) in cases {
-            var reader = MeshWebSocketReader()
-            XCTAssertThrowsError(try reader.feed(bytes), name)
-        }
-        var small = MeshWebSocketReader(maxMessage: 10)
-        XCTAssertThrowsError(try small.feed(serverFrame(1, Data(count: 11)))) { XCTAssertEqual($0 as? MeshWebSocketReader.Failure, .tooLarge) }
-        var fragmented = MeshWebSocketReader(maxMessage: 10)
-        XCTAssertThrowsError(try fragmented.feed(serverFrame(1, Data(count: 6), final: false) + serverFrame(0, Data(count: 6)))) {
-            XCTAssertEqual($0 as? MeshWebSocketReader.Failure, .tooLarge)
-        }
-    }
-}
-
-// MARK: - device_hello
-
-final class MeshDeviceHelloTests: XCTestCase {
-    private func hello(_ changes: [String: Any] = [:], drop: String? = nil) throws -> String {
-        var object: [String: Any] = ["type": "device_hello", "versions": [1], "features": ["terminals"], "member_id": F.device,
-                                     "mesh_id": F.meshId, "admin_epoch": 1, "policy_version": 8, "computer": F.computer]
-        object.merge(changes) { $1 }
-        if let drop { object[drop] = nil }
-        return String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
-    }
-
-    func testGivenAHelloThatEchoesThePeerShouldAccept() throws {
-        XCTAssertEqual(try MeshDeviceHello.parse(try hello(), trust: trust(), computer: F.computer),
-                       MeshDeviceHello(features: ["terminals"], policy: MeshPolicyRank(adminEpoch: 1, version: 8)))
-    }
-
-    func testGivenAHelloForAnotherPeerShouldRefuse() throws {
-        let cases: [(String, [String: Any], String?, MeshDeviceHello.Failure)] = [
-            ("another device", ["member_id": F.otherDevice], nil, .wrong("member_id")),
-            ("another mesh", ["mesh_id": F.otherMeshId], nil, .wrong("mesh_id")),
-            ("another computer", ["computer": "m-aaaaaaaaaaaaaaaa"], nil, .wrong("computer")),
-            ("no version 1", ["versions": [2]], nil, .unsupportedVersion),
-            ("a string version", ["versions": ["1"]], nil, .unsupportedVersion),
-            ("no policy version", [:], "policy_version", .wrong("policy_version")),
-            // The admin epoch ranks the policy before its version (MESH-ISSUE.23).
-            ("no admin epoch", [:], "admin_epoch", .wrong("admin_epoch")),
-            ("admin epoch 0", ["admin_epoch": 0], nil, .wrong("admin_epoch")),
-            ("a string admin epoch", ["admin_epoch": "2"], nil, .wrong("admin_epoch")),
-            ("another event", ["type": "terminal.output"], nil, .notHello),
-        ]
-        for (name, changes, drop, failure) in cases {
-            XCTAssertThrowsError(try MeshDeviceHello.parse(try hello(changes, drop: drop), trust: trust(), computer: F.computer), name) {
-                XCTAssertEqual($0 as? MeshDeviceHello.Failure, failure, name)
-            }
-        }
-    }
-}
-
 // MARK: - Over loopback
 
 private nonisolated func importIdentity(_ p12: Data) throws -> (SecIdentity, [SecCertificate]) {
@@ -473,37 +303,26 @@ private nonisolated final class Once: @unchecked Sendable {
     func take() -> Bool { lock.withLock { defer { taken = true }; return !taken } }
 }
 
-/// A computer's `pu-device/1` edge and bridge in one, as small as the device needs: TLS 1.3 with the
-/// given identity, ALPN as given, the client's certificate required. It records the device's
-/// certificate, its `device_proof` (checked against this session's exporter) and its upgrade
-/// request, then answers as `respond` says.
+/// A machine's `pu-device/2` edge as small as the device needs: TLS 1.3 with the given identity, ALPN
+/// as given, the client's certificate required. It records the device's certificate and its
+/// `device_proof`, then runs the mux and answers `DeviceHello` with `hello`, or not at all.
 private nonisolated final class LoopbackDeviceServer: @unchecked Sendable {
-    enum Respond: Sendable {
-        /// 101, the hello (from `hello(memberID:)`), then echoes each text message back.
-        case session(hello: String)
-        case busy
-        case silent
-    }
-
     private let listener: NWListener
     private let queue = DispatchQueue(label: "pu.test.device.server")
-    private let respond: Respond
+    private let hello: MuxDaemon.Frame?
     private let expectProof: Bool
     private let lock = NSLock()
-    private var state: (proof: Data?, exporter: Data?, request: String?) = (nil, nil, nil)
+    private var state: (proof: Data?, exporter: Data?, daemon: MuxDaemon?) = (nil, nil, nil)
     private let recorded: Recorded
     var clientCertificate: Data? { recorded.value }
     var proofSignature: Data? { lock.withLock { state.proof } }
     var exporter: Data? { lock.withLock { state.exporter } }
-    var request: String? { lock.withLock { state.request } }
+    /// What the device asked over the mux, by kind.
+    var asked: [String] { (lock.withLock { state.daemon }?.requests ?? []).compactMap { $0["type"] as? String } }
 
-    /// Off: the server never answers the device's close frame, as a bridge that is slow or gone.
-    private let answersClose: Bool
-
-    init(identity p12: Data = F.computerIdentity, alpn: String = MeshDeviceUpgrade.alpn, expectProof: Bool = false,
-         answersClose: Bool = true, respond: Respond) throws {
-        self.answersClose = answersClose
-        self.respond = respond
+    init(identity p12: Data = F.computerIdentity, alpn: String = MeshDeviceDialer.alpn, expectProof: Bool = false,
+         hello: MuxDaemon.Frame?) throws {
+        self.hello = hello
         self.expectProof = expectProof
         let (identity, chain) = try importIdentity(p12)
         let tls = NWProtocolTLS.Options()
@@ -543,9 +362,15 @@ private nonisolated final class LoopbackDeviceServer: @unchecked Sendable {
     func stop() { listener.cancel() }
 
     private func serve(_ connection: NWConnection) {
+        let daemon = MuxDaemon(out: { connection.send(content: $0, completion: .contentProcessed { _ in }) }) { [hello] request, channel in
+            switch request["type"] as? String {
+            case "device_hello": if let hello { channel.reply(hello) }
+            case "health": channel.reply(["type": "health_report", "pid": 1, "uptime_seconds": 2, "protocol_version": 24, "agent_count": 3])
+            default: break
+            }
+        }
         var buffer = Data()
-        var proofRead = !expectProof
-        var upgraded = false
+        var proved = !expectProof
         connection.stateUpdateHandler = { [self] state in
             guard case .ready = state else { return }
             let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata
@@ -554,75 +379,32 @@ private nonisolated final class LoopbackDeviceServer: @unchecked Sendable {
                     sec_protocol_metadata_create_secret(metadata.securityProtocolMetadata, MeshDeviceProof.exporterLabel.utf8.count, $0, 32)
                 }
             }
-            lock.withLock { self.state.exporter = secret.map { Data($0 as DispatchData) } }
+            lock.withLock {
+                self.state.exporter = secret.map { Data($0 as DispatchData) }
+                self.state.daemon = daemon
+            }
+            // The proof comes before the daemon's greeting.
+            if proved { daemon.start() }
         }
         func read() {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] content, _, done, error in
-                if let content { buffer.append(content) }
-                if !proofRead, let newline = buffer.firstIndex(of: 0x0A) {
-                    let line = buffer[buffer.startIndex..<newline]
+                buffer.append(content ?? Data())
+                if !proved, let newline = buffer.firstIndex(of: 0x0A) {
+                    let object = (try? JSONSerialization.jsonObject(with: buffer[..<newline])) as? [String: Any]
                     buffer = Data(buffer[(newline + 1)...])
-                    let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
                     lock.withLock { self.state.proof = (object?["sig"] as? String).flatMap { Data(base64Encoded: $0) } }
-                    proofRead = true
+                    proved = true
+                    daemon.start()
                 }
-                if proofRead, !upgraded, let end = buffer.firstRange(of: Data("\r\n\r\n".utf8)) {
-                    let head = String(decoding: buffer[buffer.startIndex..<end.lowerBound], as: UTF8.self)
-                    buffer = Data(buffer[end.upperBound...])
-                    lock.withLock { self.state.request = head }
-                    upgraded = true
-                    answer(head, on: connection)
-                } else if upgraded, case .session = respond {
-                    echo(&buffer, on: connection)
+                if proved, !buffer.isEmpty {
+                    daemon.feed(buffer)
+                    buffer = Data()
                 }
                 if error == nil && !done { read() }
             }
         }
         connection.start(queue: queue)
         read()
-    }
-
-    private func answer(_ head: String, on connection: NWConnection) {
-        switch respond {
-        case .silent: return
-        case .busy:
-            let body = #"{"code":"PEER_BUSY"}"#
-            let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-            connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
-        case let .session(hello):
-            let key = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("sec-websocket-key:") }
-                .map { String($0.dropFirst("sec-websocket-key:".count)).trimmingCharacters(in: .whitespaces) } ?? ""
-            let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                + "Sec-WebSocket-Accept: \(MeshDeviceUpgrade.accept(key: key))\r\n\r\n"
-            // The hello and a ping arrive in the same read as the head.
-            connection.send(content: Data(response.utf8) + serverFrame(1, Data(hello.utf8)) + serverFrame(9, Data("hi".utf8)),
-                            completion: .contentProcessed { _ in })
-        }
-    }
-
-    /// Echoes each whole client text frame back as two server frames, so one read completes two messages.
-    private func echo(_ buffer: inout Data, on connection: NWConnection) {
-        while let frame = Self.clientFrame(&buffer) {
-            switch frame.opcode {
-            case 1:
-                connection.send(content: serverFrame(1, frame.payload) + serverFrame(1, Data("again".utf8)), completion: .contentProcessed { _ in })
-            case 8:
-                guard answersClose else { continue }
-                connection.send(content: serverFrame(8, frame.payload), completion: .contentProcessed { _ in connection.cancel() })
-            default: break
-            }
-        }
-    }
-
-    private static func clientFrame(_ buffer: inout Data) -> (opcode: UInt8, payload: Data)? {
-        let bytes = [UInt8](buffer)
-        guard bytes.count >= 2 else { return nil }
-        var length = Int(bytes[1] & 0x7F), offset = 2
-        if length == 126 { guard bytes.count >= 4 else { return nil }; length = Int(bytes[2]) << 8 | Int(bytes[3]); offset = 4 }
-        guard bytes.count >= offset + 4 + length else { return nil }
-        let frame = unmask(Data(bytes[0..<(offset + 4 + length)]))
-        buffer = Data(bytes[(offset + 4 + length)...])
-        return frame
     }
 }
 
@@ -672,8 +454,8 @@ private nonisolated func waitFor(_ condition: @escaping @Sendable () -> Bool) as
     throw TimedOut()
 }
 
-/// `body`, or `TimedOut` after `seconds`: the loser is cancelled, and a session's receive ends
-/// when its task is cancelled, so a missing message fails the test instead of hanging it.
+/// `body`, or `TimedOut` after `seconds`: the loser is cancelled, so a missing answer fails the test
+/// instead of hanging it.
 private nonisolated func bounded<T: Sendable>(_ seconds: Double = 10, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
     try await withThrowingTaskGroup(of: T?.self) { group in
         group.addTask { try await body() }
@@ -687,41 +469,10 @@ private nonisolated func bounded<T: Sendable>(_ seconds: Double = 10, _ body: @e
     }
 }
 
-/// A byte stream whose pending read fails when it is cancelled (or told to fail).
-private nonisolated final class CancellingStream: MeshByteStream, @unchecked Sendable {
-    private let lock = NSLock()
-    private var pending: CheckedContinuation<Data?, Error>?
-    private var state = (reading: false, cancelled: false)
-    var reading: Bool { lock.withLock { state.reading } }
-    var cancelled: Bool { lock.withLock { state.cancelled } }
-
-    func send(_ data: Data) async throws {}
-    func receive() async throws -> Data? {
-        try await withCheckedThrowingContinuation { continuation in
-            lock.withLock {
-                pending = continuation
-                state.reading = true
-            }
-        }
-    }
-    func sendAndCancel(_ data: Data) { cancel() }
-    func cancel() {
-        lock.withLock { state.cancelled = true }
-        fail()
-    }
-    func fail() {
-        let continuation = lock.withLock { () -> CheckedContinuation<Data?, Error>? in
-            defer { pending = nil }
-            return pending
-        }
-        continuation?.resume(throwing: POSIXError(.ECANCELED))
-    }
-}
-
 final class MeshDeviceSessionTests: XCTestCase {
-    private func hello(computer: String = F.computer, member: String = F.device, adminEpoch: String = "1",
-                       policyVersion: Int = 8) -> String {
-        #"{"type":"device_hello","versions":[1],"features":["terminals"],"member_id":"\#(member)","mesh_id":"\#(F.meshId)","admin_epoch":\#(adminEpoch),"policy_version":\#(policyVersion),"computer":"\#(computer)"}"#
+    private func hello(machine: String = F.computer, member: String = F.device, mesh: String = F.meshId, adminEpoch: Any = 1,
+                       policyVersion: Int = 8) -> MuxDaemon.Frame {
+        MuxDaemon.hello(machine: machine, member: member, mesh: mesh, adminEpoch: adminEpoch, policyVersion: policyVersion)
     }
 
     private static let enclaveKey = SoftwareKey(try! P256.Signing.PrivateKey(rawRepresentation: F.otherDeviceKey))
@@ -752,48 +503,47 @@ final class MeshDeviceSessionTests: XCTestCase {
         }
     }
 
-    /// Outcome A: the handshake is the proof, the upgrade names the device, the hello checks out,
-    /// and the v1 wire runs as text messages (a ping answered on the way).
-    func testGivenOutcomeATheDeviceShouldReachTheBridgeWithItsCertificate() async throws {
-        let server = try LoopbackDeviceServer(respond: .session(hello: hello()))
+    /// Outcome A: the handshake is the proof, the hello checks out, and the daemon answers over the mux.
+    func testGivenOutcomeATheDeviceShouldReachTheDaemonWithItsCertificate() async throws {
+        let server = try LoopbackDeviceServer(hello: hello())
         let port = try await server.start()
         defer { server.stop() }
         let session = try await open(port)
         defer { session.close() }
-        XCTAssertEqual(session.hello, MeshDeviceHello(features: ["terminals"], policy: MeshPolicyRank(adminEpoch: 1, version: 8)))
+        XCTAssertEqual(session.hello.machine, F.computer)
         XCTAssertEqual(session.policyNotice, .newer(ours: MeshPolicyRank(adminEpoch: 1, version: 7), theirs: MeshPolicyRank(adminEpoch: 1, version: 8)), "the hello's policy 8 is newer than the cached 7")
         XCTAssertEqual(session.route, "127.0.0.1:\(port)")
         XCTAssertEqual(server.clientCertificate, F.deviceCert, "the device presents its member certificate")
         XCTAssertNil(server.proofSignature)
-        let request = try XCTUnwrap(server.request)
-        XCTAssertTrue(request.hasPrefix("GET /v1 HTTP/1.1"), request)
-        XCTAssertTrue(request.contains("X-PointGuard-Client-ID: \(F.device)"))
-        XCTAssertTrue(request.contains("Host: \(F.computer).mesh.pu"))
-        try await session.send(#"{"op":"ping"}"#)
-        let first = try await bounded { try await session.receive() }
-        let second = try await bounded { try await session.receive() }
-        XCTAssertEqual(first, #"{"op":"ping"}"#)
-        XCTAssertEqual(second, "again", "two messages from one read are both delivered")
+        let answer = try await bounded { try await session.client(for: F.computer).send(.health) }
+        guard case .healthReport(_, _, 24, 3) = answer else { return XCTFail("\(answer)") }
+        XCTAssertEqual(server.asked, ["device_hello", "health"])
     }
 
-    func testGivenTheReadersTaskIsCancelledTheSessionShouldClose() async throws {
-        let server = try LoopbackDeviceServer(respond: .session(hello: hello()))
+    func testGivenAClosedSessionItsRequestsShouldEndAndFail() async throws {
+        let server = try LoopbackDeviceServer(hello: hello())
         let port = try await server.start()
         defer { server.stop() }
         let session = try await open(port)
-        let reader = Task { try await session.receive() }
-        try await Task.sleep(nanoseconds: 100_000_000)
-        reader.cancel()
-        let ended = try await bounded(5) { try await reader.value }
-        XCTAssertNil(ended, "a cancelled read ends the session")
-        let after = try await bounded(5) { try await session.receive() }
-        XCTAssertNil(after)
+        let client = session.client(for: F.computer)
+        let waiting = Task { try await client.send(.meshPresence) }
+        try await waitFor { server.asked.contains("mesh_presence") }
+        session.close()
+        for request in [waiting, Task { try await client.send(.health) }] {
+            do {
+                _ = try await bounded(5) { try await request.value }
+                XCTFail("the session is closed")
+            } catch is TimedOut {
+                XCTFail("a request outlived its session")
+            } catch {}
+        }
+        XCTAssertFalse(session.mux.isOpen)
     }
 
     /// B2: the first line is the signature, by the Secure Enclave key the certificate names, over
     /// this session's exporter.
     func testGivenB2TheDeviceShouldProveItsEnclaveKeyOverTheSessionsExporter() async throws {
-        let server = try LoopbackDeviceServer(expectProof: true, respond: .session(hello: hello(member: F.otherDevice)))
+        let server = try LoopbackDeviceServer(expectProof: true, hello: hello(member: F.otherDevice))
         let port = try await server.start()
         defer { server.stop() }
         let session = try await open(port, credentials: try credentials(b2: true, enclave: Self.enclaveKey),
@@ -808,13 +558,13 @@ final class MeshDeviceSessionTests: XCTestCase {
         let signature = try P256.Signing.ECDSASignature(derRepresentation: try XCTUnwrap(server.proofSignature))
         XCTAssertTrue(try P256.Signing.PublicKey(derRepresentation: spki).isValidSignature(signature, for: exporter),
                       "checked as the computer does: against the key in the certificate, over its own exporter")
-        XCTAssertNotNil(server.request, "the upgrade follows the proof")
+        XCTAssertEqual(server.asked, ["device_hello"], "the mux follows the proof")
     }
 
     /// Review 1: an outcome A certificate sends no proof, whatever key or setting is around: the
-    /// device that enrolled under A and then had `mesh.keyProvider` set to b2 still reaches the bridge.
+    /// device that enrolled under A and then had `mesh.keyProvider` set to b2 still reaches the daemon.
     func testGivenAnOutcomeACertificateNoProofIsSentEvenWithAnEnclaveKeyAtHand() async throws {
-        let server = try LoopbackDeviceServer(respond: .session(hello: hello()))
+        let server = try LoopbackDeviceServer(hello: hello())
         let port = try await server.start()
         defer { server.stop() }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "pu.test.\(UUID().uuidString)"))
@@ -822,7 +572,7 @@ final class MeshDeviceSessionTests: XCTestCase {
         let session = try await open(port, credentials: try credentials(b2: false, enclave: Self.enclaveKey))
         defer { session.close() }
         XCTAssertNil(server.proofSignature)
-        XCTAssertTrue(try XCTUnwrap(server.request).hasPrefix("GET /v1 HTTP/1.1"), "nothing ahead of the upgrade")
+        XCTAssertEqual(server.asked, ["device_hello"], "nothing ahead of the mux")
         XCTAssertEqual(session.policyNotice, .newer(ours: MeshPolicyRank(adminEpoch: 1, version: 7), theirs: MeshPolicyRank(adminEpoch: 1, version: 8)))
     }
 
@@ -844,14 +594,14 @@ final class MeshDeviceSessionTests: XCTestCase {
         }
     }
 
-    /// Review 2: cancelling a dial after the handshake (waiting for the 101 here) is a cancellation,
+    /// Review 2: cancelling a dial after the handshake (waiting for the hello here) is a cancellation,
     /// not a failed route.
-    func testGivenADialCancelledDuringTheUpgradeShouldThrowCancellation() async throws {
-        let server = try LoopbackDeviceServer(respond: .silent)
+    func testGivenADialCancelledDuringTheHelloShouldThrowCancellation() async throws {
+        let server = try LoopbackDeviceServer(hello: nil)
         let port = try await server.start()
         defer { server.stop() }
         let dial = Task { try await open(port) }
-        try await waitFor { server.request != nil }
+        try await waitFor { !server.asked.isEmpty }
         dial.cancel()
         do {
             let session = try await bounded(5) { try await dial.value }
@@ -863,65 +613,19 @@ final class MeshDeviceSessionTests: XCTestCase {
         }
     }
 
-    /// Review 3, over a transport whose cancelled read fails (as `NWConnection` can over a real
-    /// network with ECANCELED): the cancelled read still ends with nil, not that error.
-    func testGivenACancelledReadWhoseTransportFailsShouldReturnNil() async throws {
-        let bytes = CancellingStream()
-        let session = MeshDeviceSession(bytes: bytes, route: "test")
-        let reader = Task { try await session.receive() }
-        try await waitFor { bytes.reading }
-        reader.cancel()
-        do {
-            let ended = try await bounded(5) { try await reader.value }
-            XCTAssertNil(ended)
-        } catch {
-            XCTFail("a cancelled read threw \(error)")
+    /// The daemon's own reason, by code: the device says what to do about each (`MeshSessionEnd`).
+    func testGivenTheDaemonRefusesTheHelloTheDialShouldGiveItsCode() async throws {
+        for code in ["PROTOCOL_MISMATCH", "REVOKED", "PEER_BUSY"] {
+            let server = try LoopbackDeviceServer(hello: ["type": "error", "code": code, "message": "why"])
+            let port = try await server.start()
+            defer { server.stop() }
+            let result = await failure { try await open(port) }
+            guard case .refused(code, _)? = result else { return XCTFail("\(code): \(String(describing: result))") }
         }
-        XCTAssertTrue(bytes.cancelled)
-        // A transport error on a session nobody closed is still an error.
-        let failing = CancellingStream()
-        let open = MeshDeviceSession(bytes: failing, route: "test")
-        let pending = Task { try await open.receive() }
-        try await waitFor { failing.reading }
-        failing.fail()
-        do {
-            _ = try await bounded(5) { try await pending.value }
-            XCTFail("a transport error on an open session was swallowed")
-        } catch is TimedOut {
-            XCTFail("timed out")
-        } catch {}
-    }
-
-    /// Review 3: a cancelled read ends with nil even when the bridge never answers the close, so the
-    /// read under it is cut off by the connection's own cancel.
-    func testGivenACancelledReadAndASilentBridgeShouldReturnNil() async throws {
-        let server = try LoopbackDeviceServer(answersClose: false, respond: .session(hello: hello()))
-        let port = try await server.start()
-        defer { server.stop() }
-        let session = try await open(port)
-        let reader = Task { try await session.receive() }
-        try await Task.sleep(nanoseconds: 100_000_000)
-        reader.cancel()
-        do {
-            let ended = try await bounded(5) { try await reader.value }
-            XCTAssertNil(ended, "a cancelled read ends the session")
-        } catch {
-            XCTFail("a cancelled read threw \(error)")
-        }
-        let after = try await bounded(5) { try await session.receive() }
-        XCTAssertNil(after)
-    }
-
-    func testGivenTheBridgeIsBusyTheDeviceShouldBeToldToTryLater() async throws {
-        let server = try LoopbackDeviceServer(respond: .busy)
-        let port = try await server.start()
-        defer { server.stop() }
-        let result = await failure { try await open(port) }
-        XCTAssertEqual(result, .busy)
     }
 
     func testGivenTheCachedPolicyIsCurrentNoRefreshIsAsked() async throws {
-        let server = try LoopbackDeviceServer(respond: .session(hello: hello(policyVersion: 7)))
+        let server = try LoopbackDeviceServer(hello: hello(policyVersion: 7))
         let port = try await server.start()
         defer { server.stop() }
         let session = try await open(port)
@@ -929,16 +633,23 @@ final class MeshDeviceSessionTests: XCTestCase {
         XCTAssertNil(session.policyNotice)
     }
 
-    func testGivenAHelloForAnotherComputerTheSessionShouldEnd() async throws {
-        let server = try LoopbackDeviceServer(respond: .session(hello: hello(computer: "m-aaaaaaaaaaaaaaaa")))
-        let port = try await server.start()
-        defer { server.stop() }
-        let result = await failure { try await open(port) }
-        XCTAssertEqual(result, .hello(.wrong("computer")))
+    func testGivenAHelloForAnotherPeerTheSessionShouldEnd() async throws {
+        let cases: [(MuxDaemon.Frame, String)] = [
+            (hello(machine: "m-aaaaaaaaaaaaaaaa"), "machine"), (hello(member: F.otherDevice), "member_id"),
+            (hello(mesh: F.otherMeshId), "mesh_id"), (hello(adminEpoch: 0), "admin_epoch"), (["type": "ok"], "type"),
+        ]
+        for (hello, field) in cases {
+            let pipe = MemoryPipe()
+            _ = MuxDaemon.machine(on: pipe, hello: hello)
+            let mux = try await DeviceMux.start(pipe)
+            let result = await failure { try await MeshDeviceSession.start(mux, machine: F.computer, trust: trust(), route: "r") }
+            XCTAssertEqual(result, .hello(field))
+            XCTAssertFalse(mux.isOpen, field)
+        }
     }
 
     func testGivenNoHelloInTimeTheDialShouldTimeOut() async throws {
-        let server = try LoopbackDeviceServer(respond: .silent)
+        let server = try LoopbackDeviceServer(hello: nil)
         let port = try await server.start()
         defer { server.stop() }
         let started = Date()
@@ -948,23 +659,23 @@ final class MeshDeviceSessionTests: XCTestCase {
     }
 
     func testGivenAnotherMembersCertificateTheDeviceShouldRefuseIt() async throws {
-        let server = try LoopbackDeviceServer(identity: F.deviceServerIdentity, respond: .session(hello: hello()))
+        let server = try LoopbackDeviceServer(identity: F.deviceServerIdentity, hello: hello())
         let port = try await server.start()
         defer { server.stop() }
         let result = await failure { try await open(port) }
         XCTAssertEqual(result, .route(.refusedIdentity(.wrongComputer)))
-        XCTAssertNil(server.request, "nothing is sent to a computer the device didn't verify")
+        XCTAssertEqual(server.asked, [], "nothing is sent to a machine the device didn't verify")
     }
 
     func testGivenARevokedComputerTheDeviceShouldRefuseIt() async throws {
-        let server = try LoopbackDeviceServer(respond: .session(hello: hello()))
+        let server = try LoopbackDeviceServer(hello: hello())
         let port = try await server.start()
         defer { server.stop() }
         let result = await failure { try await open(port, trust: trust(revokedMembers: [F.computer])) }
         XCTAssertEqual(result, .route(.refusedIdentity(.policy("this machine is revoked"))))
     }
 
-    /// Ruling 26: a computer that can't run the bridge answers `no_application_protocol` (alert
+    /// Ruling 26: a machine that takes no device sessions answers `no_application_protocol` (alert
     /// 120) before its ServerHello, as rustls does; every route leads to it, so the dial ends.
     func testGivenAComputerThatDoesntOfferDeviceSessionsTheDialShouldSaySo() async throws {
         let server = try RefusingServer(alert: 120)

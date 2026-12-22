@@ -6,8 +6,8 @@ import UIKit
 import VisionKit
 
 // The iPad's mesh (C45, C46; MESH-PHONE): joining from Add computer, the membership in Settings ›
-// Devices, and each mesh computer's agents and terminals over this iPad's own
-// `pu-device/1` session, on the same `DeviceMesh` and agent screens as the iPhone.
+// Devices, and each mesh machine's agents and terminals over this iPad's own
+// `pu-device/2` session, on the same `DeviceMesh` and agent screens as the iPhone.
 
 /// Settings › Devices' mesh box on the iPad.
 struct MeshDevicesBox: View {
@@ -130,7 +130,7 @@ private struct IPadMeshScreen: View {
     }
 
     private func agentRow(_ agent: ControlledAgent, on machine: AgentMachine) -> some View {
-        let opens = machine.online && agents.permission != .off && !agent.isChat
+        let opens = machine.online && agents.permission(on: machine.id) != .off && !agent.isChat
         return Button {
             agents.open(machine: machine, agent: agent, context: agents.contextToken)
             showAgent = true

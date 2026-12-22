@@ -2,18 +2,18 @@ import ImageIO
 import SwiftUI
 import UIKit
 
-/// One browser tab watched from the iPhone over the bridge (PHBR-3..8): opens the stream,
-/// draws frames as they arrive and acknowledges each once drawn, sends input in order, and
-/// reconnects with backoff when the connection drops. Leaving the screen or the app closes
-/// the stream; coming back reopens it.
-@MainActor final class PhoneBrowserSession: ObservableObject, PhoneBrowserStream {
+/// One browser tab watched from the iPhone (PHBR-3..8): opens the stream, draws frames as they
+/// arrive and acknowledges each once drawn, sends operations in order, and reconnects with backoff
+/// when the connection drops. Leaving the screen or the app closes the stream; coming back
+/// reopens it.
+@MainActor final class PhoneBrowserSession: ObservableObject {
     enum Phase: Equatable { case opening, live, closed(String) }
 
     @Published private(set) var phase: Phase = .opening
     @Published private(set) var tab: BrowserTabInfo?
     @Published private(set) var frame: CGImage?
     @Published private(set) var frameSize = CGSize(width: 1280, height: 800)
-    /// Whether this phone took control; a person at the computer can drive too.
+    /// Whether this phone took control; a person at the machine can drive too.
     @Published private(set) var drivingMine = false
     @Published private(set) var notice: String?
 
@@ -21,13 +21,13 @@ import UIKit
     let project: String
     let tabId: String
     private weak var model: AgentControlModel?
-    private var streamId: String?
+    private var stream: (any AgentBrowserStream)?
     private var wanted = false
-    private var openTask: Task<Void, Never>?
+    private var task: Task<Void, Never>?
     private var decoding = false
-    private var waitingFrame: (seq: Int, data: String, size: CGSize)?
-    private var inputs: [BrowserInputEvent] = []
-    private var sendingInput = false
+    private var waitingFrame: BrowserFramePayload?
+    private var ops: [BrowserOp] = []
+    private var sending = false
     private var noticeTask: Task<Void, Never>?
     private static let retryDelays: [Double] = [1, 2, 4, 8, 15]
 
@@ -42,25 +42,23 @@ import UIKit
 
     func start() {
         wanted = true
-        guard streamId == nil, openTask == nil else { return }
-        openTask = Task { [weak self] in await self?.open() }
+        guard task == nil else { return }
+        task = Task { [weak self] in await self?.watch() }
     }
 
     /// Leaves the stream; `handBack` also returns the tab to agents when this phone drove it.
     func stop(handBack: Bool) {
         wanted = false
-        openTask?.cancel()
-        openTask = nil
-        guard let id = streamId else { return }
-        streamId = nil
-        model?.forgetBrowser(streamId: id)
+        task?.cancel()
+        task = nil
+        ops = []
+        guard let stream else { return }
+        self.stream = nil
         let wasDriving = drivingMine
         drivingMine = false
-        Task { [weak model] in
-            if handBack, wasDriving {
-                _ = try? await model?.browserRequest("browser.control", ["streamId": id, "driver": "agent"])
-            }
-            _ = try? await model?.browserRequest("browser.close", ["streamId": id])
+        Task {
+            if handBack, wasDriving { try? await stream.send(.control(tabId: nil, driver: "agent")) }
+            stream.close()
         }
     }
 
@@ -69,80 +67,68 @@ import UIKit
         start()
     }
 
-    private func open() async {
-        defer { openTask = nil }
+    /// Whether opening the tab again could help without the person doing something first.
+    nonisolated static func passes(_ error: Error) -> Bool {
+        guard let failure = error as? AgentControlFailure else { return true }
+        return failure.code.map { $0.hasPrefix("PEER_") || MeshErrors.passingCodes.contains($0) } ?? false
+    }
+
+    /// Opens the stream and shows it, again whenever the connection drops.
+    private func watch() async {
         var attempt = 0
         while wanted, !Task.isCancelled {
             phase = .opening
+            var lost = false, reason = "Browser closed."
             do {
                 guard let model else { return }
-                let value = try await model.browserRequest(
-                    "browser.open", ["machine": machine, "projectId": project, "tabId": tabId], opening: self)
-                guard let id = value["streamId"].text else { throw AgentControlFailure(message: "Browser stream missing") }
-                guard wanted, !Task.isCancelled else {
-                    model.forgetBrowser(streamId: id)
-                    _ = try? await model.browserRequest("browser.close", ["streamId": id])
-                    return
-                }
-                streamId = id
-                if let info = try? value["tab"].decode(BrowserTabInfo.self) { adopt(info) }
+                let opened = try await model.openBrowser(machine: machine, project: project, tab: tabId)
+                guard wanted, !Task.isCancelled else { opened.stream.close(); return }
+                attempt = 0
+                stream = opened.stream
+                adopt(opened.tab)
                 phase = .live
-                return
-            } catch {
-                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                // Refusals (permission, missing tab, old computer) wait for Reopen; drops retry.
-                let transient = model.map { !$0.connected || !$0.browserSupported } ?? false
-                guard transient || Self.retryable(message), attempt < Self.retryDelays.count else {
-                    phase = .closed(message)
-                    return
+                while let event = await opened.stream.next() {
+                    guard stream === opened.stream else { return }
+                    if case let .closed(why, dropped) = event { (reason, lost) = (why, dropped) } else { receive(event) }
                 }
-                try? await Task.sleep(for: .seconds(Self.retryDelays[attempt]))
-                attempt += 1
+                guard stream === opened.stream else { return }
+                stream = nil
+                drivingMine = false
+                ops = []
+            } catch {
+                guard !Task.isCancelled else { return }
+                reason = error.localizedDescription
+                // A machine's refusal (permission, missing tab) waits for Reopen; a drop retries.
+                lost = model?.connected == false || Self.passes(error)
             }
-        }
-    }
-
-    nonisolated static func retryable(_ message: String) -> Bool {
-        let lower = message.lowercased()
-        return lower.contains("connection") || lower.contains("timed out") || lower.contains("offline")
-            || lower.contains("not connected") || lower.contains("lost")
-    }
-
-    // MARK: Events from the bridge
-
-    func receive(_ event: PhoneBrowserEvent) {
-        guard event.streamId == streamId else { return }
-        switch event.kind {
-        case let .frame(seq, data, width, height):
-            let size = CGSize(width: width, height: height)
-            if decoding { waitingFrame = (seq, data, size) } else { draw(seq: seq, data: data, size: size) }
-        case let .state(value):
-            if let info = try? value.decode(BrowserTabInfo.self) { adopt(info) }
-        case let .error(_, message):
-            show(notice: message)
-        case let .closed(reason):
-            streamId = nil
-            drivingMine = false
-            if wanted, Self.retryable(reason) {
-                start()
-            } else {
+            guard lost, attempt < Self.retryDelays.count else {
                 phase = .closed(reason)
+                task = nil
+                return
             }
+            try? await Task.sleep(for: .seconds(Self.retryDelays[attempt]))
+            attempt += 1
         }
     }
 
-    func transportChanged() {
-        streamId = nil
-        drivingMine = false
-        guard wanted else { return }
-        openTask?.cancel()
-        openTask = nil
-        start()
+    // MARK: Events
+
+    private func receive(_ event: AgentBrowserEvent) {
+        switch event {
+        case let .frame(next):
+            if decoding { waitingFrame = next } else { draw(next) }
+        case let .state(info): adopt(info)
+        case let .error(message):
+            // Control that was refused isn't held.
+            if tab?.isHumanDriving != true { drivingMine = false }
+            show(notice: message)
+        case .closed: break
+        }
     }
 
-    /// Permission dropped below Control: the bridge has handed the tab back.
+    /// Below Control this phone no longer drives: the tab goes back to its agents.
     func permissionChanged(_ permission: AgentTerminalPermission) {
-        if permission != .control { drivingMine = false }
+        if permission != .control, drivingMine { handBack() }
     }
 
     private func adopt(_ info: BrowserTabInfo) {
@@ -150,24 +136,23 @@ import UIKit
         if !info.isHumanDriving { drivingMine = false }
     }
 
-    private func draw(seq: Int, data: String, size: CGSize) {
+    private func draw(_ next: BrowserFramePayload) {
         decoding = true
+        let stream = stream
         Task { [weak self] in
-            let image = await Task.detached(priority: .userInitiated) { Self.decode(data) }.value
+            let image = await Task.detached(priority: .userInitiated) { Self.decode(next.data) }.value
             guard let self else { return }
             if let image {
                 self.frame = image
-                self.frameSize = size
+                self.frameSize = CGSize(width: next.width, height: next.height)
             }
-            // Acknowledge once the frame is on screen, so the computer paces to this phone.
+            // Acknowledge once the frame is on screen, so the machine paces to this phone.
             await Task.yield()
-            if let id = self.streamId, let model = self.model {
-                Task { _ = try? await model.browserRequest("browser.ack", ["streamId": id, "seq": seq]) }
-            }
+            if let stream { Task { try? await stream.send(.frameAck(tabId: nil, seq: next.seq)) } }
             self.decoding = false
-            if let next = self.waitingFrame {
+            if let waiting = self.waitingFrame {
                 self.waitingFrame = nil
-                self.draw(seq: next.seq, data: next.data, size: next.size)
+                self.draw(waiting)
             }
         }
     }
@@ -181,21 +166,14 @@ import UIKit
     // MARK: Driving
 
     func takeControl() {
-        guard let id = streamId else { return }
+        guard stream != nil else { return }
         drivingMine = true
-        Task { [weak self] in
-            do { _ = try await self?.model?.browserRequest("browser.control", ["streamId": id, "driver": "human"]) }
-            catch { self?.drivingMine = false; self?.show(error) }
-        }
+        send(.control(tabId: nil, driver: "human"))
     }
 
     func handBack() {
-        guard let id = streamId else { return }
         drivingMine = false
-        Task { [weak self] in
-            do { _ = try await self?.model?.browserRequest("browser.control", ["streamId": id, "driver": "agent"]) }
-            catch { self?.show(error) }
-        }
+        send(.control(tabId: nil, driver: "agent"))
     }
 
     func navigate(to text: String) {
@@ -203,17 +181,14 @@ import UIKit
             show(notice: "Enter a web address, such as localhost:3000 or example.com.")
             return
         }
-        send("browser.navigate", ["url": url])
+        send(.navigate(tabId: nil, url: url))
     }
 
-    func history(_ direction: String) { send("browser.history", ["direction": direction]) }
+    func history(_ direction: String) { send(.history(tabId: nil, direction: direction)) }
 
     func resize(width: Int, height: Int, scale: Double) {
         guard drivingMine else { return }
-        send("browser.resize", [
-            "width": min(4000, max(200, width)), "height": min(4000, max(200, height)),
-            "scale": min(3, max(1, scale)),
-        ])
+        send(.resize(tabId: nil, width: min(4000, max(200, width)), height: min(4000, max(200, height)), scale: min(3, max(1, scale))))
     }
 
     /// Types what the person pasted into the page, while this phone drives.
@@ -228,42 +203,33 @@ import UIKit
         input(.text(text))
     }
 
-    /// Input goes one request at a time, in order; scrolls queued behind a slow request merge.
     func input(_ event: BrowserInputEvent) {
         guard drivingMine else { return }
-        if case let .wheel(x, y, dx, dy, modifiers) = event,
-           case let .wheel(_, _, lastDx, lastDy, lastModifiers)? = inputs.last, lastModifiers == modifiers {
-            inputs[inputs.count - 1] = .wheel(x: x, y: y, dx: lastDx + dx, dy: lastDy + dy, modifiers: modifiers)
-        } else {
-            inputs.append(event)
-        }
-        guard !sendingInput else { return }
-        sendingInput = true
-        Task { [weak self] in
-            while let self, !self.inputs.isEmpty {
-                let next = self.inputs.removeFirst()
-                guard let id = self.streamId, let model = self.model,
-                      let data = try? JSONEncoder().encode(next),
-                      let object = try? JSONSerialization.jsonObject(with: data) else { continue }
-                do { _ = try await model.browserRequest("browser.input", ["streamId": id, "event": object]) }
-                catch { self.inputs.removeAll(); self.show(error) }
-            }
-            self?.sendingInput = false
-        }
+        send(.input(tabId: nil, event: event))
     }
 
-    private func send(_ operation: String, _ fields: [String: Any]) {
-        guard let id = streamId, let model else { return }
-        var fields = fields
-        fields["streamId"] = id
-        let request = fields
+    /// Operations go one at a time, in order; scrolls waiting behind a slow one merge.
+    private func send(_ op: BrowserOp) {
+        guard stream != nil else { return }
+        if case let .input(_, .wheel(x, y, dx, dy, modifiers)) = op,
+           case let .input(_, .wheel(_, _, lastDx, lastDy, lastModifiers))? = ops.last, lastModifiers == modifiers {
+            ops[ops.count - 1] = .input(tabId: nil, event: .wheel(x: x, y: y, dx: lastDx + dx, dy: lastDy + dy, modifiers: modifiers))
+        } else {
+            ops.append(op)
+        }
+        guard !sending else { return }
+        sending = true
         Task { [weak self] in
-            do { _ = try await model.browserRequest(operation, request) } catch { self?.show(error) }
+            while let self, !self.ops.isEmpty, let stream = self.stream {
+                let next = self.ops.removeFirst()
+                do { try await stream.send(next) } catch { self.ops = []; self.show(error) }
+            }
+            self?.sending = false
         }
     }
 
     private func show(_ error: Error) {
-        show(notice: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+        show(notice: error.localizedDescription)
     }
 
     private func show(notice text: String) {
@@ -294,7 +260,7 @@ struct PhoneBrowserView: View {
         _address = State(initialValue: url ?? "")
     }
 
-    private var canControl: Bool { model.permission == .control }
+    private var canControl: Bool { model.permission(on: session.machine) == .control }
     private var drives: Bool { canControl && session.drivingMine && session.tab?.isHumanDriving == true }
 
     var body: some View {
@@ -333,11 +299,11 @@ struct PhoneBrowserView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { session.start() } else if phase == .background { session.stop(handBack: false) }
         }
-        .onChange(of: model.permission) { _, permission in session.permissionChanged(permission) }
+        .onChange(of: model.permission(on: session.machine)) { _, permission in session.permissionChanged(permission) }
         .onChange(of: session.tab?.url) { _, url in if !addressFocused, let url { address = url } }
     }
 
-    /// Why a passkey sign-in did nothing: the computer's browser is headless, with no window
+    /// Why a passkey sign-in did nothing: the machine's browser is headless, with no window
     /// for the prompt, and this phone's own passkeys cannot reach it.
     private func passkeyBanner(_ text: String, dismiss: @escaping () -> Void) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -498,9 +464,7 @@ struct PhoneBrowserWorkspaceScreen: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Theme.chrome)
             }
-            if !model.browserSupported {
-                message(PhoneBrowserDriver.updateNeeded)
-            } else if let current {
+            if let current {
                 PhoneBrowserView(model: model, machine: route.machine, project: route.project, tabId: current,
                                  url: tabs.first { $0.browserTab == current }?.url)
                     .id(current)
@@ -516,13 +480,13 @@ struct PhoneBrowserWorkspaceScreen: View {
     }
 
     private func load() async {
-        guard model.connected, model.browserSupported else { return }
+        guard model.connected else { return }
         do {
             let layout = try await model.workspaceLayout(machine: route.machine, project: route.project, workspaceId: route.workspaceId)
             tabs = layout.panes.flatMap(\.tabs).filter { $0.kind == "browser" && $0.browserTab != nil }
             error = nil
         } catch {
-            self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 

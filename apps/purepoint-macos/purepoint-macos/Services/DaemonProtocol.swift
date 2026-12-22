@@ -103,8 +103,16 @@ nonisolated extension DaemonRequest {
     }
 }
 
-nonisolated enum DaemonRequest: Encodable {
+nonisolated enum DaemonRequest: Encodable, Sendable {
     case health
+    /// A device's first request on its `pu-device/2` session: this app's protocol version.
+    case deviceHello(protocolVersion: Int = DaemonProtocol.version)
+    /// What this device may do on the machine; with `subscribe`, again on every change.
+    case deviceGrants(subscribe: Bool)
+    /// The signed policy in force on the machine (C19).
+    case meshPolicyGet
+    /// Where the hub hears each machine (C36).
+    case meshPresence
     /// The mesh this daemon belongs to and its roster (`mesh_status`).
     case meshStatus
     /// The mesh's per-computer state as a stream of raw frames (C44): a snapshot, then events.
@@ -164,7 +172,9 @@ nonisolated enum DaemonRequest: Encodable {
     case subscribeProjects
     case status(projectRoot: String, agentId: String? = nil)
     case attach(agentId: String, clientId: String? = nil)
-    case input(agentId: String, data: Data)
+    /// `submit` pastes `data` into the agent's input box and presses Enter once it is there,
+    /// answered when the agent took it; hanging up before then cancels it.
+    case input(agentId: String, data: Data, submit: Bool = false)
     case claimSize(cols: Int, rows: Int)
     case resize(agentId: String, cols: Int, rows: Int)
     case spawn(
@@ -180,7 +190,11 @@ nonisolated enum DaemonRequest: Encodable {
         /// After `worktreeFetchFailed`: the person chose to create from the local base (C6).
         allowLocalBase: Bool = false,
         /// The exact commit a new top-level worktree starts at (MESH-BRIDGE R2): a peer's must say.
-        baseCommit: String? = nil)
+        baseCommit: String? = nil,
+        /// Start the agent in plan mode, which needs a prompt.
+        planMode: Bool = false,
+        /// Run the command as given: no launch args added and no triggers (a sign-in terminal).
+        bare: Bool = false)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
     /// What Review… can target in the agent's folder (protocol 20).
@@ -317,6 +331,16 @@ nonisolated enum DaemonRequest: Encodable {
         switch self {
         case .health:
             try container.encode("health", forKey: .key("type"))
+        case .deviceHello(let protocolVersion):
+            try container.encode("device_hello", forKey: .key("type"))
+            try container.encode(protocolVersion, forKey: .key("protocol_version"))
+        case .deviceGrants(let subscribe):
+            try container.encode("device_grants", forKey: .key("type"))
+            if subscribe { try container.encode(true, forKey: .key("subscribe")) }
+        case .meshPolicyGet:
+            try container.encode("mesh_policy_get", forKey: .key("type"))
+        case .meshPresence:
+            try container.encode("mesh_presence", forKey: .key("type"))
         case .meshStatus:
             try container.encode("mesh_status", forKey: .key("type"))
         case .subscribeMesh:
@@ -427,10 +451,14 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("claim_size", forKey: .key("type"))
             try container.encode(cols, forKey: .key("cols"))
             try container.encode(rows, forKey: .key("rows"))
-        case .input(let agentId, let data):
+        case .input(let agentId, let data, let submit):
             try container.encode("input", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(data.hexString, forKey: .key("data"))
+            if submit {
+                try container.encode(true, forKey: .key("submit"))
+                try container.encode(true, forKey: .key("cancel_on_disconnect"))
+            }
         case .resize(let agentId, let cols, let rows):
             try container.encode("resize", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -438,7 +466,8 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(rows, forKey: .key("rows"))
         case .spawn(
             let projectRoot, let prompt, let agent, let name, let base, let root, let worktree, let command,
-            let placement, let mode, let preferChat, let fetchBase, let allowLocalBase, let baseCommit
+            let placement, let mode, let preferChat, let fetchBase, let allowLocalBase, let baseCommit,
+            let planMode, let bare
         ):
             try container.encode("spawn", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -455,6 +484,11 @@ nonisolated enum DaemonRequest: Encodable {
             if fetchBase { try container.encode(true, forKey: .key("fetch_base")) }
             if allowLocalBase { try container.encode(true, forKey: .key("allow_local_base")) }
             try container.encodeIfPresent(baseCommit, forKey: .key("base_commit"))
+            if planMode { try container.encode(true, forKey: .key("plan_mode")) }
+            if bare {
+                try container.encode(true, forKey: .key("no_auto"))
+                try container.encode(true, forKey: .key("no_trigger"))
+            }
         case .conversationGet(let agentId, let limit, let beforeItemId):
             try container.encode("conversation_get", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -808,7 +842,59 @@ nonisolated struct MachineHomeInfo: Decodable, Equatable, Sendable {
     let available: Bool
 }
 
+/// This device's session on the machine it reached (`device_hello`).
+nonisolated struct DeviceHello: Decodable, Equatable, Sendable {
+    let memberID: String
+    let meshID: String
+    let machine: String
+    /// The machine's policy, by rank (MESH-ISSUE.23).
+    let adminEpoch: Int64
+    let policyVersion: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case machine
+        case memberID = "member_id"
+        case meshID = "mesh_id"
+        case adminEpoch = "admin_epoch"
+        case policyVersion = "policy_version"
+    }
+}
+
+/// What this device may do on one machine (`device_grants`): a hint for the screens, since the
+/// machine authorizes every request on its own.
+nonisolated struct DeviceGrants: Codable, Equatable, Sendable {
+    enum Access: String, Codable, Sendable { case off, view, control }
+
+    /// Agents and terminals in some project, and on no project (the whole machine).
+    var terminals: Access
+    var machineTerminals: Access
+    var workspaceManagement: Bool
+    var machineHome: Bool
+    var push: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case terminals, push
+        case machineTerminals = "machine_terminals"
+        case workspaceManagement = "workspace_management"
+        case machineHome = "machine_home"
+    }
+}
+
+/// Where the hub hears one machine (`mesh_presence_result`).
+nonisolated struct MeshPresenceEntry: Decodable, Equatable, Sendable {
+    let memberID: String
+    let addresses: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case addresses
+        case memberID = "member_id"
+    }
+}
+
 nonisolated enum DaemonResponse: Decodable {
+    case deviceHello(DeviceHello)
+    case deviceGrants(DeviceGrants)
+    case meshPresence([MeshPresenceEntry])
     case healthReport(pid: Int, uptimeSeconds: Int, protocolVersion: Int, agentCount: Int)
     /// `mesh_result`, read only for its roster: member ID to computer name (none outside a mesh).
     case meshResult(memberNames: [String: String])
@@ -856,7 +942,8 @@ nonisolated enum DaemonResponse: Decodable {
     case worktreeFetchFailed(WorktreeFetchFailure)
     /// Where a project's worktrees can go (MESH-PLACE).
     case projectLocations(ProjectLocationsReport)
-    case deleteWorktreeResult(worktreeId: String, killedAgents: [String], error: String?)
+    case deleteWorktreeResult(
+        worktreeId: String, killedAgents: [String], directoryRemoved: Bool, branchDeleted: Bool, error: String?)
     case templateList(templates: [TemplateInfo])
     case templateDetail(
         name: String, description: String, agent: String, body: String, source: String, variables: [String],
@@ -869,7 +956,7 @@ nonisolated enum DaemonResponse: Decodable {
     case runSwarmResult(spawnedAgents: [String])
     case triggerList(triggers: [TriggerInfoPayload])
     case triggerDetail(trigger: TriggerInfoPayload)
-    case configReport(defaultAgent: String, agents: [AgentConfigPayload])
+    case configReport(defaultAgent: String, agents: [AgentConfigPayload], terminalAvailable: Bool = true)
     /// `launchArgs` is nil when the daemon predates machine-level launch args (protocol < 11);
     /// `commands` is nil when it predates machine-level commands.
     case globalAgentSettingsReport(
@@ -913,6 +1000,9 @@ nonisolated enum DaemonResponse: Decodable {
         let type = try container.decode(String.self, forKey: .type)
 
         switch type {
+        case "device_hello": self = .deviceHello(try DeviceHello(from: decoder))
+        case "device_grants": self = .deviceGrants(try DeviceGrants(from: decoder))
+        case "mesh_presence_result": self = .meshPresence(try MeshPresencePayload(from: decoder).members)
         case "health_report":
             let p = try HealthReportPayload(from: decoder)
             self = .healthReport(
@@ -1003,7 +1093,9 @@ nonisolated enum DaemonResponse: Decodable {
             self = .projectLocations(try ProjectLocationsReport(from: decoder))
         case "delete_worktree_result":
             let p = try DeleteWorktreeResultPayload(from: decoder)
-            self = .deleteWorktreeResult(worktreeId: p.worktreeId, killedAgents: p.killedAgents, error: p.error)
+            self = .deleteWorktreeResult(
+                worktreeId: p.worktreeId, killedAgents: p.killedAgents, directoryRemoved: p.directoryRemoved,
+                branchDeleted: p.branchDeleted, error: p.error)
         case "template_list":
             let p = try TemplateListPayload(from: decoder)
             self = .templateList(templates: p.templates)
@@ -1038,7 +1130,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .triggerDetail(trigger: p)
         case "config_report":
             let p = try ConfigReportPayload(from: decoder)
-            self = .configReport(defaultAgent: p.defaultAgent, agents: p.agents)
+            self = .configReport(
+                defaultAgent: p.defaultAgent, agents: p.agents, terminalAvailable: p.terminalAvailable ?? true)
         case "global_agent_settings_report":
             let p = try GlobalAgentSettingsPayload(from: decoder)
             self = .globalAgentSettingsReport(
@@ -1334,11 +1427,17 @@ private nonisolated struct GlobalAgentSettingsPayload: Decodable {
 private nonisolated struct ConfigReportPayload: Decodable {
     let defaultAgent: String
     let agents: [AgentConfigPayload]
+    let terminalAvailable: Bool?
 
     enum CodingKeys: String, CodingKey {
         case defaultAgent = "default_agent"
         case agents
+        case terminalAvailable = "terminal_available"
     }
+}
+
+private nonisolated struct MeshPresencePayload: Decodable {
+    let members: [MeshPresenceEntry]
 }
 
 private nonisolated struct TemplateListPayload: Decodable {
@@ -1636,11 +1735,15 @@ private nonisolated struct CreateWorktreeResultPayload: Decodable {
 private nonisolated struct DeleteWorktreeResultPayload: Decodable {
     let worktreeId: String
     let killedAgents: [String]
+    let directoryRemoved: Bool
+    let branchDeleted: Bool
     let error: String?
 
     enum CodingKeys: String, CodingKey {
         case worktreeId = "worktree_id"
         case killedAgents = "killed_agents"
+        case directoryRemoved = "directory_removed"
+        case branchDeleted = "branch_deleted"
         case error
     }
 }
@@ -1741,14 +1844,66 @@ extension InventoryReportPayload {
     }
 }
 
-/// Only the project list is read; agent and worktree detail arrives per project via status.
+/// One agent of an inventory of kind `agents`.
+nonisolated struct InventoryAgentPayload: Decodable, Sendable {
+    let id: String
+    let name: String
+    let agentType: String
+    let state: String
+    let projectRoot: String?
+    let cwd: String
+    let worktreeId: String?
+    let screenAware: Bool?
+    let phase: String?
+    let idleSeconds: Double?
+    let startedAt: String?
+    let mode: String?
+    let signal: AgentSignalSnapshot?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, state, cwd, phase, mode, signal
+        case agentType = "agent_type"
+        case projectRoot = "project_root"
+        case worktreeId = "worktree_id"
+        case screenAware = "screen_aware"
+        case idleSeconds = "idle_seconds"
+        case startedAt = "started_at"
+    }
+}
+
+/// One worktree of an inventory of kind `worktrees`.
+nonisolated struct InventoryWorktreePayload: Decodable, Sendable {
+    let projectRoot: String
+    let id: String
+    let name: String
+    let path: String
+    let branch: String
+    let parentWorktreeId: String?
+    let baseBranch: String?
+    let status: String
+    let agentIds: [String]
+    let projectId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, path, branch, status
+        case projectRoot = "project_root"
+        case parentWorktreeId = "parent_worktree_id"
+        case baseBranch = "base_branch"
+        case agentIds = "agent_ids"
+        case projectId = "project_id"
+    }
+}
+
+/// The projects always, and the agents or worktrees when the inventory is of that kind.
 nonisolated struct InventoryReportPayload: Decodable, Sendable {
     let projectRoot: String?
     let complete: Bool
     let projects: [InventoryProjectPayload]
+    let agents: [InventoryAgentPayload]
+    let worktrees: [InventoryWorktreePayload]
 
     enum CodingKeys: String, CodingKey {
-        case complete, projects
+        case complete, projects, agents, worktrees
         case projectRoot = "project_root"
     }
 
@@ -1757,6 +1912,8 @@ nonisolated struct InventoryReportPayload: Decodable, Sendable {
         projectRoot = try container.decodeIfPresent(String.self, forKey: .projectRoot)
         complete = try container.decodeIfPresent(Bool.self, forKey: .complete) ?? true
         projects = try container.decodeIfPresent([InventoryProjectPayload].self, forKey: .projects) ?? []
+        agents = try container.decodeIfPresent([InventoryAgentPayload].self, forKey: .agents) ?? []
+        worktrees = try container.decodeIfPresent([InventoryWorktreePayload].self, forKey: .worktrees) ?? []
     }
 }
 

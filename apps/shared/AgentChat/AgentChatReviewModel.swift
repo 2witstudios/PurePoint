@@ -44,7 +44,7 @@ nonisolated struct AgentChatReviewSource: Equatable, Sendable {
 }
 
 /// The daemon's `conversation_review_sources` reply (protocol 20), for hosts without git in the
-/// agent's folder (the iPhone, through the bridge).
+/// agent's folder (the iPhone).
 nonisolated struct AgentChatReviewSourcesReply: Decodable, Sendable {
     struct Sources: Decodable, Sendable {
         struct Uncommitted: Decodable, Sendable {

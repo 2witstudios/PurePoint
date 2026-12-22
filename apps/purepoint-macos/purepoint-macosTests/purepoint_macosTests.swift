@@ -123,7 +123,7 @@ struct GlobalAgentSettingsTests {
     @Test func configReportDecodesLaunchArgStrings() throws {
         let json = #"{"type":"config_report","default_agent":"claude","agents":[{"name":"claude","command":"claude","launch_args":null,"resolved_launch_args":["--model","opus"],"interactive":true,"machine_launch_args":"--model opus","resolved_command":"claude --model opus"}]}"#
         let response = try JSONDecoder().decode(DaemonResponse.self, from: Data(json.utf8))
-        guard case .configReport(_, let agents) = response, let claude = agents.first else {
+        guard case .configReport(_, let agents, _) = response, let claude = agents.first else {
             Issue.record("Expected config report")
             return
         }
@@ -219,7 +219,7 @@ struct GlobalAgentSettingsTests {
     @Test func configReportDecodesCommandsAndOrigin() throws {
         let json = #"{"type":"config_report","default_agent":"claude","agents":[{"id":"aider","name":"aider","command":"aider","launch_args":null,"resolved_launch_args":[],"interactive":true,"resolved_command":"aider","project_command":"aider","inherited_command":"aider","origin":"project"}]}"#
         let response = try JSONDecoder().decode(DaemonResponse.self, from: Data(json.utf8))
-        guard case .configReport(_, let agents) = response, let aider = agents.first else {
+        guard case .configReport(_, let agents, _) = response, let aider = agents.first else {
             Issue.record("Expected config report")
             return
         }

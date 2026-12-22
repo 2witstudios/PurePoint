@@ -50,6 +50,12 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Changed
+
+- **The iPhone and iPad talk to your machines' daemons directly.** A phone or tablet in your mesh opens one session to a machine and reaches every other machine through it, each with this device's own grants there. A dropped session reopens by itself, and a machine that ends one says why: the device was removed from the mesh, its certificate expired, or PurePoint is restarting there. Update PurePoint on your machines, your iPhone and your iPad together: a device and a machine on different versions ask you to update.
+- An iPhone or iPad that was removed from the mesh stops trying to connect, and says how to add it again.
+- The iPhone registers for push with every machine in the mesh whose grants include it, not only those the open machine knows.
+
 ## [0.17.0] — 2026-12-21
 
 ### Added

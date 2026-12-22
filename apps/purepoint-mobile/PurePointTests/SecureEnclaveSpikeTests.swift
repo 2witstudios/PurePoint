@@ -7,7 +7,7 @@ import XCTest
 // P5 Secure Enclave spike (Hub mesh plan §9, MESH-APP / MESH-PHONE block, Rev 2.8 ruling 5; C45).
 //
 // Question: can a P-256 key that lives in the Secure Enclave, and is never exported, back the
-// client identity of a Network.framework TLS 1.3 connection on iOS, with ALPN `pu-device/1` and
+// client identity of a Network.framework TLS 1.3 connection on iOS, with ALPN `pu-device/2` and
 // an ECDSA P-256 SHA-256 signature? If it can't, P5 stops for a ruling; it never falls back to an
 // exportable key (D-H10).
 //
@@ -20,7 +20,7 @@ import XCTest
 // you run yourself (an `openssl s_server` on a Mac), which prints the peer signature algorithm.
 
 final class SecureEnclaveSpikeTests: XCTestCase {
-    static let alpn = "pu-device/1"
+    static let alpn = "pu-device/2"
     static let clientTag = Data("pu.spike.se-client".utf8)
     static let serverTag = Data("pu.spike.loopback-server".utf8)
     static let clientLabel = "PurePoint SE spike client"
@@ -38,7 +38,7 @@ final class SecureEnclaveSpikeTests: XCTestCase {
 
     /// 1. The key is made in the Secure Enclave, with the accessibility C45 names, and cannot be
     ///    exported. 2. A certificate over it plus the key form a keychain `SecIdentity`.
-    ///    3. That identity is the client side of a TLS 1.3 handshake with ALPN `pu-device/1`
+    ///    3. That identity is the client side of a TLS 1.3 handshake with ALPN `pu-device/2`
     ///    against a listener that requires a client certificate and checks it carries this key.
     func testSecureEnclaveKeyIsTheTLSClientIdentityOverLoopback() async throws {
         let client = try SpikeIdentity.make(secureEnclave: true, tag: Self.clientTag, label: Self.clientLabel,

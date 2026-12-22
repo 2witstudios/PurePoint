@@ -2,7 +2,7 @@
 import SwiftUI
 
 /// Settings › Devices on the Mac: the computers that run agents (this Mac, SSH-added computers)
-/// and the mesh's members. Phones and tablets join only through the mesh (pu-device/1, C46):
+/// and the mesh's members. Phones and tablets join only through the mesh (pu-device/2, C46):
 /// they are listed, invited and given access in the Mesh group (C47: no LANP pairing).
 struct SettingsDevicesView: View {
     @Environment(AppState.self) private var appState
