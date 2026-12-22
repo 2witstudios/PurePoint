@@ -61,6 +61,19 @@ The full CLI reference is in [reference.md](reference.md), beside this skill. Ru
 - `pu browser snapshot` → `pu browser click e3` / `pu browser type e5 "text" [--submit]` — read the page as an outline with `[ref=eN]` handles, then act on them; re-snapshot after the page changes
 - `pu browser wait --text "…"`, `pu browser screenshot`, `pu browser console`, `pu browser eval "<js>"` — check results; `BROWSER_HUMAN_DRIVING` means the person took control: wait and retry, don't fight it
 
+## Choosing a machine for heavy work
+
+In a mesh, run heavy or long work (full builds and test suites, big refactors, long agent runs) on the machine best placed for it. Interactive work, where the person is watching or steering, stays on this machine.
+
+1. `pu status --mesh --json`: each machine's `state` and `stats` (`cpu_count`, `load_1m`, `mem_used_bytes`/`mem_total_bytes`, `disk_free_bytes`, `agents_running`, `heavy_builds_running`, `on_battery`, `agent_clis`). A machine with no `stats` didn't report its load: treat it as unknown, not idle.
+2. `pu projects location --json`: which machines have this project checked out and let you spawn there.
+3. Prefer a machine that is `ok` (or `self`) and has this project checked out, then:
+   - idle relative to its cores: lowest `load_1m / cpu_count`, ideally under about 0.7, and no heavy build running (`heavy_builds_running` 0)
+   - not on battery (`on_battery` is not `true`)
+   - disk to spare: tens of GB free for a Rust build
+   - the agent's CLI installed (`agent_clis` has it with `installed: true`)
+4. `pu spawn "prompt" --at <machine> --name <name>`. If none is clearly better, run it here.
+
 ## Showing the person your work
 
 The person works in the PurePoint app. Each sidebar row is a workspace: panes side by side, each a stack of tabs showing a chat, terminal, page or file. Your workspace is the one that holds your chat.

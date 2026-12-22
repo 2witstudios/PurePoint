@@ -458,3 +458,49 @@ pub struct RecoveredRun {
     pub detail: Option<String>,
     pub lifecycle: String,
 }
+
+/// One machine's snapshot of its own resources (MESH-LOAD.1): what an
+/// agent reads to choose a machine for work (`pu status --mesh --json`,
+/// then `pu spawn --at`). Facts about the machine, never about a project:
+/// no project roots. Answered by `Request::MachineStats`, and every 3 s on
+/// `Request::SubscribeMachineStats`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MachineStats {
+    /// Logical CPUs.
+    pub cpu_count: u32,
+    /// The 1-minute load average: runnable work in CPUs, so `load_1m /
+    /// cpu_count` near 1 is a busy machine. Windows has no load average:
+    /// there it is the CPU busy fraction over a short window (about 200 ms)
+    /// times `cpu_count`, which means the same at a glance.
+    pub load_1m: f64,
+    pub mem_total_bytes: u64,
+    pub mem_used_bytes: u64,
+    /// Free and total space on the volume that holds worktrees
+    /// (`~/.pu/worktrees`); both 0 when it can't be read.
+    pub disk_free_bytes: u64,
+    pub disk_total_bytes: u64,
+    /// Agents this daemon is running now (Home sessions included).
+    pub agents_running: u32,
+    /// Heavy builds holding this machine's lock (`scripts/heavy-build.sh`,
+    /// `~/.pu/heavy-build.lock`): 0 or 1, since one runs per host.
+    pub heavy_builds_running: u32,
+    /// `Some(true)` running on battery, `Some(false)` on mains power,
+    /// absent when the machine has no battery or it can't be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub on_battery: Option<bool>,
+    /// The built-in agent CLIs, in catalog order.
+    pub agent_clis: Vec<AgentCli>,
+    pub sampled_at: DateTime<Utc>,
+}
+
+/// One built-in agent CLI and whether it is on the PATH agents launch
+/// with. Whether it is signed in is not reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AgentCli {
+    /// The agent's key in the built-in catalog (`claude`, `codex`, …).
+    pub name: String,
+    pub installed: bool,
+}

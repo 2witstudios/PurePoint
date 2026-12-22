@@ -3,9 +3,13 @@
 //!
 //! - The roster is the list, not discovery: a machine that can't be
 //!   reached is still a row.
-//! - Each other machine gets `Health` and `Inventory { agents }` through
-//!   the local daemon (two `MeshPeerCall`s, which share its one session to
-//!   that machine). At most [`DIALS`] machines are called at once.
+//! - Each other machine gets `Health`, `Inventory { agents }` and
+//!   `MachineStats` through the local daemon (three `MeshPeerCall`s, which
+//!   share its one session to that machine). At most [`DIALS`] machines
+//!   are called at once.
+//! - Stats never decide a row's state: a machine whose daemon doesn't know
+//!   `MachineStats` (an older one answers `PARSE_ERROR`) shows "—" and no
+//!   `stats` in JSON (MESH-LOAD.4).
 //! - Each machine has its own deadline (3 s, `--timeout` 1–30). A
 //!   machine past it is `timeout` and its calls are dropped, which closes
 //!   their channels and cancels them there; it never delays the others.
@@ -19,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use pu_core::mesh::policy::RosterEntry;
 use pu_core::mesh::root::MemberKind;
-use pu_core::protocol::{InventoryKind, Request, Response};
+use pu_core::protocol::{InventoryKind, MachineStats, Request, Response};
 use serde_json::{Value, json};
 
 use crate::client;
@@ -42,6 +46,8 @@ pub struct Row {
     pub state: State,
     pub health: Option<Response>,
     pub agents: Option<Response>,
+    /// Its load (MESH-LOAD.4); `None` when it didn't say.
+    pub stats: Option<MachineStats>,
     pub error: Option<(String, String)>,
     pub ms: u128,
     /// How this machine's session to it runs: `direct` or `hub` (C38).
@@ -57,6 +63,7 @@ impl Row {
             state: State::Error,
             health: None,
             agents: None,
+            stats: None,
             error: None,
             ms: 0,
             route: None,
@@ -70,7 +77,7 @@ impl Row {
     }
 }
 
-fn requests() -> (Request, Request) {
+fn requests() -> (Request, Request, Request) {
     (
         Request::Health,
         Request::Inventory {
@@ -78,7 +85,17 @@ fn requests() -> (Request, Request) {
             kind: InventoryKind::Agents,
             state: None,
         },
+        Request::MachineStats,
     )
+}
+
+/// A machine's stats, if it answered with them; any refusal or failure
+/// (an older daemon's `PARSE_ERROR`) is unknown, never the row's state.
+fn stats_of(answer: Result<Response, CliError>) -> Option<MachineStats> {
+    match answer {
+        Ok(Response::MachineStats(stats)) => Some(stats),
+        _ => None,
+    }
 }
 
 /// Fill `row` from a machine's two answers. A refusal or failure of
@@ -140,17 +157,30 @@ where
     Fut: std::future::Future<Output = Result<Response, CliError>>,
 {
     let started = Instant::now();
-    let (health, agents) = requests();
+    let (health, agents, stats) = requests();
     let both = async {
         tokio::join!(
             call(entry.id.clone(), health),
             call(entry.id.clone(), agents)
         )
     };
+    // Stats run beside them under the same deadline but never decide the
+    // row: stats that miss it are unknown ("—"), and a machine whose health
+    // and agents answered stays `ok` (review on #669).
+    let stats = async {
+        tokio::time::timeout_at(until, call(entry.id.clone(), stats))
+            .await
+            .ok()
+    };
     // Dropping the calls at the deadline hangs up their connections, which
     // cancels them at the target.
-    let mut row = match tokio::time::timeout_at(until, both).await {
-        Ok((health, agents)) => settle(Row::new(&entry, false), health, agents),
+    let (both, stats) = tokio::join!(tokio::time::timeout_at(until, both), stats);
+    let mut row = match both {
+        Ok((health, agents)) => {
+            let mut row = settle(Row::new(&entry, false), health, agents);
+            row.stats = stats.and_then(stats_of);
+            row
+        }
         Err(_) => timed_out(&entry, deadline, 0),
     };
     row.ms = started.elapsed().as_millis();
@@ -215,7 +245,7 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
         _ => None,
     };
     let Some((mesh, policy)) = mesh else {
-        return not_in_mesh(socket, json).await;
+        return not_in_mesh(socket, json, deadline).await;
     };
     let me = policy
         .members
@@ -236,7 +266,7 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
         .filter(|entry| entry.kind == MemberKind::Computer && entry.id != mesh.member_id)
         .cloned()
         .collect();
-    let local = local_row(socket, &me);
+    let local = local_row(socket, &me, deadline);
     let socket_owned = socket.to_path_buf();
     let remote = fan_out(others, deadline, move |member, request| {
         let socket = socket_owned.clone();
@@ -316,20 +346,30 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
     }
 }
 
-async fn local_row(socket: &Path, me: &RosterEntry) -> Row {
+/// This machine's row. Its stats get `deadline`, like every other
+/// machine's, so slow local stats never hold up the command: late, they
+/// are unknown ("—").
+async fn local_row(socket: &Path, me: &RosterEntry, deadline: Duration) -> Row {
     let started = Instant::now();
-    let (health, agents) = requests();
-    let (health, agents) = tokio::join!(
+    let (health, agents, stats) = requests();
+    let stats = async {
+        tokio::time::timeout(deadline, client::send_local_request(socket, &stats))
+            .await
+            .ok()
+    };
+    let (health, agents, stats) = tokio::join!(
         client::send_local_request(socket, &health),
-        client::send_local_request(socket, &agents)
+        client::send_local_request(socket, &agents),
+        stats
     );
     let mut row = settle(Row::new(me, true), health, agents);
+    row.stats = stats.and_then(stats_of);
     row.ms = started.elapsed().as_millis();
     row
 }
 
 /// Not in a mesh: say so, then show this machine alone (exit 0).
-async fn not_in_mesh(socket: &Path, json: bool) -> Result<(), CliError> {
+async fn not_in_mesh(socket: &Path, json: bool, deadline: Duration) -> Result<(), CliError> {
     let me = RosterEntry {
         id: String::new(),
         kind: MemberKind::Computer,
@@ -338,7 +378,7 @@ async fn not_in_mesh(socket: &Path, json: bool) -> Result<(), CliError> {
         admin: false,
         cert_not_after: None,
     };
-    let row = local_row(socket, &me).await;
+    let row = local_row(socket, &me, deadline).await;
     if json {
         let value = json!({
             "mesh_id": null,
@@ -390,6 +430,12 @@ pub fn row_json(row: &Row) -> Value {
             serde_json::to_value(agents_of(row)).unwrap_or(Value::Null),
         );
     }
+    if let Some(stats) = &row.stats {
+        object.insert(
+            "stats".into(),
+            serde_json::to_value(stats).unwrap_or(Value::Null),
+        );
+    }
     if let Some((code, message)) = &row.error {
         object.insert("error".into(), json!({"code": code, "message": message}));
     }
@@ -412,25 +458,37 @@ pub fn table(mesh_name: &str, rows: &[Row]) -> String {
         .max()
         .unwrap_or(8)
         .max(8);
+    let loads: Vec<String> = rows
+        .iter()
+        .map(|row| row.stats.as_ref().map_or("—".into(), load_summary))
+        .collect();
+    let load_width = loads
+        .iter()
+        .map(|load| load.chars().count())
+        .max()
+        .unwrap_or(4)
+        .max(4);
     let _ = writeln!(
         out,
-        "{:<width$}  {:<12} {:>6}  {:>8}  MEMBER",
-        "MACHINE", "STATE", "AGENTS", "PROTOCOL"
+        "{:<width$}  {:<12} {:>6}  {:>8}  {:<load_width$}  MEMBER",
+        "MACHINE", "STATE", "AGENTS", "PROTOCOL", "LOAD"
     );
-    for row in rows {
+    for (row, load) in rows.iter().zip(&loads) {
         let agents = if row.agents.is_some() {
             agents_of(row).len().to_string()
         } else {
             "-".into()
         };
         let protocol = protocol_of(row).map_or("-".into(), |v| v.to_string());
+        // `{:<}` pads by chars, so "—" lines up with the summaries.
         let _ = writeln!(
             out,
-            "{:<width$}  {:<12} {:>6}  {:>8}  {}",
+            "{:<width$}  {:<12} {:>6}  {:>8}  {:<load_width$}  {}",
             row.name,
             row.state.as_str(),
             agents,
             protocol,
+            load,
             if row.member_id.is_empty() {
                 "-".to_string()
             } else {
@@ -463,6 +521,44 @@ pub fn table(mesh_name: &str, rows: &[Row]) -> String {
         }
     }
     out
+}
+
+/// One machine's load at a glance: `load 2.1/10 · mem 61% · 212 GB free
+/// · 3 agents`, then `on battery` and `building` when they hold.
+pub fn load_summary(stats: &MachineStats) -> String {
+    let memory = if stats.mem_total_bytes == 0 {
+        "mem ?".to_string()
+    } else {
+        format!(
+            "mem {:.0}%",
+            stats.mem_used_bytes as f64 * 100.0 / stats.mem_total_bytes as f64
+        )
+    };
+    let free = stats.disk_free_bytes as f64 / 1e9;
+    let disk = if stats.disk_total_bytes == 0 {
+        "disk ?".to_string()
+    } else if free >= 10.0 {
+        format!("{free:.0} GB free")
+    } else {
+        format!("{free:.1} GB free")
+    };
+    let agents = match stats.agents_running {
+        1 => "1 agent".to_string(),
+        n => format!("{n} agents"),
+    };
+    let mut parts = vec![
+        format!("load {:.1}/{}", stats.load_1m, stats.cpu_count),
+        memory,
+        disk,
+        agents,
+    ];
+    if stats.on_battery == Some(true) {
+        parts.push("on battery".into());
+    }
+    if stats.heavy_builds_running > 0 {
+        parts.push("building".into());
+    }
+    parts.join(" · ")
 }
 
 #[cfg(test)]

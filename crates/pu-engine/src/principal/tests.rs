@@ -847,6 +847,43 @@ async fn given_a_peer_health_should_list_no_project_roots() {
     assert!(!serde_json::to_string(&response).unwrap().contains(&root));
 }
 
+/// MESH-LOAD.2: a computer's stats are a default read between computers,
+/// so a peer with no grant at all may read and subscribe to them, and the
+/// answer names no project.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_peer_should_read_machine_stats_with_no_grant_and_get_no_roots() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Engine::new();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().to_string_lossy().to_string();
+    engine
+        .handle_request(request(json!({"type": "init", "project_root": root})))
+        .await;
+    let bare = mesh.peer("bare", &[]);
+    mesh.install(&engine);
+    for sample in [
+        json!({"type": "machine_stats"}),
+        json!({"type": "subscribe_machine_stats"}),
+    ] {
+        assert!(ask(&[], &request(sample.clone())).is_ok(), "{sample}");
+        assert!(
+            engine
+                .authorize_request(&bare, &request(sample.clone()))
+                .await
+                .is_ok(),
+            "{sample}"
+        );
+    }
+    let response = engine
+        .handle_request_as(&bare, request(json!({"type": "machine_stats"})))
+        .await;
+    assert!(
+        matches!(response, Response::MachineStats(_)),
+        "{response:?}"
+    );
+    assert!(!serde_json::to_string(&response).unwrap().contains(&root));
+}
+
 /// Review #4 on #545: a refusal names the channel's project only when the
 /// caller may see it; a local deny naming it keeps it out.
 #[tokio::test(flavor = "current_thread")]

@@ -1065,3 +1065,67 @@ fn given_a_policy_revoking_an_admin_should_refuse_it() {
         assert!(error.to_string().contains("revokes an admin"), "{error}");
     }
 }
+
+/// v0.17's preset, as its `ops` signed it: today's less what was added
+/// since, plus `point_guard` (a group op then, so never scoped).
+fn v017(name: &str, scoped: bool) -> Vec<String> {
+    let mut ops: Vec<String> = presets::ops(name)
+        .unwrap()
+        .into_iter()
+        .filter(|op| op != "machine_stats" && op != "subscribe_machine_stats")
+        .filter(|op| !scoped || !GROUP_OPS.contains(&op.as_str()))
+        .collect();
+    if !scoped {
+        ops.push("point_guard".into());
+    }
+    ops
+}
+
+fn grant_of(ops: Vec<String>, projects: Option<Vec<String>>) -> Grant {
+    Grant {
+        from: "d-phone".into(),
+        to: "m-studio".into(),
+        ops,
+        projects,
+        expires_at: None,
+    }
+}
+
+#[test]
+fn given_v017_preset_grants_should_sign_them_as_todays_presets_and_keep_the_rest() {
+    let scope = Some(vec!["p-1".to_string()]);
+    let today = |name: &str, scoped: bool| -> Vec<String> {
+        presets::ops(name)
+            .unwrap()
+            .into_iter()
+            .filter(|op| !scoped || !GROUP_OPS.contains(&op.as_str()))
+            .collect()
+    };
+    let mut reversed = v017("control", false);
+    reversed.reverse();
+    let custom = grant_of(vec!["status".into(), "point_guard".into()], None);
+    let grants = vec![
+        grant_of(v017("view", false), None),
+        grant_of(reversed, None),
+        grant_of(v017("manage", true), scope.clone()),
+        custom.clone(),
+        grant_of(today("view", false), None),
+    ];
+    assert_eq!(
+        upgrade_v017_grants(&grants),
+        Some(vec![
+            grant_of(today("view", false), None),
+            grant_of(today("control", false), None),
+            grant_of(today("manage", true), scope),
+            custom,
+            grant_of(today("view", false), None),
+        ])
+    );
+}
+
+#[test]
+fn given_no_v017_preset_grant_should_sign_nothing() {
+    let today = presets::ops("view").unwrap();
+    assert_eq!(upgrade_v017_grants(&[grant_of(today, None)]), None);
+    assert_eq!(upgrade_v017_grants(&[]), None);
+}

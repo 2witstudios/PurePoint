@@ -30,9 +30,21 @@ fn inventory() -> Response {
     .unwrap()
 }
 
+fn stats() -> MachineStats {
+    serde_json::from_value(json!({
+        "cpu_count": 10, "load_1m": 2.14, "mem_total_bytes": 1000, "mem_used_bytes": 610,
+        "disk_free_bytes": 212_000_000_000_u64, "disk_total_bytes": 994_000_000_000_u64,
+        "agents_running": 3, "heavy_builds_running": 0,
+        "agent_clis": [{"name": "claude", "installed": true}],
+        "sampled_at": "2026-12-21T00:00:00Z"
+    }))
+    .unwrap()
+}
+
 fn answer(request: &Request) -> Response {
     match request {
         Request::Health => health(),
+        Request::MachineStats => Response::MachineStats(stats()),
         _ => inventory(),
     }
 }
@@ -132,8 +144,8 @@ async fn given_more_computers_than_dials_should_call_at_most_eight_at_once() {
     .await;
     assert_eq!(rows.len(), 20);
     assert!(rows.iter().all(|row| row.state == State::Ok));
-    // Two calls per computer, eight computers at a time.
-    assert!(peak.load(std::sync::atomic::Ordering::SeqCst) <= 2 * DIALS);
+    // Three calls per computer, eight computers at a time.
+    assert!(peak.load(std::sync::atomic::Ordering::SeqCst) <= 3 * DIALS);
     assert!(peak.load(std::sync::atomic::Ordering::SeqCst) > 2);
 }
 
@@ -152,13 +164,14 @@ fn given_rows_should_print_a_table_and_remote_agents_as_addresses() {
     mini.state = State::Ok;
     mini.health = Some(health());
     mini.agents = Some(inventory);
+    mini.stats = Some(stats());
     let gone = Row::new(&computer("m-gone", "gone"), false).fail("PEER_UNREACHABLE", "no address");
     let text = table("home", &[me, mini, gone]);
     for part in [
         "mesh home",
         "laptop    self",
-        "mini      ok                1        30  m-mini",
-        "gone      unreachable       -         -  m-gone",
+        "mini      ok                1        30  load 2.1/10 · mem 61% · 212 GB free · 3 agents  m-mini",
+        "gone      unreachable       -         -  —                                               m-gone",
         "gone: PEER_UNREACHABLE: no address",
         "mini:ag-1  builder  running",
     ] {
@@ -223,4 +236,99 @@ fn given_health_but_a_refused_inventory_should_keep_the_protocol() {
     assert_eq!(row.state, State::NotGranted);
     assert_eq!(protocol_of(&row), Some(30));
     assert!(table("", &[row]).contains("not_granted"));
+}
+
+/// MESH-LOAD.4: each computer's stats come in the same round as its health;
+/// one whose daemon doesn't know the request (an older one) keeps its state
+/// and shows "—", with no `stats` in JSON.
+#[tokio::test(start_paused = true)]
+async fn given_a_computer_without_machine_stats_should_show_a_dash_and_keep_its_state() {
+    let rows = fan_out(
+        vec![computer("m-new", "new"), computer("m-old", "old")],
+        DEFAULT_TIMEOUT,
+        |member, request| async move {
+            if member == "m-old" && matches!(request, Request::MachineStats) {
+                return Ok(Response::Error {
+                    code: "PARSE_ERROR".into(),
+                    message: "unknown variant `machine_stats`".into(),
+                    detail: None,
+                });
+            }
+            Ok(answer(&request))
+        },
+    )
+    .await;
+    assert_eq!(
+        rows.iter().map(|row| row.state).collect::<Vec<_>>(),
+        [State::Ok, State::Ok]
+    );
+    let new = row_json(&rows[0]);
+    assert_eq!(new["stats"]["cpu_count"], 10);
+    assert_eq!(new["stats"]["agent_clis"][0]["name"], "claude");
+    let old = row_json(&rows[1]);
+    assert!(old.get("stats").is_none(), "{old}");
+    assert!(old.get("error").is_none(), "{old}");
+    let text = table("", &rows);
+    assert!(
+        text.contains("load 2.1/10 · mem 61% · 212 GB free · 3 agents"),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("old") && line.contains("—")),
+        "{text}"
+    );
+}
+
+#[test]
+fn given_stats_should_summarize_load_memory_disk_and_agents() {
+    let mut stats = stats();
+    assert_eq!(
+        load_summary(&stats),
+        "load 2.1/10 · mem 61% · 212 GB free · 3 agents"
+    );
+    stats.agents_running = 1;
+    stats.disk_free_bytes = 4_250_000_000;
+    stats.on_battery = Some(true);
+    stats.heavy_builds_running = 1;
+    assert_eq!(
+        load_summary(&stats),
+        "load 2.1/10 · mem 61% · 4.2 GB free · 1 agent · on battery · building"
+    );
+    stats.mem_total_bytes = 0;
+    stats.disk_total_bytes = 0;
+    assert!(load_summary(&stats).contains("mem ? · disk ?"));
+}
+
+/// Review on #669: stats that never answer leave a healthy machine `ok`,
+/// with its protocol and agents and "—" for load, within one deadline.
+#[tokio::test(start_paused = true)]
+async fn given_stats_that_never_answer_should_keep_the_row_ok_within_the_deadline() {
+    let started = tokio::time::Instant::now();
+    let rows = fan_out(
+        vec![computer("m-slow", "slow")],
+        DEFAULT_TIMEOUT,
+        |_, request| async move {
+            if matches!(request, Request::MachineStats) {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
+            Ok(answer(&request))
+        },
+    )
+    .await;
+    assert!(
+        started.elapsed() <= DEFAULT_TIMEOUT + Duration::from_millis(50),
+        "{:?}",
+        started.elapsed()
+    );
+    let row = &rows[0];
+    assert_eq!(row.state, State::Ok, "{row:?}");
+    assert_eq!(protocol_of(row), Some(30));
+    assert!(row.agents.is_some());
+    assert!(row.stats.is_none());
+    assert!(
+        table("", &rows)
+            .lines()
+            .any(|line| line.starts_with("slow") && line.contains("—"))
+    );
 }

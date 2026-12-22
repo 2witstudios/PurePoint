@@ -25,6 +25,7 @@ pub mod git;
 #[cfg(unix)]
 pub mod guardian;
 pub mod ipc_server;
+pub mod machine_stats;
 pub mod mesh;
 pub mod opencode_route;
 pub mod opencode_sidecar;

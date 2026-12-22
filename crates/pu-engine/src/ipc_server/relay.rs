@@ -117,7 +117,10 @@ pub(super) async fn relay(
     let streamed = !matches!(
         super::StreamMode::from_request(request),
         super::StreamMode::None
-    ) || matches!(request, Request::CloneProject { .. });
+    ) || matches!(
+        request,
+        Request::CloneProject { .. } | Request::SubscribeMachineStats
+    );
     // On a socket a plain request sends its line alone: what the client
     // sends next is its next request.
     let upload_after = carry == Carry::Call || streamed;

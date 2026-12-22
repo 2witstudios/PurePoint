@@ -17,6 +17,8 @@ const VIEW: readonly string[] = [
   'inventory',
   'resolve_agent',
   'agent_health',
+  'machine_stats',
+  'subscribe_machine_stats',
   'subscribe_projects',
   'subscribe_status',
   'subscribe_workspace',
@@ -283,14 +285,8 @@ export interface MeshPolicyGrant {
   readonly expires_at?: number | null;
 }
 
-/**
- * An operation the presets named until Point Guard was removed. A policy signed before then stays
- * valid and keeps it (C3): it allows nothing, and doesn't stop the grant reading as its preset.
- */
-const REMOVED_OP = 'point_guard';
-
 function grantLabel(grant: MeshPolicyGrant): string {
-  const ops = new Set(grant.ops.filter((op) => op !== REMOVED_OP));
+  const ops = new Set(grant.ops);
   const same = (expected: readonly string[]) =>
     expected.length === ops.size && expected.every((op) => ops.has(op));
   for (const preset of ['manage', 'control', 'view'] as const) {

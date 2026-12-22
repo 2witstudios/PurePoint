@@ -5,6 +5,8 @@ import type { Response } from './Response';
 
 export const requestInputs: Request[] = [
   { type: 'health' },
+  { type: 'machine_stats' },
+  { type: 'subscribe_machine_stats' },
   { type: 'subscribe_projects' },
   { type: 'reopen_project', project_root: '/test' },
   { type: 'remove_project', project_root: '/test' },
@@ -258,6 +260,8 @@ export const requestInputs: Request[] = [
 
 export const requestOutputs: Request[] = [
   { type: 'health' },
+  { type: 'machine_stats' },
+  { type: 'subscribe_machine_stats' },
   { type: 'subscribe_projects' },
   { type: 'reopen_project', project_root: '/test' },
   { type: 'remove_project', project_root: '/test', suspend_agents: false },
@@ -661,6 +665,23 @@ export const responseOutputs: Response[] = [
     protocol_version: 24,
     projects: ['/a'],
     agent_count: 2,
+  },
+  {
+    type: 'machine_stats',
+    cpu_count: 10,
+    load_1m: 2.1,
+    mem_total_bytes: 34359738368,
+    mem_used_bytes: 20961034240,
+    disk_free_bytes: 212000000000,
+    disk_total_bytes: 994662584320,
+    agents_running: 3,
+    heavy_builds_running: 0,
+    on_battery: false,
+    agent_clis: [
+      { name: 'claude', installed: true },
+      { name: 'codex', installed: false },
+    ],
+    sampled_at: '2026-12-21T12:00:00Z',
   },
   { type: 'project_order', project_roots: ['/b', '/a'] },
   {

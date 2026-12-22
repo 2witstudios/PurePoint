@@ -1219,6 +1219,44 @@ impl MeshStore {
         self.publish(&policy)
     }
 
+    /// This computer's member ID, from its machine key.
+    pub fn own_member_id(&self) -> Option<String> {
+        self.key.as_deref().map(member_id_of)
+    }
+
+    /// On an admin holding the newest policy (the daemon decides when): the
+    /// next policy with v0.17's preset grants signed as today's presets
+    /// ([`super::policy::upgrade_v017_grants`]), audited by grant and
+    /// applied here; the hub link hands it on like any newer policy. `None`
+    /// on a computer that isn't an admin, holds no mesh, or has no v0.17
+    /// preset grant: nothing is signed, so running it again changes nothing.
+    pub fn upgrade_v017_grants(&self, now: i64) -> Result<Option<Envelope>, MeshError> {
+        let Some(me) = self.own_member_id() else {
+            return Ok(None);
+        };
+        let _lock = self.lock()?;
+        let Some(envelope) = self.envelope()? else {
+            return Ok(None);
+        };
+        if !envelope.admins.unverified()?.contains(&me) {
+            return Ok(None);
+        }
+        let current = self.current_policy()?;
+        let Some(grants) = super::policy::upgrade_v017_grants(&current.grants) else {
+            return Ok(None);
+        };
+        let upgraded: Vec<String> = grants
+            .iter()
+            .zip(&current.grants)
+            .filter(|(new, old)| new != old)
+            .map(|(grant, _)| format!("{}->{}", grant.from, grant.to))
+            .collect();
+        let mut policy = current.next(now);
+        policy.grants = grants;
+        self.audit(now, &format!("upgrade v0.17 preset grants {upgraded:?}"));
+        self.publish(&policy).map(Some)
+    }
+
     /// `pu mesh ungrant` on an admin: the next policy without the matching
     /// grants (`policy::ungrant`), applied here. The roster and the
     /// revocation list are never touched. Nothing matching is a no-op: the
@@ -1670,4 +1708,9 @@ fn check_hub_addresses(addresses: Vec<String>) -> Result<Vec<String>, MeshError>
         }
     }
     Ok(addresses)
+}
+
+/// The member ID a machine key gives a computer.
+fn member_id_of(key: &dyn MachineIdentity) -> String {
+    super::root::member_id_from_spki(MemberKind::Computer, key.public_key_spki())
 }

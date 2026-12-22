@@ -156,6 +156,13 @@ impl Daemon {
         lines[lines.len().saturating_sub(40)..].join("\n")
     }
 
+    /// Whether this daemon's whole log has `text`.
+    fn logged(&self, text: &str) -> bool {
+        std::fs::read_to_string(self.home.join("daemon.log"))
+            .unwrap_or_default()
+            .contains(text)
+    }
+
     fn audit(&self) -> String {
         std::fs::read_to_string(self.home.join(".pu/mesh/audit.log")).unwrap_or_default()
     }
@@ -273,7 +280,9 @@ struct World {
     _repos: TempDir,
 }
 
-async fn world() -> World {
+/// alpha creates a mesh and bravo joins it; bravo knows alpha's address.
+/// Returns `(alpha, bravo, alpha's member ID, bravo's member ID)`.
+async fn mesh() -> (Daemon, Daemon, String, String) {
     let a = Daemon::start("alpha").await;
     let b = Daemon::start("bravo").await;
     let created = a.send(json!({"type": "mesh_create", "name": "home"})).await;
@@ -289,6 +298,11 @@ async fn world() -> World {
     b.listening().await;
     b.send(json!({"type": "mesh_peer_add", "member": a_id, "address": a_address}))
         .await;
+    (a, b, a_id, b_id)
+}
+
+async fn world() -> World {
+    let (a, b, a_id, b_id) = mesh().await;
 
     let repos = TempDir::new().unwrap();
     let seed = repos.path().join("seed");
@@ -1022,5 +1036,99 @@ impl Drop for GitDaemon {
         // Closing the pipe makes the shell kill the daemon and wait for it.
         drop(self.child.stdin.take());
         let _ = self.child.wait();
+    }
+}
+
+/// MESH-LOAD.3, .4 over two real daemons: alpha's `pu status --mesh --json`
+/// carries bravo's stats (read as a default read, with no grant), and a
+/// `SubscribeMachineStats` routed to bravo streams snapshots until alpha's
+/// client hangs up, after which bravo has no subscriber left sampling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_two_computers_should_report_and_stream_each_others_load() {
+    let (a, b, a_id, b_id) = mesh().await;
+    let b_address = b.listening().await;
+    a.send(json!({"type": "mesh_peer_add", "member": b_id, "address": b_address}))
+        .await;
+
+    let run = a
+        .pu(&["status", "--mesh", "--json", "--timeout", "10"])
+        .await;
+    assert!(run.ok, "{run:?}");
+    let status = run.json();
+    let computers = status["computers"].as_array().unwrap();
+    let row = |id: &str| {
+        computers
+            .iter()
+            .find(|row| row["machine"]["member_id"] == id)
+            .unwrap_or_else(|| panic!("no {id} in {status}"))
+            .clone()
+    };
+    let (me, bravo) = (row(&a_id), row(&b_id));
+    assert_eq!(bravo["state"], "ok", "{bravo}\nbravo's log:\n{}", b.log());
+    for stats in [&me["stats"], &bravo["stats"]] {
+        assert!(stats["cpu_count"].as_u64().unwrap() >= 1, "{stats}");
+        assert!(
+            stats["mem_used_bytes"].as_u64().unwrap() <= stats["mem_total_bytes"].as_u64().unwrap(),
+            "{stats}"
+        );
+        assert!(stats["disk_total_bytes"].as_u64().unwrap() > 0, "{stats}");
+        let clis: Vec<&str> = stats["agent_clis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cli| cli["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(clis, ["claude", "codex", "opencode"], "{stats}");
+    }
+    let text = a.pu(&["status", "--mesh", "--timeout", "10"]).await;
+    assert!(text.ok, "{text:?}");
+    assert!(
+        text.stdout
+            .lines()
+            .filter(|line| line.contains("load ") && line.contains(" GB free"))
+            .count()
+            >= 2,
+        "{}",
+        text.stdout
+    );
+
+    // The stream, routed to bravo through alpha's daemon.
+    let stream = pu_transport::connect(&Endpoint::for_socket(&a.socket).unwrap())
+        .await
+        .unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let call = json!({"type": "mesh_peer_call", "member": b_id,
+                      "request": {"type": "subscribe_machine_stats"}});
+    writer
+        .write_all((call.to_string() + "\n").as_bytes())
+        .await
+        .unwrap();
+    let mut reader = BufReader::new(reader);
+    let mut stamps = Vec::new();
+    for _ in 0..2 {
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
+            .await
+            .expect("a snapshot every 3 s")
+            .unwrap();
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(frame["type"], "machine_stats", "{frame}");
+        stamps.push(frame["sampled_at"].as_str().unwrap().to_string());
+    }
+    assert_ne!(stamps[0], stamps[1], "each snapshot is a new sample");
+    assert!(
+        b.logged("machine stats: sampling for a subscriber"),
+        "{}",
+        b.log()
+    );
+    drop((reader, writer));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !b.logged("machine stats: last subscriber left, sampling stopped") {
+        assert!(
+            Instant::now() < deadline,
+            "bravo still samples for a client that left:\n{}",
+            b.log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }

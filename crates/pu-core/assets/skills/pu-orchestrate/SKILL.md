@@ -142,6 +142,9 @@ live PR base at handoff.
 ### Large refactors
 Decompose into worktree-per-module. Each agent gets the full spec context plus their specific module scope.
 
+### Spreading work across machines
+In a mesh, place heavy or long work on the best machine before you spawn it. Read `pu status --mesh --json` and `pu projects location --json`, then prefer a machine that is reachable, has the project checked out, is idle relative to its cores (low `load_1m / cpu_count`, no heavy build running), is not on battery, has disk to spare and has the agent's CLI installed. Spawn it there with `pu spawn --at <machine>`. Keep interactive work, and anything the person is steering, on this machine. Read the stats again before each batch: load changes as your own agents start.
+
 ### When to use what
 
 | Tool | Use when |

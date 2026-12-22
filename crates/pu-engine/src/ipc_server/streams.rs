@@ -1186,6 +1186,57 @@ pub(super) async fn handle_mesh_stream(
     }
 }
 
+/// `SubscribeMachineStats` (MESH-LOAD.3): a `MachineStats` now and every
+/// [`crate::machine_stats::STREAM_EVERY`] after, each from the shared 2 s
+/// cache. The subscription is a guard held by this loop, so when the last
+/// subscriber hangs up nothing is left to sample (MESH-ISSUE.58). A tick
+/// whose sample fails or runs late sends nothing: the subscriber keeps its
+/// last snapshot, whose `sampled_at` says how old it is. Any
+/// request ends the stream, as for `SubscribeMesh`; a subscriber that stops
+/// reading is dropped after [`MESH_WRITE_TIMEOUT`].
+pub(super) async fn handle_machine_stats_stream(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Arc<Engine>,
+) -> bool {
+    let _subscription = engine.machine_stats_sampler().subscribe();
+    let mut tick = tokio::time::interval(crate::machine_stats::STREAM_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                let stats = match engine.machine_stats().await {
+                    Ok(stats) => stats,
+                    Err(why) => {
+                        tracing::debug!("machine stats: no snapshot this tick: {why}");
+                        continue;
+                    }
+                };
+                let frame = Response::MachineStats(stats);
+                let written = tokio::time::timeout(
+                    MESH_WRITE_TIMEOUT,
+                    write_response(writer, &frame),
+                )
+                .await;
+                if !matches!(written, Ok(Ok(()))) {
+                    return false;
+                }
+            }
+            frame = read_frame(reader, partial) => {
+                return match frame {
+                    Ok(Frame::Line(_)) => true,
+                    Ok(Frame::Eof) | Err(_) => false,
+                    Ok(Frame::TooLarge) => {
+                        reject_frame_too_large(writer).await;
+                        false
+                    }
+                };
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod watch_tests {
     use super::*;

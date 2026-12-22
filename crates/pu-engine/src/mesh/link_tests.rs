@@ -1466,3 +1466,83 @@ async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
     assert_eq!(a.engine.project_settings(), hub.engine.project_settings());
     assert_eq!(a.engine.project_settings().version, 2);
 }
+
+/// MESH-LOAD review: an admin that was off while the hub's admin revoked a
+/// member (v6) starts at v5 holding a v0.17 preset grant. It signs nothing
+/// at start (a rival v6 without the revocation would tie the hub's, and
+/// links pull only a higher rank); once linked and caught up it signs v7 on
+/// top of the revocation, and the hub takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_an_admin_behind_the_hub_should_sign_v017_grants_only_once_caught_up() {
+    use pu_core::mesh::policy::{Grant, presets};
+    let now = crate::mesh::unix_now;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "bravo");
+    let c = MeshComputer::join(&a, "charlie");
+    let hub_address = listen(&a).await;
+    set_hub(&a, &a, hub_address, &[&b]).await;
+    a.engine.start_mesh_edge();
+    // B becomes a second admin, and A learns it.
+    let promoted = b.store.recover(a.paper.as_deref().unwrap(), now()).unwrap();
+    b.engine.invalidate_mesh_edge();
+    a.engine.apply_mesh_policy(&promoted).await.unwrap();
+    // v5: a v0.17 View grant, which B holds.
+    let mut v017_view: Vec<String> = presets::ops("view")
+        .unwrap()
+        .into_iter()
+        .filter(|op| op != "machine_stats" && op != "subscribe_machine_stats")
+        .collect();
+    v017_view.push("point_guard".into());
+    let old = Grant {
+        from: "d-phone".into(),
+        to: a.member_id.clone(),
+        ops: v017_view,
+        projects: None,
+        expires_at: None,
+    };
+    let v5 = a
+        .engine
+        .handle_request(Request::MeshGrant { grant: old.clone() })
+        .await;
+    let Response::MeshPolicyResult { envelope: v5, .. } = v5 else {
+        panic!("{v5:?}")
+    };
+    b.engine.apply_mesh_policy(&v5).await.unwrap();
+    // v6, while B is off: A revokes C.
+    let revoked = a
+        .engine
+        .handle_request(Request::MeshRevoke {
+            member: c.member_id.clone(),
+            reason: None,
+            recovery_key: None,
+        })
+        .await;
+    assert!(
+        matches!(revoked, Response::MeshPolicyResult { .. }),
+        "{revoked:?}"
+    );
+    let v6 = version(&a);
+    assert_eq!(version(&b), v6 - 1);
+
+    // B starts behind the hub: nothing is signed.
+    b.engine.init_mesh(&b.home);
+    assert_eq!(b.store.envelope().unwrap().unwrap(), v5);
+
+    // Linked, B catches up to v6 and signs v7 on top of it.
+    start_link(&b);
+    until("B signs v7", || version(&b) == v6 + 1).await;
+    until("the hub takes it", || version(&a) == v6 + 1).await;
+    let policy = a.engine.mesh_policy().unwrap();
+    assert!(
+        policy
+            .revoked
+            .iter()
+            .any(|entry| entry.id.as_deref() == Some(c.member_id.as_str())),
+        "the revocation stands"
+    );
+    let upgraded = Grant {
+        ops: presets::ops("view").unwrap(),
+        ..old
+    };
+    assert!(policy.grants.contains(&upgraded), "{:?}", policy.grants);
+}

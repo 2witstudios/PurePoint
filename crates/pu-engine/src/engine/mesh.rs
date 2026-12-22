@@ -126,6 +126,12 @@ impl Engine {
         if let Err(error) = store.secure_dir() {
             tracing::warn!(%error, "the mesh directory cannot be made private");
         }
+        // An admin that is the hub, or in a mesh with none, holds the
+        // newest policy it can know of: it signs v0.17's preset grants now.
+        // Any other waits for its link to the hub (`upgrade_v017_grants`).
+        if !hub_elsewhere(&store) {
+            upgrade_v017(&store);
+        }
         match store.policy() {
             Ok(Some(policy)) => self.refuse_members(&revoked_members(&policy.revoked, &[&policy])),
             Ok(None) => {}
@@ -133,6 +139,20 @@ impl Engine {
         }
         self.mesh_wake.open(pu_core::mesh::store::mesh_dir(pu_dir));
         let _ = self.mesh.set(store);
+    }
+
+    /// v0.17's preset grants signed as today's presets, on an admin whose
+    /// link has caught up with the hub: the link calls this once this
+    /// computer's policy ranks at least the hub's, so the next policy is
+    /// signed on top of the newest one and can't fork the lineage (an admin
+    /// off while another revoked would otherwise sign a rival version
+    /// without the revocation). The link hands it on.
+    pub(crate) fn upgrade_v017_grants(&self) {
+        if let Some(store) = self.mesh.get()
+            && upgrade_v017(store)
+        {
+            self.invalidate_mesh_edge();
+        }
     }
 
     /// Run the idempotent parts of every revocation in force again (fence
@@ -2150,6 +2170,37 @@ fn revoked_members(revoked: &[Revoked], rosters: &[&Policy]) -> Vec<String> {
         }
     }
     ids
+}
+
+/// Whether the policy in force names a hub other than this computer: then
+/// only its link to the hub knows the newest policy.
+fn hub_elsewhere(store: &MeshStore) -> bool {
+    let Ok(Some(policy)) = store.policy() else {
+        return false;
+    };
+    let Some(hub) = policy.hub else {
+        return false;
+    };
+    store.own_member_id().is_none_or(|me| me != hub)
+}
+
+/// Sign v0.17's preset grants as today's presets, when this computer is an
+/// admin and holds any; whether a policy was signed.
+fn upgrade_v017(store: &MeshStore) -> bool {
+    match store.upgrade_v017_grants(now()) {
+        Ok(Some(envelope)) => {
+            tracing::info!(
+                version = policy_version_of(&envelope),
+                "signed v0.17's preset grants as today's presets"
+            );
+            true
+        }
+        Ok(None) => false,
+        Err(error) => {
+            tracing::warn!(%error, "v0.17's preset grants cannot be signed again");
+            false
+        }
+    }
 }
 
 pub(super) fn policy_result(envelope: Envelope, revoked: Vec<String>) -> Result<Response, Refusal> {

@@ -91,6 +91,9 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
     let response = labelled.as_ref().unwrap_or(response);
     match response {
         Response::Resync | Response::PtySize { .. } => {}
+        Response::MachineStats(stats) => {
+            println!("{}", crate::commands::mesh_status::load_summary(stats));
+        }
         Response::PushDevices { devices } => {
             print!("{}", crate::commands::push::device_lines(devices));
         }

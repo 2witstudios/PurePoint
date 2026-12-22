@@ -414,6 +414,9 @@ request_classes! {
     ],
     operation: [
         Health,
+        // A machine's own load (MESH-LOAD): a default read, no project.
+        MachineStats,
+        SubscribeMachineStats,
         Inventory,
         ResolveAgent,
         SubscribeProjects,

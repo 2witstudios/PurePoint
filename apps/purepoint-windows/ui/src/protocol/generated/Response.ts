@@ -21,6 +21,7 @@ import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { JoinBundle } from './JoinBundle';
+import type { MachineStats } from './MachineStats';
 import type { MeshDeviceAccess } from './MeshDeviceAccess';
 import type { MeshHubStatus } from './MeshHubStatus';
 import type { MeshPolicyConflict } from './MeshPolicyConflict';
@@ -58,6 +59,7 @@ import type { JsonValue } from './serde_json/JsonValue';
 
 export type Response =
   | ({ type: 'inventory' } & InventoryReport)
+  | ({ type: 'machine_stats' } & MachineStats)
   | {
       type: 'agent_resolved';
       agent_id: string;

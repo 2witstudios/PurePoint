@@ -3162,3 +3162,67 @@ fn given_device_sessions_frames_should_have_ruling_33s_wire() {
         "d-abcdefghijklmnop"
     );
 }
+
+// --- Machine stats (MESH-LOAD.1, .3) ---
+
+fn machine_stats_sample(on_battery: Option<bool>) -> MachineStats {
+    MachineStats {
+        cpu_count: 10,
+        load_1m: 2.5,
+        mem_total_bytes: 32 << 30,
+        mem_used_bytes: 20 << 30,
+        disk_free_bytes: 212_000_000_000,
+        disk_total_bytes: 994_662_584_320,
+        agents_running: 3,
+        heavy_builds_running: 1,
+        on_battery,
+        agent_clis: vec![
+            AgentCli {
+                name: "claude".into(),
+                installed: true,
+            },
+            AgentCli {
+                name: "codex".into(),
+                installed: false,
+            },
+        ],
+        sampled_at: "2026-12-21T12:00:00Z".parse().unwrap(),
+    }
+}
+
+#[test]
+fn given_machine_stats_requests_should_round_trip_by_their_wire_tags() {
+    for (request, tag) in [
+        (Request::MachineStats, "machine_stats"),
+        (Request::SubscribeMachineStats, "subscribe_machine_stats"),
+    ] {
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value, serde_json::json!({ "type": tag }));
+        let parsed: Request = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            std::mem::discriminant(&parsed),
+            std::mem::discriminant(&request)
+        );
+    }
+}
+
+#[test]
+fn given_machine_stats_response_should_round_trip_with_flat_fields() {
+    for on_battery in [None, Some(true), Some(false)] {
+        let response = Response::MachineStats(machine_stats_sample(on_battery));
+        let value = serde_json::to_value(&response).unwrap();
+        assert_eq!(value["type"], "machine_stats");
+        assert_eq!(value["cpu_count"], 10);
+        assert_eq!(value["agent_clis"][0]["name"], "claude");
+        assert_eq!(value["sampled_at"], "2026-12-21T12:00:00Z");
+        // No battery is no field, not `null`.
+        assert_eq!(value.get("on_battery").is_some(), on_battery.is_some());
+        let parsed: Response = serde_json::from_value(value).unwrap();
+        match parsed {
+            Response::MachineStats(stats) => {
+                assert_eq!(stats, machine_stats_sample(on_battery));
+            }
+            other => panic!("expected MachineStats, got {other:?}"),
+        }
+    }
+}

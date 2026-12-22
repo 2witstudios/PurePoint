@@ -48,6 +48,8 @@ export type Request =
   | { type: 'daemon_update'; version?: string | null }
   | { type: 'wake'; member: string }
   | { type: 'health' }
+  | { type: 'machine_stats' }
+  | { type: 'subscribe_machine_stats' }
   | { type: 'open_machine_home' }
   | { type: 'spawn_machine_home'; scope: string; request_id: string; launch: Request }
   | { type: 'add_project'; project_root: string; scope: string }
