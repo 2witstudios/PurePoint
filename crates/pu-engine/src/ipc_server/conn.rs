@@ -37,6 +37,13 @@ pub(crate) enum ConnWriter {
         last: u8,
         head: Head,
     },
+    /// A channel of a device's `pu-device/2` session (C1): as [`Self::Device`],
+    /// over the session's mux.
+    DeviceChannel {
+        half: WriteHalf<DuplexStream>,
+        last: u8,
+        head: Head,
+    },
 }
 
 /// The write half of a peer's request channel. It keeps the start of the
@@ -152,10 +159,19 @@ impl ConnWriter {
         }
     }
 
+    /// A channel of a device's `pu-device/2` session (C1).
+    pub(crate) fn device_channel(half: WriteHalf<DuplexStream>) -> Self {
+        Self::DeviceChannel {
+            half,
+            last: b'\n',
+            head: Head::default(),
+        }
+    }
+
     /// Start recording the next request's first response line (a bound
     /// device connection serves many requests).
     pub(crate) fn restart_head(&mut self) {
-        if let Self::Device { head, .. } = self {
+        if let Self::Device { head, .. } | Self::DeviceChannel { head, .. } = self {
             *head = Head::default();
         }
     }
@@ -169,7 +185,9 @@ impl ConnWriter {
     /// virtual machine socket whose write stopped mid-line).
     pub(crate) fn at_line_start(&self) -> bool {
         match self {
-            Self::Machine { last, .. } | Self::Device { last, .. } => *last == b'\n',
+            Self::Machine { last, .. }
+            | Self::Device { last, .. }
+            | Self::DeviceChannel { last, .. } => *last == b'\n',
             _ => true,
         }
     }
@@ -180,7 +198,7 @@ impl ConnWriter {
         match self {
             Self::Local(_) | Self::Machine { .. } => None,
             Self::Peer(writer) => writer.head.line(),
-            Self::Device { head, .. } => head.line(),
+            Self::Device { head, .. } | Self::DeviceChannel { head, .. } => head.line(),
         }
     }
 }
@@ -233,6 +251,14 @@ impl AsyncWrite for ConnWriter {
                 }
                 written
             }
+            Self::DeviceChannel { half, last, head } => {
+                let written = Pin::new(half).poll_write(cx, buf);
+                if let Poll::Ready(Ok(n @ 1..)) = written {
+                    *last = buf[n - 1];
+                    head.record(&buf[..n]);
+                }
+                written
+            }
             Self::Peer(writer) => {
                 let written = Pin::new(&mut writer.half).poll_write(cx, buf);
                 if let Poll::Ready(Ok(n)) = written {
@@ -248,6 +274,7 @@ impl AsyncWrite for ConnWriter {
             Self::Local(half) | Self::Machine { half, .. } | Self::Device { half, .. } => {
                 Pin::new(half).poll_flush(cx)
             }
+            Self::DeviceChannel { half, .. } => Pin::new(half).poll_flush(cx),
             Self::Peer(writer) => Pin::new(&mut writer.half).poll_flush(cx),
         }
     }
@@ -257,6 +284,7 @@ impl AsyncWrite for ConnWriter {
             Self::Local(half) | Self::Machine { half, .. } | Self::Device { half, .. } => {
                 Pin::new(half).poll_shutdown(cx)
             }
+            Self::DeviceChannel { half, .. } => Pin::new(half).poll_shutdown(cx),
             Self::Peer(writer) => Pin::new(&mut writer.half).poll_shutdown(cx),
         }
     }

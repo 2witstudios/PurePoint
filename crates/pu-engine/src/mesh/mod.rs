@@ -65,8 +65,14 @@ pub const ALPN_PEER: &[u8] = b"pu-peer/1";
 /// The ALPN value of a link to the hub (C35).
 pub const ALPN_HUB: &[u8] = b"pu-hub/1";
 
-/// The ALPN value of a device's session (C45).
+/// The ALPN value of a device's session through the bridge (C45), until
+/// slice D removes it.
 pub const ALPN_DEVICE: &[u8] = b"pu-device/1";
+
+/// The ALPN value of a device's session carrying the daemon's own protocol
+/// (C1): the MACH-013 mux, one daemon connection per channel, every request
+/// the device's. Served by the daemon itself, wherever devices are.
+pub const ALPN_DEVICE_PROTOCOL: &[u8] = b"pu-device/2";
 
 /// The name a member answers to in TLS (SNI and the certificate's
 /// dNSName): `<member-id>.mesh.pu` (C17, C21).

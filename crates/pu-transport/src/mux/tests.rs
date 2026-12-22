@@ -1372,3 +1372,110 @@ async fn given_a_channel_with_a_window_queued_should_write_another_channels_repl
         ]
     );
 }
+
+// --- closing from the relay side ------------------------------------------
+
+/// Daemon connections whose far ends the test keeps, in open order.
+type Kept = Arc<std::sync::Mutex<Vec<DuplexStream>>>;
+
+fn kept_connect(kept: Kept) -> impl FnMut() -> std::future::Ready<io::Result<DuplexStream>> {
+    move || {
+        let (ours, theirs) = tokio::io::duplex(PIPE);
+        kept.lock().unwrap().push(theirs);
+        std::future::ready(Ok(ours))
+    }
+}
+
+/// Whether the relay's end of a kept connection is gone (EOF within 2 s).
+async fn ended(theirs: &mut DuplexStream) -> bool {
+    let mut byte = [0u8; 1];
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), theirs.read(&mut byte)).await,
+        Ok(Ok(0) | Err(_))
+    )
+}
+
+/// A relay dropped mid-session (its owner gave up on it) leaves no channel
+/// task holding a daemon connection.
+#[tokio::test(flavor = "current_thread")]
+async fn given_serve_dropped_should_end_every_daemon_connection() {
+    let kept = Kept::default();
+    let (mut read, mut write, serve) =
+        raw_client(kept_connect(kept.clone()), ServerConfig::default()).await;
+    send(&mut write, Frame::Open { id: 1 }).await;
+    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 1 });
+
+    serve.abort();
+    let _ = serve.await;
+
+    let mut theirs = kept.lock().unwrap().remove(0);
+    assert!(ended(&mut theirs).await, "a channel task outlived serve");
+}
+
+/// `serve_until`: once told to close, no new channel opens; a channel that
+/// ends within the grace has its last bytes delivered and flushed; one with
+/// no credit to send is aborted; then it returns.
+#[tokio::test(flavor = "current_thread")]
+async fn given_shutdown_should_refuse_opens_deliver_last_bytes_and_abort_the_stuck() {
+    let kept = Kept::default();
+    let (client_io, server_io) = tokio::io::duplex(PIPE);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serve = tokio::spawn(serve_until(
+        server_read,
+        server_write,
+        kept_connect(kept.clone()),
+        small_window_server(1024),
+        async {
+            let _ = stopped.await;
+        },
+        Duration::from_millis(300),
+    ));
+    let (mut read, mut write) = tokio::io::split(client_io);
+    let mut hello = [0u8; 8];
+    read.read_exact(&mut hello).await.unwrap();
+    write.write_all(HELLO).await.unwrap();
+    send(&mut write, Frame::Open { id: 1 }).await;
+    send(&mut write, Frame::Open { id: 2 }).await;
+    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 1 });
+    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 2 });
+    let (mut stuck, mut finishing) = {
+        let mut kept = kept.lock().unwrap();
+        let first = kept.remove(0);
+        (first, kept.remove(0))
+    };
+    // Channel 1 has more to send than its window, and the client grants none.
+    stuck.write_all(&[b's'; 4096]).await.unwrap();
+
+    stop.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    send(&mut write, Frame::Open { id: 3 }).await;
+    finishing.write_all(b"last\n").await.unwrap();
+    drop(finishing);
+    let mut frames = Vec::new();
+    while let Ok(Some(frame)) =
+        tokio::time::timeout(Duration::from_secs(3), frame::read_frame(&mut read))
+            .await
+            .expect("the relay finishes")
+    {
+        frames.push(frame);
+    }
+    let served = tokio::time::timeout(Duration::from_secs(1), serve)
+        .await
+        .expect("serve_until returns")
+        .unwrap();
+
+    assert!(served.is_ok(), "{served:?}");
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, Frame::OpenFail { id: 3, .. })),
+        "{frames:?}"
+    );
+    assert!(frames.contains(&Frame::Data {
+        id: 2,
+        bytes: b"last\n".to_vec()
+    }));
+    assert!(frames.contains(&Frame::Close { id: 2 }), "{frames:?}");
+    assert!(ended(&mut stuck).await, "the stuck channel's task was left");
+}

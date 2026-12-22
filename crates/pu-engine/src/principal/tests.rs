@@ -136,6 +136,8 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_device_refuse", "member": "d-x"}),
         json!({"type": "bind_device_session", "session": "00"}),
         json!({"type": "check_grant", "op": "point_guard"}),
+        json!({"type": "device_hello", "protocol_version": 24}),
+        json!({"type": "device_grants", "subscribe": true}),
         json!({"type": "as_device", "device": "d-x", "request": {"type": "health"}}),
         // MESH-PROJ.6: a client's change to the hub-side project settings.
         json!({"type": "project_settings_update", "change": {"kind": "order", "order": []}}),
@@ -931,4 +933,49 @@ fn given_a_refusal_should_name_the_refused_operation_and_whether_a_grant_helps()
     });
     assert!(!peer().refusal(&pulse, Some(&denied), ProjectScope::None).1);
     assert!(!peer().refusal(&pulse, None, ProjectScope::None).1);
+}
+
+/// A device's attach `client_id` (C2.1), as [`Principal::scope_client_id`]
+/// leaves it.
+fn scoped_client_id(kind: MemberKind, client_id: Option<&str>) -> Option<String> {
+    let mut cert = cert("d-phone");
+    cert.kind = kind;
+    let mut request = Request::Attach {
+        agent_id: "ag-1".into(),
+        replay: None,
+        client_id: client_id.map(str::to_string),
+    };
+    Principal::Peer(PeerContext::new(cert)).scope_client_id(&mut request);
+    let Request::Attach { client_id, .. } = request else {
+        unreachable!()
+    };
+    client_id
+}
+
+/// Edge cases of a device's client ID: empty, already in its own
+/// namespace, or naming another member's, each stays in the device's own
+/// namespace; none is left alone; a machine's and an absent one are.
+#[test]
+fn given_a_device_client_id_should_always_scope_it_to_the_device() {
+    assert_eq!(
+        scoped_client_id(MemberKind::Device, Some("tab-1")).as_deref(),
+        Some("d-phone:tab-1")
+    );
+    assert_eq!(
+        scoped_client_id(MemberKind::Device, Some("")).as_deref(),
+        Some("d-phone:")
+    );
+    assert_eq!(
+        scoped_client_id(MemberKind::Device, Some("d-phone:tab-1")).as_deref(),
+        Some("d-phone:d-phone:tab-1")
+    );
+    assert_eq!(
+        scoped_client_id(MemberKind::Device, Some("d-other:tab-1")).as_deref(),
+        Some("d-phone:d-other:tab-1")
+    );
+    assert_eq!(scoped_client_id(MemberKind::Device, None), None);
+    assert_eq!(
+        scoped_client_id(MemberKind::Computer, Some("tab-1")).as_deref(),
+        Some("tab-1")
+    );
 }

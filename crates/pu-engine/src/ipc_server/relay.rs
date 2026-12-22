@@ -519,8 +519,13 @@ fn refuse_locally(request: &Request, for_device: bool) -> Option<Response> {
     use crate::principal::{NOT_GRANTED, RequestClass, classify};
     let message = if matches!(request, Request::MeshPeerCall { .. }) {
         "a call is relayed one hop only: a nested MeshPeerCall is refused"
-    } else if for_device && matches!(request, Request::CheckGrant { .. }) {
-        // The device's grant there, which the member answers (MESH-AGG).
+    } else if for_device
+        && matches!(
+            request,
+            Request::CheckGrant { .. } | Request::DeviceGrants { subscribe: false }
+        )
+    {
+        // The device's grants there, which the member answers (MESH-AGG).
         return None;
     } else if classify(request) != RequestClass::Operation {
         "only operations are relayed to a member"

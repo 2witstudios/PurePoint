@@ -66,6 +66,46 @@ impl Principal {
         }
     }
 
+    /// The calling device's member ID (`d-…`), from its certificate; `None`
+    /// for a local client or a computer.
+    pub fn device_member_id(&self) -> Option<&str> {
+        match self {
+            Self::Peer(peer) if peer.cert.kind == pu_core::mesh::root::MemberKind::Device => {
+                Some(peer.member_id())
+            }
+            _ => None,
+        }
+    }
+
+    /// A device's attach `client_id` is its own (C2.1): prefixed with its
+    /// member ID, so it can never hold or release another client's size
+    /// claim. Applied once, where the request is first parsed.
+    pub fn scope_client_id(&self, request: &mut Request) {
+        let Some(member) = self.device_member_id() else {
+            return;
+        };
+        if let Request::Attach {
+            client_id: Some(id),
+            ..
+        } = request
+        {
+            *id = format!("{member}:{id}");
+        }
+    }
+
+    /// A device registers and removes only its own push token (C2.1): the
+    /// `device_id` must be [`device_push_id`] of its member ID.
+    pub fn refuse_foreign_push_id(&self, device_id: &str) -> Option<Response> {
+        let member = self.device_member_id()?;
+        let own = device_push_id(member);
+        (device_id != own).then(|| {
+            Response::error(
+                NOT_GRANTED,
+                format!("a device registers push only as its own device ID, {own}"),
+            )
+        })
+    }
+
     /// Whether this is a mesh peer: what it launches runs for another
     /// computer (MESH-BRIDGE).
     pub fn is_peer(&self) -> bool {
@@ -89,6 +129,11 @@ impl Principal {
             Self::Peer(peer) => peer_key(&peer.cert.member_id),
         }
     }
+}
+
+/// The push `device_id` of device `member_id` (C2.1): `phone-<member ID>`.
+pub fn device_push_id(member_id: &str) -> String {
+    format!("phone-{member_id}")
 }
 
 /// The principal key of mesh member `member_id`.
@@ -334,6 +379,10 @@ request_classes! {
         BindDeviceSession,
         CheckGrant,
         AsDevice,
+        // A device's session and grants (C2.1): answered on a device's own
+        // connection (or for a relayed device), never authorized as an op.
+        DeviceHello,
+        DeviceGrants,
         // A client's change to the hub-side project settings (MESH-PROJ.6):
         // local only; its daemon forwards it to the hub.
         ProjectSettingsUpdate,

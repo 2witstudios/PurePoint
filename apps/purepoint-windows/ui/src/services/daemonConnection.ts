@@ -761,6 +761,9 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   mesh_policy_result: passthrough(),
   mesh_peers_result: passthrough(),
   mesh_presence_result: passthrough(),
+  // A device's own session and grants (C2.1); answered only on a device channel.
+  device_hello: passthrough(),
+  device_grants: passthrough(),
   mesh_admin_result: passthrough(),
   mesh_effective_grants_result: passthrough(),
   // Hub mesh P7 (MESH-PLACE): the location picker's data.

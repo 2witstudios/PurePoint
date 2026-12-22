@@ -587,10 +587,13 @@ fn bound(
     };
     (
         crate::mesh::device::Bound {
+            id: "0".repeat(32),
             cert,
             closed,
             mesh_session: 0,
             in_flight: Arc::new(tokio::sync::Semaphore::new(1)),
+            channels: Arc::new(tokio::sync::Semaphore::new(1)),
+            exact_close: false,
             from: here(),
         },
         close,
@@ -1043,3 +1046,6 @@ async fn given_device_sessions_should_tell_subscribers_each_open_and_close() {
     assert!(heard_sessions(&mut subscription).await.is_empty());
     drop(first);
 }
+
+#[path = "device_protocol_tests.rs"]
+mod protocol;
