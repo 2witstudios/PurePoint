@@ -336,7 +336,7 @@ pu mesh wake <member> [--via <member>] [--json]
 
 The two machines need to reach each other: on one network, or through the mesh's hub. A machine is a full member: it can use every machine in the mesh, and they can use it. `--preset`, `--ops` and `--to` are for phones and tablets, and `pu mesh approve` refuses them for a machine. A refused join says why, for example that the code expired, was used already, or was replaced by a newer one.
 
-To add back a machine you removed with `pu mesh revoke`, use a new code. A removed machine's key is refused for good, so it makes a new one by itself and joins as a new member. A machine that only left keeps its key and its member ID, and comes back as what it was: `pu mesh pending` says so, and says when that is an admin.
+To add back a machine you removed with `pu mesh revoke`, use a new code. A removed machine's key is refused for good, so it makes a new one by itself and joins as a new member. If it was off or out of reach when you removed it, it doesn't know yet, and `pu mesh join` says it is already in a mesh: run `pu mesh leave` on it first, then join with the code. A machine that only left keeps its key and its member ID, and comes back as what it was: `pu mesh pending` says so, and says when that is an admin.
 
 **Add a phone or tablet.** `pu mesh invite --phone` shows a QR code to scan in the app within 5 minutes. Approve it the same way; without `--preset` it gets `manage`.
 
