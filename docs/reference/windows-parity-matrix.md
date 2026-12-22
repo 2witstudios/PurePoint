@@ -496,6 +496,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `arrow.uturn.backward` | `undo-2` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `bolt` | `zap` | `Views/Triggers/TriggerDetailView.swift` |
 | `bubble.left` | `message-circle` | `Views/Settings/SettingsAgentsView.swift` |
+| `bubble.left.and.bubble.right` | `messages-square` | — |
 | `bubble.left.and.bubble.right.fill` | `messages-square` | `Models/SidebarItem.swift` |
 | `c.square` | `square-code` | `Models/EditorTab.swift` |
 | `chart.pie` | `chart-pie` | `apps/shared/AgentChat/AgentChatHeaderBar.swift` |
@@ -547,6 +548,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `hand.raised` | `hand` | `Views/Browser/BrowserPaneView.swift` |
 | `hourglass` | `hourglass` | `Views/PaneGrid/PaneTabBar.swift` |
 | `info.circle` | `info` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/AddMachineSheet+iOS.swift` |
+| `ipad` | `tablet` | — |
 | `iphone` | `smartphone` | `Views/Settings/SettingsDevicesView.swift` |
 | `key` | `key` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `keyboard` | `keyboard` | `Views/Settings/SettingsSection.swift` |
@@ -576,6 +578,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `photo` | `image` | `Views/Terminal/TerminalPaneView+iOS.swift`, `apps/shared/AgentChat/AgentChatComposerBox.swift`, `apps/shared/AgentChat/AgentChatTranscriptViews.swift` (+2) |
 | `photo.on.rectangle` | `images` | `apps/shared/AgentChat/ChatImagePicker.swift` |
 | `plus` | `plus` | `Views/Agents/AgentsHubView.swift`, `Views/Agents/SkillsTabView.swift`, `Views/PaneGrid/PaneTabBar.swift` (+7) |
+| `plus.bubble` | `message-circle-plus` | — |
 | `plus.circle` | `circle-plus` | `Views/Agents/SwarmCreationSheet.swift`, `Views/Sidebar/SidebarOutlineViewController+iOSCells.swift`, `Views/Sidebar/SidebarOutlineViewController.swift` (+1) |
 | `point.3.connected.trianglepath.dotted` | `git-commit-horizontal` | `Views/Detail/ReviewChangesView.swift`, `Views/Settings/MeshDevices+iOS.swift`, `Views/Settings/SettingsDevicesView.swift` |
 | `rectangle.dashed` | `square-dashed` | `Views/PaneGrid/PaneCellView.swift` |
@@ -583,20 +586,26 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `rectangle.split.2x1` | `columns-2` | `Views/PaneGrid/PaneTabBar.swift` |
 | `rectangle.split.2x2` | `grid-2x2` | `Views/Detail/DetailView.swift`, `Views/Sidebar/SidebarOutlineViewController+iOS.swift`, `Views/Sidebar/SidebarOutlineViewController.swift` |
 | `s.square` | `square-code` | `Models/EditorTab.swift` |
+| `safari` | `compass` | — |
 | `server.rack` | `server` | `Models/EditorTab.swift` |
 | `shield` | `shield` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
 | `shield.checkered` | `shield` | `Views/Triggers/TriggerDetailView.swift` |
 | `sidebar.left` | `panel-left` | `ContentView.swift`, `Views/Detail/DetailView.swift`, `Views/Detail/RootCheckoutDetailView.swift` (+3) |
 | `sidebar.right` | `panel-right` | `Views/Detail/DiffListView.swift`, `Views/Detail/WorkspaceFilesLayout.swift` |
 | `square` | `square` | `Views/Sidebar/SidebarOutlineModel.swift` |
+| `square.and.pencil` | `square-pen` | — |
+| `square.grid.2x2` | `layout-grid` | — |
 | `square.stack` | `square-stack` | `Views/Sidebar/SidebarOutlineViewController+iOS.swift`, `Views/Sidebar/SidebarOutlineViewController.swift` |
+| `square.stack.3d.up` | `layers` | — |
 | `stop.fill` | `square` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
 | `swift` | `bird` | `Models/EditorTab.swift` |
 | `terminal` | `terminal` | `Models/AgentVariant.swift`, `Models/EditorTab.swift`, `Views/ErrorViews.swift` (+2) |
 | `text.alignleft` | `text-align-start` | `Views/Agents/AgentsHubView.swift` |
+| `text.bubble` | `message-square-text` | — |
 | `text.cursor` | `text-cursor` | `Views/Triggers/TriggerDetailView.swift` |
 | `tray` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `tray.full` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
+| `waveform.path.ecg` | `activity` | — |
 | `wifi` | `wifi` | `Models/DeviceCatalog.swift` |
 | `xmark` | `x` | `Views/Agents/SkillsTabView.swift`, `Views/Browser/BrowserPaneView.swift`, `Views/PaneGrid/PaneTabBar.swift` (+3) |
 | `xmark.circle` | `circle-x` | `Views/PaneGrid/PaneTabBar.swift` |

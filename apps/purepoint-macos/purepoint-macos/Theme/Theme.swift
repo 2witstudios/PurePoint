@@ -19,7 +19,7 @@ nonisolated enum Theme {
     static let statusBarBand = darkOnly((0.08, 0.08, 0.09), light: .windowBackgroundColor)
 
     /// PurePoint's orange; deeper in light mode so small marks keep 4.5:1 on white.
-    static let accent = adaptive(dark: (1.0, 0.478, 0.102, 1.0), light: (0.74, 0.31, 0.0, 1.0))
+    static let pointGuardAccent = adaptive(dark: (1.0, 0.478, 0.102, 1.0), light: (0.74, 0.31, 0.0, 1.0))
 
     // MARK: - App Sidebar
     /// The project sidebar is a flush column beside the detail, not a floating panel.

@@ -4,6 +4,8 @@ struct SettingsView: View {
     @Environment(SettingsState.self) private var settingsState
     @Environment(AppState.self) private var appState
     @State private var selectedSection: SettingsSection = .general
+    /// Room the Agents hub needs beyond the other sections.
+    private static let hubExtra = CGSize(width: 280, height: 160)
 
     var body: some View {
         HStack(spacing: 0) {
@@ -12,7 +14,9 @@ struct SettingsView: View {
             content
         }
         // Never larger than the window it covers.
-        .frame(maxWidth: PurePointTheme.settingsWidth, maxHeight: PurePointTheme.settingsHeight)
+        .frame(
+            maxWidth: PurePointTheme.settingsWidth + Self.hubExtra.width,
+            maxHeight: PurePointTheme.settingsHeight + Self.hubExtra.height)
         .background(.regularMaterial)
         // Shortcuts such as Agents (⌃2) ask for a section, open or not.
         .onChange(of: appState.requestedSettingsSection, initial: true) { _, section in

@@ -157,7 +157,7 @@ From the design. Apple: constants beside the existing theme (`Theme`); Windows: 
 | Surfaces | #1B1B1F, #1E1E23 (composer, raised), #1A1A1E (card headers, welcome ring), #17171A (card bodies), #19191D (plan panel), #101012 (code), #26262C (user bubble, chips, Send now), #222227 (inline code), #2C2C33 (highlighted menu row) |
 | Borders | #232328 (header rule, code), #26262C (cards), #2E2E35 (composer, choices), #33333B (outline buttons) |
 | Text | #EDEDEF primary · #E4E4E8 assistant body · #D4D4DA monospace · #C9C9D0 buttons · #B4B4BC secondary · #9A9AA3 tertiary · #8E8E98 muted, line numbers |
-| Accent | the existing `Theme.accent` (design #FF8A3D; light-accent text #FFB07A; text on accent #1A0E05) |
+| Accent | the existing `Theme.pointGuardAccent` (design #FF8A3D; light-accent text #FFB07A; text on accent #1A0E05) |
 | Status | success #56D364 (added lines, Ready, connected) · danger #F47067 (removed lines, lost connection) · warning #F2B84B (usage limit; text #F4D9A6) · info #7CB7FF |
 | Diff rows | added background rgba(86,211,100,0.10), text #C9E8CC · removed background rgba(244,112,103,0.10), text #E4C6C3 |
 | Code tokens | keyword #FF8F7A · type and member #7CB7FF · comment #8E8E98 · string #C9E8CC · number #F2B84B · other #D4D4DA |

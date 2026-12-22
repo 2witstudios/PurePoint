@@ -26,8 +26,8 @@ enum PurePointTheme {
     static let windowDefaultHeight: CGFloat = 700
 
     // MARK: - Settings
-    static let settingsWidth: CGFloat = 960
-    static let settingsHeight: CGFloat = 640
+    static let settingsWidth: CGFloat = 680
+    static let settingsHeight: CGFloat = 480
     static let settingsSidebarWidth: CGFloat = 180
 
     // MARK: - Fonts
