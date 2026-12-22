@@ -7,7 +7,6 @@
 //
 // Differences from Swift:
 // - A file tab is FilePaneView (WIN-8.5), rooted at `AppState.fileRoot` on the project's host.
-// - Point Guard's chat surface is WIN-9.x; its tab shows a placeholder naming that view.
 // - A browser tab is BrowserPaneView, on the project's daemon (a remote project's machine runs
 //   its browser, reached through the same relay as its terminals).
 // - The empty tab's Open in Tab button, and the tab a split or New Tab creates, open the command
@@ -26,7 +25,6 @@ import { openEmptyTabPalette } from '../palette/openPalette.ts';
 import { useAppState } from '../shell/appContext.ts';
 import { TerminalPane } from '../terminal/TerminalPane.tsx';
 import { AgentChatPane } from '../chat/AgentChatView.tsx';
-import { PointGuardChatSurfaceView } from '../chat/PointGuardView.tsx';
 import { BrowserPaneView } from '../browser/BrowserPaneView.tsx';
 import { PaneTabBar } from './PaneTabBar.tsx';
 import {
@@ -153,8 +151,6 @@ function PaneContent({
         <div className="pane-terminal-pending" data-testid="pane-terminal-pending" />
       );
     }
-    case 'pointGuard':
-      return <PointGuardChatSurfaceView isFocused={isFocused} />;
     case 'file':
       return (
         <FileTab

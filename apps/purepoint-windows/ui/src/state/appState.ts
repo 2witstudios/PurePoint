@@ -1,7 +1,7 @@
 // Port of apps/purepoint-macos/purepoint-macos/State/AppState.swift (WIN-6.0).
 //
 // The multi-project container: one ProjectState per open project, the machines reachable over
-// SSH, Point Guard's folders, the active project and sidebar selection, pending selections and the
+// SSH, the active project and sidebar selection, pending selections and the
 // daemon error banner. It follows the local daemon's registered projects, and owns the app-wide
 // listeners for the backend's events, forwarding each to the project it names.
 //
@@ -40,7 +40,7 @@ import {
   signalRoutingTarget,
 } from '../model/agentSignalRouting';
 import { opaqueKey, signalQualificationKey } from '../model/agentSignalSnapshot';
-import { isPointGuard, workspaceSurfaces } from '../model/workspace';
+import { workspaceSurfaces } from '../model/workspace';
 import type { AgentSignalNotifications } from '../services/agentSignalNotifications';
 import { parseProjectKey, projectKey, projectKeyId } from '../model/projectKey';
 import { sortedByProjectOrder } from '../model/projectOrder';
@@ -241,11 +241,9 @@ export interface AppStateFields {
   readonly projects: readonly ProjectState[];
   /** Machines reachable over SSH, each with the projects its daemon has registered. */
   readonly machines: readonly MachineState[];
-  /** Unknown until Pi reports its actual configured folder. */
-  readonly pointGuardRoot: string | null;
   /** The active project's key (`ProjectKey` id): its root for local projects. */
   readonly activeProjectRoot: string | null;
-  /** The shell starts on Dashboard before its first selection-change callback. */
+  /** The sidebar row selected; null when none is, as at launch until a session is restored. */
   readonly activeSidebarSelection: SidebarSelection | null;
   readonly daemonError: string | null;
   readonly toast: string | null;
@@ -263,7 +261,7 @@ export interface AppStateFields {
    */
   readonly localDaemonProtocol: number | null;
   readonly showSettings: boolean;
-  /** A Settings section to show, asked for by a link such as Point Guard's Open Devices. */
+  /** A Settings section to show, asked for by a link or a shortcut. */
   readonly requestedSettingsSection: SettingsSection | null;
   /** Agent ID a spawn just returned. Resolved to its workspace once the manifest lands. */
   readonly pendingSelectAgentId: string | null;
@@ -329,7 +327,6 @@ export interface AppStateOptions {
 }
 
 const OPEN_PROJECTS_KEY = 'PurePointOpenProjects';
-const POINT_GUARD_FOLDERS_KEY = 'PurePointPointGuardFolders';
 
 function defaultStorage(): AppStorage | null {
   try {
@@ -423,11 +420,6 @@ export class AppState implements ProjectStateOwner {
   private readonly machineDirectory: MachineDirectory | null;
   private readonly projectEnvironment: Partial<ProjectEnvironment> | undefined;
 
-  /** Folder-backed daemon state for Point Guard, kept out of the project sidebar. */
-  private readonly pointGuardProjects = new Map<string, ProjectState>();
-  /** Ownership survives project promotion and lazy workspace restoration. */
-  private readonly pointGuardFolders = new Set<string>();
-  /** Point Guard folders the user also opened as sidebar projects. */
   /** Whether the first local project list reopens last session's sidebar (and resumes it). */
   private resumesOnFirstLocalList = false;
   private followingLocalProjects = false;
@@ -485,9 +477,8 @@ export class AppState implements ProjectStateOwner {
     this.store = createStore<AppStateFields>()(() => ({
       projects: [],
       machines: [],
-      pointGuardRoot: null,
       activeProjectRoot: null,
-      activeSidebarSelection: sidebarSelection.nav('dashboard'),
+      activeSidebarSelection: null,
       daemonError: null,
       toast: null,
       daemonConnection: { state: 'idle' },
@@ -554,10 +545,6 @@ export class AppState implements ProjectStateOwner {
 
   get daemonError(): string | null {
     return this.s.daemonError;
-  }
-
-  get pointGuardRoot(): string | null {
-    return this.s.pointGuardRoot;
   }
 
   get pendingSelectWorkspaceId(): string | null {
@@ -808,17 +795,10 @@ export class AppState implements ProjectStateOwner {
     return this.machines.flatMap((machine) => [...machine.projects]);
   }
 
-  private get localManagedProjects(): ProjectState[] {
-    const hidden = [...this.pointGuardProjects.values()].filter(
-      (project) => !this.projects.some((open) => open.projectRoot === project.projectRoot),
-    );
-    return [...this.projects, ...hidden];
-  }
-
-  /** Every project the app follows: local, Point Guard folders, and each machine's. */
+  /** Every project the app follows: local, and each machine's. */
   private get managedProjects(): ProjectState[] {
     return [
-      ...this.localManagedProjects,
+      ...this.projects,
       ...this.remoteProjects,
       ...(this.localHome === null ? [] : [this.localHome]),
       ...this.machines.flatMap((machine) =>
@@ -1066,16 +1046,13 @@ export class AppState implements ProjectStateOwner {
     source: 'picker' | 'legacy' | 'registry' = 'picker',
   ): void {
     if (this.projects.some((project) => project.projectRoot === root)) return;
-    const promoted = this.pointGuardProjects.get(root);
-    this.pointGuardProjects.delete(root);
-    const project = promoted ?? this.makeProject(root);
+    const project = this.makeProject(root);
     project.owner = this;
     if (!resumingSuspendedAgents) project.keepsSuspendedAgentsOnNextOpen = true;
     project.isRegistering = source !== 'registry';
     this.store.setState({ projects: [...this.projects, project] });
     this.startProject(project, source === 'registry' ? undefined : source);
     this.initializeActiveProjectIfNeeded(root);
-    this.persistOpenProjects();
   }
 
   /** Returns true when the root is no longer managed and its local files can be discarded. */
@@ -1094,31 +1071,14 @@ export class AppState implements ProjectStateOwner {
     const project = this.projects.find((candidate) => candidate.projectRoot === root);
     if (project === undefined) return false;
     this.store.setState({ projects: this.projects.filter((candidate) => candidate !== project) });
-    if (this.isPointGuardFolder(root)) {
-      this.pointGuardFolders.add(root);
-      this.pointGuardProjects.set(root, project);
-    } else {
-      project.stopWatching();
-      this.unfollow(project);
-      this.registry?.forgetProject(root);
-      void this.persistence?.close(root);
-    }
+    project.stopWatching();
+    this.unfollow(project);
+    this.registry?.forgetProject(root);
+    void this.persistence?.close(root);
     if (this.activeProjectRoot === root) {
       this.activeProjectRoot = this.projects[0]?.projectRoot ?? null;
     }
-    this.persistOpenProjects();
     return this.projectState(root) === null;
-  }
-
-  /**
-   * Whether Point Guard uses this local folder independently of the sidebar.
-   */
-  isPointGuardFolder(root: string): boolean {
-    return (
-      root === this.pointGuardRoot ||
-      this.pointGuardFolders.has(root) ||
-      this.registry?.workspacesByProject[root]?.some(isPointGuard) === true
-    );
   }
 
   /** Remove the project from the owning daemon and close its sidebar entry. */
@@ -1182,7 +1142,7 @@ export class AppState implements ProjectStateOwner {
 
   // MARK: Projects by project ID (RF-6)
 
-  /** The sidebar's projects, one per project ID, in the hub-side order (unfiltered). */
+  /** The sidebar's projects, one per project ID, in the hub-side order. */
   get projectGroups(): ProjectGroup[] {
     return sidebarProjectGroups(
       this.projectSnapshots(),
@@ -1204,21 +1164,21 @@ export class AppState implements ProjectStateOwner {
   }
 
   /**
-   * Move a whole project to just before another (null: to the end), as a drop places it. Works from
-   * the full list, so a drop made while the location filter hides some projects keeps the hidden
-   * ones where they were.
+   * Move a whole project to just before another (null: to the end), as a drop places it.
    */
   moveProjectGroupBefore(groupId: string, before: string | null): void {
     this.moveProjectGroup(groupId, groupIndexBefore(this.projectGroups, groupId, before));
   }
 
   /**
-   * Move a whole project one place up (`step` -1) or down (+1) among the projects `shown`, past the
-   * neighbour there; projects the location filter hides keep their places.
+   * Move a whole project one place up (`step` -1) or down (+1), past the neighbour there.
    */
-  stepProjectGroup(groupId: string, step: number, shown: readonly string[]): void {
-    const all = this.projectGroups.map((group) => group.id);
-    const target = stepTarget(groupId, step, shown, all);
+  stepProjectGroup(groupId: string, step: number): void {
+    const target = stepTarget(
+      groupId,
+      step,
+      this.projectGroups.map((group) => group.id),
+    );
     if (target !== null) this.moveProjectGroupBefore(groupId, target.before);
   }
 
@@ -1553,9 +1513,6 @@ export class AppState implements ProjectStateOwner {
     // the daemon, and then deleted.
     const paths =
       projectRoot === null ? (readList(this.storage, OPEN_PROJECTS_KEY) ?? []) : [projectRoot];
-    // Opening projects persists current state, so snapshot the saved lists first.
-    const savedPointGuardFolders = readList(this.storage, POINT_GUARD_FOLDERS_KEY) ?? [];
-    for (const root of savedPointGuardFolders) this.pointGuardFolders.add(root);
     const notImported: string[] = [];
     for (const path of paths) {
       if (projectRoot === null && !this.pathExists(path)) {
@@ -1570,10 +1527,6 @@ export class AppState implements ProjectStateOwner {
     this.resumesOnFirstLocalList = paths.length === notImported.length;
     if (projectRoot === null) {
       writeList(this.storage, OPEN_PROJECTS_KEY, notImported.length === 0 ? null : notImported);
-    }
-    for (const root of savedPointGuardFolders) {
-      if (!this.pathExists(root) || this.isTooBroadProjectRoot(root)) continue;
-      this.ensurePointGuardProject(root);
     }
     if (projectRoot === null && this.followsLocalDaemon) this.followLocalProjects();
     // Workspace layouts load lazily, on the first manifest read for each project.
@@ -1610,8 +1563,7 @@ export class AppState implements ProjectStateOwner {
     for (const root of roots) {
       if (this.projects.some((project) => samePath(project.projectRoot, root))) continue;
       if (!this.pathExists(root) || this.isTooBroadProjectRoot(root)) continue;
-      const owner = [...this.pointGuardProjects.keys()].find((path) => samePath(path, root));
-      this.openProject(owner ?? root, resuming, 'registry');
+      this.openProject(root, resuming, 'registry');
     }
     // The daemon's list is in its saved order. Projects are shown in this client's order by project
     // ID (the hub-side `projectGroupOrder`), which starts from this one.
@@ -1746,8 +1698,8 @@ export class AppState implements ProjectStateOwner {
 
   /**
    * Update `activeProjectRoot` and `activeSidebarSelection` for a sidebar selection. Workspace,
-   * worktree and project selections resolve to their owning project; nav and null keep the
-   * last-known project.
+   * worktree and project selections resolve to their owning project; null keeps the last-known
+   * project.
    */
   updateActiveProject(selection: SidebarSelection | null): void {
     const next = updateActiveProject(
@@ -1769,55 +1721,9 @@ export class AppState implements ProjectStateOwner {
     if (this.activeProjectRoot === null) this.activeProjectRoot = root;
   }
 
-  /** Pi's configured folder is independent of the selected coding project. */
-  updatePointGuardRoot(cwd: string): void {
-    this.store.setState({ pointGuardRoot: cwd === '' ? null : standardizedPath(cwd) });
-  }
-
-  private ensurePointGuardProject(root: string): void {
-    this.pointGuardFolders.add(root);
-    this.persistOpenProjects();
-    if (this.projectState(root) !== null) return;
-    const project = this.makeProject(root);
-    this.pointGuardProjects.set(root, project);
-    if (this.isTooBroadProjectRoot(root)) return;
-    project.keepsSuspendedAgentsOnNextOpen = true;
-    this.startProject(project);
-  }
-
-  activatePointGuardWorkspace(): string | null {
-    const registry = this.registry;
-    if (registry === null) return null;
-    const root = this.pointGuardRoot;
-    if (root === null || this.isTooBroadProjectRoot(root)) {
-      registry.activeWorkspaceId = null;
-      return null;
-    }
-    this.ensurePointGuardProject(root);
-    let id: string;
-    try {
-      id = registry.ensurePointGuardWorkspace(root);
-    } catch {
-      registry.activeWorkspaceId = null;
-      return null;
-    }
-    registry.activate(id);
-    return id;
-  }
-
-  /** Ctrl+N uses the same folder and palette as Point Guard splits. */
-  newPointGuardTab(): void {
-    const registry = this.registry;
-    const id = this.activatePointGuardWorkspace();
-    if (registry === null || id === null) return;
-    const workspace = registry.workspace(id);
-    if (workspace === null) return;
-    registry.pendingPaletteSurfaceId = registry.newTab(id, workspace.focusedLeafId);
-  }
-
   /**
    * The pane's own local definitions as well as definitions from visible projects. The owning root
-   * comes first so a Point Guard-only session still queries global definitions.
+   * comes first.
    */
   paletteProjectRoots(workspaceId: string): string[] {
     const visibleRoots = this.projects.map((project) => project.projectRoot);
@@ -1954,12 +1860,7 @@ export class AppState implements ProjectStateOwner {
   /** The workspace whose panes are on screen for the sidebar's selection. */
   private get visibleSignalWorkspaceId(): string | null {
     const selection = this.activeSidebarSelection;
-    if (selection?.kind === 'workspace') return selection.id;
-    const active = this.registry?.activeWorkspace ?? null;
-    if (selection?.kind === 'nav' && selection.item === 'dashboard' && active !== null) {
-      return isPointGuard(active) ? active.id : null;
-    }
-    return null;
+    return selection?.kind === 'workspace' ? selection.id : null;
   }
 
   /** The window gained or lost focus: toasts post only while it is unfocused. */
@@ -2097,7 +1998,7 @@ export class AppState implements ProjectStateOwner {
     this.stopMachineWatcher?.();
     this.stopMachineWatcher = null;
     this.stopFollowingLocalProjects();
-    const roots = this.localManagedProjects.map((project) => project.projectRoot);
+    const roots = this.projects.map((project) => project.projectRoot);
     const launched =
       this.s.daemonConnection.state === 'connected' && this.s.daemonConnection.launched;
     const work = (async () => {
@@ -2169,19 +2070,12 @@ export class AppState implements ProjectStateOwner {
     const resolution = resolvePending(registry, {
       pendingId,
       awaitingLocalProjects: this.awaitingLocalProjects,
-      localProjectIds: this.localManagedProjects.map((project) => project.projectId),
+      localProjectIds: this.projects.map((project) => project.projectId),
     });
     this.pendingSelectWorkspaceId = resolution.pendingId;
     if (resolution.activeProjectRoot !== null) {
       this.activeProjectRoot = resolution.activeProjectRoot;
     }
     return resolution.selectedId;
-  }
-
-  // MARK: Private
-
-  /** The daemon keeps which projects exist; this PC only keeps which Point Guard folders it shows. */
-  private persistOpenProjects(): void {
-    writeList(this.storage, POINT_GUARD_FOLDERS_KEY, [...this.pointGuardFolders]);
   }
 }

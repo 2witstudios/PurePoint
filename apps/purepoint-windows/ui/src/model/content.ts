@@ -29,7 +29,7 @@ export type ContentBlock =
   | { type: 'toolResult'; id: string; toolUseId: string; output: string; isError: boolean }
   | { type: 'pulse'; id: string; summary: PulseSummary };
 
-/** `ContentBlock` as a transcript yields it: never a Point Guard `pulse`. */
+/** `ContentBlock` as a transcript yields it. */
 export type TranscriptContentBlock = Exclude<ContentBlock, { type: 'pulse' }>;
 
 /** `ChatMessage`. */

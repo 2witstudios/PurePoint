@@ -99,9 +99,10 @@ describe('Settings', () => {
     );
     await closeSettings();
 
-    await expect($('[data-testid="agents-hub"]')).not.toBeExisting();
+    await expect($('[data-testid="settings-agents"]')).not.toBeExisting();
     await browser.keys(['Control', 'Shift', 'y']);
-    await expect($('[data-testid="agents-hub"]')).toBeDisplayed();
+    await expect($('[data-testid="settings-agents"]')).toBeDisplayed();
+    await closeSettings();
   });
 
   it('saves an All Projects launch arg through the daemon', async () => {

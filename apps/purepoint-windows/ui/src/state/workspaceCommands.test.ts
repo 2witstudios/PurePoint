@@ -9,7 +9,6 @@ import {
   fileContent,
   focusedSurface,
   paneCount,
-  pointGuardWorkspace,
   tabCount,
   workspaceAgentIds,
   type Workspace,
@@ -564,8 +563,11 @@ describe('answers that match the macOS app', () => {
       panes: { 0: { tabs: [{ id: 0, content: fileContent('/p/src/main.rs') }], activeTabId: 0 } },
     };
     expect(workspaceName(files, names)).toBe('main.rs');
-    const pointGuard = pointGuardWorkspace(root);
-    expect(workspaceName(pointGuard, names)).toBe(pointGuard.id);
+    const page: Workspace = {
+      ...chat,
+      panes: { 0: { tabs: [{ id: 0, content: browserContent() }], activeTabId: 0 } },
+    };
+    expect(workspaceName(page, names)).toBe(page.id);
   });
 
   it('names the workspace in not-found answers, and asks for an id when none is on screen', () => {

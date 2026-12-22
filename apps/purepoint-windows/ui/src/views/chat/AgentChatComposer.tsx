@@ -65,7 +65,7 @@ export interface ComposerChip {
 }
 
 export interface ComposerAttachments {
-  /** Prepare a picked, pasted or dropped image for sending (the Point Guard composer's path). */
+  /** Prepare a picked, pasted or dropped image for sending. */
   readonly prepare: (file: File) => Promise<ComposerAttachment>;
   /** Upload a prepared image to the agent's daemon (`attach_file`); resolves its path there. */
   readonly upload: (file: ComposerAttachment) => Promise<string>;

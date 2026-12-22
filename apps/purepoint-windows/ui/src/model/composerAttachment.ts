@@ -1,5 +1,5 @@
 // A composer attachment and its byte helpers, shared by the agent chat composer, the attachment
-// import and upload services, and the Point Guard composer. Attachment bytes are base64 (`data`),
+// import and upload services, and the chat composer. Attachment bytes are base64 (`data`),
 // the same text Swift's `Data` encodes to in JSON, so an attachment round-trips through the
 // recovery files unchanged.
 

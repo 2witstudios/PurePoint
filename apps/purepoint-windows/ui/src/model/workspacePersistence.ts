@@ -26,7 +26,6 @@ import {
 import { encodeSwiftJson, type JsonValue } from './swiftJson';
 import {
   EMPTY_CONTENT,
-  POINT_GUARD_CONTENT,
   PROJECT_ROOT,
   agentContent,
   browserContent,
@@ -34,7 +33,6 @@ import {
   contentAgentId,
   fileContent,
   makeWorkspace,
-  pointGuardId,
   worktreeContainer,
   type Pane,
   type Surface,
@@ -45,13 +43,13 @@ import {
 // MARK: - Document types (the Swift Codable types, field for field)
 
 /**
- * Version 4 adds Point Guard tabs (`kind: "point_guard"`). A version 3 build reading one would
- * load it as an empty tab and save it back as one, so every build refuses to overwrite a document
- * newer than it understands (`isNewerThanSupported`).
+ * The layout format the Mac and Windows apps share. A build reading a tab kind it does not know
+ * would load it as an empty tab and save it back as one, so every build refuses to overwrite a
+ * document newer than it understands (`isNewerThanSupported`).
  */
 export const CURRENT_DOCUMENT_VERSION = 4;
 
-/** Swift `PersistedSurface`. `kind` is `agent`, `file`, `browser`, `point_guard` or `empty`. */
+/** Swift `PersistedSurface`. `kind` is `agent`, `file`, `browser` or `empty`. */
 export interface PersistedSurface {
   readonly id: number;
   readonly kind: string;
@@ -344,8 +342,6 @@ function persistedContent(surface: Surface): PersistedSurface {
   switch (content.kind) {
     case 'empty':
       return { id, kind: 'empty' };
-    case 'pointGuard':
-      return { id, kind: 'point_guard' };
     case 'agent':
       return { id, kind: 'agent', agentId: content.agentId };
     case 'file':
@@ -369,9 +365,6 @@ export function surfaceFromPersisted(persisted: PersistedSurface): Surface {
       break;
     case 'file':
       content = fileContent(persisted.path ?? null);
-      break;
-    case 'point_guard':
-      content = POINT_GUARD_CONTENT;
       break;
     case 'browser':
       content = browserContent(persisted.browserTab ?? null, persisted.url ?? null);
@@ -476,11 +469,8 @@ function panesRecord(panes: Map<number, Pane>): Record<number, Pane> {
   return record;
 }
 
-/** Swift `workspace(from:projectRoot:)`. `projectId` re-keys Point Guard workspaces to this app. */
-export function workspaceFromPersisted(
-  persisted: PersistedWorkspace,
-  projectId: string,
-): Workspace {
+/** Swift `workspace(from:)`. */
+export function workspaceFromPersisted(persisted: PersistedWorkspace): Workspace {
   const counters = {
     nextLeafId: persisted.nextLeafId,
     nextSurfaceId: persisted.nextSurfaceId ?? 0,
@@ -492,7 +482,7 @@ export function workspaceFromPersisted(
   const panes = new Map<number, Pane>();
   const root = treeFrom(persisted.tree, panes, filePaths, counters);
   return makeWorkspace({
-    id: persisted.id.startsWith('ws-point-guard:') ? pointGuardId(projectId) : persisted.id,
+    id: persisted.id,
     container:
       persisted.worktreeId === undefined ? PROJECT_ROOT : worktreeContainer(persisted.worktreeId),
     root,
@@ -501,6 +491,52 @@ export function workspaceFromPersisted(
     nextLeafId: counters.nextLeafId,
     nextSurfaceId: counters.nextSurfaceId,
   });
+}
+
+// MARK: - Point Guard removal
+
+/** Point Guard's chat was a tab of this kind, in a workspace of its own with this ID prefix. */
+const POINT_GUARD_TAB = 'point_guard';
+const POINT_GUARD_WORKSPACE_PREFIX = 'ws-point-guard:';
+
+/** `node` without its Point Guard tabs, panes that held nothing else collapsed; `null`: all gone. */
+function nodeWithoutPointGuard(node: GridLayoutNode): GridLayoutNode | null {
+  if (node.type === 'split') {
+    if (node.first === undefined || node.second === undefined) return node;
+    const first = nodeWithoutPointGuard(node.first);
+    const second = nodeWithoutPointGuard(node.second);
+    if (first === null || second === null) return first ?? second;
+    return first === node.first && second === node.second ? node : { ...node, first, second };
+  }
+  const tabs = node.tabs?.filter((tab) => tab.kind !== POINT_GUARD_TAB);
+  if (tabs === undefined || tabs.length === node.tabs?.length) return node;
+  // A removed active tab hands over to the first one left (`normalizeWorkspace`).
+  return tabs.length === 0 ? null : { ...node, tabs };
+}
+
+/**
+ * Point Guard has been removed from PurePoint: its workspaces and tabs are dropped from a layout
+ * as it loads. Agents its workspace held get workspaces of their own from the reconciler. Returns
+ * `document` itself when there is nothing to drop.
+ */
+export function withoutPointGuard(
+  document: PersistedWorkspaceDocument,
+): PersistedWorkspaceDocument {
+  const workspaces = document.workspaces.flatMap((workspace) => {
+    if (workspace.id.startsWith(POINT_GUARD_WORKSPACE_PREFIX)) return [];
+    const tree = nodeWithoutPointGuard(workspace.tree);
+    if (tree === null) return [];
+    return [tree === workspace.tree ? workspace : { ...workspace, tree }];
+  });
+  const { activeWorkspaceId, ...rest } = document;
+  if (
+    workspaces.length === document.workspaces.length &&
+    workspaces.every((workspace, index) => workspace === document.workspaces[index])
+  ) {
+    return document;
+  }
+  const active = workspaces.find((workspace) => workspace.id === activeWorkspaceId)?.id;
+  return { ...rest, workspaces, ...present('activeWorkspaceId', active) };
 }
 
 // MARK: - Encoding
@@ -541,23 +577,21 @@ export function documentText(
   return encodeWorkspaceDocument(persistedDocument(workspaces, activeWorkspaceId));
 }
 
-/** Swift `workspaces(from:projectId:)`: decode a document; anything undecodable is no layout. */
-export function workspacesFromText(text: string, projectId: string): Workspace[] {
+/** Swift `workspaces(from:)`: decode a document; anything undecodable is no layout. */
+export function workspacesFromText(text: string): Workspace[] {
   const document = decodeWorkspaceDocument(text);
-  if (document === null) return [];
-  return document.workspaces.map((workspace) => workspaceFromPersisted(workspace, projectId));
+  return document === null
+    ? []
+    : withoutPointGuard(document).workspaces.map(workspaceFromPersisted);
 }
 
 /**
  * `workspaces` as a document read back would give them, so they compare with one (the registry's
  * `decoded`). The registry saves only when its published layout differs from this.
  */
-export function decodedWorkspaces(
-  workspaces: readonly Workspace[],
-  projectId: string,
-): Workspace[] {
+export function decodedWorkspaces(workspaces: readonly Workspace[]): Workspace[] {
   const text = documentText(workspaces);
-  return text === null ? [...workspaces] : workspacesFromText(text, projectId);
+  return text === null ? [...workspaces] : workspacesFromText(text);
 }
 
 // MARK: - File IO
@@ -625,9 +659,9 @@ export async function loadWorkspaces(
 }
 
 /**
- * Swift `loadForRegistry`. Rejects only when a Point Guard identity migration could not be
- * written: the registry must not publish a new identity until its write has succeeded. A missing
- * or undecodable `workspaces.json` falls back to migrating the legacy `grid-layout.json`.
+ * Swift `loadForRegistry`. A missing or undecodable `workspaces.json` falls back to migrating the
+ * legacy `grid-layout.json`. A layout that held Point Guard is written back without it, unless a
+ * newer build wrote it; if that write fails, the next save or load does it.
  */
 export async function loadWorkspacesForRegistry(
   io: WorkspaceFileIO,
@@ -636,46 +670,19 @@ export async function loadWorkspacesForRegistry(
   const path = workspaceFilePath(projectRoot);
   const text = await readOrNull(io, path);
   const document = text === null ? null : decodeWorkspaceDocument(text);
-  if (text !== null && document !== null) {
-    const restored = document.workspaces.map((workspace) =>
-      workspaceFromPersisted(workspace, projectRoot),
-    );
-    // Copied/renamed project directories keep their layout, but must not publish an ID belonging
-    // to another open project. Persist the new ID for CLI routing too.
-    if (document.workspaces.some((workspace, index) => workspace.id !== restored[index]?.id)) {
-      await io.write(path, migrateWorkspaceIds(text, restored));
-    }
-    return restored;
-  }
-  return migrateLegacyLayout(io, projectRoot);
-}
+  if (document === null) return migrateLegacyLayout(io, projectRoot);
 
-/**
- * Identity-only migration also works for decodable newer documents. Re-encoding the typed model
- * would drop unknown fields and surface kinds, so the raw JSON is patched and keeps its version.
- * Swift re-serializes with `JSONSerialization` and the same formatting options.
- */
-function migrateWorkspaceIds(text: string, restored: readonly Workspace[]): string {
-  const document = JSON.parse(text) as unknown;
-  if (typeof document !== 'object' || document === null || Array.isArray(document)) {
-    throw new Error('The layout file is corrupt.');
+  const kept = withoutPointGuard(document);
+  const restored = kept.workspaces.map(workspaceFromPersisted);
+  if (kept !== document && document.version <= CURRENT_DOCUMENT_VERSION) {
+    const cleaned = documentText(restored, kept.activeWorkspaceId ?? null);
+    try {
+      if (cleaned !== null) await io.write(path, cleaned);
+    } catch {
+      // The layout in memory is already clean.
+    }
   }
-  const record = document as Record<string, JsonValue>;
-  const workspaces = record.workspaces;
-  if (
-    !Array.isArray(workspaces) ||
-    workspaces.length !== restored.length ||
-    !workspaces.every((item) => typeof item === 'object' && item !== null && !Array.isArray(item))
-  ) {
-    throw new Error('The layout file is corrupt.');
-  }
-  const activeId = typeof record.activeWorkspaceId === 'string' ? record.activeWorkspaceId : null;
-  const patched = (workspaces as readonly Record<string, JsonValue>[]).map((workspace, index) => {
-    const id = restored[index]?.id ?? '';
-    if (activeId !== null && workspace.id === activeId) record.activeWorkspaceId = id;
-    return { ...workspace, id };
-  });
-  return encodeSwiftJson({ ...record, workspaces: patched });
+  return restored;
 }
 
 /**
@@ -887,12 +894,11 @@ export class LayoutTooLargeError extends Error {
 export async function loadRemoteLayout(
   host: LayoutHostIO,
   projectRoot: string,
-  projectId: string,
 ): Promise<{ workspaces: Workspace[]; modifiedMs: number | null }> {
   const read = await host.read(workspaceFilePath(projectRoot), MAX_LAYOUT_BYTES);
   if (read === null) return { workspaces: [], modifiedMs: null };
   if (read.truncated) throw new LayoutTooLargeError();
-  return { workspaces: workspacesFromText(read.text, projectId), modifiedMs: read.modifiedMs };
+  return { workspaces: workspacesFromText(read.text), modifiedMs: read.modifiedMs };
 }
 
 // MARK: - In-memory IO (tests, and callers with no filesystem)

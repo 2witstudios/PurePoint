@@ -5,21 +5,16 @@ import { keyBinding } from '../../model/keyBinding.ts';
 import type { Request, Response } from '../../protocol';
 import { AgentConfigState } from '../../state/agentConfigState.ts';
 import { createKeyBindingStore } from '../../state/keyBindingStore.ts';
-import { PointGuardServiceState } from '../../state/pointGuardService.ts';
 import { createSettingsStore } from '../../state/settingsState.ts';
 import { useThemeStore } from '../../theme/themeStore.ts';
 import { createTerminalFontStore } from '../terminal/terminalFontStore.ts';
+import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp, memoryStorage } from '../shell/testApp.ts';
 import { SettingsAboutView } from './SettingsAboutView.tsx';
 import { AgentChats, SettingsAgentsView } from './SettingsAgentsView.tsx';
 import { SettingsDisplayView } from './SettingsDisplayView.tsx';
 import { SettingsGeneralView } from './SettingsGeneralView.tsx';
 import { SettingsHotkeysView } from './SettingsHotkeysView.tsx';
-import {
-  SettingsPointGuardView,
-  skipsPermissions,
-  withSkipPermissions,
-} from './SettingsPointGuardView.tsx';
 
 afterEach(() => {
   useThemeStore.getState().setPreference('system');
@@ -68,7 +63,7 @@ describe('General', () => {
     const app = makeTestApp();
     const store = createSettingsStore({ storage: memoryStorage() });
     render(<SettingsGeneralView app={app} store={store} />);
-    fireEvent.click(screen.getByRole('switch', { name: 'Use point guard names' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Name new agents automatically' }));
     expect(store.getState().usePointGuardNames).toBe(false);
     fireEvent.click(screen.getByRole('switch', { name: 'Completion notifications' }));
     expect(store.getState().signalNotifications.completion).toBe(true);
@@ -215,61 +210,31 @@ describe('Agents', () => {
     expect(update).toMatchObject({ launch_args: { claude: '--model opus' } });
     expect(screen.getByText('No Project Open')).toBeInTheDocument();
   });
-});
 
-describe('Point Guard', () => {
-  test('given launch args, should add and remove the skip-permissions flag as a word', () => {
-    expect(withSkipPermissions('--model opus', true)).toBe(
-      '--dangerously-skip-permissions --model opus',
+  test('given a tab, should show the agent settings or that part of the hub', () => {
+    const app = makeTestApp();
+    render(
+      <AppStateContext.Provider value={app}>
+        <SettingsAgentsView app={app} config={fakeDaemon().config} />
+      </AppStateContext.Provider>,
     );
-    expect(withSkipPermissions('--dangerously-skip-permissions --model opus', false)).toBe(
-      '--model opus',
-    );
-    expect(skipsPermissions('--model opus')).toBe(false);
-    expect(skipsPermissions('a --dangerously-skip-permissions')).toBe(true);
-  });
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'General',
+      'Skills',
+      'Prompts',
+      'Agents',
+      'Swarms',
+      'Triggers',
+    ]);
+    expect(screen.getByRole('switch', { name: 'Agent status tracking' })).toBeInTheDocument();
+    expect(screen.queryByTestId('agents-hub')).toBeNull();
 
-  test('given the pane, should show status, no pairing import, and toggle skip permissions', async () => {
-    const { config } = fakeDaemon();
-    const service = new PointGuardServiceState({
-      backend: {
-        status: () => Promise.reject(new Error('unused')),
-        start: () => Promise.resolve(),
-        stop: () => Promise.resolve(),
-        restart: () => Promise.resolve(),
-        request: () => Promise.resolve(null),
-        chatConnection: () => Promise.reject(new Error('unused')),
-        validateFolder: (path) => Promise.resolve(path),
-        onState: () => Promise.resolve(() => undefined),
-      },
-    });
-    render(<SettingsPointGuardView config={config} service={service} />);
-    expect(screen.getByTestId('point-guard-status')).toHaveTextContent('Not running');
-    act(() => {
-      service.apply({
-        phase: 'Point Guard ready',
-        error: null,
-        ready: true,
-        running: true,
-        instanceId: 'run-1',
-        layout: 'bundled',
-        restarts: 0,
-      });
-    });
-    expect(screen.getByTestId('point-guard-status')).toHaveTextContent('Connected');
-
-    // LANP pairing is gone (C47): phones join the mesh from Settings › Devices.
-    expect(screen.queryByLabelText('Pairing secret')).toBeNull();
-    expect(screen.queryByText('Pairing')).toBeNull();
-
-    const toggle = screen.getByRole('switch', { name: 'Skip permission prompts' });
-    await waitFor(() => {
-      expect(toggle).not.toBeDisabled();
-    });
-    fireEvent.click(toggle);
-    await waitFor(() => {
-      expect(config.machineLaunchArgs.claude).toBe('--dangerously-skip-permissions');
-    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Skills' }));
+    expect(screen.getByTestId('agents-hub')).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Agent status tracking' })).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'General' }));
+    expect(screen.queryByTestId('agents-hub')).toBeNull();
   });
 });
 

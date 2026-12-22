@@ -240,7 +240,6 @@ describe('WorkspaceFilesSidebar', () => {
     });
     render(<WorkspaceFilesSidebar state={state} />);
     expect(screen.getByRole('tab', { name: 'Files' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Point Guard' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Hide Workspace Sidebar' })).toBeInTheDocument();
     const header = await screen.findByRole('button', { name: 'src/app.ts, Expand diff' });
     expect(within(header).getByText('app.ts')).toBeInTheDocument();
@@ -269,8 +268,6 @@ describe('WorkspaceFilesSidebar', () => {
       </AppStateContext>,
     );
     await screen.findByText('No changes');
-    fireEvent.click(screen.getByRole('tab', { name: 'Point Guard' }));
-    expect(screen.getByTestId('pg-chat')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: 'Files' }));
     expect(await screen.findByText('No files')).toBeInTheDocument();
   });

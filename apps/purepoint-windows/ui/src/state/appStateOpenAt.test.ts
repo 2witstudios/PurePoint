@@ -280,7 +280,7 @@ describe('AppState Open at (MESH-PROJ.4)', () => {
     expect(failure).toMatchObject({ code: 'AUTH_FAILED' });
     expect(app.projects).toHaveLength(0);
     expect(app.projectGroups).toEqual(before);
-    expect(app.activeSidebarSelection).toEqual(selection.nav('dashboard'));
+    expect(app.activeSidebarSelection).toBeNull();
   });
 
   it('should ignore frames for another clone', async () => {

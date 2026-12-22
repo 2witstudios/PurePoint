@@ -4,6 +4,7 @@
 
 import { browser, $, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
+import { hubSheet as dialog, openAgentsHub } from '../fixtures/agentsHub.ts';
 import { agentRow } from '../fixtures/sidebar.ts';
 
 interface SpyWindow {
@@ -31,8 +32,6 @@ function names(list: unknown, key: string): string[] {
       ];
   return Array.isArray(items) ? items.map((item) => (item as { name: string }).name) : [];
 }
-
-const dialog = () => $('[role="dialog"]');
 
 async function fill(label: string, value: string): Promise<void> {
   const field = dialog().$(`[aria-label="${label}"]`);
@@ -70,12 +69,10 @@ describe('Agents hub', () => {
     await browser.execute(() => {
       (window as unknown as SpyWindow).__PU_OPENER_SPY__ = [];
     });
-    await $('[data-testid="sidebar-nav-agents"]').click();
-    await expect($('[data-testid="agents-hub"]')).toBeDisplayed();
   });
 
   it('creates a prompt and spawns a terminal agent from it', async () => {
-    await $('button[role="tab"]=Prompts').click();
+    await openAgentsHub('Prompts');
     await $('button[aria-label="New prompt"]').click();
     await fill('Name', 'e2e-prompt');
     await fill('Description', 'Echo from a prompt');
@@ -103,7 +100,7 @@ describe('Agents hub', () => {
   });
 
   it('creates a terminal agent definition', async () => {
-    await $('button[role="tab"]=Agents').click();
+    await openAgentsHub('Agents');
     await $('button[aria-label="New agent"]').click();
     await fill('Name', 'e2e-term');
     await dialog().$('select[aria-label="Agent type"]').selectByAttribute('value', 'terminal');
@@ -121,7 +118,7 @@ describe('Agents hub', () => {
   });
 
   it('runs a two-agent swarm of terminal agents', async () => {
-    await $('button[role="tab"]=Swarms').click();
+    await openAgentsHub('Swarms');
     await $('button[aria-label="New swarm"]').click();
     await fill('Name', 'e2e-pair');
     await dialog().$('button[aria-label="Decrease Worktrees"]').click(); // 2 -> 1

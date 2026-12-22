@@ -234,8 +234,6 @@ function tabSnapshot(
         title: content.path === null ? 'Files' : baseName(content.path),
         path: content.path,
       };
-    case 'pointGuard':
-      return { ...base, content: 'point_guard', title: 'Point Guard' };
     case 'empty':
       return { ...base, content: 'empty', title: 'Empty' };
   }

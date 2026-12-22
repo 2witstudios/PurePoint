@@ -10,7 +10,7 @@
 // - hotkeys → `useKeyBindingStore` (state/keyBindingStore.ts), edited by the Hotkeys pane;
 // - agent notifications → the `PP_signal_<kind>Notifications` keys that
 //   services/agentSignalNotifications.ts reads on every alert, so a change applies to the next one.
-// The rest (restore projects, launch at login, Point Guard names, palette order, grid gap) live in
+// The rest (restore projects, launch at login, agent auto-naming, palette order, grid gap) live in
 // this store under the Mac's `PP_` keys. The command palette reads `usePointGuardNames` and
 // `commandPaletteOrder` from here (`PP_usePointGuardNames`, `PP_commandPaletteOrder`, the keys
 // state/commandPalettePreferences.ts uses too).

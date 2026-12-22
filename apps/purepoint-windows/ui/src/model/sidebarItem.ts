@@ -19,7 +19,6 @@ import {
 import {
   type Workspace,
   containersEqual,
-  isPointGuard,
   paneCount,
   tabCount,
   workspaceAgentIds,
@@ -35,21 +34,6 @@ import type {
   ProjectIdentity,
 } from './projectGroup.ts';
 
-// MARK: - Nav items
-
-export const SIDEBAR_NAV_ITEMS = ['dashboard', 'agents'] as const;
-export type SidebarNavItem = (typeof SIDEBAR_NAV_ITEMS)[number];
-
-export function navItemTitle(item: SidebarNavItem): string {
-  return item.charAt(0).toUpperCase() + item.slice(1);
-}
-
-/** Lucide icon names (the parity matrix's SF Symbol table). */
-export const NAV_ITEM_ICONS: Record<SidebarNavItem, string> = {
-  dashboard: 'messages-square',
-  agents: 'cpu',
-};
-
 // MARK: - Selection
 
 /**
@@ -64,7 +48,6 @@ export const NAV_ITEM_ICONS: Record<SidebarNavItem, string> = {
  * cannot move an action to another computer.
  */
 export type SidebarSelection =
-  | { readonly kind: 'nav'; readonly item: SidebarNavItem }
   | { readonly kind: 'environment'; readonly id: string }
   | { readonly kind: 'workspace'; readonly id: string }
   | { readonly kind: 'worktree'; readonly id: string; readonly projectId?: string }
@@ -77,7 +60,6 @@ export interface WorktreeDestination {
 }
 
 export const selection = {
-  nav: (item: SidebarNavItem): SidebarSelection => ({ kind: 'nav', item }),
   environment: (id: string): SidebarSelection => ({ kind: 'environment', id }),
   workspace: (id: string): SidebarSelection => ({ kind: 'workspace', id }),
   worktree: (id: string, projectId?: string): SidebarSelection =>
@@ -92,9 +74,6 @@ export const selection = {
 
 export function selectionsEqual(a: SidebarSelection | null, b: SidebarSelection | null): boolean {
   if (a === null || b === null) return a === b;
-  if (a.kind === 'nav' || b.kind === 'nav') {
-    return a.kind === 'nav' && b.kind === 'nav' && a.item === b.item;
-  }
   if (a.kind === 'worktree' && b.kind === 'worktree') {
     return (
       a.id === b.id &&
@@ -442,7 +421,7 @@ export function checkoutNodes(
   const checkoutKey = checkoutRowKey(project.projectId);
   const legacyProjectKey = rowKey('project', project.projectId, legacyMachineKey(location));
   const sessions: SidebarNode[] = workspaces
-    .filter((workspace) => workspace.container.kind === 'projectRoot' && !isPointGuard(workspace))
+    .filter((workspace) => workspace.container.kind === 'projectRoot')
     .map((workspace) => workspaceNode(workspace, checkoutKey, project, now, location, true));
   const knownIds = new Set(project.worktrees.map((worktree) => worktree.id));
   const childrenByParent = new Map<string | null, WorktreeModel[]>();

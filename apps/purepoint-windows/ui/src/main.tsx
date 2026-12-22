@@ -5,10 +5,12 @@ import './theme/tokens.css';
 import './styles.css';
 import { createAppState, removeScheduleColors, startApp } from './views/shell/bootstrap.ts';
 import { removeChannelStorage } from './state/channelStorageRemoval.ts';
+import { removePointGuardStorage } from './state/pointGuardStorageRemoval.ts';
 import { browserStorage } from './state/storage.ts';
 
 removeScheduleColors(localStorage);
 removeChannelStorage(browserStorage());
+removePointGuardStorage(browserStorage());
 const app = createAppState();
 startApp(app);
 

@@ -4,7 +4,7 @@
 // The sidebar outline's platform-free model: what the tree holds, which rows are open and what a
 // row's selection means. The view only draws it. Menus live in `sidebarMenu.ts`.
 
-import { type Workspace, isPointGuard, containersEqual, worktreeContainer } from './workspace.ts';
+import { type Workspace, containersEqual, worktreeContainer } from './workspace.ts';
 import { isAgentAlive } from './workspaceModel.ts';
 import {
   type MachineConnectionState,
@@ -30,24 +30,19 @@ import {
   workspaceNode,
 } from './sidebarItem.ts';
 import {
-  ALL_LOCATIONS,
   type CheckoutHealth,
   type CheckoutLocation,
   type ExpansionMigrationRow,
   type ProjectCheckout,
   type ProjectGroup,
   type ProjectIdentity,
-  type SidebarLocationFilter,
   compareLocations,
   computerHues,
-  filterIncludes,
-  filteredGroups,
   groupPrimary,
   groupProjects,
   isReachable,
   localLocation,
   machineLocation,
-  resolvedLocationFilter,
   unreachableReason,
 } from './projectGroup.ts';
 
@@ -109,9 +104,8 @@ export interface SidebarRenderState {
   readonly activeWorkspaceId: string | null;
   readonly projects: readonly ProjectRenderState[];
   readonly machines: readonly MachineRenderState[];
-  /** Project order by project ID, and the location filter: both reshape the tree. */
+  /** Project order by project ID, which reshapes the tree. */
   readonly order: readonly string[];
-  readonly filter: SidebarLocationFilter;
 }
 
 function projectRenderState(
@@ -128,7 +122,7 @@ function projectRenderState(
     projectRoot: project.projectId,
     identity: project.identity ?? null,
     rootWorkspaces: workspaces
-      .filter((workspace) => workspace.container.kind === 'projectRoot' && !isPointGuard(workspace))
+      .filter((workspace) => workspace.container.kind === 'projectRoot')
       .map((workspace) => workspaceRenderState(workspace, project, now)),
     worktrees: project.worktrees.map((worktree) => {
       const container = worktreeContainer(worktree.id);
@@ -155,14 +149,12 @@ export function makeSidebarRenderState(
   activeWorkspaceId: string | null,
   now = Date.now(),
   order: readonly string[] = [],
-  filter: SidebarLocationFilter = ALL_LOCATIONS,
 ): SidebarRenderState {
   const render = (project: ProjectSnapshot) =>
     projectRenderState(project, workspacesByProject[project.projectId] ?? [], now);
   return {
     activeWorkspaceId,
     order,
-    filter,
     projects: projects.map(render),
     machines: machines.map((machine) => ({
       id: machine.id,
@@ -274,9 +266,9 @@ export function computerNode(
   const sessions =
     home === null
       ? []
-      : (workspacesByProject[home.projectId] ?? [])
-          .filter((workspace) => !isPointGuard(workspace))
-          .map((workspace) => workspaceNode(workspace, key, home, now, location));
+      : (workspacesByProject[home.projectId] ?? []).map((workspace) =>
+          workspaceNode(workspace, key, home, now, location),
+        );
   return {
     kind: 'computer',
     home,
@@ -300,18 +292,13 @@ export function buildSidebarTree(
   workspacesByProject: WorkspacesByProject,
   now = Date.now(),
   order: readonly string[] = [],
-  filter: SidebarLocationFilter = ALL_LOCATIONS,
 ): SidebarNode[] {
-  const allGroups = sidebarProjectGroups(projects, machines, order);
-  const remoteIds = machines.filter((machine) => machine.isLocal !== true).map((m) => m.id);
-  const resolved = resolvedLocationFilter(filter, remoteIds);
-  const shown = filteredGroups(allGroups, resolved);
+  const groups = sidebarProjectGroups(projects, machines, order);
   const computers = [...machines]
     .sort((a, b) => compareLocations(machineLocation(a), machineLocation(b)))
-    .filter((machine) => filterIncludes(resolved, machineLocation(machine)))
     .map((machine) => computerNode(machine, workspacesByProject, now));
-  const nodes = shown.map((group) => projectGroupNode(group, workspacesByProject, now));
-  if (allGroups.length === 0) {
+  const nodes = groups.map((group) => projectGroupNode(group, workspacesByProject, now));
+  if (groups.length === 0) {
     nodes.push({
       kind: 'addProjectPrompt',
       id: 'add-project',
@@ -527,7 +514,7 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
 
 /** The row id a selection addresses; null means no row should be selected. */
 export function targetId(selection: SidebarSelection | null): string | null {
-  if (selection === null || selection.kind === 'nav') return null;
+  if (selection === null) return null;
   if (selection.kind === 'environment') {
     return computerNodeId(selection.id === 'local' ? null : selection.id);
   }
@@ -578,8 +565,8 @@ function projectRootForWorkspace(id: string, inputs: ActiveProjectInputs): strin
 
 /**
  * The state after the user selects `selection` in the sidebar. Workspace, worktree and project
- * selections resolve to their owning project; nav and null selections, and ids that
- * resolve to nothing, keep the last-known project. A Point Guard workspace names no project.
+ * selections resolve to their owning project; a null selection, and ids that resolve to nothing,
+ * keep the last-known project.
  */
 export function updateActiveProject(
   state: ActiveProjectState,
@@ -589,9 +576,7 @@ export function updateActiveProject(
   let activeProjectRoot = state.activeProjectRoot;
   switch (selection?.kind) {
     case 'workspace': {
-      const root = isPointGuard({ id: selection.id })
-        ? null
-        : projectRootForWorkspace(selection.id, inputs);
+      const root = projectRootForWorkspace(selection.id, inputs);
       if (root !== null) activeProjectRoot = root;
       break;
     }
@@ -615,7 +600,6 @@ export function updateActiveProject(
     case 'environment':
       activeProjectRoot = null;
       break;
-    case 'nav':
     case undefined:
       break; // keep last known project
   }

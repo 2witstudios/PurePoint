@@ -104,6 +104,24 @@
   gap: 24px;
 }
 
+/* Agents: a tab row, then the general settings (which scroll with the content) or the hub, whose
+   list and detail fill the rest and scroll on their own. */
+.settings-agents {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100%;
+}
+
+.settings-agents:has(> .agents-hub) {
+  height: 100%;
+}
+
+.settings-agents > .agents-hub {
+  margin: 0 -24px -24px;
+  border-top: 1px solid var(--column-divider);
+}
+
 .settings-title {
   margin: 0;
   font-size: 18px;

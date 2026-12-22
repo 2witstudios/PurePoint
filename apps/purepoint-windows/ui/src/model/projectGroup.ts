@@ -8,7 +8,7 @@
 
 import type { ProjectGitIdentity } from '../protocol';
 import { type UpstreamStatus, upstreamFromWire } from './upstreamStatus.ts';
-import { isMachineId, lastPathComponent } from './projectKey.ts';
+import { lastPathComponent } from './projectKey.ts';
 import type { MachineSnapshot, ProjectSnapshot } from './sidebarItem.ts';
 
 // MARK: - Identity
@@ -288,65 +288,6 @@ function machineHealth(machine: MachineSnapshot): CheckoutHealth {
   }
 }
 
-// MARK: - Location filter
-
-/** The sidebar header's location filter (D-H18): every location, this computer, or one other. */
-export type SidebarLocationFilter =
-  | { readonly kind: 'all' }
-  | { readonly kind: 'local' }
-  | { readonly kind: 'machine'; readonly id: string };
-
-export const ALL_LOCATIONS: SidebarLocationFilter = { kind: 'all' };
-
-/** A saved or chosen filter: an SSH machine's UUID or a mesh computer's member ID (C41). */
-export function parseLocationFilter(raw: string | null | undefined): SidebarLocationFilter {
-  if (raw === 'local') return { kind: 'local' };
-  if (raw != null && isMachineId(raw)) return { kind: 'machine', id: raw.toLowerCase() };
-  return ALL_LOCATIONS;
-}
-
-export function locationFilterRaw(filter: SidebarLocationFilter): string {
-  switch (filter.kind) {
-    case 'all':
-      return 'all';
-    case 'local':
-      return 'local';
-    case 'machine':
-      return filter.id.toLowerCase();
-  }
-}
-
-export function filterIncludes(filter: SidebarLocationFilter, location: CheckoutLocation): boolean {
-  switch (filter.kind) {
-    case 'all':
-      return true;
-    case 'local':
-      return isLocalLocation(location);
-    case 'machine':
-      return location.machineId?.toLowerCase() === filter.id.toLowerCase();
-  }
-}
-
-/**
- * The filter as it applies to the computers that exist: one naming a computer that was removed
- * shows everything rather than an empty tree.
- */
-export function resolvedLocationFilter(
-  filter: SidebarLocationFilter,
-  machineIds: readonly string[],
-): SidebarLocationFilter {
-  // With no other computer there is only one location: the menu is hidden, so a stored Local
-  // filter must not keep narrowing the tree (or stop its open/closed state being saved).
-  if (machineIds.length === 0) return ALL_LOCATIONS;
-  if (
-    filter.kind === 'machine' &&
-    !machineIds.some((id) => id.toLowerCase() === filter.id.toLowerCase())
-  ) {
-    return ALL_LOCATIONS;
-  }
-  return filter;
-}
-
 // MARK: - Groups
 
 /** One checkout of a project: a registered root on one computer, with its worktrees. */
@@ -461,22 +402,10 @@ export function sortedGroups(
     .map(({ group }) => group);
 }
 
-/** The groups a location filter keeps, each with only its checkouts at that location. */
-export function filteredGroups(
-  groups: readonly ProjectGroup[],
-  filter: SidebarLocationFilter,
-): ProjectGroup[] {
-  if (filter.kind === 'all') return [...groups];
-  return groups.flatMap((group) => {
-    const kept = group.checkouts.filter((checkout) => filterIncludes(filter, checkout.location));
-    return kept.length === 0 ? [] : [{ ...group, checkouts: kept }];
-  });
-}
-
 // MARK: - Order
 
 /**
- * The order after moving `groupId` to `index` among `groups` (as shown, unfiltered), written in
+ * The order after moving `groupId` to `index` among `groups`, written in
  * project IDs; null when nothing moves. Keys of projects not on screen now (a computer that is
  * offline) keep their place after the ones shown, so they return where they were.
  */
@@ -535,31 +464,23 @@ export interface ProjectPlacement {
 }
 
 /**
- * Move Up (`step` -1) or Down (+1) among the projects `shown` (as the location filter leaves them),
- * past the neighbour there, as a placement in the full order `all`: up lands before the shown
- * neighbour; down lands before whatever follows that neighbour in the full order. Projects the
- * filter hides keep their places. Null when there is no neighbour that way.
+ * Move Up (`step` -1) or Down (+1) among the projects `ids`, past the neighbour there, as a
+ * placement: up lands before the neighbour, down before whatever follows it. Null when there is
+ * no neighbour that way.
  */
 export function stepTarget(
   groupId: string,
   step: number,
-  shown: readonly string[],
-  all: readonly string[],
+  ids: readonly string[],
 ): ProjectPlacement | null {
-  const index = shown.indexOf(groupId);
-  const neighbour = index === -1 ? undefined : shown[index + step];
+  const index = ids.indexOf(groupId);
+  const neighbour = index === -1 ? undefined : ids[index + step];
   if (neighbour === undefined) return null;
-  if (step < 0) return { before: neighbour };
-  const others = all.filter((id) => id !== groupId);
-  const at = others.indexOf(neighbour);
-  if (at === -1) return null;
-  return { before: others[at + 1] ?? null };
+  return { before: step < 0 ? neighbour : (ids[index + 2] ?? null) };
 }
 
 /**
- * The index a drop that lands just before `target` (null: the end) gives `groupId` among all of
- * `groups` — so a drop made while the location filter hides some projects keeps the hidden ones
- * where they were.
+ * The index a drop that lands just before `target` (null: the end) gives `groupId` among `groups`.
  */
 export function groupIndexBefore(
   groups: readonly ProjectGroup[],

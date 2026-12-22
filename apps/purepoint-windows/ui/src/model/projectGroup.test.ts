@@ -5,10 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { computerRows, makeMachine, makeProject } from './sidebarFixtures.ts';
 import { makeWorktreeModel } from './workspaceModel.ts';
 import {
-  ALL_LOCATIONS,
   branchTitle,
   computerHues,
-  filteredGroups,
   groupIndexBefore,
   groupKey,
   groupPrimary,
@@ -21,9 +19,6 @@ import {
   mergedOrder,
   migrateExpansion,
   movingGroup,
-  parseLocationFilter,
-  locationFilterRaw,
-  resolvedLocationFilter,
   unreachableReason,
   type ProjectIdentity,
 } from './projectGroup.ts';
@@ -341,62 +336,21 @@ describe('ProjectGroupTests', () => {
     expect(nodes.map((node) => node.kind)).toEqual(['section', 'addProjectPrompt']);
   });
 
-  it('given a move or drop while a filter hides some projects, should keep the hidden in place', () => {
-    const studio = computer('studio', [remote('x', '/s/hidden', identity('p-hidden'))]);
-    const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];
-    const all = sidebarProjectGroups(projects, [studio], ['p-a', 'p-hidden', 'p-b']);
-    expect(all.map((g) => g.id)).toEqual(['p-a', 'p-hidden', 'p-b']);
+  it('given a move or drop, should reorder the full list and keep the slots of projects gone', () => {
+    const projects = ['p-a', 'p-b', 'p-c'].map((id) => local(`/${id}`, identity(id)));
+    const all = sidebarProjectGroups(projects, [], ['p-a', 'p-b', 'p-c']);
+    const nodes = buildSidebarTree(projects, [], {}, Date.now(), ['p-a', 'p-b', 'p-c']);
 
-    // Filtered to Local, the tree shows a and b; dropping b before a works on the full list.
-    const nodes = buildSidebarTree(projects, [studio], {}, Date.now(), ['p-a', 'p-hidden', 'p-b'], {
-      kind: 'local',
-    });
-    expect(groupRows(nodes).map((row) => row.group.id)).toEqual(['p-a', 'p-b']);
-    // No machine row is shown, so no Machines heading: Projects, a, b.
-    const drop = projectDrop('p-b', null, 1, nodes);
-    expect(drop).toEqual({ groupId: 'p-b', before: 'p-a' });
+    // Under the Projects heading: a, b, c. Dropping c before a.
+    const drop = projectDrop('p-c', null, 1, nodes);
+    expect(drop).toEqual({ groupId: 'p-c', before: 'p-a' });
     if (drop === null) throw new Error('no drop');
     const index = groupIndexBefore(all, drop.groupId, drop.before);
-    expect(movingGroup([], 'p-b', index, all)).toEqual(['p-b', 'p-a', 'p-hidden']);
+    expect(movingGroup([], 'p-c', index, all)).toEqual(['p-c', 'p-a', 'p-b']);
 
-    // Move Up on a by ID: the hidden project keeps its place relative to the rest.
-    expect(movingGroup(['p-a', 'p-hidden', 'p-b'], 'p-a', 2, all)).toEqual([
-      'p-hidden',
-      'p-b',
-      'p-a',
-    ]);
     // A key of a project not on screen at all keeps its slot; projects never saved go after.
-    expect(movingGroup(['p-gone'], 'p-b', 0, all)).toEqual(['p-gone', 'p-b', 'p-a', 'p-hidden']);
+    expect(movingGroup(['p-gone'], 'p-b', 0, all)).toEqual(['p-gone', 'p-b', 'p-a', 'p-c']);
     expect(movingGroup([], 'p-a', 0, all)).toBeNull();
-  });
-
-  it('given a location filter, should hide projects with no checkout there', () => {
-    const studio = computer('studio', [
-      remote('x', '/s/both', identity('p-both')),
-      remote('x', '/s/only', identity('p-only')),
-    ]);
-    const groups = sidebarProjectGroups([local('/both', identity('p-both'))], [studio]);
-    expect(filteredGroups(groups, { kind: 'local' }).map((g) => g.id)).toEqual(['p-both']);
-    const onStudio = filteredGroups(groups, { kind: 'machine', id: studio.id });
-    expect(onStudio.map((g) => g.id)).toEqual(['p-both', 'p-only']);
-    expect(onStudio[0]?.checkouts).toHaveLength(1);
-    // A filter naming a removed computer shows everything.
-    expect(resolvedLocationFilter({ kind: 'machine', id: 'gone' }, [studio.id])).toEqual(
-      ALL_LOCATIONS,
-    );
-    expect(parseLocationFilter(locationFilterRaw({ kind: 'machine', id: studio.id }))).toEqual({
-      kind: 'machine',
-      id: studio.id,
-    });
-    expect(parseLocationFilter('nonsense')).toEqual(ALL_LOCATIONS);
-  });
-
-  it('given a mesh computer chosen or saved as the filter, should keep it (C41)', () => {
-    expect(parseLocationFilter(locationFilterRaw({ kind: 'machine', id: 'm-studio' }))).toEqual({
-      kind: 'machine',
-      id: 'm-studio',
-    });
-    expect(parseLocationFilter('m-')).toEqual(ALL_LOCATIONS);
   });
 
   it('given computers, should list them by name above the projects', () => {
@@ -449,40 +403,21 @@ describe('ProjectGroupTests', () => {
   });
 });
 
-describe('Move Up and Down among the shown projects', () => {
-  const all = ['a', 'hidden', 'b', 'c'];
-  const shown = ['a', 'b', 'c'];
-
-  it('given a filter hiding a project, should step past the shown neighbour only', () => {
-    // Up: before the shown neighbour.
-    expect(stepTarget('b', -1, shown, all)).toEqual({ before: 'a' });
-    // Down: before whatever follows the shown neighbour in the full order (null: the end).
-    expect(stepTarget('a', 1, shown, all)).toEqual({ before: 'c' });
-    expect(stepTarget('b', 1, shown, all)).toEqual({ before: null });
-    // No shown neighbour that way: no move.
-    expect(stepTarget('a', -1, shown, all)).toBeNull();
-    expect(stepTarget('c', 1, shown, all)).toBeNull();
-    expect(stepTarget('hidden', 1, shown, all)).toBeNull();
+describe('Move Up and Down among the projects', () => {
+  it('given a step, should place the project past its neighbour', () => {
+    const ids = ['a', 'b', 'c'];
+    expect(stepTarget('b', -1, ids)).toEqual({ before: 'a' });
+    expect(stepTarget('a', 1, ids)).toEqual({ before: 'c' });
+    expect(stepTarget('b', 1, ids)).toEqual({ before: null });
+    // No neighbour that way, or no such project: no move.
+    expect(stepTarget('a', -1, ids)).toBeNull();
+    expect(stepTarget('c', 1, ids)).toBeNull();
+    expect(stepTarget('gone', 1, ids)).toBeNull();
   });
 
-  it('given a step, should leave hidden projects where they were', () => {
-    const groups = all.map((id) => ({ id, name: id, remoteKey: null, checkouts: [] }));
-    const place = (groupId: string, step: number) => {
-      const target = stepTarget(groupId, step, shown, all);
-      if (target === null) throw new Error('no step');
-      return movingGroup([], groupId, groupIndexBefore(groups, groupId, target.before), groups);
-    };
-    expect(place('a', 1)).toEqual(['hidden', 'b', 'a', 'c']);
-    expect(place('b', -1)).toEqual(['b', 'a', 'hidden', 'c']);
-  });
-
-  it('given the shown list, should enable Move Up and Down from it', () => {
-    const studio = computer('studio', [remote('x', '/s/h', identity('p-hidden'))]);
+  it('given the project order, should enable Move Up and Down from it', () => {
     const projects = [local('/a', identity('p-a')), local('/b', identity('p-b'))];
-    const nodes = buildSidebarTree(projects, [studio], {}, Date.now(), ['p-hidden', 'p-a', 'p-b'], {
-      kind: 'local',
-    });
-    const [first, second] = groupRows(nodes);
+    const [first, second] = groupRows(buildSidebarTree(projects, [], {}));
     if (first === undefined || second === undefined) throw new Error('missing rows');
     const context = { projectGroupIds: () => ['p-a', 'p-b'] };
     const state = (node: SidebarNode) =>
@@ -490,7 +425,6 @@ describe('Move Up and Down among the shown projects', () => {
         .flatMap((entry) => (entry.type === 'action' ? [entry] : []))
         .filter((entry) => entry.title.startsWith('Move '))
         .map((entry) => `${entry.title}:${String(entry.isEnabled)}`);
-    // p-a is first among the shown projects even though a hidden one precedes it in the order.
     expect(state(first)).toEqual(['Move Up:false', 'Move Down:true']);
     expect(state(second)).toEqual(['Move Up:true', 'Move Down:false']);
   });
@@ -577,11 +511,6 @@ describe('Review fixes (#449)', () => {
     const row = sidebarRowPresentation(group, true);
     expect(row.tooltip).toBeUndefined();
     expect(row.notes).toEqual([]);
-  });
-
-  it('given no other computer, should ignore a stored Local filter', () => {
-    expect(resolvedLocationFilter({ kind: 'local' }, [])).toEqual(ALL_LOCATIONS);
-    expect(resolvedLocationFilter({ kind: 'local' }, ['m-1'])).toEqual({ kind: 'local' });
   });
 });
 

@@ -11,8 +11,7 @@
 //!
 //! States follow Sparkle's standard driver: check → up to date or available (version and notes)
 //! → download (progress, signature verified) → ready to install → install and relaunch. Before
-//! the installer runs, Point Guard goes through the quit path (stop, or ask to stop the owned
-//! run) and the daemon is shut down; the installer's hooks then stop anything left.
+//! the installer runs the daemon is shut down; the installer's hooks then stop anything left.
 //!
 //! Tauri surface (front end: `ui/src/services/updater.ts`): commands `updater_status`,
 //! `updater_check`, `updater_download` and `updater_install`, and the `updater-state` event
@@ -72,7 +71,7 @@ pub enum UpdaterStatus {
     ReadyToRestart {
         version: String,
     },
-    /// Point Guard and the daemon are stopping, then the installer runs.
+    /// The daemon is stopping, then the installer runs.
     Installing {
         version: String,
     },
@@ -332,16 +331,6 @@ impl UpdaterService {
         Some((update, bytes))
     }
 
-    /// The install did not happen (Point Guard kept running): ready again, with the same bytes.
-    pub fn restore(&self, update: Update, bytes: Vec<u8>) {
-        let version = update.version.clone();
-        *lock(&self.inner.pending) = Pending {
-            update: Some(update),
-            bytes: Some(bytes),
-        };
-        self.set_status(UpdaterStatus::ReadyToRestart { version });
-    }
-
     /// The installer could not be started.
     pub fn fail(&self, message: String) {
         *lock(&self.inner.pending) = Pending::default();
@@ -387,20 +376,14 @@ pub async fn updater_download(state: State<'_, UpdaterService>) -> Result<Update
     Ok(service.download().await)
 }
 
-/// Install and relaunch: Point Guard through the quit path, the daemon shut down, then the NSIS
-/// installer (passive, `/UPDATE`, relaunching the app) and this process exits.
+/// Install and relaunch: the daemon shut down, then the NSIS installer (passive, `/UPDATE`,
+/// relaunching the app) and this process exits.
 #[tauri::command]
 pub async fn updater_install(app: AppHandle) -> Result<UpdaterStatus, String> {
     let service = app.state::<UpdaterService>().inner().clone();
     let Some((update, bytes)) = service.take_for_install() else {
         return Ok(service.status());
     };
-    if let Some(pointguard) = app.try_state::<crate::pointguard::PointGuardState>()
-        && !pointguard.stop_for_update().await
-    {
-        service.restore(update, bytes);
-        return Ok(service.status());
-    }
     if let Some(daemon) = app.try_state::<crate::daemon::DaemonState>()
         && let Ok(lifecycle) = daemon.lifecycle()
     {

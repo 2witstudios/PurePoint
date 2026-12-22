@@ -1,5 +1,5 @@
 // Port of apps/purepoint-macos/purepoint-macos/Services/PiAttachmentImport.swift (WIN-9.7):
-// prepares a picked, dropped or pasted file for the Point Guard composer with the iOS
+// prepares a picked, dropped or pasted file for the chat composer with the iOS
 // composer's limits. Images are re-encoded as JPEG within 256 KiB (longest side 1600, 1200
 // or 800 px; quality 0.8, 0.6 or 0.4); text files must be UTF-8 within 32 KiB.
 //
