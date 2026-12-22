@@ -52,7 +52,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 
 # DNS-SD (C23, ruling 3): the system responder on macOS, mdns-sd elsewhere.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-mdns-sd = { version = "0.22", default-features = false }
+mdns-sd = { version = "0.23", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", features = ["term", "signal", "process", "fs", "resource", "user", "net"] }
