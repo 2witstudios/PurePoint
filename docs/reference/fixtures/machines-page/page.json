@@ -519,6 +519,10 @@
       {
         "text": "Add or remove projects",
         "allowed": false
+      },
+      {
+        "text": "Open a terminal anywhere on the machine",
+        "allowed": false
       }
     ],
     "control": [
@@ -557,6 +561,10 @@
       {
         "text": "Add or remove projects",
         "allowed": false
+      },
+      {
+        "text": "Open a terminal anywhere on the machine",
+        "allowed": false
       }
     ],
     "manage": [
@@ -594,6 +602,10 @@
       },
       {
         "text": "Add or remove projects",
+        "allowed": true
+      },
+      {
+        "text": "Open a terminal anywhere on the machine",
         "allowed": true
       }
     ]
