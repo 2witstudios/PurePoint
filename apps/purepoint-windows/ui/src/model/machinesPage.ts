@@ -229,7 +229,8 @@ export const PRESET_NAMES: Readonly<Record<MeshPreset, string>> = {
 export const PRESET_HELP: Readonly<Record<MeshPreset, string>> = {
   view: 'See agents, terminals, chats and files.',
   control: 'Also type, send prompts, and start and stop agents.',
-  manage: 'Also change files, projects and worktrees, and get notifications.',
+  manage:
+    'Also open a terminal anywhere on the machine, change files, projects and worktrees, and get notifications.',
 };
 
 export interface DeviceAccess {
@@ -455,6 +456,7 @@ const CAPABILITIES: readonly { readonly text: string; readonly ops: readonly str
   { text: 'Change files and use git', ops: ['fs_write', 'git_exec'] },
   { text: 'Create or delete worktrees', ops: ['create_worktree', 'delete_worktree'] },
   { text: 'Add or remove projects', ops: ['projects'] },
+  { text: 'Open a terminal anywhere on the machine', ops: ['machine_home'] },
 ];
 
 export interface Capability {
