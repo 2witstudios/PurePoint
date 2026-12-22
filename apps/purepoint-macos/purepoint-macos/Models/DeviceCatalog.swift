@@ -1,7 +1,7 @@
 import Foundation
 
 /// How a device is reached (LANP-12/13). Shown as status only; routes are never managed
-/// on their own. Labels follow the bridge's address rule (`bridge/endpoints.js` `hostClass`):
+/// on their own. Labels follow the shared address rule (`apps/purepoint-mobile/address-rule`):
 /// tailnet addresses and `*.ts.net` are Tailscale; private-network addresses and the Bonjour
 /// `.local` name are the local network, shown as Wi-Fi.
 nonisolated enum DeviceRoute: String, CaseIterable, Sendable {
@@ -36,7 +36,7 @@ nonisolated enum DeviceRoute: String, CaseIterable, Sendable {
         return of(host: host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased())
     }
 
-    /// Unique routes of `endpoints`, in the order they first appear (the bridge orders
+    /// Unique routes of `endpoints`, in the order they first appear (invites list
     /// endpoints `.local` first, then LAN IPs, then tailnet).
     static func routes(for endpoints: [String]) -> [DeviceRoute] {
         var seen: [DeviceRoute] = []

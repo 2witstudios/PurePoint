@@ -119,8 +119,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for name in ("build-macos", "sign-macos", "linux", "sbom", "sign-linux", "attest", "publish"):
             with self.subTest(job=name):
                 self.assertEqual(self.jobs[name]["if"], tag_only)
-        # linux-phone needs linux, so it is skipped with it.
-        self.assertIn("linux", self.jobs["linux-phone"]["needs"])
         self.assertNotIn("if", self.jobs["windows"])
         self.assertIn("workflow_dispatch", self.jobs["sign-windows"]["if"])
         version = steps(self.jobs["version"])[0]
@@ -143,33 +141,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "contents": "read", "id-token": "write", "attestations": "write", "artifact-metadata": "write",
         })
 
-
-    def test_phone_payloads_are_signed_attested_and_gate_publishing(self):
-        self.assertIn("linux-phone", self.jobs["sign-linux"]["needs"])
-        self.assertIn("linux-phone", self.jobs["attest"]["needs"])
-        self.assertIn("linux-phone", self.jobs["publish"]["needs"])
-        npm_sbom = [step for step in steps(self.jobs["attest"]) if step.get("name") == "Attest Point Guard npm SBOM"]
-        self.assertIn("dist/purepoint-pointguard-*.tar.gz", npm_sbom[0]["with"]["subject-path"])
-
-    def test_linux_build_ships_the_lock_helper_and_phone_payload_is_proven(self):
-        self.assertIn("pu-point-guard-lock", run_text(self.jobs["linux"]))
-        phone = self.jobs["linux-phone"]
-        self.assertEqual(phone["permissions"], {"contents": "read"})
-        self.assertEqual(set(phone["needs"]), {"version", "linux"})
-        self.assertEqual(
-            {(leg["arch"], leg["node_target"], leg["runner"]) for leg in phone["strategy"]["matrix"]["include"]},
-            {("x86_64", "linux-x64", "ubuntu-latest"), ("aarch64", "linux-arm64", "ubuntu-24.04-arm")},
-        )
-        text = run_text(phone)
-        self.assertIn("--layout dir", text)
-        self.assertIn('--lock-helper "$PU_DIR/pu-point-guard-lock"', text)
-        self.assertIn("sha256sum -c", text)
-        self.assertIn("prove-linux-runtime.mjs", text)
-        self.assertIn("env -i HOME=", text)
-        self.assertIn("--in-place", text)
-        # No ${{ }} expression is expanded inside a run script.
-        for step in steps(phone):
-            self.assertNotIn("${{", step.get("run", ""))
     def test_write_token_reaches_only_the_steps_that_publish(self):
         publish = self.jobs["publish"]
         self.assertNotIn("GH_TOKEN", publish.get("env", {}))
@@ -238,18 +209,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("dist/*.dmg", provenance[0]["subject-path"])
         sboms = {re.search(r"\}-(.+)\.cdx\.json$", step["with"]["sbom-path"]).group(1): step["with"]["subject-path"]
                  for step in attests if "sbom-path" in step["with"]}
-        self.assertEqual(set(sboms), {"pu-cli", "pu-engine", "point-guard-npm"})
+        self.assertEqual(set(sboms), {"pu-cli", "pu-engine"})
         for name in ("pu-cli", "pu-engine"):
             self.assertIn("dist/*.tar.gz", sboms[name])
             self.assertIn("dist/*.dmg", sboms[name])
-        self.assertIn("dist/*.dmg", sboms["point-guard-npm"])
 
-    def test_sboms_cover_the_rust_binaries_and_the_npm_runtime(self):
+    def test_sboms_cover_the_rust_binaries(self):
         sbom = run_text(self.jobs["sbom"])
         self.assertIn("cargo cyclonedx --format json", sbom)
         self.assertIn("--target all", sbom)
         self.assertIn("for crate in pu-cli pu-engine", sbom)
-        self.assertIn("npm sbom --omit=dev --sbom-format cyclonedx", sbom)
         self.assertRegex(self.jobs["sbom"]["env"]["CARGO_CYCLONEDX_VERSION"], r"^\d+\.\d+\.\d+$")
         self.assertIn('--locked cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION"', sbom)
 
@@ -398,12 +367,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("|| STATUS=$?", create)
         self.assertIn('hdiutil verify "$DMG_PATH"', create)
         self.assertIn("exit 1", create)
-
-    def test_packaging_uses_the_same_node_as_ci(self):
-        node = [step["with"] for step in steps(self.jobs["build-macos"]) if step.get("uses", "").startswith("actions/setup-node@")]
-        self.assertEqual(len(node), 1)
-        self.assertEqual(str(node[0]["node-version"]), "26.13.0")
-        self.assertIs(node[0]["package-manager-cache"], False)
 
     def test_build_job_produces_an_unsigned_app(self):
         archive = run_text(self.jobs["build-macos"])

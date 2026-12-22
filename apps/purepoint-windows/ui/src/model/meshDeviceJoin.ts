@@ -32,7 +32,7 @@ export const MESH_DEVICE_JOIN_TEXTS = {
   refuseMessage: "<name> won't join the mesh, and the phone is told its request was refused.",
   refuseConfirm: 'Refuse',
   accessNotOffered: "Phones and tablets can't connect to this machine: <reason>",
-  accessDefault: 'the device bridge is missing',
+  accessDefault: "the mesh port isn't open",
   sessionDirect: 'Connected here since <time> from <address>',
   sessionViaHub: 'Connected here since <time> through the hub',
 } as const;

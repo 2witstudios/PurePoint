@@ -365,7 +365,7 @@ private final class SidebarUIKitArcView: UIView {
 
     @objc private func updateArc() {
         arc?.update(
-            color: Theme.pointGuardAccent.resolvedColor(with: traitCollection).cgColor,
+            color: Theme.brandAccent.resolvedColor(with: traitCollection).cgColor,
             animating: isRowVisible && window != nil && !UIAccessibility.isReduceMotionEnabled)
     }
 }

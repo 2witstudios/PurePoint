@@ -1,12 +1,10 @@
-//! A daemon connection bound to a device session (C45, R20).
-//!
-//! The bridge opens a connection per device request and binds it first
-//! (`BindDeviceSession`). From then on every request on it is the device's:
-//! a [`Principal::Peer`] for the device's certificate, checked against its
-//! grants as a computer's are, plus `CheckGrant`, which only a bound
-//! connection answers for a device (Rev 2.8.5 ruling 25). When the session
-//! ends (the device left, was revoked, its certificate expired) the
-//! connection gets a final `REVOKED` error and closes, mid-stream or not.
+//! One channel of a device's `pu-device/2` session (C1, C2.1): one daemon
+//! connection, every request on it the device's: a [`Principal::Peer`] for
+//! the device's certificate, checked against its grants as a computer's
+//! are, plus `CheckGrant`, which only a device's own connection answers for
+//! it (Rev 2.8.5 ruling 25). When the session ends (the device left, was
+//! revoked, its certificate expired) the channel gets a final `Error` with
+//! the code and closes, mid-stream or not.
 
 use std::sync::Arc;
 
@@ -14,19 +12,9 @@ use tokio::sync::{Notify, watch};
 
 use super::{IpcReader, IpcServer, IpcWriter, read_frame, write_response};
 use crate::engine::Engine;
-use crate::engine_state::codes::REVOKED;
 use crate::mesh::device::Bound;
 use crate::principal::{PeerContext, Principal, ResolvedProject};
 use pu_core::protocol::{Request, Response};
-
-/// The session `session` names, or `REVOKED` for one this daemon doesn't
-/// hold open.
-pub(super) fn bind(engine: &Engine, session: &str) -> Result<Bound, Box<Response>> {
-    engine
-        .mesh_device_sessions()
-        .get(session)
-        .ok_or_else(|| Box::new(ended("this device session is not open")))
-}
 
 /// The device a peer computer's `AsDevice` names (MESH-AGG), as this
 /// computer's signed roster has it: a device of this mesh, with its
@@ -72,14 +60,6 @@ pub(super) fn relayed_device(
     Ok(peer)
 }
 
-fn ended(message: &str) -> Response {
-    Response::Error {
-        code: REVOKED.into(),
-        message: message.into(),
-        detail: None,
-    }
-}
-
 /// Resolves when the session is told to close or is gone.
 async fn closed(watch: &mut watch::Receiver<Option<String>>) -> String {
     loop {
@@ -97,9 +77,8 @@ enum Step<T> {
     Closed(String),
 }
 
-/// Serve one channel of a device's `pu-device/2` session (C1): the
-/// daemon's own protocol, every request the device's, exactly as on a
-/// connection bound to its session, with no bind and no acknowledgement.
+/// Serve one channel of a device's session (C1) until the channel or the
+/// session ends: the daemon's own protocol, every request the device's.
 pub(crate) async fn serve_channel(
     bound: Bound,
     stream: tokio::io::DuplexStream,
@@ -114,21 +93,7 @@ pub(crate) async fn serve_channel(
     let _ = writer.shutdown().await;
 }
 
-/// Serve the bound connection until it ends or the session does.
-pub(super) async fn serve(
-    bound: Bound,
-    reader: &mut IpcReader,
-    pending: &mut Vec<u8>,
-    writer: &mut IpcWriter,
-    engine: &Arc<Engine>,
-) {
-    if write_response(writer, &Response::Ok).await.is_err() {
-        return;
-    }
-    serve_requests(bound, reader, pending, writer, engine).await;
-}
-
-/// Every request of a bound connection or session channel, as the device.
+/// Every request of a session channel, as the device.
 async fn serve_requests(
     bound: Bound,
     reader: &mut IpcReader,
@@ -145,7 +110,7 @@ async fn serve_requests(
             code = closed(&mut watch) => Step::Closed(code),
         };
         let line = match frame {
-            Step::Closed(code) => return close(writer, &code, bound.exact_close).await,
+            Step::Closed(code) => return close(writer, &code).await,
             Step::Done(Ok(super::Frame::Line(line))) => line,
             Step::Done(Ok(super::Frame::TooLarge)) => {
                 return super::reject_frame_too_large(writer).await;
@@ -173,7 +138,7 @@ async fn serve_requests(
             continue;
         };
         let started = std::time::Instant::now();
-        // What only a bound connection answers for a device, whatever its
+        // What only a device's own connection answers for a device, whatever its
         // grants: a grant check (ruling 25), and the signed policy in force,
         // which the device refreshes from and checks itself (C46 "After
         // joining", C19).
@@ -222,7 +187,7 @@ async fn serve_requests(
             audit(engine, &principal, request.as_ref(), &Response::Ok, 0);
             match step {
                 Step::Done(()) => return,
-                Step::Closed(code) => return close(writer, &code, bound.exact_close).await,
+                Step::Closed(code) => return close(writer, &code).await,
             }
         }
         // Another machine of the mesh, for the device (MESH-AGG, C2.1): the
@@ -270,7 +235,7 @@ async fn serve_requests(
             match step {
                 Step::Done(true) => continue,
                 Step::Done(false) => return,
-                Step::Closed(code) => return close(writer, &code, bound.exact_close).await,
+                Step::Closed(code) => return close(writer, &code).await,
             }
         }
         // The project, resolved once for the authorization (MESH-ISSUE.29).
@@ -316,7 +281,7 @@ async fn serve_requests(
         match step {
             Step::Done(true) => {}
             Step::Done(false) => return,
-            Step::Closed(code) => return close(writer, &code, bound.exact_close).await,
+            Step::Closed(code) => return close(writer, &code).await,
         }
     }
 }
@@ -420,21 +385,15 @@ fn audit(
     );
 }
 
-/// The final line: an `Error` whose code is why the session ended
-/// (`exact`, C2.1: `REVOKED`, `CERT_EXPIRED`, `SHUTDOWN`, …), or always
-/// `REVOKED` for the bridge's bound connections. A session that ended
-/// mid-line (a stream frame cut off) finishes that line first, so the
-/// close reads as its own line rather than as a corrupt one.
-pub(super) async fn close(writer: &mut IpcWriter, code: &str, exact: bool) {
+/// The final line: an `Error` whose code is why the session ended (C2.1:
+/// `REVOKED`, `CERT_EXPIRED`, `SHUTDOWN`, …). A session that ended mid-line
+/// (a stream frame cut off) finishes that line first, so the close reads as
+/// its own line rather than as a corrupt one.
+pub(super) async fn close(writer: &mut IpcWriter, code: &str) {
     use tokio::io::AsyncWriteExt as _;
     if !writer.at_line_start() && writer.write_all(b"\n").await.is_err() {
         return;
     }
-    let message = format!("the device session ended ({code})");
-    let line = if exact {
-        Response::error(code, message)
-    } else {
-        ended(&message)
-    };
+    let line = Response::error(code, format!("the device session ended ({code})"));
     let _ = write_response(writer, &line).await;
 }

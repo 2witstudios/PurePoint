@@ -559,7 +559,7 @@ The answer:
 |---|---|
 | `outcome` | `applied`, `unchanged` (nothing needed to change), `refused` (with the reason), `not_found` (a named workspace, pane, tab or agent does not exist) |
 | `message` | One plain sentence, e.g. `"Opened the page as t3 in a new pane p2 to the right of your chat."` |
-| `snapshot`? | The workspace after the command: `id`, `name`, `on_screen`, `person_in`? (the name of the workspace on screen when it is another), and `panes` in reading order. Each pane has `id`, `x`, `y`, `width`, `height` (fractions 0–1), `focused` and `tabs`. Each tab has `id`, `shown`, `content` (`agent`, `page`, `file`, `point_guard`, `empty`), `title`, and optionally `agent_id`, `url`, `path`, `opened_by` (the agent that opened it) and `opened_at_ms` |
+| `snapshot`? | The workspace after the command: `id`, `name`, `on_screen`, `person_in`? (the name of the workspace on screen when it is another), and `panes` in reading order. Each pane has `id`, `x`, `y`, `width`, `height` (fractions 0–1), `focused` and `tabs`. Each tab has `id`, `shown`, `content` (`agent`, `page`, `file`, `empty`), `title`, and optionally `agent_id`, `url`, `path`, `opened_by` (the agent that opened it) and `opened_at_ms` |
 | `others` | For `snapshot` with `all`: every other workspace as `{id, name, on_screen, panes, tabs}` |
 
 ## Browser

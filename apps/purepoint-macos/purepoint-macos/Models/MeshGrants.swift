@@ -123,14 +123,14 @@ nonisolated enum MeshGrants {
     /// The operations that act on the whole computer: never limited to projects (ruling 11).
     static let groupOps = [
         "projects", "machine_home", "push_register", "mesh_join",
-        "daemon_restart", "daemon_update", "wake", "point_guard",
+        "daemon_restart", "daemon_update", "wake",
     ]
 
     private static let view = [
         "status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health", "subscribe_projects",
         "subscribe_status", "subscribe_workspace", "subscribe_fs", "attach", "conversation_get",
         "conversation_poll", "conversation_subscribe", "conversation_attachment_read", "diff", "pulse", "fs_list",
-        "fs_stat", "fs_read", "browser_attach", "point_guard",
+        "fs_stat", "fs_read", "browser_attach",
     ]
     private static let control = [
         "input", "resize", "claim_size", "spawn", "mirror_fetch", "kill", "suspend", "resume", "rename",
@@ -245,8 +245,13 @@ nonisolated enum MeshGrants {
         return Grant(from: thisMember, to: member, ops: [op], projects: projects)
     }
 
+    /// An operation the presets named until Point Guard was removed. A policy signed before then
+    /// stays valid and keeps it (C3): it allows nothing, and doesn't stop the grant reading as
+    /// its preset.
+    private static let removedOp = "point_guard"
+
     private static func label(_ grant: Grant) -> String {
-        let ops = Set(grant.ops)
+        let ops = Set(grant.ops).subtracting([removedOp])
         for preset in Preset.allCases.reversed() {
             let full = Set(preset.ops)
             if ops == full || (grant.projects != nil && ops == full.subtracting(groupOps)) { return preset.title }

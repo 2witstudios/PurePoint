@@ -484,13 +484,7 @@ impl Engine {
 
     /// Exclude relative PATH entries and implicit current-directory lookup for agents.
     pub(super) async fn agent_env(&self) -> Vec<(String, String)> {
-        Self::agent_env_from(&self.login_env).await
-    }
-
-    pub(crate) async fn agent_env_from(
-        login_env: &super::LoginEnvironment,
-    ) -> Vec<(String, String)> {
-        let mut env = Self::terminal_env_from(login_env).await;
+        let mut env = Self::terminal_env_from(&self.login_env).await;
         if let Some((_, path)) = env.iter_mut().find(|(key, _)| key == "PATH") {
             *path =
                 std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute()))

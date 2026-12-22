@@ -1,11 +1,9 @@
-//! C45 (R20, ruling 25): daemon connections bound to a device session.
+//! C45 (R20, ruling 25): daemon a device session's channels.
 
 use std::time::Duration;
 
-use super::tests::pair;
 use super::*;
 use crate::engine_state::codes::REVOKED;
-use crate::ipc_server::conn::IntoConn as _;
 use crate::principal::NOT_GRANTED;
 use pu_core::mesh::root::MemberKind;
 use tokio::sync::watch;
@@ -38,19 +36,16 @@ impl Client {
     }
 }
 
-/// A daemon connection on `engine`, served as the socket serves one.
-async fn connect(engine: &Arc<Engine>) -> Client {
-    let (server, client) = pair().await;
-    tokio::spawn(IpcServer::handle_connection(
-        server,
-        engine.clone(),
-        Arc::new(Notify::new()),
-        FIRST_LINE_TIMEOUT,
-    ));
-    let (read, write) = client.into_conn();
+/// One channel of the device session `id`, served as the session's mux
+/// serves it.
+fn channel(engine: &Arc<Engine>, id: &str) -> Client {
+    let bound = engine.mesh_device_sessions().get(id).unwrap();
+    let (ours, theirs) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(device::serve_channel(bound, ours, engine.clone()));
+    let (read, write) = tokio::io::split(theirs);
     Client {
-        read: BufReader::new(read),
-        write,
+        read: BufReader::new(conn::ConnReader::peer(read)),
+        write: conn::ConnWriter::peer(write),
     }
 }
 
@@ -84,35 +79,12 @@ fn code(response: &Response) -> Option<&str> {
     }
 }
 
-/// R20: a session this daemon doesn't hold open binds nothing: `REVOKED`,
-/// and the connection closes.
-#[tokio::test(flavor = "current_thread")]
-async fn given_an_unknown_session_should_answer_revoked_and_close() {
-    let (_mesh, engine, _open, _close) = device_session(&[]);
-    let mut client = connect(&engine).await;
-
-    let response = client
-        .call(&Request::BindDeviceSession {
-            session: "00".repeat(16),
-        })
-        .await;
-
-    assert_eq!(code(&response), Some(REVOKED), "{response:?}");
-    assert!(client.next().await.is_none(), "closed");
-}
-
-/// Ruling 25: on a bound connection `CheckGrant` answers by the device's
+/// Ruling 25: on a session channel `CheckGrant` answers by the device's
 /// grants, with C43's detail when refused.
 #[tokio::test(flavor = "current_thread")]
-async fn given_a_bound_connection_should_check_the_devices_grants() {
+async fn given_a_session_channel_should_check_the_devices_grants() {
     let (_mesh, engine, open, _close) = device_session(&["push_register"]);
-    let mut client = connect(&engine).await;
-    let bound = client
-        .call(&Request::BindDeviceSession {
-            session: open.id.clone(),
-        })
-        .await;
-    assert!(matches!(bound, Response::Ok), "{bound:?}");
+    let mut client = channel(&engine, &open.id);
 
     let granted = client
         .call(&Request::CheckGrant {
@@ -123,7 +95,7 @@ async fn given_a_bound_connection_should_check_the_devices_grants() {
         .await;
     let refused = client
         .call(&Request::CheckGrant {
-            op: "point_guard".into(),
+            op: "machine_home".into(),
             project_id: Some("p-elsewhere".into()),
             any_project: false,
         })
@@ -135,132 +107,38 @@ async fn given_a_bound_connection_should_check_the_devices_grants() {
     };
     assert_eq!(code, NOT_GRANTED);
     let detail = detail.as_ref().unwrap();
-    assert_eq!(detail.op.as_deref(), Some("point_guard"));
+    assert_eq!(detail.op.as_deref(), Some("machine_home"));
     assert!(detail.member_id.is_some(), "{detail:?}");
     // Its grant covers every project, so it may see the project named.
     assert_eq!(detail.project_id.as_deref(), Some("p-elsewhere"));
 }
 
-/// P5b review #1: Point Guard chat acts across every project, so the bridge
-/// asks its parts on no project. Manage limited to one project (its group
-/// ops unscoped beside it, as `pu mesh grant --preset` splits them) answers
-/// those for any project only: `point_guard` alone opens nothing. View for
-/// the whole computer answers `point_guard` and `attach` on no project.
+/// R20: every request on a session channel is the device's, checked as a
+/// peer's: an admin request is `not_granted`.
 #[tokio::test(flavor = "current_thread")]
-async fn given_manage_on_one_project_should_grant_chats_parts_only_in_that_project() {
-    use pu_core::mesh::policy::{GROUP_OPS, presets};
-    let project = "p-aaaaaaaaaaaaaaaa";
-    let mesh = crate::test_helpers::TestMesh::new();
-    let engine = Arc::new(Engine::new().with_push_dir(mesh.home.join("push")));
-    mesh.install(&engine);
-    let device = mesh.member(MemberKind::Device, "phone", &[]);
-    let manage = presets::ops("manage").unwrap();
-    let (groups, rest): (Vec<&str>, Vec<&str>) = manage
-        .iter()
-        .map(String::as_str)
-        .partition(|op| GROUP_OPS.contains(op));
-    assert!(groups.contains(&"point_guard"), "{groups:?}");
-    mesh.grant(&device, &rest, Some(vec![project.into()]));
-    mesh.grant(&device, &groups, None);
-    let viewer = mesh.member(MemberKind::Device, "tablet", presets::VIEW);
-
-    let check = |op: &str, any_project: bool| Request::CheckGrant {
-        op: op.into(),
-        project_id: None,
-        any_project,
-    };
-    for (who, expect) in [
-        // [point_guard, attach, input, create_worktree] on no project, then
-        // attach for any project.
-        (device, [true, false, false, false, true]),
-        (viewer, [true, true, false, false, true]),
-    ] {
-        let Principal::Peer(peer) = who else {
-            unreachable!()
-        };
-        let (_close, closed) = watch::channel(None);
-        let open = engine
-            .mesh_device_sessions()
-            .open_now(peer.cert, closed, 7, here());
-        let mut client = connect(&engine).await;
-        let bound = client
-            .call(&Request::BindDeviceSession {
-                session: open.id.clone(),
-            })
-            .await;
-        assert!(matches!(bound, Response::Ok), "{bound:?}");
-        let mut answers = Vec::new();
-        for request in [
-            check("point_guard", false),
-            check("attach", false),
-            check("input", false),
-            check("create_worktree", false),
-            check("attach", true),
-        ] {
-            answers.push(matches!(client.call(&request).await, Response::Ok));
-        }
-        assert_eq!(answers, expect);
-    }
-}
-
-/// R20: every request on a bound connection is the device's, checked as a
-/// peer's: an admin request (binding again among them) is `not_granted`.
-#[tokio::test(flavor = "current_thread")]
-async fn given_a_bound_connection_should_refuse_what_the_device_may_not_call() {
+async fn given_a_session_channel_should_refuse_what_the_device_may_not_call() {
     let (_mesh, engine, open, _close) = device_session(&[]);
-    let mut client = connect(&engine).await;
-    client
-        .call(&Request::BindDeviceSession {
-            session: open.id.clone(),
-        })
-        .await;
+    let mut client = channel(&engine, &open.id);
 
-    let again = client
-        .call(&Request::BindDeviceSession {
-            session: open.id.clone(),
-        })
-        .await;
     let shutdown = client.call(&Request::Shutdown).await;
     let status = client.call(&Request::MeshStatus).await;
 
-    assert_eq!(code(&again), Some(NOT_GRANTED), "{again:?}");
     assert_eq!(code(&shutdown), Some(NOT_GRANTED), "{shutdown:?}");
     assert_eq!(code(&status), Some(NOT_GRANTED), "{status:?}");
 }
 
-/// R20: when the session ends, its bound connections get a final
+/// R20: when the session ends, its channels get a final
 /// `REVOKED` and close.
 #[tokio::test(flavor = "current_thread")]
-async fn given_the_session_ending_should_close_its_bound_connections_with_revoked() {
+async fn given_the_session_ending_should_close_its_channels_with_revoked() {
     let (_mesh, engine, open, close) = device_session(&[]);
-    let mut client = connect(&engine).await;
-    client
-        .call(&Request::BindDeviceSession {
-            session: open.id.clone(),
-        })
-        .await;
+    let mut client = channel(&engine, &open.id);
 
     close.send_replace(Some(REVOKED.into()));
 
     let last = client.next().await.expect("a last line");
     assert_eq!(code(&last), Some(REVOKED), "{last:?}");
     assert!(client.next().await.is_none(), "closed");
-}
-
-/// R20: binding is the first request on a connection, or nothing.
-#[tokio::test(flavor = "current_thread")]
-async fn given_a_bind_after_another_request_should_refuse_it() {
-    let (_mesh, engine, open, _close) = device_session(&[]);
-    let mut client = connect(&engine).await;
-    client.call(&Request::Health).await;
-
-    let late = client
-        .call(&Request::BindDeviceSession {
-            session: open.id.clone(),
-        })
-        .await;
-
-    assert_eq!(code(&late), Some("INVALID_ARGUMENT"), "{late:?}");
 }
 
 /// Ruling 25: a peer computer never gets a grant check answered; a local
@@ -294,7 +172,7 @@ async fn audit_of(mesh: &crate::test_helpers::TestMesh, engine: &Engine) -> Stri
 }
 
 /// C45: a device has at most 32 requests running here, over all its
-/// sessions and bound connections; past that, `PEER_BUSY`, audited.
+/// sessions; past that, `PEER_BUSY`, audited.
 #[tokio::test(flavor = "current_thread")]
 async fn given_32_requests_running_should_tell_the_next_peer_busy() {
     let (mesh, engine, open, _close) = device_session(&["health"]);
@@ -312,12 +190,7 @@ async fn given_32_requests_running_should_tell_the_next_peer_busy() {
         .acquire_many_owned(crate::mesh::device::IN_FLIGHT as u32)
         .await
         .unwrap();
-    let mut client = connect(&engine).await;
-    client
-        .call(&Request::BindDeviceSession {
-            session: other.id.clone(),
-        })
-        .await;
+    let mut client = channel(&engine, &other.id);
 
     let busy = client.call(&Request::Health).await;
     drop(running);
@@ -344,7 +217,7 @@ async fn given_32_requests_running_should_tell_the_next_peer_busy() {
 /// C45: A's audit names the device for each request on a bound
 /// connection, refused or not.
 #[tokio::test(flavor = "current_thread")]
-async fn given_a_bound_connection_should_audit_each_request_as_the_device() {
+async fn given_a_session_channel_should_audit_each_request_as_the_device() {
     let (mesh, engine, open, _close) = device_session(&["health"]);
     let member = engine
         .mesh_device_sessions()
@@ -352,12 +225,7 @@ async fn given_a_bound_connection_should_audit_each_request_as_the_device() {
         .unwrap()
         .cert
         .member_id;
-    let mut client = connect(&engine).await;
-    client
-        .call(&Request::BindDeviceSession {
-            session: open.id.clone(),
-        })
-        .await;
+    let mut client = channel(&engine, &open.id);
 
     client.call(&Request::Health).await;
     client.call(&Request::Shutdown).await;
@@ -383,17 +251,12 @@ async fn given_a_bound_connection_should_audit_each_request_as_the_device() {
     );
 }
 
-/// #585 gate (arch 7): a bound request the daemon answers with an error is
+/// #585 gate (arch 7): a request the daemon answers with an error is
 /// audited with that error, as a computer's is, not as `ok`.
 #[tokio::test(flavor = "current_thread")]
-async fn given_a_bound_request_answered_with_an_error_should_audit_that_error() {
+async fn given_a_request_answered_with_an_error_should_audit_that_error() {
     let (mesh, engine, open, _close) = device_session(&["push_register"]);
-    let mut client = connect(&engine).await;
-    client
-        .call(&Request::BindDeviceSession {
-            session: open.id.clone(),
-        })
-        .await;
+    let mut client = channel(&engine, &open.id);
     let member = engine
         .mesh_device_sessions()
         .get(&open.id)
@@ -417,26 +280,23 @@ async fn given_a_bound_request_answered_with_an_error_should_audit_that_error() 
 }
 
 /// #585 gate (code 2, arch 9): a session that ends while a response line is
-/// half written finishes that line before its `REVOKED`, so the bridge
+/// half written finishes that line before its `REVOKED`, so the device
 /// reads the close as a line of its own.
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_session_ending_mid_line_should_finish_the_line_before_revoked() {
     use tokio::io::AsyncReadExt as _;
-    let (server, client) = pair().await;
-    let (server_read, write) = server.into_conn();
-    let mut writer = write.into_device();
+    let (ours, client) = tokio::io::duplex(1024);
+    let (_server_read, write) = tokio::io::split(ours);
+    let mut writer = conn::ConnWriter::device_channel(write);
     writer
         .write_all(b"{\"type\":\"output\",\"data\":\"cut")
         .await
         .unwrap();
 
-    device::close(&mut writer, REVOKED, false).await;
-    // The session ends whole. On Windows a named pipe's halves share one
-    // handle, so the client sees the end only once both are gone.
-    drop(writer);
-    drop(server_read);
+    device::close(&mut writer, REVOKED).await;
+    writer.shutdown().await.unwrap();
 
-    let (mut read, _write) = client.into_conn();
+    let (mut read, _write) = tokio::io::split(client);
     let mut text = String::new();
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -452,7 +312,7 @@ async fn given_a_session_ending_mid_line_should_finish_the_line_before_revoked()
     assert_eq!(code(&closed), Some(REVOKED), "{closed:?}");
 }
 
-/// Ruling 3 (#585 gate, direction c): the bridge asks whether a device may
+/// Ruling 3 (#585 gate, direction c): a device may be asked whether it may
 /// call an op in any project, for what it shows (View or Control,
 /// management). A grant limited to one project counts; one not held
 /// doesn't.
@@ -470,12 +330,7 @@ async fn given_a_grant_in_one_project_should_answer_any_project_by_it() {
     let open = engine
         .mesh_device_sessions()
         .open_now(device.cert, closed, 7, here());
-    let mut client = connect(&engine).await;
-    client
-        .call(&Request::BindDeviceSession {
-            session: open.id.clone(),
-        })
-        .await;
+    let mut client = channel(&engine, &open.id);
     let check = |op: &str, any_project| Request::CheckGrant {
         op: op.into(),
         project_id: None,
@@ -500,12 +355,12 @@ fn here() -> crate::mesh::device::Where {
     }
 }
 
-/// C46 "After joining": a bound connection answers `MeshPolicyGet` with the
+/// C46 "After joining": a session channel answers `MeshPolicyGet` with the
 /// signed policy in force, whatever the device's grants, so the device can
 /// refresh to a newer one (and checks it itself, C19); audited as the
 /// device's. A peer computer still can't call it.
 #[tokio::test(flavor = "current_thread")]
-async fn given_a_bound_connection_should_answer_the_signed_policy() {
+async fn given_a_session_channel_should_answer_the_signed_policy() {
     let (mesh, engine, open, _close) = device_session(&[]);
     let member = engine
         .mesh_device_sessions()
@@ -513,12 +368,7 @@ async fn given_a_bound_connection_should_answer_the_signed_policy() {
         .unwrap()
         .cert
         .member_id;
-    let mut client = connect(&engine).await;
-    client
-        .call(&Request::BindDeviceSession {
-            session: open.id.clone(),
-        })
-        .await;
+    let mut client = channel(&engine, &open.id);
 
     let from_device = client.call(&Request::MeshPolicyGet).await;
     let from_local = engine.handle_request(Request::MeshPolicyGet).await;

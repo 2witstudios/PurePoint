@@ -449,11 +449,11 @@ describe('SettingsDevicesView in a mesh (C44)', () => {
   it('given this computer does not take phones, should say why (C45, ruling 26)', async () => {
     const mesh = meshFollower({
       ...ROSTER,
-      devices: { offered: false, reason: 'no device bridge for 0.9.0', sessions: 0 },
+      devices: { offered: false, reason: 'port 7420 is in use', sessions: 0 },
     } as unknown as Response);
     renderDevices({ mesh: mesh.follower, machines: [] });
     expect(await screen.findByTestId('devices-mesh-device-access')).toHaveTextContent(
-      "Phones and tablets can't connect to this machine: no device bridge for 0.9.0",
+      "Phones and tablets can't connect to this machine: port 7420 is in use",
     );
   });
 

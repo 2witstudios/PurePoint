@@ -8,14 +8,10 @@ Run from the repository root:
 sh apps/purepoint-macos/verification/check-signals.sh
 sh apps/purepoint-mobile/verification/check-agent-control.sh
 sh apps/purepoint-mobile/verification/check-navigation.sh
-npm --prefix apps/purepoint-mobile run check
-# Build only the isolated test lock helper, never install or overwrite a daemon:
-cargo build -p pu-cli --bin pu-point-guard-lock
-POINT_GUARD_LOCK_HELPER_PATH="$PWD/target/debug/pu-point-guard-lock" npm --prefix apps/purepoint-mobile test
 python3 apps/purepoint-macos/verification/check-pi-terminal.py --pi /path/to/isolated/pi-1.3.0
 ```
 
-The Swift checks compile focused models/protocol/notification code, without an app build or app installation. They decode the actual Rust fixtures through the macOS DaemonResponse and phone ControlledAgent consumers. The phone badge test uses isolated UserDefaults and a foreground inventory fixture. The Node bridge test forwards the exact producer snapshot without altering readiness or input routing. Its lock helper is required by the existing test suite; omission produces `lock_helper_missing`, not an implementation failure.
+The Swift checks compile focused models/protocol/notification code, without an app build or app installation. They decode the actual Rust fixtures through the macOS DaemonResponse and phone ControlledAgent consumers. The phone badge test uses isolated UserDefaults and a foreground inventory fixture.
 
 The PTY harness uses an explicit temporary extension, a fresh HOME and PI_CODING_AGENT_DIR, no provider credentials, and an awaited input command. pi 1.3.0, source pin `8efd314fa3d3232ce197d8d7a6a5660530b9d83e`: PASS exact question text displayed on a real interactive PTY, typed answer returned, native session identity, ordered ui_prompt_start/end. This is a question, not permission. It does not run the PurePoint app, its daemon adapter or notification tap. It does not qualify macOS/iOS actionability. Startup readiness is awaited before sending /probe.
 

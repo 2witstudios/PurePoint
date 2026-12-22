@@ -214,7 +214,7 @@ nonisolated enum MeshDeviceJoin {
         static let refuseMessage = "<name> won't join the mesh, and the phone is told its request was refused."
         static let refuseConfirm = "Refuse"
         static let accessNotOffered = "Phones and tablets can't connect to this machine: <reason>"
-        static let accessDefault = "the device bridge is missing"
+        static let accessDefault = "the mesh port isn't open"
         static let sessionDirect = "Connected here since <time> from <address>"
         static let sessionViaHub = "Connected here since <time> through the hub"
 

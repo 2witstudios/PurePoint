@@ -1,14 +1,14 @@
 import XCTest
 @testable import PurePoint
 
-/// The address rule (LANP-1) mesh invites check their routes with, shared with the bridge and the iPad.
+/// The address rule (LANP-1) mesh invites check their routes with, shared with the daemon and the iPad.
 final class MeshAddressRuleTests: XCTestCase {
     private struct Vector: Decodable {
         let host: String; var hostClass: String?
         enum CodingKeys: String, CodingKey { case host, hostClass = "class" }
     }
     private struct Vectors: Decodable { let accept: [Vector]; let reject: [Vector] }
-    /// The bridge's table, read from the repository rather than copied into the test bundle.
+    /// The shared table, read from the repository rather than copied into the test bundle.
     private func vectors() throws -> Vectors {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("address-rule/vectors.json")
@@ -18,7 +18,7 @@ final class MeshAddressRuleTests: XCTestCase {
     }
     private static func wss(_ host: String) -> String { "wss://" + (host.contains(":") ? "[" + host + "]" : host) + ":8787/v1" }
 
-    func testGivenSharedVectorsShouldAcceptAndRejectExactlyAsTheBridge() throws {
+    func testGivenSharedVectorsShouldAcceptAndRejectExactlyAsTheTable() throws {
         let table = try vectors()
         XCTAssertFalse(table.accept.isEmpty || table.reject.isEmpty)
         for vector in table.accept {

@@ -25,7 +25,7 @@ mod mesh_devices;
 mod mesh_ssh;
 mod placement;
 pub use machine_identity::MachineIdentityState;
-mod point_guard;
+mod point_guard_removal;
 mod project_settings;
 mod projects_push;
 mod pty_operations;
@@ -162,10 +162,8 @@ pub struct Engine {
     mesh_edits: tokio::sync::Mutex<()>,
     /// Live mesh sessions, both directions (C22).
     mesh_sessions: Arc<crate::mesh::sessions::Sessions>,
-    /// Live device sessions, for the bridge's bound connections (C45).
+    /// Live device sessions (C45).
     mesh_device_sessions: Arc<crate::mesh::device::DeviceSessions>,
-    /// The bridge behind `pu-device/1` (C45).
-    mesh_bridge: crate::mesh::bridge::Bridge,
     /// Outbound mesh sessions, one per member (C22).
     mesh_routes: crate::mesh::route::Routes,
     /// How many times a request's project was resolved (tests).
@@ -293,7 +291,6 @@ pub struct Engine {
     /// lock to publish the agent.
     #[cfg(test)]
     before_spawn_publish: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-    point_guard_chats: tokio::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>,
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
     chat_shutdown: std::sync::atomic::AtomicBool,
     chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
@@ -447,7 +444,6 @@ impl Engine {
             mesh_device_sessions: Arc::new(crate::mesh::device::DeviceSessions::telling(
                 mesh_monitor.clone(),
             )),
-            mesh_bridge: Default::default(),
             mesh_routes: Default::default(),
             #[cfg(test)]
             project_resolutions: Default::default(),
@@ -515,7 +511,6 @@ impl Engine {
             early_chat_start_probe: Default::default(),
             #[cfg(test)]
             before_spawn_publish: Default::default(),
-            point_guard_chats: Default::default(),
             chat_heartbeat: Arc::default(),
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
             chat_trigger_engine: std::sync::OnceLock::new(),
@@ -1098,10 +1093,6 @@ impl Engine {
                 "INVALID_ARGUMENT",
                 "DeviceHello and DeviceGrants are answered on a device session",
             ),
-            Request::BindDeviceSession { .. } => Response::error(
-                "INVALID_ARGUMENT",
-                "BindDeviceSession is the first request on a daemon connection",
-            ),
             // Served on a peer channel (ipc_server): from anyone else, or
             // nested, it is refused.
             Request::AsDevice { .. } => Response::error(
@@ -1209,14 +1200,6 @@ impl Engine {
                 self.handle_project_locations(&project_root).await
             }
             Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
-            Request::PointGuardConversation {
-                authorization,
-                session,
-                request,
-            } => {
-                self.handle_point_guard(&authorization, session, *request)
-                    .await
-            }
             Request::ConversationGet {
                 agent_id,
                 limit,

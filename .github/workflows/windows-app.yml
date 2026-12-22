@@ -9,10 +9,6 @@ on:
       - "apps/purepoint-macos/purepoint-macos/Theme/**"
       - "apps/shared/AgentChat/AgentChatTheme.swift"
       - "scripts/extract-swift-tokens.mjs"
-      - "apps/purepoint-mobile/bridge/**"
-      - "apps/purepoint-mobile/package.json"
-      - "apps/purepoint-mobile/package-lock.json"
-      - "apps/purepoint-mobile/tsconfig.json"
       - "crates/**"
       - "Cargo.lock"
       - "clippy.toml"
@@ -157,45 +153,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  bridge-windows:
-    name: Point Guard bridge (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-        working-directory: apps/purepoint-mobile
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26.13.0"
-          cache: npm
-          cache-dependency-path: apps/purepoint-mobile/package-lock.json
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: "1.91"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: bridge-windows
-      # The daemon pipe integration test runs against the workspace-built engine;
-      # the bridge state tests hold their locks through the built lock helper.
-      - name: Build pu-engine and the Point Guard lock helper
-        working-directory: .
-        run: |
-          cargo build --locked -p pu-engine
-          cargo build --locked -p pu-cli --bin pu-point-guard-lock
-          printf 'POINT_GUARD_LOCK_HELPER_PATH=%s/target/debug/pu-point-guard-lock.exe\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-      - run: npm ci --ignore-scripts
-      - run: npm run check
-      - run: npm test
-        env:
-          # Fail, not skip, if the engine from the step above is missing.
-          PU_REQUIRE_ENGINE: "1"
-
-  # The unsigned NSIS installer with the bundled CLI and sealed Point Guard runtime (WIN-10.2).
+  # The unsigned NSIS installer with the bundled CLI (WIN-10.2).
   # Two release builds (the root workspace, then the LTO app) take long, so pull requests skip
   # it: it runs on pushes to main and pu/windows and on workflow_dispatch.
   installer:

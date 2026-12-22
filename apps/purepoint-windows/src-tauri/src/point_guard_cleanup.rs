@@ -1,13 +1,15 @@
-//! Point Guard was removed. What it left on this PC and only the app used is deleted once, when
-//! the app starts (a later start finds nothing to delete):
+//! Point Guard was removed. What it and `pu phone` left on this PC is deleted once, when the app
+//! starts (a later start finds nothing to delete):
 //!
 //! - `<app data>\PurePoint.PointGuard\`: the chat's drafts and unsent messages.
 //! - Credential Manager items `<endpoint>.PurePoint.PointGuard.Pairing`: the local chat secrets.
+//! - `%LOCALAPPDATA%\PurePoint\point-guard\`: the phone bridge's identity and pairings.
+//! - The HKCU Run value `PurePoint Point Guard`, which started the bridge at sign-in, and its
+//!   StartupApproved entry (Task Manager's on/off switch).
 //!
-//! The chat's `localStorage` keys are the page's (`ui/src/state/pointGuardStorageRemoval.ts`).
-//! `%LOCALAPPDATA%\PurePoint\point-guard` and the Run value `PurePoint Point Guard` are not
-//! touched here: `pu phone` still keeps its pairings in the first and starts from the second.
-//! When `pu phone` goes, they join the list in `leftovers`.
+//! The chat's `localStorage` keys are the page's (`ui/src/state/pointGuardStorageRemoval.ts`),
+//! `~\.pu\` is the daemon's (`point_guard_removal.rs`), and the bridge's program files are the
+//! installer's (`installer-hooks.nsh`).
 //! `~\.pi\agent` belongs to the person's own Pi and is never touched.
 
 use std::io;
@@ -15,6 +17,8 @@ use std::path::{Path, PathBuf};
 
 /// The folder under the app data dir.
 const RECOVERY_DIR: &str = "PurePoint.PointGuard";
+/// The folder under `%LOCALAPPDATA%`.
+const BRIDGE_DIR: [&str; 2] = ["PurePoint", "point-guard"];
 /// How every credential the chat saved is named: the chat's endpoint, then this.
 const CREDENTIAL_SUFFIX: &str = ".PurePoint.PointGuard.Pairing";
 
@@ -29,17 +33,32 @@ trait Credentials {
 type Leftover = (&'static str, Box<dyn FnOnce() -> io::Result<()> + Send>);
 
 /// Everything the app deletes.
-fn leftovers(app_data: Option<PathBuf>) -> Vec<Leftover> {
+fn leftovers(app_data: Option<PathBuf>, local_app_data: Option<PathBuf>) -> Vec<Leftover> {
     let mut list: Vec<Leftover> = Vec::new();
     if let Some(dir) = app_data {
         let folder = dir.join(RECOVERY_DIR);
         list.push(("chat folder", Box::new(move || remove_folder(&folder))));
     }
+    if let Some(dir) = local_app_data {
+        let folder = dir.join(BRIDGE_DIR[0]).join(BRIDGE_DIR[1]);
+        list.push((
+            "phone bridge folder",
+            Box::new(move || remove_folder(&folder)),
+        ));
+    }
     #[cfg(windows)]
-    list.push((
-        "chat credentials",
-        Box::new(|| remove_credentials(&credential_manager::CredentialManager)),
-    ));
+    {
+        list.push((
+            "chat credentials",
+            Box::new(|| remove_credentials(&credential_manager::CredentialManager)),
+        ));
+        for key in run_value::KEYS {
+            list.push((
+                "sign-in entry",
+                Box::new(move || run_value::remove(key, run_value::NAME)),
+            ));
+        }
+    }
     list
 }
 
@@ -48,8 +67,9 @@ fn leftovers(app_data: Option<PathBuf>) -> Vec<Leftover> {
 pub fn start(app: &tauri::AppHandle) {
     use tauri::Manager;
     let app_data = app.path().app_data_dir().ok();
+    let local_app_data = app.path().local_data_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
-        for (what, delete) in leftovers(app_data) {
+        for (what, delete) in leftovers(app_data, local_app_data) {
             if let Err(error) = delete() {
                 eprintln!("PurePoint: could not delete the Point Guard {what}: {error}");
             }
@@ -152,6 +172,31 @@ mod credential_manager {
     }
 }
 
+#[cfg(windows)]
+mod run_value {
+    use std::io;
+
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyValueW};
+
+    pub const KEYS: [&str; 2] = [
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+    ];
+    pub const NAME: &str = "PurePoint Point Guard";
+
+    /// Deletes the value `name` of the HKCU key `key`, if it is there.
+    pub fn remove(key: &str, name: &str) -> io::Result<()> {
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+        let (key, name) = (wide(key), wide(name));
+        // SAFETY: both strings are NUL-terminated and outlive the call.
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) } {
+            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+            code => Err(io::Error::from_raw_os_error(code as i32)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -200,6 +245,78 @@ mod tests {
         assert!(window.exists());
         // The next start finds nothing to do.
         remove_folder(&ours).unwrap();
+    }
+
+    #[test]
+    fn given_the_phone_bridge_folder_should_delete_it_and_nothing_beside_it() {
+        let local = tempfile::tempdir().unwrap();
+        let ours = local.path().join("PurePoint").join("point-guard");
+        std::fs::create_dir_all(ours.join("trust")).unwrap();
+        std::fs::write(ours.join("runtime.json"), "{}").unwrap();
+        let other = local.path().join("PurePoint").join("pu.exe");
+        std::fs::write(&other, "").unwrap();
+
+        for _ in 0..2 {
+            let (what, delete) = leftovers(None, Some(local.path().into())).remove(0);
+            assert_eq!(what, "phone bridge folder");
+            delete().unwrap();
+            assert!(!ours.exists());
+            assert!(other.exists());
+        }
+    }
+
+    /// Against a key of its own, never the real Run key.
+    #[cfg(windows)]
+    #[test]
+    fn given_the_sign_in_entry_should_delete_it_and_nothing_beside_it() {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
+        };
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+        let key = format!(r"Software\PurePoint-test-{}", uuid::Uuid::new_v4());
+        let path = wide(&key);
+        let data = wide("node.exe");
+        for name in [run_value::NAME, "PurePoint Engine"] {
+            // SAFETY: NUL-terminated strings, and `data`'s own length in bytes.
+            let set = unsafe {
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    path.as_ptr(),
+                    wide(name).as_ptr(),
+                    REG_SZ,
+                    data.as_ptr().cast(),
+                    (data.len() * 2) as u32,
+                )
+            };
+            assert_eq!(set, 0);
+        }
+        let exists = |name: &str| {
+            // SAFETY: NUL-terminated strings; no output is asked for.
+            unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    path.as_ptr(),
+                    wide(name).as_ptr(),
+                    RRF_RT_REG_SZ,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) == 0
+            }
+        };
+        assert!(exists(run_value::NAME));
+        for _ in 0..2 {
+            run_value::remove(&key, run_value::NAME).unwrap();
+            assert!(!exists(run_value::NAME));
+            assert!(exists("PurePoint Engine"));
+        }
+        // SAFETY: a NUL-terminated path to the key this test made.
+        assert_eq!(
+            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, path.as_ptr()) },
+            0
+        );
+        // A key that isn't there has nothing to delete.
+        run_value::remove(&key, run_value::NAME).unwrap();
     }
 
     #[test]

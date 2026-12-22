@@ -1,6 +1,6 @@
 # Chat UI
 
-**Maturity: SPECIFIED** | ID Prefix: CHATUI | Dependencies: `product/conversation.md`, `product/desktop-app.md`, `product/ipad-app.md`, `product/windows-app.md`, `product/point-guard-setup.md`, `design/rules.md`
+**Maturity: SPECIFIED** | ID Prefix: CHATUI | Dependencies: `product/conversation.md`, `product/desktop-app.md`, `product/ipad-app.md`, `product/windows-app.md`, `design/rules.md`
 
 ## Purpose
 
@@ -133,7 +133,7 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-055 (macOS): Given a chat agent pane, should render the shared views with an NSTextView composer, the plan panel at the side when the pane is at least 1040 wide, Esc to stop (when the composer is empty), the app's other shortcuts unchanged, and "Open" in diff cards opening the file in the app's editor.
 - REQ-CHATUI-056 (iPad): Given a chat agent, should render the shared views (`purepoint-ipad` target) with a UITextView composer, hardware-keyboard shortcuts as on macOS, pointer hover states, and the narrow layout in compact width and Slide Over.
 - REQ-CHATUI-057 (Windows): Given a chat agent, should render the React port in `apps/purepoint-windows/ui/src/views/chat/` from the same tokens (`tokens.css`, checked by `tokens.test.ts`), polling `conversation_poll` (CONV-016), with Esc to stop when the composer is empty. Shift+Tab in the composer steps the mode as on Apple; Esc then Shift+Tab moves focus back out of the composer (Apple uses Ctrl+Shift+Tab), and Esc keeps its other meanings. The CLI-parity controls (`views/chat/AgentChatOptions.tsx`, `AgentChatMore.tsx`, `AgentChatShells.tsx`, `AgentChatRewind.tsx`, `AgentChatItems.tsx`, `AgentChatReview.tsx`, logic in `model/agentChatControls.ts`, `agentChatItems.ts` and `agentChatReview.ts`) follow the Copy and Capability gating tables below; Open and Fork open the spawned agent's chat as a new tab in the same pane.
-- REQ-CHATUI-058 (iPhone): Open chat agents through the Point Guard bridge (CONV-033) in the shared transcript and composer. Diff cards omit "Open", and attachments come from Photos and Files. View access can read transcripts, queue previews, and workspace details. The composer, approval buttons, and queue actions require control. The compact header applies to managed agent workspaces on iPhone.
+- REQ-CHATUI-058 (iPhone): Open chat agents over the phone's mesh device session (CONV-033) in the shared transcript and composer. Diff cards omit "Open", and attachments come from Photos and Files. View access can read transcripts, queue previews, and workspace details. The composer, approval buttons, and queue actions require control. The compact header applies to managed agent workspaces on iPhone.
 - REQ-CHATUI-061 (iPhone): Show two compact header rows. Back and More flank the centered, single-line project · branch · machine label. Omit the branch at the project root. Keep the full context available to accessibility and More when the visible label truncates. A one-point divider between rows shows a muted fill from the left when both conversation context usage and a positive window are reported. Clamp the fill and update it with the selected conversation. Use the ordinary divider when usage is unknown. Expose a known percentage to accessibility.
 - REQ-CHATUI-062 (iPhone): Flatten the owning machine's explicitly saved tabs in pane reading order and then saved tab order. Show them in one horizontally scrolling row with a fixed New Tab button. Tab activation selects the real pane and surface, underlines the selected tab, and scrolls it into view. Keep the full tab name accessible and preserve scrolling without activation. Separate agents in the same worktree stay outside this strip.
 - REQ-CHATUI-063 (iPhone): New Tab adds a tab in the selected pane. Split Below adds a real pane and projects its contents into the same strip. New Agent launches a separate chat in the worktree. Restore saved IDs, order, pane membership, and selection on reopen. Save layout changes under the existing workspace management grant. View access can navigate locally. A canceled or failed launch must not allocate a duplicate agent or orphan a tab.
@@ -157,7 +157,7 @@ From the design. Apple: constants beside the existing theme (`Theme`); Windows: 
 | Surfaces | #1B1B1F, #1E1E23 (composer, raised), #1A1A1E (card headers, welcome ring), #17171A (card bodies), #19191D (plan panel), #101012 (code), #26262C (user bubble, chips, Send now), #222227 (inline code), #2C2C33 (highlighted menu row) |
 | Borders | #232328 (header rule, code), #26262C (cards), #2E2E35 (composer, choices), #33333B (outline buttons) |
 | Text | #EDEDEF primary · #E4E4E8 assistant body · #D4D4DA monospace · #C9C9D0 buttons · #B4B4BC secondary · #9A9AA3 tertiary · #8E8E98 muted, line numbers |
-| Accent | the existing `Theme.pointGuardAccent` (design #FF8A3D; light-accent text #FFB07A; text on accent #1A0E05) |
+| Accent | the existing `Theme.brandAccent` (design #FF8A3D; light-accent text #FFB07A; text on accent #1A0E05) |
 | Status | success #56D364 (added lines, Ready, connected) · danger #F47067 (removed lines, lost connection) · warning #F2B84B (usage limit; text #F4D9A6) · info #7CB7FF |
 | Diff rows | added background rgba(86,211,100,0.10), text #C9E8CC · removed background rgba(244,112,103,0.10), text #E4C6C3 |
 | Code tokens | keyword #FF8F7A · type and member #7CB7FF · comment #8E8E98 · string #C9E8CC · number #F2B84B · other #D4D4DA |
@@ -291,4 +291,4 @@ Per agent this gives (CHAT-1.1): Claude — everything above. Codex — everythi
 
 ## Sum Sheet
 
-oneDesignEveryClient ∧ sharedSwiftViews ∧ windowsPortSameTokens ∧ fullWidthAgentTurns ∧ accessibleSpeakerLabels ∧ noSuggestionCards ∧ noHelperCopy ∧ hiddenNotDisabled ∧ clientGroupsActivity ∧ daemonTimesOnly ∧ followUnlessScrolledUp ∧ planPanelOrChip ∧ capabilityGatesEveryControl ∧ iPhoneThroughBridgeUnderGrants.
+oneDesignEveryClient ∧ sharedSwiftViews ∧ windowsPortSameTokens ∧ fullWidthAgentTurns ∧ accessibleSpeakerLabels ∧ noSuggestionCards ∧ noHelperCopy ∧ hiddenNotDisabled ∧ clientGroupsActivity ∧ daemonTimesOnly ∧ followUnlessScrolledUp ∧ planPanelOrChip ∧ capabilityGatesEveryControl ∧ iPhoneOverDeviceSessionUnderGrants.

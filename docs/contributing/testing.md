@@ -36,15 +36,14 @@ The `Build & Test` workflow (`.github/workflows/macos.yml`) is the required chec
 
 | Job | Runs on a pull request when |
 |---|---|
-| macOS Build & Test | the macOS app, Rust crates, or the mobile `bridge/`, `runtime/`, `support/`, `docs/` or npm lockfiles change |
-| Mobile bridge, Runtime Rust | anything under `apps/purepoint-mobile/` or the Rust crates changes |
-| Mobile Swift & iOS tests | the iOS app, its tests or verification checks, the bridge, npm lockfiles, or the `pu-point-guard-lock` helper change |
-| Point Guard package (arm64) | packaging inputs change: `apps/purepoint-mobile/runtime/`, `support/`, `docs/`, non-test `bridge/` files, npm lockfiles, the `pu-point-guard-lock` helper, Xcode `project.pbxproj` or `Package.resolved`, or `release*.yml` |
-| Release archive | packaging inputs or anything under `apps/purepoint-macos/` change |
+| macOS Build & Test, iPad Build | the macOS app or the Rust crates change |
+| Mobile Swift & iOS tests | the iOS app, its tests or verification checks, or a macOS file the iOS project compiles changes |
+| Rust full checks | the Rust crates or the workspace manifests change |
+| Release archive | anything under `apps/purepoint-macos/` changes |
 
-Changes to `.github/scripts/`, `macos.yml`, `release*.yml` or `apps/shared/ChatMarkdown/` run every pull-request job. The Intel (`macos-26-intel`) package leg and the universal package proof never run on pull requests. Pushes to `main`, the nightly schedule and manual `workflow_dispatch` runs skip routing and run every job, including Intel. Jobs skipped by routing still pass the `Build & Test` gate; any failed or cancelled job fails it.
+Changes to `.github/scripts/`, `macos.yml`, `release.yml`, `release-proof.yml` or `apps/shared/` run every pull-request job, and changes to `docs/reference/fixtures/` run every one but the Release archive. Pushes to `main`, the nightly schedule and manual `workflow_dispatch` runs skip routing and run every job. Jobs skipped by routing still pass the `Build & Test` gate; any failed or cancelled job fails it.
 
-Rust-only pull requests skip the Release archive and packaging jobs; the static Linux build, Rust tests and the macOS debug build cover compilation, and a break that only shows up in the Release universal (x86_64) build or packaged runtime is caught by the next `main` or nightly run. To run the full set, Intel included, on a pull-request branch before merging, dispatch it manually: `gh workflow run macos.yml --ref <branch>`.
+Rust-only pull requests skip the Release archive; the static Linux build, Rust tests and the macOS debug build cover compilation, and a break that only shows up in the Release universal (x86_64) build is caught by the next `main` or nightly run. To run the full set on a pull-request branch before merging, dispatch it manually: `gh workflow run macos.yml --ref <branch>`.
 
 ### Filtering tests
 

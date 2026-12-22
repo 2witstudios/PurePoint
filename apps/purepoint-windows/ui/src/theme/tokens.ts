@@ -192,7 +192,7 @@ export const TOKEN_NAMES = [
   'composer-background',
   'composer-shadow',
   'user-bubble-background',
-  'point-guard-accent',
+  'brand-accent',
   'sidebar-background',
   'sidebar-text',
   'sidebar-secondary-text',

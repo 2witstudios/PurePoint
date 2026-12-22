@@ -28,9 +28,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@dc08e2af391d489dff6d14cf743e574f7d1229c5 # 1.94.0
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26.13.0'
       - name: Isolate archive Rust output
         run: printf 'CARGO_TARGET_DIR=%s/release-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       # The archive's Rust build phase (pu-engine and pu-cli, release, both Apple targets) is
@@ -131,13 +128,12 @@ jobs:
             -archivePath "$RUNNER_TEMP/PurePoint.xcarchive" \
             ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=''
-      - name: Verify archived universal executable and packaged runtime
+      - name: Verify archived universal executables
         run: |
           app="$RUNNER_TEMP/PurePoint.xcarchive/Products/Applications/PurePoint.app"
-          for binary in PurePoint pu-engine pu pu-point-guard-lock; do
+          for binary in PurePoint pu-engine pu; do
             /usr/bin/lipo "$app/Contents/MacOS/$binary" -verify_arch arm64 x86_64
           done
-          python3 apps/purepoint-mobile/runtime/verify-runtime.py --app "$app"
           /usr/bin/codesign --verify --deep --strict "$app"
       # The release signing job re-signs the unsigned build with this script;
       # an ad-hoc pass proves it covers every nested binary in the bundle.

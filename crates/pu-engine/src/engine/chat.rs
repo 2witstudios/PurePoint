@@ -883,14 +883,13 @@ impl Engine {
         self.chat_shutdown.store(true, Ordering::Release);
         let deadline = tokio::time::Instant::now() + budget;
         let stop_by = deadline - budget.min(crate::chat::FLUSH_RESERVE);
-        let mut sessions: Vec<Arc<ChatSession>> = self
+        let sessions: Vec<Arc<ChatSession>> = self
             .chats
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
             .cloned()
             .collect();
-        sessions.extend(self.point_guard_chats.lock().await.values().cloned());
         let mut stops = tokio::task::JoinSet::new();
         for session in sessions {
             stops.spawn(async move {

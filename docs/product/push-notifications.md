@@ -1,6 +1,6 @@
 # Push Notifications
 
-**Maturity: SPECIFIED** | ID Prefix: PUSH | Dependencies: `product/daemon.md`, `product/ipad-app.md`, `product/machines.md`, `product/point-guard-setup.md`, `product/cli.md`
+**Maturity: SPECIFIED** | ID Prefix: PUSH | Dependencies: `product/daemon.md`, `product/ipad-app.md`, `product/machines.md`, `product/cli.md`
 
 ## Purpose
 

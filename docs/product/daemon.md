@@ -47,12 +47,12 @@ Daemon (pu-engine binary)
 The constraints come from what already ships:
 - One daemon per socket, enforced by an exclusive `flock` on `daemon.sock.lock` (`architecture/daemon-engine.md`, Design Directions).
 - Each socket has its own durable project registry (`<socket>.projects.json`, `pu-core/src/paths.rs`), which now also holds the project order.
-- The global inventory Point Guard relies on was designed as a daemon-owned registry. DAEMON-002 chose this over clients aggregating per-project queries (`architecture/daemon-engine.md`, Research Notes).
-- A machine is reached through one forwarded daemon socket (`product/machines.md`), and the phone bridge queries one socket per machine (`apps/purepoint-mobile/bridge/daemon.js`).
+- The global inventory was designed as a daemon-owned registry. DAEMON-002 chose this over clients aggregating per-project queries (`architecture/daemon-engine.md`, Research Notes).
+- A machine is reached through one forwarded daemon socket (`product/machines.md`).
 
 Option A: one daemon per socket serving every project, scoped by `project_root` on each request (current).
 - Pro: one process to start, probe and upgrade per machine. Global inventory, agent ownership resolution and project order are single queries against one registry.
-- Pro: remote machines, the phone bridge and the Mac sidebar all address a machine as one endpoint.
+- Pro: remote machines, the phone and the Mac sidebar all address a machine as one endpoint.
 - Pro: isolation is still available when it's wanted: a separate `--socket` gets its own daemon, lock and registry.
 - Con: a daemon crash or restart affects every project on that socket. Crash recovery (DAEMON-003) therefore matters more.
 - Con: one event loop and one connection limit (`BUSY`) are shared by all projects.
@@ -60,7 +60,7 @@ Option A: one daemon per socket serving every project, scoped by `project_root` 
 Option B: one daemon instance per project.
 - Pro: a fault or restart in one project's daemon can't touch another project's agents.
 - Pro: each project could upgrade independently.
-- Con: global views (Point Guard inventory, `pu projects`, the phone, a machine's project list and its order) need discovery and aggregation across N sockets. DAEMON-002 rejected that as Option A: observations at different times, ownership routing left to callers.
+- Con: global views (`pu projects`, the phone, a machine's project list and its order) need discovery and aggregation across N sockets. DAEMON-002 rejected that as Option A: observations at different times, ownership routing left to callers.
 - Con: N processes, PID files and auto-starts per machine, and N sockets to forward for each remote machine.
 
 Recommendation: Option A. Every cross-project feature built so far depends on one registry per machine. Per-project isolation is better served by Option A's separate sockets plus a stronger DAEMON-003 crash-recovery model than by splitting the daemon.
@@ -73,16 +73,15 @@ What happens today:
 - The CLI probes health before every command. On a mismatch it refuses with a message to update `pu` and `pu-engine` together, and it never restarts a live daemon, which would kill its agents (`pu-cli/src/daemon_ctrl.rs`, `check_daemon_health`).
 - A remote machine on another version is reported with "update PurePoint on both machines" (`ensure_remote_daemon`).
 - The Mac app marks such a machine "Incompatible (protocol N)" and sends it no further requests (`MachineState.swift`, `MachineConnection.swift`).
-- The phone bridge reports each machine's `protocolVersion` (`bridge/daemon.js`).
 - Compatibility is strict equality on `PROTOCOL_VERSION`.
 
 Option A: strict equality; refuse and explain, never auto-restart (current).
 - Pro: simple. A client never sends a request shape the daemon can't parse, and agents are never killed by an automatic restart.
 - Con: every protocol bump, including purely additive ones such as protocol 14's `reorder_projects`, forces every machine and client to upgrade in lockstep. Until then, remote machines show as incompatible.
 
-Option B: compatibility ranges or capability flags. The daemon advertises a minimum supported version or a feature list, and clients hide features the daemon lacks. The phone bridge already does this with its `workspace` feature flags (`projectOrder`).
+Option B: compatibility ranges or capability flags. The daemon advertises a minimum supported version or a feature list, and clients hide features the daemon lacks.
 - Pro: additive operations stop breaking mixed-version fleets. An older remote machine stays usable without the new features.
 - Con: clients need a test matrix across supported versions. Breaking shape changes still need a hard bump, and someone has to decide which changes are additive.
 
-Recommendation: Option A until more than one machine per user is common; then Option B, with the bridge's feature flags as the pattern.
+Recommendation: Option A until more than one machine per user is common; then Option B.
 

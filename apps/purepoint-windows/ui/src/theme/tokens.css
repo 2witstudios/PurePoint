@@ -79,7 +79,7 @@
   --pp-composer-background: rgba(0, 0, 0, 0.045); /* Theme.composerBackground */
   --pp-composer-shadow: var(--pp-system-clear); /* Theme.composerShadow */
   --pp-user-bubble-background: rgba(0, 0, 0, 0.055); /* Theme.userBubbleBackground */
-  --pp-point-guard-accent: #bd4f00; /* Theme.pointGuardAccent */
+  --pp-brand-accent: #bd4f00; /* Theme.brandAccent */
   --pp-sidebar-background: #ececec; /* Theme.sidebarBackground */
   --pp-sidebar-text: #1a1a1f; /* Theme.sidebarText */
   --pp-sidebar-secondary-text: #5a5a62; /* Theme.sidebarSecondaryText */
@@ -337,7 +337,7 @@
   --pp-composer-background: #232327;
   --pp-composer-shadow: rgba(0, 0, 0, 0.3);
   --pp-user-bubble-background: #26262a;
-  --pp-point-guard-accent: #ff7a1a;
+  --pp-brand-accent: #ff7a1a;
   --pp-sidebar-background: #1f1f21;
   --pp-sidebar-text: #dedee3;
   --pp-sidebar-secondary-text: #a6a6ae;
@@ -456,7 +456,7 @@
     --pp-composer-background: #232327;
     --pp-composer-shadow: rgba(0, 0, 0, 0.3);
     --pp-user-bubble-background: #26262a;
-    --pp-point-guard-accent: #ff7a1a;
+    --pp-brand-accent: #ff7a1a;
     --pp-sidebar-background: #1f1f21;
     --pp-sidebar-text: #dedee3;
     --pp-sidebar-secondary-text: #a6a6ae;

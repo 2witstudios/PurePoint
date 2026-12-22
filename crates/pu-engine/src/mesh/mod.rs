@@ -4,7 +4,6 @@
 //! - [`verify`]: peer certificates against the pinned root, both ways (C21).
 //! - [`edge`]: the TLS profile and the listener (C21).
 
-pub mod bridge;
 pub mod device;
 pub mod discovery;
 pub mod edge;
@@ -50,7 +49,7 @@ pub(crate) struct EdgeState {
     pub server: std::sync::Arc<rustls::ServerConfig>,
     /// `pu-enroll/1`'s configuration (C46).
     pub enrol: std::sync::Arc<rustls::ServerConfig>,
-    /// `pu-device/1`'s configuration (C45).
+    /// `pu-device/2`'s configuration (C45).
     pub device: std::sync::Arc<rustls::ServerConfig>,
     pub expires_at: i64,
     /// The verified policy in force, read with the identity and kept until
@@ -65,14 +64,10 @@ pub const ALPN_PEER: &[u8] = b"pu-peer/1";
 /// The ALPN value of a link to the hub (C35).
 pub const ALPN_HUB: &[u8] = b"pu-hub/1";
 
-/// The ALPN value of a device's session through the bridge (C45), until
-/// slice D removes it.
-pub const ALPN_DEVICE: &[u8] = b"pu-device/1";
-
 /// The ALPN value of a device's session carrying the daemon's own protocol
 /// (C1): the MACH-013 mux, one daemon connection per channel, every request
-/// the device's. Served by the daemon itself, wherever devices are.
-pub const ALPN_DEVICE_PROTOCOL: &[u8] = b"pu-device/2";
+/// the device's.
+pub const ALPN_DEVICE: &[u8] = b"pu-device/2";
 
 /// The name a member answers to in TLS (SNI and the certificate's
 /// dNSName): `<member-id>.mesh.pu` (C17, C21).

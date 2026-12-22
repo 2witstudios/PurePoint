@@ -58,7 +58,6 @@ $csvPath = Join-Path $workspace 'docs\reference\cli-commands-map.csv'
 $SkippedRows = [ordered]@{
     'pu attach'           = 'interactive: puts the console in raw mode and relays keystrokes to the PTY until detach'
     'pu watch'            = 'interactive: full-screen dashboard that redraws until Ctrl-C'
-    'pu phone'            = 'writes the real HKCU Run value for the Point Guard bridge (not redirected by HOME); smoke runs must never touch it'
     'pu machine'          = 'needs an sshd on a remote machine'
     'pu push test'        = 'needs a device registered by the iOS app and a deployed push relay'
     'pu daemon install'   = 'writes the real HKCU Run key (not redirected by HOME); smoke runs must never touch it'

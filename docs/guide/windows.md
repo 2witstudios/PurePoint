@@ -51,7 +51,7 @@ Windows has no `launchd` or `systemd`. Autostart uses your user's Run key, and a
 ## Agents on Windows
 
 - **Claude Code, Codex, OpenCode.** Install them as you normally would: the native installers, or npm (which gives `.cmd` shims such as `codex.cmd`). PurePoint finds them through `PATH` and `PATHEXT`. A forwarding shim is launched by running its target `.exe` directly, so Ctrl-C reaches the agent.
-- **Shell.** `pu spawn --agent terminal` and Point Guard's home shell use `pwsh` if it's installed, otherwise Windows PowerShell, otherwise `cmd`.
+- **Shell.** `pu spawn --agent terminal` and a machine's home shell use `pwsh` if it's installed, otherwise Windows PowerShell, otherwise `cmd`.
 - **Environment.** Agents get the daemon's environment merged with your current user and system `PATH` from the registry, so tools you installed after signing in are found without restarting. `NO_COLOR` is removed, because agents' TUIs need colour to work.
 - **Stopping.** `pu kill` and `pu bench` stop the whole process tree, including grandchildren, through a Job Object.
 
@@ -65,16 +65,9 @@ If a machine goes offline more often than your network does, run `pu doctor --ma
 
 Choose **Browser** beside **Files** in the create dialog or **Open Browser** in an empty pane for any project. You can also run `pu browser show localhost:3000` from the project. The browser runs on the project's own machine, so `localhost` opens that machine's dev server. A local Windows project can use the Microsoft Edge that ships with Windows 11, or an installed Chrome, Chromium or Brave. Set `PU_BROWSER` for the daemon to choose a specific executable. Each project's browser profile and logins stay under `%USERPROFILE%\.pu\browser\profiles` on Windows.
 
-## Point Guard chat for phones and iPads
+## Phones and iPads
 
-Phones and iPads reach this PC through your mesh as devices (`pu mesh device invite`). To give them Point Guard chat here without the app running:
-
-```powershell
-pu phone install --now
-pu phone login
-```
-
-The commands are the same as in [the Linux server guide](linux-server.md#5-point-guard-chat-for-phones-and-ipads-optional).
+Phones and iPads reach this PC through your mesh as devices: show an invite with `pu mesh device invite`, then approve it with `pu mesh device approve`. They talk to the daemon itself, so the app doesn't need to be running.
 
 ## Where things live
 
@@ -84,34 +77,26 @@ The commands are the same as in [the Linux server guide](linux-server.md#5-point
 | Daemon state, logs, registry of projects | `%USERPROFILE%\.pu\` (`daemon.log`, `daemon.sock.pid`, …) |
 | Daemon IPC | a private named pipe `\\.\pipe\purepoint-<hash>-daemon` (only your user can open it) |
 | Project data | `<project>\.pu\` (manifest, worktrees, `workspaces.json`), the same as on macOS |
-| Point Guard state | `%LOCALAPPDATA%\PurePoint\point-guard\` |
-| Secrets (pairing) | Windows Credential Manager, service `PurePoint.PointGuard.Pairing` |
 
 ## Remove PurePoint
 
-Uninstall the app from **Settings → Apps → Installed apps**. The uninstaller stops the app, the daemon and Point Guard, deletes the program files and removes the sign-in Run values for the app, the daemon (`PurePoint Engine`) and Point Guard (`PurePoint Point Guard`). Tick **Delete the application data** to also remove the app's own settings and WebView2 data (`%APPDATA%\dev.purepoint.app`, `%LOCALAPPDATA%\dev.purepoint.app`).
+Uninstall the app from **Settings → Apps → Installed apps**. The uninstaller stops the app and the daemon, deletes the program files and removes the sign-in Run values for the app and the daemon (`PurePoint Engine`). Tick **Delete the application data** to also remove the app's own settings and WebView2 data (`%APPDATA%\dev.purepoint.app`, `%LOCALAPPDATA%\dev.purepoint.app`).
 
 It keeps everything outside the install folder:
 
 - `%USERPROFILE%\.pu`: the copied `pu.exe` and `pu-engine.exe`, the daemon's state and logs and your agent settings;
 - the `%USERPROFILE%\.pu\bin` entry in your user `PATH`;
 - PurePoint's skills in `%USERPROFILE%\.agents\skills` (`pu`, `pu-orchestrate`, `pu-design`) and their links in `%USERPROFILE%\.claude\skills`;
-- Point Guard's state, including paired devices, in `%LOCALAPPDATA%\PurePoint\point-guard`;
-- pairing secrets in Windows Credential Manager (generic credentials ending in `.PurePoint.PointGuard.Pairing`);
 - each project's `.pu` folder and worktrees.
 
-To remove the rest, run these in PowerShell. Do the first two before uninstalling the app (or any time, if you installed only the CLI):
+To remove the rest, run these in PowerShell. Do the first before uninstalling the app (or any time, if you installed only the CLI):
 
 ```powershell
-pu phone uninstall            # stop Point Guard and remove its Run value
 pu daemon uninstall           # remove the daemon's Run value
 pu daemon stop
 foreach ($s in 'pu','pu-orchestrate','pu-design') {
   Remove-Item -Recurse -Force "$env:USERPROFILE\.claude\skills\$s", "$env:USERPROFILE\.agents\skills\$s" -ErrorAction SilentlyContinue
 }
-cmdkey /list | Select-String 'target=(\S+\.PurePoint\.PointGuard\.Pairing)' |
-  ForEach-Object { cmdkey /delete:$($_.Matches[0].Groups[1].Value) }
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\PurePoint\point-guard"
 Remove-Item -Recurse -Force "$env:USERPROFILE\.pu"
 ```
 

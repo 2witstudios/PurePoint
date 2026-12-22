@@ -353,7 +353,6 @@ impl Engine {
             .take();
         self.mesh_sessions
             .close_all(crate::engine_state::codes::NOT_IN_MESH);
-        self.mesh_bridge.stop_listening();
         self.mesh_routes.close_all();
         self.mesh_hub_links.close_all();
         self.mesh_splices.close_all();
@@ -603,16 +602,13 @@ impl Engine {
         &self.mesh_sessions
     }
 
-    /// Whether the edge offers `pu-device/1`, and why not (ruling 26).
+    /// Whether phones and tablets can connect here: the mesh listener is
+    /// bound (`pu-device/2` is always offered on it), or why it isn't.
     pub(crate) fn mesh_device_access(&self) -> pu_core::protocol::MeshDeviceAccess {
-        let offered = self.mesh_bridge.serves_devices();
+        let offered = !self.mesh_listening().is_empty();
         pu_core::protocol::MeshDeviceAccess {
             offered,
-            reason: if offered {
-                None
-            } else {
-                self.mesh_bridge.available().err()
-            },
+            reason: (!offered).then(|| "the mesh port isn't open".to_string()),
             sessions: u32::try_from(self.mesh_device_sessions.count()).unwrap_or(u32::MAX),
         }
     }
@@ -620,11 +616,6 @@ impl Engine {
     /// The live device sessions (C45).
     pub(crate) fn mesh_device_sessions(&self) -> &Arc<crate::mesh::device::DeviceSessions> {
         &self.mesh_device_sessions
-    }
-
-    /// The bridge behind `pu-device/1` (C45).
-    pub(crate) fn mesh_bridge(&self) -> &crate::mesh::bridge::Bridge {
-        &self.mesh_bridge
     }
 
     /// The mesh monitor (tests).
@@ -750,7 +741,7 @@ impl Engine {
     }
 
     /// What the edge presents: [`Self::mesh_edge`], `pu-enroll/1`'s
-    /// configuration (C46) and `pu-device/1`'s (C45).
+    /// configuration (C46) and `pu-device/2`'s (C45).
     pub(crate) fn mesh_edge_state(&self) -> Result<crate::mesh::EdgeState, Refusal> {
         let mut cache = self
             .mesh_edge

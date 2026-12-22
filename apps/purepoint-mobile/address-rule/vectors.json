@@ -1,5 +1,5 @@
 {
-  "about": "One address rule for the bridge, the iPhone app and the iPad app (LANP-1). Hosts are URL hosts without brackets. Every implementation must accept exactly `accept` and reject exactly `reject`; `class` names why a host is accepted.",
+  "about": "One address rule for the daemon, the iPhone app and the iPad app (LANP-1). Hosts are URL hosts without brackets. Every implementation must accept exactly `accept` and reject exactly `reject`; `class` names why a host is accepted.",
   "accept": [
     { "host": "127.0.0.1", "class": "loopback" },
     { "host": "::1", "class": "loopback" },

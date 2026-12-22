@@ -28,7 +28,7 @@ just test-app     # run Swift tests
 |---|---|
 | `crates/` | Rust workspace: `pu-core` (shared types), `pu-engine` (daemon), `pu-cli` (`pu` command) |
 | `apps/purepoint-macos/` | macOS app (SwiftUI/AppKit) |
-| `apps/purepoint-mobile/` | iPhone/iPad app and the Point Guard bridge runtime |
+| `apps/purepoint-mobile/` | iPhone app |
 | `apps/shared/` | Swift code shared by the macOS and mobile apps (chat Markdown rendering) |
 | `docs/` | User guide, specs, architecture and process ([index](docs/README.md)) |
 | `scripts/` | Install and developer scripts |

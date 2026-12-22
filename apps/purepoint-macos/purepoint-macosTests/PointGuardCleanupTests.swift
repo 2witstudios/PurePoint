@@ -41,6 +41,24 @@ struct PointGuardCleanupTests {
         #expect(files.fileExists(atPath: support.appendingPathComponent("PurePoint/Other").path))
     }
 
+    #if os(macOS)
+    @Test func givenABundleSealCacheShouldRemoveOnlyIt() throws {
+        let files = FileManager.default
+        let caches = files.temporaryDirectory.appendingPathComponent("pp-bundle-seal-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: caches) }
+        for folder in ["bundle-seal", "Other"] {
+            try files.createDirectory(at: caches.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+
+        PointGuardCleanup.removeBundleSealCache(in: caches)
+        // A second launch finds nothing to do.
+        PointGuardCleanup.removeBundleSealCache(in: caches)
+
+        #expect(!files.fileExists(atPath: caches.appendingPathComponent("bundle-seal").path))
+        #expect(files.fileExists(atPath: caches.appendingPathComponent("Other").path))
+    }
+    #endif
+
     @Test func givenSavedPairingsShouldRemoveEveryOneOfTheService() throws {
         let service = "PurePoint.PointGuard.Tests.\(UUID().uuidString)"
         for account in ["ws://127.0.0.1:1/a", "ws://127.0.0.1:2/b"] {

@@ -291,7 +291,7 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
                 socket.error
             );
         }
-        // Ruling 26: say why phones and tablets can't connect here.
+        // Say why phones and tablets can't connect here.
         if let Some(pu_core::protocol::MeshDeviceAccess {
             offered: false,
             reason,
@@ -300,7 +300,7 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
         {
             println!(
                 "Phones and tablets can't connect to this machine: {}",
-                reason.as_deref().unwrap_or("the device bridge is missing")
+                reason.as_deref().unwrap_or("the mesh port isn't open")
             );
         }
     }

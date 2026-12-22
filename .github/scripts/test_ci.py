@@ -36,56 +36,40 @@ class RoutingTests(unittest.TestCase):
                 self.assertTrue(components([path])["mobile_swift"])
 
     def test_docs_mobile_macos_rust_and_workflow_changes(self):
-        routed = ("macos", "mobile", "mobile_swift", "packaging")
+        routed = ("macos", "mobile_swift", "release_archive", "rust")
         for paths, expected in (
             (["README.md"], ()),
             (["apps/shared/ChatMarkdown/ChatMarkdown.swift"], routed),
             (["apps/shared/AgentChat/AgentChatView.swift"], routed),
-            (["apps/purepoint-macos/purepoint-macos/Models/Conversation.swift"], ("macos", "mobile_swift")),
+            (["apps/purepoint-macos/purepoint-macos/Models/Conversation.swift"], ("macos", "mobile_swift", "release_archive")),
             # Shared with the iPhone project (C43, C46): routed from its pbxproj references.
-            (["apps/purepoint-macos/purepoint-macos/Models/MeshErrors.swift"], ("macos", "mobile_swift")),
-            (["apps/purepoint-macos/purepoint-macos/Services/MeshEnrollClient.swift"], ("macos", "mobile_swift")),
-            (["apps/purepoint-macos/purepoint-macosTests/MeshEnrollmentTests.swift"], ("macos", "mobile_swift")),
-            (["apps/purepoint-macos/purepoint-macos/Models/MeshDeviceCatalog.swift"], ("macos",)),
-            (["docs/reference/fixtures/mesh-errors/errors.json"], ("macos", "mobile", "mobile_swift")),
-            (["docs/reference/fixtures/mesh-devices/devices.json"], ("macos", "mobile", "mobile_swift")),
+            (["apps/purepoint-macos/purepoint-macos/Models/MeshErrors.swift"], ("macos", "mobile_swift", "release_archive")),
+            (["apps/purepoint-macos/purepoint-macos/Services/MeshEnrollClient.swift"], ("macos", "mobile_swift", "release_archive")),
+            (["apps/purepoint-macos/purepoint-macosTests/MeshEnrollmentTests.swift"], ("macos", "mobile_swift", "release_archive")),
+            (["apps/purepoint-macos/purepoint-macos/Models/MeshDeviceCatalog.swift"], ("macos", "release_archive")),
+            (["docs/reference/fixtures/mesh-errors/errors.json"], ("macos", "mobile_swift", "rust")),
+            (["docs/reference/fixtures/mesh-devices/devices.json"], ("macos", "mobile_swift", "rust")),
             (["docs/reference/cli-commands-map.csv"], ()),
-            (["apps/purepoint-mobile/bridge/core.js"], ("macos", "mobile", "mobile_swift", "packaging")),
-            (["apps/purepoint-mobile/bridge/core.test.js"], ("macos", "mobile", "mobile_swift")),
-            (["apps/purepoint-mobile/runtime/package-runtime.py"], ("macos", "mobile", "packaging")),
-            (["apps/purepoint-mobile/runtime/verify-simulator-signing.py"], ("macos", "mobile", "mobile_swift", "packaging")),
-            (["apps/purepoint-mobile/package-lock.json"], routed),
-            (["apps/purepoint-mobile/package.json"], routed),
-            (["apps/purepoint-mobile/docs/point-guard.md"], ("macos", "mobile", "packaging")),
-            (["apps/purepoint-mobile/support/pu/SKILL.md"], ("macos", "mobile", "packaging")),
-            (["apps/purepoint-mobile/PurePoint/PhoneRoot.swift"], ("mobile", "mobile_swift")),
-            (["apps/purepoint-mobile/PurePointTests/ChatTests.swift"], ("mobile", "mobile_swift")),
-            (["apps/purepoint-mobile/verification/check-navigation.sh"], ("mobile", "mobile_swift")),
-            (["apps/purepoint-mobile/PurePoint.xcodeproj/project.pbxproj"], ("mobile", "mobile_swift", "packaging")),
-            (["apps/purepoint-mobile/README.md"], ("mobile",)),
-            (["apps/purepoint-macos/App.swift"], ("macos",)),
-            (["apps/purepoint-macos/purepoint-macos.xcodeproj/project.pbxproj"], ("macos", "packaging")),
-            (["apps/purepoint-macos/purepoint-macos.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"], ("macos", "packaging")),
-            (["crates/pu-core/src/lib.rs"], ("macos", "mobile")),
-            (["crates/pu-cli/src/bin/point_guard_lock.rs"], routed),
-            (["crates/pu-cli/Cargo.toml"], routed),
-            (["Cargo.lock"], ("macos", "mobile", "mobile_swift")),
+            (["apps/purepoint-mobile/PurePoint/PhoneRoot.swift"], ("mobile_swift",)),
+            (["apps/purepoint-mobile/PurePointTests/ChatTests.swift"], ("mobile_swift",)),
+            (["apps/purepoint-mobile/verification/check-navigation.sh"], ("mobile_swift",)),
+            (["apps/purepoint-mobile/verification/verify-simulator-signing.py"], ("mobile_swift",)),
+            (["apps/purepoint-mobile/PurePoint.xcodeproj/project.pbxproj"], ("mobile_swift",)),
+            (["apps/purepoint-mobile/README.md"], ()),
+            (["apps/purepoint-macos/App.swift"], ("macos", "release_archive")),
+            (["apps/purepoint-macos/purepoint-macos.xcodeproj/project.pbxproj"], ("macos", "release_archive")),
+            (["crates/pu-core/src/lib.rs"], ("macos", "rust")),
+            (["crates/pu-cli/Cargo.toml"], ("macos", "rust")),
+            (["Cargo.lock"], ("macos", "rust")),
             ([".github/workflows/release-proof.yml"], routed),
             ([".github/workflows/release.yml"], routed),
             ([".github/workflows/macos.yml"], routed),
             ([".github/scripts/ci.py"], routed),
-            (["apps/purepoint-mobile/a", "crates/pu-core/src/lib.rs"], ("macos", "mobile")),
+            (["apps/purepoint-mobile/PurePoint/a", "crates/pu-core/src/lib.rs"], ("macos", "mobile_swift", "rust")),
         ):
             with self.subTest(paths=paths):
                 flags = components(paths)
                 self.assertEqual({name for name in routed if flags[name]}, set(expected))
-                self.assertEqual(
-                    flags["release_archive"],
-                    flags["packaging"] or any(path.startswith("apps/purepoint-macos/") for path in paths),
-                )
-                # Pull requests never run the Intel legs or the universal proof.
-                self.assertFalse(flags["universal"])
-                self.assertEqual([t["runner"] for t in flags["runtime_targets"]], ["macos-26"])
 
     def test_crates_routing_gates_the_macos_lifetime_proofs(self):
         for paths, expected in (
@@ -98,44 +82,9 @@ class RoutingTests(unittest.TestCase):
                 self.assertIs(components(paths)["crates"], expected)
         self.assertTrue(components([], full=True)["crates"])
 
-    def test_linux_phone_payload_routing(self):
-        for paths, expected in (
-            (["README.md"], False),
-            (["apps/purepoint-mobile/PurePoint/PhoneRoot.swift"], False),
-            (["apps/purepoint-mobile/bridge/core.test.js"], False),
-            (["crates/pu-engine/src/engine.rs"], False),
-            (["crates/pu-core/src/private_fs.rs"], True),
-            (["crates/pu-core/src/protocol/mod.rs"], True),
-            (["crates/pu-engine/src/engine/fs_ops.rs"], True),
-            (["crates/pu-engine/src/engine/fs_ops/tests.rs"], True),
-            (["apps/purepoint-mobile/verification/check-workspace-placement.js"], True),
-            (["apps/purepoint-mobile/bridge/core.js"], True),
-            (["apps/purepoint-mobile/runtime/package-runtime.py"], True),
-            (["apps/purepoint-mobile/runtime/prove-linux-runtime.mjs"], True),
-            (["apps/purepoint-mobile/runtime/node-release.json"], True),
-            (["apps/purepoint-mobile/package-lock.json"], True),
-            (["scripts/install.sh"], True),
-            (["crates/pu-cli/src/phone.rs"], True),
-            (["crates/pu-cli/src/commands/phone.rs"], True),
-            (["Cargo.lock"], True),
-            ([".github/workflows/release.yml"], True),
-            ([".github/workflows/macos.yml"], True),
-        ):
-            with self.subTest(paths=paths):
-                self.assertIs(components(paths)["linux_phone"], expected)
-        self.assertTrue(components([], full=True)["linux_phone"])
-
-    def test_crates_only_pull_request_skips_packaging_and_ios(self):
-        flags = components(["crates/pu-engine/src/engine.rs", "crates/pu-core/src/protocol.rs"])
-        self.assertFalse(flags["packaging"])
-        self.assertFalse(flags["release_archive"])
-        self.assertFalse(flags["mobile_swift"])
-        self.assertFalse(flags["universal"])
-
-    def test_full_runs_prove_everything_including_intel(self):
-        flags = components([], full=True)
-        self.assertTrue(all(flags[name] for name in ("macos", "mobile", "mobile_swift", "packaging", "release_archive", "universal")))
-        self.assertEqual([t["architecture"] for t in flags["runtime_targets"]], ["arm64", "x64"])
+    def test_full_runs_prove_everything(self):
+        self.assertTrue(all(components([], full=True).values()))
+        self.assertEqual(set(components([], full=True)), set(components([])))
 
     def test_only_pull_requests_are_routed_by_path(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -146,11 +95,10 @@ class RoutingTests(unittest.TestCase):
                 for event_name, full in (("pull_request", False), ("push", True), ("schedule", True), ("workflow_dispatch", True)):
                     with self.subTest(event_name=event_name):
                         outputs = detect(event_name, event_path)
-                        for name in ("macos", "mobile", "mobile_swift", "packaging", "release_archive", "universal"):
-                            self.assertIn(outputs[name], ("true", "false"))
-                        self.assertEqual(outputs["packaging"], str(full).lower())
-                        self.assertEqual(outputs["universal"], str(full).lower())
-                        self.assertEqual(len(json.loads(outputs["runtime_targets"])), 2 if full else 1)
+                        self.assertEqual(outputs, {
+                            "macos": "true", "crates": "true", "rust": "true",
+                            "mobile_swift": str(full).lower(), "release_archive": str(full).lower(),
+                        })
 
     def detect_pull_request(self, base_ref, paths, draft=False):
         with tempfile.TemporaryDirectory() as folder:
@@ -167,11 +115,10 @@ class RoutingTests(unittest.TestCase):
         for name in MACOS_RUNNER_COMPONENTS:
             with self.subTest(component=name):
                 self.assertEqual(to_hub[name], "false")
-        for name in ("macos", "mobile_swift", "packaging", "release_archive"):
+        for name in MACOS_RUNNER_COMPONENTS:
             self.assertEqual(to_main[name], "true")
         # Linux jobs still run on integration pull requests.
-        self.assertEqual(to_hub["mobile"], "true")
-        self.assertEqual(to_hub["linux_phone"], "true")
+        self.assertEqual(to_hub["rust"], "true")
 
     def test_draft_pull_requests_to_main_skip_every_macos_runner_job(self):
         paths = ["apps/purepoint-macos/x.swift", "crates/pu-core/src/lib.rs"]
@@ -181,7 +128,7 @@ class RoutingTests(unittest.TestCase):
             with self.subTest(component=name):
                 self.assertEqual(draft[name], "false")
         self.assertEqual(ready["macos"], "true")
-        self.assertEqual(draft["mobile"], "true")
+        self.assertEqual(draft["rust"], "true")
 
     def test_leaving_draft_starts_a_run(self):
         self.assertIn("ready_for_review", WORKFLOW.read_text().split("pull_request:", 1)[1].split("\n  schedule:", 1)[0])
@@ -190,7 +137,7 @@ class RoutingTests(unittest.TestCase):
         workflow = WORKFLOW.read_text()
         for job, component in CHECKS:
             body = workflow.split(f"\n  {job}:\n", 1)[1].split("\n  # ", 1)[0].split("\n\n  ", 1)[0]
-            on_macos = "macos-26" in body or "runtime_targets" in body or "release-proof.yml" in body or "runtime-package" in body
+            on_macos = "macos-26" in body or "release-proof.yml" in body
             with self.subTest(job=job):
                 self.assertEqual(on_macos, component in MACOS_RUNNER_COMPONENTS)
 
@@ -201,14 +148,14 @@ class RoutingTests(unittest.TestCase):
             git("init", "-q")
             git("config", "user.name", "CI Test")
             git("config", "user.email", "ci@example.invalid")
-            original = os.path.join(folder, "apps", "purepoint-mobile", "source.txt")
+            original = os.path.join(folder, "crates", "pu-core", "source.txt")
             os.makedirs(os.path.dirname(original))
             with open(original, "w") as file:
                 file.write("move between components")
             git("add", ".")
             git("commit", "-qm", "base")
             base = git("rev-parse", "HEAD")
-            git("mv", "apps/purepoint-mobile/source.txt", "README.md")
+            git("mv", "crates/pu-core/source.txt", "README.md")
             git("commit", "-qm", "rename")
             head = git("rev-parse", "HEAD")
             original_run = subprocess.check_output
@@ -218,7 +165,7 @@ class RoutingTests(unittest.TestCase):
                     {"before": base, "after": head},
                     {"before": "0" * 40, "after": base},
                 ):
-                    self.assertTrue(components(changed_paths(event))["mobile"])
+                    self.assertTrue(components(changed_paths(event))["rust"])
 
 
 class WorkflowTests(unittest.TestCase):
@@ -267,8 +214,7 @@ class GateTests(unittest.TestCase):
 
     def test_every_routed_job_is_gated(self):
         self.assertEqual({job for job, _ in CHECKS}, {
-            "macos", "ipad", "release-archive", "mobile-bridge", "mobile-swift",
-            "runtime-package", "runtime-universal", "runtime-rust", "runtime-linux",
+            "macos", "ipad", "release-archive", "mobile-swift", "rust-tests",
         })
 
     def test_only_unaffected_jobs_may_skip(self):
@@ -284,8 +230,8 @@ class GateTests(unittest.TestCase):
                         require_checks(results)
 
     def test_unrequired_job_cannot_run_unexpectedly(self):
-        results = self.results("mobile")
-        results["runtime-package"]["result"] = "success"
+        results = self.results("rust")
+        results["mobile-swift"]["result"] = "success"
         with self.assertRaises(ValueError):
             require_checks(results)
 
@@ -323,7 +269,7 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 require_checks(results)
         results = self.results()
-        del results["changes"]["outputs"]["mobile"]
+        del results["changes"]["outputs"]["rust"]
         with self.assertRaises(ValueError):
             require_checks(results)
 

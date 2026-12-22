@@ -100,14 +100,6 @@ pub const OP_MACHINE_HOME: &str = "machine_home";
 /// `push_register`: `PushRegister` and `PushUnregister` of this client's
 /// notification token on the target.
 pub const OP_PUSH_REGISTER: &str = "push_register";
-/// `point_guard`: this computer's Point Guard chat, served by its bridge (no
-/// daemon request names it; the bridge asks with `CheckGrant`). Reading
-/// needs it and View; sending needs it with Control and `create_worktree`,
-/// since Point Guard holds a shell and the `pu` CLI. A group operation:
-/// Point Guard acts as this computer's owner across every project, so the
-/// bridge asks for each of those on no project, and a grant limited to
-/// projects never opens the chat.
-pub const OP_POINT_GUARD: &str = "point_guard";
 /// `mesh_join`: an admin claiming and deciding a device join another
 /// computer holds (`MeshJoinClaim`, `MeshJoinDeliver`; Rev 2.8.5 ruling
 /// 23). In no preset: admins hold every grant.
@@ -127,7 +119,6 @@ pub const GROUP_OPS: &[&str] = &[
     OP_DAEMON_RESTART,
     OP_DAEMON_UPDATE,
     OP_WAKE,
-    OP_POINT_GUARD,
 ];
 
 /// The presets an admin grants from Devices (C42): each expands into named
@@ -159,9 +150,6 @@ pub mod presets {
         "fs_read",
         // Watch a browser tab; driving it is `browser` (Control).
         "browser_attach",
-        // Read this computer's Point Guard chat (a device, through its
-        // bridge); sending needs Manage's `create_worktree` too.
-        super::OP_POINT_GUARD,
     ];
     /// View, plus driving agents and terminals.
     pub const CONTROL: &[&str] = &[

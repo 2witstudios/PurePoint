@@ -23,8 +23,7 @@
       "fs_list",
       "fs_stat",
       "fs_read",
-      "browser_attach",
-      "point_guard"
+      "browser_attach"
     ],
     "control": [
       "status",
@@ -49,7 +48,6 @@
       "fs_stat",
       "fs_read",
       "browser_attach",
-      "point_guard",
       "input",
       "resize",
       "claim_size",
@@ -100,7 +98,6 @@
       "fs_stat",
       "fs_read",
       "browser_attach",
-      "point_guard",
       "input",
       "resize",
       "claim_size",
@@ -152,8 +149,7 @@
     "mesh_join",
     "daemon_restart",
     "daemon_update",
-    "wake",
-    "point_guard"
+    "wake"
   ],
   "actions": [
     {
@@ -2127,7 +2123,6 @@
               "fs_stat",
               "fs_read",
               "browser_attach",
-              "point_guard",
               "input",
               "resize",
               "claim_size",
@@ -2195,8 +2190,7 @@
               "fs_list",
               "fs_stat",
               "fs_read",
-              "browser_attach",
-              "point_guard"
+              "browser_attach"
             ],
             "projects": null,
             "expires_at": null
@@ -2288,7 +2282,7 @@
           "grant": {
             "from": "m-laptop",
             "to": "m-studio",
-            "ops": ["point_guard", "projects", "machine_home", "push_register"],
+            "ops": ["projects", "machine_home", "push_register"],
             "projects": null,
             "expires_at": null
           }
@@ -2296,7 +2290,7 @@
       ]
     },
     {
-      "name": "View for one project: its one group op, point_guard, is granted unscoped (ruling 11)",
+      "name": "View for one project: no group op, so one grant (ruling 11)",
       "preset": "view",
       "from": "m-laptop",
       "to": "m-studio",
@@ -2334,16 +2328,6 @@
             "projects": ["p-aaaaaaaaaaaaaaaa"],
             "expires_at": null
           }
-        },
-        {
-          "type": "mesh_grant",
-          "grant": {
-            "from": "m-laptop",
-            "to": "m-studio",
-            "ops": ["point_guard"],
-            "projects": null,
-            "expires_at": null
-          }
         }
       ]
     }
@@ -2376,7 +2360,6 @@
           "fs_stat",
           "fs_read",
           "browser_attach",
-          "point_guard",
           "input",
           "resize",
           "claim_size",
@@ -2479,7 +2462,7 @@
       {
         "from": "m-laptop",
         "to": "m-studio",
-        "ops": ["point_guard", "projects", "machine_home", "push_register"],
+        "ops": ["projects", "machine_home", "push_register"],
         "projects": null,
         "expires_at": 1900000000
       },
@@ -2553,7 +2536,6 @@
           "fs_stat",
           "fs_read",
           "browser_attach",
-          "point_guard",
           "input",
           "resize",
           "claim_size",
@@ -2768,7 +2750,6 @@
                 "fs_stat",
                 "fs_read",
                 "browser_attach",
-                "point_guard",
                 "input",
                 "resize",
                 "claim_size",
@@ -2883,7 +2864,7 @@
         },
         {
           "to": "Studio",
-          "label": "point_guard, projects, machine_home, push_register",
+          "label": "projects, machine_home, push_register",
           "projects": null,
           "expiresAt": 1900000000,
           "ungrant": {
@@ -2894,7 +2875,6 @@
               "from": "m-laptop",
               "to": "m-studio",
               "ops": [
-                "point_guard",
                 "projects",
                 "machine_home",
                 "push_register"
@@ -3005,7 +2985,6 @@
                 "fs_stat",
                 "fs_read",
                 "browser_attach",
-                "point_guard",
                 "input",
                 "resize",
                 "claim_size",

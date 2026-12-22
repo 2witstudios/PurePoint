@@ -2,7 +2,7 @@
 #![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
 
 /// The version this build was released as: the tag when the release sets
-/// `PU_RELEASE_VERSION`, else the crate version (as `pu phone` records it).
+/// `PU_RELEASE_VERSION`, else the crate version.
 pub const VERSION: &str = match option_env!("PU_RELEASE_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),

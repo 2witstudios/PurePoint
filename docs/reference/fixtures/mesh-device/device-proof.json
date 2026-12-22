@@ -53,7 +53,7 @@
     {
       "exporter_b64": "hn06UH8U+YOQm8ypKwRQtVdmqkjUOMxgv+4SMp6/aw==",
       "name": "31-byte exporter",
-      "why": "an RFC 8446 exporter for pu-device/1 is 32 bytes"
+      "why": "an RFC 8446 exporter for a device session is 32 bytes"
     }
   ],
   "root_cert_der_b64": "MIIBfTCCASOgAwIBAgIQT6saPXwG6qFfibYUpnU/qzAKBggqhkjOPQQDAjAdMRswGQYDVQQDDBJ4LWpnY2RwMnpudm5hbXl2ZWowHhcNMjYxMjE2MDExNjA1WhcNNDYxMjE2MDEyNjA1WjAdMRswGQYDVQQDDBJ4LWpnY2RwMnpudm5hbXl2ZWowWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARPgT5j1MKPlvn3qEvf1cuqC9ahIexplPUBl2k1WZm5m7FwO9kf+nk5m/Sx0j03thlnmECBEI4Az3hysfffNI97o0UwQzAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFEmEN+stq0DMVIn8OOnfFiLRno3rMBIGA1UdEwEB/wQIMAYBAf8CAQAwCgYIKoZIzj0EAwIDSAAwRQIgT0ofZWhAPISX9BPV5jh6V7AUsjVrCdelRpEZVs2jn+0CIQCr2I4KWeGJT3ioHSSnfZaozhG28bXBAVipkVGxCQRlsw==",

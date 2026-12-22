@@ -20,20 +20,13 @@ identity=$2
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 
 flags=(--force --sign "$identity" --options runtime)
-runtime_flags=()
 if [ "$identity" != "-" ]; then
   flags+=(--timestamp)
-  runtime_flags+=(--timestamp)
 fi
 sign() { /usr/bin/codesign "${flags[@]}" "$@"; }
 
-# Point Guard runtime: native modules under Resources/PointGuard and the
-# executables in Contents/Helpers (Node gets its allow-jit entitlement).
-python3 "$repo/apps/purepoint-mobile/runtime/sign-runtime.py" \
-  --app "$app" --identity "$identity" ${runtime_flags[@]+"${runtime_flags[@]}"}
-
 # Rust binaries the Xcode build phase places next to the app executable.
-for name in pu-engine pu pu-point-guard-lock; do
+for name in pu-engine pu; do
   sign "$app/Contents/MacOS/$name"
 done
 
@@ -57,7 +50,7 @@ sign --entitlements "$repo/apps/purepoint-macos/purepoint-macos/PurePoint.entitl
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
 
 # --verify --deep does not look at Mach-O files outside the standard nested
-# code locations (e.g. Node native modules in Resources), so check each one.
+# code locations (e.g. in Resources), so check each one.
 macho_files() {
   python3 - "$app" <<'PY'
 import os, sys

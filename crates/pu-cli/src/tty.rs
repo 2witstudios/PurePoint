@@ -107,7 +107,12 @@ mod tests {
 
     #[test]
     fn given_payload_should_render_scannable_sized_black_on_white_qr() {
-        let payload = r#"{"type":"pi-mobile-pairing","version":1,"endpoint":"wss://100.101.102.103:8787/v1","hostId":"6f1c2c1e-4a5b-4c6d-8e9f-0a1b2c3d4e5f","certificateSHA256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","enrollmentToken":"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCd","expiresAt":1790000000000}"#;
+        let payload = concat!(
+            r#"{"type":"mesh-device-invite","version":1,"mesh":"m-0123456789abcdef","via":"6f1c2c1e4a5b4c6d","#,
+            r#""addresses":["100.101.102.103:41114","192.168.100.200:41114"],"#,
+            r#""root":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
+            r#""secret":"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCd","expires_at":1790000000}"#
+        );
         let (text, size) = render_qr(payload).unwrap();
         assert!(size <= 80, "fits an 80-column terminal: {size}");
         let lines: Vec<&str> = text.lines().collect();
