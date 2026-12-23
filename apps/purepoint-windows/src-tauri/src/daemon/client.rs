@@ -64,6 +64,7 @@ pub fn timeout_for(request: &Request) -> Duration {
             Request::Spawn {
                 prompt, plan_mode, ..
             } if *plan_mode || !prompt.trim().is_empty() => DELIVERY_TIMEOUT,
+            Request::NestedWorktree { request, .. } => return timeout_for(request),
             _ => REQUEST_TIMEOUT,
         }
 }

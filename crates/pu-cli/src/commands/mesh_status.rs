@@ -455,8 +455,15 @@ fn find_checkouts(rows: &mut [Row], here: &Path) {
             .find(|p| p.identity.project_id.as_deref() == Some(project.as_str()));
         row.checkout = match found {
             Some(found) => Checkout::At(found.project_root.clone()),
-            // A project it couldn't read might be this one.
-            None if report.complete => Checkout::Missing,
+            // A project it couldn't read or identify might be this one.
+            None if report.complete
+                && report
+                    .projects
+                    .iter()
+                    .all(|p| p.identity.project_id.is_some()) =>
+            {
+                Checkout::Missing
+            }
             None => Checkout::Unknown,
         };
     }

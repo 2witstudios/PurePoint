@@ -22,9 +22,12 @@ pub async fn run(
     timeout: Option<u64>,
     json: bool,
 ) -> Result<i32, CliError> {
+    let started = tokio::time::Instant::now();
     match conversation::wait(socket, agent_id, timeout, json).await {
         Err(refusal) if refused_as_terminal(&refusal) => {
-            wait_command(socket, agent_id, timeout, json, refusal).await
+            let left = timeout
+                .map(|seconds| Duration::from_secs(seconds).saturating_sub(started.elapsed()));
+            wait_command(socket, agent_id, left, json, refusal).await
         }
         outcome => outcome,
     }
@@ -73,7 +76,7 @@ fn own_exit_code(code: i32) -> i32 {
 async fn wait_command(
     socket: &Path,
     agent_id: &str,
-    timeout: Option<u64>,
+    timeout: Option<Duration>,
     json: bool,
     refusal: CliError,
 ) -> Result<i32, CliError> {
@@ -128,7 +131,7 @@ async fn wait_command(
         }
     };
     let end = match timeout {
-        Some(seconds) => match tokio::time::timeout(Duration::from_secs(seconds), settled).await {
+        Some(left) => match tokio::time::timeout(left, settled).await {
             Ok(end) => Some(end?),
             Err(_) => None,
         },

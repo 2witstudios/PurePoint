@@ -80,6 +80,8 @@ fn registered_worktrees(project: &Path, home: &Path) -> Vec<PathBuf> {
                 .values()
                 .map(|worktree| PathBuf::from(&worktree.path))
                 .filter(|path| path.parent() == Some(home))
+                // Never through a link, which could lead to a checkout.
+                .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
                 .collect()
         })
         .unwrap_or_default()

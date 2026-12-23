@@ -38,14 +38,22 @@ fn update(config: &Path, reload: &dyn Fn() -> bool) -> std::io::Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     }
-    let Some(updated) = surviving_oom(&std::fs::read_to_string(&file)?) else {
+    let installed = std::fs::read_to_string(&file)?;
+    let Some(updated) = surviving_oom(&installed) else {
         return Ok(false);
     };
-    let staged = file.with_extension("service.new");
-    std::fs::write(&staged, updated)?;
-    std::fs::rename(&staged, &file)?;
+    let replace = |content: &str| {
+        let staged = file.with_extension("service.new");
+        // Copied first, so it is never more readable than the original.
+        std::fs::copy(&file, &staged)?;
+        std::fs::write(&staged, content)?;
+        std::fs::rename(&staged, &file)
+    };
+    replace(&updated)?;
     if !reload() {
-        tracing::warn!("systemd will read the updated PurePoint service at its next start");
+        // As it was, so the next start tries again.
+        replace(&installed)?;
+        return Err(std::io::Error::other("systemd did not reload it"));
     }
     Ok(true)
 }
@@ -113,6 +121,25 @@ mod tests {
             std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
             1
         );
+    }
+
+    #[test]
+    fn given_a_reload_that_fails_should_leave_the_service_for_the_next_start() {
+        let (config, file) = installed(OLD);
+        assert!(update(config.path(), &|| false).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), OLD);
+        assert!(update(config.path(), &|| true).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_private_service_file_should_keep_it_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (config, file) = installed(OLD);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(update(config.path(), &|| true).unwrap());
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

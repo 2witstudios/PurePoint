@@ -164,6 +164,8 @@ fn find_next_builds(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
         if name == ".next" {
             found.push(entry.path());
         } else if depth > 0
+            // Another repository: this worktree's git can't speak for it.
+            && std::fs::symlink_metadata(entry.path().join(".git")).is_err()
             && name != "node_modules"
             && name != "target"
             && !name.to_string_lossy().starts_with('.')
@@ -619,7 +621,7 @@ mod tests {
 
     #[cfg(unix)]
     fn git(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git")
+        let ok = crate::test_isolation::git()
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)
             .current_dir(dir)
@@ -648,6 +650,18 @@ mod tests {
         let not_ignored = next_app(worktree, "site");
         let tracked = next_app(worktree, "apps/kept");
         let dependency = next_app(worktree, "node_modules/x");
+        let nested = next_app(worktree, "apps/nested");
+        git(&worktree.join("apps/nested"), &["init", "-q"]);
+        if processes().is_none() {
+            // No `lsof` here: nothing can be told to be unused.
+            let kept = remove_idle_next_caches(
+                &[worktree.to_path_buf()],
+                later(HOUR),
+                LOW_DISK_IDLE_AFTER,
+            );
+            assert!(kept.is_empty() && ignored.exists());
+            return;
+        }
         git(
             worktree,
             &["add", "-f", "apps/kept/.next/cache/webpack/0.pack"],
@@ -666,7 +680,7 @@ mod tests {
         let removed = remove_idle_next_caches(&worktrees, later(HOUR), LOW_DISK_IDLE_AFTER);
         assert_eq!(removed, vec![ignored.clone()]);
         assert!(!ignored.exists() && ignored.parent().unwrap().exists());
-        assert!(not_ignored.exists() && tracked.exists() && dependency.exists());
+        assert!(not_ignored.exists() && tracked.exists() && dependency.exists() && nested.exists());
     }
 
     #[test]

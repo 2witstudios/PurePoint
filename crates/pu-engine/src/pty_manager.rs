@@ -1154,7 +1154,13 @@ mod tests {
             async move {
                 let mut handle = host.spawn(config).await.unwrap();
                 handle.exit_rx.wait_for(Option::is_some).await.unwrap();
-                let output = String::from_utf8(handle.output_buffer.read_all()).unwrap();
+                // The exit can be known before the last output is read.
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let mut output = String::new();
+                while !output.ends_with('\n') && std::time::Instant::now() < deadline {
+                    output = String::from_utf8(handle.output_buffer.read_all()).unwrap();
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
                 output.trim().parse::<i32>().expect(&output)
             }
         };

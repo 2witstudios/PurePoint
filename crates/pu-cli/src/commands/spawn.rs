@@ -433,11 +433,15 @@ async fn clone_there(
             code,
             message,
             detail,
-        } => Err(CliError::DaemonError {
-            code,
-            message: format!("could not clone this project on {name}: {message}"),
-            detail,
-        }),
+        } => {
+            let refused = Response::Error {
+                code,
+                message: format!("could not clone this project on {name}: {message}"),
+                detail,
+            };
+            output::check_response(refused, json)?;
+            Err(CliError::Other("the clone failed".into()))
+        }
         other => Err(CliError::Other(format!(
             "unexpected reply to clone_project: {other:?}"
         ))),

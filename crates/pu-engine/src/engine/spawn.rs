@@ -703,7 +703,7 @@ impl Engine {
             name.unwrap_or_else(pu_core::id::root_agent_name)
         };
         // Normalize empty command to None
-        let terminal_command = terminal_command.filter(|c| !c.is_empty());
+        let terminal_command = terminal_command.filter(|c| !c.trim().is_empty());
 
         // Plan mode is asked for in the prompt, so it needs a prompt-driven agent.
         // Reject early for terminal agents or terminal_command spawns where the

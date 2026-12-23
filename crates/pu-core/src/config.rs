@@ -373,8 +373,12 @@ pub fn move_agents_to_local_config(project_root: &Path) -> Result<bool, PuError>
     }
     // The copy first: stopped in between, both files say the same.
     write_atomically(&local, &serde_yaml_ng::to_string(&agents)?)?;
-    write_atomically(&shared, &without_agents(&content)?)?;
-    Ok(true)
+    let rest = without_agents(&content).and_then(|rest| write_atomically(&shared, &rest));
+    if rest.is_err() {
+        // As it was, so the next opening tries again.
+        let _ = std::fs::remove_file(&local);
+    }
+    rest.map(|()| true)
 }
 
 /// `content` less its top-level `agents`, with the rest as written, comments
@@ -424,8 +428,9 @@ pub fn missing_env(
         files.iter().flat_map(|file| file.lines()).any(|line| {
             let line = line.trim();
             let line = line.strip_prefix("export ").unwrap_or(line);
-            line.split_once('=')
-                .is_some_and(|(key, value)| key.trim() == name && !value.trim().is_empty())
+            line.split_once('=').is_some_and(|(key, value)| {
+                key.trim() == name && !value.trim().trim_matches(['"', '\'']).is_empty()
+            })
         })
     };
     config
@@ -452,13 +457,19 @@ pub fn load_config_strict(project_root: &Path) -> Result<Config, PuError> {
     load_config_result(project_root)
 }
 
+/// The agents `config.yaml` itself names.
+fn shared_agents(project_root: &Path) -> Result<indexmap::IndexMap<String, AgentConfig>, PuError> {
+    let shared: Option<LocalConfig> = read_yaml(&paths::config_path(project_root))?;
+    Ok(shared.unwrap_or_default().agents)
+}
+
 fn load_config_result(project_root: &Path) -> Result<Config, PuError> {
     let shared: Option<Config> = read_yaml(&paths::config_path(project_root))?;
     let local: Option<LocalConfig> = read_yaml(&paths::local_config_path(project_root))?;
-    let mut config = shared.unwrap_or_else(|| Config {
-        agents: Default::default(),
-        ..Config::default()
-    });
+    let mut config = shared.unwrap_or_default();
+    // Only those the file names: the built-in ones it leaves out aren't the
+    // project's, and take this machine's command.
+    config.agents = shared_agents(project_root)?;
     config.agents.extend(local.unwrap_or_default().agents);
     for agent in config.agents.values_mut() {
         agent.project_command = non_blank(&std::mem::take(&mut agent.command));
@@ -498,12 +509,12 @@ pub fn update_agent_config(
     let lock = lock_config(project_root)?;
     let path = paths::local_config_path(project_root);
     // Neither file is merged with code defaults here.
-    let shared: Option<Config> = read_yaml(&paths::config_path(project_root))?;
+    let mut shared = shared_agents(project_root)?;
     let mut local: LocalConfig = read_yaml(&path)?.unwrap_or_default();
 
     if update.remove {
-        let was_local = local.agents.shift_remove(agent_name).is_some();
-        if !was_local && shared.is_some_and(|shared| shared.agents.contains_key(agent_name)) {
+        local.agents.shift_remove(agent_name);
+        if shared.contains_key(agent_name) {
             return Err(PuError::InvalidArgument(format!(
                 "{agent_name} is set in this project's .pu/config.yaml, which may be shared: remove it there"
             )));
@@ -515,7 +526,7 @@ pub fn update_agent_config(
             .entry(agent_name.to_string())
             .or_insert_with(|| {
                 shared
-                    .and_then(|mut shared| shared.agents.shift_remove(agent_name))
+                    .shift_remove(agent_name)
                     .unwrap_or_else(|| AgentConfig::named(agent_name))
             });
         if let Some(command) = update.command {
@@ -1264,6 +1275,8 @@ agents:
         assert_eq!(resolved(&after, "claude"), ["--yes"]);
         assert_eq!(after.default_agent, before.default_agent);
         assert_eq!(after.setup.as_deref(), Some("make deps"));
+        // Agents the project never named still take this machine's command.
+        assert_eq!(after.agents["codex"].project_command, None);
         // Agents shared on purpose afterwards stay shared, and removing one
         // here says so rather than doing nothing.
         std::fs::write(
@@ -1287,7 +1300,7 @@ agents:
         let project = project("env: [IN_FILE, EXPORTED, IN_LOGIN, EMPTY, ABSENT]\n");
         std::fs::write(
             project.path().join(".env"),
-            "IN_FILE=1\nexport EXPORTED=2\nEMPTY=\n#ABSENT=3\n",
+            "IN_FILE=1\nexport EXPORTED=2\nEMPTY=\"\"\n#ABSENT=3\n",
         )
         .unwrap();
         let config = load_config_strict(project.path()).unwrap();
