@@ -19,6 +19,7 @@ struct BrowserPaneView: View {
     /// The sign-in banner the person closed; it returns for another site.
     @State private var dismissedSignIn: String?
     private let startsBlank: Bool
+    @Environment(AppState.self) private var appState
 
     init(
         workspaceId: String, surfaceId: Int, client: DaemonClient, projectRoot: String, tabId: String?, url: String?,
@@ -78,7 +79,7 @@ struct BrowserPaneView: View {
         .onAppear {
             session.copy = { BrowserPaneView.copyToClipboard($0) }
             session.start()
-            if startsBlank { addressFocused = true }
+            if startsBlank, !appState.showSettings { addressFocused = true }
         }
         .onDisappear { session.stop() }
         .onChange(of: session.tab?.url) { _, url in

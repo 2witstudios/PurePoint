@@ -548,3 +548,15 @@ extension EnvironmentValues {
         set { self[AgentChatFocusComposerKey.self] = newValue }
     }
 }
+
+private struct AgentChatIsCoveredKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Something in front of the chat has the keyboard, so its composer must not take it.
+    var agentChatIsCovered: Bool {
+        get { self[AgentChatIsCoveredKey.self] }
+        set { self[AgentChatIsCoveredKey.self] = newValue }
+    }
+}

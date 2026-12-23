@@ -19,6 +19,7 @@ struct AgentChatComposerBox: View {
     let onFileDrop: (([ChatComposerFileDrop.Item]) -> Void)?
     var isFocused = false
     var maxTextHeight: CGFloat = 200
+    @Environment(\.agentChatIsCovered) private var isCovered
 
     private var draft: String { draftHandle.get() }
     private var draftBinding: Binding<String> { draftHandle.binding }
@@ -150,7 +151,8 @@ struct AgentChatComposerBox: View {
                 }
             }
             ChatComposerTextView(
-                text: draftBinding, isFocused: isFocused, completionOpen: menuOpen, maxHeight: maxTextHeight,
+                text: draftBinding, isFocused: isFocused, isCovered: isCovered, completionOpen: menuOpen,
+                maxHeight: maxTextHeight,
                 controller: controller,
                 onSend: send,
                 onTriggerChange: { trigger = $0 },
