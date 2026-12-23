@@ -642,7 +642,7 @@ final class MachineState: Identifiable {
     func removeAllProjects(keepingUnsaved: Bool) -> [RemoteLayoutSaver] {
         var savers: [RemoteLayoutSaver] = []
         if let home = homeWorkspace {
-            if keepingUnsaved {
+            if keepingUnsaved, hasUnsavedTabs(home) {
                 markUnavailable(home)
             } else {
                 if let saver = forget(home) { savers.append(saver) }

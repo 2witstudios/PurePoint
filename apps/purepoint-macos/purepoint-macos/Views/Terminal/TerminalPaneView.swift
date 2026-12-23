@@ -29,6 +29,9 @@ class TerminalPaneNSView: NSView {
     /// Live view of the agent. `agent` is a snapshot from creation, so its status
     /// is stale; set by `TerminalViewCache`.
     var agentPresence: () -> AgentAttachPresence = { .starting }
+    /// Whether something in front holds the keyboard (Settings), so this pane must not take it.
+    /// Set by `TerminalViewCache`.
+    var isCovered: () -> Bool = { false }
     /// Called when output arrives while this terminal is not on screen — a background tab.
     /// Set by `TerminalViewCache`.
     var onBackgroundOutput: (() -> Void)?
@@ -334,6 +337,7 @@ class TerminalPaneNSView: NSView {
     @discardableResult
     func focusTerminal() -> Bool {
         guard !InlineRenameFocus.isActive else { return noteFocus("renaming") }
+        guard !isCovered() else { return noteFocus("covered") }
         guard let tv = terminal?.terminalView else { return noteFocus("noterminal") }
         guard let window else { return noteFocus("nowindow") }
         guard window.makeFirstResponder(tv) else { return noteFocus("refused") }

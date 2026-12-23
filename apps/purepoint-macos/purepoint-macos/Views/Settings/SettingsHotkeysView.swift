@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Hotkeys' action in the page's bar.
+/// Hotkeys' action in the section's bar.
 struct ResetHotkeysButton: View {
     @Environment(KeyBindingState.self) private var keyBindingState
 

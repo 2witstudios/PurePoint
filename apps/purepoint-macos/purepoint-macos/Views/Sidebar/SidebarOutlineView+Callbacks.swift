@@ -26,6 +26,15 @@ extension SidebarOutlineView {
         vc.onShowMachinePalette = { machine in
             MachineHomeLauncher.show(machine: machine, appState: appState, settings: settingsState)
         }
+        vc.meshRoster = { appState.meshRoster }
+        vc.isChangingMesh = { appState.sidebarMachines.working }
+        vc.onRenameMachine = { member in
+            appState.sidebarMachines.sheet = .rename(member: member)
+        }
+        vc.onRemoveMachine = { member in
+            appState.sidebarMachines.confirmRemoval(
+                of: member, name: appState.meshRoster.name(of: member), appState: appState)
+        }
         #endif
         let hub = appState.agentsHubState
         vc.onShowCommandPalette = { project, sel, includeSwarms in

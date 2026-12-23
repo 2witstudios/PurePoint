@@ -38,6 +38,12 @@ extension SidebarOutlineViewController {
             // From an unreachable computer's checkout, agent or terminal row.
             guard let machine = machine(node.location?.machineId, for: node) else { return }
             if action == .connectMachine { machine.connect() } else { showConnectionLog(machine) }
+        #if os(macOS)
+        case (.renameMachine(let member), _):
+            onRenameMachine?(member)
+        case (.removeMachine(let member), _):
+            onRemoveMachine?(member)
+        #endif
         case (.renameWorkspace, .workspace):
             beginRename(node)
         case (.killWorkspace, .workspace(let workspace)):

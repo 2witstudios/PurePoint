@@ -29,6 +29,9 @@ import UIKit
 struct ChatComposerTextView {
     @Binding var text: String
     var isFocused: Bool = false
+    /// Something in front of the pane has the keyboard (Settings): the composer never takes it, and
+    /// an ask made meanwhile waits until that closes.
+    var isCovered = false
     var completionOpen: Bool = false
     var maxHeight: CGFloat = 200
     var controller: ChatComposerController? = nil
@@ -285,7 +288,7 @@ extension ChatComposerTextView: NSViewRepresentable {
         /// keyboard: Shift+Tab steps the mode, and typed text moves the keyboard to the composer
         /// and is delivered to it.
         private func typeAhead(_ event: NSEvent) -> NSEvent? {
-            guard let textView, let window = textView.window, event.window === window, window.isKeyWindow,
+            guard !parent.isCovered, let textView, let window = textView.window, event.window === window, window.isKeyWindow,
                 window.attachedSheet == nil, window.firstResponder !== textView,
                 !textView.isHiddenOrHasHiddenAncestor
             else { return event }
@@ -337,7 +340,7 @@ extension ChatComposerTextView: NSViewRepresentable {
 
         /// The ask stays open while the text view has no window to take focus in.
         private func takePaneFocus() {
-            guard let textView, let window = textView.window else { return }
+            guard !parent.isCovered, let textView, let window = textView.window else { return }
             if window.firstResponder === textView || window.makeFirstResponder(textView) {
                 focusState.keyboardFocusTaken()
             }
@@ -457,7 +460,8 @@ extension ChatComposerTextView: NSViewRepresentable {
         }
 
         func focus() {
-            guard let textView, let window = textView.window, window.firstResponder !== textView else { return }
+            guard !parent.isCovered, let textView, let window = textView.window, window.firstResponder !== textView
+            else { return }
             window.makeFirstResponder(textView)
         }
 
@@ -768,7 +772,7 @@ extension ChatComposerTextView: UIViewRepresentable {
 
         /// The ask stays open while the text view has no window to show the keyboard in.
         private func takePaneFocus() {
-            guard let textView, textView.window != nil else { return }
+            guard !parent.isCovered, let textView, textView.window != nil else { return }
             if textView.isFirstResponder || textView.becomeFirstResponder() {
                 focusState.keyboardFocusTaken()
             }
@@ -883,7 +887,7 @@ extension ChatComposerTextView: UIViewRepresentable {
         }
 
         func focus() {
-            guard let textView, textView.window != nil, !textView.isFirstResponder else { return }
+            guard !parent.isCovered, let textView, textView.window != nil, !textView.isFirstResponder else { return }
             textView.becomeFirstResponder()
         }
 

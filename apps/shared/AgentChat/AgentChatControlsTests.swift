@@ -842,6 +842,38 @@ final class ChatComposerFocusTests: XCTestCase {
     }
 }
 
+#if os(macOS)
+@MainActor
+final class ChatComposerCoveredTests: XCTestCase {
+    func testGivenSettingsInFrontShouldWaitForItToCloseBeforeTakingTheKeyboard() async {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 80), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+        window.contentView?.addSubview(textView)
+        let composer = ChatComposerTextView(text: .constant(""), isFocused: true, isCovered: true, onSend: {})
+        let coordinator = composer.makeCoordinator()
+        coordinator.textView = textView
+
+        // Its pane is shown and focused behind Settings.
+        coordinator.updatePaneFocus()
+        await nextMainTurn()
+        coordinator.focus()
+        XCTAssertFalse(window.firstResponder === textView, "Settings keeps the keyboard")
+
+        coordinator.parent.isCovered = false
+        coordinator.updatePaneFocus()
+        await nextMainTurn()
+        XCTAssertTrue(window.firstResponder === textView, "Settings closed, so the pane gets what it asked for")
+    }
+
+    /// Lets what the composer put on the main queue run.
+    private func nextMainTurn() async {
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
+}
+#endif
+
 final class AgentChatFileDropTests: XCTestCase {
     func testViewerPathRequiresTheReceivingHost() throws {
         let file = ChatComposerFilePath(absolutePath: "/work/résumé notes.txt", host: "machine:test")

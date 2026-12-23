@@ -65,6 +65,7 @@ struct purepoint_macosApp: App {
                     viewCache.agentLookup = { [weak appState] agentId in
                         appState?.agent(byId: agentId)
                     }
+                    viewCache.isCovered = { [weak appState] in appState?.showSettings ?? false }
                     viewCache.clientForAgent = { [weak appState] agentId in
                         appState?.client(forAgentId: agentId)
                     }
@@ -216,6 +217,7 @@ struct ChatChromeFixture {
         project.markWorktreesLoadedForTesting()
         appState.projects = [project]
         appState.activeProjectRoot = root.path
+        appState.unsavedRecoveryKey = ProcessInfo.processInfo.environment["PP_CHAT_CHROME_RECOVERY_KEY"]
         registry.reconcile(projectRoot: root.path, rootAgents: [], worktrees: [worktree])
         let workspaceId = registry.workspaceId(forAgent: agentId)
         DispatchQueue.main.async { appState.pendingSelectWorkspaceId = workspaceId }

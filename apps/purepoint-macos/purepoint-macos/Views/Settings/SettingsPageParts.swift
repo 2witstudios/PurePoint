@@ -6,14 +6,15 @@ import AppKit
 import UIKit
 #endif
 
-// What the Settings page is built from: the bar over each section, and the buttons, cards and rows
+// What Settings is built from: the bar over each section, and the buttons, cards and rows
 // Machines & devices uses.
 
-/// The bar over a section: its name, a few words, and its actions at the trailing edge.
+/// The bar over a section: its name, a few words, its actions, and the button that closes Settings.
 struct SettingsPageHeader<Actions: View>: View {
     let title: String
     var subtitle: String?
     @ViewBuilder var actions: Actions
+    @Environment(AppState.self) private var appState
 
     var body: some View {
         HStack(spacing: 12) {
@@ -24,8 +25,15 @@ struct SettingsPageHeader<Actions: View>: View {
             }
             Spacer(minLength: 0)
             actions
+            Button { appState.closeSettings() } label: {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(SettingsButtonStyle(square: true))
+            .help("Close")
+            .accessibilityLabel("Close Settings")
+            .accessibilityIdentifier("settings-close")
         }
-        .padding(.horizontal, 22)
+        .padding(.leading, 22).padding(.trailing, 14)
         .frame(height: 54)
         .overlay(alignment: .bottom) { SettingsLine() }
     }
@@ -37,7 +45,7 @@ extension SettingsPageHeader where Actions == EmptyView {
     }
 }
 
-/// A hairline between parts of the page.
+/// A hairline between parts of Settings.
 struct SettingsLine: View {
     var vertical = false
 
@@ -50,7 +58,7 @@ struct SettingsLine: View {
 
 // MARK: - Buttons
 
-/// The page's buttons: a filled one for the main action, a quiet one for the rest.
+/// Its buttons: a filled one for the main action, a quiet one for the rest.
 struct SettingsButtonStyle: ButtonStyle {
     enum Kind { case plain, primary, destructive }
     var kind = Kind.plain
@@ -268,7 +276,7 @@ extension MachinesPage.Tone {
 
 // MARK: - Sheets
 
-/// A dialog over the page: a title, its content, and its buttons along the bottom.
+/// A dialog over Settings or the workspace: a title, its content, and its buttons along the bottom.
 struct SettingsSheet<Content: View, Buttons: View>: View {
     let title: String
     var width: CGFloat = 440

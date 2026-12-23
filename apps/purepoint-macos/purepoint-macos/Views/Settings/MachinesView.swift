@@ -53,20 +53,7 @@ struct MachinesView: View {
             page.showUnsaved(key)
         }
         // One that arrived while another dialog was open is shown once that closes.
-        .sheet(item: $page.sheet, onDismiss: { page.showUnsaved(appState.unsavedRecoveryKey) }) { MachinesSheetView(sheet: $0, page: page) }
-        .confirmationDialog(
-            page.confirming?.title ?? "",
-            isPresented: Binding(get: { page.confirming != nil }, set: { if !$0 { page.confirming = nil } }),
-            presenting: page.confirming
-        ) { confirmation in
-            Button(confirmation.button, role: confirmation.isDestructive ? .destructive : nil) {
-                page.confirming = nil
-                page.run(confirmation.action)
-            }
-            Button("Cancel", role: .cancel) { page.confirming = nil }
-        } message: { confirmation in
-            Text(confirmation.message)
-        }
+        .modifier(MachinesDialogs(page: page) { page.showUnsaved(appState.unsavedRecoveryKey) })
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("machines-page")
     }
@@ -189,6 +176,12 @@ final class MachinesPageModel {
     /// Why the last action failed, until dismissed or another one runs.
     var failure: String?
     private(set) var working = false
+    /// Says why an action failed where there is no page to show `failure` on (the sidebar).
+    @ObservationIgnored private let report: ((String) -> Void)?
+
+    init(report: ((String) -> Void)? = nil) {
+        self.report = report
+    }
 
     func select(_ id: String) {
         selected = id
@@ -206,9 +199,38 @@ final class MachinesPageModel {
         working = true
         failure = nil
         Task {
-            failure = await action()
+            let failure = await action()
+            if let failure, let report { report(failure) } else { self.failure = failure }
             working = false
         }
+    }
+}
+
+/// `page`'s dialogs, and its question before an action: over Settings, or over the workspace for the
+/// sidebar's machine menus.
+struct MachinesDialogs: ViewModifier {
+    @Bindable var page: MachinesPageModel
+    var onDismiss: () -> Void = {}
+    @Environment(AppState.self) private var appState
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $page.sheet, onDismiss: onDismiss) {
+                MachinesSheetView(sheet: $0, page: page).environment(appState)
+            }
+            .confirmationDialog(
+                page.confirming?.title ?? "",
+                isPresented: Binding(get: { page.confirming != nil }, set: { if !$0 { page.confirming = nil } }),
+                presenting: page.confirming
+            ) { confirmation in
+                Button(confirmation.button, role: confirmation.isDestructive ? .destructive : nil) {
+                    page.confirming = nil
+                    page.run(confirmation.action)
+                }
+                Button("Cancel", role: .cancel) { page.confirming = nil }
+            } message: { confirmation in
+                Text(confirmation.message)
+            }
     }
 }
 

@@ -29,6 +29,13 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     var onShowMachinePalette: ((MachineState?) -> Void)?
     var onShowCommandPalette: ((ProjectState, SidebarSelection?, Bool) -> Void)?
 
+    /// The mesh a machine row's menu acts on, and whether a change to it is on its way.
+    var meshRoster: (() -> MeshRoster)?
+    var isChangingMesh: (() -> Bool)?
+    /// Callbacks for Rename… and Remove from mesh… on a machine row, by member ID.
+    var onRenameMachine: ((String) -> Void)?
+    var onRemoveMachine: ((String) -> Void)?
+
     /// Callback for killing every agent in a workspace: (project, workspaceId).
     var onKillWorkspace: ((ProjectState, String) -> Void)?
 
@@ -120,6 +127,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
         let contextMenu = NSMenu()
         contextMenu.delegate = self
+        // The entries say what is enabled; AppKit would enable every item this controller answers.
+        contextMenu.autoenablesItems = false
         outlineView.menu = contextMenu
         registerProjectDrag()
 
@@ -569,7 +578,9 @@ extension SidebarOutlineViewController: NSMenuDelegate {
         // A menu opened from the keyboard (or VoiceOver) has no clicked row: use the selection.
         let clickedRow = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
         guard clickedRow >= 0, let node = outlineView.item(atRow: clickedRow) as? SidebarNode else { return }
-        addItems(SidebarMenus.contextMenu(for: node), for: node, to: menu)
+        let entries = SidebarMenus.contextMenu(
+            for: node, roster: meshRoster?() ?? .none, meshBusy: isChangingMesh?() ?? false)
+        addItems(entries, for: node, to: menu)
     }
 
     static let workspaceNameLabelId = NSUserInterfaceItemIdentifier("workspaceNameLabel")

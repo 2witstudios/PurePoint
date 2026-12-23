@@ -10,6 +10,9 @@ enum SidebarMenuAction: Equatable {
     /// From an unreachable computer's rows: connect it again, or show why it can't be reached.
     case connectMachine
     case showConnectionLog
+    /// A machine row's actions on its mesh member, which this Mac's own daemon carries out.
+    case renameMachine(member: String)
+    case removeMachine(member: String)
     case renameWorkspace
     case killWorkspace
     case killWorktreeAgents
@@ -40,6 +43,9 @@ extension SidebarMenuAction {
         // Project order is this client's, by project ID (D-H18).
         case .connectMachine, .showConnectionLog, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
             false
+        // The mesh changes even while the machine is off.
+        case .renameMachine, .removeMachine:
+            false
         // It runs on the chosen computer's daemon, which is offered only while it answers.
         case .openAt:
             false
@@ -66,7 +72,8 @@ extension SidebarMenuAction {
         case .convertProject: .addProject
         case .publishProject: .publishProject
         case .openAt: .cloneProject
-        case .connectMachine, .showConnectionLog, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown:
+        case .connectMachine, .showConnectionLog, .retryLayout, .hideProject, .moveProjectUp, .moveProjectDown,
+            .renameMachine, .removeMachine:
             nil
         }
     }
@@ -74,17 +81,18 @@ extension SidebarMenuAction {
 
 @MainActor
 enum SidebarMenus {
-    /// A row's context menu, top to bottom. Empty for rows without one.
-    static func contextMenu(for node: SidebarNode) -> [SidebarMenuEntry] {
+    /// A row's context menu, top to bottom. Empty for rows without one. `roster` is the mesh this
+    /// device can change: the iPad has no daemon to do it with, so it passes none. `meshBusy` while
+    /// an earlier change is still on its way.
+    static func contextMenu(
+        for node: SidebarNode, roster: MeshRoster = .none, meshBusy: Bool = false
+    ) -> [SidebarMenuEntry] {
         let entries: [SidebarMenuEntry]
         switch node.kind {
         case .workspace(let workspace): entries = workspaceMenu(workspace)
         case .worktree(let worktree): entries = worktreeMenu(worktree)
         case .projectGroup(let group): return projectGroupMenu(group, shown: node.shownGroupIds)
-        case .computer(_, let location):
-            // A computer the user disconnected is one click from back (MESH-TREE.1).
-            guard location.health == .disconnected else { return [] }
-            return [.action("Connect \(location.name)", .connectMachine)]
+        case .computer(_, let location): return machineMenu(location, roster: roster, busy: meshBusy)
         case .addProjectPrompt, .section: return []
         }
         if let location = node.location, let reason = location.unreachableReason {
@@ -95,6 +103,23 @@ enum SidebarMenus {
         }
         let gated = meshGated(entries, project: node.owner)
         return node.owner?.isProvisional == true ? awaitingDaemon(gated) : gated
+    }
+
+    /// A machine row's menu. Renaming and removing are an admin's, and don't need the machine to
+    /// answer; this one is left from Settings › Machines & devices, not removed.
+    private static func machineMenu(_ location: CheckoutLocation, roster: MeshRoster, busy: Bool) -> [SidebarMenuEntry] {
+        var entries: [SidebarMenuEntry] = []
+        // A computer the user disconnected is one click from back (MESH-TREE.1).
+        if location.health == .disconnected { entries.append(.action("Connect \(location.name)", .connectMachine)) }
+        guard let member = roster.member(machineId: location.machineId) else { return entries }
+        let isEnabled = roster.isAdmin && !busy
+        let help = roster.isAdmin ? nil : MeshGrants.Text.notAdminMachine
+        entries.append(.action(MeshGrants.Text.rename, .renameMachine(member: member), isEnabled: isEnabled, help: help))
+        if !location.isLocal {
+            entries.append(.separator)
+            entries.append(.action(MeshGrants.Text.remove, .removeMachine(member: member), isEnabled: isEnabled, help: help))
+        }
+        return entries
     }
 
     /// `entries` with each action the mesh computer's effective grants don't allow greyed, saying

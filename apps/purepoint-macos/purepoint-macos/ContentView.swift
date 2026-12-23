@@ -140,13 +140,9 @@ struct ContentView: View {
             .frame(height: sidebarToggleBand)
             .padding(.leading, sidebarToggleLeadingInset)
         }
-        // Settings takes the workspace's place; the workspace stays as it was behind it.
-        .opacity(appState.showSettings ? 0 : 1)
         .allowsHitTesting(!appState.showSettings)
         .accessibilityHidden(appState.showSettings)
-        .overlay {
-            if appState.showSettings { SettingsView(topInset: sidebarToggleBand) }
-        }
+        .overlay { SettingsDialog() }
         #if os(macOS)
         // The configurator makes the content view span the title bar; this drops the inset that leaves.
         .ignoresSafeArea(.container, edges: .top)
@@ -240,6 +236,13 @@ struct ContentView: View {
             appState.pendingSelectProjectGroup = nil
             selection = groupSelection
         }
+        .onChange(of: appState.machines.map(\.id)) { _, _ in
+            // Nothing stays selected on a machine that left the mesh.
+            if let selection, appState.isOnRemovedMachine(selection) { self.selection = nil }
+        }
+        #if os(macOS)
+        .modifier(MachinesDialogs(page: appState.sidebarMachines))
+        #endif
         .sheet(item: Bindable(appState).publishProject) { model in
             PublishProjectSheet(model: model).environment(appState)
         }
@@ -321,18 +324,7 @@ struct ContentView: View {
     // MARK: - Hotkey Dispatch
 
     private func handleHotkeyAction(_ action: HotkeyAction) {
-        if appState.showSettings {
-            switch action {
-            // Close what is in front, never a tab behind it.
-            case .closeAgent:
-                appState.closeSettings()
-                return
-            case .focusSidebar, .focusContent:
-                appState.closeSettings()
-                if appState.showSettings { return }
-            default: break
-            }
-        }
+        if appState.settingsTakes(action) { return }
         switch action {
         case .focusSidebar:
             if SidebarWidth.visible(preference: preferredSidebarWidth, capacity: sidebarCapacity) == SidebarWidth.rail {

@@ -551,4 +551,58 @@ extension SidebarOutlineViewControllerTests {
         #expect(!controller.outlineView.isItemExpanded(controller.projectNodes[0].children[0]))
         #expect(controller.outlineView.isItemExpanded(controller.projectNodes[0].children[1]))
     }
+
+    // MARK: - A machine's menu
+
+    /// The menu AppKit shows for studio's row, and the controller it belongs to.
+    private func studioMenu(admin: Bool) throws -> (controller: SidebarOutlineViewController, menu: NSMenu) {
+        let (controller, _) = try makeSidebarController()
+        let studio = MachineState(
+            machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil,
+            snapshots: MachineCheckoutSnapshotStore(defaults: nil))
+        controller.meshRoster = {
+            MeshRoster(
+                thisMember: "m-me",
+                members: [
+                    .init(id: "m-me", kind: "computer", name: "zeta", admin: admin),
+                    .init(id: "m-studio", kind: "computer", name: "studio", admin: false),
+                ],
+                revoked: [])
+        }
+        controller.rebuildNodes(projects: [], machines: [studio], localName: "zeta")
+        let outline = controller.outlineView
+        let row = try #require((0..<outline.numberOfRows).first {
+            (outline.item(atRow: $0) as? SidebarNode)?.id == SidebarNode.computerID(studio.machine.id)
+        })
+        outline.selectRowIndexes([row], byExtendingSelection: false)
+        let menu = try #require(outline.menu)
+        // As AppKit does before it shows it.
+        controller.menuNeedsUpdate(menu)
+        menu.update()
+        return (controller, menu)
+    }
+
+    @Test func givenAnAdminAMachinesMenuShouldRenameAndRemoveItsMember() throws {
+        let (controller, menu) = try studioMenu(admin: true)
+        var chosen: [String] = []
+        controller.onRenameMachine = { chosen.append("rename \($0)") }
+        controller.onRemoveMachine = { chosen.append("remove \($0)") }
+        for title in ["Rename\u{2026}", "Remove from mesh\u{2026}"] {
+            let index = menu.indexOfItem(withTitle: title)
+            try #require(index >= 0)
+            #expect(menu.item(at: index)?.isEnabled == true)
+            menu.performActionForItem(at: index)
+        }
+        #expect(chosen == ["rename m-studio", "remove m-studio"])
+    }
+
+    @Test func givenNoAdminAMachinesMenuShouldStayDisabledOnceAppKitUpdatesIt() throws {
+        let (controller, menu) = try studioMenu(admin: false)
+        for title in ["Rename\u{2026}", "Remove from mesh\u{2026}"] {
+            let item = try #require(menu.item(withTitle: title))
+            #expect(!item.isEnabled)
+            #expect(item.toolTip == MeshGrants.Text.notAdminMachine)
+        }
+        withExtendedLifetime(controller) {}
+    }
 }

@@ -20,6 +20,8 @@ final class TerminalViewCache {
     @ObservationIgnored var clientForAgent: ((String) -> DaemonClient?)?
     /// Whether an agent cannot be reached now (its machine's daemon is unreachable).
     @ObservationIgnored var agentIsUnreachable: ((String) -> Bool)?
+    /// Whether something in front of the workspace holds the keyboard (Settings).
+    @ObservationIgnored var isCovered: (() -> Bool)?
     /// Terminals created off screen by a hover and not shown yet, capped (PERF-NAV-2).
     @ObservationIgnored private var prewarmed = TerminalPrewarmSet()
     /// Agents whose terminal printed output while it was off screen (a background tab),
@@ -58,6 +60,7 @@ final class TerminalViewCache {
         let agentId = agent.id
         if let client = clientForAgent?(agentId) { view.client = client }
         view.agentPresence = { [weak self] in self?.presence(agentId) ?? .unknown }
+        view.isCovered = { [weak self] in self?.isCovered?() ?? false }
         view.onBackgroundOutput = { [weak self] in self?.markUnseenOutput(agentId) }
         views[agent.id] = view
         return view

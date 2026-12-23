@@ -76,8 +76,77 @@ struct SidebarMenuModelTests {
             titles(SidebarMenus.contextMenu(for: group.children[0]))
                 == ["Kill All Agents (1)", "-", "Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
         #expect(titles(SidebarMenus.contextMenu(for: group.children[0].children[0])) == ["Rename\u{2026}", "-", "Kill Agent"])
-        // A connected computer's row has no menu: its own actions live in Settings › Machines & devices.
+        // A connected machine's row has no menu without a mesh this device can change.
         #expect(SidebarMenus.contextMenu(for: try #require(nodes.computerRows.first)).isEmpty)
+    }
+
+    /// The menu of studio's row, or this machine's, for a mesh of both.
+    private func machineMenu(
+        _ state: MachineConnectionState = .connected(.running), ofThisMachine: Bool = false, admin: Bool = true,
+        inMesh: Bool = true, revoked: Set<String> = [], busy: Bool = false
+    ) throws -> [SidebarMenuEntry] {
+        let studio = MachineState(
+            machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil,
+            snapshots: MachineCheckoutSnapshotStore(defaults: nil))
+        studio.setStateForTesting(state)
+        let rows = SidebarTree.build(
+            projects: [], machines: [studio], workspacesByProject: [:], localName: "zeta"
+        ).computerRows
+        try #require(rows.count == 2)
+        let roster = MeshRoster(
+            thisMember: "m-me",
+            members: [
+                .init(id: "m-me", kind: "computer", name: "zeta", admin: admin),
+                .init(id: "m-studio", kind: "computer", name: "studio", admin: false),
+            ],
+            revoked: revoked)
+        return SidebarMenus.contextMenu(
+            for: rows[ofThisMachine ? 0 : 1], roster: inMesh ? roster : .none, meshBusy: busy)
+    }
+
+    @Test func givenAnAdminShouldRenameAndRemoveAnotherMachineWhateverItsState() throws {
+        let entries: [SidebarMenuEntry] = [
+            .action("Rename\u{2026}", .renameMachine(member: "m-studio")), .separator,
+            .action("Remove from mesh\u{2026}", .removeMachine(member: "m-studio")),
+        ]
+        #expect(try machineMenu() == entries)
+        #expect(try machineMenu(.offline("Connection refused")) == entries)
+        #expect(try machineMenu(.connecting) == entries)
+        // One the user disconnected keeps Connect, first.
+        #expect(try machineMenu(.disconnected) == [.action("Connect studio", .connectMachine)] + entries)
+    }
+
+    @Test func givenThisMachineShouldOfferOnlyItsRename() throws {
+        #expect(try machineMenu(ofThisMachine: true) == [.action("Rename\u{2026}", .renameMachine(member: "m-me"))])
+    }
+
+    @Test func givenAMemberThatIsNoAdminShouldDisableBothAndSayWhy() throws {
+        let why =
+            "Only a mesh admin can rename or remove machines. You can make this Mac an admin in Settings › Machines & devices."
+        let entries: [SidebarMenuEntry] = [
+            .action("Rename\u{2026}", .renameMachine(member: "m-studio"), isEnabled: false, help: why), .separator,
+            .action("Remove from mesh\u{2026}", .removeMachine(member: "m-studio"), isEnabled: false, help: why),
+        ]
+        #expect(try machineMenu(admin: false) == entries)
+        #expect(try machineMenu(ofThisMachine: true, admin: false)
+            == [.action("Rename\u{2026}", .renameMachine(member: "m-me"), isEnabled: false, help: why)])
+        // Connecting is this device's own business.
+        #expect(try machineMenu(.disconnected, admin: false).first == .action("Connect studio", .connectMachine))
+    }
+
+    @Test func givenNoMeshOrAMachineNoLongerInItShouldOfferNeither() throws {
+        #expect(try machineMenu(inMesh: false).isEmpty)
+        #expect(try machineMenu(ofThisMachine: true, inMesh: false).isEmpty)
+        #expect(try machineMenu(.disconnected, inMesh: false) == [.action("Connect studio", .connectMachine)])
+        #expect(try machineMenu(revoked: ["m-studio"]).isEmpty)
+    }
+
+    @Test func givenAChangeOnItsWayShouldDisableBothUntilItIsDone() throws {
+        let entries: [SidebarMenuEntry] = [
+            .action("Rename\u{2026}", .renameMachine(member: "m-studio"), isEnabled: false), .separator,
+            .action("Remove from mesh\u{2026}", .removeMachine(member: "m-studio"), isEnabled: false),
+        ]
+        #expect(try machineMenu(busy: true) == entries)
     }
 
     @Test func givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions() {

@@ -454,5 +454,75 @@ struct MachinesPageTests {
         #expect(sent().count == 1)
         #expect(page.sheet?.id == "remove-m-studio")
     }
+
+    // MARK: - The sidebar's machine menus
+
+    @Test func givenAnAdminMachineRemovedFromTheSidebarShouldAskForTheRecoveryKey() async throws {
+        let app = app()
+        let page = app.sidebarMachines
+        let sent = record(app, reply: #"{"type":"error","code":"RECOVERY_KEY_NEEDED","message":"m"}"#)
+        page.confirmRemoval(of: "m-studio", name: "studio", appState: app)
+        #expect(sent().isEmpty, "nothing goes before it is confirmed")
+        page.run(try #require(page.confirming).action)
+        while page.working { await Task.yield() }
+        #expect(sent().map { $0["type"] as? String } == ["mesh_revoke"])
+        #expect(page.sheet?.id == "remove-m-studio")
+        #expect(app.toast == nil, "being asked for the key is no failure")
+    }
+
+    @Test func givenARemovalFromTheSidebarThatFailedShouldSayWhyInTheToast() async throws {
+        let app = app()
+        let page = app.sidebarMachines
+        _ = record(app, reply: #"{"type":"error","code":"MESH","message":"The disk is full."}"#)
+        page.confirmRemoval(of: "m-studio", name: "studio", appState: app)
+        page.run(try #require(page.confirming).action)
+        while page.working { await Task.yield() }
+        #expect(app.toast?.text == "The disk is full.")
+        #expect(page.sheet == nil && page.failure == nil)
+    }
+
+    @Test func givenAMachineRemovedShouldKnowWhichSelectionsWentWithIt() {
+        let app = app()
+        let studio = MachineState(
+            machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil,
+            snapshots: MachineCheckoutSnapshotStore(defaults: nil))
+        let checkout = ProjectKey(machineId: studio.machine.id, root: "/srv/pp").id
+        let onStudio: [SidebarSelection] = [
+            .environment(studio.machine.id), .project(checkout), .projectGroup("p-pp", checkout: checkout),
+            .worktree("wt-1", projectId: checkout),
+        ]
+        app.machines = [studio]
+        #expect(onStudio.allSatisfy { !app.isOnRemovedMachine($0) })
+        app.machines = []
+        #expect(onStudio.allSatisfy { app.isOnRemovedMachine($0) })
+        // This machine's own rows stay.
+        #expect(!app.isOnRemovedMachine(.environment(nil)))
+        #expect(!app.isOnRemovedMachine(.project("/Users/me/pp")))
+    }
+
+    // MARK: - Closing Settings
+
+    @Test func givenAnOpenSettingsShortcutsShouldCloseItAndNothingBehindIt() {
+        let app = app()
+        #expect(!app.settingsTakes(.closeAgent), "with Settings closed, Close Tab is the workspace's")
+        app.openSettings()
+        #expect(app.settingsTakes(.closeAgent))
+        #expect(!app.showSettings)
+        for focus in [HotkeyAction.focusSidebar, .focusContent] {
+            app.openSettings()
+            #expect(!app.settingsTakes(focus), "Settings closes and the focus moves")
+            #expect(!app.showSettings)
+        }
+    }
+
+    @Test func givenAnUnsavedRecoveryKeyNoShortcutShouldCloseSettings() {
+        let app = app()
+        app.openSettings()
+        app.unsavedRecoveryKey = "PAPER"
+        for action in [HotkeyAction.closeAgent, .focusSidebar, .focusContent] {
+            #expect(app.settingsTakes(action), "\(action) goes no further")
+            #expect(app.showSettings, "\(action)")
+        }
+    }
 }
 #endif

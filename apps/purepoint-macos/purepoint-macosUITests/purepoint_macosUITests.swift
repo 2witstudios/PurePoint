@@ -44,9 +44,34 @@ final class purepoint_macosUITests: XCTestCase {
         try exerciseChatChrome(active: true)
     }
 
-    /// Settings is a page in the main window: it takes the workspace's place, and gives it back.
+    /// Opens Settings; returns its close button.
     @MainActor
-    func testSettingsIsAPageWithEachSectionAndAWayBack() throws {
+    private func openSettings(_ app: XCUIApplication) -> XCUIElement {
+        app.typeKey(",", modifierFlags: .command)
+        let close = app.buttons["settings-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        return close
+    }
+
+    /// Every way a person can close an open Settings.
+    @MainActor
+    private func waysToCloseSettings(_ app: XCUIApplication) -> [(name: String, go: @MainActor () -> Void)] {
+        [
+            ("close button", { app.buttons["settings-close"].click() }),
+            ("Escape", { app.typeKey(.escape, modifierFlags: []) }),
+            ("Command-W", { app.typeKey("w", modifierFlags: .command) }),
+            // The dialog keeps 24 points clear on each side.
+            ("click outside", {
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+                    .withOffset(CGVector(dx: 12, dy: 0)).click()
+            }),
+        ]
+    }
+
+    /// Settings is a dialog over the workspace, with every section, and each way out gives the
+    /// workspace back.
+    @MainActor
+    func testSettingsIsADialogWithEachSectionAndWaysToCloseIt() throws {
         let app = XCUIApplication()
         app.launchEnvironment["PP_CHAT_CHROME_FIXTURE"] = UUID().uuidString
         app.launch()
@@ -54,25 +79,40 @@ final class purepoint_macosUITests: XCTestCase {
 
         let welcome = app.staticTexts["agent-chat-welcome-title"]
         XCTAssertTrue(welcome.waitForExistence(timeout: 12))
-        app.typeKey(",", modifierFlags: .command)
-
-        let back = app.buttons["settings-back"]
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let close = openSettings(app)
         for section in ["general", "devices", "agents", "hotkeys", "display", "about"] {
-            XCTAssertTrue(app.buttons["settings-section-\(section)"].exists, section)
+            let row = app.buttons["settings-section-\(section)"]
+            XCTAssertTrue(row.exists, section)
+            row.click()
+            XCTAssertTrue(close.waitForExistence(timeout: 5), "\(section) has the close button")
         }
         app.buttons["settings-section-devices"].click()
         XCTAssertTrue(app.descendants(matching: .any)["machines-page"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["settings-section-general"].click()
 
-        back.click()
-        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(welcome.exists)
+        for (index, way) in waysToCloseSettings(app).enumerated() {
+            if index > 0 { _ = openSettings(app) }
+            way.go()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5), way.name)
+            XCTAssertTrue(welcome.waitForExistence(timeout: 5), "\(way.name) leaves the workspace as it was")
+        }
+    }
 
-        // Escape leaves it too.
-        app.typeKey(",", modifierFlags: .command)
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
-        app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+    /// The daemon gives a new mesh's recovery key once: nothing closes Settings until it is saved.
+    @MainActor
+    func testSettingsStaysOpenWhileARecoveryKeyIsUnsaved() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["PP_CHAT_CHROME_FIXTURE"] = UUID().uuidString
+        app.launchEnvironment["PP_CHAT_CHROME_RECOVERY_KEY"] = "PAPER"
+        app.launch()
+        defer { app.terminate() }
+
+        XCTAssertTrue(app.staticTexts["agent-chat-welcome-title"].waitForExistence(timeout: 12))
+        let close = openSettings(app)
+        for way in waysToCloseSettings(app) {
+            way.go()
+            XCTAssertFalse(close.waitForNonExistence(timeout: 1), "\(way.name) closed Settings")
+        }
     }
 
     @MainActor
