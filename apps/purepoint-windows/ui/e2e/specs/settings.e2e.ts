@@ -53,6 +53,21 @@ describe('Settings', () => {
     });
   });
 
+  it('leaves the caption buttons on top, clear of the dialog', async () => {
+    await openSettings();
+    const covered = await browser.execute(() => {
+      const dialog = document.querySelector('[data-testid="settings-view"]');
+      const top = dialog?.getBoundingClientRect().top ?? 0;
+      return [...document.querySelectorAll('.caption-button')].filter((button) => {
+        const { left, right, y, bottom, height } = button.getBoundingClientRect();
+        const hit = document.elementFromPoint((left + right) / 2, y + height / 2);
+        return hit !== button || bottom > top;
+      }).length;
+    });
+    expect(covered).toBe(0);
+    await closeSettings();
+  });
+
   it('changes the appearance and the terminal font size live', async () => {
     await openSettings();
     await section('display');

@@ -201,6 +201,28 @@ describe('ContentView', () => {
     expect(app.store.getState().showSettings).toBe(false);
   });
 
+  /** Minimize and Close act on the window; the rest of the title bar is out of reach. */
+  function expectOnlyCaptionButtons() {
+    const action = vi.spyOn(windowChrome, 'runWindowAction').mockReturnValue();
+    for (const name of ['Minimize', 'Close']) {
+      const button = screen.getByRole('button', { name });
+      expect(button.closest('[inert]')).toBeNull();
+      // Pressing it leaves the keyboard focus in the dialog.
+      expect(button).toHaveAttribute('tabindex', '-1');
+      expect(fireEvent.mouseDown(button)).toBe(false);
+      fireEvent.pointerDown(button);
+      fireEvent.click(button);
+    }
+    expect(action.mock.calls).toEqual([['minimize'], ['close']]);
+    action.mockRestore();
+    for (const covered of [
+      screen.getByRole('menubar', { hidden: true }),
+      screen.getByRole('button', { name: 'Hide Sidebar', hidden: true }),
+    ]) {
+      expect(covered.closest('[inert]')).not.toBeNull();
+    }
+  }
+
   describe('Settings', () => {
     function opened() {
       const app = renderShell();
@@ -216,9 +238,15 @@ describe('ContentView', () => {
       expect(dialog).toHaveAttribute('aria-modal', 'true');
       expect(dialog).toHaveFocus();
       expect(within(dialog).getByRole('heading', { level: 1 })).toHaveTextContent('General');
-      for (const behind of ['aside.sidebar-column', 'main.detail-column', 'header.title-bar']) {
+      for (const behind of ['aside.sidebar-column', 'main.detail-column', '.title-bar-leading']) {
         expect(document.querySelector(behind)).toHaveAttribute('inert');
       }
+    });
+
+    it('should leave the window its Minimize and Close, and stay open', () => {
+      const { app } = opened();
+      expectOnlyCaptionButtons();
+      expect(shown(app)).toBe(true);
     });
 
     it('should close from its close button and a click outside, not a click inside', () => {
@@ -391,6 +419,14 @@ describe('ContentView', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Close Settings' }));
       expect(app.store.getState().showSettings).toBe(false);
       expect(document.querySelector('main.detail-column')).not.toHaveAttribute('inert');
+    });
+
+    it('should leave the window its Minimize and Close, and stay up with Settings', async () => {
+      const { app, land } = creating();
+      await land();
+      expectOnlyCaptionButtons();
+      expect(app.store.getState().showSettings).toBe(true);
+      expect(key()).toBeVisible();
     });
 
     it('given a new agent, worktree or notification, should show it behind Settings, which stays', async () => {

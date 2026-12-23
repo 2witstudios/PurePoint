@@ -135,8 +135,11 @@ function safeWindowAction(action: Parameters<typeof runWindowAction>[0]) {
   }
 }
 
-/** Windows 11 minimize, maximize/restore and close. */
-export function CaptionButtons() {
+/**
+ * Windows 11 minimize, maximize/restore and close. They work over a dialog too; `covered` keeps the
+ * keyboard focus in it.
+ */
+export function CaptionButtons({ covered = false }: { covered?: boolean }) {
   const maximized = useMaximized();
   const { maximizeHover, maximizePressed } = useCaptionButtonState();
   const maximizeClass = [
@@ -147,9 +150,15 @@ export function CaptionButtons() {
     .filter(Boolean)
     .join(' ');
   return (
-    <div className="caption-buttons">
+    <div
+      className="caption-buttons"
+      onMouseDown={(event) => {
+        if (covered) event.preventDefault();
+      }}
+    >
       <button
         type="button"
+        tabIndex={covered ? -1 : undefined}
         className="caption-button"
         aria-label="Minimize"
         title="Minimize"
@@ -162,6 +171,7 @@ export function CaptionButtons() {
       </button>
       <button
         type="button"
+        tabIndex={covered ? -1 : undefined}
         className={maximizeClass}
         aria-label={maximized ? 'Restore' : 'Maximize'}
         data-chrome-maximize
@@ -173,6 +183,7 @@ export function CaptionButtons() {
       </button>
       <button
         type="button"
+        tabIndex={covered ? -1 : undefined}
         className="caption-button caption-button-close"
         aria-label="Close"
         title="Close"
@@ -190,19 +201,21 @@ export function CaptionButtons() {
 export interface WindowChromeProps {
   /** The band's leading content: the menu bar and the sidebar toggle. */
   children?: ReactNode;
-  /** A dialog covers the window: its buttons take no clicks or focus. */
-  inert?: boolean;
+  /** A dialog covers the window: the leading content is inert, the caption buttons still work. */
+  covered?: boolean;
 }
 
 /** The title bar band. */
-export function WindowChrome({ children, inert = false }: WindowChromeProps) {
+export function WindowChrome({ children, covered = false }: WindowChromeProps) {
   const ref = useRef<HTMLElement>(null);
   useReportLayout(ref);
   return (
-    <header className="title-bar" ref={ref} inert={inert} data-tauri-drag-region>
-      <div className="title-bar-leading">{children}</div>
+    <header className="title-bar" ref={ref} data-tauri-drag-region>
+      <div className="title-bar-leading" inert={covered}>
+        {children}
+      </div>
       <div className="title-bar-drag" data-tauri-drag-region />
-      <CaptionButtons />
+      <CaptionButtons covered={covered} />
     </header>
   );
 }

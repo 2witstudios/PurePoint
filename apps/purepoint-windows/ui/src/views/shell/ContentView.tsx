@@ -459,7 +459,7 @@ export function ContentView() {
         <main className="detail-column" ref={detailRef} tabIndex={-1} inert={covered}>
           <DetailView selection={selection} />
         </main>
-        <WindowChrome inert={covered}>
+        <WindowChrome covered={covered}>
           <MenuBar
             onCommand={runCommand}
             isDisabled={(command) => command === 'checkForUpdates' && !updatesCanCheck}

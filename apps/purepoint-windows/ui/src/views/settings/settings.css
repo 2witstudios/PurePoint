@@ -38,7 +38,7 @@
   }
 }
 
-/* A dialog over the dimmed workspace, 24px clear of the window's edges. */
+/* A dialog over the dimmed workspace, clear of the caption buttons and the window's edges. */
 .settings-backdrop {
   position: absolute;
   inset: 0;
@@ -46,14 +46,16 @@
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
+  box-sizing: border-box;
+  padding: calc(var(--title-bar-height) + 8px) 24px 24px;
   background: rgba(0, 0, 0, 0.3);
 }
 
 .settings-view {
   position: relative;
   display: flex;
-  width: min(1100px, 100% - 48px);
-  height: min(760px, 100% - 48px);
+  width: min(1100px, 100%);
+  height: min(760px, 100%);
   border-radius: 12px;
   background: var(--pp-app-background);
   box-shadow: 0 10px 20px rgba(0, 0, 0, 0.3);
