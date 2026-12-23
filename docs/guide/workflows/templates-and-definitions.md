@@ -25,7 +25,7 @@ Focus on security and performance.
 |---|---|---|
 | `name` | filename stem | Template name |
 | `description` | `""` | Short description |
-| `agent` | `""` | Agent type to use |
+| `agent` | `defaultAgent` | Agent type to use when `--agent` is not given |
 | `command` | (none) | Shell command (for terminal agents, supports `{{VAR}}`) |
 
 ### Variables

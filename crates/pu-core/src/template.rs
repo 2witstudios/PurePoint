@@ -27,6 +27,8 @@ fn default_agent() -> String {
 /// Parse a template from file content. Expects optional YAML frontmatter delimited by `---`.
 pub fn parse_template(content: &str, file_name: &str) -> Template {
     let stem = file_name.strip_suffix(".md").unwrap_or(file_name);
+    // A file saved on Windows ends its lines with CRLF.
+    let content = &content.replace("\r\n", "\n");
 
     if let Some(rest) = content.strip_prefix("---\n") {
         // Find closing --- (with or without trailing newline for EOF case)
@@ -287,6 +289,13 @@ mod tests {
         assert_eq!(tpl.name, "my-prompt");
         assert_eq!(tpl.agent, "");
         assert_eq!(tpl.body, "Just a prompt body.\n");
+    }
+
+    #[test]
+    fn given_windows_line_endings_should_still_read_the_frontmatter() {
+        let tpl = parse_template("---\r\nagent: codex\r\n---\r\nOne.\r\nTwo.\r\n", "t.md");
+        assert_eq!(tpl.agent, "codex");
+        assert_eq!(tpl.body, "One.\nTwo.\n");
     }
 
     #[test]

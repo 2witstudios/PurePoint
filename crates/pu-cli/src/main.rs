@@ -45,7 +45,7 @@ enum Commands {
     Spawn {
         /// The prompt for the agent (optional if --template or --file provided)
         prompt: Option<String>,
-        /// Agent type (default: claude)
+        /// Agent type (default: the template's, else `defaultAgent` in config.yaml)
         #[arg(short, long)]
         agent: Option<String>,
         /// Worktree name

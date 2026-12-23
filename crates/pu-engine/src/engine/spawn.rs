@@ -501,12 +501,23 @@ impl Engine {
                 };
             }
         };
+        let unnamed = agent_type.is_empty();
+        let agent_type = if unnamed {
+            cfg.default_agent.clone()
+        } else {
+            agent_type
+        };
         let agent_cfg = match config::resolve_agent(&cfg, &agent_type) {
             Some(c) => c.clone(),
             None => {
+                let message = if unnamed {
+                    format!("unknown agent type: '{agent_type}' (defaultAgent in config.yaml)")
+                } else {
+                    format!("unknown agent type: {agent_type}")
+                };
                 return Response::Error {
                     code: "INVALID_ARGUMENT".into(),
-                    message: format!("unknown agent type: {agent_type}"),
+                    message,
                     detail: None,
                 };
             }
