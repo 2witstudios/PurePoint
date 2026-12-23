@@ -490,7 +490,7 @@ pub struct MachineStats {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub on_battery: Option<bool>,
-    /// The built-in agent CLIs, in catalog order.
+    /// The built-in agent CLIs, then the other known ones that are installed.
     pub agent_clis: Vec<AgentCli>,
     pub sampled_at: DateTime<Utc>,
 }

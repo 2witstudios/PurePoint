@@ -153,7 +153,7 @@ This machine's load, so an agent can choose where to run work (MESH-LOAD). Facts
 - `disk_*` are for the volume holding `~/.pu/worktrees`; both 0 when unreadable.
 - `heavy_builds_running` is 1 while `scripts/heavy-build.sh` holds `~/.pu/heavy-build.lock` (or `PU_HEAVY_BUILD_LOCK`), else 0.
 - `on_battery` is absent when the machine has no battery or it can't be told.
-- `agent_clis` lists the built-in agents (`claude`, `codex`, `opencode`) and whether each is on the PATH agents launch with. Sign-in is not reported.
+- `agent_clis` lists the built-in agents (`claude`, `codex`, `opencode`) and whether each is on the PATH agents launch with, then the other agents PurePoint knows that are installed there, such as `pi` and `gemini`. One is found by its program's name. Sign-in is not reported.
 
 A sample is bounded (5 s) and only one runs at a time. One that fails, runs late or finds an earlier one still running answers `{"type": "error", "code": "MACHINE_STATS_UNAVAILABLE", ...}`, never zeros, so a machine that couldn't measure itself never looks idle.
 

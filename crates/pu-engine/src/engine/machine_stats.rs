@@ -62,7 +62,8 @@ impl Engine {
 
     /// The built-in agents (no project's: a project may name its own
     /// commands, which are its data) and whether each is on the PATH
-    /// agents launch with, resolved as a launch resolves it.
+    /// agents launch with, resolved as a launch resolves it. The other agents
+    /// PurePoint knows follow, those that are installed.
     async fn agent_clis(&self) -> Vec<AgentCli> {
         let env = self.agent_env().await;
         let cwd = self.home.as_deref().unwrap_or(Path::new("/"));
@@ -73,6 +74,16 @@ impl Engine {
                 name: name.clone(),
                 installed: super::resolve_catalog_executable(cfg, name, cwd, &env).is_some(),
             })
+            .chain(pu_core::types::known_agents().filter_map(|agent| {
+                let cfg = pu_core::types::AgentConfig {
+                    command: pu_core::types::default_command(agent.id),
+                    ..pu_core::types::AgentConfig::named(agent.id)
+                };
+                super::resolve_catalog_executable(&cfg, agent.id, cwd, &env).map(|_| AgentCli {
+                    name: agent.id.to_owned(),
+                    installed: true,
+                })
+            }))
             .collect()
     }
 }

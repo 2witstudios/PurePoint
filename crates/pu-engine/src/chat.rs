@@ -77,6 +77,8 @@ pub const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub struct Launch {
     pub kind: DriverKind,
+    /// The known agent (`AGENTS`) whose own program this is, if it is one.
+    pub known_agent: Option<String>,
     pub command: String,
     pub project_program: bool,
     /// Args before the driver's own.
@@ -3253,6 +3255,11 @@ impl ChatSession {
                     },
                     None,
                 ),
+                // pi has an ID for a session before it saves it. Asking for
+                // that ID again opens it, saved or not.
+                OpenPlan::Fresh { new_id: false } if self.launch.kind == DriverKind::Pi => {
+                    (None, native)
+                }
                 OpenPlan::Fresh { new_id: false } => {
                     (None, self.launch.session_id.as_ref().and(native))
                 }
@@ -3298,7 +3305,13 @@ impl ChatSession {
                 session
                     .and_then(|session| session.current_model.clone())
                     .or_else(|| self.launch.model.clone()),
-                session.and_then(|session| session.current_mode.clone()),
+                self.resumed_mode(
+                    session.and_then(|session| session.current_mode.clone()),
+                    recovering
+                        .as_ref()
+                        .and_then(|record| record.mode.clone())
+                        .or_else(|| snapshot.session.current_mode.clone()),
+                ),
             )
         } else {
             (
@@ -3350,6 +3363,7 @@ impl ChatSession {
         let mut driver = driver::open(
             self.launch.kind,
             OpenOptions {
+                agent: self.launch.known_agent.clone(),
                 cwd: self.launch.cwd.clone(),
                 // pi's flag takes the note's file, as Claude's does: a
                 // Windows command line cannot carry its line breaks.
@@ -3362,7 +3376,15 @@ impl ChatSession {
                 session_id,
                 resume,
                 require_exact_resume: false,
-                permission: self.launch.permission,
+                // A chat that asked must be asking again before it is sent
+                // anything, or not open.
+                permission: if self.launch.permission == PermissionMode::AgentDefault
+                    && self.asks_in(mode.as_deref())
+                {
+                    PermissionMode::Ask
+                } else {
+                    self.launch.permission
+                },
                 codex_sandbox: self.launch.codex_sandbox,
                 model,
                 id_scope: scope.clone(),
@@ -3588,6 +3610,46 @@ impl ChatSession {
             stderr,
         ));
         Ok(())
+    }
+
+    /// The mode for a session this chat switches to: the one that session was
+    /// left in here, else the chat's own. A chat that asks keeps asking.
+    fn resumed_mode(&self, saved: Option<String>, chat: Option<String>) -> Option<String> {
+        const PI: [&str; 3] = ["ask", "accept_edits", "auto"];
+        let strictness = |mode: &Option<String>| {
+            PI.iter()
+                .position(|known| mode.as_deref() == Some(*known))
+                .unwrap_or(PI.len())
+        };
+        let keeps = if self.launch.kind == DriverKind::Pi {
+            strictness(&chat) < strictness(&saved)
+        } else {
+            self.asks_in(chat.as_deref())
+        };
+        if keeps { chat } else { saved.or(chat) }
+    }
+
+    /// Whether `mode` is the one in which this known agent asks first.
+    fn asks_in(&self, mode: Option<&str>) -> bool {
+        let known = self.launch.known_agent.as_deref();
+        mode.is_some()
+            && pu_core::conversation::AGENTS
+                .iter()
+                .any(|agent| Some(agent.id) == known && agent.ask_mode == mode)
+    }
+
+    /// Set the mode of a chat that has not started yet.
+    pub(crate) async fn start_in_mode(&self, mode: String) {
+        let mut inner = self.inner.lock().await;
+        self.run(
+            &mut inner,
+            vec![Effect::event(Event::SessionInfo {
+                session: Box::new(pu_core::conversation::SessionInfoUpdate {
+                    current_mode: Some(mode),
+                    ..Default::default()
+                }),
+            })],
+        );
     }
 
     /// What a start shows once: the version note and the launch flags chat
@@ -4343,7 +4405,12 @@ impl ChatSession {
                 // exists; any other failure (not signed in, a bad flag) would
                 // fail a resume too.
                 let id_taken = tail.iter().any(|l| l.contains("already in use"));
+                // pi leaves at once when nobody is signed in. The session is
+                // still there for after they are.
+                let signed_out = self.launch.kind == DriverKind::Pi
+                    && tail.iter().any(|line| line.contains("/login"));
                 inner.next_open = match process.plan {
+                    OpenPlan::Resume if signed_out => None,
                     OpenPlan::Resume => {
                         retry_notice = Some(
                             "The earlier session could not be reopened. Your next message starts a new one.",
@@ -4384,6 +4451,7 @@ impl ChatSession {
                     Self::delivery_event(delivery)
                 })
                 .collect::<Vec<_>>();
+            process.driver.stderr(&tail.join("\n"));
             let mut effects = if stopped {
                 process.driver.interrupt();
                 process.driver.closed(None)
@@ -4984,13 +5052,18 @@ case "$*" in *"--extension "*)
   echo '{"type":"extension_ui_request","id":"x","method":"setStatus","statusKey":"byo-agent-kit/approvals","statusText":"1"}' ;;
 esac
 count=0
+if [ -e "$PI_ARGS.signed-out" ]; then
+  echo 'No models available. Use /login to log into a provider' >&2; exit 1
+fi
+session=s1
 case "$*" in *"--session s1"*) count=2 ;; esac
+case "$*" in *"--session-id "*) session="$*"; session=${session##*--session-id }; session=${session%% *} ;; esac
 reply() { echo "{\"type\":\"response\",\"id\":\"$id\",\"success\":true,\"data\":$1}"; }
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed 's/.*"id":"\(byo-[0-9]*\)".*/\1/')
   case "$line" in
     *'"type":"get_state"'*)
-      reply "{\"sessionId\":\"s1\",\"messageCount\":$count,\"thinkingLevel\":\"low\",\"autoCompactionEnabled\":true,\"model\":{\"provider\":\"p\",\"id\":\"one\",\"contextWindow\":1000}}" ;;
+      reply "{\"sessionId\":\"$session\",\"messageCount\":$count,\"thinkingLevel\":\"low\",\"autoCompactionEnabled\":true,\"model\":{\"provider\":\"p\",\"id\":\"one\",\"contextWindow\":1000}}" ;;
     *'"type":"get_available_models"'*) reply '{"models":[{"provider":"p","id":"one","name":"One"}]}' ;;
     *'"type":"get_available_thinking_levels"'*) reply '{"levels":["off","low"]}' ;;
     *'"type":"get_commands"'*) reply '{"commands":[]}' ;;
@@ -5087,6 +5160,7 @@ pub(crate) fn fake_launch(dir: &std::path::Path, script: &str) -> Launch {
         kind: DriverKind::Acp,
         command: "sh".into(),
         project_program: false,
+        known_agent: None,
         args: vec!["-c".into(), script.into()],
         cwd: dir.display().to_string(),
         env: std::env::vars().collect(),
@@ -5107,6 +5181,31 @@ pub(crate) fn fake_launch(dir: &std::path::Path, script: &str) -> Launch {
 pub(crate) mod tests {
     use super::*;
     use pu_core::conversation::{Item, RequestStatus, TurnStatus};
+
+    #[test]
+    fn given_a_resumed_session_should_never_be_looser_than_the_chat() {
+        for (kind, known, saved, chat, expected) in [
+            (DriverKind::Pi, "pi", None, "ask", "ask"),
+            (DriverKind::Pi, "pi", Some("auto"), "ask", "ask"),
+            (
+                DriverKind::Pi,
+                "pi",
+                Some("auto"),
+                "accept_edits",
+                "accept_edits",
+            ),
+            (DriverKind::Pi, "pi", Some("ask"), "auto", "ask"),
+            (DriverKind::Acp, "goose", Some("auto"), "approve", "approve"),
+            (DriverKind::Acp, "opencode", Some("plan"), "build", "plan"),
+        ] {
+            let mut launch = fake_launch(std::path::Path::new("/"), "");
+            launch.kind = kind;
+            launch.known_agent = Some(known.into());
+            let session = ChatSession::new("ag", "/", launch, None, None, Arc::new(|| {}));
+            let mode = session.resumed_mode(saved.map(str::to_owned), Some(chat.into()));
+            assert_eq!(mode.as_deref(), Some(expected), "{known} {saved:?} {chat}");
+        }
+    }
 
     #[tokio::test]
     async fn given_a_cancelled_frame_read_should_preserve_the_partial_line() {
@@ -9191,6 +9290,7 @@ rl.on('line', (line) => {
             kind: DriverKind::Acp,
             command: "node".into(),
             project_program: false,
+            known_agent: None,
             args: vec!["-e".into(), NODE_AGENT.into()],
             cwd: dir.display().to_string(),
             env,

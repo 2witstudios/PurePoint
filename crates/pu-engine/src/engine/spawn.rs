@@ -75,6 +75,8 @@ pub(super) struct ChatSpawn {
     pub placement: Option<pu_core::types::SpawnPlacement>,
     /// Open an existing native session, or a fork of one, instead of a new one.
     pub origin: Option<pu_core::conversation::SessionOrigin>,
+    /// The mode it starts in: that of the chat it was made from.
+    pub current_mode: Option<String>,
     /// Launched for another computer in the mesh (MESH-BRIDGE): on macOS
     /// the host process disclaims responsibility.
     pub launched_by: LaunchedBy,
@@ -104,6 +106,7 @@ impl Engine {
             bare_launch,
             placement,
             origin,
+            current_mode,
             launched_by,
         } = spawn;
         // Reject missing working directories before recording the chat.
@@ -235,6 +238,9 @@ impl Engine {
                 return error;
             }
         };
+        if let Some(mode) = current_mode {
+            session.start_in_mode(mode).await;
+        }
         self.attach_routes(&agent_entry.agent_type, &project_root, &cwd, &session)
             .await;
 
@@ -551,10 +557,17 @@ impl Engine {
                 Some(health) if !health.installed => {
                     "the agent program is not installed or could not be located".into()
                 }
-                Some(health) if support == ChatSupport::Unsupported => format!(
-                    "the installed program ({}) does not support the chat protocol",
-                    health.version.as_deref().unwrap_or("unknown version")
-                ),
+                Some(health) if support == ChatSupport::Unsupported => {
+                    let version = health.version.as_deref();
+                    super::chat::too_old_for_chat(&agent_type, &agent_cfg, version).unwrap_or_else(
+                        || {
+                            format!(
+                                "the installed program ({}) does not support the chat protocol",
+                                version.unwrap_or("unknown version")
+                            )
+                        },
+                    )
+                }
                 Some(health) => health.chat_fallback_reason.unwrap_or_else(|| {
                     "the installed program's chat support could not be confirmed".into()
                 }),
@@ -692,6 +705,20 @@ impl Engine {
             };
         }
 
+        // Refused here: a chat that cannot plan would be saved and never open.
+        if plan_mode
+            && mode.is_chat()
+            && let Some(name) = super::chat::cannot_plan(&agent_type, &agent_cfg)
+        {
+            return Response::Error {
+                code: "INVALID_ARGUMENT".into(),
+                message: format!(
+                    "cannot spawn '{agent_type}' with --plan: {name} is not known to have a plan mode in chat. Leave out --plan, or use --terminal, where the prompt asks for a plan."
+                ),
+                detail: None,
+            };
+        }
+
         // In a terminal, plan mode is asked for in the prompt, which keeps the configured
         // launch args as the base rather than adding a conflicting CLI flag.
         let prompt = if plan_mode && !mode.is_chat() {
@@ -756,11 +783,14 @@ impl Engine {
                 } else {
                     pu_core::id::session_id()
                 };
-                let session_id = match crate::read_source::prepare_session_args(
-                    &agent_type,
-                    &mut args,
-                    &generated_id,
-                ) {
+                let takes_id = !crate::read_source::takes_session_id(&agent_type)
+                    || !super::chat::is_wrapper(&agent_type, &agent_cfg);
+                let prepared = if takes_id {
+                    crate::read_source::prepare_session_args(&agent_type, &mut args, &generated_id)
+                } else {
+                    Ok(None)
+                };
+                let session_id = match prepared {
                     Ok(id) => id,
                     Err(e) => {
                         return Response::Error {
@@ -774,10 +804,16 @@ impl Engine {
                 opening_prompt =
                     super::workspace_context::terminal_prompt(&agent_type, &command, prompt);
                 let prompt = &opening_prompt;
+                // A wrapper under a known agent's name may not take its flags.
+                let prompt_style = if super::chat::is_wrapper(&agent_type, &agent_cfg) {
+                    ""
+                } else {
+                    agent_type.as_str()
+                };
                 // Claude prompt via argv can stall first render in some terminals; keep stdin injection
                 // for Claude (and terminal agent). Codex/OpenCode accept startup prompts via CLI args.
                 let inject_prompt_via_stdin = Self::should_inject_prompt_via_stdin(
-                    &agent_type,
+                    prompt_style,
                     agent_cfg.interactive,
                     agent_cfg.prompt_flag.as_deref(),
                     prompt,
@@ -788,7 +824,7 @@ impl Engine {
                     .unwrap_or(args.len());
                 if !inject_prompt_via_stdin && !prompt.is_empty() {
                     let prompt_flag =
-                        Self::resolved_prompt_flag(&agent_type, agent_cfg.prompt_flag.as_deref());
+                        Self::resolved_prompt_flag(prompt_style, agent_cfg.prompt_flag.as_deref());
                     if let Some(flag) = prompt_flag {
                         args.push(flag);
                         args.push(prompt.to_string());
@@ -1012,6 +1048,7 @@ impl Engine {
                     bare_launch: no_auto,
                     placement,
                     origin: None,
+                    current_mode: None,
                     launched_by,
                 })
                 .await;
@@ -1814,6 +1851,7 @@ mod chat_spawn_tests {
                 bare_launch: false,
                 placement: None,
                 origin: None,
+                current_mode: None,
                 launched_by: pu_core::types::LaunchedBy::Local,
             })
             .await;

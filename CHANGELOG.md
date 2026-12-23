@@ -73,8 +73,8 @@ relaunch. If recovery already ran, you're done.
 - **Sign In… in the browser pane.** When a page asks for a passkey or sends you to Google, which don't work in the pane, the pane says so and offers **Sign In…**: a browser window opens on that page. Click Done when you're finished, and the pane is signed in. On the iPhone, the iPad and panes of another machine, it says which machine to sign in on.
 - **`pu status --mesh` shows each machine's load**: CPU load against its cores, memory, free disk, running agents, and whether it is building or on battery (`stats` in `--json`). A machine that doesn't report shows "—". The `pu` and `pu-orchestrate` skills explain how to choose a machine for heavy work.
 - **Eighteen more agents work as chats:** pi, Antigravity, MiniMax Code, Cursor, GitHub Copilot, Grok Build, Gemini CLI, Kimi Code, Qwen Code, Droid, Kilo Code, Qoder, Auggie, Goose, Kiro, Cline, Devin and Mistral Vibe. One that is installed appears by itself wherever you start an agent, with its name and, for all but pi, a **Sign in** button. **Most of these have not been tried signed in.** pi has been run in whole conversations, with a scripted model. Twelve others have only answered PurePoint's opening handshake, signed out, and Goose, Kiro, Cline, Devin and Mistral Vibe have not been run at all, so expect rough edges. [Chat agents](docs/guide/chat-agents.md#which-agents-work) says how far each was checked.
-- pi chats can ask before running a tool, which pi itself never does: switch the chat's mode to **Ask**. They also resume, fork from a message, compact, rename, steer and list earlier sessions.
-- Terminal pi, Copilot, Gemini, Grok, Qwen and Qoder agents resume their own conversation after a restart. `pu read` reads pi's conversation, and shows the terminal text of any other agent it has no reader for instead of failing.
+- pi chats can ask before running a tool, which pi itself never does: a new chat starts without asking and says so, and you switch its mode to **Ask**. It keeps asking when you resume, fork or open another session from it. Chats need pi 0.99.0 or later. They also resume, fork from a message, compact, rename, steer and list earlier sessions.
+- Terminal pi, Copilot and Gemini agents resume their own conversation after a restart. `pu read` reads pi's conversation, and shows the terminal text of any other agent it has no reader for instead of failing.
 
 ### Changed
 
@@ -96,7 +96,7 @@ relaunch. If recovery already ran, you're done.
 - `--machine` takes `local` or a machine in your mesh, and `--project` is then the project's folder on that machine. `pu --machine <name> --project <folder> spawn` starts a new worktree at the commit that machine's checkout is on, or at a full commit ID given with `--base`.
 - `pu mesh device invite`, `pending`, `approve` and `refuse` are now `pu mesh invite --phone`, `pu mesh pending`, `pu mesh approve` and `pu mesh refuse`, for machines, phones and tablets alike.
 - The View access level includes reading a machine's load. An admin updates View, Control and Full access given under v0.17 once, by itself.
-- An agent you added yourself under one of those names, such as `pi` with the command `pi`, now opens as a chat unless you set `mode: terminal` on it.
+- An agent you added yourself under one of those names, such as `pi` with the command `pi`, now opens as a chat. To keep it in a terminal, set `mode: terminal` on it in the project's `.pu/config.yaml`, or start it with `pu spawn --terminal`; Settings has no switch for it.
 
 ### Removed
 

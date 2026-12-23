@@ -1376,6 +1376,7 @@ done
                 version_note: None,
                 remote_control: None,
                 allow_safety_checks: false,
+                known_agent: None,
                 launch_notes: Vec::new(),
                 workspace_context: None,
                 origin: None,

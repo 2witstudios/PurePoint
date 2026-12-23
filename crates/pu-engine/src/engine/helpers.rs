@@ -14,15 +14,7 @@ fn is_resumable(a: &AgentEntry) -> bool {
     a.session_id.is_some()
         && matches!(
             a.agent_type.as_str(),
-            "claude"
-                | "codex"
-                | "opencode"
-                | "pi"
-                | "copilot"
-                | "gemini"
-                | "grok"
-                | "qwen"
-                | "qoder"
+            "claude" | "codex" | "opencode" | "pi" | "copilot" | "gemini"
         )
 }
 
@@ -348,7 +340,7 @@ mod reconcile_tests {
 
     #[test]
     fn given_a_dead_agent_that_takes_our_session_id_should_mark_it_suspended() {
-        for kind in ["pi", "copilot", "gemini", "grok", "qwen", "qoder"] {
+        for kind in ["pi", "copilot", "gemini"] {
             let tmp = project_with(vec![agent("ag-1", kind, Some("sid-1"))]);
 
             Engine::reconcile_agents_on_init(&root(&tmp), |_| false);

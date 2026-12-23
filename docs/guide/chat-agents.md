@@ -124,9 +124,13 @@ How far each has been checked:
 - **Goose, Kiro, Cline, Devin and Mistral Vibe** have not been run at all. PurePoint follows their documentation.
 - **The rest** have only answered PurePoint's opening handshake, signed out. Their conversations follow their documentation, so expect rough edges.
 
+An agent nobody signed in to may sign in when its chat starts. **Antigravity can open your browser** for that.
+
+Of these, only Claude Code, Codex, OpenCode, Gemini CLI, Qwen Code, Kimi Code, Cline and Kilo Code take `--plan` in a chat. PurePoint refuses it for the others.
+
 `vibe-acp` only works as a chat. For Mistral Vibe in a terminal, add an agent with the command `vibe`.
 
-If a chat does not work with one of them, `pu spawn --terminal --agent <name>` opens its own terminal interface. Its opening prompt is passed the way that program takes one, or typed in when it takes none; set `promptFlag` on the agent to choose the flag yourself. After a restart, pi, Copilot, Gemini, Grok, Qwen and Qoder terminals resume their own conversation; the others have no exact way to, so start them again. `pu read` shows their terminal text.
+If a chat does not work with one of them, `pu spawn --terminal --agent <name>` opens its own terminal interface. Its opening prompt is passed the way that program takes one, or typed in when it takes none; set `promptFlag` on the agent to choose the flag yourself. After a restart, pi, Copilot and Gemini terminals resume their own conversation; the others have no exact way to, so start them again. `pu read` shows their terminal text.
 
 To add another ACP agent, give it a command that starts its ACP server:
 
@@ -143,7 +147,9 @@ Agents added this way have not been tested by PurePoint. Check the agent's own d
 
 ### pi
 
-pi runs every tool without asking. PurePoint loads a small extension into pi chats, `~/.pu/pi/approvals.ts`, that can make it ask. A chat starts in **Auto**, as pi does; switch its mode to **Ask** or **Accept edits** to approve its tools. PurePoint does not change pi's own settings.
+pi runs every tool without asking. PurePoint loads a small extension into pi chats, `~/.pu/pi/approvals.ts`, that can make it ask. A chat starts in **Auto**, as pi does, and says so at the top; switch its mode to **Ask** or **Accept edits** to approve its tools. Another pi extension you installed can still change a tool call after you approved it. PurePoint does not change pi's own settings.
+
+Chats need pi 0.99.0 or later; update an older one.
 
 pi signs in for each model provider separately, so there is no **Sign in** button: run `pi` in a terminal and use `/login`, or set the provider's API key.
 

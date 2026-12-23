@@ -43,7 +43,7 @@ export type MachineStats = {
    */
   on_battery?: boolean;
   /**
-   * The built-in agent CLIs, in catalog order.
+   * The built-in agent CLIs, then the other known ones that are installed.
    */
   agent_clis: Array<AgentCli>;
   sampled_at: string;
