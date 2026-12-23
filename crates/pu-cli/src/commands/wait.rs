@@ -198,6 +198,8 @@ mod tests {
     fn given_a_failure_code_should_never_exit_as_success() {
         assert_eq!(own_exit_code(0), 0);
         assert_eq!(own_exit_code(101), 101);
-        assert_ne!(own_exit_code(0xC000_0100_u32 as i32) & 0xff, 0);
+        // What the caller sees: all of the code on Windows, its low byte on Unix.
+        let seen = own_exit_code(0xC000_0100_u32 as i32);
+        assert_ne!(if cfg!(unix) { seen & 0xff } else { seen }, 0);
     }
 }
