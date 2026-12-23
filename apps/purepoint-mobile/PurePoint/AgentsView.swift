@@ -858,13 +858,18 @@ struct HomeView: View {
                     // MESH-FOUNDATION: each computer by name, holding its root sessions, then one row
                     // per project holding every checkout's sessions and worktrees, each ending in its
                     // computer's icon in its color.
+                    if !model.machines.isEmpty { sectionHeading("Machines") }
                     ForEach(PhoneComputer.all(model.machines, connected: model.connected)) { computer in
                         computerTree(computer)
                     }
-                    ForEach(PhoneProjectGrouping.groups(model.machines, connected: model.connected)) { group in
+                    let groups = PhoneProjectGrouping.groups(model.machines, connected: model.connected)
+                    let hasNoProjects = groups.isEmpty
+                        && (!model.machines.isEmpty || (!model.loading && model.connected))
+                    if !groups.isEmpty || hasNoProjects { sectionHeading("Projects") }
+                    ForEach(groups) { group in
                         projectGroupTree(group)
                     }
-                    if model.machines.isEmpty && !model.loading && model.connected {
+                    if hasNoProjects {
                         Text("No projects yet.").font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
                     }
                     if model.loading && model.machines.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
@@ -977,6 +982,12 @@ struct HomeView: View {
             Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.faint)
                 .rotationEffect(.degrees(collapsed.contains(key) ? -90 : 0)).frame(width: 26, height: 40).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(label).accessibilityValue(collapsed.contains(key) ? "Collapsed" : "Expanded")
+    }
+    /// A heading over the machines or the projects, as in the Mac and iPad sidebar.
+    private func sectionHeading(_ title: String) -> some View {
+        Text(title.uppercased()).font(.caption2.weight(.semibold)).kerning(0.5).foregroundStyle(Theme.faint)
+            .padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 4)
+            .accessibilityLabel(title).accessibilityAddTraits(.isHeader)
     }
     private func plusButton(_ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

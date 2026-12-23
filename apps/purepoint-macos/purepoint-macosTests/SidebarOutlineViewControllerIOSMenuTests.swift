@@ -84,6 +84,21 @@ struct SidebarOutlineViewControllerIOSMenuTests {
         #expect(config != nil)
     }
 
+    @Test func givenAMachineRowShouldOfferNoRenameOrRemove() throws {
+        let (controller, _) = try makeController()
+        let studio = MachineState(
+            machine: Machine(name: "studio", meshMemberId: "m-studio"), appState: nil, registry: nil,
+            snapshots: MachineCheckoutSnapshotStore(defaults: nil))
+        studio.setStateForTesting(.connected(.running))
+        controller.rebuildNodes(projects: [], machines: [studio])
+        try #require(controller.projectNodes.computerRows.count == 1)
+
+        // This iPad has no daemon to change the mesh with, so the row has no menu at all.
+        let config = controller.collectionView(
+            controller.outlineView, contextMenuConfigurationForItemsAt: [IndexPath(item: 0, section: 0)], point: .zero)
+        #expect(config == nil)
+    }
+
     @Test func givenTheMacSidebarHasNoDragsShouldOfferNone() throws {
         let (controller, _) = try makeController()
         #expect(!controller.outlineView.dragInteractionEnabled)

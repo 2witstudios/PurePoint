@@ -177,6 +177,12 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         return members.filter { $0.kind == "computer" && $0.id != thisMember && !revoked.contains($0.id) }
     }
 
+    /// The member a sidebar machine row stands for (nil: this one), while it is in the mesh.
+    func member(machineId: UUID?) -> String? {
+        guard let machineId else { return thisMember }
+        return computers.first { MeshMachines.uuid(memberId: $0.id) == machineId }?.id
+    }
+
     /// A `mesh_result` line; nil for any other reply.
     static func decode(_ line: Data) -> MeshRoster? {
         guard let reply = try? JSONDecoder().decode(Reply.self, from: line), reply.type == "mesh_result" else {

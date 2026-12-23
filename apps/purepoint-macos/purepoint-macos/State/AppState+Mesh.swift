@@ -335,7 +335,7 @@ extension AppState {
             return Self.meshDaemonSilent
         }
         unsavedRecoveryKey = key
-        // The person may have left the page while the mesh was being made.
+        // The person may have left Settings while the mesh was being made.
         openSettings(.devices)
         await meshAdminDone()
         return nil

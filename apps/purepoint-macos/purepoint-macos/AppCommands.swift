@@ -314,8 +314,8 @@ struct AppCommands: Commands {
         #endif
     }
 
-    /// The workspace on screen: none while Settings is in its place, so no shortcut splits, closes or
-    /// moves what can't be seen.
+    /// The workspace in front: none while Settings is over it, so no shortcut splits, closes or moves
+    /// what is behind the dialog.
     private var shownWorkspace: Workspace? { appState.showSettings ? nil : registry.activeWorkspace }
 
     // MARK: - Split Helpers

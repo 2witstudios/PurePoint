@@ -103,13 +103,18 @@ final class AppState {
     /// Stands in for reading the roster again after an admin change, in tests: it may change
     /// `meshRoster`, and answers whether the daemon did.
     @ObservationIgnored var meshAdminRefreshForTesting: (@MainActor () -> Bool)?
-    /// Whether Settings is open, in the workspace's place.
+    /// Whether Settings is open, over the workspace.
     private(set) var showSettings = false
     /// A new mesh's recovery key until the person says they saved it. The daemon gives it once, so it is
     /// kept here, never on disk, and Settings stays open while it is set.
     var unsavedRecoveryKey: String?
     /// The section Settings shows; it opens where it was left.
     var settingsSection = SettingsSection.general
+    #if os(macOS)
+    /// The dialogs of the sidebar's machine menus, which work as Machines & devices' do. What fails is
+    /// shown in the toast: the sidebar has no page to say it on.
+    @ObservationIgnored private(set) lazy var sidebarMachines = MachinesPageModel { [weak self] in self?.showError($0) }
+    #endif
     /// Agent ID a spawn just returned. Resolved to its workspace once the manifest lands.
     private(set) var pendingSelectAgentId: String?
     /// The machine that agent is on, when it's known; nil finds it on any.
@@ -1182,10 +1187,26 @@ final class AppState {
     /// Show Settings where it was left.
     func openSettings() { showSettings = true }
 
-    /// Go back to the workspace, unless a recovery key still has to be saved.
+    /// Close Settings, unless a recovery key still has to be saved. Every way to close it comes here.
     func closeSettings() {
         guard unsavedRecoveryKey == nil else { return }
         showSettings = false
+    }
+
+    /// What a shortcut does to an open Settings. True when it goes no further: Close Tab closes what
+    /// is in front, never a tab behind it, and focus can't leave a Settings that has to stay open.
+    func settingsTakes(_ action: HotkeyAction) -> Bool {
+        guard showSettings else { return false }
+        switch action {
+        case .closeAgent:
+            closeSettings()
+            return true
+        case .focusSidebar, .focusContent:
+            closeSettings()
+            return showSettings
+        default:
+            return false
+        }
     }
 
     // MARK: - Active Project Routing
@@ -1221,6 +1242,19 @@ final class AppState {
             root = nil  // keep last known project
         }
         if let root, activeProjectRoot != root { activeProjectRoot = root }
+    }
+
+    /// Whether `selection` is on a machine that is no longer in the mesh, so no row shows it.
+    func isOnRemovedMachine(_ selection: SidebarSelection) -> Bool {
+        let project: String? =
+            switch selection {
+            case .environment(let machineId): machineId.map { ProjectKey(machineId: $0, root: "").id }
+            case .workspace(let id): registry?.projectRoot(forWorkspace: id)
+            case .worktree(_, let projectId): projectId
+            case .project(let checkout), .projectGroup(_, let checkout): checkout
+            }
+        guard let machineId = project.flatMap({ ProjectKey(id: $0).machineId }) else { return false }
+        return !machines.contains { $0.id == machineId }
     }
 
     /// What a sidebar selection does to the rest of the app: the active project, and the

@@ -1,10 +1,36 @@
 import SwiftUI
 
-/// Settings: a page of its own in the main window, in the workspace's place until "Back to
-/// workspace". Its sections are down the side, each with the rest of the window.
-struct SettingsView: View {
-    /// Clears the window's own buttons, which sit over the top of the sections.
-    let topInset: CGFloat
+/// Settings over the workspace, which stays in view behind it, dimmed. A click outside closes it.
+struct SettingsDialog: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let maximum = CGSize(width: 1100, height: 760)
+    /// Kept clear on each side in a window too small for all of it.
+    private static let margin: CGFloat = 24
+
+    var body: some View {
+        ZStack {
+            if appState.showSettings {
+                Color.black.opacity(0.3)
+                    .ignoresSafeArea()
+                    .onTapGesture { appState.closeSettings() }
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+
+                SettingsView()
+                    .frame(maxWidth: Self.maximum.width, maxHeight: Self.maximum.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .shadow(color: .black.opacity(0.3), radius: 20, y: 10)
+                    .padding(Self.margin)
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: appState.showSettings)
+    }
+}
+
+/// What the Settings dialog holds: its sections down the side, and the chosen one beside them.
+private struct SettingsView: View {
     @Environment(AppState.self) private var appState
     @FocusState private var focused: Bool
 
@@ -16,53 +42,34 @@ struct SettingsView: View {
                 sections
                     .frame(width: geometry.size.width < 960 ? 188 : 220)
                 SettingsLine(vertical: true)
-                #if os(iOS)
-                    .ignoresSafeArea()
-                #endif
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
-        #if os(macOS)
         .background(Color(nsColor: .windowBackgroundColor))
-        #else
-        .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
-        #endif
-        // The keyboard is the page's while it is open, not the terminal's behind it.
+        // The keyboard is the dialog's while it is open, not the terminal's behind it.
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = true }
+        // A field that had the keyboard goes with its section.
+        .onChange(of: appState.settingsSection) { focused = true }
         #if os(macOS)
         .onExitCommand { appState.closeSettings() }
         #else
         .onKeyPress(.escape) { appState.closeSettings(); return .handled }
         #endif
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("settings-page")
+        .accessibilityAddTraits(.isModal)
+        .accessibilityIdentifier("settings-dialog")
     }
 
     // MARK: - Sections
 
     private var sections: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Button { appState.closeSettings() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
-                    Text("Back to workspace").font(.system(size: 12))
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .frame(height: 28)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 10)
-            .accessibilityIdentifier("settings-back")
-
             Text("Settings").font(.system(size: 17, weight: .semibold))
-                .padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 8)
+                .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 8)
                 .accessibilityAddTraits(.isHeader)
 
             ForEach(SettingsSection.allCases) { sectionRow($0) }
@@ -73,13 +80,8 @@ struct SettingsView: View {
                 .font(.system(size: 11)).foregroundStyle(.tertiary)
                 .padding(.horizontal, 18).padding(.bottom, 14)
         }
-        .padding(.top, topInset + 6)
         .frame(maxHeight: .infinity)
-        #if os(macOS)
         .background(Color(nsColor: Theme.sidebarBackground))
-        #else
-        .background(Color(nsColor: Theme.sidebarBackground).ignoresSafeArea())
-        #endif
     }
 
     private func sectionRow(_ section: SettingsSection) -> some View {
