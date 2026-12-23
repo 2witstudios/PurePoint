@@ -380,6 +380,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `ClaudeConversationIndexTests.swift` | all | `src-tauri/src/conversations/claude.rs` (#[cfg(test)]) | WIN-8.12 | ported | — |
 | `CodexConversationIndexTests.swift` | all | `src-tauri/src/conversations/codex.rs` (#[cfg(test)]; trailing-UUID rollout ids, added on the Mac by WIN-11.2 after the Windows port fixed it) | WIN-8.12 | ported | — |
 | `ClaudeProcessTests.swift` | all | — | — | excluded | Tests `ClaudeProcess` (DEC-11 legacy chat, no caller; WIN-8.12) |
+| `CloseShortcutTests.swift` | all | — | — | excluded | ⌘W on a real `NSWindow`; the Windows app has one window, whose close-tab shortcut is Ctrl+Shift+W |
 | `CommandPaletteNamingTests.swift` | all | `ui/src/model/commandPaletteNaming.test.ts` | WIN-6.6 | ported | — |
 | `CommandPaletteOpenCoordinatorTests.swift` | all | `ui/src/state/commandPaletteOpenCoordinator.test.ts` | WIN-6.6 | ported | — |
 | `CommandPaletteOrderTests.swift` | all | `ui/src/model/commandPaletteOrder.test.ts` | WIN-6.6 | ported | — |

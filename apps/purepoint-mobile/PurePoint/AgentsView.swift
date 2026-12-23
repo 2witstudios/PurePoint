@@ -861,14 +861,14 @@ struct HomeView: View {
                         computerTree(computer)
                     }
                     let groups = PhoneProjectGrouping.groups(model.machines, connected: model.connected)
-                    let hasNoProjects = groups.isEmpty
-                        && (!model.machines.isEmpty || (!model.loading && model.connected))
-                    if !groups.isEmpty || hasNoProjects { sectionHeading("Projects") }
+                    let emptyNote = groups.isEmpty && !(model.loading && model.machines.isEmpty)
+                        ? PhoneProjectGrouping.emptyNote(model.machines, connected: model.connected) : nil
+                    if !groups.isEmpty || emptyNote != nil { sectionHeading("Projects") }
                     ForEach(groups) { group in
                         projectGroupTree(group)
                     }
-                    if hasNoProjects {
-                        Text("No projects yet.").font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
+                    if let emptyNote {
+                        Text(emptyNote).font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
                     }
                     if model.loading && model.machines.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
                 }

@@ -116,13 +116,22 @@ struct AppCommands: Commands {
             Divider()
 
             Button("Close Tab") {
+                #if os(macOS)
+                CloseShortcut.perform(front: NSApp.keyWindow, modal: NSApp.modalWindow) {
+                    postHotkeyAction(.closeAgent)
+                }
+                #else
                 postHotkeyAction(.closeAgent)
+                #endif
             }
             .keyboardShortcut(
                 keyBindingState.keyEquivalent(for: .closeAgent),
                 modifiers: keyBindingState.eventModifiers(for: .closeAgent)
             )
+            #if os(iOS)
+            // On the Mac it also closes another window in front, which needs no workspace.
             .disabled(!appState.showSettings && shownWorkspace == nil)
+            #endif
         }
 
         CommandMenu("Panes") {

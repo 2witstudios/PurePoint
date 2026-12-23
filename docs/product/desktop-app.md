@@ -65,7 +65,7 @@ Removing a project updates the registry of its daemon for all connected clients.
 
 ! [APP-003] macOS only. Native SwiftUI + AppKit bridges.
 
-! [APP-005] Hotkey system: HotkeyMonitor registers OS-level shortcuts. KeyBindingState maps HotkeyAction → key equivalent. 31 actions across 5 categories (application: 3, navigation: 6, panes: 7, tabs: 14, chat: 1 — counted from `HotkeyAction.category`). Tabs: ⌘T new tab, ⌘W close tab (the `closeAgent` action; it closed the whole pane before tabs), ⇧⌘] / ⇧⌘[ next/previous, ⌘1–8 go to tab N, ⌘9 last tab, ⌥⌘D move tab to a new pane. ⌘1–9 are therefore taken; project switching (multi-project gap) should use ⌃⌘1–9. Customizable via Settings.
+! [APP-005] Hotkey system: HotkeyMonitor registers OS-level shortcuts. KeyBindingState maps HotkeyAction → key equivalent. 31 actions across 5 categories (application: 3, navigation: 6, panes: 7, tabs: 14, chat: 1 — counted from `HotkeyAction.category`). Tabs: ⌘T new tab, ⌘W close tab (the `closeAgent` action; it closed the whole pane before tabs), ⇧⌘] / ⇧⌘[ next/previous, ⌘1–8 go to tab N, ⌘9 last tab, ⌥⌘D move tab to a new pane. ⌘1–9 are therefore taken; project switching (multi-project gap) should use ⌃⌘1–9. Customizable via Settings. On the Mac ⌘W closes what is in front: another window of the app (About, Check for Updates, the command palette), or in the main window Settings when it is open, else the current tab. With a sheet or an alert up it closes nothing.
 
 ! [APP-007] Triggers: Event-driven automation via TriggersState. Supports agent_idle, pre_commit, pre_push events. Each trigger defines a sequence of actions (inject prompts, run gates). Managed via daemon IPC.
 

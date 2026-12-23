@@ -60,6 +60,9 @@ class CommandPalettePanel: NSPanel {
         }
     }
 
+    /// It has no close button, without which AppKit's own only beeps.
+    override func performClose(_ sender: Any?) { dismiss() }
+
     func dismiss() {
         if CommandPalettePanel.current === self {
             CommandPalettePanel.current = nil

@@ -98,6 +98,34 @@ final class purepoint_macosUITests: XCTestCase {
         }
     }
 
+    /// Command-W closes the window in front: About first, and only then a tab of the main window.
+    @MainActor
+    func testCommandWClosesTheWindowInFrontNotATabBehindIt() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["PP_CHAT_CHROME_FIXTURE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+
+        XCTAssertTrue(app.staticTexts["agent-chat-welcome-title"].waitForExistence(timeout: 12))
+        let tabs = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "pane-tab-"))
+        XCTAssertTrue(waitUntil(timeout: 5) { tabs.count == 2 })
+        // Accessibility may call the About panel a window or a dialog.
+        func windows() -> Int { app.windows.count + app.dialogs.count }
+        let before = windows()
+
+        app.menuBars.menuBarItems["PurePoint"].click()
+        app.menuItems["About PurePoint"].click()
+        XCTAssertTrue(waitUntil(timeout: 5) { windows() > before }, "About is open")
+
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(waitUntil(timeout: 5) { windows() == before }, "About is closed")
+        XCTAssertEqual(tabs.count, 2, "no tab behind it closed")
+
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(waitUntil(timeout: 5) { tabs.count == 1 }, "the main window's current tab is closed")
+        XCTAssertEqual(windows(), before, "the main window stays")
+    }
+
     /// The daemon gives a new mesh's recovery key once: nothing closes Settings until it is saved.
     @MainActor
     func testSettingsStaysOpenWhileARecoveryKeyIsUnsaved() throws {
