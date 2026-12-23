@@ -50,6 +50,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/AgentControl/AgentTerminalView+iOS.swift` | 302 | — | — | excluded | `+iOS` file: the SwiftTerm terminal on UIKit for the shared agent screen. Windows has its own terminal pane. |
 | `apps/shared/AgentControl/DeviceMachines.swift` | 760 | — | — | excluded | The agent model's requests as daemon requests over a `pu-device/3` session. Windows is a machine in the mesh, not a device (C45). |
 | `apps/shared/AgentControl/MeshAgentControl.swift` | 85 | — | — | excluded | The phone's and tablet's mesh (`DeviceMesh`): a `pu-device/3` session driving the shared agent model. Windows is a machine in the mesh, not a device (C45). |
+| `apps/shared/AgentControl/MeshSessionKeeper.swift` | 136 | — | — | excluded | Keeps the phone's or tablet's one `pu-device/3` session open and moves it between machines. Windows is a machine in the mesh, not a device (C45). |
 | `apps/shared/AgentControl/PhoneConversation.swift` | 534 | — | — | excluded | The iPhone's and iPad's agent model over their `pu-device/3` session; Windows drives agents through its own daemon client. |
 | `apps/shared/AgentControl/WorkspaceLayoutFile.swift` | 285 | — | — | excluded | Reads and changes a machine's saved workspaces from an iPhone or iPad. Windows owns the file itself (`ui/src/model/workspaceLayout.ts`). |
 | `apps/shared/Browser/BrowserCanvas+iOS.swift` | 268 | — | — | excluded | `+iOS` file (iPad and iPhone touch and UIKit input). |
@@ -217,7 +218,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/SpawnTargetResolver.swift` | 31 | `ui/src/state/spawnTargetResolver.ts` | WIN-6.6 | ported | — |
 | `State/SSHMachineCleanup.swift` | 111 | — | — | excluded | Deletes what the Apple apps kept for machines over SSH; Windows cleans up its own |
 | `State/StreamAccumulator.swift` | 193 | `ui/src/state/sessions.ts` | WIN-8.16 | ported | — |
-| `State/TabletMesh+iOS.swift` | 147 | — | — | excluded | `+iOS` file: keeps the iPad's one mesh session open and moves it between machines. Windows never dials as a `d-` device (C45/C46). |
+| `State/TabletMesh+iOS.swift` | 63 | — | — | excluded | `+iOS` file: the iPad's mesh session, for its machines and Settings. Windows never dials as a `d-` device (C45/C46). |
 | `State/TriggersState.swift` | 93 | `ui/src/state/triggersState.ts` (plus `assign_trigger`) | WIN-8.9 | ported | — |
 | `State/WorkspaceFilesState.swift` | 139 | `ui/src/state/workspaceFilesState.ts` (Files half: `fileTree`, `expandedFolders`, `expandedPreviews`; inline tree and previews in `ui/src/views/detail/WorkspaceFilesSidebar.tsx`) | WIN-8.4 | ported | — |
 | `State/WorkspaceCommandSupport.swift` | 131 | `ui/src/state/workspaceCommands.ts` | WIN-6.4 | ported | Pane regions, reading order, the split guard and the snapshot. |
@@ -417,6 +418,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MeshDeviceSessionTests.swift` | all | — | — | excluded | Tests `MeshDeviceKeys` and `MeshDeviceSession`, excluded device-session files. |
 | `DeviceMuxTests.swift` | all | — | — | excluded | Tests `DeviceMux`, an excluded device-session file. The Rust side reads the same `docs/reference/fixtures/mux` frames (`crates/pu-transport/src/mux/frame.rs`). |
 | `MuxDaemon.swift` | all | — | — | excluded | The scripted daemon and in-memory pipe the device-session tests share. |
+| `MeshFleet.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `MeshEnrollmentFixtures.swift` | all | — | — | excluded | Certificates and keys for `MeshEnrollmentTests.swift`, which tests excluded device-enrolment files. |
 | `MeshEnrollmentTests.swift` | all | — | — | excluded | Tests `MeshInvite`, `MeshEnrollment` and `MeshEnrollClient`, excluded device-enrolment files. |
 | `MeshMembershipTests.swift` | all | — | — | excluded | Tests `MeshMembership`, `MeshDeviceConnection` and `MeshMembershipModel`, excluded device files. |
