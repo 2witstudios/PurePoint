@@ -12,6 +12,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use pu_core::mesh::join_code::JoinCode;
+use pu_engine::test_isolation;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -65,19 +66,16 @@ impl Daemon {
             .append(true)
             .open(self.home.join("daemon.log"))
             .unwrap();
-        let mut command = tokio::process::Command::new(engine);
+        let mut command =
+            tokio::process::Command::from(test_isolation::program(engine, &self.home));
         command
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&self.socket)
-            .env("HOME", &self.home)
             .env("PU_MACHINE_KEY", "file")
             .env("PU_MESH_HOSTS", "127.0.0.1")
             .env("PU_MESH_DISCOVERY", "off")
             .env("PU_COMPUTER_NAME", &self.name)
-            .env_remove("PU_MESH_PEER_VERSIONS")
-            .env_remove("PU_MESH_LISTEN")
-            .env_remove("PU_MESH_HUB_ADDRESSES")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
@@ -104,15 +102,15 @@ impl Daemon {
     }
 
     fn command(&self, args: &[&str]) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"));
+        let mut command = tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            &self.home,
+        ));
         command
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&self.socket)
             .args(args)
-            .env("HOME", &self.home)
-            .env_remove("PU_AGENT_ID")
-            .env_remove("PU_PROJECT_ROOT")
             .env("NO_COLOR", "1")
             .stdin(Stdio::null())
             .kill_on_drop(true);

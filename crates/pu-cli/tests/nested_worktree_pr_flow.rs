@@ -70,13 +70,7 @@ fn cli_output(
     if let Some(root) = root {
         command.arg("--project").arg(root);
     }
-    command
-        .args(args)
-        .current_dir(cwd)
-        .env_remove("PU_PROJECT_ROOT")
-        .env_remove("PU_AGENT_ID")
-        .output()
-        .unwrap()
+    command.args(args).current_dir(cwd).output().unwrap()
 }
 
 fn cli(socket: Option<&Path>, root: Option<&Path>, cwd: &Path, args: &[&str]) -> serde_json::Value {
