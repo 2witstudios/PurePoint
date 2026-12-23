@@ -51,8 +51,9 @@ final class PhonePushTests: XCTestCase {
             for _ in 0..<500 where laptop.requests("push_unregister").isEmpty { try await Task.sleep(for: .milliseconds(5)) }
             let next = ScriptedMachine()
             next.always("push_unregister", #"{"type":"ok"}"#)
-            self.push?.connected(DeviceSessionLink(host: "mesh:next", service: DeviceMachines(
-                sessionMachine: "studio", roster: MachineRoster([.init(id: "studio", name: "Studio")])) { next.daemon.client($0) }))
+            // The same mesh, through another machine.
+            self.push?.connected(DeviceSessionLink(host: "mesh:\(MeshEnrollmentFixtures.meshId)", service: DeviceMachines(
+                sessionMachine: "laptop", roster: MachineRoster([.init(id: "laptop", name: "Laptop")])) { next.daemon.client($0) }))
             for _ in 0..<500 where next.requests("push_unregister").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertFalse(next.requests("push_unregister").isEmpty)
         }

@@ -46,6 +46,7 @@ import Foundation
 
     /// iOS stops a suspended app's sockets, so the session ends with the app's time in the background.
     func setForeground(_ active: Bool) {
+        guard connection.foreground != active else { return }
         if active, !connection.isRefused { startOver() }
         connection.setForeground(active)
     }
@@ -65,8 +66,9 @@ import Foundation
 
     /// Reaches `member` itself when the open session can't: its machine may be off the hub.
     func reach(_ member: String) {
-        guard connection.computer?.id != member,
-            let computer = membership.membership?.computers.first(where: { $0.id == member })
+        // Already the one being opened: at most, try it now rather than at the next delay.
+        guard connection.computer?.id != member else { return retry() }
+        guard let computer = membership.membership?.computers.first(where: { $0.id == member })
         else { return }
         startOver()
         connection.open(computer)

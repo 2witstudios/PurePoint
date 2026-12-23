@@ -748,6 +748,8 @@ import UserNotifications
         closeCurrentScreen(nextSelection: scope)
         // A lifecycle reopen is not a navigation choice, so it never touches Recents or hidden entries.
         if interactive {
+            // The newer choice wins: a tapped push still waiting must not end this session for another.
+            pushScope = nil; pushUnreached = nil
             recordInteraction(scope)
             let project = machine.registeredProjects?.first { $0.id == agent.projectRoot && $0.available }
             rememberWorkspaceSelection(project.map {

@@ -44,7 +44,7 @@ import Foundation
     private var session: MeshDeviceSession?
     private var openTask: Task<Void, Never>?
     private var watcher: Task<Void, Never>?
-    private var foreground = true
+    private(set) var foreground = true
     private var attempt = 0
     private var host: String?
     private var opened: ContinuousClock.Instant?

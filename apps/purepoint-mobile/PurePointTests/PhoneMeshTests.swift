@@ -126,9 +126,8 @@ final class PhoneMeshTests: XCTestCase {
     func testGivenMachinesThatDropEverySessionItShouldPauseBetweenRounds() async throws {
         let mesh = try mesh()
         var pauses = 0
-        let paused = AsyncStream<Void>.makeStream()
         mesh.connection.sleep = { _ in
-            paused.continuation.yield()
+            pauses += 1
             try await Task.sleep(for: .seconds(60))
         }
         mesh.start()
@@ -136,9 +135,19 @@ final class PhoneMeshTests: XCTestCase {
             try await until("a session to \(member)") { mesh.connection.isOpen && mesh.connection.computer?.id == member }
             fleet.hangUp()
         }
-        for await _ in paused.stream { pauses += 1; break }
+        try await until("the pause") { pauses > 0 }
         XCTAssertEqual(pauses, 1)
         XCTAssertEqual(fleet.dials, [Self.studio, Self.laptop])
+    }
+
+    func testGivenNoMachineToTryAgainComingBackFromInactiveShouldKeepSayingSo() async throws {
+        for member in [Self.studio, Self.laptop] { fleet.refuse(member, .refused(code: "CERT_EXPIRED", message: "")) }
+        let mesh = try mesh()
+        mesh.start()
+        try await until("the refusals") { mesh.failure != nil }
+        // Notification Center closing: the app was never in the background.
+        mesh.setForeground(true)
+        XCTAssertNotNil(mesh.failure, "nothing is being tried, so Try again must stay")
     }
 
     // MARK: Filling in
@@ -190,6 +199,37 @@ final class PhoneMeshTests: XCTestCase {
         try await until("its agent") { mesh.agentControl.selected?.agent == "ag-2" }
         XCTAssertEqual(mesh.agentControl.selected?.machine, Self.laptop)
         XCTAssertEqual(fleet.dials, [Self.studio])
+    }
+
+    func testGivenATapForAMachineThatHasNotAnsweredOpeningAnotherAgentShouldKeepTheSession() async throws {
+        fleet.run("ag-1", on: Self.studio)
+        let mesh = try mesh()
+        mesh.start()
+        try await until("the studio's agents") { try agents(Self.studio, mesh) == ["ag-1"] && machine(Self.laptop, mesh).online }
+        var asked = 0
+        let agents = mesh.agentControl
+        agents.openFromPush(host: agents.hostIdentity, machine: Self.laptop, agent: "ag-2") { asked += 1 }
+        let studio = try machine(Self.studio, mesh)
+        agents.open(machine: studio, agent: try XCTUnwrap(studio.agents.first), context: agents.contextToken)
+        XCTAssertEqual(agents.selected?.agent, "ag-1")
+        fleet.turnOff(Self.laptop)
+        try await until("the laptop to go") { try !machine(Self.laptop, mesh).online && !machine(Self.laptop, mesh).pending }
+        XCTAssertEqual(asked, 0, "the person moved on")
+        XCTAssertEqual(agents.selected?.agent, "ag-1")
+    }
+
+    func testGivenATapForTheMachineThatJustFailedItShouldBeTriedAtOnce() async throws {
+        for member in [Self.studio, Self.laptop] { fleet.refuse(member, .route(.timedOut)) }
+        fleet.run("ag-1", on: Self.studio)
+        let mesh = try mesh()
+        mesh.connection.sleep = { _ in try await Task.sleep(for: .seconds(60)) }
+        mesh.start()
+        try await until("the failure") { mesh.failure != nil }
+        let failed = try XCTUnwrap(mesh.connection.computer?.id)
+        fleet.refuse(failed, nil)
+        mesh.openFromPush(machine: failed, agent: "ag-1")
+        try await until("its session") { mesh.connection.isOpen }
+        XCTAssertEqual(mesh.connection.computer?.id, failed)
     }
 
     func testGivenATapForAMachineThatIsOffItShouldBeTriedOnceAndTheMeshStayReached() async throws {

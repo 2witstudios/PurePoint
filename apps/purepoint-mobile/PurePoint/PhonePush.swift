@@ -25,6 +25,8 @@ import UserNotifications
     private let replyLimit: Double
     private var token: Data?
     private var session: DeviceSessionLink?
+    /// Counts sessions: a mesh's next one has the same host.
+    private var sessions = 0
     private var machines: AnyCancellable?
     /// What each machine was last told in this session: a registration, or nil to forget this phone.
     private var told: [String: (device: PushDeviceRegistration?, taken: Bool, at: Date)] = [:]
@@ -73,6 +75,7 @@ import UserNotifications
     /// A session opened or ended. While it is open, each machine is told as it is seen.
     func connected(_ session: DeviceSessionLink?) {
         self.session = session
+        sessions += 1
         told = [:]
         machines = session == nil ? nil : mesh?.agentControl.$machines.sink { [weak self] _ in
             Task { @MainActor in self?.sync() }
@@ -86,6 +89,7 @@ import UserNotifications
         let granted = mesh.agentControl.machines.filter { $0.online && mesh.agentControl.grants[$0.id]?.push == true }.map(\.id)
         guard !granted.isEmpty else { return }
         syncing = true
+        let current = sessions
         Task {
             defer {
                 syncing = false
@@ -107,7 +111,7 @@ import UserNotifications
                 let request: DaemonRequest = device.map { .pushRegister(device: $0) } ?? .pushUnregister(deviceId: PushDeviceRegistration.deviceID(member: member))
                 let client = session.service.client(for: machine)
                 let reply = try? await ReplyDeadline.within(replyLimit) { try await client.send(request) }
-                guard self.session?.host == session.host else { return }
+                guard sessions == current else { return }
                 told[machine] = (device, reply.map { if case .error = $0 { false } else { true } } ?? false, Date())
             }
         }
