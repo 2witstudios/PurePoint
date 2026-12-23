@@ -8,17 +8,20 @@ use std::time::Duration;
 
 use pu_core::protocol::{AgentStatusReport, Request, Response};
 use pu_engine::engine_state::ProcessIdentity;
+use pu_engine::test_isolation;
 use pu_transport::Endpoint;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn engine(home: &Path, socket: &Path) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"));
+    let mut command = tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu-engine"),
+        home,
+    ));
     command
         .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
         .arg("--socket")
         .arg(socket)
-        .env("HOME", home)
         // macOS: every run starts responsible for itself (C14 Rev 2.2.6).
         .env(pu_engine::run_responsibility::ENV, "all")
         .stdin(Stdio::null())
@@ -390,11 +393,12 @@ async fn given_daemon_killed_should_have_the_guardian_kill_its_opencode_sidecar(
         database: state.path().to_path_buf(),
         incarnation_id: state.incarnation().incarnation_id.clone(),
     };
-    let mut guardian = std::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
-        .args(args.to_command_line())
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut guardian =
+        test_isolation::program(env!("CARGO_BIN_EXE_pu-engine"), test_isolation::home())
+            .args(args.to_command_line())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
     // The guardian reads the database as it starts and then every 500 ms.
     tokio::time::sleep(Duration::from_millis(700)).await;
     daemon.kill().unwrap();
@@ -471,11 +475,12 @@ async fn given_a_sidecar_shutting_down_should_keep_its_record_until_it_is_gone()
 #[cfg(target_os = "macos")]
 #[test]
 fn given_responsible_exec_should_become_the_program_in_place_responsible_for_itself() {
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
-        .args(["responsible-exec", "--", "sleep", "30"])
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child =
+        test_isolation::program(env!("CARGO_BIN_EXE_pu-engine"), test_isolation::home())
+            .args(["responsible-exec", "--", "sleep", "30"])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
     let pid = child.id();
     // The trampoline starts the daemon binary first; wait for the exec.
     let started = std::time::Instant::now();

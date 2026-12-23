@@ -15,6 +15,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use pu_transport::Endpoint;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -66,19 +67,16 @@ impl Daemon {
     }
 
     async fn run(&mut self) {
-        let mut command = tokio::process::Command::new(engine_binary());
+        let mut command =
+            tokio::process::Command::from(test_isolation::program(engine_binary(), &self.home));
         command
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&self.socket)
-            .env("HOME", &self.home)
             .env("PU_MACHINE_KEY", "file")
             .env("PU_MESH_HOSTS", "127.0.0.1")
             .env("PU_MESH_DISCOVERY", "off")
             .env("PU_COMPUTER_NAME", &self.name)
-            .env_remove("PU_MESH_PEER_VERSIONS")
-            .env_remove("PU_MESH_LISTEN")
-            .env_remove("PU_MESH_HUB_ADDRESSES")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -114,19 +112,19 @@ impl Daemon {
 
     async fn pu(&self, args: &[&str]) -> Run {
         let started = Instant::now();
-        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(&self.socket)
-            .args(args)
-            .env("HOME", &self.home)
-            .env_remove("PU_AGENT_ID")
-            .env_remove("PU_PROJECT_ROOT")
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .unwrap();
+        let output = tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            &self.home,
+        ))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+        .arg("--socket")
+        .arg(&self.socket)
+        .args(args)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
         Run {
             ok: output.status.success(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

@@ -17,6 +17,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use pu_transport::Endpoint;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -51,17 +52,14 @@ impl Daemon {
         std::fs::create_dir_all(home.join(".pu")).unwrap();
         std::fs::write(home.join(".pu/agent-settings.yaml"), SETTINGS).unwrap();
         let socket = home.join(".pu").join("daemon.sock");
-        let child = tokio::process::Command::new(engine_binary())
+        let child = tokio::process::Command::from(test_isolation::program(engine_binary(), &home))
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")
             .arg(&socket)
-            .env("HOME", &home)
             .env("PU_MACHINE_KEY", "file")
             .env("PU_MESH_HOSTS", "127.0.0.1")
             .env("PU_MESH_DISCOVERY", "off")
             .env("PU_COMPUTER_NAME", name)
-            .env_remove("PU_MESH_PEER_VERSIONS")
-            .env_remove("PU_MESH_LISTEN")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -95,19 +93,19 @@ impl Daemon {
     /// `pu --socket <this daemon> <args>`, as a person on this computer.
     async fn pu(&self, args: &[&str]) -> Run {
         let started = Instant::now();
-        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(&self.socket)
-            .args(args)
-            .env("HOME", &self.home)
-            .env_remove("PU_AGENT_ID")
-            .env_remove("PU_PROJECT_ROOT")
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .unwrap();
+        let output = tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            &self.home,
+        ))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+        .arg("--socket")
+        .arg(&self.socket)
+        .args(args)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
         Run {
             ok: output.status.success(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -206,7 +204,7 @@ async fn project_with_agent(daemon: &Daemon) -> (TempDir, String, String, String
             "x",
         ],
     ] {
-        let status = pu_core::git_env::git()
+        let status = test_isolation::git()
             .args(args)
             .current_dir(&root)
             .status()

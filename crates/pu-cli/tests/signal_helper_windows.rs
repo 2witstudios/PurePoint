@@ -2,11 +2,12 @@
 #![cfg(windows)]
 
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 use pu_core::signals::{ObservationState, SignalActivity};
 use pu_engine::signals::testing::HookIntake;
+use pu_engine::test_isolation;
 use pu_transport::signal::{MAX_FRAME, SignalListener};
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -31,7 +32,7 @@ fn pipe_name(tag: &str) -> String {
 fn helper(socket: Option<&str>, token: &str, stdin: Option<&[u8]>) -> Output {
     let home = tempfile::tempdir().unwrap();
     let mut payload = tempfile::NamedTempFile::new().unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pu"));
+    let mut command = test_isolation::program(env!("CARGO_BIN_EXE_pu"), home.path());
     command
         .arg("__agent-signal")
         .env_clear()

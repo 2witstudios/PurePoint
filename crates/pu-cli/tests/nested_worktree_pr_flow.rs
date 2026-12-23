@@ -2,10 +2,11 @@ use std::path::{Path, PathBuf};
 
 use pu_core::manifest::read_manifest;
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn git_output(root: &Path, args: &[&str]) -> std::process::Output {
-    pu_core::git_env::git()
+    test_isolation::git()
         .current_dir(root)
         .args([
             "-c",
@@ -13,7 +14,6 @@ fn git_output(root: &Path, args: &[&str]) -> std::process::Output {
             "-c",
             "user.name=Review fixture",
         ])
-        .args(["-c", "core.hooksPath=.git/unused-hooks"])
         .args(args)
         .output()
         .unwrap()
@@ -62,7 +62,7 @@ fn cli_output(
     cwd: &Path,
     args: &[&str],
 ) -> std::process::Output {
-    let mut command = pu_core::process::command(env!("CARGO_BIN_EXE_pu"));
+    let mut command = test_isolation::program(env!("CARGO_BIN_EXE_pu"), test_isolation::home());
     command.env("PU_DAEMON_PARENT_PID", std::process::id().to_string());
     if let Some(socket) = socket {
         command.arg("--socket").arg(socket);
@@ -70,13 +70,7 @@ fn cli_output(
     if let Some(root) = root {
         command.arg("--project").arg(root);
     }
-    command
-        .args(args)
-        .current_dir(cwd)
-        .env_remove("PU_PROJECT_ROOT")
-        .env_remove("PU_AGENT_ID")
-        .output()
-        .unwrap()
+    command.args(args).current_dir(cwd).output().unwrap()
 }
 
 fn cli(socket: Option<&Path>, root: Option<&Path>, cwd: &Path, args: &[&str]) -> serde_json::Value {
@@ -97,11 +91,9 @@ fn given_explicit_project_should_reject_batch_migration_in_either_flag_position(
         ["--project", root, "migrate-worktrees", "--all", "--apply"],
         ["migrate-worktrees", "--project", root, "--all", "--apply"],
     ] {
-        let output = pu_core::process::command(env!("CARGO_BIN_EXE_pu"))
+        let output = test_isolation::program(env!("CARGO_BIN_EXE_pu"), root)
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .args(args)
-            .env("HOME", root)
-            .env("USERPROFILE", root)
             .output()
             .unwrap();
         assert!(!output.status.success(), "{args:?}");
@@ -227,7 +219,7 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
     // Report the failure first to prove the batch reaches later projects.
     let registry_bytes = save_registry(&[&[&broken], &saved_roots[..]].concat());
     let batch = |home: &Path, apply: bool, success: bool, guidance_count: usize| {
-        let mut command = pu_core::process::command(env!("CARGO_BIN_EXE_pu"));
+        let mut command = test_isolation::program(env!("CARGO_BIN_EXE_pu"), home);
         command.env("PU_DAEMON_PARENT_PID", std::process::id().to_string());
         command.args(["migrate-worktrees", "--all", "--json"]);
         if apply {
@@ -235,8 +227,6 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
         }
         let output = command
             .current_dir(&projects[3].0)
-            .env("HOME", home)
-            .env("USERPROFILE", home)
             .env("PU_PROJECT_ROOT", &projects[3].0)
             .env("PU_ENGINE_PATH", home.join("must-not-start-an-engine"))
             .output()

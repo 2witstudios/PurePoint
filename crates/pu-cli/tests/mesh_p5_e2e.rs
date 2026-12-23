@@ -15,6 +15,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use pu_transport::Endpoint;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -78,25 +79,22 @@ impl Daemon {
 
     /// Start (or start again) this daemon in its home.
     async fn launch(&mut self) {
-        let child = tokio::process::Command::new(engine_binary())
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(&self.socket)
-            .env("HOME", &self.home)
-            .env("PU_MACHINE_KEY", "file")
-            .env("PU_MESH_HOSTS", "127.0.0.1")
-            .env("PU_MESH_DISCOVERY", "off")
-            .env("PU_COMPUTER_NAME", &self.name)
-            .env_remove("PU_MESH_PEER_VERSIONS")
-            .env_remove("PU_MESH_LISTEN")
-            .env_remove("PU_MESH_HUB_ADDRESSES")
-            .envs(self.env.iter().map(|(key, value)| (key, value.as_os_str())))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let child =
+            tokio::process::Command::from(test_isolation::program(engine_binary(), &self.home))
+                .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+                .arg("--socket")
+                .arg(&self.socket)
+                .env("PU_MACHINE_KEY", "file")
+                .env("PU_MESH_HOSTS", "127.0.0.1")
+                .env("PU_MESH_DISCOVERY", "off")
+                .env("PU_COMPUTER_NAME", &self.name)
+                .envs(self.env.iter().map(|(key, value)| (key, value.as_os_str())))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
         self.child = Some(child);
         tokio::time::timeout(Duration::from_secs(20), async {
             while !matches!(
@@ -122,19 +120,19 @@ impl Daemon {
 
     /// `pu --socket <socket> <args>`, as a person on this computer.
     async fn pu_via(&self, socket: &Path, args: &[&str]) -> std::process::Output {
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(socket)
-            .args(args)
-            .env("HOME", &self.home)
-            .env_remove("PU_AGENT_ID")
-            .env_remove("PU_PROJECT_ROOT")
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .unwrap()
+        tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            &self.home,
+        ))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+        .arg("--socket")
+        .arg(socket)
+        .args(args)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap()
     }
 
     fn audit(&self) -> String {
@@ -327,7 +325,7 @@ fn git_init(dir: &Path) {
             "x",
         ],
     ] {
-        let status = std::process::Command::new("git")
+        let status = test_isolation::git()
             .args(args)
             .current_dir(dir)
             .status()

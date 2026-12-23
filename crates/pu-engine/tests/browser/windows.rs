@@ -1,6 +1,7 @@
 //! Windows process assertions for the real browser integration suite.
 
 use super::{BrowserOp, Client, Request, Response, TempDir, browser, browser_test_permit, serve};
+use pu_engine::test_isolation;
 use std::collections::HashMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -243,15 +244,23 @@ pub(super) fn assert_exited(processes: &[(u32, OwnedHandle)]) {
 }
 
 async fn daemon(home: &Path, socket: &Path) -> (tokio::process::Child, Client) {
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
-        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-        .arg("--socket")
-        .arg(socket)
-        .env("HOME", home)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let mut child = tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu-engine"),
+        home,
+    ))
+    .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    // Chrome doesn't start under a profile folder that isn't a user's. The
+    // daemon and Git go by HOME, which stays the test's.
+    .env(
+        "USERPROFILE",
+        std::env::var_os("USERPROFILE").expect("a user profile"),
+    )
+    .arg("--socket")
+    .arg(socket)
+    .stdin(Stdio::null())
+    .kill_on_drop(true)
+    .spawn()
+    .unwrap();
     let endpoint = pu_transport::Endpoint::for_socket(socket).unwrap();
     let stream = tokio::time::timeout(Duration::from_secs(15), async {
         loop {

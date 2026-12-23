@@ -7,6 +7,7 @@
 
 use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use std::path::Path;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -24,17 +25,18 @@ async fn wire(socket: &Path, request: Request) -> Response {
 }
 
 async fn cli(socket: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
-    tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-        .arg("--socket")
-        .arg(socket)
-        .args(args)
-        .current_dir(cwd)
-        .env_remove("PU_PROJECT_ROOT")
-        .env_remove("PU_AGENT_ID")
-        .output()
-        .await
-        .unwrap()
+    tokio::process::Command::from(test_isolation::program(
+        env!("CARGO_BIN_EXE_pu"),
+        test_isolation::home(),
+    ))
+    .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+    .arg("--socket")
+    .arg(socket)
+    .args(args)
+    .current_dir(cwd)
+    .output()
+    .await
+    .unwrap()
 }
 
 async fn ok_json(socket: &Path, cwd: &Path, args: &[&str]) -> serde_json::Value {

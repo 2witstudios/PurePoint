@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use pu_transport::Endpoint;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -31,19 +32,21 @@ impl Daemon {
     /// Starts the daemon and returns once it answers health.
     pub async fn start(home: &Path, events: Arc<Mutex<Vec<PerfEvent>>>) -> Result<Self> {
         let socket = home.join(".pu").join("daemon.sock");
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu-engine"))
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(&socket)
-            .env("HOME", home)
-            .env("PU_PERF_LOG", "1")
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("starting pu-engine: {e}"))?;
+        let mut child = tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu-engine"),
+            home,
+        ))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+        .arg("--socket")
+        .arg(&socket)
+        .env("PU_PERF_LOG", "1")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("starting pu-engine: {e}"))?;
         let stderr = child.stderr.take().expect("stderr is piped");
         let sink = events.clone();
         tokio::spawn(async move {
@@ -259,7 +262,7 @@ pub fn make_repo(path: &Path) -> Result<()> {
             "init",
         ],
     ] {
-        let status = pu_core::git_env::git()
+        let status = test_isolation::git()
             .args(args)
             .current_dir(path)
             .env("GIT_CONFIG_NOSYSTEM", "1")

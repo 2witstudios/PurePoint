@@ -20,6 +20,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use pu_transport::Endpoint;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -74,26 +75,24 @@ impl Daemon {
             .append(true)
             .open(self.home.join("daemon.log"))
             .unwrap();
-        let child = tokio::process::Command::new(engine_binary())
-            // Dies with this test (MESH-ISSUE.74).
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(&self.socket)
-            .env("HOME", &self.home)
-            .env("PU_MACHINE_KEY", "file")
-            .env("PU_MESH_HOSTS", "127.0.0.1")
-            .env("PU_MESH_DISCOVERY", "off")
-            .env("PU_COMPUTER_NAME", &self.name)
-            // The default (`remote`): only what a peer launches disclaims.
-            .env_remove("PU_MACOS_RESPONSIBILITY")
-            .env_remove("PU_MESH_PEER_VERSIONS")
-            .env_remove("PU_MESH_LISTEN")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let child =
+            tokio::process::Command::from(test_isolation::program(engine_binary(), &self.home))
+                // Dies with this test (MESH-ISSUE.74).
+                .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+                .arg("--socket")
+                .arg(&self.socket)
+                .env("PU_MACHINE_KEY", "file")
+                .env("PU_MESH_HOSTS", "127.0.0.1")
+                .env("PU_MESH_DISCOVERY", "off")
+                .env("PU_COMPUTER_NAME", &self.name)
+                // The default (`remote`): only what a peer launches disclaims.
+                .env_remove("PU_MACOS_RESPONSIBILITY")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(log)
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
         self.child = Some(child);
         let socket = self.socket.clone();
         tokio::time::timeout(Duration::from_secs(20), async move {
@@ -128,7 +127,10 @@ impl Daemon {
 
     /// `pu --socket <this daemon> <args>` (no `--socket` with `--machine`), run from the folder `cwd`.
     async fn pu_in(&self, cwd: &Path, args: &[&str]) -> Run {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"));
+        let mut command = tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            &self.home,
+        ));
         // `--machine` goes through the home's own daemon, which this is.
         if !args.contains(&"--machine") {
             command.arg("--socket").arg(&self.socket);
@@ -137,9 +139,6 @@ impl Daemon {
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .current_dir(cwd)
             .args(args)
-            .env("HOME", &self.home)
-            .env_remove("PU_AGENT_ID")
-            .env_remove("PU_PROJECT_ROOT")
             .env("NO_COLOR", "1")
             .stdin(Stdio::null())
             .output()
@@ -246,7 +245,7 @@ async fn try_send(socket: &Path, request: &Request) -> std::io::Result<Response>
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = pu_core::git_env::git()
+    let output = test_isolation::git()
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
         .args(args)
         .current_dir(dir)
@@ -997,7 +996,7 @@ impl GitDaemon {
         // shell holds it and kills it when the pipe closes, which happens on
         // drop and also when the test process dies outright, so it is never
         // left behind holding a port (or a heavy-build lock).
-        let child = std::process::Command::new("sh")
+        let child = test_isolation::program("sh", test_isolation::home())
             .args([
                 "-c",
                 r#"git daemon "$@" </dev/null & d=$!; cat >/dev/null; kill "$d"; wait "$d""#,

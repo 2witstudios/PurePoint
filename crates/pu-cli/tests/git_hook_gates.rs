@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{Request, Response};
+use pu_engine::test_isolation;
 use pu_engine::{engine::Engine, ipc_server::IpcServer};
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -52,7 +53,7 @@ impl Fixture {
     }
 
     fn git_command(&self) -> Command {
-        let mut command = Command::from(pu_core::git_env::git());
+        let mut command = Command::from(test_isolation::git());
         command
             .current_dir(&self.root)
             .args([
@@ -63,8 +64,6 @@ impl Fixture {
                 "-c",
                 "core.hooksPath=.git/hooks",
             ])
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             // Reaches the hook's `pu`: a daemon it auto-starts dies with this test.
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .kill_on_drop(true);
@@ -327,7 +326,10 @@ async fn given_manual_gate_should_preserve_phase_and_exit_status_without_hook_co
     fixture.gate("pre_commit", "test -z \"$PU_GIT_HOOK\"");
     fixture.gate("pre_push", "exit 9");
     let run = |phase: &str| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pu"));
+        let mut command = Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            test_isolation::home(),
+        ));
         command
             .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
             .arg("--socket")

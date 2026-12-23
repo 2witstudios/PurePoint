@@ -1,9 +1,10 @@
 // Relays over a Unix datagram socket.
 #![cfg(unix)]
 
+use pu_engine::test_isolation;
 use std::io::Write;
 use std::os::unix::net::UnixDatagram;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -14,7 +15,7 @@ fn given_isolated_observer_should_relay_without_daemon_or_stdout() {
     socket
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pu"))
+    let mut child = test_isolation::program(env!("CARGO_BIN_EXE_pu"), home.path())
         .arg("__agent-signal")
         .env_clear()
         .env("HOME", home.path())
@@ -49,7 +50,7 @@ fn given_dead_listener_or_open_stdin_should_exit_success_within_budget() {
     // Match production readiness preflight; cold OS validation is recorded as
     // an unproved invocation budget, not hidden inside a warm relay assertion.
     assert!(
-        Command::new(env!("CARGO_BIN_EXE_pu"))
+        test_isolation::program(env!("CARGO_BIN_EXE_pu"), home.path())
             .arg("__agent-signal")
             .env_clear()
             .env("HOME", home.path())
@@ -62,7 +63,7 @@ fn given_dead_listener_or_open_stdin_should_exit_success_within_budget() {
     );
     for open in [false, true] {
         let start = Instant::now();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_pu"))
+        let mut child = test_isolation::program(env!("CARGO_BIN_EXE_pu"), home.path())
             .arg("__agent-signal")
             .env_clear()
             .env("HOME", home.path())
@@ -99,7 +100,7 @@ fn given_full_listener_should_drop_without_waiting_or_printing_decisions() {
     // Production launch preparation preflights this helper too. On macOS the
     // first execution after relinking includes OS code-signature verification.
     assert!(
-        Command::new(env!("CARGO_BIN_EXE_pu"))
+        test_isolation::program(env!("CARGO_BIN_EXE_pu"), home.path())
             .arg("__agent-signal")
             .env_clear()
             .env("HOME", home.path())
@@ -111,7 +112,7 @@ fn given_full_listener_should_drop_without_waiting_or_printing_decisions() {
             .success()
     );
     let start = Instant::now();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pu"))
+    let mut child = test_isolation::program(env!("CARGO_BIN_EXE_pu"), home.path())
         .arg("__agent-signal")
         .env_clear()
         .env("HOME", home.path())
@@ -136,7 +137,7 @@ fn given_oversized_or_malformed_payload_should_fail_open_without_relay() {
     let listener = UnixDatagram::bind(&path).unwrap();
     listener.set_nonblocking(true).unwrap();
     for payload in [vec![b'x'; 256 * 1024 + 1], b"not json".to_vec()] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_pu"))
+        let mut child = test_isolation::program(env!("CARGO_BIN_EXE_pu"), home.path())
             .arg("__agent-signal")
             .env_clear()
             .env("HOME", home.path())

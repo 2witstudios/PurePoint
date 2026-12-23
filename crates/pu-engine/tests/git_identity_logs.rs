@@ -9,6 +9,7 @@ use std::time::Duration;
 use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{InventoryKind, Request, Response};
 use pu_engine::engine::Engine;
+use pu_engine::test_isolation;
 
 const TOKEN: &str = "ghp_LOGTESTSECRET0123456789";
 
@@ -26,11 +27,9 @@ impl std::io::Write for Captured {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let output = pu_core::git_env::git()
+    let output = test_isolation::git()
         .args(args)
         .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.com")
         .env("GIT_COMMITTER_NAME", "t")

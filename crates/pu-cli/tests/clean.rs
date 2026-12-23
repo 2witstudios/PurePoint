@@ -2,6 +2,7 @@
 
 use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{PROTOCOL_VERSION, Response};
+use pu_engine::test_isolation;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
@@ -49,15 +50,18 @@ async fn local_clean(local_reply: Value) -> std::process::Output {
     });
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(&socket)
-            .arg("--project")
-            .arg(&root)
-            .env("PU_ENGINE_PATH", root.join("no-engine"))
-            .args(["clean", "--worktree", "wt-one", "--local-only", "--json"])
-            .output(),
+        tokio::process::Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            test_isolation::home(),
+        ))
+        .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--project")
+        .arg(&root)
+        .env("PU_ENGINE_PATH", root.join("no-engine"))
+        .args(["clean", "--worktree", "wt-one", "--local-only", "--json"])
+        .output(),
     )
     .await
     .unwrap()
