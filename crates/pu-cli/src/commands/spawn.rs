@@ -108,6 +108,7 @@ pub async fn run(
                 base.clone(),
                 new_worktree,
                 fetch_base,
+                json,
             )
             .await?,
         ),
@@ -253,15 +254,15 @@ struct Placed {
 }
 
 /// Find the mesh machine's checkout of the project at `local_root` (by its
-/// project ID, C1), and for a new worktree resolve `base` here to the exact
-/// commit it starts at. With `--fetch` that machine fetches the base from
-/// its remote instead and pins what it fetched.
+/// project ID, C1), cloning it there when it has none, and for a new worktree
+/// resolve `base` here to the exact commit it starts at.
 async fn place(
     socket: &Path,
     local_root: &str,
     base: Option<String>,
     new_worktree: bool,
     fetch_base: FetchBase,
+    json: bool,
 ) -> Result<Placed, CliError> {
     use pu_core::protocol::InventoryKind;
     let here = client::send_local_request(
@@ -283,12 +284,32 @@ async fn place(
     }
     .unwrap_or_default();
     let name = crate::address::routed_member().map_or("that machine", |(_, name)| name);
-    let Some(project_id) = identity.project_id.clone() else {
+    let (Some(project_id), Some(url)) = (identity.project_id.clone(), identity.remote_url.clone())
+    else {
         return Err(CliError::Other(
             "this project has no git remote, so it is only on this machine: publish it \
              first (`pu projects publish <url> --push`)"
                 .into(),
         ));
+    };
+    // Before anything is cloned: a base that can't be used clones nothing.
+    let start = if new_worktree {
+        // R2: a worktree on another machine starts at an exact commit, never
+        // at a branch tip that machine fetches by name.
+        refuse_fetch_flags(fetch_base)?;
+        // A full commit ID is the start itself (a repeat's `--base <sha>`);
+        // anything else names a branch here, pinned to its commit.
+        Some(match base.clone() {
+            Some(sha) if is_full_commit(&sha) => (None, sha.clone(), sha),
+            base => {
+                let base = base.or(identity.current_branch);
+                let rev = base.clone().unwrap_or_else(|| "HEAD".into());
+                let commit = local_commit(local_root, &rev).await?;
+                (base, rev, commit)
+            }
+        })
+    } else {
+        None
     };
     let there = client::send_request(
         socket,
@@ -312,48 +333,34 @@ async fn place(
             )));
         }
     };
-    let checkouts: Vec<String> = found.iter().map(|(root, _)| root.clone()).collect();
-    let Some((root, tcc_protected)) = found.first().cloned() else {
-        let url = identity.remote_url.as_deref().unwrap_or("<remote>");
-        return Err(CliError::Other(format!(
-            "{name} has no checkout of this project ({project_id}): clone it there first \
-             (`pu projects clone {url}` on {name}, or Open at {name} in the app)"
-        )));
+    if found.len() > 1 {
+        let checkouts: Vec<&str> = found.iter().map(|(root, _)| root.as_str()).collect();
+        eprintln!(
+            "{name} has this project at {}; using {}",
+            checkouts.join(", "),
+            checkouts[0]
+        );
+    }
+    let root = match found.into_iter().next() {
+        Some((root, tcc_protected)) => {
+            // That machine says whether macOS guards the folder (it knows its OS).
+            if tcc_protected {
+                eprintln!(
+                    "{name} keeps this project in {root}, a folder macOS guards: an agent started \
+                     remotely there may be refused access until {name}'s daemon is allowed it \
+                     (System Settings > Privacy & Security > Files and Folders, or Full Disk Access)"
+                );
+            }
+            root
+        }
+        None => clone_there(socket, name, url, json).await?,
     };
-    if checkouts.len() > 1 {
-        eprintln!(
-            "{name} has this project at {}; using {root}",
-            checkouts.join(", ")
-        );
-    }
-    // That machine says whether macOS guards the folder (it knows its OS).
-    if tcc_protected {
-        eprintln!(
-            "{name} keeps this project in {root}, a folder macOS guards: an agent started \
-             remotely there may be refused access until {name}'s daemon is allowed it \
-             (System Settings > Privacy & Security > Files and Folders, or Full Disk Access)"
-        );
-    }
-    if !new_worktree {
+    let Some((base, rev, commit)) = start else {
         return Ok(Placed {
             root,
             base,
             commit: None,
         });
-    }
-    // R2: a worktree on another machine starts at an exact commit, never
-    // at a branch tip that machine fetches by name.
-    refuse_fetch_flags(fetch_base)?;
-    // A full commit ID is the start itself (a repeat's `--base <sha>`);
-    // anything else names a branch here, pinned to its commit.
-    let (base, rev, commit) = match base {
-        Some(sha) if is_full_commit(&sha) => (None, sha.clone(), sha),
-        base => {
-            let base = base.or(identity.current_branch);
-            let rev = base.clone().unwrap_or_else(|| "HEAD".into());
-            let commit = local_commit(local_root, &rev).await?;
-            (base, rev, commit)
-        }
     };
     eprintln!(
         "starting at {name} from {rev} at {} (this machine's commit; {name} fetches it if it lacks it)",
@@ -370,6 +377,36 @@ async fn place(
         base,
         commit: Some(commit),
     })
+}
+
+/// Clone the project on the routed machine, with that machine's own git
+/// sign-in and in the folder it suggests, and answer its root there. A clone
+/// that fails is undone by its daemon, so nothing is left to clean up.
+async fn clone_there(
+    socket: &Path,
+    name: &str,
+    url: String,
+    json: bool,
+) -> Result<String, CliError> {
+    eprintln!("{name} doesn't have this project yet: cloning {url} there");
+    match crate::commands::projects::clone_project(socket, url, None, json).await? {
+        Response::CloneProjectResult { project_root, .. } => {
+            eprintln!("cloned to {project_root} on {name}");
+            Ok(project_root)
+        }
+        Response::Error {
+            code,
+            message,
+            detail,
+        } => Err(CliError::DaemonError {
+            code,
+            message: format!("could not clone this project on {name}: {message}"),
+            detail,
+        }),
+        other => Err(CliError::Other(format!(
+            "unexpected reply to clone_project: {other:?}"
+        ))),
+    }
 }
 
 /// A worktree on another machine starts at an exact commit, so the flags

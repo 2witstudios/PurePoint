@@ -81,6 +81,19 @@ async fn clone(
     dir: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
+    let response = clone_project(socket, remote, dir, json).await?;
+    let response = output::check_response(response, json)?;
+    output::print_response(&response, json)
+}
+
+/// Clone `remote` on the machine this command talks to, and answer what its
+/// daemon did, a refusal included. `quiet` leaves out the progress.
+pub(super) async fn clone_project(
+    socket: &Path,
+    remote: String,
+    dir: Option<String>,
+    quiet: bool,
+) -> Result<Response, CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
     daemon_ctrl::ensure_protocol(
         socket,
@@ -98,8 +111,9 @@ async fn clone(
                 },
             )
             .await?;
-            match output::check_response(suggested, json)? {
-                pu_core::protocol::Response::SuggestedCloneDir { path } => path,
+            match suggested {
+                Response::SuggestedCloneDir { path } => path,
+                refused @ Response::Error { .. } => return Ok(refused),
                 other => {
                     return Err(CliError::Other(format!(
                         "unexpected reply to suggest_clone_dir: {other:?}"
@@ -117,19 +131,17 @@ async fn clone(
         remote_url: remote,
         dest_dir,
     };
-    let response = client::send_streaming(
+    client::send_streaming(
         socket,
         &request,
-        |response| matches!(response, pu_core::protocol::Response::CloneProgress { .. }),
+        |response| matches!(response, Response::CloneProgress { .. }),
         |update| {
-            if !json {
+            if !quiet {
                 let _ = output::print_response(update, false);
             }
         },
     )
-    .await?;
-    let response = output::check_response(response, json)?;
-    output::print_response(&response, json)
+    .await
 }
 
 async fn send(socket: &Path, request: Request, json: bool) -> Result<(), CliError> {
