@@ -96,6 +96,7 @@ relaunch. If recovery already ran, you're done.
 - `--machine` takes `local` or a machine in your mesh, and `--project` is then the project's folder on that machine. `pu --machine <name> --project <folder> spawn` starts a new worktree at the commit that machine's checkout is on, or at a full commit ID given with `--base`.
 - `pu mesh device invite`, `pending`, `approve` and `refuse` are now `pu mesh invite --phone`, `pu mesh pending`, `pu mesh approve` and `pu mesh refuse`, for machines, phones and tablets alike.
 - The View access level includes reading a machine's load. An admin updates View, Control and Full access given under v0.17 once, by itself.
+- A chat you fork or open from another one starts in that chat's mode, with every agent. Before, it started in the agent's default mode.
 - An agent you added yourself under one of those names, such as `pi` with the command `pi`, now opens as a chat. To keep it in a terminal, set `mode: terminal` on it in the project's `.pu/config.yaml`, or start it with `pu spawn --terminal`; Settings has no switch for it.
 
 ### Removed

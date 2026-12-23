@@ -901,6 +901,24 @@ impl ChatSession {
         snapshot.retain_latest_items(MAX_TRANSCRIPT_ITEMS);
         snapshot.revision = before.revision;
         snapshot.deliveries.clone_from(&before.deliveries);
+        // The mode it was opened in, unless the agent already reported that
+        // one. An agent that reports none until it is confirmed keeps the
+        // chat showing it.
+        let reported = switch.staged.iter().rev().find_map(|effect| match effect {
+            Effect::Event(event) => match event.as_ref() {
+                Event::SessionInfo { session } => session.current_mode.clone(),
+                _ => None,
+            },
+            _ => None,
+        });
+        let process = inner.process.as_mut().expect("candidate process");
+        if reported.is_some() && reported == process.wanted_mode {
+            process.wanted_mode = None;
+        }
+        let wanted = process.wanted_mode.clone();
+        if reported.is_none() && wanted.is_some() {
+            snapshot.session.current_mode.clone_from(&wanted);
+        }
         let mut selected = Conversation::mirror(snapshot);
         if let Some(window) = &inner.revision_window
             && window.last.saturating_sub(before.revision) <= switch.staged.len() as u64
@@ -918,6 +936,10 @@ impl ChatSession {
         }
         selected.advance_revision();
         let previous = std::mem::replace(&mut inner.conversation, selected);
+        let mode = wanted.or_else(|| {
+            let session = &inner.conversation.snapshot().session;
+            session.current_mode.clone()
+        });
         let previous_selection = std::mem::replace(&mut inner.explicit_selection, true);
         if let Err(error) = self.persist_delivery(inner).await {
             inner.conversation = previous;
@@ -934,7 +956,7 @@ impl ChatSession {
                 || matches!(switch.target, SessionTarget::Resume(_));
             record.prompted = record.acknowledged;
             record.model.clone_from(&selected.session.current_model);
-            record.mode.clone_from(&selected.session.current_mode);
+            record.mode = mode;
             record
         });
         self.write_recovery(inner);

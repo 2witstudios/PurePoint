@@ -268,6 +268,12 @@ struct Process {
     stopping: bool,
     initialized: watch::Sender<bool>,
     prompted: bool,
+    /// The mode it was asked to start in, until it reports that mode. What it
+    /// reports before then is its own default, not what the person chose, so
+    /// the recovery record keeps this one.
+    wanted_mode: Option<String>,
+    /// It was started to ask first, or not to open at all.
+    must_ask: bool,
     /// What keeps everything the agent starts tied to it (see [`Containment`]).
     _containment: Containment,
 }
@@ -1616,6 +1622,7 @@ impl ChatSession {
         }
         self.ensure_process(&mut inner, Start::Explicit).await?;
         let process = inner.process.as_mut().expect("ensured above");
+        process.wanted_mode = None;
         let effects = process.driver.set_mode(mode)?;
         self.run(&mut inner, effects);
         Ok(())
@@ -3153,7 +3160,13 @@ impl ChatSession {
                 let was_background = std::mem::take(&mut process.background);
                 let mut effects = process.driver.activate();
                 if was_background {
-                    effects.extend(self.start_notes());
+                    let mode = inner
+                        .conversation
+                        .snapshot()
+                        .session
+                        .current_mode
+                        .as_deref();
+                    effects.extend(self.start_notes(mode));
                 }
                 if !effects.is_empty() {
                     self.run(inner, effects);
@@ -3327,6 +3340,10 @@ impl ChatSession {
             )
         };
         let background = matches!(start, Start::Early | Start::Restore(_));
+        // A chat that asked must be asking again before it is sent anything,
+        // or not open.
+        let must_ask =
+            self.launch.permission == PermissionMode::AgentDefault && self.asks_in(mode.as_deref());
         let scope = process_scope();
         let workspace_note = match &self.launch.workspace_context {
             Some(context) => context.refresh().await,
@@ -3376,11 +3393,7 @@ impl ChatSession {
                 session_id,
                 resume,
                 require_exact_resume: false,
-                // A chat that asked must be asking again before it is sent
-                // anything, or not open.
-                permission: if self.launch.permission == PermissionMode::AgentDefault
-                    && self.asks_in(mode.as_deref())
-                {
+                permission: if must_ask {
                     PermissionMode::Ask
                 } else {
                     self.launch.permission
@@ -3457,6 +3470,7 @@ impl ChatSession {
                 record.native = opening_native;
                 record.acknowledged = resuming;
                 record.prompted = resuming && (record.prompted || known_history);
+                record.mode = record.mode.or_else(|| mode.clone());
                 record
             });
             self.write_recovery(inner);
@@ -3532,13 +3546,13 @@ impl ChatSession {
             });
         }
         if start != Start::List
-            && let Some(mode) = mode
-            && let Ok(more) = driver.set_mode(&mode)
+            && let Some(mode) = &mode
+            && let Ok(more) = driver.set_mode(mode)
         {
             effects.extend(more);
         }
         if start == Start::Explicit {
-            effects.extend(self.start_notes());
+            effects.extend(self.start_notes(mode.as_deref()));
         }
         inner.process = Some(Process {
             driver,
@@ -3557,6 +3571,8 @@ impl ChatSession {
                     .recovery
                     .as_ref()
                     .is_some_and(|record| record.prompted),
+            wanted_mode: mode.clone(),
+            must_ask,
             _containment: containment,
         });
         if start == Start::List {
@@ -3594,6 +3610,10 @@ impl ChatSession {
                 }
             }
             self.run(inner, effects);
+        }
+        // A restored chat shows its saved mode at once. That was not the agent.
+        if let Some(process) = inner.process.as_mut() {
+            process.wanted_mode = mode;
         }
 
         let lines = Arc::new(StdMutex::new(VecDeque::new()));
@@ -3654,12 +3674,14 @@ impl ChatSession {
 
     /// What a start shows once: the version note and the launch flags chat
     /// mode cannot honour. Fixed IDs, so restarts do not repeat them.
-    fn start_notes(&self) -> Vec<Effect> {
+    fn start_notes(&self, mode: Option<&str>) -> Vec<Effect> {
+        let asks = matches!(mode, Some("ask" | "accept_edits"));
         let flags = self
             .launch
             .launch_notes
             .iter()
             .enumerate()
+            .filter(|(_, note)| !(asks && *note == PI_DOES_NOT_ASK))
             .map(|(at, note)| {
                 Effect::event(Event::Item {
                     item: pu_core::conversation::Item {
@@ -3998,7 +4020,15 @@ impl ChatSession {
                                     recovery.model.clone_from(&session.current_model);
                                     changed = true;
                                 }
+                                let wanted = inner.process.as_mut().map(|p| &mut p.wanted_mode);
+                                let default = wanted.is_some_and(|wanted| {
+                                    if *wanted == session.current_mode {
+                                        *wanted = None;
+                                    }
+                                    wanted.is_some()
+                                });
                                 if session.current_mode.is_some()
+                                    && !default
                                     && recovery.mode != session.current_mode
                                     && (!background || recovery.mode.is_none())
                                 {
@@ -4107,7 +4137,9 @@ impl ChatSession {
             *failed_open = !running;
             return running;
         }
-        if process.background && process.driver.broken() {
+        // The first message tries again, and says so then. One that cannot
+        // ask is told at once.
+        if process.background && !process.must_ask && process.driver.broken() {
             effects.retain(|effect| !matches!(effect, Effect::Event(event) if matches!(
                 event.as_ref(), Event::Item { item } if matches!(item.body, ItemBody::Notice { .. })
             )));
@@ -5040,6 +5072,9 @@ impl ChatSession {
         }
     }
 }
+
+/// Shown in a pi chat that starts without asking.
+pub(crate) const PI_DOES_NOT_ASK: &str = "pi edits files and runs commands without asking. To approve them first, switch this chat's mode to Ask or Accept edits.";
 
 /// A stand-in pi: a shell script that announces the approval extension when
 /// it is given one, answers what the driver asks of a session, and replies to
@@ -6511,6 +6546,218 @@ done
                 .any(|f| f["request"]["mode"] == "acceptEdits")
         );
         restored.stop().await;
+    }
+
+    /// Goose, as an ACP agent that opens in `auto`. It refuses another mode
+    /// once `refuse` exists.
+    const GOOSE: &str = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  modes='"modes":{"currentModeId":"auto","availableModes":[{"id":"auto"},{"id":"approve"}]}'
+  case "$frame" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"fork":{},"list":{}}}}}\n' "$id" ;;
+    *'"session/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessions":[{"sessionId":"other","cwd":"%s"}]}}\n' "$id" "$(pwd -P)" ;;
+    *'"session/new"'*|*'"session/fork"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"copy",%s}}\n' "$id" "$modes" ;;
+    *'"session/load"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{%s}}\n' "$id" "$modes" ;;
+    *'"session/set_mode"'*)
+      if [ -e refuse ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"no such mode"}}\n' "$id"
+      else printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"; fi ;;
+    *'"session/prompt"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+  esac
+done
+"#;
+
+    /// Claude, launched to skip permissions.
+    const BYPASSING_CLAUDE: &str = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$frame" in
+    *'"initialize"'*)
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{"models":[{"value":"base"}],"current_permission_mode":"bypassPermissions"}}}\n' "$id" ;;
+    *'"set_permission_mode"'*)
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{"mode":"default"}}}\n' "$id" ;;
+  esac
+done
+"#;
+
+    fn saved_mode(dir: &Path) -> Option<String> {
+        Recovery::read(&dir.join("conversation.running.json"))
+            .unwrap()
+            .mode
+    }
+
+    fn goose(dir: &Path) -> Launch {
+        let mut launch = fake_launch(dir, GOOSE);
+        launch.known_agent = Some("goose".into());
+        launch
+    }
+
+    fn stored_chat(
+        dir: &Path,
+        launch: &Launch,
+        stored: Option<StoredConversation>,
+    ) -> Arc<ChatSession> {
+        ChatSession::from_store(
+            "ag-mode",
+            &dir.display().to_string(),
+            launch.clone(),
+            stored,
+            Some(dir.join("conversation.json")),
+            Arc::new(|| {}),
+            None,
+        )
+    }
+
+    async fn snapshot_when(chat: &Arc<ChatSession>, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let snapshot = chat.snapshot().await;
+            if done(&snapshot) {
+                return snapshot;
+            }
+            assert!(Instant::now() < deadline, "still {snapshot:#?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Its process has ended, so the next message starts another.
+    async fn gone(chat: &Arc<ChatSession>) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while chat.pid().await.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the process ended");
+    }
+
+    fn errors(snapshot: &Snapshot) -> usize {
+        let error = |item: &&Item| {
+            matches!(
+                &item.body,
+                ItemBody::Notice { level: NoticeLevel::Error, text } if text.contains("approve mode")
+            )
+        };
+        snapshot.items.iter().filter(error).count()
+    }
+
+    #[tokio::test]
+    async fn given_a_fork_should_keep_the_mode_it_was_made_in_at_every_start() {
+        let mut claude = fake_launch(Path::new("/"), BYPASSING_CLAUDE);
+        claude.kind = DriverKind::Claude;
+        for (base, asking) in [(goose(Path::new("/")), "approve"), (claude, "default")] {
+            // given: a fork, started in the background in its source's mode
+            let dir = tempfile::tempdir().unwrap();
+            let mut launch = base;
+            launch.cwd = dir.path().display().to_string();
+            launch.origin = Some(SessionOrigin::Fork {
+                session_id: "source".into(),
+                native_at: None,
+            });
+            let modes_set = || {
+                outgoing_frames(dir.path())
+                    .iter()
+                    .filter(|f| f["params"]["modeId"] == asking || f["request"]["mode"] == asking)
+                    .count()
+            };
+            let chat = stored_chat(dir.path(), &launch, None);
+            chat.start_in_mode(asking.into()).await;
+            chat.start_early().await;
+            until_true(|| modes_set() == 1).await;
+            assert_eq!(saved_mode(dir.path()).as_deref(), Some(asking));
+            chat.stop_for_shutdown().await;
+            chat.flush(Duration::from_secs(2)).await;
+
+            // when: the daemon starts it again
+            let stored = std::fs::read(dir.path().join("conversation.json")).unwrap();
+            let restored = stored_chat(
+                dir.path(),
+                &launch,
+                Some(serde_json::from_slice(&stored).unwrap()),
+            );
+            restored.restore_process(Restore::Running).await;
+            assert!(restored.pid().await.is_some(), "{asking}");
+            until_true(|| modes_set() == 2).await;
+
+            // then
+            assert_eq!(saved_mode(dir.path()).as_deref(), Some(asking));
+            snapshot_when(&restored, |s| {
+                s.session.current_mode.as_deref() == Some(asking)
+            })
+            .await;
+            restored.stop().await;
+        }
+    }
+
+    async fn until_true(done: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("it happened");
+    }
+
+    #[tokio::test]
+    async fn given_an_asking_mode_the_agent_refuses_should_send_it_nothing_however_often_it_is_tried()
+     {
+        // given: a chat that has to ask, opened in the background
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("refuse"), "").unwrap();
+        let chat = stored_chat(dir.path(), &goose(dir.path()), None);
+        chat.start_in_mode("approve".into()).await;
+        chat.start_early().await;
+
+        // then: it says why it did not open
+        snapshot_when(&chat, |s| errors(s) == 1).await;
+
+        // when: messages are sent all the same
+        for tried in 2..4 {
+            gone(&chat).await;
+            let _ = chat.send("go").await;
+            let refused = snapshot_when(&chat, |s| errors(s) == tried && !s.is_running()).await;
+            assert_eq!(refused.session.current_mode.as_deref(), Some("approve"));
+        }
+
+        // then
+        assert_eq!(saved_mode(dir.path()).as_deref(), Some("approve"));
+        let sent = outgoing_frames(dir.path());
+        assert!(!sent.iter().any(|f| f["method"] == "session/prompt"));
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_resumed_session_that_cannot_ask_should_not_run_the_next_message() {
+        // given: a chat that asks
+        let dir = tempfile::tempdir().unwrap();
+        let chat = stored_chat(dir.path(), &goose(dir.path()), None);
+        chat.start_in_mode("approve".into()).await;
+        chat.send("first").await.unwrap();
+        snapshot_when(&chat, |s| {
+            s.turn
+                .as_ref()
+                .is_some_and(|turn| turn.status == TurnStatus::Completed)
+        })
+        .await;
+
+        // when: the session it switches to does not take that mode
+        std::fs::write(dir.path().join("refuse"), "").unwrap();
+        chat.send("/resume other").await.unwrap();
+        snapshot_when(&chat, |s| errors(s) == 1).await;
+        gone(&chat).await;
+        let _ = chat.send("second").await;
+        let refused = snapshot_when(&chat, |s| errors(s) == 2 && !s.is_running()).await;
+
+        // then
+        assert_eq!(refused.session.current_mode.as_deref(), Some("approve"));
+        assert_eq!(saved_mode(dir.path()).as_deref(), Some("approve"));
+        let prompts = outgoing_frames(dir.path())
+            .iter()
+            .filter(|f| f["method"] == "session/prompt")
+            .count();
+        assert_eq!(prompts, 1);
+        chat.stop().await;
     }
 
     async fn until(

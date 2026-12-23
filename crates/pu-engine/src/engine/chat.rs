@@ -229,7 +229,7 @@ impl Engine {
             args.append(&mut session.rest);
             claude_print_mode_flags(&mut args, &mut session);
         } else if kind == DriverKind::Pi {
-            session.notes.push(PI_DOES_NOT_ASK.into());
+            session.notes.push(crate::chat::PI_DOES_NOT_ASK.into());
             args.append(&mut session.rest);
             let other_mode = args
                 .windows(2)
@@ -1615,9 +1615,6 @@ fn pi_leaves_chat(arg: &str) -> bool {
     ) || arg.starts_with("--mode=")
 }
 
-/// Shown once in a new pi chat, which starts as pi itself does.
-const PI_DOES_NOT_ASK: &str = "pi edits files and runs commands without asking. To approve them first, switch this chat's mode to Ask or Accept edits.";
-
 /// Why the installed version of a known agent cannot be driven as a chat.
 pub(super) fn too_old_for_chat(
     agent_type: &str,
@@ -1939,7 +1936,7 @@ impl Engine {
             chat_fallback_reason: reason,
         };
         // Retry missing, timed-out, and unsupported agents after an install or repair.
-        if version_timed_out || (version_finished && health.chat == ChatSupport::Supported) {
+        if (version_timed_out || version_finished) && health.chat == ChatSupport::Supported {
             self.agent_probes
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2878,7 +2875,7 @@ mod tests {
             s.items
                 .iter()
                 .filter(|item| {
-                    matches!(&item.body, ItemBody::Notice { text, .. } if text == super::PI_DOES_NOT_ASK)
+                    matches!(&item.body, ItemBody::Notice { text, .. } if text == crate::chat::PI_DOES_NOT_ASK)
                 })
                 .count()
         };
@@ -3007,6 +3004,23 @@ mod tests {
             // pi has said its modes: they come from its own process.
             let opened = until(&engine, &sibling, |s| !s.session.modes.is_empty()).await;
             assert_eq!(mode(&opened).as_deref(), Some("ask"), "{origin:?}");
+            // It asks, so it does not say that it does not.
+            engine
+                .chat(&sibling)
+                .await
+                .unwrap()
+                .send("go")
+                .await
+                .unwrap();
+            let answered = until(&engine, &sibling, |s| {
+                s.turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.status == TurnStatus::Completed)
+            })
+            .await;
+            assert!(!answered.items.iter().any(|item| matches!(
+                &item.body, ItemBody::Notice { text, .. } if text == crate::chat::PI_DOES_NOT_ASK
+            )));
             engine.chat(&sibling).await.unwrap().stop().await;
         }
 
@@ -5413,6 +5427,29 @@ done
 
     fn runs(path: &Path) -> usize {
         std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_a_claude_too_slow_to_answer_should_be_asked_again_at_once() {
+        // given: a computer too busy to answer in time
+        let tmp = TempDir::new().unwrap();
+        let (bin, _log) = counted_claude(tmp.path(), "20");
+        let engine = Engine::new();
+        engine
+            .login_env
+            .set(vec![("PATH".into(), bin.display().to_string())])
+            .unwrap();
+        let cfg = pu_core::types::default_agents()["claude"].clone();
+        let cwd = tmp.path().display().to_string();
+        let busy = engine.agent_health("claude", &cfg, &cwd).await;
+        assert_eq!(busy.chat, pu_core::protocol::ChatSupport::Unknown);
+
+        // when
+        counted_claude(tmp.path(), "0");
+        let health = engine.agent_health("claude", &cfg, &cwd).await;
+
+        // then
+        assert_eq!(health.chat, pu_core::protocol::ChatSupport::Supported);
     }
 
     #[tokio::test(flavor = "multi_thread")]
