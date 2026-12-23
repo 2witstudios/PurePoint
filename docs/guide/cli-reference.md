@@ -100,7 +100,7 @@ pu spawn [prompt] [options]
 | Flag | Description |
 |---|---|
 | `prompt` | The prompt text (optional if `--template` or `--file` provided) |
-| `-a, --agent <type>` | Agent type: claude (default), codex, opencode, terminal, or [another known agent](chat-agents.md#which-agents-work) that is installed |
+| `-a, --agent <type>` | Agent type: claude, codex, opencode, terminal, or [another known agent](chat-agents.md#which-agents-work) that is installed. Without it: the agent the template or prompt file names, else `defaultAgent` in [config.yaml](configuration.md) (claude unless you change it) on the machine it runs on |
 | `-n, --name <name>` | Worktree name (becomes branch `pu/{name}`) |
 | `-b, --base <branch>` | Base branch for a top-level checkout, or the same branch as an explicit parent |
 | `--parent-worktree <id>` | Create a child from this managed worktree |

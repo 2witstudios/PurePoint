@@ -149,7 +149,9 @@ pub async fn run(
     let (resolved_prompt, agent_override, command_override) =
         resolve_prompt(prompt, template_name, file, &var_map, find_template)?;
 
-    let agent = agent.or(agent_override).unwrap_or_else(|| "claude".into());
+    // Unnamed: the daemon starts the `defaultAgent` of the project's config,
+    // which for another machine is only readable there.
+    let agent = agent.or(agent_override).unwrap_or_default();
 
     // --command flag takes precedence, then template command
     let resolved_command = command.or(command_override);
@@ -615,6 +617,11 @@ async fn fetch_template(
 }
 
 /// Resolve the prompt from one of: --template, --file, or inline positional arg.
+/// The agent a template or prompt file names, if it names one.
+fn template_agent(template: &template::Template) -> Option<String> {
+    Some(template.agent.clone()).filter(|agent| !agent.is_empty())
+}
+
 /// Returns (optional_prompt, optional_agent_override, optional_command_override).
 #[allow(clippy::type_complexity)]
 fn resolve_prompt(
@@ -629,7 +636,7 @@ fn resolve_prompt(
         (None, Some(name), None) => {
             let tpl = find_template(&name)
                 .ok_or_else(|| CliError::Other(format!("template not found: {name}")))?;
-            let agent_override = Some(tpl.agent.clone());
+            let agent_override = template_agent(&tpl);
             let rendered = template::render(&tpl, vars);
             let command_override = template::render_command(&tpl, vars);
             Ok((Some(rendered), agent_override, command_override))
@@ -643,11 +650,7 @@ fn resolve_prompt(
                 .map(|f| f.to_string_lossy().to_string())
                 .unwrap_or_else(|| "prompt.md".into());
             let tpl = template::parse_template(&content, &file_name);
-            let agent_override = if tpl.agent != "claude" {
-                Some(tpl.agent.clone())
-            } else {
-                None
-            };
+            let agent_override = template_agent(&tpl);
             let rendered = template::render(&tpl, vars);
             let command_override = template::render_command(&tpl, vars);
             Ok((Some(rendered), agent_override, command_override))

@@ -82,6 +82,9 @@ export type Request =
       type: 'spawn';
       project_root: string;
       prompt: string;
+      /**
+       * Blank: the `defaultAgent` of the project's config.
+       */
       agent?: string;
       name?: string | null;
       base?: string | null;

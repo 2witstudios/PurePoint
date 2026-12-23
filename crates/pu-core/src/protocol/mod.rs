@@ -181,7 +181,8 @@ pub enum Request {
     Spawn {
         project_root: String,
         prompt: String,
-        #[serde(default = "crate::serde_defaults::default_agent_type")]
+        /// Blank: the `defaultAgent` of the project's config.
+        #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         agent: String,
         #[serde(default)]

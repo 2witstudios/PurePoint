@@ -295,14 +295,14 @@ fn given_inventory_entries_should_carry_identity_and_read_old_entries() {
 }
 
 #[test]
-fn given_spawn_request_should_default_agent_to_claude() {
+fn given_spawn_request_without_an_agent_should_leave_it_to_the_config() {
     let json = r#"{"type":"spawn","project_root":"/test","prompt":"fix bug"}"#;
     let req: Request = serde_json::from_str(json).unwrap();
     match req {
         Request::Spawn {
             agent, name, root, ..
         } => {
-            assert_eq!(agent, "claude");
+            assert_eq!(agent, "");
             assert!(name.is_none());
             assert!(!root);
         }
