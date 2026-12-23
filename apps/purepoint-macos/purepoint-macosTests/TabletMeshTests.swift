@@ -9,139 +9,6 @@ private typealias F = MeshEnrollmentFixtures
 // The iPad on its mesh (V3): the one session it keeps, the sidebar's machines over it, push from
 // each of them, and a chat on one.
 
-private nonisolated final class MembershipStore: MeshMembershipStore, MeshEnrollStateStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: MeshMembership?
-    init(_ value: MeshMembership?) { self.value = value }
-    func load() throws -> MeshMembership? { lock.withLock { value } }
-    func save(_ membership: MeshMembership) throws { lock.withLock { value = membership } }
-    func load() throws -> MeshEnrollState? { nil }
-    func save(_ state: MeshEnrollState) throws {}
-    func clear() throws { lock.withLock { value = nil } }
-}
-
-private nonisolated struct StoppedClock: MeshEnrollClock {
-    let time: Int64
-    func now() -> Int64 { time }
-    func sleep(seconds: Double) async throws {}
-}
-
-/// A mesh of machines in memory. Each session is to one of them, and calls to the others come
-/// through it as `MeshPeerCall`s, as the hub carries them.
-private nonisolated final class Fleet: @unchecked Sendable {
-    typealias Frame = MuxDaemon.Frame
-    static let studio = F.computer, laptop = "m-laptop"
-
-    private let lock = NSLock()
-    private var calls: [(member: String, request: Frame)] = []
-    private var pipes: [MemoryPipe] = []
-    private var subscribers: [MuxDaemon.Channel] = []
-    private var refusals: [String: MeshDeviceDialer.Failure] = [:]
-    private var dialled: [String] = []
-    private var noPush: Set<String> = []
-    private var off: Set<String> = []
-    private var snapshot = ""
-
-    /// Dialling `member` fails so, until nil.
-    func refuse(_ member: String, _ failure: MeshDeviceDialer.Failure?) { lock.withLock { refusals[member] = failure } }
-    /// `member` grants this iPad everything but push.
-    func withoutPush(_ member: String) { lock.withLock { _ = noPush.insert(member) } }
-    /// `member` is asleep: the hub can't reach it.
-    func turnOff(_ member: String) { lock.withLock { _ = off.insert(member) } }
-    /// What a chat's subscription answers.
-    func chat(_ json: String) { lock.withLock { snapshot = json } }
-
-    var dials: [String] { lock.withLock { dialled } }
-    func requests(_ kind: String, to member: String) -> [Frame] {
-        lock.withLock { calls }.filter { $0.member == member && $0.request["type"] as? String == kind }.map(\.request)
-    }
-    /// Sends `frame` to the open chat.
-    func push(_ frame: Frame) { lock.withLock { subscribers }.forEach { $0.reply(frame) } }
-    /// The open session's connection drops.
-    func hangUp() { lock.withLock { pipes }.last?.finish() }
-
-    func session(to member: String) async throws -> MeshDeviceSession {
-        let failure = lock.withLock { () -> MeshDeviceDialer.Failure? in
-            dialled.append(member)
-            return refusals[member]
-        }
-        if let failure { throw failure }
-        let pipe = MemoryPipe()
-        lock.withLock { pipes.append(pipe) }
-        let daemon = MuxDaemon.machine(
-            on: pipe, hello: MuxDaemon.hello(machine: member, member: F.device, mesh: F.meshId), grants: grants(of: member)
-        ) { [self] request, channel in
-            if request["type"] as? String == "mesh_peer_call", let peer = request["member"] as? String,
-                let inner = request["request"] as? Frame
-            {
-                answer(inner, from: peer, on: channel)
-            } else {
-                answer(request, from: member, on: channel)
-            }
-        }
-        _ = daemon
-        return try await MeshDeviceSession.start(
-            DeviceMux.start(pipe), machine: member, trust: Self.membership().trust, route: "hub.example.net:7443")
-    }
-
-    private func grants(of member: String) -> Frame {
-        var grants = MuxDaemon.control
-        grants["push"] = lock.withLock { !noPush.contains(member) }
-        return grants
-    }
-
-    private func answer(_ request: Frame, from member: String, on channel: MuxDaemon.Channel) {
-        let kind = request["type"] as? String ?? ""
-        let (isOff, snapshot) = lock.withLock {
-            calls.append((member, request))
-            return (off.contains(member), self.snapshot)
-        }
-        if isOff {
-            return channel.reply(["type": "error", "code": "PEER_UNREACHABLE", "message": "No route answered"])
-        }
-        switch kind {
-        case "health":
-            channel.reply(["type": "health_report", "pid": 1, "uptime_seconds": 2, "protocol_version": 24, "projects": [String](), "agent_count": 0])
-        case "device_grants": channel.reply(grants(of: member))
-        case "push_register", "push_unregister": channel.reply(["type": "ok"])
-        case "conversation_subscribe":
-            lock.withLock { subscribers.append(channel) }
-            let value = (try? JSONSerialization.jsonObject(with: Data(snapshot.utf8))) ?? [String: Any]()
-            channel.reply(["type": "conversation_subscribed", "snapshot": value])
-        case "conversation_submit", "conversation_submit_steered":
-            channel.reply(["type": "conversation_receipt", "agent_id": "ag-chat", "delivery": [
-                "request_id": request["request_id"] ?? "", "message_id": "message", "turn_id": "t2", "state": "queued",
-            ]])
-        default: channel.reply(["type": "error", "code": "PARSE_ERROR", "message": "Unsupported"])
-        }
-    }
-
-    // MARK: The membership
-
-    static func policy(version: Int64 = 7, revoked: [String] = []) throws -> Data {
-        let serial = X509(der: F.deviceCert)?.serialHex ?? ""
-        return try F.envelope(policy: [
-            "mesh_id": F.meshId, "version": version, "admin_epoch": 1, "name": "home",
-            "hub_addresses": ["hub.example.net:7443"], "revoked": revoked.map { ["id": $0] },
-            "members": [
-                ["id": studio, "kind": "computer", "name": "studio", "cert_serial": "0a", "admin": true],
-                ["id": laptop, "kind": "computer", "name": "laptop", "cert_serial": "0b"],
-                ["id": F.device, "kind": "device", "name": "ipad", "cert_serial": serial],
-            ],
-        ], epoch: 1)
-    }
-
-    static func membership() -> MeshMembership {
-        MeshMembership(
-            enrollment: MeshEnrollment(
-                meshID: F.meshId, memberID: F.device, memberCertDER: F.deviceCert, rootCertDER: F.root,
-                policyEnvelope: (try? policy()) ?? Data(), policy: MeshPolicyRank(adminEpoch: 1, version: 7)),
-            invite: MeshInvite(
-                meshID: F.meshId, rootSHA256: "", computer: studio, name: "studio", endpoints: [], hub: [], token: "t",
-                expiresAt: 0))
-    }
-}
-
 @MainActor
 private func until(_ what: String, _ condition: () -> Bool) async throws {
     struct TimedOut: Error {}
@@ -160,7 +27,7 @@ private func settle() async throws { try await Task.sleep(for: .milliseconds(80)
 
 @MainActor
 class TabletMeshTestCase: XCTestCase {
-    fileprivate let fleet = Fleet()
+    let fleet = MeshFleet()
 
     func defaults() throws -> UserDefaults {
         let suite = "test.tablet.\(UUID().uuidString)"
@@ -171,11 +38,11 @@ class TabletMeshTestCase: XCTestCase {
 
     /// An iPad's mesh whose waits between rounds pass at once.
     func mesh(sessions: MeshMachineSessions, defaults: UserDefaults? = nil, joined: Bool = true) throws -> TabletMesh {
-        let store = MembershipStore(joined ? Fleet.membership() : nil)
+        let store = MeshFleet.Store(joined ? MeshFleet.membership() : nil)
         let model = MeshMembershipModel(
             store: store, enrollStore: store,
             keychain: MeshDeviceKeychain(enclaveTag: "test.tablet.enclave", tlsTag: "test.tablet.tls", certificateLabel: "test.tablet.device"),
-            clock: StoppedClock(time: X509(der: F.deviceCert)?.notBefore ?? 0))
+            clock: MeshFleet.StoppedClock())
         let mesh = TabletMesh(membership: model, sessions: sessions, defaults: try defaults ?? self.defaults())
         mesh.connection.dial = { [fleet] in try await fleet.session(to: $0.id) }
         mesh.connection.sleep = { _ in try await Task.sleep(for: .milliseconds(10)) }
@@ -205,40 +72,40 @@ final class TabletMeshTests: TabletMeshTestCase {
         let first = try mesh(sessions: sessions, defaults: defaults)
         first.start()
         try await until("the first session") { first.connection.isOpen }
-        XCTAssertEqual(fleet.dials, [Fleet.studio], "the inviting machine leads at first")
-        first.reach(Fleet.laptop)
-        try await until("the laptop's") { first.connection.isOpen && first.connection.computer?.id == Fleet.laptop }
+        XCTAssertEqual(fleet.dials, [MeshFleet.studio], "the inviting machine leads at first")
+        first.reach(MeshFleet.laptop)
+        try await until("the laptop's") { first.connection.isOpen && first.connection.computer?.id == MeshFleet.laptop }
 
         let next = try mesh(sessions: MeshMachineSessions(), defaults: defaults)
         next.start()
         try await until("the next launch's session") { next.connection.isOpen }
-        XCTAssertEqual(fleet.dials.last, Fleet.laptop)
+        XCTAssertEqual(fleet.dials.last, MeshFleet.laptop)
     }
 
     func testGivenAMachineThatCannotBeReachedTheNextShouldBeOpenedAtOnce() async throws {
-        fleet.refuse(Fleet.studio, .refused(code: "PEER_IDENTITY", message: ""))
+        fleet.refuse(MeshFleet.studio, .refused(code: "PEER_IDENTITY", message: ""))
         let sessions = MeshMachineSessions(), mesh = try mesh(sessions: sessions)
         mesh.start()
         try await until("a session") { mesh.connection.isOpen }
-        XCTAssertEqual(fleet.dials, [Fleet.studio, Fleet.laptop])
+        XCTAssertEqual(fleet.dials, [MeshFleet.studio, MeshFleet.laptop])
         guard case .open = sessions.state else { return XCTFail("\(sessions.state)") }
         XCTAssertTrue(mesh.statusText.hasPrefix("Connected through laptop"), mesh.statusText)
     }
 
     func testGivenNoMachineToReachItShouldSayWhyAndKeepTrying() async throws {
-        for member in [Fleet.studio, Fleet.laptop] { fleet.refuse(member, .refused(code: "PEER_BUSY", message: "")) }
+        for member in [MeshFleet.studio, MeshFleet.laptop] { fleet.refuse(member, .refused(code: "PEER_BUSY", message: "")) }
         let sessions = MeshMachineSessions(), mesh = try mesh(sessions: sessions)
         mesh.start()
         try await until("a second round") { fleet.dials.count >= 4 }
         XCTAssertEqual(mesh.statusText, "That machine is busy.")
         guard case .failed("That machine is busy.") = sessions.state else { return XCTFail("\(sessions.state)") }
-        fleet.refuse(Fleet.studio, nil)
+        fleet.refuse(MeshFleet.studio, nil)
         try await until("a session") { mesh.connection.isOpen }
     }
 
     /// Every machine would say the same, so none is asked in turn.
     func testGivenThisIPadWasRemovedNoOtherMachineShouldBeTried() async throws {
-        fleet.refuse(Fleet.studio, .refused(code: "REVOKED", message: ""))
+        fleet.refuse(MeshFleet.studio, .refused(code: "REVOKED", message: ""))
         let mesh = try mesh(sessions: MeshMachineSessions())
         mesh.start()
         try await until("the refusal") { mesh.connection.isRefused }
@@ -246,7 +113,7 @@ final class TabletMeshTests: TabletMeshTestCase {
         mesh.setForeground(true)
         mesh.retry()
         try await settle()
-        XCTAssertEqual(fleet.dials, [Fleet.studio])
+        XCTAssertEqual(fleet.dials, [MeshFleet.studio])
         mesh.retry(byPerson: true)
         try await until("the person's own try") { fleet.dials.count == 2 }
     }
@@ -255,9 +122,9 @@ final class TabletMeshTests: TabletMeshTestCase {
         let mesh = try mesh(sessions: MeshMachineSessions())
         mesh.start()
         try await until("a session") { mesh.connection.isOpen }
-        fleet.refuse(Fleet.studio, .closed)
+        fleet.refuse(MeshFleet.studio, .closed)
         fleet.hangUp()
-        try await until("the laptop's session") { mesh.connection.isOpen && mesh.connection.computer?.id == Fleet.laptop }
+        try await until("the laptop's session") { mesh.connection.isOpen && mesh.connection.computer?.id == MeshFleet.laptop }
     }
 
     func testGivenTheBackgroundTheSessionShouldEndAndTheForegroundShouldReopenIt() async throws {
@@ -268,15 +135,15 @@ final class TabletMeshTests: TabletMeshTestCase {
         guard case .none = sessions.state else { return XCTFail("\(sessions.state)") }
         mesh.setForeground(true)
         try await until("it again") { mesh.connection.isOpen }
-        XCTAssertEqual(fleet.dials, [Fleet.studio, Fleet.studio])
+        XCTAssertEqual(fleet.dials, [MeshFleet.studio, MeshFleet.studio])
     }
 
     func testGivenTheOpenMachineLeavesTheMeshAnotherShouldBeOpened() async throws {
         let mesh = try mesh(sessions: MeshMachineSessions())
         mesh.start()
         try await until("a session") { mesh.connection.isOpen }
-        XCTAssertNil(mesh.membership.adoptPolicy(try Fleet.policy(version: 8, revoked: [Fleet.studio])))
-        try await until("the laptop's session") { mesh.connection.isOpen && mesh.connection.computer?.id == Fleet.laptop }
+        XCTAssertNil(mesh.membership.adoptPolicy(try MeshFleet.policy(version: 8, revoked: [MeshFleet.studio])))
+        try await until("the laptop's session") { mesh.connection.isOpen && mesh.connection.computer?.id == MeshFleet.laptop }
     }
 
     func testGivenNoMeshNothingShouldDialAndLeavingShouldEndTheSession() async throws {
@@ -310,15 +177,15 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
     }
 
     func testGivenASessionTheRowsShouldFollowItAndEachMachine() async throws {
-        fleet.turnOff(Fleet.laptop)
+        fleet.turnOff(MeshFleet.laptop)
         let sessions = MeshMachineSessions(), studio = States(), laptop = States()
         let rows = [
-            MeshMachineConnection(machine: machine(Fleet.studio), sessions: sessions, onState: studio.add),
-            MeshMachineConnection(machine: machine(Fleet.laptop), sessions: sessions, onState: laptop.add),
+            MeshMachineConnection(machine: machine(MeshFleet.studio), sessions: sessions, onState: studio.add),
+            MeshMachineConnection(machine: machine(MeshFleet.laptop), sessions: sessions, onState: laptop.add),
         ]
         for row in rows { await row.connect() }
         try await until("connecting") { studio.last == .connecting && laptop.last == .connecting }
-        sessions.set(.open(try await fleet.session(to: Fleet.studio)))
+        sessions.set(.open(try await fleet.session(to: MeshFleet.studio)))
         try await until("the session's own machine") { studio.last == .connected(.running) }
         try await until("the one that's off") { if case .offline = laptop.last { true } else { false } }
         sessions.set(.failed("No route"))
@@ -328,7 +195,7 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
     }
 
     func testGivenAMachineThatRefusesSettingsShouldSayWhyInAMacsWords() {
-        let studio = machine(Fleet.studio)
+        let studio = machine(MeshFleet.studio)
         func offline(_ code: String, whose: String? = nil) -> MachineConnectionState {
             var track = MeshProbe.Track()
             let verdict = MeshProbe.advance(
@@ -352,7 +219,7 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
     }
 
     func testGivenVersionsThatDontWorkTogetherSettingsShouldSayWhichSideToUpdate() {
-        let studio = machine(Fleet.studio)
+        let studio = machine(MeshFleet.studio)
         let older = MachineConnectionState.connected(.incompatible(16))
         XCTAssertEqual(MachinesPage.status(studio, older).label, "Needs an update")
         XCTAssertEqual(MachinesPage.help(studio, older)?.title, "\(studio.name) runs an older PurePoint.")
@@ -363,7 +230,7 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
     }
 
     func testGivenACodeTheAppDoesntKnowSettingsShouldNotCallTheMachineAsleep() {
-        let studio = machine(Fleet.studio)
+        let studio = machine(MeshFleet.studio)
         for (code, label) in ["PARSE_ERROR": "Needs an update", "SOMETHING_NEW": "Problem"] {
             var track = MeshProbe.Track(), last: MeshProbe.Verdict?
             for _ in 0..<MeshProbe.strikesBeforeOffline {
@@ -377,7 +244,7 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
     }
 
     func testGivenNoAnswerSettingsShouldTellTheMachineFromTheIPadsOwnConnection() {
-        let studio = machine(Fleet.studio)
+        let studio = machine(MeshFleet.studio)
         let silent = MachineConnectionState.offline("\(studio.name) did not answer through the mesh.")
         XCTAssertEqual(MachinesPage.status(studio, silent).label, "Can't reach")
         XCTAssertEqual(MachinesPage.help(studio, silent)?.steps.count, 2)
@@ -389,7 +256,7 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
     }
 
     func testGivenNoSessionAMeshMachineShouldCountAsNotRunning() async throws {
-        let id = machine(Fleet.laptop).id
+        let id = machine(MeshFleet.laptop).id
         do {
             _ = try await MeshMachineTransport(machineId: id, sessions: MeshMachineSessions()).openStream(cancellable: true)
             XCTFail("there is no session")
@@ -435,15 +302,15 @@ final class TabletMeshAppTests: TabletMeshTestCase {
     }
 
     func testGivenAMeshItsMachinesShouldBeTheSidebars() async throws {
-        fleet.withoutPush(Fleet.laptop)
+        fleet.withoutPush(MeshFleet.laptop)
         let app = try await app()
         XCTAssertEqual(Set(app.machines.map(\.machine.name)), ["studio", "laptop"])
         try await until("both to run") { app.machines.allSatisfy(\.state.isDaemonRunning) }
         try await until("their grants") { app.machines.allSatisfy { $0.allowsPush != nil } }
-        XCTAssertEqual(try machine(Fleet.studio, in: app).allowsPush, true)
-        XCTAssertEqual(try machine(Fleet.laptop, in: app).allowsPush, false)
-        XCTAssertNil(try machine(Fleet.studio, in: app).meshGate(.terminalInput, project: nil), "it may control terminals")
-        XCTAssertNil(app.deviceMesh.membership.adoptPolicy(try Fleet.policy(version: 8, revoked: [Fleet.laptop])))
+        XCTAssertEqual(try machine(MeshFleet.studio, in: app).allowsPush, true)
+        XCTAssertEqual(try machine(MeshFleet.laptop, in: app).allowsPush, false)
+        XCTAssertNil(try machine(MeshFleet.studio, in: app).meshGate(.terminalInput, project: nil), "it may control terminals")
+        XCTAssertNil(app.deviceMesh.membership.adoptPolicy(try MeshFleet.policy(version: 8, revoked: [MeshFleet.laptop])))
         try await until("the laptop to go") { app.machines.map(\.machine.name) == ["studio"] }
     }
 
@@ -463,21 +330,21 @@ final class TabletMeshAppTests: TabletMeshTestCase {
     }
 
     func testGivenPushEachMachineThatAllowsItShouldRegisterThisIPadOnce() async throws {
-        fleet.withoutPush(Fleet.laptop)
+        fleet.withoutPush(MeshFleet.laptop)
         let app = try await app(), defaults = try defaults()
         try await until("their grants") { app.machines.allSatisfy { $0.allowsPush != nil } }
         let push = registrar(app, defaults)
-        let studio = try machine(Fleet.studio, in: app)
+        let studio = try machine(MeshFleet.studio, in: app)
         try await until("the registration") { push.covers(machineID: studio.id) }
         for machine in app.machines { push.grantsRead(machine) }
         try await settle()
-        let sent = fleet.requests("push_register", to: Fleet.studio)
+        let sent = fleet.requests("push_register", to: MeshFleet.studio)
         XCTAssertEqual(sent.count, 1, "the grants read again change nothing")
         let device = try XCTUnwrap(sent.first?["device"] as? [String: Any])
         XCTAssertEqual(device["device_id"] as? String, "device-\(F.device)")
-        XCTAssertEqual(device["host_tag"] as? String, Fleet.studio, "its pushes say which machine they're from")
-        XCTAssertEqual(fleet.requests("push_register", to: Fleet.laptop).count, 0, "it allows this iPad no push")
-        XCTAssertFalse(push.covers(machineID: try machine(Fleet.laptop, in: app).id), "so local alerts carry on")
+        XCTAssertEqual(device["host_tag"] as? String, MeshFleet.studio, "its pushes say which machine they're from")
+        XCTAssertEqual(fleet.requests("push_register", to: MeshFleet.laptop).count, 0, "it allows this iPad no push")
+        XCTAssertFalse(push.covers(machineID: try machine(MeshFleet.laptop, in: app).id), "so local alerts carry on")
     }
 
     func testGivenPushTurnedOffTheMachineShouldForgetThisIPad() async throws {
@@ -488,7 +355,7 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         defaults.set(false, forKey: PushSettings.enabledKey)
         push.refresh()
         try await until("both to forget it") { push.registeredMachines.isEmpty }
-        for member in [Fleet.studio, Fleet.laptop] {
+        for member in [MeshFleet.studio, MeshFleet.laptop] {
             XCTAssertEqual(fleet.requests("push_unregister", to: member).map { $0["device_id"] as? String }, ["device-\(F.device)"])
         }
     }
@@ -500,14 +367,14 @@ final class TabletMeshAppTests: TabletMeshTestCase {
     func testGivenATapItsAgentShouldBeChosenOnItsOwnMachine() async throws {
         let app = try await app()
         try await until("both to run") { app.machines.allSatisfy(\.state.isDaemonRunning) }
-        let studio = try machine(Fleet.studio, in: app), laptop = try machine(Fleet.laptop, in: app)
+        let studio = try machine(MeshFleet.studio, in: app), laptop = try machine(MeshFleet.laptop, in: app)
         let registry = WorkspaceRegistry()
         let agent = AgentModel(id: "ag-1", name: "Agent", agentType: "claude", status: .running, prompt: "", startedAt: "")
         let roots = [studio, laptop].map { ProjectKey(machineId: $0.id, root: "/tmp/tablet-mesh-\(UUID())").id }
         defer { roots.forEach(registry.forgetProject) }
         let push = PushRegistrar(defaults: try defaults(), config: config, previewKey: { _ in "key" })
         // Tapped before the machines were loaded, as when it launches the app.
-        push.open(try route(Fleet.laptop))
+        push.open(try route(MeshFleet.laptop))
         XCTAssertNil(app.pendingSelectAgentId)
         push.appState = app
         XCTAssertEqual(app.pendingSelectAgentId, "ag-1")
@@ -517,19 +384,19 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         XCTAssertEqual(app.takePendingAgent(in: registry)?.agentId, "ag-1", "its own machine has it now")
         XCTAssertNil(app.pendingSelectAgentId)
         try await settle()
-        XCTAssertEqual(fleet.dials, [Fleet.studio], "the open session reaches it")
+        XCTAssertEqual(fleet.dials, [MeshFleet.studio], "the open session reaches it")
     }
 
     func testGivenATapForAMachineTheSessionCannotReachItShouldBeOpenedDirectly() async throws {
-        fleet.turnOff(Fleet.laptop)
+        fleet.turnOff(MeshFleet.laptop)
         let app = try await app()
-        let laptop = try machine(Fleet.laptop, in: app)
+        let laptop = try machine(MeshFleet.laptop, in: app)
         try await until("the laptop to be offline") { if case .offline = laptop.state { true } else { false } }
         let push = PushRegistrar(defaults: try defaults(), config: config, previewKey: { _ in "key" })
         push.appState = app
-        push.open(try route(Fleet.laptop))
-        try await until("its own session") { app.deviceMesh.connection.isOpen && app.deviceMesh.connection.computer?.id == Fleet.laptop }
-        XCTAssertEqual(fleet.dials, [Fleet.studio, Fleet.laptop])
+        push.open(try route(MeshFleet.laptop))
+        try await until("its own session") { app.deviceMesh.connection.isOpen && app.deviceMesh.connection.computer?.id == MeshFleet.laptop }
+        XCTAssertEqual(fleet.dials, [MeshFleet.studio, MeshFleet.laptop])
     }
 
     // MARK: Chat
@@ -544,7 +411,7 @@ final class TabletMeshAppTests: TabletMeshTestCase {
              "requests":[]}
             """#)
         let app = try await app()
-        let laptop = try machine(Fleet.laptop, in: app)
+        let laptop = try machine(MeshFleet.laptop, in: app)
         try await until("the laptop to run") { laptop.state.isDaemonRunning }
         let chat = AgentConversation(agentId: "ag-chat")
         addTeardownBlock { @MainActor in chat.stop() }
@@ -558,12 +425,12 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         XCTAssertTrue(sent, chat.error ?? "")
         let steered = await chat.steer(text: "Not that", attachments: [], mentions: [], expectedTurnId: "t1")
         XCTAssertTrue(steered, chat.error ?? "")
-        XCTAssertEqual(fleet.requests("conversation_submit", to: Fleet.laptop).map { $0["text"] as? String }, ["Ship it"])
-        let steer = try XCTUnwrap(fleet.requests("conversation_submit_steered", to: Fleet.laptop).first)
+        XCTAssertEqual(fleet.requests("conversation_submit", to: MeshFleet.laptop).map { $0["text"] as? String }, ["Ship it"])
+        let steer = try XCTUnwrap(fleet.requests("conversation_submit_steered", to: MeshFleet.laptop).first)
         XCTAssertEqual(steer["text"] as? String, "Not that")
         XCTAssertEqual(steer["expected_turn_id"] as? String, "t1")
-        XCTAssertEqual(fleet.requests("conversation_subscribe", to: Fleet.studio).count, 0, "the machine asked is the laptop")
-        XCTAssertEqual(fleet.dials, [Fleet.studio], "over the one session")
+        XCTAssertEqual(fleet.requests("conversation_subscribe", to: MeshFleet.studio).count, 0, "the machine asked is the laptop")
+        XCTAssertEqual(fleet.dials, [MeshFleet.studio], "over the one session")
     }
 }
 #endif

@@ -123,6 +123,7 @@
 		DD0900000000000000000103 /* AgentControlModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000003 /* AgentControlModel.swift */; };
 		DD0900000000000000000104 /* PhoneConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000004 /* PhoneConversation.swift */; };
 		DD0900000000000000000105 /* MeshAgentControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000005 /* MeshAgentControl.swift */; };
+		DD0900000000000000001020 /* MeshSessionKeeper.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000020 /* MeshSessionKeeper.swift */; };
 		DD0900000000000000000106 /* AgentControlView+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000006 /* AgentControlView+iOS.swift */; };
 		DD0900000000000000000107 /* AgentTerminalView+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000007 /* AgentTerminalView+iOS.swift */; };
 		DD0900000000000000001010 /* AgentService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000010 /* AgentService.swift */; };
@@ -198,6 +199,7 @@
 		DD0900000000000000000003 /* AgentControlModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentControlModel.swift"; path = "../shared/AgentControl/AgentControlModel.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000004 /* PhoneConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PhoneConversation.swift"; path = "../shared/AgentControl/PhoneConversation.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000005 /* MeshAgentControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MeshAgentControl.swift"; path = "../shared/AgentControl/MeshAgentControl.swift"; sourceTree = SOURCE_ROOT; };
+		DD0900000000000000000020 /* MeshSessionKeeper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MeshSessionKeeper.swift"; path = "../shared/AgentControl/MeshSessionKeeper.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000006 /* AgentControlView+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentControlView+iOS.swift"; path = "../shared/AgentControl/AgentControlView+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000007 /* AgentTerminalView+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentTerminalView+iOS.swift"; path = "../shared/AgentControl/AgentTerminalView+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000010 /* AgentService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentService.swift"; path = "../shared/AgentControl/AgentService.swift"; sourceTree = SOURCE_ROOT; };
@@ -431,6 +433,7 @@
 				DD0900000000000000000003 /* AgentControlModel.swift */,
 				DD0900000000000000000004 /* PhoneConversation.swift */,
 				DD0900000000000000000005 /* MeshAgentControl.swift */,
+				DD0900000000000000000020 /* MeshSessionKeeper.swift */,
 				DD0900000000000000000006 /* AgentControlView+iOS.swift */,
 				DD0900000000000000000007 /* AgentTerminalView+iOS.swift */,
 			);
@@ -756,6 +759,7 @@
 				DD0900000000000000001011 /* DeviceMachines.swift in Sources */,
 				DD0900000000000000001010 /* AgentService.swift in Sources */,
 				DD0900000000000000000105 /* MeshAgentControl.swift in Sources */,
+				DD0900000000000000001020 /* MeshSessionKeeper.swift in Sources */,
 				DD0900000000000000000106 /* AgentControlView+iOS.swift in Sources */,
 				DD0900000000000000000107 /* AgentTerminalView+iOS.swift in Sources */,
 				DD0900000000000000000102 /* AgentControlDomain.swift in Sources */,

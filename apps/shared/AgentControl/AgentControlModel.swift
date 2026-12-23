@@ -43,31 +43,48 @@ import UserNotifications
     private var lastInput: Task<Void, Never>?
     private var generation = 0
     private var screen = 0
-    private var permissionRevision = 0
+    /// Bumped per machine whenever what this device may do there changes.
+    private var grantRevisions: [String: Int] = [:]
+    /// Bumped when the session's machine says the grants changed: the change is the mesh's, so
+    /// whatever was being read is older than it.
+    private var grantsRevision = 0
     /// Bumped per machine when agents there become more or less accessible, which other grants
     /// changing must not look like: a prompt's receipt stays good.
     private var accessRevisions: [String: Int] = [:]
+    /// The mesh's machines (`setRoster`); nil when whoever drives this doesn't say, and the machines
+    /// are whichever answer.
+    private var roster: Set<String>?
     private var refreshRevision = 0
+    /// The reads still waiting for a machine, the newest last.
+    private var rounds: [InventoryRound] = []
+    /// The read each machine last answered in; an older read's answer comes too late.
+    private var answeredIn: [String: Int] = [:]
     /// Bumped by each project reorder; an inventory fetched across one keeps the order on screen.
     private var projectOrderRevision = 0
-    private var projectsRemovedDuringRefresh: [String: Set<String>] = [:]
+    /// Per machine, each project removed here and the last read begun before that.
+    private var projectsRemoved: [String: [String: Int]] = [:]
     /// Project reorders sent but not yet answered.
     private var projectOrdersPending = 0
     // An agent may lack a registered project association.
     private var resumeScope: AgentScope?
     /// An agent a tapped push asked for, opened once its computer's inventory shows it (PUSH-4.2).
     private var pushScope: AgentScope?
+    /// Goes to that machine directly, asked once when the session can't reach it.
+    private var pushUnreached: (() -> Void)?
     /// Bumped whenever a tapped push opens its agent, so the screen shows it.
     @Published private(set) var pushOpenRevision = 0
     private var workspaceSelection: WorkspaceAgentDestination?
     private static let workspaceSelectionKey = "pi.workspaceAgentSelection.v1"
     private var refreshTask: Task<Void, Never>?
     private var discovering = false
+    /// A read that no other may start beside.
     private var inventoryInFlight = false
     private var visibleRefreshTask: Task<Void, Never>?
     private var inventoryVisible = false
     private var inventoryForeground = true
     private let inventoryRefreshNanoseconds: UInt64
+    /// How long a read waits for every machine. The slower ones are waited for beside the next reads.
+    private let patience: Duration
     private var inputRefreshTask: Task<Void, Never>?
     private var terminalChunks: [AgentTerminalUpdate] = []
     private(set) var terminalBaseCols = 80
@@ -83,8 +100,9 @@ import UserNotifications
     private var composers: [AgentScope: AgentComposer] = [:]
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard, inventoryRefreshNanoseconds: UInt64 = 5_000_000_000) {
+    init(defaults: UserDefaults = .standard, inventoryRefreshNanoseconds: UInt64 = 5_000_000_000, patience: Duration = .seconds(2)) {
         self.inventoryRefreshNanoseconds = inventoryRefreshNanoseconds
+        self.patience = patience
         self.defaults = defaults
         AgentStateMigration.run(defaults)
         if let data = defaults.data(forKey: Self.workspaceSelectionKey) {
@@ -193,7 +211,7 @@ import UserNotifications
         if recoveries.count >= 50 {
             return "Saved prompt recovery is full. Copy or recover and dismiss a saved prompt before sending."
         }
-        if !connected { return "Connect to your machine to control agents." }
+        if !connected { return "Not connected to your machines yet." }
         if selectedPermission != .control { return "Terminal access is view only. Change this device’s grants in Settings › Machines & devices on a machine in your mesh." }
         if streamId == nil { return "Open the terminal before sending." }
         guard let agent else { return "Agent status is unavailable. Refresh before sending a prompt." }
@@ -233,13 +251,56 @@ import UserNotifications
     func revokeAccess() {
         for machine in Set(grants.keys).union(machines.map(\.id)) { apply(.denied, on: machine) }
         machines = []
+        roster = nil
         defaults.removeObject(forKey: inventoryCacheKey)
+    }
+
+    /// The machines of the mesh `host` names, from its signed policy. Each has its row at once, with
+    /// what was last known of it, and fills in as it answers.
+    func setRoster(_ listed: [MachineRoster.Machine], host: String) {
+        if self.host != host { adopt(host: host) }
+        let ids = Set(listed.map(\.id))
+        roster = ids
+        machines = Self.sorted(listed.map { one in
+            var machine = machines.first { $0.id == one.id } ?? .unread(id: one.id, name: one.name)
+            machine.name = one.name
+            return machine
+        })
+        grants = grants.filter { ids.contains($0.key) }
+        if let selected, !ids.contains(selected.machine) { closeScreen() }
+    }
+
+    /// With no session: whether one is being opened, or no machine took one.
+    func setReaching(_ reaching: Bool) {
+        guard !connected, machines.contains(where: { $0.pending != reaching }) else { return }
+        machines = machines.map { machine in
+            var machine = machine
+            machine.pending = reaching
+            return machine
+        }
+    }
+
+    /// Starts on another mesh, with what was last known of its machines.
+    private func adopt(host: String) {
+        self.host = host
+        grants = [:]
+        roster = nil
+        let cached = defaults.data(forKey: inventoryCacheKey).flatMap { try? JSONDecoder().decode(AgentInventory.self, from: $0) }
+        machines = (cached?.normalized.machines ?? []).map {
+            $0.stale(error: "Cached context; refreshing availability", status: "offline", metadataError: "Cached context; refresh required")
+                .awaitingAnswer()
+        }
+    }
+
+    /// Every machine that answered refuses this device its agents.
+    var accessRefused: Bool {
+        connected && permission == .off && machines.contains(where: \.online) && !machines.contains(where: \.pending)
     }
 
     /// A connection to the mesh `host` names, or its end.
     func transport(host: String, connected: Bool, service: (any AgentService)? = nil) {
         visibleRefreshTask?.cancel(); visibleRefreshTask = nil
-        generation += 1; inventoryInFlight = false; inputRefreshTask?.cancel(); inputRefreshTask = nil; refreshRevision += 1; refreshTask?.cancel(); refreshTask = nil
+        generation += 1; endRounds(); inputRefreshTask?.cancel(); inputRefreshTask = nil; refreshRevision += 1; refreshTask?.cancel(); refreshTask = nil
         // A pending send is uncertain after disconnect, never silently resent.
         if let submission = composer.pending {
             if let selected {
@@ -257,21 +318,21 @@ import UserNotifications
         let sameHost = self.host == host
         resumeScope = sameHost ? resume : nil
         self.service = service; self.connected = connected
-        self.host = host
-        if !sameHost { machines = []; grants = [:] }
-        permissionRevision += 1
+        if !sameHost { adopt(host: host) }
+        // Another session, or none: which machines it reaches is to be seen.
+        machines = machines.map { $0.awaitingAnswer() }
         for machine in grants.keys { accessRevisions[machine, default: 0] += 1 }
         loading = false; error = nil
         guard connected, let service else { discovering = false; return }
         discovering = true
         let token = generation
         refreshTask = Task { [weak self] in
-            let revision = self?.permissionRevision
+            let revision = self?.grantRevisions[service.sessionMachine]
             do {
                 let granted = try await service.grants()
                 guard let self, token == self.generation else { return }
                 // A change pushed meanwhile is newer.
-                if revision == self.permissionRevision { self.apply(granted, on: service.sessionMachine) }
+                if revision == self.grantRevisions[service.sessionMachine] { self.pushed(granted, by: service.sessionMachine) }
                 if !self.inventoryVisible || !self.inventoryForeground { await self.refresh() }
             } catch { if let self, token == self.generation { self.error = error.localizedDescription } }
             guard let self, token == self.generation else { return }
@@ -283,9 +344,15 @@ import UserNotifications
     /// This device's grants changed on the session's machine.
     func grantsChanged(_ granted: DeviceGrants) {
         guard connected, let service, grants[service.sessionMachine] != granted else { return }
-        apply(granted, on: service.sessionMachine)
+        pushed(granted, by: service.sessionMachine)
         // The change is the mesh's: the other machines' may have come with it.
         if !discovering { Task { await refresh() } }
+    }
+
+    private func pushed(_ granted: DeviceGrants, by machine: String) {
+        guard grants[machine] != granted else { return }
+        grantsRevision += 1
+        apply(granted, on: machine)
     }
 
     /// One event of the terminal `stream`, which may have closed since.
@@ -308,9 +375,9 @@ import UserNotifications
         guard connected, permission(on: machine) != .off, let service else {
             throw AgentControlFailure(message: "Connect with terminal access to load \(what).")
         }
-        let token = generation, revision = permissionRevision
+        let token = generation, revision = grantRevisions[machine]
         let value = try await body(service)
-        guard token == generation, revision == permissionRevision else {
+        guard token == generation, revision == grantRevisions[machine] else {
             throw AgentControlFailure(message: "Connection or read permission changed. Reload \(what).")
         }
         return value
@@ -352,7 +419,7 @@ import UserNotifications
         if request.action == .removeProject, result.state == "succeeded" {
             applyProjectRemoval(machine: request.machine, project: request.project)
         }
-        await refresh()
+        _ = await readMachines(until: request.machine)
         return result
     }
 
@@ -367,7 +434,7 @@ import UserNotifications
     }
 
     private func applyProjectRemoval(machine: String, project: String) {
-        projectsRemovedDuringRefresh[machine, default: []].insert(project)
+        projectsRemoved[machine, default: [:]][project] = refreshRevision
         if let destination = workspaceSelection, destination.host == host,
            destination.machine == machine && destination.project == project {
             rememberWorkspaceSelection(nil)
@@ -427,8 +494,9 @@ import UserNotifications
     }
     /// `removed`: the request was to remove the project, so its absence is an answer too.
     func refreshWorkspaceForReview(machine: String, project: String, removed: Bool = false) async -> Bool {
-        let token = generation, revision = permissionRevision
-        guard canManage(machine), let service, await refresh(), token == generation, revision == permissionRevision,
+        let token = generation, revision = grantRevisions[machine]
+        guard canManage(machine), let service, await readMachines(until: machine)?.contains(machine) == true,
+              token == generation, revision == grantRevisions[machine],
               let index = machines.firstIndex(where: { $0.id == machine }),
               machines[index].online,
               let projects = machines[index].registeredProjects else { return false }
@@ -445,7 +513,9 @@ import UserNotifications
         inventoryInFlight = true
         defer { if token == generation { inventoryInFlight = false } }
         guard let scoped = try? await service.project(machine: machine, project: project),
-              token == generation, revision == permissionRevision,
+              token == generation, revision == grantRevisions[machine],
+              // Another machine's answer may have moved this one.
+              let index = machines.firstIndex(where: { $0.id == machine }),
               scoped.machine == machine, scoped.project.id == project, scoped.project.available,
               scoped.agents.allSatisfy({ $0.projectRoot == project }),
               scoped.worktrees.allSatisfy({ $0.projectId == project }) else { return false }
@@ -468,10 +538,10 @@ import UserNotifications
     private var inventoryCacheKey: String { "pi.workspaceInventory.v1." + Data(host.utf8).base64EncodedString() }
 
     private func apply(_ granted: DeviceGrants, on machine: String) {
-        let previous = permission(on: machine), first = permission == .off
+        let previous = permission(on: machine)
         guard grants[machine] != granted else { return }
         grants[machine] = granted
-        permissionRevision += 1
+        grantRevisions[machine, default: 0] += 1
         let access = granted.permission
         if previous != access {
             accessRevisions[machine, default: 0] += 1
@@ -481,15 +551,9 @@ import UserNotifications
                 // An open begun under a different permission is never adopted.
                 if access == .off || opening { closeScreen() }
             }
-            if access == .off { forget(machine) }
         }
-        if first, access != .off, machines.isEmpty,
-           let data = defaults.data(forKey: inventoryCacheKey), let cached = try? JSONDecoder().decode(AgentInventory.self, from: data) {
-            machines = cached.normalized.machines.map {
-                $0.stale(error: "Cached context; refreshing availability", status: "offline", metadataError: "Cached context; refresh required")
-            }
-        }
-        // Last, so Home doesn't come back from the cache.
+        // What the cache kept from when it did allow this goes too.
+        if access == .off { forget(machine) }
         if !granted.machineHome { filterHome(machine) }
     }
 
@@ -512,87 +576,166 @@ import UserNotifications
         storeInventoryCache()
     }
 
-    @discardableResult func refresh() async -> Bool {
-        guard connected, let service else { return false }
-        guard !inventoryInFlight else { return false }
+    /// Reads every machine. False when that couldn't start, or what it read didn't count.
+    @discardableResult func refresh() async -> Bool { await readMachines() != nil }
+
+    /// Reads the machines, each shown as it answers, and says which did: once all have, or `machine`
+    /// has, or the read has waited long enough for the slow ones. Those are still shown when they
+    /// answer, and the next reads leave them out until then.
+    private func readMachines(until machine: String? = nil) async -> Set<String>? {
+        guard connected, let service, !inventoryInFlight else { return nil }
         inventoryInFlight = true
-        let owningGeneration = generation
-        defer { if generation == owningGeneration { inventoryInFlight = false } }
-        refreshRevision += 1; let revision = refreshRevision; let token = generation
-        let orderRevision = projectOrderRevision
-        projectsRemovedDuringRefresh = [:]
         loading = true
-        do {
-            let permissions = permissionRevision
-            let inventory = try await service.inventory().normalized
-            guard token == generation, revision == refreshRevision else { return false }
-            // Grants that changed while this was read are newer than what it says.
-            guard permissions == permissionRevision else {
-                loading = false
-                // The rows may show what this device can no longer see. Read again.
-                Task { await self.refresh() }
-                return false
+        refreshRevision += 1
+        var skipping = roster == nil ? [] : rounds.reduce(into: Set<String>()) { $0.formUnion($1.unanswered) }
+        if let machine { skipping.remove(machine) }
+        let round = InventoryRound(
+            number: refreshRevision, session: generation, grants: grantsRevision, projectOrder: projectOrderRevision,
+            asked: (roster ?? []).subtracting(skipping), until: machine)
+        rounds.append(round)
+        let answers = service.inventory(skipping: skipping)
+        return await withCheckedContinuation { waiting in
+            round.waiting = waiting
+            round.reader = Task {
+                do {
+                    for try await found in answers {
+                        guard adopt(found, in: round) else { return }
+                    }
+                    try Task.checkCancellation()
+                    finish(round)
+                } catch { finish(round, failure: error) }
             }
-            grants = grants.filter { granted in inventory.machines.contains { $0.id == granted.key } }
-            for machine in inventory.machines { if let granted = machine.grants { apply(granted, on: machine.id) } }
-            let prior = machines
-            machines = inventory.machines.map { machine in
-                guard let cached = prior.first(where: { $0.id == machine.id }) else { return machine }
-                if !machine.online || machine.metadataStatus == "error" {
-                    var shown = cached
-                    (shown.online, shown.protocolVersion, shown.error, shown.complete) =
-                        (machine.online, machine.protocolVersion, machine.error, false)
-                    shown.metadataStatus = machine.metadataStatus ?? "offline"
-                    shown.metadataError = machine.metadataError ?? machine.error
-                    return shown
-                }
-                var result = machine
+            guard roster != nil else { return }
+            Task { [patience] in
+                try? await Task.sleep(for: patience)
+                round.isPatient = false
+                settle(round)
+            }
+        }
+    }
+
+    /// Lets the next read start when this one has waited long enough.
+    private func settle(_ round: InventoryRound) {
+        guard roster != nil, round.session == generation else { return }
+        if let machine = round.until {
+            if round.answered.contains(machine) { release(round, read: round.answered) }
+        } else if !round.isPatient, !round.answered.isEmpty {
+            release(round, read: round.answered)
+        }
+    }
+
+    private func release(_ round: InventoryRound, read: Set<String>?) {
+        guard let waiting = round.waiting else { return }
+        round.waiting = nil
+        loading = false
+        inventoryInFlight = false
+        storeInventoryCache()
+        waiting.resume(returning: read)
+    }
+
+    /// The session changed: whatever its machines still answer counts for nothing.
+    private func endRounds() {
+        for round in rounds {
+            round.reader?.cancel()
+            round.waiting?.resume(returning: nil)
+            round.waiting = nil
+        }
+        rounds = []
+        projectsRemoved = [:]
+        inventoryInFlight = false
+    }
+
+    private func finish(_ round: InventoryRound, failure: Error? = nil) {
+        guard round.session == generation else { return }
+        rounds.removeAll { $0 === round }
+        if let failure {
+            error = failure.localizedDescription
+            machines = machines.map {
+                round.answered.contains($0.id) ? $0
+                    : $0.stale(error: "Cached inventory unavailable. Refresh to retry.", status: "error", metadataError: "Inventory refresh failed")
+            }
+        } else if roster == nil {
+            machines.removeAll { !round.answered.contains($0.id) }
+            grants = grants.filter { round.answered.contains($0.key) }
+        }
+        release(round, read: failure == nil ? round.answered : nil)
+    }
+
+    /// Shows one machine's answer. False when the whole read no longer counts.
+    private func adopt(_ found: AgentMachine, in round: InventoryRound) -> Bool {
+        guard round.session == generation else { return false }
+        // Grants that changed while this was read are newer than what it says, and the rows may show
+        // what this device can no longer see. Read again.
+        guard round.grants == grantsRevision else {
+            rounds.removeAll { $0 === round }
+            release(round, read: nil)
+            Task { await refresh() }
+            return false
+        }
+        guard let found = AgentInventory(machines: [found]).normalized.machines.first, round.answered.insert(found.id).inserted,
+              roster?.contains(found.id) != false, round.number > answeredIn[found.id] ?? 0
+        else { settle(round); return true }
+        answeredIn[found.id] = round.number
+        if let granted = found.grants { apply(granted, on: found.id) }
+        let shown = machines.first { $0.id == found.id }
+        machines = Self.sorted(machines.filter { $0.id != found.id } + [merge(found, over: shown, in: round)])
+        if round.waiting == nil { storeInventoryCache() }
+        resume(on: found, in: round)
+        settle(round)
+        return true
+    }
+
+    /// The projects of `machine` removed since `round` began.
+    private func removed(on machine: String, since round: InventoryRound) -> Set<String> {
+        Set(projectsRemoved[machine, default: [:]].filter { $0.value >= round.number }.keys)
+    }
+
+    /// `machine` as it answered in `round`, with what it couldn't say kept from what is shown.
+    private func merge(_ machine: AgentMachine, over shown: AgentMachine?, in round: InventoryRound) -> AgentMachine {
+        var result = machine
+        if let shown {
+            if !machine.online || machine.metadataStatus == "error" {
+                result = shown
+                result.pending = false
+                (result.online, result.protocolVersion, result.error, result.complete) =
+                    (machine.online, machine.protocolVersion, machine.error, false)
+                result.metadataStatus = machine.metadataStatus ?? "offline"
+                result.metadataError = machine.metadataError ?? machine.error
+            } else {
                 let registered = Set(result.registeredProjects?.map(\.id) ?? [])
                 if machine.projectListAuthoritative ?? (machine.metadataStatus == "complete") {
-                    let disappeared = Set(cached.registeredProjects?.map(\.id) ?? []).subtracting(registered)
+                    let disappeared = Set(shown.registeredProjects?.map(\.id) ?? []).subtracting(registered)
                     result = Self.withoutProjects(disappeared, in: result)
-                } else if machine.metadataStatus == "partial", let projects = cached.registeredProjects {
+                } else if machine.metadataStatus == "partial", let projects = shown.registeredProjects {
                     // Partial metadata can update known rows but cannot prove that a project left.
                     result.registeredProjects = (result.registeredProjects ?? []) + projects.filter { !registered.contains($0.id) }
                 }
-                if machine.metadataStatus == "partial", let worktrees = cached.worktrees {
+                if machine.metadataStatus == "partial", let worktrees = shown.worktrees {
                     let retainedRoots = Set(result.registeredProjects?.map(\.id) ?? [])
                     let observed = Set(result.worktrees?.map { WorkspaceLocation.key([$0.projectId, $0.id]) } ?? [])
                     result.worktrees = (result.worktrees ?? []) + worktrees.filter {
                         retainedRoots.contains($0.projectId) && !observed.contains(WorkspaceLocation.key([$0.projectId, $0.id]))
                     }
                 }
-                return result
-            }.map { machine in
-                var machine = Self.withoutProjects(projectsRemovedDuringRefresh[machine.id] ?? [], in: machine)
-                // A failed identity read keeps the checkout's last-known identity (C1 Rev 2.1.2).
-                if let projects = machine.registeredProjects {
-                    machine.registeredProjects = WorkspaceProject.keepingIdentities(
-                        projects, previous: prior.first(where: { $0.id == machine.id })?.registeredProjects)
-                }
-                // Fetched across a reorder: its project order may predate it, so keep the one on screen.
-                guard orderRevision != projectOrderRevision || projectOrdersPending > 0,
-                      let shown = prior.first(where: { $0.id == machine.id })?.registeredProjects?.map(\.id),
-                      let projects = machine.registeredProjects else { return machine }
-                var kept = machine
-                kept.registeredProjects = Self.ordered(projects, by: shown)
-                return kept
-            }.sorted {
-                let left = $0.agents.contains { $0.phase == "dialog" },
-                    right = $1.agents.contains { $0.phase == "dialog" }
-                return left != right ? left : $0.name.localizedStandardCompare($1.name) == .orderedAscending
             }
-            storeInventoryCache()
-            loading = false
-            resumeAfterReconnect(in: inventory)
-            return true
-        } catch {
-            guard token == generation, revision == refreshRevision else { return false }
-            loading = false; self.error = error.localizedDescription
-            machines = machines.map {
-                $0.stale(error: "Cached inventory unavailable. Refresh to retry.", status: "error", metadataError: "Inventory refresh failed")
-            }
-            return false
+        }
+        result = Self.withoutProjects(removed(on: machine.id, since: round), in: result)
+        guard let projects = result.registeredProjects else { return result }
+        // A failed identity read keeps the checkout's last-known identity (C1 Rev 2.1.2).
+        result.registeredProjects = WorkspaceProject.keepingIdentities(projects, previous: shown?.registeredProjects)
+        // Fetched across a reorder: its project order may predate it, so keep the one on screen.
+        if round.projectOrder != projectOrderRevision || projectOrdersPending > 0,
+           let order = shown?.registeredProjects?.map(\.id), let projects = result.registeredProjects {
+            result.registeredProjects = Self.ordered(projects, by: order)
+        }
+        return result
+    }
+
+    private static func sorted(_ machines: [AgentMachine]) -> [AgentMachine] {
+        machines.sorted {
+            let left = $0.agents.contains { $0.phase == "dialog" },
+                right = $1.agents.contains { $0.phase == "dialog" }
+            return left != right ? left : $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
 
@@ -672,32 +815,44 @@ import UserNotifications
         }
     }
 
-    /// A tapped push: open its agent now, or once the computer's inventory lists it.
-    func openFromPush(host: String, machine: String, agent: String) {
+    /// A tapped push: open its agent now, or once its machine lists it. `unreached` is asked, once,
+    /// to go to that machine when there is no session, or the open one can't reach it.
+    func openFromPush(host: String, machine: String, agent: String, unreached: @escaping () -> Void = {}) {
         pushScope = AgentScope(host: host, machine: machine, agent: agent)
+        pushUnreached = unreached
         openPushScopeIfListed()
     }
 
     private func openPushScopeIfListed() {
-        guard let scope = pushScope, scope.host == host, connected,
-            let machine = machines.first(where: { $0.id == scope.machine && $0.online && $0.metadataStatus != "error" }),
+        guard let scope = pushScope else { return }
+        let machine = machines.first { $0.id == scope.machine }
+        if !connected || machine.map({ !$0.online && !$0.pending }) == true {
+            let unreached = pushUnreached
+            pushUnreached = nil
+            unreached?()
+            return
+        }
+        guard scope.host == host, let machine, machine.online, machine.metadataStatus != "error",
             let agent = machine.agents.first(where: { $0.id == scope.agent })
         else { return }
         pushScope = nil
+        pushUnreached = nil
         open(machine: machine, agent: agent, context: generation)
         if selected == scope { pushOpenRevision += 1 }
     }
 
-    private func resumeAfterReconnect(in inventory: AgentInventory) {
-        if pushScope != nil { openPushScopeIfListed(); if pushScope == nil { return } }
+    /// `answered` was read: opens the agent there that a tapped push, the last launch or a dropped
+    /// session left to open.
+    private func resume(on answered: AgentMachine, in round: InventoryRound) {
+        if pushScope?.machine == answered.id { openPushScopeIfListed(); if pushScope == nil { return } }
         guard selected == nil else { return }
         if let destination = workspaceSelection {
-            guard projectsRemovedDuringRefresh[destination.machine]?.contains(destination.project) != true,
-                  let (machine, agent) = destination.resolve(host: host, machines: inventory.machines) else { return }
+            guard !removed(on: answered.id, since: round).contains(destination.project),
+                  let (machine, agent) = destination.resolve(host: host, machines: [answered]) else { return }
             open(machine: machine, agent: agent, context: generation, interactive: false)
             return
         }
-        guard let scope = resumeScope else { return }
+        guard let scope = resumeScope, scope.machine == answered.id else { return }
         resumeScope = nil
         guard scope.host == host,
             let machine = machines.first(where: { $0.id == scope.machine && $0.online && $0.metadataStatus != "error" }),
@@ -970,4 +1125,28 @@ import UserNotifications
     func drainTerminal() -> [AgentTerminalUpdate] {
         let chunks = terminalChunks; terminalChunks = []; terminalBytes = 0; return chunks
     }
+}
+
+/// One read of the machines, and what was so when it began.
+@MainActor private final class InventoryRound {
+    let number: Int
+    let session: Int
+    let grants: Int
+    let projectOrder: Int
+    /// The mesh's machines it asked.
+    let asked: Set<String>
+    /// The machine whose answer is enough for whoever is waiting.
+    let until: String?
+    var answered: Set<String> = []
+    var isPatient = true
+    var reader: Task<Void, Never>?
+    /// Whoever asked for the read, until it is released.
+    var waiting: CheckedContinuation<Set<String>?, Never>?
+
+    init(number: Int, session: Int, grants: Int, projectOrder: Int, asked: Set<String>, until: String?) {
+        (self.number, self.session, self.grants) = (number, session, grants)
+        (self.projectOrder, self.asked, self.until) = (projectOrder, asked, until)
+    }
+
+    var unanswered: Set<String> { asked.subtracting(answered) }
 }

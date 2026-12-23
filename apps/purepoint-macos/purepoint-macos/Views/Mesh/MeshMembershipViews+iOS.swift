@@ -139,46 +139,30 @@ struct MeshJoinView: View {
     }
 }
 
-/// The membership: the mesh, this device's fingerprint, and the mesh's computers.
+/// The membership: the mesh, its machines and this device's fingerprint.
 struct MeshMembershipSections: View {
     @ObservedObject var model: MeshMembershipModel
     let membership: MeshMembership
-    /// The computer whose session is open or opening, and a line about it.
-    var activeComputer: String?
-    var activeStatus: String?
-    let open: (MeshComputer) -> Void
-    /// Home on a computer's row (MESH-ONE): its action, or nil where it has none.
-    var home: (MeshComputer) -> (() -> Void)? = { _ in nil }
+    /// How a machine is now, in words, and the colour of its dot.
+    let state: (MeshComputer) -> (text: String, tone: Color)
     @State private var confirmLeave = false
 
     var body: some View {
         Section {
             ForEach(membership.computers) { computer in
-                HStack(spacing: 8) {
-                    Button { open(computer) } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(computer.name).foregroundStyle(.primary).lineLimit(1)
-                                if computer.id == activeComputer, let activeStatus {
-                                    Text(activeStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                } else if membership.routes(to: computer.id).isEmpty {
-                                    Text("Offline").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                        }.contentShape(Rectangle()).frame(minHeight: 44)
+                let state = state(computer)
+                HStack(spacing: 12) {
+                    Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(computer.name).lineLimit(1)
+                        Text(state.text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(membership.routes(to: computer.id).isEmpty)
-                    .accessibilityIdentifier("mesh-computer-\(computer.id)")
-                    if let openHome = home(computer) {
-                        Button("Home", action: openHome).buttonStyle(.borderless)
-                            .accessibilityIdentifier("mesh-computer-home-\(computer.id)")
-                    }
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
+                    Spacer()
+                    Circle().fill(state.tone).frame(width: 8, height: 8).accessibilityHidden(true)
                 }
+                .frame(minHeight: 44)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("mesh-computer-\(computer.id)")
             }
             if membership.computers.isEmpty {
                 Text("No machines yet.").foregroundStyle(.secondary)

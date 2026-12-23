@@ -22,7 +22,7 @@ nonisolated struct AgentInventory: Codable, Sendable {
 
 nonisolated struct AgentMachine: Codable, Identifiable, Sendable {
     let id: String
-    let name: String
+    var name: String
     var online: Bool
     var protocolVersion: Int?
     var error: String?
@@ -37,6 +37,8 @@ nonisolated struct AgentMachine: Codable, Identifiable, Sendable {
     var projectListAuthoritative: Bool? = nil
     /// What this device may do there, as that machine last said. Never cached.
     var grants: DeviceGrants? = nil
+    /// Not answered yet: whether it is on isn't known. Never cached.
+    var pending = false
 
     enum CodingKeys: String, CodingKey {
         case id, name, online, protocolVersion, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative, machineHome
@@ -46,9 +48,23 @@ nonisolated struct AgentMachine: Codable, Identifiable, Sendable {
     /// What was last known of a machine that can't be read now.
     func stale(error: String, status: String, metadataError: String) -> Self {
         var machine = self
-        (machine.online, machine.complete, machine.error) = (false, false, error)
+        (machine.online, machine.pending, machine.complete, machine.error) = (false, false, false, error)
         (machine.metadataStatus, machine.metadataError) = (status, metadataError)
         return machine
+    }
+
+    /// The same machine before it has answered over a new session.
+    func awaitingAnswer() -> Self {
+        var machine = self
+        (machine.online, machine.pending) = (false, true)
+        return machine
+    }
+
+    /// A machine nothing is known of but its name.
+    static func unread(id: String, name: String) -> Self {
+        AgentMachine(
+            id: id, name: name, online: false, protocolVersion: nil, error: nil, complete: false, agents: [], registeredProjects: nil,
+            worktrees: nil, metadataStatus: nil, metadataError: nil, pending: true)
     }
 
     var projects: [AgentProject] {
@@ -812,6 +828,8 @@ nonisolated enum PhoneBrowserPaste {
 nonisolated struct PhoneCheckoutLocation: Hashable, Sendable {
     enum Health: Hashable, Sendable {
         case online
+        /// It hasn't answered yet.
+        case connecting
         /// Not reachable now: its last-known checkouts stay, greyed, with the reason (D-H23).
         case offline(String)
     }
@@ -830,10 +848,11 @@ nonisolated struct PhoneCheckoutLocation: Hashable, Sendable {
     }
 
     /// A machine's checkouts as the phone sees it now: reachable only while this device is
-    /// connected and the machine answered with usable metadata.
+    /// connected and the machine answered with usable metadata, and connecting until it answers.
     static func machine(_ machine: AgentMachine, connected: Bool) -> Self {
         let health: Health
-        if !connected { health = .offline("Not connected") }
+        if machine.pending { health = .connecting }
+        else if !connected { health = .offline("Not connected") }
         else if !machine.online { health = .offline(machine.error ?? "\(machine.name) is offline") }
         else if machine.metadataStatus == "error" { health = .offline(machine.metadataError ?? "Inventory unavailable") }
         else { health = .online }

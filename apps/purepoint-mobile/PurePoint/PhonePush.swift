@@ -129,15 +129,7 @@ import UserNotifications
 
     /// The machine that sent a push, by the tag it was registered with: its member ID.
     func open(_ route: PushRoute) {
-        guard let mesh, let membership = mesh.membership.membership,
-            let computer = membership.computers.first(where: { $0.id == route.hostTag })
-        else { return }
-        // Any open session reaches every machine, unless its own can't reach this one. The one that
-        // just pushed is on.
-        let unreached = mesh.agentControl.machines.first { $0.id == computer.id }?.online == false
-        if !mesh.agentControl.connected || unreached, mesh.connection.computer?.id != computer.id { mesh.connection.open(computer) }
-        mesh.agentControl.openFromPush(
-            host: MeshDeviceConnection.host(mesh: membership.meshID), machine: computer.id, agent: route.agentID)
+        mesh?.openFromPush(machine: route.hostTag, agent: route.agentID)
     }
 
     private func isOnScreen(_ route: PushRoute) -> Bool {

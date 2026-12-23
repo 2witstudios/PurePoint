@@ -702,6 +702,28 @@ final class MeshMembershipJoinTests: XCTestCase {
         XCTAssertEqual(keys.removed, 0, "an approved join removes no keys")
     }
 
+    #if os(iOS)
+    func testGivenAnApprovalTheDeviceShouldConnectByItself() async throws {
+        let transport = ApprovingTransport(reply: try MeshEnrollTestKit.approvalLine())
+        let model = model(transport, store: MemoryMembershipStore(), keys: MemoryKeyStore(key: try MeshEnrollTestKit.softwareDeviceKey()))
+        let suite = "test.mesh.join.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        let mesh = DeviceMesh(membership: model, agentControl: AgentControlModel(defaults: defaults), defaults: defaults)
+        addTeardownBlock { @MainActor in mesh.connection.close() }
+        var dialled: [String] = []
+        mesh.connection.dial = { dialled.append($0.id); throw MeshDeviceDialer.Failure.notInMesh }
+        mesh.start()
+        XCTAssertNil(mesh.connection.computer)
+        model.join(invite: MeshEnrollTestKit.meshInvite(), name: "iphone")
+        try await waitUntil { transport.acknowledging }
+        transport.finishAcknowledging()
+        try await waitUntil { !dialled.isEmpty }
+        XCTAssertEqual(dialled.first, model.membership?.computers.first?.id)
+        XCTAssertEqual(mesh.agentControl.machines.map(\.id).sorted(), model.membership?.computers.map(\.id).sorted())
+    }
+    #endif
+
     func testGivenStopWaitingAfterTheApprovalIsStoredTheMembershipShouldKeepItsKeys() async throws {
         let transport = ApprovingTransport(reply: try MeshEnrollTestKit.approvalLine())
         let store = MemoryMembershipStore(), keys = MemoryKeyStore(key: try MeshEnrollTestKit.softwareDeviceKey())
@@ -777,7 +799,7 @@ final class DeviceMeshTests: XCTestCase {
         let membership = MeshMembershipModel(
             store: MemoryMembershipStore(Fixture.membership()), enrollStore: EmptyEnrollStore(),
             keychain: MeshDeviceKeychain(enclaveTag: "test.mesh.enclave", tlsTag: "test.mesh.tls", certificateLabel: "test.mesh.device"))
-        let mesh = DeviceMesh(membership: membership, agentControl: AgentControlModel(defaults: defaults))
+        let mesh = DeviceMesh(membership: membership, agentControl: AgentControlModel(defaults: defaults), defaults: defaults)
         addTeardownBlock { @MainActor in mesh.connection.close() }
         return mesh
     }
@@ -787,7 +809,7 @@ final class DeviceMeshTests: XCTestCase {
         let machine = Machine(answer: Self.answer)
         mesh.connection.dial = { _ in try await machine.session() }
         mesh.connection.open(MeshComputer(id: F.computer, name: "studio"))
-        try await waitUntil { mesh.agentControl.machines.count == 3 && !mesh.agentControl.loading }
+        try await waitUntil { mesh.agentControl.machines.filter(\.online).count == 3 && !mesh.agentControl.loading }
         XCTAssertEqual(mesh.agentControl.machines.map(\.id), ["m-alpha", F.computer, "m-zeta"])
         XCTAssertEqual(mesh.agentControl.machines.map(\.name), ["alpha", "studio", "zeta"])
         XCTAssertTrue(mesh.agentControl.machines.allSatisfy(\.online))
@@ -807,7 +829,7 @@ final class DeviceMeshTests: XCTestCase {
         mesh.connection.open(MeshComputer(id: F.computer, name: "studio"))
         try await waitUntil { first.asked.contains("health") }
         mesh.connection.open(MeshComputer(id: "m-alpha", name: "alpha"))
-        try await waitUntil { mesh.agentControl.machines.count == 3 && !mesh.agentControl.loading }
+        try await waitUntil { mesh.agentControl.machines.filter(\.online).count == 3 && !mesh.agentControl.loading }
         XCTAssertNil(mesh.agentControl.error, "the abandoned session's failure isn't shown under the newly opened machine")
         XCTAssertTrue(mesh.agentControl.machines.allSatisfy(\.online))
         XCTAssertTrue(first.pipe.cancelled, "the first session closed")

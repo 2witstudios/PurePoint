@@ -44,6 +44,7 @@ import Combine
         }
 
         @MainActor func grants() async throws -> DeviceGrants { calls.append(Call(name: .grants)); return granted }
+        nonisolated func inventory(skipping: Set<String>) -> AsyncThrowingStream<AgentMachine, Error> { .answers { try await self.inventory() } }
         @MainActor func inventory() async throws -> AgentInventory {
             calls.append(Call(name: .inventory))
             if holdInventory { return try await withCheckedThrowingContinuation { inventories.append($0) } }
@@ -322,7 +323,7 @@ import Combine
         try check(restarted.selected == nil && mesh.opens.isEmpty, "A different host with matching IDs must not restore")
         mesh.inventoryJSON = snapshot(machine("studio", "/different"))
         restarted.transport(host: "host-a", connected: true, service: mesh)
-        try await wait { restarted.machines.contains { $0.agents.first?.projectRoot == "/different" } }
+        try await wait { !restarted.loading && restarted.machines.contains { $0.agents.first?.projectRoot == "/different" } }
         try check(restarted.selected == nil && mesh.opens.isEmpty, "A reassigned project must not restore")
         mesh.inventoryJSON = snapshot(machine("studio", "/repo", agentWorktree: "wt-parent"))
         _ = await restarted.refresh()
@@ -953,7 +954,7 @@ extension AgentControlScenarios {
             mesh.holdInventory = true
             mesh.granted = DeviceGrants(terminals: .control, machineTerminals: .control, workspaceManagement: true, machineHome: shared, push: false)
             model.transport(host: "host-a", connected: true, service: mesh)
-            try await wait { !model.machines.isEmpty }
+            try await wait { model.grants["studio"] != nil }
             try check(!model.machines[0].online, "The list is the cached one")
             try check((model.machines[0].machineHome != nil) == shared, "Cached Home follows the grant")
             try check(model.machines[0].agents.map(\.id) == (shared ? ["ag-home-1", "a"] : ["a"]), "Only Home's agents go with it")

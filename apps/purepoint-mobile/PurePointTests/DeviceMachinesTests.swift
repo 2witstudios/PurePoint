@@ -15,6 +15,13 @@ final class DeviceMachinesTests: XCTestCase {
         }
     }
 
+    /// Every machine's answer, in the roster's order.
+    private func inventory() async throws -> [AgentMachine] {
+        var found: [String: AgentMachine] = [:]
+        for try await machine in machines.inventory(skipping: []) { found[machine.id] = machine }
+        return ["studio", "laptop"].compactMap { found[$0] }
+    }
+
     private static let grants: Frame = [
         "type": "device_grants", "terminals": "control", "machine_terminals": "control", "workspace_management": true, "machine_home": false, "push": true,
     ]
@@ -79,8 +86,8 @@ final class DeviceMachinesTests: XCTestCase {
         serve(studio)
         serve(laptop)
         studio.always("fs_read") { [layout = layout([workspace("ag-1")])] _ in [layout] }
-        let read = try await machines.inventory().machines
-        XCTAssertEqual(read.map(\.id), ["studio", "laptop"], "in the roster's order")
+        let read = try await inventory()
+        XCTAssertEqual(read.map(\.id), ["studio", "laptop"])
         XCTAssertTrue(read.allSatisfy { $0.online && $0.complete && $0.protocolVersion == DaemonProtocol.version && $0.grants?.permission == .control })
         XCTAssertEqual(read[0].agents.map(\.id), ["ag-1", "ag-2"])
         XCTAssertEqual(read[0].registeredProjects?.map(\.id), [root])
@@ -102,7 +109,7 @@ final class DeviceMachinesTests: XCTestCase {
         studio.always("fs_read") { [layout = layout([browser("ws-dead", "T-1"), browser("ws-live", "T-2")])] _ in [layout] }
         studio.always("browser", #"{"type":"browser_tabs","tabs":[{"tab_id":"T-2","url":"http://localhost:3000","title":"","loading":false,"driver":"agent","can_go_back":false,"can_go_forward":false,"width":1280,"height":800}]}"#)
         func rows() async throws -> [String] {
-            let machine = try await machines.inventory().machines[0]
+            let machine = try await inventory()[0]
             let saved = machine.registeredProjects?.first?.workspaces
             return WorkspaceSidebarRow.rows(saved: saved, agents: [], worktrees: ["wt-1"])[nil]?.map(\.id) ?? []
         }
@@ -127,10 +134,29 @@ final class DeviceMachinesTests: XCTestCase {
         serve(studio)
         laptop.always("health") { _ in [Self.error("PEER_UNREACHABLE", "Laptop can't be reached")] }
         laptop.always("device_grants") { _ in [Self.error("PEER_UNREACHABLE", "Laptop can't be reached")] }
-        let read = try await machines.inventory().machines
+        let read = try await inventory()
         XCTAssertEqual(read.map(\.online), [true, false])
         XCTAssertTrue(read[1].error?.contains("Can't reach") == true)
         XCTAssertTrue(laptop.requests("inventory").isEmpty)
+    }
+
+    func testGivenAMachineThatHangsTheOthersShouldAnswerFirst() async throws {
+        serve(studio)
+        laptop.always("health") { _ in nil }
+        laptop.always("device_grants") { _ in nil }
+        var answers = machines.inventory(skipping: []).makeAsyncIterator()
+        let first = try await answers.next()
+        XCTAssertEqual(first?.id, "studio")
+        XCTAssertEqual(first?.agents.map(\.id), ["ag-1", "ag-2"])
+    }
+
+    func testGivenAMachineToSkipItShouldNotBeAsked() async throws {
+        serve(studio)
+        serve(laptop)
+        var read: [String] = []
+        for try await machine in machines.inventory(skipping: ["laptop"]) { read.append(machine.id) }
+        XCTAssertEqual(read, ["studio"])
+        XCTAssertEqual(laptop.kinds, [])
     }
 
     func testGivenNoGrantNothingOfTheMachineShouldBeAsked() async throws {
@@ -139,7 +165,7 @@ final class DeviceMachinesTests: XCTestCase {
         laptop.always("device_grants") { _ in
             [["type": "device_grants", "terminals": "off", "machine_terminals": "off", "workspace_management": false, "machine_home": false, "push": false]]
         }
-        let read = try await machines.inventory().machines
+        let read = try await inventory()
         XCTAssertTrue(read[1].online && read[1].complete)
         XCTAssertEqual(read[1].agents.count, 0)
         XCTAssertEqual(Set(laptop.kinds), ["health", "device_grants"])

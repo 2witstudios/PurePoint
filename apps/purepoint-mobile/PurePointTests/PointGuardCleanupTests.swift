@@ -9,12 +9,12 @@ final class PointGuardCleanupTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let removed = ["pg.hostSessions", "pg.hostCanceledIds", "pg.drafts"]
         for key in removed { defaults.set(["host": "saved"], forKey: key) }
-        defaults.set("computer", forKey: "mesh.lastComputer")
+        defaults.set("computer", forKey: "PP_mesh_last_machine")
 
         PointGuardCleanup.removeDefaults(defaults)
 
         for key in removed { XCTAssertNil(defaults.object(forKey: key), key) }
-        XCTAssertEqual(defaults.string(forKey: "mesh.lastComputer"), "computer")
+        XCTAssertEqual(defaults.string(forKey: "PP_mesh_last_machine"), "computer")
     }
 
     func testGivenSavedChatFilesShouldRemoveOnlyItsFolder() throws {
