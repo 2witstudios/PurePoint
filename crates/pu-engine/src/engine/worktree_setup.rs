@@ -133,7 +133,7 @@ async fn run_setup(
     let failed = |e: std::io::Error| format!("could not run: {e}");
     let mut output = tempfile::tempfile().map_err(failed)?;
     let shell = crate::os::login_shell();
-    let mut child = tokio::process::Command::new(&shell);
+    let mut child = tokio::process::Command::from(pu_core::process::command(&shell));
     child
         .args(crate::os::shell_command_args(&shell, command))
         .current_dir(worktree)
