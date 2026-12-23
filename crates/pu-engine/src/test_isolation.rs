@@ -62,9 +62,8 @@ fn isolate(command: &mut Command, home: &Path) {
         assert!(!same, "a test may not run a program in the user's own home");
     }
     for (name, _) in std::env::vars_os() {
-        let name = name.to_string_lossy();
-        if name.starts_with("PU_") && name != "PU_BROWSER" {
-            command.env_remove(&*name);
+        if is_purepoints(&name.to_string_lossy(), cfg!(windows)) {
+            command.env_remove(&name);
         }
     }
     command
@@ -72,6 +71,17 @@ fn isolate(command: &mut Command, home: &Path) {
         .env("USERPROFILE", home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"));
+}
+
+/// Whether a test's program must not inherit this variable. Windows ignores
+/// case in the names.
+fn is_purepoints(name: &str, ignore_case: bool) -> bool {
+    let name = if ignore_case {
+        name.to_ascii_uppercase()
+    } else {
+        name.to_string()
+    };
+    name.starts_with("PU_") && name != "PU_BROWSER"
 }
 
 /// Puts this process's worktree homes in [`worktrees_root`]. `Engine::new`
@@ -112,6 +122,17 @@ mod tests {
             assert_eq!(value(&command, "HOME").unwrap(), home());
             let global = value(&command, "GIT_CONFIG_GLOBAL").unwrap();
             assert!(global.starts_with(home()), "{global:?}");
+        }
+    }
+
+    #[test]
+    fn given_a_lower_case_name_should_count_as_purepoints_only_where_case_is_ignored() {
+        for ignore_case in [true, false] {
+            assert!(is_purepoints("PU_PROJECT_ROOT", ignore_case));
+            assert!(!is_purepoints("PU_BROWSER", ignore_case));
+            assert!(!is_purepoints("PATH", ignore_case));
+            assert_eq!(is_purepoints("pu_project_root", ignore_case), ignore_case);
+            assert!(!is_purepoints("pu_browser", ignore_case));
         }
     }
 
