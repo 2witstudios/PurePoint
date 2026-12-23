@@ -2,6 +2,12 @@
 
 All notable changes to PurePoint are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Upgrading from v0.18.0
+
+- **Update your machines together.** A machine still on v0.18.0 refuses a `pu spawn --at` from an updated one when no agent is named.
+- **Update the iPhone and iPad apps too**, for the changes to them below.
+- **⌘W on the Mac now closes the current tab, not the window.** Closing a tab stops the agent running in it, and PurePoint asks first only when that would stop more than one agent or lose unsaved changes.
+
 ## Upgrading from v0.17
 
 - **Update every machine, iPhone and iPad together**, each with its app, CLI and daemon. An iPhone or iPad on v0.17 can't connect to a machine on v0.18, or the other way round. Devices already in your mesh stay in it: there is nothing to pair again. Machines on v0.17 and v0.18 don't talk to each other over the mesh either: the older one is told to update. The daemon protocol is now version 25.
@@ -59,6 +65,31 @@ any pending recovery from the earlier conversion with that same one-time
 relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
+
+## [0.18.1] — 2026-12-23
+
+### Added
+
+- **iPhone: your whole mesh, with no machine to pick.** PurePoint connects by itself and shows every machine, project and agent. If the machine it is using goes away, it moves to another.
+- **Rename or remove a machine from the sidebar** on the Mac and Windows: right-click it. This works when the machine is offline too.
+- **iPhone:** the home screen has **Machines** and **Projects** headings.
+
+### Changed
+
+- **Settings is a dialog again** on the Mac, iPad and Windows, larger than before, with your workspace still visible behind it.
+- **On the Mac, ⌘W closes the current tab** instead of the whole window. To close the window, use its red button or **File › Close Window**.
+- **iPhone:** Devices shows the state of each machine. There is nothing to open or close.
+
+### Fixed
+
+- **`pu spawn` starts your `defaultAgent`** when you don't name an agent, and works with prompt files and templates that don't name one.
+- **iPhone:** a machine that is off or slow no longer delays the others. It shows as offline or connecting while the rest fill in.
+- **iPhone:** when none of your machines can be reached, Home says so, keeps showing what it last knew, and keeps trying.
+- **iPhone:** tapping a notification while the app is closed opens its agent.
+
+### Known limits
+
+- The iPhone sees every machine through the one it is connected to. A machine that one can't reach shows as offline, even if the iPhone could reach it directly. Tapping a notification from that machine still connects to it.
 
 ## [0.18.0] — 2026-12-22
 
