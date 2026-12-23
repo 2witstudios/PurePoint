@@ -2,6 +2,11 @@
 
 All notable changes to PurePoint are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Upgrading from v0.18.1
+
+- **Your agent settings for a project move once**, from `.pu/config.yaml` to `.pu/config.local.yaml` beside it, so you can share `config.yaml` in git. This happens the first time the daemon opens the project, unless git already tracks its `config.yaml`. Nothing changes in how your agents start.
+- **Update your machines together** to use what's new here across them: a machine still on v0.18.1 doesn't run a project's `setup`, and shows no operating system.
+
 ## Upgrading from v0.18.0
 
 - **Update your machines together.** A machine still on v0.18.0 refuses a `pu spawn --at` from an updated one when no agent is named.
@@ -65,6 +70,36 @@ any pending recovery from the earlier conversion with that same one-time
 relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
+
+## [0.18.5] — 2026-12-23
+
+This release is about using every machine you own: an agent can run a build or a test suite on another machine in your mesh as easily as here.
+
+### Added
+
+- **`pu spawn --at <machine>` clones the project there** if that machine doesn't have it yet.
+- **`pu wait` works on a terminal running a command.** It returns when the command ends, with the command's exit code.
+- **`setup` in `.pu/config.yaml`** makes each new worktree ready before anything starts in it, for example `setup: bun install`. If it fails, you see its output and the worktree is removed.
+- **`env` in `.pu/config.yaml`** lists the variables a project needs, by name. You set the values once on each machine, and `pu spawn` tells you which ones a machine is missing.
+- **`pu status --mesh`** shows each machine's operating system, and whether it has the project you are in.
+- **Agents know when to use another machine.** The `pu` skill tells them how to run heavy work elsewhere, to use the machine you name, and to say which one they used and why.
+
+### Changed
+
+- **`.pu/config.yaml` can be shared in git.** Your own agent commands and launch args are now saved in `.pu/config.local.yaml`, which stays on your machine.
+- **Agents and the commands they run give way to your own work** when the machine is busy. Terminals you open yourself keep normal priority.
+- **When the disk is low, PurePoint also clears old Next.js caches** in its worktrees, when nothing is using them (Mac and Linux). It never touches your own checkout.
+
+### Fixed
+
+- **Linux: a build that runs out of memory no longer stops the daemon and every agent.** Only the process that used the memory is lost. The daemon updates its installed service by itself.
+- **`pu spawn --at` run from inside a worktree starts from that worktree's code**, not from the main checkout's.
+- **`pu status --mesh` counts chats** as well as terminals in each machine's running agents.
+
+### Known limits
+
+- `pu spawn --at <machine>` sends your last commit. Changes you haven't committed stay here, and PurePoint says so.
+- On Windows, PurePoint doesn't clear Next.js caches.
 
 ## [0.18.1] — 2026-12-23
 
