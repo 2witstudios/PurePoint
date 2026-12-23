@@ -306,7 +306,8 @@ nonisolated enum MeshGrants {
         static let nameColon = "A name can't contain “:”."
         static let nameReserved = "“local” always means this machine. Choose another name."
         static let nameTaken = "<name> already has this name."
-        static let notAdminMachine = "Only an admin can rename or remove a machine. Ask an admin."
+        static let notAdminMachine =
+            "Only a mesh admin can rename or remove machines. You can make this Mac an admin in Settings › Machines & devices."
         static let notAdmin = "Only an admin can change access or remove a machine or device. Ask an admin."
 
         static func named(_ text: String, _ name: String) -> String {

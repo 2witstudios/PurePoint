@@ -121,7 +121,8 @@ struct SidebarMenuModelTests {
     }
 
     @Test func givenAMemberThatIsNoAdminShouldDisableBothAndSayWhy() throws {
-        let why = "Only an admin can rename or remove a machine. Ask an admin."
+        let why =
+            "Only a mesh admin can rename or remove machines. You can make this Mac an admin in Settings › Machines & devices."
         let entries: [SidebarMenuEntry] = [
             .action("Rename\u{2026}", .renameMachine(member: "m-studio"), isEnabled: false, help: why), .separator,
             .action("Remove from mesh\u{2026}", .removeMachine(member: "m-studio"), isEnabled: false, help: why),
