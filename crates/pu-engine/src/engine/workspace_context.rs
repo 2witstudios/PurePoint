@@ -37,7 +37,7 @@ impl Engine {
 }
 
 impl WorkspaceContext {
-    fn path(&self) -> PathBuf {
+    pub(crate) fn path(&self) -> PathBuf {
         pu_core::paths::pu_dir(Path::new(&self.project))
             .join("agent-context")
             .join(format!("{}.md", self.id))
@@ -202,6 +202,11 @@ impl WorkspaceContext {
                     format!("developer_instructions={}", serde_json::json!(note)),
                 ]
             }
+            // pi reads the file when the flag names one.
+            Some(DriverKind::Pi) => vec![
+                "--append-system-prompt".into(),
+                self.path().display().to_string(),
+            ],
             _ => Vec::new(),
         }
     }
@@ -213,8 +218,12 @@ fn flag_contract(agent_type: &str, command: &str) -> Option<DriverKind> {
     if Path::new(command).file_stem() != Some(std::ffi::OsStr::new(agent_type)) {
         return None;
     }
-    DriverKind::for_agent(agent_type)
-        .filter(|kind| matches!(kind, DriverKind::Claude | DriverKind::Codex))
+    DriverKind::for_agent(agent_type).filter(|kind| {
+        matches!(
+            kind,
+            DriverKind::Claude | DriverKind::Codex | DriverKind::Pi
+        )
+    })
 }
 
 /// The opening prompt of a terminal agent launch. An agent the note cannot reach through
@@ -328,6 +337,13 @@ mod tests {
         );
         assert!(delivered.contains("You are \"River Renamed\" (\"ag-replacement\")"));
         assert!(!delivered.contains("ag-first"));
+        assert_eq!(
+            replacement.terminal_args("pi", "pi", &[], None).await,
+            [
+                "--append-system-prompt".to_owned(),
+                replacement.path().display().to_string()
+            ]
+        );
         assert!(
             replacement
                 .terminal_args("codex", "custom-wrapper", &[], None)

@@ -5,7 +5,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 ## Upgrading from v0.17
 
 - **Update every machine, iPhone and iPad together**, each with its app, CLI and daemon. An iPhone or iPad on v0.17 can't connect to a machine on v0.18, or the other way round. Devices already in your mesh stay in it: there is nothing to pair again. Machines on v0.17 and v0.18 don't talk to each other over the mesh either: the older one is told to update. The daemon protocol is now version 25.
-- **Point Guard is gone.** To have one agent direct others, start any agent and give it the `pu-orchestrate` skill. If you use Pi, install it yourself and add it like any other agent, with the command `pi`, in Settings › Agents. PurePoint doesn't touch your own Pi's sign-ins and conversations in `~/.pi/agent`. Point Guard tabs disappear from your saved layouts, and other tabs and agents stay.
+- **Point Guard is gone.** To have one agent direct others, start any agent and give it the `pu-orchestrate` skill. If you use Pi, install it yourself; it then appears wherever you start an agent. PurePoint doesn't touch your own Pi's sign-ins and conversations in `~/.pi/agent`. Point Guard tabs disappear from your saved layouts, and other tabs and agents stay.
 - **`pu phone` is gone, and phones need nothing in its place.** The daemon serves iPhones and iPads itself. If you set up phone access, the daemon removes its service and files on its first start after the update, on every platform. That includes the `pu-pointguard.service` unit on Linux and the `PurePoint Point Guard` sign-in entry on Windows. If the old phone service is still running on Windows, the files it has open are deleted the first time the daemon starts after you next sign in. Take `pu phone`, `PU_WITH_PHONE` and `PU_PHONE_ARCHIVE` out of your scripts: the installer now ignores both settings.
 - **The Agents hub is in Settings › Agents**, on the Mac, iPad and Windows. Its shortcut still opens it (⌃2, or Alt+Shift+2 on Windows).
 - **The sidebar's location filter is gone.** The sidebar always shows every machine and project.
@@ -72,6 +72,9 @@ relaunch. If recovery already ran, you're done.
 - **Mesh machines push to the iPad**, as they do to the iPhone, when they allow it. Tapping a notification opens the agent on its own machine, also when the tap launches the app.
 - **Sign In… in the browser pane.** When a page asks for a passkey or sends you to Google, which don't work in the pane, the pane says so and offers **Sign In…**: a browser window opens on that page. Click Done when you're finished, and the pane is signed in. On the iPhone, the iPad and panes of another machine, it says which machine to sign in on.
 - **`pu status --mesh` shows each machine's load**: CPU load against its cores, memory, free disk, running agents, and whether it is building or on battery (`stats` in `--json`). A machine that doesn't report shows "—". The `pu` and `pu-orchestrate` skills explain how to choose a machine for heavy work.
+- **Eighteen more agents work as chats:** pi, Antigravity, MiniMax Code, Cursor, GitHub Copilot, Grok Build, Gemini CLI, Kimi Code, Qwen Code, Droid, Kilo Code, Qoder, Auggie, Goose, Kiro, Cline, Devin and Mistral Vibe. One that is installed appears by itself wherever you start an agent, with its name and, for all but pi, a **Sign in** button. **Most of these have not been tried signed in.** pi has been run in whole conversations, with a scripted model. Twelve others have only answered PurePoint's opening handshake, signed out, and Goose, Kiro, Cline, Devin and Mistral Vibe have not been run at all, so expect rough edges. [Chat agents](docs/guide/chat-agents.md#which-agents-work) says how far each was checked.
+- pi chats can ask before running a tool, which pi itself never does: a new chat starts without asking and says so, and you switch its mode to **Ask**. It keeps asking when you resume, fork or open another session from it. Chats need pi 0.99.0 or later. They also resume, fork from a message, compact, rename, steer and list earlier sessions.
+- Terminal pi, Copilot and Gemini agents resume their own conversation after a restart. `pu read` reads pi's conversation, and shows the terminal text of any other agent it has no reader for instead of failing.
 
 ### Changed
 
@@ -93,6 +96,8 @@ relaunch. If recovery already ran, you're done.
 - `--machine` takes `local` or a machine in your mesh, and `--project` is then the project's folder on that machine. `pu --machine <name> --project <folder> spawn` starts a new worktree at the commit that machine's checkout is on, or at a full commit ID given with `--base`.
 - `pu mesh device invite`, `pending`, `approve` and `refuse` are now `pu mesh invite --phone`, `pu mesh pending`, `pu mesh approve` and `pu mesh refuse`, for machines, phones and tablets alike.
 - The View access level includes reading a machine's load. An admin updates View, Control and Full access given under v0.17 once, by itself.
+- A chat you fork or open from another one starts in that chat's mode, with every agent. Before, it started in the agent's default mode.
+- An agent you added yourself under one of those names, such as `pi` with the command `pi`, now opens as a chat. To keep it in a terminal, set `mode: terminal` on it in the project's `.pu/config.yaml`, or start it with `pu spawn --terminal`; Settings has no switch for it.
 
 ### Removed
 
@@ -115,6 +120,7 @@ relaunch. If recovery already ran, you're done.
 - Removing a worktree also removes the file and browser tabs left open in it from the project's saved layout, on the Mac and Windows. Before, they stayed saved with no sidebar row to show or close them. This happens only when the machine that owns the project is online, is reached directly rather than through the hub, and has just reported that the worktree is gone. Tabs with unsaved edits are kept.
 - Withdrawing a phone's or tablet's push permission stops its notifications from that machine. Before, they kept coming, and the device couldn't remove its own registration; now it always can.
 - On Windows, a laptop with a touchscreen no longer shows + on every sidebar row. A row's + shows on hover, on keyboard focus or when the row is selected.
+- `pu spawn --terminal --plan` no longer tells agents other than Claude to use a tool only Claude has; it asks them for a plan first.
 
 ## [0.17.0] — 2026-12-21
 

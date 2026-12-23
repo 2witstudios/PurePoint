@@ -356,6 +356,11 @@ impl Engine {
             SessionOrigin::Open { session_id } => session_id.clone(),
             SessionOrigin::Fork { .. } => pu_core::id::session_id(),
         });
+        // The new chat asks no less than the one it was made from.
+        let current_mode = match self.chat(agent_id).await {
+            Ok(chat) => chat.snapshot().await.session.current_mode,
+            Err(_) => None,
+        };
         let response = self
             .spawn_chat(super::spawn::ChatSpawn {
                 project_root,
@@ -378,6 +383,7 @@ impl Engine {
                 bare_launch: entry.bare_launch,
                 placement: None,
                 origin: Some(origin),
+                current_mode,
                 launched_by: entry.launched_by.and(&launched_by),
             })
             .await;
@@ -921,6 +927,7 @@ done
                 origin: Some(SessionOrigin::Open {
                     session_id: "ses_fake".into(),
                 }),
+                current_mode: None,
                 launched_by: pu_core::types::LaunchedBy::Local,
             })
             .await;

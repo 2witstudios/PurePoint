@@ -921,7 +921,16 @@ final class AgentChatBannerTests: XCTestCase {
         XCTAssertEqual(AgentChatBanner.loginCommand(agentType: "claude"), "claude auth login")
         XCTAssertEqual(AgentChatBanner.loginCommand(agentType: "codex"), "codex login")
         XCTAssertEqual(AgentChatBanner.loginCommand(agentType: "opencode"), "opencode auth login")
+        XCTAssertEqual(AgentChatBanner.loginCommand(agentType: "antigravity"), "agy acp --login")
+        XCTAssertNil(AgentChatBanner.loginCommand(agentType: "pi"))
         XCTAssertNil(AgentChatBanner.loginCommand(agentType: "terminal"))
+    }
+
+    func testKnownAgentNames() {
+        XCTAssertEqual(KnownAgent.name("minimax", fallback: "River"), "MiniMax Code")
+        XCTAssertEqual(KnownAgent.name("aider", fallback: "River"), "River")
+        XCTAssertEqual(KnownAgent.name("aider"), "Aider")
+        XCTAssertEqual(KnownAgent.name(""), "Agent")
     }
 }
 

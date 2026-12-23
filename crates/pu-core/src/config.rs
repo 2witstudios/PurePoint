@@ -285,9 +285,15 @@ pub fn save_global_agent_settings(
     Ok(settings)
 }
 
-/// Add the machine's agents and settings to a project config, then resolve each
+/// Add the known agents and the machine's own to a project config, then resolve each
 /// agent's command: project, else machine, else the built-in default.
 fn apply_global_agent_settings(config: &mut Config, settings: &GlobalAgentSettings) {
+    for agent in crate::types::known_agents() {
+        config
+            .agents
+            .entry(agent.id.to_string())
+            .or_insert_with(|| AgentConfig::named(agent.id));
+    }
     for name in settings.commands.keys().chain(settings.launch_args.keys()) {
         if !config.agents.contains_key(name) {
             config.agents.insert(name.clone(), AgentConfig::named(name));
@@ -1031,6 +1037,11 @@ agents:
                 "opus".to_string()
             ])
         );
+
+        // Known agents are offered but never written down.
+        assert_eq!(config.agents["cursor"].command, "cursor-agent");
+        let written = std::fs::read_to_string(crate::paths::config_path(root)).unwrap();
+        assert!(!written.contains("cursor"), "{written}");
 
         // Re-read from disk to verify persistence
         let reloaded = load_config(root);

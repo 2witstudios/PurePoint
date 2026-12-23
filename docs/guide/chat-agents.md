@@ -1,6 +1,6 @@
 # Chat agents
 
-A chat agent is an agent you talk to in a conversation instead of a terminal. PurePoint runs the agent's own program (`claude`, `codex`, `opencode` and others) in its structured mode and shows what it says and does: replies, commands and their output, file edits as diffs, plans, and anything it needs your approval for.
+A chat agent is an agent you talk to in a conversation instead of a terminal. PurePoint runs the agent's own program (`claude`, `codex`, `opencode`, `pi` and others) in its structured mode and shows what it says and does: replies, commands and their output, file edits as diffs, plans, and anything it needs your approval for.
 
 The agent stays signed in the way you signed it in, so a chat uses the plan you already have. PurePoint never sees the agent's credentials.
 
@@ -95,22 +95,65 @@ pu answer <agent> "Blue"       # answer a question it asked
 | Claude Code | `claude` in its streaming JSON mode |
 | Codex | `codex app-server` |
 | OpenCode | `opencode acp` |
+| pi | `pi --mode rpc` |
+| Antigravity | `agy acp` |
+| MiniMax Code | `mcode acp` |
+| Cursor | `cursor-agent acp` |
+| GitHub Copilot | `copilot --acp` |
+| Grok Build | `grok agent stdio` |
+| Gemini CLI | `gemini --acp` |
+| Kimi Code | `kimi acp` |
+| Qwen Code | `qwen --acp` |
+| Droid | `droid exec --output-format acp-daemon` |
+| Kilo Code | `kilo acp` |
+| Qoder | `qodercli --acp` |
+| Auggie | `auggie --acp` |
+| Goose | `goose acp` |
+| Kiro | `kiro-cli acp` |
+| Cline | `cline --acp` |
+| Devin | `devin acp` |
+| Mistral Vibe | `vibe-acp` |
 | Anything else | Any agent that speaks the Agent Client Protocol (ACP) |
 
-Claude Code, Codex, and OpenCode have been run in signed-in chat sessions.
+An installed agent from this list appears in PurePoint by itself, with nothing to configure. To start one: `pu spawn --agent gemini "fix the focus bug"`.
 
-To add another ACP agent, give it a command that starts its ACP server. For example, Gemini:
+How far each has been checked:
+
+- **Claude Code, Codex and OpenCode** have been run in signed-in chat sessions.
+- **pi** has been run in whole conversations, with a scripted model in place of a real one.
+- **Goose, Kiro, Cline, Devin and Mistral Vibe** have not been run at all. PurePoint follows their documentation.
+- **The rest** have only answered PurePoint's opening handshake, signed out. Their conversations follow their documentation, so expect rough edges.
+
+An agent nobody signed in to may sign in when its chat starts. **Antigravity can open your browser** for that.
+
+Of these, only Claude Code, Codex, OpenCode, Gemini CLI, Qwen Code, Kimi Code, Cline and Kilo Code take `--plan` in a chat. PurePoint refuses it for the others.
+
+`vibe-acp` only works as a chat. For Mistral Vibe in a terminal, add an agent with the command `vibe`.
+
+If a chat does not work with one of them, `pu spawn --terminal --agent <name>` opens its own terminal interface. Its opening prompt is passed the way that program takes one, or typed in when it takes none; set `promptFlag` on the agent to choose the flag yourself. After a restart, pi, Copilot and Gemini terminals resume their own conversation; the others have no exact way to, so start them again. `pu read` shows their terminal text.
+
+To add another ACP agent, give it a command that starts its ACP server:
 
 ```yaml
 agents:
-  gemini:
-    name: gemini
-    command: gemini --experimental-acp
+  my-agent:
+    name: my-agent
+    command: my-agent acp
     driver: acp
     mode: chat
 ```
 
 Agents added this way have not been tested by PurePoint. Check the agent's own documentation for the command that starts its ACP server.
+
+### pi
+
+pi runs every tool without asking. PurePoint loads a small extension into pi chats, `~/.pu/pi/approvals.ts`, that can make it ask. A chat starts in **Auto**, as pi does, and says so at the top; switch its mode to **Ask** or **Accept edits** to approve its tools. Another pi extension you installed can still change a tool call after you approved it. PurePoint does not change pi's own settings.
+
+Chats need pi 0.99.0 or later; update an older one.
+
+pi signs in for each model provider separately, so there is no **Sign in** button: run `pi` in a terminal and use `/login`, or set the provider's API key.
+
+A chat uses the flags in pi's `command` and `launchArgs`, except those that pick a session or make pi print and exit (`--session`, `--continue`, `--print` and similar). PurePoint opens such an agent in a terminal.
 
 ### Start on a model
 

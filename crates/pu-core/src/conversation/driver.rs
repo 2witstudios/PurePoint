@@ -23,6 +23,7 @@ pub fn open(kind: DriverKind, options: OpenOptions) -> Box<dyn Driver> {
             "PurePoint",
             env!("CARGO_PKG_VERSION"),
         )),
+        DriverKind::Pi => Box::new(super::pi::PiDriver::new(options)),
     }
 }
 
@@ -31,11 +32,31 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::conversation::Event;
 
     fn ids() -> SendIds {
         SendIds {
             message_id: "m1".into(),
             turn_id: "t1".into(),
+        }
+    }
+
+    #[test]
+    fn given_every_known_agent_should_open_its_own_driver() {
+        for agent in crate::conversation::AGENTS {
+            let mut driver = open(agent.driver, OpenOptions::default());
+            let started = driver.start();
+            assert!(
+                started
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Event(event)
+                    if matches!(event.as_ref(), Event::Thread { thread } if thread.driver == agent.driver)))
+                    || started
+                        .iter()
+                        .any(|effect| matches!(effect, Effect::Write(_))),
+                "{}",
+                agent.id
+            );
         }
     }
 

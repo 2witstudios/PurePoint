@@ -1075,7 +1075,7 @@ async fn given_two_computers_should_report_and_stream_each_others_load() {
             .iter()
             .map(|cli| cli["name"].as_str().unwrap())
             .collect();
-        assert_eq!(clis, ["claude", "codex", "opencode"], "{stats}");
+        assert_eq!(clis[..3], ["claude", "codex", "opencode"], "{stats}");
     }
     let text = a.pu(&["status", "--mesh", "--timeout", "10"]).await;
     assert!(text.ok, "{text:?}");

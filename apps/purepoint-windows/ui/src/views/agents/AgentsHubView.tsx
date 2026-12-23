@@ -19,6 +19,7 @@ import {
   type SavedPrompt,
   type SwarmDefinition,
 } from '../../model/agentsHubModels.ts';
+import { agentConfigStateFor } from '../../state/agentConfigState.ts';
 import {
   agentsHubStateFor,
   selectedAgentOf,
@@ -251,6 +252,8 @@ function PromptListRow({ prompt }: { prompt: SavedPrompt }) {
  * the prompt's values; a field the user has not touched follows the prompt as its detail loads.
  */
 function PromptDetail({ prompt, context }: { prompt: SavedPrompt; context: HubContext }) {
+  const app = useAppState();
+  const addedAgents = useStore(agentConfigStateFor(app).store, (s) => s.addedAgents);
   const { hub, projectRoots, anyProjectRoot } = context;
   const [draft, setDraft] = useState<string | null>(null);
   const [scope, setScope] = useState<PromptScopeChoice>(
@@ -287,7 +290,10 @@ function PromptDetail({ prompt, context }: { prompt: SavedPrompt; context: HubCo
           <Select
             label="Agent"
             value={promptAgent}
-            options={AgentTypes.withAny.map((t) => ({ value: t, title: t === '' ? 'Any' : t }))}
+            options={AgentTypes.withAny(addedAgents).map((t) => ({
+              value: t,
+              title: t === '' ? 'Any' : t,
+            }))}
             onChange={setAgent}
           />
           {promptAgent === 'terminal' && (

@@ -27,6 +27,7 @@ SOURCES = [
     root / 'AgentChatHeaderModel.swift',
     root / 'AgentChatComposerModel.swift',
     root / 'AgentChatTranscriptModel.swift',
+    root / 'KnownAgent.swift',
     root / 'AgentChatReviewModel.swift',
     conversation,
 ]

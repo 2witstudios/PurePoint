@@ -5,6 +5,7 @@
 // `AgentDefInfo`, `SwarmDefInfo`) or by hand; here each is a plain object with a factory for each
 // Swift initializer. Ids are `source:name` / `scope:name`, as on the Mac.
 import type { AgentDefInfo, SwarmDefInfo, TemplateInfo } from '../protocol';
+import type { AgentVariant } from './agentVariant.ts';
 
 // MARK: - SavedPrompt
 
@@ -231,8 +232,14 @@ export const PromptScope = {
 
 /** Swift `AgentTypes`: the types a prompt or agent can name; `''` is "Any". */
 export const AgentTypes = {
-  all: ['claude', 'codex', 'opencode', 'terminal'] as readonly string[],
-  withAny: ['', 'claude', 'codex', 'opencode', 'terminal'] as readonly string[],
+  all: (added: readonly AgentVariant[]): readonly string[] => [
+    'claude',
+    'codex',
+    'opencode',
+    ...added.map((agent) => agent.id),
+    'terminal',
+  ],
+  withAny: (added: readonly AgentVariant[]): readonly string[] => ['', ...AgentTypes.all(added)],
 } as const;
 
 /** Swift `AgentPromptSourceMode`. */

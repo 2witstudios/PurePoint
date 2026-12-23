@@ -160,10 +160,10 @@ async fn given_native_sources_should_read_all_runtimes_through_real_cli_and_ipc_
     .await;
     assert!(!scoped.status.success());
     pu_core::manifest::update_manifest(&root, |mut m| { m.agents.insert("ag-custom".into(),serde_json::from_value(serde_json::json!({"id":"ag-custom","name":"custom","agentType":"custom","status":"running","startedAt":"2026-10-10T00:00:00Z","suspended":true})).unwrap());m }).unwrap();
-    let unsupported = cli(&socket, &["read", "ag-custom", "--json"]).await;
+    let ended = cli(&socket, &["read", "ag-custom", "--json"]).await;
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&unsupported.stdout).unwrap()["code"],
-        "READ_UNSUPPORTED_RUNTIME"
+        serde_json::from_slice::<serde_json::Value>(&ended.stdout).unwrap()["code"],
+        "READ_SOURCE_UNAVAILABLE"
     );
     let terminal = json(
         &socket,
@@ -204,6 +204,32 @@ async fn given_native_sources_should_read_all_runtimes_through_real_cli_and_ipc_
     assert!(raw.status.success());
     assert!(String::from_utf8_lossy(&raw.stderr).contains("deprecated"));
     json(&socket, &["kill", "--agent", id, "--json"]).await;
+
+    // given: a running agent whose transcript PurePoint has no reader for
+    #[cfg(unix)]
+    {
+        std::fs::write(
+            root.join(".pu/config.yaml"),
+            "agents:\n  custom:\n    name: custom\n    command: /bin/cat\n    mode: terminal\n",
+        )
+        .unwrap();
+        let spawn = [
+            "--project",
+            root_s,
+            "spawn",
+            "--root",
+            "--agent",
+            "custom",
+            "--json",
+        ];
+        let custom = json(&socket, &spawn).await;
+        let id = custom["agent_id"].as_str().unwrap();
+        // when: it is read
+        let report = json(&socket, &["read", id, "--json"]).await;
+        // then: what its terminal shows, labelled as such
+        assert_eq!(report["source_kind"], "terminal_text");
+        json(&socket, &["kill", "--agent", id, "--json"]).await;
+    }
     task.abort();
     let _ = task.await;
 }

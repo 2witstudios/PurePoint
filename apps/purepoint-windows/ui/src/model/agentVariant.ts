@@ -3,6 +3,7 @@
 // The Mac keeps the agents added in Settings › Agents in a mutable static that
 // `AgentConfigState` updates; here the caller passes them to `allVariants` explicitly.
 import type { SfSymbolName } from '../theme/icons';
+import { knownAgentName } from './agentChatSession.ts';
 
 export type AgentVariantKind = 'agent' | 'terminal' | 'worktree' | 'childWorktree';
 
@@ -79,11 +80,11 @@ export const CHILD_WORKTREE: AgentVariant = {
 export const createsWorktree = (variant: AgentVariant): boolean =>
   variant.kind === 'worktree' || variant.kind === 'childWorktree';
 
-/** An agent the user added: its type is its name, and it runs `command`. */
+/** A known agent, or one the user added: its type is its name, and it runs `command`. */
 export function addedAgentVariant(name: string, command: string): AgentVariant {
   return {
     id: name,
-    displayName: name,
+    displayName: knownAgentName(name) ?? name,
     icon: 'chevron.left.forwardslash.chevron.right',
     subtitle: command,
     promptPlaceholder: 'Enter prompt...',

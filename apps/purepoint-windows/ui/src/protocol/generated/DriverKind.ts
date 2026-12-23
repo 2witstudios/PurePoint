@@ -3,4 +3,4 @@
 /**
  * Which protocol the daemon speaks to the agent.
  */
-export type DriverKind = 'claude' | 'codex' | 'acp';
+export type DriverKind = 'claude' | 'codex' | 'acp' | 'pi';

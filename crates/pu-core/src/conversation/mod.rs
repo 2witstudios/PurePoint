@@ -10,6 +10,7 @@ pub mod input;
 #[cfg(test)]
 mod replay;
 
+pub use byo_agent_kit::conversation::{AGENTS, AgentInfo, acp, claude, codex, pi};
 pub use byo_agent_kit::conversation::{
     Account, ActionReply, ActionResult, ActionToken, Activity, ActivityKind, Attachment,
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, CONVERSATION_SCHEMA_VERSION,
@@ -27,15 +28,15 @@ pub use byo_agent_kit::conversation::{
     SettingKind, Snapshot, SteerOutcome, SubagentProgress, Thread, TokenCounts, ToolCategory,
     ToolUsage, Turn, TurnStatus, Usage, UserMessage, WebResult, most_constrained, version_parts,
 };
-pub use byo_agent_kit::conversation::{acp, claude, codex};
 
-/// The version of each built-in agent that its chat mode was last run
-/// against. An older install may work; it is not known to.
+/// The version of each agent that whole chats were last run against. The
+/// other known agents have none: their chats follow their documentation. An older install may work; it is not known to.
 pub fn tested_version(agent_type: &str) -> Option<&'static str> {
     match agent_type {
         "claude" => Some("2.1.332"),
         "codex" => Some("0.172.0"),
         "opencode" => Some("2.1.3"),
+        "pi" => Some("1.1.0"),
         _ => None,
     }
 }

@@ -1,6 +1,7 @@
 use super::*;
 use pu_core::conversation::driver::NativeSession;
 use pu_core::conversation::{Item, MAX_TRANSCRIPT_ITEMS, Question, QuestionOption, RequestKind};
+use pu_core::read::Runtime;
 
 pub(super) enum SessionCommand {
     Switch(SessionTarget),
@@ -248,7 +249,7 @@ impl ChatSession {
         Ok(result)
     }
 
-    /// Ask for the agent's own sessions: Claude's from disk, the others'
+    /// Ask for the agent's own sessions: Claude's and pi's from disk, the others'
     /// from the agent (starting a listing-only process when none runs).
     /// Fences `inner.native_list` under `request_id` until
     /// [`Self::release_native_list`].
@@ -264,7 +265,12 @@ impl ChatSession {
         ChatError,
     > {
         let (response, list) = oneshot::channel();
-        let initialized = if self.launch.kind == DriverKind::Claude {
+        let from_disk = match self.launch.kind {
+            DriverKind::Claude => Some(Runtime::Claude),
+            DriverKind::Pi => Some(Runtime::Pi),
+            DriverKind::Codex | DriverKind::Acp => None,
+        };
+        let initialized = if from_disk.is_some() {
             None
         } else {
             self.ensure_process(inner, Start::List).await?;
@@ -281,18 +287,19 @@ impl ChatSession {
         });
         let chat = self.clone();
         Ok((generation, async move {
-            match initialized {
-                None => {
+            match (from_disk, initialized) {
+                (Some(runtime), _) => {
                     let cwd = chat.launch.cwd.clone();
                     let env = chat.launch.env.clone();
                     tokio::task::spawn_blocking(move || {
-                        crate::read_source::list_claude_sessions(&cwd, &env)
+                        crate::read_source::list_sessions(runtime, &cwd, &env)
                     })
                     .await
                     .map_err(|error| error.to_string())
                     .and_then(|result| result.map_err(|error| error.to_string()))
                 }
-                Some(initialized) => match chat
+                (None, None) => Err("The agent's program is not running.".into()),
+                (None, Some(initialized)) => match chat
                     .send_native_list(generation, request_id, initialized)
                     .await
                 {
@@ -351,7 +358,7 @@ impl ChatSession {
         if !self.release_native_list(&mut inner, &request_id, generation) {
             return Err(ChatError::NotDelivered);
         }
-        let can_list = self.launch.kind == DriverKind::Claude
+        let can_list = matches!(self.launch.kind, DriverKind::Claude | DriverKind::Pi)
             || inner.conversation.snapshot().capabilities.list_sessions;
         match loaded {
             Ok(sessions) => Ok(self.worktree_sessions(sessions).collect()),
@@ -894,6 +901,24 @@ impl ChatSession {
         snapshot.retain_latest_items(MAX_TRANSCRIPT_ITEMS);
         snapshot.revision = before.revision;
         snapshot.deliveries.clone_from(&before.deliveries);
+        // The mode it was opened in, unless the agent already reported that
+        // one. An agent that reports none until it is confirmed keeps the
+        // chat showing it.
+        let reported = switch.staged.iter().rev().find_map(|effect| match effect {
+            Effect::Event(event) => match event.as_ref() {
+                Event::SessionInfo { session } => session.current_mode.clone(),
+                _ => None,
+            },
+            _ => None,
+        });
+        let process = inner.process.as_mut().expect("candidate process");
+        if reported.is_some() && reported == process.wanted_mode {
+            process.wanted_mode = None;
+        }
+        let wanted = process.wanted_mode.clone();
+        if reported.is_none() && wanted.is_some() {
+            snapshot.session.current_mode.clone_from(&wanted);
+        }
         let mut selected = Conversation::mirror(snapshot);
         if let Some(window) = &inner.revision_window
             && window.last.saturating_sub(before.revision) <= switch.staged.len() as u64
@@ -911,6 +936,10 @@ impl ChatSession {
         }
         selected.advance_revision();
         let previous = std::mem::replace(&mut inner.conversation, selected);
+        let mode = wanted.or_else(|| {
+            let session = &inner.conversation.snapshot().session;
+            session.current_mode.clone()
+        });
         let previous_selection = std::mem::replace(&mut inner.explicit_selection, true);
         if let Err(error) = self.persist_delivery(inner).await {
             inner.conversation = previous;
@@ -927,7 +956,7 @@ impl ChatSession {
                 || matches!(switch.target, SessionTarget::Resume(_));
             record.prompted = record.acknowledged;
             record.model.clone_from(&selected.session.current_model);
-            record.mode.clone_from(&selected.session.current_mode);
+            record.mode = mode;
             record
         });
         self.write_recovery(inner);
@@ -1048,7 +1077,7 @@ fn claude_history(
     env: &[(String, String)],
 ) -> Result<Vec<pu_core::conversation::Item>, ChatError> {
     use pu_core::conversation::ToolCategory;
-    use pu_core::read::{RecordKind, Runtime};
+    use pu_core::read::RecordKind;
 
     let transcript = crate::read_source::resolve_exact(Runtime::Claude, id, cwd, env)
         .and_then(|binding| crate::read_source::read_jsonl(&binding))
@@ -1369,6 +1398,7 @@ done
                 version_note: None,
                 remote_control: None,
                 allow_safety_checks: false,
+                known_agent: None,
                 launch_notes: Vec::new(),
                 workspace_context: None,
                 origin: None,

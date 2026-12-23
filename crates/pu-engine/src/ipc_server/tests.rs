@@ -2007,7 +2007,9 @@ async fn given_a_machine_stats_request_should_answer_this_computers_stats() {
             assert!(stats.mem_used_bytes <= stats.mem_total_bytes);
             assert_eq!(stats.agents_running, 0);
             let names: Vec<&str> = stats.agent_clis.iter().map(|c| c.name.as_str()).collect();
-            assert_eq!(names, ["claude", "codex", "opencode"]);
+            assert_eq!(names[..3], ["claude", "codex", "opencode"]);
+            // The other known agents are listed only when installed.
+            assert!(stats.agent_clis[3..].iter().all(|cli| cli.installed));
         }
         other => panic!("expected MachineStats, got {other:?}"),
     }

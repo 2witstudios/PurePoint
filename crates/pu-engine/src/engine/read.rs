@@ -250,14 +250,8 @@ impl Engine {
             "codex" => Runtime::Codex,
             "opencode" => Runtime::Opencode,
             "pi" => Runtime::Pi,
-            "terminal" => Runtime::Terminal,
-            _ => {
-                return Response::Error {
-                    code: "READ_UNSUPPORTED_RUNTIME".into(),
-                    message: format!("agent type '{agent_type}' has no transcript adapter"),
-                    detail: None,
-                };
-            }
+            // No transcript we can read: what its screen shows, labelled so.
+            _ => Runtime::Terminal,
         };
         if runtime == Runtime::Terminal {
             if requested_session.is_some() {

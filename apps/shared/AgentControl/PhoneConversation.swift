@@ -51,12 +51,7 @@ nonisolated enum PhoneConversationRules {
 
     /// The command that signs an agent in, run in a terminal on its machine.
     static func signInCommand(_ agentType: String) -> String? {
-        switch agentType {
-        case "claude": return "claude auth login"
-        case "codex": return "codex login"
-        case "opencode": return "opencode auth login"
-        default: return nil
-        }
+        KnownAgent.all[agentType]?.login
     }
 
     /// The media type the daemon is told for an uploaded file, from its name.

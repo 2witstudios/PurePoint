@@ -354,6 +354,14 @@ fn config_to_report(
         .iter()
         .filter(|(name, _)| name.as_str() != "terminal")
         .map(|(name, ac)| {
+            (
+                name,
+                ac,
+                catalog_executable_available(ac, name, project_root, env),
+            )
+        })
+        .filter(|(name, ac, available)| *available || !only_known(name, ac))
+        .map(|(name, ac, available)| {
             let resolved = pu_core::types::resolved_launch_args(name, ac.configured_launch_args());
             let resolved_command = if resolved.is_empty() {
                 ac.command.clone()
@@ -362,7 +370,7 @@ fn config_to_report(
             };
             AgentConfigInfo {
                 id: Some(name.clone()),
-                available: Some(catalog_executable_available(ac, name, project_root, env)),
+                available: Some(available),
                 name: ac.name.clone(),
                 command: ac.command.clone(),
                 launch_args: ac.launch_args.clone(),
@@ -387,8 +395,14 @@ fn config_to_report(
     }
 }
 
+/// Whether PurePoint knows this agent but neither ships it nor finds it in a
+/// config file. It is offered only while its program is installed.
+fn only_known(name: &str, ac: &pu_core::types::AgentConfig) -> bool {
+    ac.is_unset() && pu_core::types::known_agents().any(|agent| agent.id == name)
+}
+
 fn agent_origin(name: &str, ac: &pu_core::types::AgentConfig) -> &'static str {
-    if pu_core::types::default_agents().contains_key(name) {
+    if pu_core::types::default_agents().contains_key(name) || only_known(name, ac) {
         "builtin"
     } else if ac.machine_command.is_some() || ac.machine_launch_args.is_some() {
         "machine"
@@ -2345,21 +2359,21 @@ mod tests {
     #[test]
     fn given_claude_prompt_should_inject_via_stdin() {
         assert!(Engine::should_inject_prompt_via_stdin(
-            "claude", true, "hello"
+            "claude", true, None, "hello"
         ));
     }
 
     #[test]
     fn given_codex_prompt_should_not_inject_via_stdin() {
         assert!(!Engine::should_inject_prompt_via_stdin(
-            "codex", true, "hello"
+            "codex", true, None, "hello"
         ));
     }
 
     #[test]
     fn given_non_interactive_agent_should_not_inject_via_stdin() {
         assert!(!Engine::should_inject_prompt_via_stdin(
-            "terminal", false, "hello"
+            "terminal", false, None, "hello"
         ));
     }
 
@@ -2534,6 +2548,25 @@ mod tests {
             args,
             vec!["--search", "--no-daemon", "resume", "session-exact"]
         );
+    }
+
+    #[test]
+    fn given_pi_build_resume_should_reopen_a_known_session_and_else_start_afresh() {
+        let engine = Engine::new();
+        let resumed = |args: Option<Vec<String>>, session| {
+            engine
+                .build_resume_command("pi", &agent_cfg("pi", args), session)
+                .unwrap()
+        };
+        assert_eq!(
+            resumed(None, Some("s1")).1,
+            ["--session-id".to_owned(), "s1".into()]
+        );
+        assert!(resumed(None, None).1.is_empty());
+        // Told which session to use, pi is left to it.
+        let (_, args, session) = resumed(Some(vec!["--continue".into()]), Some("s1"));
+        assert_eq!(args, ["--continue"]);
+        assert_eq!(session, None);
     }
 
     #[test]
@@ -2806,6 +2839,50 @@ mod workspace_catalog_tests {
         assert_eq!(agents[1].available, Some(false));
         assert_eq!(terminal_available, Some(true));
         assert_eq!(agents.len(), 2);
+    }
+
+    #[test]
+    fn given_known_agents_should_report_only_those_installed_or_configured() {
+        // given: Cursor is installed, Goose configured, Gemini neither
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("cursor-agent");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let known = |id: &str| pu_core::types::AgentConfig {
+            command: pu_core::types::default_command(id),
+            ..pu_core::types::AgentConfig::named(id)
+        };
+        let mut cfg = pu_core::types::Config::default();
+        cfg.agents.clear();
+        for id in ["cursor", "gemini", "goose"] {
+            cfg.agents.insert(id.into(), known(id));
+        }
+        cfg.agents["goose"].machine_command = Some("goose".into());
+        let path = root.path().display().to_string();
+
+        // when
+        let Response::ConfigReport { agents, .. } =
+            config_to_report(&cfg, root.path(), &[("PATH".into(), path)])
+        else {
+            panic!("expected catalog");
+        };
+
+        // then
+        let reported: Vec<_> = agents
+            .iter()
+            .map(|agent| {
+                (
+                    agent.id.as_deref().unwrap(),
+                    agent.available.unwrap(),
+                    agent.origin.as_deref().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reported,
+            [("cursor", true, "builtin"), ("goose", false, "machine")]
+        );
+        assert_eq!(agents[0].command, "cursor-agent");
     }
 
     #[tokio::test]

@@ -53,12 +53,99 @@ pub fn valid_session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// The known agents that take `--session-id` and can open that session again.
+/// Only their own programs do, so callers rule out a wrapper before
+/// [`prepare_session_args`].
+pub fn takes_session_id(agent_type: &str) -> bool {
+    matches!(agent_type, "pi" | "copilot" | "gemini")
+}
+
+/// Whether Gemini saved a reply in session `id`. It refuses to resume one with
+/// nothing in it, and to start one under an ID that has a file.
+pub(crate) fn gemini_replied(id: &str, env: &[(String, String)]) -> bool {
+    let home = env
+        .iter()
+        .rev()
+        .find(|(key, value)| key == "GEMINI_CLI_HOME" && !value.is_empty())
+        .map(|(_, value)| PathBuf::from(value))
+        .or_else(|| {
+            pu_core::paths::home_from(|key| {
+                env.iter()
+                    .rev()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, value)| value.into())
+            })
+        });
+    let (Some(home), Some(short)) = (home, id.get(..8)) else {
+        return false;
+    };
+    let entries = |dir: PathBuf| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(MAX_DISCOVERY)
+            .map(|entry| entry.path())
+    };
+    entries(home.join(".gemini").join("tmp"))
+        .flat_map(|project| entries(project.join("chats")))
+        .filter(|path| {
+            path.file_stem()
+                .is_some_and(|name| name.to_string_lossy().ends_with(&format!("-{short}")))
+        })
+        .any(|path| {
+            let Ok(file) = std::fs::File::open(path) else {
+                return false;
+            };
+            let (mut named, mut replied) = (false, false);
+            for line in std::io::BufReader::new(file.take(MAX_SOURCE_BYTES)).split(b'\n') {
+                let Ok(line) = line else { break };
+                let line: String = String::from_utf8_lossy(&line).split_whitespace().collect();
+                named |= line.contains(&format!("\"sessionId\":\"{id}\""));
+                replied |= line.contains("\"type\":\"gemini\"");
+                if named && replied {
+                    return true;
+                }
+            }
+            false
+        })
+}
+
 /// Pure launch argument policy. Identity is chosen at spawn, not at read time.
 pub fn prepare_session_args(
     agent_type: &str,
     args: &mut Vec<String>,
     generated_id: &str,
 ) -> Result<Option<String>, SourceError> {
+    // These take an ID of ours too. One told which session to use keeps it, and
+    // stays unread.
+    if takes_session_id(agent_type) {
+        // `-s` is not among them: it is `--sandbox` in Gemini.
+        const OWN: [&str; 11] = [
+            "--session",
+            "--session-id",
+            "--continue",
+            "-c",
+            "--resume",
+            "-r",
+            "--fork",
+            "--no-session",
+            "--session-dir",
+            "--session-file",
+            "--fork-session",
+        ];
+        if args
+            .iter()
+            .any(|arg| OWN.contains(&arg.split('=').next().unwrap_or(arg)))
+        {
+            return Ok(None);
+        }
+        if !valid_session_id(generated_id) {
+            return Err(SourceError::IdentityMismatch);
+        }
+        args.extend(["--session-id".into(), generated_id.into()]);
+        return Ok(Some(generated_id.into()));
+    }
     let forbidden: &[&str] = match agent_type {
         "claude" => &["--session-id", "--resume", "--continue", "-r", "-c"],
         "opencode" => &["--session", "--continue", "-s", "-c"],
@@ -119,15 +206,22 @@ pub fn native_root(runtime: Runtime, env: &[(String, String)]) -> Result<PathBuf
     })
 }
 
-/// Claude Code's own sessions for `cwd`, newest first, as its `/resume`
-/// lists them: titled by the latest custom title, else the AI title, else
-/// the latest prompt, else the first one (`claude::sessions`).
-pub(crate) fn list_claude_sessions(
+/// Claude Code's or pi's own sessions for `cwd`, newest first, as its
+/// `/resume` lists them. Claude's are titled by the latest custom title, else
+/// the AI title, else the latest prompt, else the first one
+/// (`claude::sessions`); pi's by their name, else the first prompt.
+pub(crate) fn list_sessions(
+    runtime: Runtime,
     cwd: &str,
     env: &[(String, String)],
 ) -> Result<Vec<pu_core::conversation::driver::NativeSession>, SourceError> {
-    let config = native_root(Runtime::Claude, env)?;
-    let sessions = pu_core::conversation::claude::sessions::list_sessions(&config, cwd)?;
+    use pu_core::conversation::{claude, pi};
+    let config = native_root(runtime, env)?;
+    let sessions = match runtime {
+        Runtime::Claude => claude::sessions::list_sessions(&config, cwd)?,
+        Runtime::Pi => pi::sessions::list_sessions(&config, cwd)?,
+        _ => return Err(SourceError::IdentityUnavailable),
+    };
     Ok(sessions
         .into_iter()
         .filter(|session| valid_session_id(&session.id))
@@ -1116,7 +1210,7 @@ mod tests {
         ];
 
         // when
-        let sessions = list_claude_sessions(&cwd, &env).unwrap();
+        let sessions = list_sessions(Runtime::Claude, &cwd, &env).unwrap();
 
         // then
         let listed: Vec<(&str, &str)> = sessions
@@ -1340,6 +1434,45 @@ mod tests {
         assert_eq!(codex.last().map(String::as_str), Some("--no-daemon"));
         let mut conflict = vec!["--session=ses_other".into()];
         assert!(prepare_session_args("opencode", &mut conflict, "ses_exact").is_err());
+    }
+
+    #[test]
+    fn given_known_agents_should_take_an_id_unless_told_which_session_to_use() {
+        for (agent, given, id) in [
+            ("pi", "--continue", None),
+            ("gemini", "-r", None),
+            ("gemini", "-s", Some("mine")),
+            ("copilot", "--model", Some("mine")),
+            // Whether these keep it is not confirmed.
+            ("grok", "--model", None),
+            ("qwen", "--model", None),
+            ("qoder", "--model", None),
+        ] {
+            let mut args = vec![given.to_owned()];
+            let taken = prepare_session_args(agent, &mut args, "mine").unwrap();
+            assert_eq!(taken.as_deref(), id, "{agent} {given}");
+            assert_eq!(args.len(), if id.is_some() { 3 } else { 1 }, "{agent}");
+        }
+    }
+
+    #[test]
+    fn given_a_gemini_session_should_count_as_saved_once_it_has_a_reply() {
+        // given
+        let home = tempfile::tempdir().unwrap();
+        let chats = home.path().join(".gemini/tmp/project/chats");
+        std::fs::create_dir_all(&chats).unwrap();
+        let env = [("HOME".to_owned(), home.path().display().to_string())];
+        let id = "b6b58149-605a-495c-bc06-a185b7b76d02";
+        let file = chats.join("session-2026-12-02T18-53-b6b58149.jsonl");
+        let head = format!("{{\"sessionId\":\"{id}\"}}\n{{\"type\":\"user\"}}\n");
+
+        // when / then
+        assert!(!gemini_replied(id, &env));
+        std::fs::write(&file, &head).unwrap();
+        assert!(!gemini_replied(id, &env));
+        std::fs::write(&file, format!("{head}{{\"type\": \"gemini\"}}\n")).unwrap();
+        assert!(gemini_replied(id, &env));
+        assert!(!gemini_replied("b6b58149-another", &env));
     }
 
     #[test]

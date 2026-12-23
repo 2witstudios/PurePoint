@@ -55,7 +55,7 @@ Snapshots are bounded to 64 MiB source bytes, 1 MiB per native record and bounde
 discovery. Oversized/corrupt/unreadable sources fail explicitly. Incomplete trailing
 JSONL waits for a complete record; malformed complete records fail. Cursor strings
 are bounded, validated data and never filesystem authority. Native IDs cannot
-contain path separators. Unknown runtime types are explicitly unsupported.
+contain path separators. An agent whose transcript has no adapter is read as terminal text, labelled as such.
 
 Managed chat user records can include a `sender` object with its reported source and resolved author identity. Use `pu read AGENT --follow` to stream structured chat events. Use the receipt from `pu send --json` with `pu wait AGENT --request-id ID` or `--turn TURN` when monitoring one submission. `pu logs` remains available for raw PTY diagnostics.
 

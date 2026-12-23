@@ -440,12 +440,12 @@ export function sessionRows(
 }
 
 /**
- * "Fork from here" on a user message (SES-B): Claude and Codex cut a fork at a message; ACP
+ * "Fork from here" on a user message (SES-B): Claude, Codex and pi cut a fork at a message; ACP
  * agents copy whole sessions only (they refuse `at_item_id`), so they keep just Fork this chat.
  */
 export function canForkFromMessage(snapshot: Snapshot | null): boolean {
   if (snapshot?.capabilities.fork !== true) return false;
-  return snapshot.thread.driver === 'claude' || snapshot.thread.driver === 'codex';
+  return snapshot.thread.driver !== 'acp';
 }
 
 /**

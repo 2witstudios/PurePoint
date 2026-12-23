@@ -143,8 +143,8 @@ enum PromptScopeChoice: String, CaseIterable, Identifiable {
 }
 
 enum AgentTypes {
-    static let all = ["claude", "codex", "opencode", "terminal"]
-    static let withAny = [""] + all
+    static var all: [String] { ["claude", "codex", "opencode"] + AgentVariant.addedAgents.map(\.id) + ["terminal"] }
+    static var withAny: [String] { [""] + all }
 }
 
 enum AgentPromptSourceMode: String, CaseIterable, Identifiable {

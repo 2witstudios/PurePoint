@@ -606,7 +606,7 @@ describe('rewind', () => {
 });
 
 describe('canForkFromMessage', () => {
-  it('should offer a fork at a message only for Claude and Codex with the fork capability', () => {
+  it('should offer a fork at a message only for Claude, Codex and pi with the fork capability', () => {
     const with_ = (driver: Snapshot['thread']['driver'], fork?: boolean): Snapshot => ({
       ...base,
       thread: { driver },
@@ -614,6 +614,7 @@ describe('canForkFromMessage', () => {
     });
     expect(canForkFromMessage(with_('claude', true))).toBe(true);
     expect(canForkFromMessage(with_('codex', true))).toBe(true);
+    expect(canForkFromMessage(with_('pi', true))).toBe(true);
     expect(canForkFromMessage(with_('acp', true))).toBe(false);
     expect(canForkFromMessage(with_('claude', false))).toBe(false);
     expect(canForkFromMessage(with_('codex'))).toBe(false);
