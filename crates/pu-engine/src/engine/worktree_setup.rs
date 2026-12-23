@@ -51,11 +51,26 @@ impl Engine {
             .await
             .map_err(|reason| Response::Error {
                 code: "WORKTREE_SETUP_FAILED".into(),
-                message: format!(
-                    "this project's setup command `{command}` {reason}\nThe new worktree was removed."
-                ),
+                message: format!("this project's setup command `{command}` {reason}"),
                 detail: None,
             })
+    }
+
+    /// `error` once its worktree is rolled back, saying where that left it.
+    pub(super) fn after_rollback(mut error: Response, removed: bool, worktree: &Path) -> Response {
+        if let Response::Error { code, message, .. } = &mut error
+            && code == "WORKTREE_SETUP_FAILED"
+        {
+            message.push_str(&if removed {
+                "\nThe new worktree was removed.".to_owned()
+            } else {
+                format!(
+                    "\nThe new worktree could not be removed: delete {} yourself.",
+                    worktree.display()
+                )
+            });
+        }
+        error
     }
 
     /// When a project opens: unless its `config.yaml` is already shared in
@@ -128,12 +143,16 @@ async fn run_setup(
         .stdout(output.try_clone().map_err(failed)?)
         .stderr(output.try_clone().map_err(failed)?)
         .kill_on_drop(true);
-    // Its own group, so stopping it reaches everything it started.
+    // Its own session, so stopping its group reaches everything it started,
+    // and its priority is not the daemon's.
     // Like an agent's build, it gives way to the rest of the machine.
     #[cfg(unix)]
-    // SAFETY: `lower_priority` is async-signal-safe.
+    // SAFETY: setsid(2) and `lower_priority` are async-signal-safe.
     unsafe {
-        child.process_group(0).pre_exec(|| {
+        child.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             crate::os::lower_priority();
             Ok(())
         });
@@ -144,19 +163,22 @@ async fn run_setup(
             | windows_sys::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS,
     );
     let mut child = child.spawn().map_err(failed)?;
+    let pid = child.id();
     let ended = match tokio::time::timeout(limit, child.wait()).await {
         Ok(status) => {
             let status = status.map_err(failed)?;
             if status.success() {
                 return Ok(());
             }
+            // What it left behind would write into the worktree being removed.
+            stop(pid, &mut child).await;
             match status.code() {
                 Some(code) => format!("failed with exit code {code}"),
                 None => "was killed".to_string(),
             }
         }
         Err(_) => {
-            stop(&mut child).await;
+            stop(pid, &mut child).await;
             format!("was stopped after {} minutes", limit.as_secs().div_ceil(60))
         }
     };
@@ -168,14 +190,14 @@ async fn run_setup(
     })
 }
 
-async fn stop(child: &mut tokio::process::Child) {
+async fn stop(pid: Option<u32>, child: &mut tokio::process::Child) {
     #[cfg(unix)]
-    if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+    if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
         let group = nix::unistd::Pid::from_raw(pid);
         let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
     }
     #[cfg(windows)]
-    if let Some(pid) = child.id() {
+    if let Some(pid) = pid {
         let _ =
             tokio::task::spawn_blocking(move || crate::pty_manager::stop_process_tree(pid)).await;
     }

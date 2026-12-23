@@ -386,9 +386,13 @@ fn without_agents(content: &str) -> Result<String, PuError> {
     let kept: String = content
         .split_inclusive('\n')
         .filter(|line| {
+            // A comment at the margin belongs to the file, not to an agent.
+            if line.starts_with('#') {
+                return true;
+            }
             if line.starts_with("agents:") {
                 inside = true;
-            } else if line.starts_with(|c: char| !c.is_whitespace() && c != '#') {
+            } else if line.starts_with(|c: char| !c.is_whitespace()) {
                 inside = false;
             }
             !inside
@@ -498,7 +502,12 @@ pub fn update_agent_config(
     let mut local: LocalConfig = read_yaml(&path)?.unwrap_or_default();
 
     if update.remove {
-        local.agents.shift_remove(agent_name);
+        let was_local = local.agents.shift_remove(agent_name).is_some();
+        if !was_local && shared.is_some_and(|shared| shared.agents.contains_key(agent_name)) {
+            return Err(PuError::InvalidArgument(format!(
+                "{agent_name} is set in this project's .pu/config.yaml, which may be shared: remove it there"
+            )));
+        }
     } else {
         // Only what the user sets is written: an unset command stays inherited.
         let agent = local
@@ -1247,7 +1256,7 @@ agents:
             "{shared}"
         );
         assert!(
-            shared.ends_with("envFiles:\n- .env\nsetup: make deps\n"),
+            shared.ends_with("# env files\nenvFiles:\n- .env\nsetup: make deps\n"),
             "{shared}"
         );
         assert!(!shared.contains("--yes"), "{shared}");
@@ -1255,13 +1264,21 @@ agents:
         assert_eq!(resolved(&after, "claude"), ["--yes"]);
         assert_eq!(after.default_agent, before.default_agent);
         assert_eq!(after.setup.as_deref(), Some("make deps"));
-        // Agents shared on purpose afterwards stay shared.
+        // Agents shared on purpose afterwards stay shared, and removing one
+        // here says so rather than doing nothing.
         std::fs::write(
             paths::config_path(root),
             "agents:\n  aider:\n    name: aider\n",
         )
         .unwrap();
         assert!(!move_agents_to_local_config(root).unwrap());
+        let remove = AgentConfigUpdate {
+            command: None,
+            launch_args: None,
+            remove: true,
+        };
+        let refused = update_agent_config(root, "aider", remove).unwrap_err();
+        assert!(refused.to_string().contains("config.yaml"), "{refused}");
     }
 
     #[test]

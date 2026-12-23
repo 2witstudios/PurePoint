@@ -1008,9 +1008,10 @@ impl Engine {
 
             self.furnish_worktree(root_path, &wt_path, &cfg).await;
             if let Err(error) = self.set_up_worktree(&wt_path, &cfg).await {
-                self.rollback_worktree(root_path, Some(&wt_id), Some(&branch))
+                let removed = self
+                    .rollback_worktree(root_path, Some(&wt_id), Some(&branch))
                     .await;
-                return error;
+                return Self::after_rollback(error, removed, &wt_path);
             }
 
             (wt_path.to_string_lossy().to_string(), Some(wt_id))

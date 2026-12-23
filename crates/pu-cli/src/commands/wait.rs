@@ -85,11 +85,21 @@ async fn wait_command(
         let mut seen = false;
         let mut disconnected = None;
         loop {
-            match client::send_request(socket, &request).await {
+            let answer = match client::send_request(socket, &request).await {
+                // Its machine is out of reach, as far as this one can tell.
+                Ok(Response::Error { code, message, .. })
+                    if super::spawn::IN_DOUBT.contains(&code.as_str()) =>
+                {
+                    Err(CliError::Other(format!("{code}: {message}")))
+                }
+                answer => answer,
+            };
+            match answer {
                 Ok(Response::AgentStatus(report)) => {
                     disconnected = None;
                     if report.command.is_none() {
-                        return Err(refusal);
+                        // Suspended, then resumed as a plain shell.
+                        return if seen { Ok(End::Stopped) } else { Err(refusal) };
                     }
                     seen = true;
                     if let Some(end) = end_of(&report) {

@@ -97,7 +97,7 @@ pub async fn run(
         };
         // Run in a worktree, it means that worktree's code, there as here.
         let start = if from_here {
-            commands::worktrees::worktree_start(&root)?
+            commands::worktrees::worktree_start(&root, &std::env::current_dir()?)?
         } else {
             None
         };
@@ -584,7 +584,7 @@ async fn local_commit(root: &str, rev: &str) -> Result<String, CliError> {
 }
 
 /// Codes after which a mesh call may or may not have reached its target.
-const IN_DOUBT: &[&str] = &["PEER_UNREACHABLE", "PEER_BUSY"];
+pub(super) const IN_DOUBT: &[&str] = &["PEER_UNREACHABLE", "PEER_BUSY"];
 /// How long a repeat waits for a launch the target is still carrying out.
 const SETTLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 

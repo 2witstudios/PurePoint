@@ -132,9 +132,35 @@ async fn given_a_command_that_succeeded_should_exit_zero() {
 }
 
 /// The kill races the exit it causes, so the daemon's replies are scripted:
-/// the terminal is running, then gone.
+/// the terminal is running, its machine is out of reach for a moment, then
+/// the terminal is gone.
 #[tokio::test]
 async fn given_a_terminal_removed_during_the_wait_should_report_it_stopped() {
+    wait_ends_as_stopped(json!({
+        "type": "error", "code": "AGENT_NOT_FOUND", "message": "no active session",
+    }))
+    .await;
+}
+
+/// Suspended and resumed between two looks: a shell again, whose command
+/// never finished.
+#[tokio::test]
+async fn given_a_terminal_resumed_as_a_shell_during_the_wait_should_report_it_stopped() {
+    let mut shell = running_build();
+    shell.as_object_mut().unwrap().remove("command");
+    wait_ends_as_stopped(shell).await;
+}
+
+fn running_build() -> Value {
+    json!({
+        "type": "agent_status", "id": "ag-one", "name": "build",
+        "agent_type": "terminal", "status": "running", "pid": 1,
+        "exit_code": null, "idle_seconds": 0, "worktree_id": null,
+        "started_at": "2026-12-23T00:00:00Z", "command": "make",
+    })
+}
+
+async fn wait_ends_as_stopped(last: Value) {
     let temp = tempfile::tempdir().unwrap();
     let socket = temp.path().join("daemon.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -155,18 +181,16 @@ async fn given_a_terminal_removed_during_the_wait_should_report_it_stopped() {
                 "conversation_subscribe" => json!({
                     "type": "error", "code": "NOT_A_CHAT", "message": "runs in a terminal",
                 }),
-                "status" if asked == 0 => {
+                "status" => {
                     asked += 1;
-                    json!({
-                        "type": "agent_status", "id": "ag-one", "name": "build",
-                        "agent_type": "terminal", "status": "running", "pid": 1,
-                        "exit_code": null, "idle_seconds": 0, "worktree_id": null,
-                        "started_at": "2026-12-23T00:00:00Z", "command": "make",
-                    })
+                    match asked {
+                        1 => running_build(),
+                        2 => json!({
+                            "type": "error", "code": "PEER_UNREACHABLE", "message": "no route",
+                        }),
+                        _ => last.clone(),
+                    }
                 }
-                "status" => json!({
-                    "type": "error", "code": "AGENT_NOT_FOUND", "message": "no active session",
-                }),
                 other => panic!("unexpected request {other}"),
             };
             writer
@@ -207,5 +231,24 @@ async fn given_a_shell_without_a_command_should_refuse_to_wait() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("NOT_A_CHAT"), "{stderr}");
+}
+
+/// A suspended command is not run again: what resumes is a shell.
+#[tokio::test]
+async fn given_a_suspended_command_should_resume_as_a_shell_with_nothing_to_wait_for() {
+    let daemon = Daemon::start().await;
+    let agent = daemon.terminal(Some("sleep 300")).await;
+    for verb in ["bench", "play"] {
+        let output = daemon.command(&[verb, &agent]).output().await.unwrap();
+        assert!(output.status.success(), "{verb}: {output:?}");
+    }
+
+    let output = tokio::time::timeout(CLI_BUDGET, daemon.command(&["wait", &agent]).output())
+        .await
+        .expect("the wait was refused at once")
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("NOT_A_CHAT"), "{stderr}");
 }

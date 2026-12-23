@@ -155,6 +155,25 @@ async fn given_a_setup_past_its_limit_should_stop_everything_it_started() {
 }
 
 #[tokio::test]
+async fn given_a_setup_that_fails_should_stop_what_it_left_running() {
+    let tmp = TempDir::new().unwrap();
+    let env = std::env::vars().collect();
+
+    let error = run_setup(
+        "(sleep 1; touch late) & exit 3",
+        tmp.path(),
+        env,
+        Duration::from_secs(20),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error.contains("exit code 3"), "{error}");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!tmp.path().join("late").exists());
+}
+
+#[tokio::test]
 async fn given_a_variable_this_machine_lacks_a_spawn_should_name_it() {
     let (engine, _tmp, root) = project("env: [PU_TEST_ABSENT, PU_TEST_SET]\n").await;
     std::fs::write(root.join(".env"), "PU_TEST_SET=1\n").unwrap();

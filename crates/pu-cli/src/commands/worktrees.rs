@@ -38,19 +38,31 @@ pub(super) fn current_worktree(project_root: &str) -> Result<Option<String>, Cli
     worktree_at(Path::new(project_root), &cwd)
 }
 
-/// What a spawn on another machine starts from, when run in one of the
-/// project's worktrees: that worktree's branch (its commit, with none checked
-/// out), and whether it has changes no commit holds.
-pub(super) fn worktree_start(project_root: &str) -> Result<Option<(String, bool)>, CliError> {
-    if current_worktree(project_root)?.is_none() {
-        return Ok(None);
-    }
-    let cwd = std::env::current_dir()?;
-    let git = |args: &[&str]| -> Result<Option<String>, CliError> {
-        let output = commands::project_command("git", &cwd).args(args).output()?;
+/// What a spawn on another machine starts from, when `cwd` is in a worktree
+/// of the project, whoever made it: that worktree's branch (its commit, with
+/// none checked out), and whether it has changes no commit holds.
+pub(super) fn worktree_start(
+    project_root: &str,
+    cwd: &Path,
+) -> Result<Option<(String, bool)>, CliError> {
+    let git_in = |dir: &Path, args: &[&str]| -> Result<Option<String>, CliError> {
+        let output = commands::project_command("git", dir).args(args).output()?;
         let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         Ok((output.status.success() && !text.is_empty()).then_some(text))
     };
+    let git = |args: &[&str]| git_in(cwd, args);
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let (Some(own), Some(shared), Some(projects)) = (
+        git(&["rev-parse", "--absolute-git-dir"])?,
+        git(&common)?,
+        git_in(Path::new(project_root), &common)?,
+    ) else {
+        return Ok(None);
+    };
+    // The main checkout, or another repository.
+    if same_dir(&own, Path::new(&shared)) || !same_dir(&shared, Path::new(&projects)) {
+        return Ok(None);
+    }
     let start = match git(&["symbolic-ref", "--quiet", "--short", "HEAD"])? {
         Some(branch) => branch,
         None => git(&["rev-parse", "HEAD"])?
@@ -447,6 +459,32 @@ fn migration_overrides(parent: Vec<String>) -> Result<BTreeMap<String, Option<St
 mod tests {
     use super::*;
     use pu_core::types::{Manifest, WorktreeEntry, WorktreeStatus};
+
+    /// MESH-RUN.4: another machine starts from the worktree the command is
+    /// run in, also one PurePoint didn't make.
+    #[test]
+    fn given_any_worktree_of_the_project_should_start_from_its_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, other) = (temp.path().join("app"), temp.path().join("other"));
+        let linked = temp.path().join("linked");
+        for repository in [&root, &other] {
+            std::fs::create_dir(repository).unwrap();
+            git(repository, &["init", "-q", "-b", "main"]);
+            git(repository, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        }
+        let path = linked.to_string_lossy().into_owned();
+        git(&root, &["worktree", "add", "-q", "-b", "feature", &path]);
+        let start = |cwd: &Path| worktree_start(&root.to_string_lossy(), cwd).unwrap();
+
+        assert_eq!(start(&linked), Some(("feature".into(), false)));
+        std::fs::write(linked.join("draft"), "x").unwrap();
+        assert_eq!(start(&linked), Some(("feature".into(), true)));
+        git(&linked, &["checkout", "-q", "--detach"]);
+        assert_eq!(start(&linked).unwrap().0.len(), 40);
+        assert_eq!(start(&root), None, "the main checkout");
+        assert_eq!(start(&other), None, "another repository");
+        assert_eq!(start(temp.path()), None, "no repository");
+    }
 
     fn git(path: &Path, args: &[&str]) {
         let output = pu_core::git_env::git()

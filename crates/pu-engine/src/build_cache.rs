@@ -221,6 +221,8 @@ fn processes() -> Option<Vec<OpenFiles>> {
     None
 }
 
+// Windows can't list them, so it never makes one.
+#[cfg_attr(windows, allow(dead_code))]
 #[derive(Debug, Default)]
 struct OpenFiles {
     pid: u32,
@@ -264,6 +266,17 @@ fn in_use(cache: &Path, worktree: &Path, processes: &[OpenFiles]) -> bool {
     let real = |path: &Path| path.canonical().unwrap_or_else(|_| path.to_path_buf());
     let build = real(cache.parent().unwrap_or(cache));
     let worktree = real(worktree);
+    // `lsof` may write such a path in its own way, so nothing would match.
+    let plain = |path: &Path| {
+        path.to_str().is_some_and(|path| {
+            path.chars().all(|c| {
+                (c.is_ascii_graphic() || c == ' ') && c != '^' && (c != '\\' || cfg!(windows))
+            })
+        })
+    };
+    if !plain(&build) || !plain(&worktree) {
+        return true;
+    }
     processes.iter().any(|process| {
         process.files.iter().any(|file| file.starts_with(&build))
             || (JS_RUNTIMES.iter().any(|js| process.command.starts_with(js))
@@ -673,6 +686,7 @@ mod tests {
         assert!(!used("/w/two"), "a shell doesn't use it");
         assert!(used("/w/three"), "a file in it is open");
         assert!(!used("/w/on"), "a longer name is another worktree");
+        assert!(used("/w/café"), "lsof may not spell it that way");
     }
 
     #[test]

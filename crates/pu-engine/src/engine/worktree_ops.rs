@@ -338,9 +338,10 @@ impl Engine {
         let _activity = self.lock_project(project_root).await;
         let removed = self.project_removed(project_root);
         if let Some(error) = ready.err().or(removed) {
-            self.rollback_worktree(root_path, Some(&wt_id), Some(&rollback_branch))
+            let removed = self
+                .rollback_worktree(root_path, Some(&wt_id), Some(&rollback_branch))
                 .await;
-            return error;
+            return Self::after_rollback(error, removed, &wt_path);
         }
 
         // Write manifest entry (worktree only, no agents)
@@ -594,7 +595,8 @@ impl Engine {
         root_path: &Path,
         worktree_id: Option<&str>,
         branch: Option<&str>,
-    ) {
+    ) -> bool {
+        let mut removed = true;
         let _git = self.lock_worktree_git(root_path).await;
         if let Some(wt_id) = worktree_id {
             match WorktreeLayout::for_project(root_path) {
@@ -602,14 +604,19 @@ impl Engine {
                     let wt_path = layout.new_path(wt_id);
                     if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
                         tracing::warn!("rollback: failed to remove worktree directory: {e}");
+                        removed = !wt_path.exists();
                     }
                 }
-                Err(e) => tracing::warn!("rollback: no worktree layout: {e}"),
+                Err(e) => {
+                    tracing::warn!("rollback: no worktree layout: {e}");
+                    removed = false;
+                }
             }
         }
         if let Some(b) = branch {
             git::delete_local_branch(root_path, b).await.ok();
         }
+        removed
     }
 }
 
