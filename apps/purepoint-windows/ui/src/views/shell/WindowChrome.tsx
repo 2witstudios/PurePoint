@@ -190,14 +190,16 @@ export function CaptionButtons() {
 export interface WindowChromeProps {
   /** The band's leading content: the menu bar and the sidebar toggle. */
   children?: ReactNode;
+  /** A dialog covers the window: its buttons take no clicks or focus. */
+  inert?: boolean;
 }
 
 /** The title bar band. */
-export function WindowChrome({ children }: WindowChromeProps) {
+export function WindowChrome({ children, inert = false }: WindowChromeProps) {
   const ref = useRef<HTMLElement>(null);
   useReportLayout(ref);
   return (
-    <header className="title-bar" ref={ref} data-tauri-drag-region>
+    <header className="title-bar" ref={ref} inert={inert} data-tauri-drag-region>
       <div className="title-bar-leading">{children}</div>
       <div className="title-bar-drag" data-tauri-drag-region />
       <CaptionButtons />

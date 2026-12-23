@@ -1,12 +1,14 @@
 // Test helpers for the shell: an AppState that never reaches the backend.
+import type { MeshFollower } from '../../services/meshStream.ts';
 import { AppState, type AppStorage } from '../../state/appState.ts';
 
-export function makeTestApp(storage: AppStorage | null = null): AppState {
+export function makeTestApp(storage: AppStorage | null = null, mesh?: MeshFollower): AppState {
   return new AppState({
     client: { send: () => Promise.resolve({ type: 'ok' }) },
     followsLocalDaemon: false,
     storage,
     startProject: () => undefined,
+    ...(mesh === undefined ? {} : { mesh }),
   });
 }
 

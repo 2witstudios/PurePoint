@@ -14,10 +14,10 @@ import {
   projectIsRemote,
   projectName,
 } from './sidebarItem.ts';
-import { type ProjectGroup, unreachableReason } from './projectGroup.ts';
+import { type CheckoutLocation, type ProjectGroup, unreachableReason } from './projectGroup.ts';
 import { isUnpublished } from './publishProject.ts';
 import type { OpenAtTarget } from './openAtComputer.ts';
-import { type MeshActionGate, type MeshActionId } from './meshGrants.ts';
+import { MESH_ADMIN_TEXTS, type MeshActionGate, type MeshActionId } from './meshGrants.ts';
 
 /**
  * The device a hidden project stays hidden on — "Mac" on the Mac, "iPad" on the iPad. Windows
@@ -25,12 +25,18 @@ import { type MeshActionGate, type MeshActionId } from './meshGrants.ts';
  */
 export const SIDEBAR_DEVICE = 'PC';
 
+/** Why a machine's Rename… and Remove from mesh… are off. */
+export const NOT_MESH_ADMIN = `Only a mesh admin can rename or remove machines. You can make this ${SIDEBAR_DEVICE} an admin in Settings › Machines & devices.`;
+
 // MARK: - Menus
 
 /** Everything a sidebar row's menus can do, with the ids each action addresses. */
 export type SidebarMenuAction =
   | { readonly kind: 'connectMachine'; readonly machineId: string }
   | { readonly kind: 'showConnectionLog'; readonly machineId: string }
+  /** Rename… and Remove from mesh… on a machine: `memberId` is its ID in the roster. */
+  | { readonly kind: 'renameMachine'; readonly memberId: string; readonly name: string }
+  | { readonly kind: 'removeMachine'; readonly memberId: string; readonly name: string }
   | { readonly kind: 'renameWorkspace'; readonly workspaceId: string }
   | {
       readonly kind: 'killWorkspace';
@@ -84,6 +90,8 @@ export type SidebarMenuEntry =
       readonly isEnabled: boolean;
       /** Why it is disabled, when it says more than the title (a mesh grant it lacks, C43). */
       readonly tooltip?: string;
+      /** Drawn in red. */
+      readonly isDestructive?: boolean;
     }
   | { readonly type: 'separator' };
 
@@ -101,6 +109,13 @@ const SEPARATOR: SidebarMenuEntry = { type: 'separator' };
 export interface SidebarMenuContext {
   /** The IDs of the projects in this client's order: Move Up/Down step among these. */
   readonly projectGroupIds?: () => readonly string[];
+  /**
+   * This PC's mesh as a machine's Rename… and Remove from mesh… need it: the machine's roster entry
+   * (null `machineId`: this PC) and whether this PC is an admin. Null outside a mesh.
+   */
+  readonly meshMember?: (
+    machineId: string | null,
+  ) => { readonly id: string; readonly name: string; readonly byAdmin: boolean } | null;
   /** The name of the machine a remote project lives on. */
   readonly machineName?: (project: ProjectSnapshot) => string | null;
   /** `MachineState.unsavedFileNames(in:)` for a remote project. */
@@ -199,12 +214,8 @@ export function contextMenu(
       break;
     case 'projectGroup':
       return meshGated(projectGroupMenu(node.group, context), null, null, context);
-    case 'computer': {
-      // A computer the user disconnected is one click from back (MESH-TREE.1).
-      const machineId = node.location.machineId;
-      if (machineId === null || node.location.health.kind !== 'disconnected') return [];
-      return [item(`Connect ${node.location.name}`, { kind: 'connectMachine', machineId })];
-    }
+    case 'computer':
+      return computerMenu(node.location, context);
     case 'addProjectPrompt':
     case 'section':
       return [];
@@ -221,6 +232,41 @@ export function contextMenu(
     item(`Connect ${location.name}`, { kind: 'connectMachine', machineId }),
     ...unreachableEntries,
   ];
+}
+
+/**
+ * A machine row's menu: Connect once the user disconnected it (MESH-TREE.1), then, in a mesh,
+ * Rename… and Remove from mesh…. This PC's daemon signs those, so the machine can be offline; only
+ * an admin's may. This PC leaves its mesh in Settings.
+ */
+function computerMenu(location: CheckoutLocation, context: SidebarMenuContext): SidebarMenuEntry[] {
+  const { machineId } = location;
+  const entries: SidebarMenuEntry[] = [];
+  if (machineId !== null && location.health.kind === 'disconnected') {
+    entries.push(item(`Connect ${location.name}`, { kind: 'connectMachine', machineId }));
+  }
+  const member = context.meshMember?.(machineId) ?? null;
+  if (member === null) return entries;
+  const { id: memberId, name, byAdmin } = member;
+  const gate = byAdmin ? {} : { tooltip: NOT_MESH_ADMIN };
+  if (entries.length > 0) entries.push(SEPARATOR);
+  entries.push({
+    type: 'action',
+    title: MESH_ADMIN_TEXTS.rename,
+    action: { kind: 'renameMachine', memberId, name },
+    isEnabled: byAdmin,
+    ...gate,
+  });
+  if (machineId === null) return entries;
+  entries.push(SEPARATOR, {
+    type: 'action',
+    title: MESH_ADMIN_TEXTS.remove,
+    action: { kind: 'removeMachine', memberId, name },
+    isEnabled: byAdmin,
+    isDestructive: true,
+    ...gate,
+  });
+  return entries;
 }
 
 /**

@@ -58,6 +58,8 @@ class FakeDaemon {
   oldDaemon = false;
   partialInventory: string[] | null = null;
   healthAvailable = true;
+  /** The folder its home sessions run in, when it has them. */
+  home: string | null = null;
   protocol = 18;
   heldInventory: ((reply: Response) => void) | null = null;
   holdNextInventory = false;
@@ -89,6 +91,12 @@ class FakeDaemon {
           } as Response);
         }
         return Promise.resolve(inventory([...this.roots]));
+      case 'open_machine_home':
+        return Promise.resolve(
+          this.home === null
+            ? { type: 'error', code: 'UNSUPPORTED', message: request.type }
+            : ({ type: 'machine_home', scope: this.home } as Response),
+        );
       case 'health':
         return Promise.resolve(
           this.healthAvailable
@@ -424,6 +432,27 @@ describe('LiveMachineState', () => {
     t.machine.disconnect({ forgetting: true });
     expect(t.machine.projects).toHaveLength(0);
     expect(new MachineCheckoutSnapshotStore(t.storage).snapshot('m1')).toBeNull();
+  });
+
+  it('given Remove Machine, should drop its home sessions, unless a file there is unsaved', async () => {
+    for (const unsaved of [[], ['notes.md']]) {
+      const t = setup();
+      live.push(t.machine);
+      const forgotten: string[] = [];
+      Object.assign(t.appState, {
+        registry: {
+          unsavedFileNames: () => unsaved,
+          forgetProject: (id: string) => forgotten.push(id),
+        },
+      });
+      t.daemon.home = '/home/me';
+      t.machine.connect();
+      t.connection.onState(RUNNING);
+      const home = await t.machine.discoverHome();
+      t.machine.disconnect({ keepUnsaved: true, forgetting: true });
+      expect(forgotten).toEqual(unsaved.length === 0 ? [home.projectId] : []);
+      expect(t.machine.homeWorkspace).toBe(unsaved.length === 0 ? null : home);
+    }
   });
 
   it('given a relaunch, should seed the last report greyed until live inventory replaces it', async () => {

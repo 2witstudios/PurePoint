@@ -557,6 +557,7 @@
   border-radius: 8px;
   background: var(--sidebar-dialog-background);
   box-shadow: var(--menu-shadow);
+  outline: none;
   color: var(--pp-app-text);
 }
 
@@ -768,6 +769,11 @@
   position: fixed;
   z-index: 60;
   min-width: 200px;
+  outline: none;
+}
+
+.menu-dropdown.sidebar-context-menu [data-destructive='true'] {
+  color: var(--settings-error);
 }
 
 /* Project drag (WIN-7.8): a line where the dragged project lands. */

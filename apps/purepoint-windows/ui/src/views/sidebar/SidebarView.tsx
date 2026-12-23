@@ -5,6 +5,7 @@
 import { useStore } from 'zustand';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { MemberAdminSheet } from '../settings/MemberAdminSheet.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import { SidebarFooter } from './SidebarFooter.tsx';
 import { RemoteFolderPicker } from './RemoteFolderPicker.tsx';
@@ -66,8 +67,8 @@ export function SidebarView({
 }
 
 /**
- * The remote folder picker, a connection log and Publish…, when one is up
- * (WIN-8.14, MESH-PROJ.3).
+ * The remote folder picker, a connection log, Publish… and a machine's Rename… or Remove from
+ * mesh…, when one is up (WIN-8.14, MESH-PROJ.3).
  */
 function MachineSheets() {
   const app = useAppState();
@@ -76,6 +77,7 @@ function MachineSheets() {
   const logMachineId = useMachineSheets((state) => state.connectionLogMachineId);
   const publishProjectId = useMachineSheets((state) => state.publishProjectId);
   const openAt = useMachineSheets((state) => state.openAt);
+  const member = useMachineSheets((state) => state.member);
   const machines = useStore(app.store, (state) => state.machines);
   const publishProject = publishProjectId === null ? null : app.projectState(publishProjectId);
   const publishGroup =
@@ -146,6 +148,18 @@ function MachineSheets() {
             }}
           />
         )}
+      {member !== null && (
+        <MemberAdminSheet
+          sheet={member}
+          mesh={app.mesh}
+          onShow={(sheet) => {
+            useMachineSheets.getState().openMember(sheet);
+          }}
+          onFailure={(message) => {
+            app.showError(message);
+          }}
+        />
+      )}
       {logMachine !== undefined && (
         <ConnectionLogDialog
           key={logMachine.machine.id}

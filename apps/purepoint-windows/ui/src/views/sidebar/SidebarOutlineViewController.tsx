@@ -78,6 +78,7 @@ import {
   type createSidebarExpansionStore,
   useSidebarExpansionStore,
 } from '../../state/sidebarExpansionStore.ts';
+import type { MemberSheet } from '../settings/MemberAdminSheet.tsx';
 import { Icon } from '../../theme/Icon.tsx';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { type SidebarMenuPosition, SidebarContextMenu } from './SidebarContextMenu.tsx';
@@ -199,6 +200,8 @@ export interface SidebarOutlineCallbacks {
   /** A drag dropped a project just before another (null: at the end), by project ID. */
   readonly onDropProjectGroup?: (groupId: string, before: string | null) => void;
   readonly onConnectMachine?: (machineId: string) => void;
+  /** Rename… or Remove from mesh… on a machine: its dialog. */
+  readonly onManageMachine?: (sheet: MemberSheet) => void;
   /** A machine's Connection Log… (MACH-018). */
   readonly onShowConnectionLog?: (machineId: string) => void;
   /** Publish… on a checkout with no remote: the Publish sheet (MESH-PROJ.3). */
@@ -497,6 +500,7 @@ export function SidebarConfirmationDialog({
         className="sidebar-confirm"
         role="alertdialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-labelledby="sidebar-confirm-title"
         aria-describedby="sidebar-confirm-message"
         onKeyDown={(event) => {

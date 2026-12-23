@@ -1,6 +1,6 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Settings/SettingsView.swift (WIN-8.11): the
-// section sidebar (with the version under it) and the selected pane. It is a page (V4): it fills the
-// window under the title bar, over the workspace, until "Back to workspace" or Escape.
+// section sidebar (with the version under it) and the selected pane. It is a dialog over the dimmed
+// workspace. Escape, its close button and a click outside close it, through `app.closeSettings`.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import type { AppState } from '../../state/appState.ts';
@@ -33,21 +33,23 @@ export function SettingsView({
   initialSection?: SettingsSection;
   loadVersion?: () => Promise<string>;
   mesh?: MeshFollower;
-  /** A dialog of the shell's is above the page. */
+  /** A dialog of the shell's is above this one. */
   inert?: boolean;
 }) {
-  const page = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const close = useCallback(() => {
-    app.setShowSettings(false);
+    app.closeSettings();
   }, [app]);
   useEffect(() => {
-    page.current?.focus();
+    dialog.current?.focus();
   }, []);
   // Esc closes Settings wherever focus is (a saving field can drop it to the body). The hotkey
-  // recorder takes its keys in the capture phase first, so Esc there only cancels the recording.
+  // recorder takes its keys in the capture phase first, so Esc there only cancels the recording. A
+  // dialog above this one keeps Esc to itself, even when focus has left it.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (hasDialogAbove(dialog.current)) return;
       event.stopPropagation();
       close();
     };
@@ -78,58 +80,84 @@ export function SettingsView({
 
   return (
     <div
-      className="settings-view"
-      data-testid="settings-view"
-      inert={inert}
-      role="region"
-      aria-label="Settings"
-      tabIndex={-1}
-      ref={page}
+      className="settings-backdrop"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) close();
+      }}
     >
-      <nav className="settings-sidebar" aria-label="Settings sections">
-        <button type="button" className="settings-back" data-testid="settings-back" onClick={close}>
-          <Icon name="chevron.left" size={14} />
-          <span>Back to workspace</span>
+      <div
+        className="settings-view"
+        data-testid="settings-view"
+        inert={inert}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+        tabIndex={-1}
+        ref={dialog}
+      >
+        <nav className="settings-sidebar" aria-label="Settings sections">
+          <div className="settings-sidebar-title">Settings</div>
+          {SETTINGS_SECTIONS.map((item) => (
+            <button
+              key={item}
+              type="button"
+              className="settings-sidebar-row"
+              data-testid={`settings-section-${item}`}
+              aria-current={section === item ? 'page' : undefined}
+              onClick={() => {
+                setSection(item);
+              }}
+            >
+              <Icon name={SECTION_ICONS[item]} size={14} />
+              <span>{SECTION_TITLES[item]}</span>
+              {item === 'machines' && attention && (
+                <span
+                  className="settings-sidebar-dot"
+                  role="img"
+                  aria-label="Needs attention"
+                  data-testid="settings-machines-attention"
+                />
+              )}
+            </button>
+          ))}
+          <span className="settings-spacer" />
+          <div className="settings-sidebar-version">{`PurePoint ${version}`}</div>
+        </nav>
+        {section === 'machines' ? (
+          <MachinesView app={app} version={version} mesh={mesh} />
+        ) : (
+          <div className="settings-section">
+            <div className="settings-header">
+              <h1>{SECTION_TITLES[section]}</h1>
+            </div>
+            <div className="settings-content">
+              <QuietScrollLayer axis="y" />
+              {section === 'general' && <SettingsGeneralView app={app} />}
+              {section === 'agents' && <SettingsAgentsView app={app} config={config} />}
+              {section === 'hotkeys' && <SettingsHotkeysView />}
+              {section === 'display' && <SettingsDisplayView />}
+              {section === 'about' && <SettingsAboutView version={version} />}
+            </div>
+          </div>
+        )}
+        <button
+          type="button"
+          className="settings-close"
+          data-testid="settings-close"
+          aria-label="Close Settings"
+          title="Close"
+          onClick={close}
+        >
+          <Icon name="xmark" size={16} />
         </button>
-        <div className="settings-sidebar-title">Settings</div>
-        {SETTINGS_SECTIONS.map((item) => (
-          <button
-            key={item}
-            type="button"
-            className="settings-sidebar-row"
-            data-testid={`settings-section-${item}`}
-            aria-current={section === item ? 'page' : undefined}
-            onClick={() => {
-              setSection(item);
-            }}
-          >
-            <Icon name={SECTION_ICONS[item]} size={14} />
-            <span>{SECTION_TITLES[item]}</span>
-            {item === 'machines' && attention && (
-              <span
-                className="settings-sidebar-dot"
-                role="img"
-                aria-label="Needs attention"
-                data-testid="settings-machines-attention"
-              />
-            )}
-          </button>
-        ))}
-        <span className="settings-spacer" />
-        <div className="settings-sidebar-version">{`PurePoint ${version}`}</div>
-      </nav>
-      {section === 'machines' ? (
-        <MachinesView app={app} version={version} mesh={mesh} />
-      ) : (
-        <div className="settings-content">
-          <QuietScrollLayer axis="y" />
-          {section === 'general' && <SettingsGeneralView app={app} />}
-          {section === 'agents' && <SettingsAgentsView app={app} config={config} />}
-          {section === 'hotkeys' && <SettingsHotkeysView />}
-          {section === 'display' && <SettingsDisplayView />}
-          {section === 'about' && <SettingsAboutView version={version} />}
-        </div>
-      )}
+      </div>
     </div>
+  );
+}
+
+/** Whether another dialog the person can reach is open over `settings`. */
+function hasDialogAbove(settings: HTMLElement | null): boolean {
+  return [...document.querySelectorAll('[aria-modal="true"]')].some(
+    (dialog) => dialog !== settings && dialog.closest('[inert]') === null,
   );
 }

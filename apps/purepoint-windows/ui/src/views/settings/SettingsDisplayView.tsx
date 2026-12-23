@@ -26,8 +26,6 @@ export function SettingsDisplayView({
 
   return (
     <div className="settings-pane" data-testid="settings-display">
-      <h2 className="settings-title">Display</h2>
-
       <SettingsGroup label="Appearance">
         <div className="settings-segmented" role="radiogroup" aria-label="Appearance">
           {APP_APPEARANCES.map((option) => (

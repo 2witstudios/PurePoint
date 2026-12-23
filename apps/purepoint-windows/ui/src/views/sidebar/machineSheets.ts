@@ -1,7 +1,9 @@
 // Which machine sheet is up (WIN-8.14): the remote folder picker a machine row's add
 // button opens, a machine's connection log (MACH-018) and Publish… on a checkout with no remote
-// (MESH-PROJ.3) and Open at <computer>… on a project row (MESH-PROJ.4).
+// (MESH-PROJ.3), Open at <computer>… on a project row (MESH-PROJ.4), and a machine's Rename… and
+// Remove from mesh….
 import { create } from 'zustand';
+import type { MemberSheet } from '../settings/MemberAdminSheet.tsx';
 
 interface MachineSheetsState {
   /** The machine whose folders the picker browses; null while it is closed. */
@@ -13,10 +15,13 @@ interface MachineSheetsState {
   readonly publishProjectId: string | null;
   /** The project and computer the Open at dialog clones onto; null while it is closed. */
   readonly openAt: OpenAtSheetTarget | null;
+  /** The machine being renamed or removed, and the step; null while none is. */
+  readonly member: MemberSheet | null;
   openFolderPicker(machineId: string | null, homeScope?: string): void;
   openConnectionLog(machineId: string | null): void;
   openPublishProject(projectId: string | null): void;
   openOpenAt(target: OpenAtSheetTarget | null): void;
+  openMember(sheet: MemberSheet | null): void;
 }
 
 /** A project (by group ID) and the computer to open it at (null: this PC). */
@@ -31,6 +36,7 @@ export const useMachineSheets = create<MachineSheetsState>()((set) => ({
   connectionLogMachineId: null,
   publishProjectId: null,
   openAt: null,
+  member: null,
   openFolderPicker: (machineId, homeScope) => {
     set({ folderPickerMachineId: machineId, folderPickerHomeScope: homeScope ?? null });
   },
@@ -42,5 +48,8 @@ export const useMachineSheets = create<MachineSheetsState>()((set) => ({
   },
   openOpenAt: (target) => {
     set({ openAt: target });
+  },
+  openMember: (sheet) => {
+    set({ member: sheet });
   },
 }));

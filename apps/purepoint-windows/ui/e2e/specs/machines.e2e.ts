@@ -74,7 +74,7 @@ describe('Another machine in the mesh', () => {
     await expect(row).toHaveText(/Connected/, { wait: 60_000 });
     await row.click();
     await expect($(`[data-testid="machines-detail-${member}"]`)).toBeDisplayed();
-    await $('[data-testid="settings-back"]').click();
+    await $('[data-testid="settings-close"]').click();
     await settings.waitForExist({ reverse: true });
   });
 

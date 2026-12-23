@@ -25,7 +25,6 @@ import {
   MESH_ADMIN_TEXTS,
   MESH_GRANT_NOT_FOUND,
   MESH_PRESETS,
-  RECOVERY_KEY_NEEDED,
   type MeshPreset,
   allowsOnComputer,
   meshAdminText,
@@ -66,12 +65,8 @@ import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { ConnectionLogDialog } from '../sidebar/ConnectionLogDialog.tsx';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
 import { DeviceDetail, MachineDetail, ThisPcDetail } from './MachineDetail.tsx';
-import {
-  CustomizeDialog,
-  MachineTargetsDialog,
-  MeshRenameDialog,
-  RecoveryKeyDialog,
-} from './MeshDialogs.tsx';
+import { CustomizeDialog, MachineTargetsDialog, RecoveryKeyDialog } from './MeshDialogs.tsx';
+import { MemberAdminSheet, type MemberSheet } from './MemberAdminSheet.tsx';
 import {
   CreateMeshSheet,
   JoinMeshSheet,
@@ -90,8 +85,7 @@ type Sheet =
   | { readonly kind: 'join' }
   | { readonly kind: 'approve'; readonly row: PendingRow }
   | { readonly kind: 'refuse'; readonly row: PendingRow }
-  | { readonly kind: 'rename'; readonly id: string; readonly name: string }
-  | { readonly kind: 'removeAdmin'; readonly id: string; readonly name: string }
+  | MemberSheet
   | { readonly kind: 'becomeAdmin' }
   | { readonly kind: 'customize'; readonly row: MeshDeviceRow }
   | { readonly kind: 'targets'; readonly row: MeshDeviceRow }
@@ -155,11 +149,10 @@ export function MachinesView({
 
   /** Send, then read the roster again; a refusal shows above the page as the errors table says. */
   const run = (requests: readonly MeshAdminRequest[], name: string, done?: string) =>
-    perform(() => mesh.adminRequests(requests), requests[0], name, done);
+    perform(() => mesh.adminRequests(requests), name, done);
 
   const perform = async (
     send: () => Promise<DaemonRefusal | null>,
-    first: MeshAdminRequest | undefined,
     name: string,
     done?: string,
   ): Promise<void> => {
@@ -170,15 +163,6 @@ export function MachinesView({
     setBusy(false);
     if (refusal === null) {
       if (done !== undefined) setNotice(done);
-      return;
-    }
-    // Removing an admin takes the recovery key: ask for it once, then send the removal with it.
-    if (
-      refusal.code === RECOVERY_KEY_NEEDED &&
-      first?.type === 'mesh_revoke' &&
-      first.recovery_key == null
-    ) {
-      setSheet({ kind: 'removeAdmin', id: first.member, name });
       return;
     }
     // The grant had already changed (ruling 19); the roster was just read again.
@@ -204,7 +188,7 @@ export function MachinesView({
       );
       return { code: '', message: `${held} ${refusalMessage(refusal, row.name, mesh.roster)}` };
     };
-    void perform(change, undefined, row.name);
+    void perform(change, row.name);
   };
 
   /** A join decision's refusal names the machine holding the join, never the one joining. */
@@ -306,36 +290,15 @@ export function MachinesView({
           />
         );
       case 'rename':
-        return (
-          <MeshRenameDialog
-            name={sheet.name}
-            member={sheet.id}
-            roster={roster?.members ?? []}
-            onRename={async (name) => {
-              const refusal = await mesh.adminRequests([
-                { type: 'mesh_rename', member: sheet.id, name },
-              ]);
-              if (refusal !== null) return refusalMessage(refusal, sheet.name, mesh.roster);
-              close();
-              return null;
-            }}
-            onCancel={close}
-          />
-        );
+      case 'remove':
       case 'removeAdmin':
         return (
-          <RecoveryKeyDialog
-            title={meshAdminText(MESH_ADMIN_TEXTS.recoveryTitle, sheet.name)}
-            message={meshAdminText(MESH_ADMIN_TEXTS.recoveryMessage, sheet.name)}
-            confirm={MESH_ADMIN_TEXTS.recoveryConfirm}
-            onSubmit={(recoveryKey) => {
-              close();
-              void run(
-                [{ type: 'mesh_revoke', member: sheet.id, recovery_key: recoveryKey }],
-                sheet.name,
-              );
-            }}
-            onCancel={close}
+          <MemberAdminSheet
+            sheet={sheet}
+            mesh={mesh}
+            onShow={setSheet}
+            onFailure={setFailure}
+            onBusy={setBusy}
           />
         );
       case 'becomeAdmin':
@@ -505,8 +468,8 @@ export function MachinesView({
 
   if (roster === null) {
     return (
-      <div className="machines-page" data-testid="settings-machines">
-        <div className="machines-top">
+      <div className="settings-section" data-testid="settings-machines">
+        <div className="settings-header">
           <h1>Machines &amp; devices</h1>
         </div>
         {messages}
@@ -555,18 +518,6 @@ export function MachinesView({
   ) => {
     open({ kind: 'confirm', confirmation, requests, name });
   };
-  const removeMember = (id: string, name: string) => {
-    confirm(
-      {
-        title: meshAdminText(MESH_ADMIN_TEXTS.removeTitle, name),
-        message: meshAdminText(MESH_ADMIN_TEXTS.removeMessage, name),
-        confirmTitle: MESH_ADMIN_TEXTS.removeConfirm,
-      },
-      [{ type: 'mesh_revoke', member: id }],
-      name,
-    );
-  };
-
   const [thisPc, ...others] = catalog.computers;
   const device = catalog.devices.find((row) => row.id === selected);
   const machine = others.find((row) => row.id === selected);
@@ -625,7 +576,7 @@ export function MachinesView({
             : undefined,
           remove: admin
             ? () => {
-                removeMember(row.id, row.name);
+                open({ kind: 'remove', id: row.id, name: row.name });
               }
             : undefined,
           showLog: (shown) => {
@@ -661,7 +612,7 @@ export function MachinesView({
           open({ kind: 'rename', id: row.id, name: row.name });
         }}
         onRemove={() => {
-          removeMember(row.id, row.name);
+          open({ kind: 'remove', id: row.id, name: row.name });
         }}
       />
     );
@@ -730,8 +681,8 @@ export function MachinesView({
   );
 
   return (
-    <div className="machines-page" data-testid="settings-machines">
-      <div className="machines-top">
+    <div className="settings-section" data-testid="settings-machines">
+      <div className="settings-header">
         <h1>Machines &amp; devices</h1>
         <span className="settings-secondary">
           {countLine(catalog.computers.length, catalog.devices.length)}
