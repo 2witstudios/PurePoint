@@ -91,6 +91,7 @@ async fn given_conpty_agent_should_stream_input_marker_and_resize_through_attach
             rows: 24,
             cgroup_procs: None,
             disclaim: false,
+            low_priority: false,
         })
         .await
         .unwrap();
@@ -353,6 +354,7 @@ async fn given_shutdown_or_drop_should_end_every_agent_tree() {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap()
