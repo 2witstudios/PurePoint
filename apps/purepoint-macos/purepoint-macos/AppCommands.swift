@@ -40,6 +40,14 @@ struct AppCommands: Commands {
             )
         }
 
+        #if os(macOS)
+        // The standard Close takes ⌘W, and SwiftUI then drops it from Close Tab: the window went, and
+        // an open Settings with it. The window still closes from here and from its red button.
+        CommandGroup(replacing: .saveItem) {
+            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
+        }
+        #endif
+
         // Both sidebars, in the View menu. Each also has a toggle button in the window's top strip.
         CommandGroup(after: .sidebar) {
             Button("Toggle Sidebar") {
