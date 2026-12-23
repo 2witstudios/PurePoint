@@ -80,13 +80,13 @@ This release is about using every machine you own: an agent can run a build or a
 - **`pu spawn --at <machine>` clones the project there** if that machine doesn't have it yet.
 - **`pu wait` works on a terminal running a command.** It returns when the command ends, with the command's exit code.
 - **`setup` in `.pu/config.yaml`** makes each new worktree ready before anything starts in it, for example `setup: bun install`. If it fails, you see its output and the worktree is removed.
-- **`env` in `.pu/config.yaml`** lists the variables a project needs, by name. You set the values once on each machine, and `pu spawn` tells you which ones a machine is missing.
+- **`env` in `.pu/config.yaml`** lists the variables a project needs, by name. You set the values once on each machine, and starting an agent in a new worktree tells you which ones that machine is missing.
 - **`pu status --mesh`** shows each machine's operating system, and whether it has the project you are in.
 - **Agents know when to use another machine.** The `pu` skill tells them how to run heavy work elsewhere, to use the machine you name, and to say which one they used and why.
 
 ### Changed
 
-- **`.pu/config.yaml` can be shared in git.** Your own agent commands and launch args are now saved in `.pu/config.local.yaml`, which stays on your machine.
+- **`.pu/config.yaml` can be shared in git.** Your own agent commands and launch args are now saved in `.pu/config.local.yaml`. Keep that file out of git: the [configuration guide](https://purepoint.dev/docs/guide/configuration) has the two `.gitignore` lines.
 - **Agents and the commands they run give way to your own work** when the machine is busy. Terminals you open yourself keep normal priority.
 - **When the disk is low, PurePoint also clears old Next.js caches** in its worktrees, when nothing is using them (Mac and Linux). It never touches your own checkout.
 
@@ -98,7 +98,7 @@ This release is about using every machine you own: an agent can run a build or a
 
 ### Known limits
 
-- `pu spawn --at <machine>` sends your last commit. Changes you haven't committed stay here, and PurePoint says so.
+- `pu spawn --at <machine>` sends your last commit. Changes you haven't committed stay here. PurePoint warns you about them when you run it from a worktree, but not from the main checkout.
 - On Windows, PurePoint doesn't clear Next.js caches.
 
 ## [0.18.1] — 2026-12-23
