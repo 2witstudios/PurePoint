@@ -88,7 +88,7 @@ pu status --mesh                   # every mesh machine: state, agents, load
 pu status --mesh --json            # ...with each machine's full `stats`
 ```
 
-`pu status --mesh` shows a load column such as `load 2.1/10 · mem 61% · 212 GB free · 3 agents` (plus `on battery`, `building`), or `—` for a machine too old to report it. In `--json`, `stats` holds `cpu_count`, `load_1m` (load average in CPUs; on Windows, CPU busy fraction × cores), `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`, `disk_total_bytes` (the volume holding worktrees), `agents_running`, `heavy_builds_running` (0 or 1), `on_battery` (absent without a battery), `agent_clis` (`[{name, installed}]`) and `sampled_at`. Use it to pick a machine for heavy work, then `pu spawn --at <machine>` (see "Choosing a machine for heavy work" in SKILL.md).
+`pu status --mesh` shows a load column such as `load 2.1/10 · mem 61% · 212 GB free · 3 agents` (plus `on battery`, `building`), or `—` for a machine too old to report it. In `--json`, `stats` holds `cpu_count`, `load_1m` (load average in CPUs; on Windows, CPU busy fraction × cores), `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`, `disk_total_bytes` (the volume holding worktrees), `agents_running`, `heavy_builds_running` (0 or 1), `on_battery` (absent without a battery), `agent_clis` (`[{name, installed}]`), `os` (`macos`, `linux` or `windows`) and `sampled_at`. Run in a project, each machine also has `project_root`: its path there, or `null` when that machine has yet to clone it (absent when it can't say). Use it to pick a machine for heavy work, then `pu spawn --at <machine>` (see "Choosing a machine for heavy work" in SKILL.md).
 
 ### Read agent output
 ```bash

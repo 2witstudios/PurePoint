@@ -428,6 +428,7 @@ mod natural_exit_tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap()

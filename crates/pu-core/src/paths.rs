@@ -24,6 +24,11 @@ pub fn config_path(project_root: &Path) -> PathBuf {
     pu_dir(project_root).join("config.yaml")
 }
 
+/// This machine's own agent settings for the project, never shared.
+pub fn local_config_path(project_root: &Path) -> PathBuf {
+    pu_dir(project_root).join("config.local.yaml")
+}
+
 pub fn prompts_dir(project_root: &Path) -> PathBuf {
     pu_dir(project_root).join("prompts")
 }

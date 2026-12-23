@@ -1,6 +1,6 @@
 # Config Schema
 
-PurePoint project configuration lives at `.pu/config.yaml`. Created by `pu init` with sensible defaults.
+PurePoint project configuration lives at `.pu/config.yaml`. Created by `pu init` with sensible defaults. Agent settings saved on this machine live beside it in `.pu/config.local.yaml`, which holds only `agents`.
 
 ## File format
 
@@ -60,6 +60,8 @@ the file is saved.
 |---|---|---|---|
 | `defaultAgent` | string | `"claude"` | Agent type used when `--agent` is not specified |
 | `envFiles` | string[] | `[".env", ".env.local"]` | Environment files loaded into agent processes |
+| `env` | string[] | `[]` | Names of the variables work here needs. A spawn into a new worktree names the ones this machine doesn't set, in an env file or its login environment. Values never go here |
+| `setup` | string | unset | Command run in a new worktree before anything starts there, in the login shell, for at most 10 minutes. If it fails, the worktree is removed (`WORKTREE_SETUP_FAILED`) |
 | `agents` | map | (built-in defaults) | Per-agent configuration; see below |
 | `worktrees.dir` | string | `~/.pu/worktrees/<name>-<hash8>` | Folder that holds this project's worktrees: `~/…`, absolute, or relative to the project root. Every child of it is treated as a worktree, so `/`, the home folder, `~/.pu`, `~/.pu/worktrees`, the project root and its ancestors are refused. Changing it does not move existing worktrees, and PurePoint stops trusting them: remove them first |
 
@@ -157,7 +159,8 @@ Configuration is resolved in this order (later overrides earlier):
 1. **Built-in defaults** (compiled into `pu`; no launch args)
 2. **Machine settings** (`~/.pu/agent-settings.yaml` `launchArgs`)
 3. **Project config** (`.pu/config.yaml`)
-4. **CLI flags** (`--agent`, `--no-auto`, `--agent-args`)
+4. **This machine's agents for the project** (`.pu/config.local.yaml`): each one replaces the agent of the same name
+5. **CLI flags** (`--agent`, `--no-auto`, `--agent-args`)
 
 Agent types not defined in the config file are filled in from built-in defaults. If your config only defines `codex`, the `claude`, `opencode`, and `terminal` types still work with their default settings.
 

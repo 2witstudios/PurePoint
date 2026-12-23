@@ -497,6 +497,11 @@ pub struct MachineStats {
     pub on_battery: Option<bool>,
     /// The built-in agent CLIs, then the other known ones that are installed.
     pub agent_clis: Vec<AgentCli>,
+    /// The machine's operating system: `macos`, `linux` or `windows`.
+    /// Absent from a daemon too old to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub os: Option<String>,
     pub sampled_at: DateTime<Utc>,
 }
 

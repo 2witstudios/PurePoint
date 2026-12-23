@@ -54,19 +54,35 @@ fn line_for(member: Option<&str>, request: &Request) -> Result<String, serde_jso
 /// the user instead of a bare timeout.
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(180);
 
-fn timeout_for(request: &Request) -> Duration {
+/// Whether `request` makes a new worktree, whose project may have a setup
+/// command to run first: the daemon answers when that is done.
+fn creates_worktree(request: &Request) -> bool {
     match request {
-        Request::SpawnMachineHome { launch, .. } => timeout_for(launch),
-        Request::Input { submit: true, .. } => DELIVERY_TIMEOUT,
-        Request::EvaluateHookGate { .. } => Duration::from_secs(315),
-        // Plan mode prefixes its own instructions, so even a blank prompt is
-        // delivered (the engine only rejects a literally empty one).
-        Request::Spawn {
-            prompt, plan_mode, ..
-        } if *plan_mode || !prompt.trim().is_empty() => DELIVERY_TIMEOUT,
-        Request::NestedWorktree { request, .. } => timeout_for(request),
-        _ => REQUEST_TIMEOUT,
+        Request::Spawn { root, worktree, .. } => !root && worktree.is_none(),
+        Request::CreateWorktree { .. } | Request::RunSwarm { .. } => true,
+        _ => false,
     }
+}
+
+fn timeout_for(request: &Request) -> Duration {
+    let setup = if creates_worktree(request) {
+        pu_core::config::SETUP_TIMEOUT
+    } else {
+        Duration::ZERO
+    };
+    setup
+        + match request {
+            Request::SpawnMachineHome { launch, .. } => timeout_for(launch),
+            Request::Input { submit: true, .. } => DELIVERY_TIMEOUT,
+            Request::EvaluateHookGate { .. } => Duration::from_secs(315),
+            // Plan mode prefixes its own instructions, so even a blank prompt is
+            // delivered (the engine only rejects a literally empty one).
+            Request::Spawn {
+                prompt, plan_mode, ..
+            } if *plan_mode || !prompt.trim().is_empty() => DELIVERY_TIMEOUT,
+            Request::NestedWorktree { request, .. } => return timeout_for(request),
+            _ => REQUEST_TIMEOUT,
+        }
 }
 
 pub async fn send_request(socket: &Path, request: &Request) -> Result<Response, CliError> {
@@ -282,7 +298,7 @@ mod tests {
 
     #[test]
     fn given_prompted_or_plan_mode_spawn_should_wait_for_delivery() {
-        let spawn = |prompt: &str, plan_mode| Request::Spawn {
+        let spawn = |prompt: &str, plan_mode, root| Request::Spawn {
             prefer_chat: Default::default(),
             mode: None,
             project_root: "/p".into(),
@@ -290,7 +306,7 @@ mod tests {
             agent: "claude".into(),
             name: None,
             base: None,
-            root: false,
+            root,
             worktree: None,
             command: None,
             no_auto: false,
@@ -304,10 +320,15 @@ mod tests {
             base_commit: None,
             op_id: None,
         };
-        assert_eq!(timeout_for(&spawn("review", false)), DELIVERY_TIMEOUT);
-        assert_eq!(timeout_for(&spawn("  ", true)), DELIVERY_TIMEOUT);
-        assert_eq!(timeout_for(&spawn("  ", false)), REQUEST_TIMEOUT);
-        assert_eq!(timeout_for(&spawn("", false)), REQUEST_TIMEOUT);
+        assert_eq!(timeout_for(&spawn("review", false, true)), DELIVERY_TIMEOUT);
+        assert_eq!(timeout_for(&spawn("  ", true, true)), DELIVERY_TIMEOUT);
+        assert_eq!(timeout_for(&spawn("  ", false, true)), REQUEST_TIMEOUT);
+        assert_eq!(timeout_for(&spawn("", false, true)), REQUEST_TIMEOUT);
+        // A new worktree may have the project's setup to run first.
+        assert_eq!(
+            timeout_for(&spawn("review", false, false)),
+            pu_core::config::SETUP_TIMEOUT + DELIVERY_TIMEOUT
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

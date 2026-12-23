@@ -30,8 +30,8 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, GetProcessTimes, INFINITE, OpenProcess,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, GetProcessTimes, INFINITE, OpenProcess,
     PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     TerminateProcess, WaitForSingleObject,
@@ -419,6 +419,12 @@ pub(super) fn spawn(
     si.StartupInfo.hStdError = null_mut();
     si.lpAttributeList = attrs.as_ptr();
 
+    // Inherited by everything it starts.
+    let priority = if config.low_priority {
+        BELOW_NORMAL_PRIORITY_CLASS
+    } else {
+        0
+    };
     // 5. Suspended, no inherited handles.
     let mut cmd_w = wide(&cmdline);
     let cwd_w = cwd.as_ref().map(|c| wide(&c.to_string_lossy()));
@@ -430,7 +436,7 @@ pub(super) fn spawn(
             null(),
             null(),
             0,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | priority,
             env_block.as_ptr() as *const c_void,
             cwd_w.as_ref().map_or(null(), |w| w.as_ptr()),
             &si.StartupInfo,

@@ -38,6 +38,28 @@ pub(super) fn current_worktree(project_root: &str) -> Result<Option<String>, Cli
     worktree_at(Path::new(project_root), &cwd)
 }
 
+/// What a spawn on another machine starts from, when run in one of the
+/// project's worktrees: that worktree's branch (its commit, with none checked
+/// out), and whether it has changes no commit holds.
+pub(super) fn worktree_start(project_root: &str) -> Result<Option<(String, bool)>, CliError> {
+    if current_worktree(project_root)?.is_none() {
+        return Ok(None);
+    }
+    let cwd = std::env::current_dir()?;
+    let git = |args: &[&str]| -> Result<Option<String>, CliError> {
+        let output = commands::project_command("git", &cwd).args(args).output()?;
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok((output.status.success() && !text.is_empty()).then_some(text))
+    };
+    let start = match git(&["symbolic-ref", "--quiet", "--short", "HEAD"])? {
+        Some(branch) => branch,
+        None => git(&["rev-parse", "HEAD"])?
+            .ok_or_else(|| CliError::Other("this worktree has no commit to start from".into()))?,
+    };
+    let uncommitted = git(&["status", "--porcelain"])?.is_some();
+    Ok(Some((start, uncommitted)))
+}
+
 fn checked_out_branch(cwd: &Path) -> Result<String, CliError> {
     let head = commands::project_command("git", cwd)
         .args(["symbolic-ref", "--quiet", "HEAD"])

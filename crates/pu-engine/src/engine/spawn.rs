@@ -396,6 +396,7 @@ impl Engine {
             worktree_id,
             agent_id,
             status: AgentStatus::Running,
+            missing_env: Vec::new(),
         }
     }
 
@@ -414,6 +415,7 @@ impl Engine {
             rows: 40,
             cgroup_procs: None,
             disclaim: crate::run_responsibility::disclaims(&launched_by),
+            low_priority: false,
         };
 
         let handle = match self.pty_host.spawn_terminal(spawn_config).await {
@@ -447,6 +449,7 @@ impl Engine {
             worktree_id: None,
             agent_id,
             status: AgentStatus::Running,
+            missing_env: Vec::new(),
         }
     }
 
@@ -1003,23 +1006,20 @@ impl Engine {
                 };
             }
 
-            // Install git hooks for trigger gate enforcement
-            if let Err(e) = git::install_hooks(&wt_path, root_path).await {
-                tracing::warn!("failed to install git hooks in worktree: {e}");
-            }
-
-            // Copy env files (e.g., .env, .env.local) into new worktree
-            for env_file in &cfg.env_files {
-                let src = root_path.join(env_file);
-                let dst = wt_path.join(env_file);
-                match tokio::fs::copy(&src, &dst).await {
-                    Ok(_) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && !src.exists() => {} // source doesn't exist, skip
-                    Err(e) => tracing::warn!("failed to copy {env_file} to worktree: {e}"),
-                }
+            self.furnish_worktree(root_path, &wt_path, &cfg).await;
+            if let Err(error) = self.set_up_worktree(&wt_path, &cfg).await {
+                self.rollback_worktree(root_path, Some(&wt_id), Some(&branch))
+                    .await;
+                return error;
             }
 
             (wt_path.to_string_lossy().to_string(), Some(wt_id))
+        };
+
+        let missing_env = if creating_new_worktree {
+            self.missing_env(root_path, &cfg).await
+        } else {
+            Vec::new()
         };
 
         if mode.is_chat() {
@@ -1037,7 +1037,7 @@ impl Engine {
                 }
                 return error;
             }
-            return self
+            let mut response = self
                 .spawn_chat(ChatSpawn {
                     project_root,
                     agent_cfg,
@@ -1063,6 +1063,10 @@ impl Engine {
                     launched_by,
                 })
                 .await;
+            if let Response::SpawnResult { missing_env: m, .. } = &mut response {
+                *m = missing_env;
+            }
+            return response;
         }
 
         // Spawn PTY process
@@ -1123,8 +1127,16 @@ impl Engine {
         };
         let read_cwd = cwd.clone();
         let read_type = launch_type.to_owned();
-        let mut spawn_config =
-            SpawnConfig::for_launch(launch_type, command, args, cwd.clone(), env, &launched_by);
+        let plain_shell = launch_type == "terminal" && terminal_command.is_none();
+        let mut spawn_config = SpawnConfig::for_launch(
+            launch_type,
+            command,
+            args,
+            cwd.clone(),
+            env,
+            &launched_by,
+            plain_shell,
+        );
         spawn_config.cgroup_procs = run.as_ref().and_then(|run| run.cgroup_procs());
 
         // Track whether we created a new worktree (for rollback on failure)
@@ -1457,6 +1469,7 @@ impl Engine {
             worktree_id,
             agent_id,
             status: AgentStatus::Running,
+            missing_env,
         }
     }
 

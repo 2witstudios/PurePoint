@@ -49,6 +49,7 @@ impl Engine {
             heavy_builds_running: host.heavy_builds_running,
             on_battery: host.on_battery,
             agent_clis,
+            os: Some(std::env::consts::OS.to_owned()),
             sampled_at: chrono::Utc::now(),
         })
     }

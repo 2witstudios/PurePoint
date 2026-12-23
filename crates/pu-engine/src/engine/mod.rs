@@ -54,6 +54,7 @@ mod upkeep;
 mod worktree_migration;
 mod worktree_ops;
 mod worktree_relocation;
+mod worktree_setup;
 
 #[cfg(test)]
 use session_repair::repair_session_file;
@@ -2002,6 +2003,7 @@ impl Engine {
             if let Err(error) = self.register_project(root, explicit).await {
                 return error;
             }
+            self.unshare_agent_settings(root).await;
             self.sync_project_skills(root);
         }
         response

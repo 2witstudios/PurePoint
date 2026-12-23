@@ -17,6 +17,7 @@ fn stats(cpu_count: u32) -> MachineStats {
         heavy_builds_running: 0,
         on_battery: None,
         agent_clis: Vec::new(),
+        os: Some("macos".into()),
         sampled_at: chrono::Utc::now(),
     }
 }

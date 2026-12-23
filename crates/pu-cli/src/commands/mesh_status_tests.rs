@@ -36,7 +36,7 @@ fn stats() -> MachineStats {
         "disk_free_bytes": 212_000_000_000_u64, "disk_total_bytes": 994_000_000_000_u64,
         "agents_running": 3, "heavy_builds_running": 0,
         "agent_clis": [{"name": "claude", "installed": true}],
-        "sampled_at": "2026-12-21T00:00:00Z"
+        "os": "linux", "sampled_at": "2026-12-21T00:00:00Z"
     }))
     .unwrap()
 }
@@ -183,13 +183,63 @@ fn given_rows_should_print_a_table_and_remote_agents_as_addresses() {
     for part in [
         "mesh home",
         "laptop    self",
-        "mini      ok                1        30  load 2.1/10 · mem 61% · 212 GB free · 3 agents  m-mini",
-        "gone      unreachable       -         -  —                                               m-gone",
+        "mini      ok           linux         1        30  load 2.1/10 · mem 61% · 212 GB free · 3 agents  m-mini",
+        "gone      unreachable  -             -         -  —                                               m-gone",
         "gone: PEER_UNREACHABLE: no address",
         "mini:ag-1  builder  running",
     ] {
         assert!(text.contains(part), "{part:?} in\n{text}");
     }
+}
+
+fn with_project(root: &str, project_id: &str, complete: bool) -> Response {
+    let mut value = serde_json::to_value(inventory()).unwrap();
+    value["complete"] = json!(complete);
+    value["projects"] = json!([{
+        "project_root": root, "name": "app", "available": true, "error": null,
+        "counts": value["summary"], "project_id": project_id,
+        "remote_url": "https://github.com/o/app.git"
+    }]);
+    serde_json::from_value(value).unwrap()
+}
+
+/// MESH-RUN.6: in a project, each machine says whether it has it; a machine
+/// that can't read all its projects is not said to lack it.
+#[test]
+fn given_a_project_should_show_which_machines_have_it() {
+    let row = |name: &str, agents: Option<Response>| {
+        let mut row = Row::new(&computer(name, name), name == "laptop");
+        row.agents = agents;
+        row
+    };
+    let mut rows = vec![
+        row("laptop", Some(with_project("/work/app", "p-app", true))),
+        row("mini", Some(with_project("/srv/app", "p-app", true))),
+        row("tower", Some(with_project("/srv/other", "p-other", true))),
+        row("odd", Some(with_project("/srv/other", "p-other", false))),
+        row("gone", None),
+    ];
+    find_checkouts(&mut rows, Path::new("/work/app/src"));
+
+    assert_eq!(row_json(&rows[1])["project_root"], "/srv/app");
+    assert_eq!(row_json(&rows[2]).get("project_root"), Some(&Value::Null));
+    assert_eq!(row_json(&rows[3]).get("project_root"), None);
+    assert_eq!(row_json(&rows[4]).get("project_root"), None);
+    let text = table("home", &rows);
+    let line = |name: &str| text.lines().find(|l| l.starts_with(name)).unwrap();
+    assert!(line("MACHINE").contains("PROJECT"), "{text}");
+    assert!(line("mini").contains("  cloned "), "{text}");
+    assert!(line("tower").contains("not cloned"), "{text}");
+    assert!(!line("odd").contains("cloned"), "{text}");
+
+    // Outside every project there is nothing to say.
+    let mut rows = vec![row(
+        "laptop",
+        Some(with_project("/work/app", "p-app", true)),
+    )];
+    find_checkouts(&mut rows, Path::new("/work/application"));
+    assert_eq!(rows[0].checkout, Checkout::Unknown);
+    assert!(!table("home", &rows).contains("PROJECT"));
 }
 
 #[tokio::test(start_paused = true)]

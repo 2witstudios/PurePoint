@@ -37,17 +37,33 @@ pub const DELIVERY_TIMEOUT: Duration = Duration::from_secs(180);
 /// Longest a connect may take before the request counts as failed.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Whether `request` makes a new worktree, whose project may have a setup
+/// command to run first: the daemon answers when that is done.
+fn creates_worktree(request: &Request) -> bool {
+    match request {
+        Request::Spawn { root, worktree, .. } => !root && worktree.is_none(),
+        Request::CreateWorktree { .. } | Request::RunSwarm { .. } => true,
+        _ => false,
+    }
+}
+
 /// The timeout `pu` applies to `request`.
 pub fn timeout_for(request: &Request) -> Duration {
-    match request {
-        Request::SpawnMachineHome { launch, .. } => timeout_for(launch),
-        Request::Input { submit: true, .. } => DELIVERY_TIMEOUT,
-        // Plan mode prefixes its own instructions, so even a blank prompt is delivered.
-        Request::Spawn {
-            prompt, plan_mode, ..
-        } if *plan_mode || !prompt.trim().is_empty() => DELIVERY_TIMEOUT,
-        _ => REQUEST_TIMEOUT,
-    }
+    let setup = if creates_worktree(request) {
+        pu_core::config::SETUP_TIMEOUT
+    } else {
+        Duration::ZERO
+    };
+    setup
+        + match request {
+            Request::SpawnMachineHome { launch, .. } => timeout_for(launch),
+            Request::Input { submit: true, .. } => DELIVERY_TIMEOUT,
+            // Plan mode prefixes its own instructions, so even a blank prompt is delivered.
+            Request::Spawn {
+                prompt, plan_mode, ..
+            } if *plan_mode || !prompt.trim().is_empty() => DELIVERY_TIMEOUT,
+            _ => REQUEST_TIMEOUT,
+        }
 }
 
 /// The read half of a daemon connection.

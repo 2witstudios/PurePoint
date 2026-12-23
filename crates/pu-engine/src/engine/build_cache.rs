@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::build_cache::{
-    SWEEP_INTERVAL, free_bytes, legacy_target_dirs, remove_idle, sweep_policy, tmp_roots,
-    worktree_target_dirs,
+    SWEEP_INTERVAL, free_bytes, legacy_target_dirs, remove_idle, remove_idle_next_caches,
+    sweep_policy, tmp_roots, worktree_target_dirs,
 };
 
 use super::Engine;
@@ -28,20 +28,40 @@ impl Engine {
     }
 }
 
+/// Each place is judged by the free space of the disk it is on.
 fn sweep_build_caches(projects: &[String]) {
-    let policy = sweep_policy(free_bytes(Path::new("/")));
-    let mut dirs: Vec<PathBuf> = tmp_roots()
-        .iter()
-        .flat_map(|root| legacy_target_dirs(root))
-        .collect();
-    if policy.include_worktree_caches {
-        dirs.extend(
-            projects
-                .iter()
-                .flat_map(|p| worktree_target_dirs(Path::new(p))),
-        );
+    let now = SystemTime::now();
+    let mut removed = Vec::new();
+    for root in tmp_roots() {
+        let policy = sweep_policy(free_bytes(&root));
+        removed.extend(remove_idle(
+            &legacy_target_dirs(&root),
+            now,
+            policy.idle_after,
+        ));
     }
-    let removed = remove_idle(&dirs, SystemTime::now(), policy.idle_after);
+    let mut worktrees = Vec::new();
+    for project in projects.iter().map(Path::new) {
+        let Ok(layout) = pu_core::worktree_layout::WorktreeLayout::for_project(project) else {
+            continue;
+        };
+        let policy = sweep_policy(free_bytes(layout.home()));
+        if !policy.include_worktree_caches {
+            continue;
+        }
+        removed.extend(remove_idle(
+            &worktree_target_dirs(project),
+            now,
+            policy.idle_after,
+        ));
+        worktrees.extend(registered_worktrees(project, layout.home()));
+    }
+    // Together, as finding what is in use lists every process once.
+    removed.extend(remove_idle_next_caches(
+        &worktrees,
+        now,
+        crate::build_cache::LOW_DISK_IDLE_AFTER,
+    ));
     if !removed.is_empty() {
         tracing::info!(
             count = removed.len(),
@@ -49,4 +69,18 @@ fn sweep_build_caches(projects: &[String]) {
             "removed idle agent build caches"
         );
     }
+}
+
+/// The worktrees PurePoint made for `project`, in its worktree home.
+fn registered_worktrees(project: &Path, home: &Path) -> Vec<PathBuf> {
+    pu_core::manifest::read_manifest(project)
+        .map(|manifest| {
+            manifest
+                .worktrees
+                .values()
+                .map(|worktree| PathBuf::from(&worktree.path))
+                .filter(|path| path.parent() == Some(home))
+                .collect()
+        })
+        .unwrap_or_default()
 }

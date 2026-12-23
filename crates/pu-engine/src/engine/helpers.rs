@@ -452,6 +452,7 @@ mod reconcile_tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -503,6 +504,7 @@ mod reconcile_tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();

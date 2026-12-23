@@ -665,8 +665,17 @@ impl Engine {
         }
         // Launched or resumed for another computer: it disclaims (C14).
         let launched_by = agent_entry.launched_by.and(&launched_by);
-        let mut spawn_config =
-            SpawnConfig::for_launch(launch_type, command, args, cwd, env, &launched_by);
+        // A one-off command resumes as the person's shell (above).
+        let plain_shell = launch_type == "terminal";
+        let mut spawn_config = SpawnConfig::for_launch(
+            launch_type,
+            command,
+            args,
+            cwd,
+            env,
+            &launched_by,
+            plain_shell,
+        );
         spawn_config.cgroup_procs = run.as_ref().and_then(|run| run.cgroup_procs());
 
         let mut handle = match self.spawn_pty(spawn_config, launch_type).await {

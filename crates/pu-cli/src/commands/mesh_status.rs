@@ -37,6 +37,18 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub use pu_core::mesh::reach::State;
 
+/// Whether a machine has the project the command was run in (MESH-RUN.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checkout {
+    /// Not run in a project other machines could have, or the machine
+    /// couldn't say.
+    Unknown,
+    /// `pu spawn --at` would clone it there first.
+    Missing,
+    /// Cloned, at this path there.
+    At(String),
+}
+
 /// One machine's row.
 #[derive(Debug, Clone)]
 pub struct Row {
@@ -52,6 +64,7 @@ pub struct Row {
     pub ms: u128,
     /// How this machine's session to it runs: `direct` or `hub` (C38).
     pub route: Option<String>,
+    pub checkout: Checkout,
 }
 
 impl Row {
@@ -67,6 +80,7 @@ impl Row {
             error: None,
             ms: 0,
             route: None,
+            checkout: Checkout::Unknown,
         }
     }
 
@@ -274,6 +288,9 @@ pub async fn run(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), 
     });
     let (local, remote) = tokio::join!(local, remote);
     let mut rows: Vec<Row> = std::iter::once(local).chain(remote).collect();
+    if let Ok(cwd) = crate::commands::local_project_root_string() {
+        find_checkouts(&mut rows, Path::new(&cwd));
+    }
     // The route of this machine's session to each (C38), and the
     // virtual sockets this daemon could not bind (C41).
     let mut unbound = Vec::new();
@@ -402,6 +419,49 @@ fn agents_of(row: &Row) -> &[pu_core::protocol::AgentInventoryEntry] {
     }
 }
 
+fn inventory_of(row: &Row) -> Option<&pu_core::protocol::InventoryReport> {
+    match &row.agents {
+        Some(Response::Inventory(report)) => Some(report),
+        _ => None,
+    }
+}
+
+/// Which machines have the project that holds `here`, by its git identity.
+/// The first row is this machine.
+fn find_checkouts(rows: &mut [Row], here: &Path) {
+    use pu_core::canon::CanonicalPath as _;
+    let here = here.canonical().unwrap_or_else(|_| here.to_path_buf());
+    let project = rows
+        .first()
+        .and_then(inventory_of)
+        .and_then(|report| {
+            report
+                .projects
+                .iter()
+                .filter(|project| here.starts_with(&project.project_root))
+                .max_by_key(|project| project.project_root.len())
+        })
+        // With no remote it is only here, and can't be cloned elsewhere.
+        .filter(|project| project.identity.remote_url.is_some())
+        .and_then(|project| project.identity.project_id.clone());
+    let Some(project) = project else { return };
+    for row in rows {
+        let Some(report) = inventory_of(row) else {
+            continue;
+        };
+        let found = report
+            .projects
+            .iter()
+            .find(|p| p.identity.project_id.as_deref() == Some(project.as_str()));
+        row.checkout = match found {
+            Some(found) => Checkout::At(found.project_root.clone()),
+            // A project it couldn't read might be this one.
+            None if report.complete => Checkout::Missing,
+            None => Checkout::Unknown,
+        };
+    }
+}
+
 fn protocol_of(row: &Row) -> Option<u32> {
     match &row.health {
         Some(Response::HealthReport {
@@ -436,6 +496,15 @@ pub fn row_json(row: &Row) -> Value {
             serde_json::to_value(stats).unwrap_or(Value::Null),
         );
     }
+    match &row.checkout {
+        Checkout::Unknown => {}
+        Checkout::Missing => {
+            object.insert("project_root".into(), Value::Null);
+        }
+        Checkout::At(root) => {
+            object.insert("project_root".into(), json!(root));
+        }
+    }
     if let Some((code, message)) = &row.error {
         object.insert("error".into(), json!({"code": code, "message": message}));
     }
@@ -468,10 +537,25 @@ pub fn table(mesh_name: &str, rows: &[Row]) -> String {
         .max()
         .unwrap_or(4)
         .max(4);
+    // Only in a project that other machines could have.
+    let in_project = rows.iter().any(|row| row.checkout != Checkout::Unknown);
+    let project_column = |text: &str| {
+        if in_project {
+            format!("{text:<10}  ")
+        } else {
+            String::new()
+        }
+    };
     let _ = writeln!(
         out,
-        "{:<width$}  {:<12} {:>6}  {:>8}  {:<load_width$}  MEMBER",
-        "MACHINE", "STATE", "AGENTS", "PROTOCOL", "LOAD"
+        "{:<width$}  {:<12} {:<7}  {:>6}  {:>8}  {}{:<load_width$}  MEMBER",
+        "MACHINE",
+        "STATE",
+        "OS",
+        "AGENTS",
+        "PROTOCOL",
+        project_column("PROJECT"),
+        "LOAD"
     );
     for (row, load) in rows.iter().zip(&loads) {
         let agents = if row.agents.is_some() {
@@ -483,11 +567,20 @@ pub fn table(mesh_name: &str, rows: &[Row]) -> String {
         // `{:<}` pads by chars, so "—" lines up with the summaries.
         let _ = writeln!(
             out,
-            "{:<width$}  {:<12} {:>6}  {:>8}  {:<load_width$}  {}",
+            "{:<width$}  {:<12} {:<7}  {:>6}  {:>8}  {}{:<load_width$}  {}",
             row.name,
             row.state.as_str(),
+            row.stats
+                .as_ref()
+                .and_then(|stats| stats.os.as_deref())
+                .unwrap_or("-"),
             agents,
             protocol,
+            project_column(match row.checkout {
+                Checkout::At(_) => "cloned",
+                Checkout::Missing => "not cloned",
+                Checkout::Unknown => "-",
+            }),
             load,
             if row.member_id.is_empty() {
                 "-".to_string()

@@ -191,6 +191,18 @@ pub struct Config {
     pub agents: IndexMap<String, AgentConfig>,
     #[serde(default = "default_env_files")]
     pub env_files: Vec<String>,
+    /// The environment variables work in this project needs, by name. Each
+    /// machine sets its own values, in the env files of its checkout or in
+    /// its login environment; a spawn names the ones it can't find.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+    pub env: Vec<String>,
+    /// A command that makes a new worktree ready to work in, such as
+    /// `bun install`. It runs in the worktree before anything else starts
+    /// there, and never in the project's own checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub setup: Option<String>,
     /// Stop a chat agent's process after it has had nothing to do for this
     /// many minutes, to free its memory. Unset (the default) or 0 keeps the
     /// process running between turns, so what the agent left running in the
@@ -332,6 +344,8 @@ impl Default for Config {
             default_agent: crate::serde_defaults::default_agent(),
             agents: default_agents(),
             env_files: default_env_files(),
+            env: Vec::new(),
+            setup: None,
             chat_idle_stop_minutes: None,
             worktrees: None,
         }

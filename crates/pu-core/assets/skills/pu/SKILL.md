@@ -65,16 +65,31 @@ The full CLI reference is in [reference.md](reference.md), beside this skill. Ru
 
 ## Choosing a machine for heavy work
 
-In a mesh, run heavy or long work (full builds and test suites, big refactors, long agent runs) on the machine best placed for it. Interactive work, where the person is watching or steering, stays on this machine.
+Work on another machine is an ordinary agent or terminal, started with `--at <machine>`. Use it for heavy work (full builds, full test suites, typechecks, long agent runs) when this machine is busy or can't run it, for example an Xcode build asked for on Linux. Otherwise stay here: small and interactive work is quicker where you are.
 
-1. `pu status --mesh --json`: each machine's `state` and `stats` (`cpu_count`, `load_1m`, `mem_used_bytes`/`mem_total_bytes`, `disk_free_bytes`, `agents_running`, `heavy_builds_running`, `on_battery`, `agent_clis`). A machine with no `stats` didn't report its load: treat it as unknown, not idle.
-2. `pu projects location --json`: which machines have this project checked out and let you spawn there.
-3. Prefer a machine that is `ok` (or `self`) and has this project checked out, then:
-   - idle relative to its cores: lowest `load_1m / cpu_count`, ideally under about 0.7, and no heavy build running (`heavy_builds_running` 0)
-   - not on battery (`on_battery` is not `true`)
-   - disk to spare: tens of GB free for a Rust build
-   - the agent's CLI installed (`agent_clis` has it with `installed: true`)
-4. `pu spawn "prompt" --at <machine> --name <name>`. If none is clearly better, run it here.
+A machine the person names always wins. If it can't be reached, say so instead of picking another.
+
+`pu status --mesh --json`, run in the project, shows what each machine has:
+
+- `state`: only `ok` and `self` can take work
+- `stats.os`: `macos`, `linux` or `windows`. Xcode needs `macos`
+- `stats.load_1m` against `stats.cpu_count`, `stats.heavy_builds_running`, memory, `stats.disk_free_bytes` and `stats.on_battery`: how busy it is. No `stats` means unknown, not idle
+- `stats.agent_clis`: which agents can run there
+- `project_root`: where this project is there, or `null` when it isn't yet. `pu spawn` clones it first, so that only costs time
+
+To run one command there on exactly your code, commit and then:
+
+```sh
+pu spawn --at mini --agent terminal --command "bun test" --name tests   # prints its ID, such as ag-1a2b3c4d
+pu wait mini:ag-1a2b3c4d     # ends when the command does, with its exit code
+pu read mini:ag-1a2b3c4d     # its output
+```
+
+It runs in a new worktree there, at the last commit of the worktree you are in. Uncommitted changes don't go, so commit first. An unpushed commit travels through the mesh's hub; if that is refused (`SOURCE_UNAVAILABLE`), push the branch. The project's `setup` command runs before yours. While it runs, do something else useful.
+
+To hand over a whole task, use `pu spawn "prompt" --at <machine> --name <name>`.
+
+Tell the person which machine you used and why, in one line. If the spawn names variables that machine lacks, tell them that too: they set the values there, and you never copy a value across.
 
 ## Showing the person your work
 

@@ -4,7 +4,8 @@
 //! `CARGO_TARGET_DIR` when it spawns them, and deleting the worktree deletes
 //! the cache. Agents used to invent `/tmp/purepoint-<slice>-target` dirs that
 //! nothing removed; the sweeper deletes those once idle and, when the disk is
-//! low, also drops idle caches of worktrees that still exist.
+//! low, also drops idle caches of worktrees that still exist: Cargo's
+//! `target` and Next.js's `.next/cache` (MESH-RUN.10).
 
 use pu_core::canon::CanonicalPath;
 use std::fs::File;
@@ -124,6 +125,195 @@ pub fn is_idle(dir: &Path, now: SystemTime, idle_after: Duration) -> bool {
             .is_ok_and(|age| age >= idle_after)
 }
 
+/// How far below a worktree its apps are looked for (`apps/web/.next`).
+const APP_DEPTH: usize = 2;
+/// Programs that build or serve a Next.js app, as `lsof` names them.
+const JS_RUNTIMES: [&str; 4] = ["node", "bun", "deno", "next"];
+
+/// The Next.js build caches (`.next/cache`) in `worktree` that can go: git
+/// ignores them and tracks nothing in them, and nothing has been written to
+/// the app's `.next` for `idle_after`. Whatever can't be told keeps its cache.
+fn idle_next_caches(worktree: &Path, now: SystemTime, idle_after: Duration) -> Vec<PathBuf> {
+    let mut builds = Vec::new();
+    find_next_builds(worktree, APP_DEPTH, &mut builds);
+    builds
+        .into_iter()
+        .filter(|build| {
+            let cache = build.join("cache");
+            std::fs::symlink_metadata(&cache).is_ok_and(|m| m.is_dir())
+                && newest_write(build)
+                    .ok()
+                    .and_then(|newest| now.duration_since(newest).ok())
+                    .is_some_and(|age| age >= idle_after)
+                && only_git_ignored(worktree, &cache)
+        })
+        .map(|build| build.join("cache"))
+        .collect()
+}
+
+fn find_next_builds(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // A link's type is its own, so none is followed out of the worktree.
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name();
+        if name == ".next" {
+            found.push(entry.path());
+        } else if depth > 0
+            && name != "node_modules"
+            && name != "target"
+            && !name.to_string_lossy().starts_with('.')
+        {
+            find_next_builds(&entry.path(), depth - 1, found);
+        }
+    }
+}
+
+/// When anything under `dir` was last written, reading all of it.
+fn newest_write(dir: &Path) -> std::io::Result<SystemTime> {
+    let mut newest = std::fs::symlink_metadata(dir)?.modified()?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        newest = newest.max(if entry.file_type()?.is_dir() {
+            newest_write(&entry.path())?
+        } else {
+            std::fs::symlink_metadata(entry.path())?.modified()?
+        });
+    }
+    Ok(newest)
+}
+
+fn only_git_ignored(worktree: &Path, dir: &Path) -> bool {
+    let dir = dir.to_string_lossy();
+    let git = |args: &[&str]| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        crate::git::local_git_blocking(args, worktree, deadline)
+    };
+    git(&["ls-files", "--", &dir]).is_some_and(|tracked| tracked.trim().is_empty())
+        && git(&["check-ignore", "--", &dir]).is_some_and(|ignored| !ignored.trim().is_empty())
+}
+
+/// This user's processes: each one's command, working folder and open files.
+/// `None` when they can't be listed, which leaves every cache in use.
+#[cfg(unix)]
+fn processes() -> Option<Vec<OpenFiles>> {
+    let user = nix::unistd::getuid().to_string();
+    // `-S 2`: a dead network disk holds it up for seconds, not forever.
+    let output = std::process::Command::new("lsof")
+        .args(["-nP", "-w", "-S", "2", "-u", &user, "-Fcfn"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let listed = parse_open_files(&String::from_utf8_lossy(&output.stdout));
+    // It exits non-zero over one unreadable process, so ask instead whether
+    // it saw the process that ran it.
+    let me = std::process::id();
+    listed.iter().any(|p| p.pid == me).then_some(listed)
+}
+
+#[cfg(windows)]
+fn processes() -> Option<Vec<OpenFiles>> {
+    None
+}
+
+#[derive(Debug, Default)]
+struct OpenFiles {
+    pid: u32,
+    command: String,
+    cwd: Option<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+#[cfg(any(unix, test))]
+fn parse_open_files(output: &str) -> Vec<OpenFiles> {
+    let mut processes: Vec<OpenFiles> = Vec::new();
+    let mut is_cwd = false;
+    for line in output.lines() {
+        let Some((field, value)) = line.split_at_checked(1) else {
+            continue;
+        };
+        if field == "p" {
+            processes.push(OpenFiles {
+                pid: value.parse().unwrap_or_default(),
+                ..OpenFiles::default()
+            });
+            continue;
+        }
+        let Some(process) = processes.last_mut() else {
+            continue;
+        };
+        match field {
+            "c" => process.command = value.to_owned(),
+            "f" => is_cwd = value == "cwd",
+            "n" if is_cwd => process.cwd = Some(value.into()),
+            "n" => process.files.push(value.into()),
+            _ => {}
+        }
+    }
+    processes
+}
+
+/// Whether a process has a file of the app's `.next` open, or could be
+/// building or serving it: a JavaScript program working in the worktree.
+fn in_use(cache: &Path, worktree: &Path, processes: &[OpenFiles]) -> bool {
+    let real = |path: &Path| path.canonical().unwrap_or_else(|_| path.to_path_buf());
+    let build = real(cache.parent().unwrap_or(cache));
+    let worktree = real(worktree);
+    processes.iter().any(|process| {
+        process.files.iter().any(|file| file.starts_with(&build))
+            || (JS_RUNTIMES.iter().any(|js| process.command.starts_with(js))
+                && process
+                    .cwd
+                    .as_ref()
+                    .is_none_or(|cwd| cwd.starts_with(&worktree)))
+    })
+}
+
+/// Delete the Next.js build caches in `worktrees` that nothing uses and
+/// nothing has written to for `idle_after`, returning them. A later build
+/// makes its cache again.
+pub fn remove_idle_next_caches(
+    worktrees: &[PathBuf],
+    now: SystemTime,
+    idle_after: Duration,
+) -> Vec<PathBuf> {
+    let idle: Vec<(&PathBuf, PathBuf)> = worktrees
+        .iter()
+        .flat_map(|worktree| {
+            idle_next_caches(worktree, now, idle_after)
+                .into_iter()
+                .map(move |cache| (worktree, cache))
+        })
+        .collect();
+    if idle.is_empty() {
+        return Vec::new();
+    }
+    // Last, so what started meanwhile counts.
+    let Some(processes) = processes() else {
+        return Vec::new();
+    };
+    idle.into_iter()
+        .filter(|(worktree, cache)| !in_use(cache, worktree, &processes))
+        .map(|(_, cache)| cache)
+        .filter(|cache| remove(cache))
+        .collect()
+}
+
+fn remove(dir: &Path) -> bool {
+    match pu_core::fs_retry::remove_dir_all(dir) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(dir = %dir.display(), "failed to remove build cache: {e}");
+            false
+        }
+    }
+}
+
 pub struct SweepPolicy {
     pub idle_after: Duration,
     /// Also reclaim idle caches of worktrees that still exist.
@@ -154,13 +344,7 @@ pub fn free_bytes(path: &Path) -> Option<u64> {
 pub fn remove_idle(dirs: &[PathBuf], now: SystemTime, idle_after: Duration) -> Vec<PathBuf> {
     dirs.iter()
         .filter(|dir| is_idle(dir, now, idle_after))
-        .filter(|dir| match pu_core::fs_retry::remove_dir_all(dir) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!(dir = %dir.display(), "failed to remove build cache: {e}");
-                false
-            }
-        })
+        .filter(|dir| remove(dir))
         .cloned()
         .collect()
 }
@@ -237,7 +421,12 @@ mod tests {
         fs4::FileExt::try_lock(&holder).unwrap();
         assert!(lock_is_held(&lock));
         drop(holder);
-        assert!(!lock_is_held(&lock));
+        // Another test's child can hold a copy of `holder` until it execs.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while lock_is_held(&lock) {
+            assert!(std::time::Instant::now() < deadline, "still held");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -413,6 +602,77 @@ mod tests {
 
         // then
         assert_eq!(found, vec![worktree_target_dir(&wt_with_cache)]);
+    }
+
+    #[cfg(unix)]
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(ok.status.success(), "{args:?}: {ok:?}");
+    }
+
+    #[cfg(unix)]
+    fn next_app(worktree: &Path, app: &str) -> PathBuf {
+        let cache = worktree.join(app).join(".next/cache");
+        std::fs::create_dir_all(cache.join("webpack")).unwrap();
+        std::fs::write(cache.join("webpack/0.pack"), b"x").unwrap();
+        cache
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_next_caches_should_remove_only_those_that_can_be_made_again() {
+        let tmp = TempDir::new().unwrap();
+        let worktree = tmp.path();
+        git(worktree, &["init", "-q"]);
+        std::fs::write(worktree.join(".gitignore"), "/apps/*/.next\n").unwrap();
+        let ignored = next_app(worktree, "apps/web");
+        // Not ignored by git, tracked although ignored, and in a dependency.
+        let not_ignored = next_app(worktree, "site");
+        let tracked = next_app(worktree, "apps/kept");
+        let dependency = next_app(worktree, "node_modules/x");
+        git(
+            worktree,
+            &["add", "-f", "apps/kept/.next/cache/webpack/0.pack"],
+        );
+        let worktrees = [worktree.to_path_buf()];
+
+        // Written to just now
+        assert!(
+            remove_idle_next_caches(&worktrees, later(HOUR / 4), LOW_DISK_IDLE_AFTER).is_empty()
+        );
+        // A file in it is open
+        let open = File::open(ignored.join("webpack/0.pack")).unwrap();
+        assert!(remove_idle_next_caches(&worktrees, later(HOUR), LOW_DISK_IDLE_AFTER).is_empty());
+        drop(open);
+
+        let removed = remove_idle_next_caches(&worktrees, later(HOUR), LOW_DISK_IDLE_AFTER);
+        assert_eq!(removed, vec![ignored.clone()]);
+        assert!(!ignored.exists() && ignored.parent().unwrap().exists());
+        assert!(not_ignored.exists() && tracked.exists() && dependency.exists());
+    }
+
+    #[test]
+    fn given_a_javascript_process_in_the_worktree_should_count_its_cache_as_in_use() {
+        let listed = parse_open_files(
+            "p10\ncnode\nfcwd\nn/w/one/apps/web\nf3\nn/w/one/package.json\n\
+             p11\nczsh\nfcwd\nn/w/two\np12\ncturbo\nfcwd\nn/\nf4\nn/w/three/.next/cache/db\n",
+        );
+        let used = |worktree: &str| {
+            in_use(
+                &Path::new(worktree).join(".next/cache"),
+                Path::new(worktree),
+                &listed,
+            )
+        };
+        assert!(used("/w/one"), "node works there");
+        assert!(!used("/w/two"), "a shell doesn't use it");
+        assert!(used("/w/three"), "a file in it is open");
+        assert!(!used("/w/on"), "a longer name is another worktree");
     }
 
     #[test]

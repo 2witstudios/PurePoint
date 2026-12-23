@@ -442,6 +442,9 @@ pub struct SpawnConfig {
     /// [`crate::run_responsibility::disclaims`]. A spawn that asks for it
     /// fails rather than start without it. Ignored elsewhere.
     pub disclaim: bool,
+    /// Give way to the rest of the machine: an agent, or a command one runs.
+    /// A person's own shell keeps the normal priority.
+    pub low_priority: bool,
 }
 
 /// Variables an agent never inherits from the daemon. A daemon started
@@ -455,7 +458,8 @@ impl SpawnConfig {
     /// agent's inherited markers must be unset, not just left out of `env`;
     /// a user terminal only drops the nesting marker. Whether it disclaims
     /// macOS responsibility follows who it is launched for, so no launch
-    /// path can leave it at this computer's own default.
+    /// path can leave it at this computer's own default. `plain_shell`: a
+    /// terminal with no command of its own, for a person to type in.
     pub(crate) fn for_launch(
         launch_type: &str,
         command: String,
@@ -463,6 +467,7 @@ impl SpawnConfig {
         cwd: String,
         env: Vec<(String, String)>,
         launched_by: &pu_core::types::LaunchedBy,
+        plain_shell: bool,
     ) -> Self {
         let env_remove = if launch_type == "terminal" {
             vec!["CLAUDECODE".into()]
@@ -479,6 +484,7 @@ impl SpawnConfig {
             rows: 40,
             cgroup_procs: None,
             disclaim: crate::run_responsibility::disclaims(launched_by),
+            low_priority: !plain_shell,
         }
     }
 }
@@ -655,6 +661,8 @@ impl NativePtyHost {
         };
         let (exit_tx, exit_rx) = watch::channel(None);
 
+        let low_priority = config.low_priority;
+
         // Fork — safe because:
         // 1. All allocations (CStrings, env) are done above, before fork.
         // 2. Child only calls async-signal-safe libc functions before execvp.
@@ -682,6 +690,9 @@ impl NativePtyHost {
                         && libc::write(fd, b"0".as_ptr().cast(), 1) != 1
                     {
                         libc::_exit(125);
+                    }
+                    if low_priority {
+                        crate::os::lower_priority();
                     }
 
                     // Dup slave fd to stdin/stdout/stderr
@@ -1111,6 +1122,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1119,6 +1131,37 @@ mod tests {
         assert!(handle.pid > 0);
         // Wait for process to complete
         tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    /// MESH-RUN.9: an agent and what it runs give way to the machine; the
+    /// person's own shell doesn't.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_low_priority_spawn_should_raise_the_niceness_of_all_it_starts() {
+        let host = NativePtyHost::new();
+        let nice_of_a_child = |plain_shell| {
+            let mut config = SpawnConfig::for_launch(
+                "terminal",
+                "/bin/sh".into(),
+                vec!["-c".into(), "ps -o nice= -p $$; exit".into()],
+                "/tmp".into(),
+                vec![("PATH".into(), "/usr/bin:/bin".into())],
+                &Default::default(),
+                plain_shell,
+            );
+            config.disclaim = false;
+            let host = &host;
+            async move {
+                let mut handle = host.spawn(config).await.unwrap();
+                handle.exit_rx.wait_for(Option::is_some).await.unwrap();
+                let output = String::from_utf8(handle.output_buffer.read_all()).unwrap();
+                output.trim().parse::<i32>().expect(&output)
+            }
+        };
+        // SAFETY: a plain system call.
+        let ours = unsafe { libc::getpriority(libc::PRIO_PROCESS as _, 0) };
+        assert_eq!(nice_of_a_child(true).await, ours);
+        assert_eq!(nice_of_a_child(false).await, ours.max(10));
     }
 
     #[test]
@@ -1132,6 +1175,7 @@ mod tests {
                 "/tmp".into(),
                 vec![],
                 &Default::default(),
+                false,
             )
             .env_remove
         };
@@ -1158,6 +1202,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1182,6 +1227,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1211,6 +1257,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1240,6 +1287,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1264,6 +1312,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1292,6 +1341,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1325,6 +1375,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1351,6 +1402,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1392,6 +1444,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1423,6 +1476,7 @@ mod tests {
             rows: 24,
             cgroup_procs: None,
             disclaim: false,
+            low_priority: false,
         }
     }
 
@@ -1582,6 +1636,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();
@@ -1642,6 +1697,7 @@ mod tests {
                 rows: 24,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();

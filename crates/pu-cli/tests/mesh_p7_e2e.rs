@@ -807,7 +807,34 @@ async fn given_a_hub_mirror_should_start_worktrees_without_the_origin() {
     assert_eq!(worktrees.len(), 1, "{worktrees:?}");
     let path = worktrees[0]["path"].as_str().unwrap();
     assert_eq!(git(Path::new(path), &["rev-parse", "HEAD"]), commit);
-    // Both went through the hub's mirror, each under its own grant.
+    // From inside a worktree it is that worktree's code that goes, not the
+    // main checkout's (MESH-RUN.4).
+    let here = w.a.worktrees(&w.a_root).await[0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let here = Path::new(&here);
+    git(
+        here,
+        &["commit", "-q", "--allow-empty", "-m", "worktree only"],
+    );
+    std::fs::write(here.join("draft.txt"), "x").unwrap();
+    let commit = git(here, &["rev-parse", "HEAD"]);
+    let from_here = spawn("", "bravo", "from-worktree");
+    let spawned = w.a.pu_in(here, &args(&from_here[2..])).await;
+    assert!(spawned.ok, "{spawned:?}");
+    assert!(
+        spawned.stderr.contains("uncommitted changes"),
+        "{spawned:?}"
+    );
+    let worktrees = w.b.worktrees(&w.b_root).await;
+    let started = worktrees
+        .iter()
+        .find(|worktree| worktree["name"] == "from-worktree")
+        .unwrap_or_else(|| panic!("{worktrees:?}"));
+    let path = started["path"].as_str().unwrap();
+    assert_eq!(git(Path::new(path), &["rev-parse", "HEAD"]), commit);
+    // All went through the hub's mirror, each under its own grant.
     let audit = w.a.audit();
     for op in ["mirror_push", "mirror_fetch"] {
         assert!(

@@ -76,7 +76,14 @@ pub async fn run(
         && !top_level
         && base.is_none()
         && at_member.is_none();
-    let (project_root, inferred_parent) = tokio::task::spawn_blocking(move || {
+    let from_here = at
+        && !home
+        && base.is_none()
+        && !root
+        && worktree.is_none()
+        && parent_worktree.is_none()
+        && !top_level;
+    let (project_root, inferred_parent, start_here) = tokio::task::spawn_blocking(move || {
         // With `--at`, `place()` maps this machine's checkout to that one's.
         let root = if at {
             commands::worktrees::local_project()?
@@ -88,10 +95,28 @@ pub async fn run(
         } else {
             None
         };
-        Ok::<_, CliError>((root, parent))
+        // Run in a worktree, it means that worktree's code, there as here.
+        let start = if from_here {
+            commands::worktrees::worktree_start(&root)?
+        } else {
+            None
+        };
+        Ok::<_, CliError>((root, parent, start))
     })
     .await
     .map_err(std::io::Error::other)??;
+    let base = match start_here {
+        Some((start, uncommitted)) => {
+            if uncommitted {
+                eprintln!(
+                    "this worktree has uncommitted changes, which stay here: the other machine \
+                     starts from your last commit"
+                );
+            }
+            Some(start)
+        }
+        None => base,
+    };
     if crate::commands::machine_view::root_is_cwd_fallback() && at_member.is_none() {
         crate::commands::machine_view::ensure_registered_project(socket, &project_root).await?;
     }
@@ -240,6 +265,16 @@ pub async fn run(
         response => response,
     };
     let resp = output::check_response(resp, json)?;
+    if let Response::SpawnResult { missing_env, .. } = &resp
+        && !missing_env.is_empty()
+    {
+        let there = crate::address::routed_member().map_or("this machine", |(_, name)| name);
+        eprintln!(
+            "{there} has no value for {}, which this project needs: set it once in an env file \
+             of the project's checkout there",
+            missing_env.join(", ")
+        );
+    }
     output::print_response(&resp, json)?;
     Ok(())
 }

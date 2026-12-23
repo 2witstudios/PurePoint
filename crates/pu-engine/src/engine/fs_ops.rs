@@ -1012,11 +1012,13 @@ fn is_executable_pu_config(path: &Path) -> bool {
         .components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect();
-    // `config.yaml` sets the command each agent type runs.
+    // Both set the command each agent type runs; `config.yaml` also sets the
+    // one that prepares each new worktree.
     parts.windows(2).any(|w| {
         w[0] == ".pu"
             && (DIRS.iter().any(|d| w[1].eq_ignore_ascii_case(d))
-                || w[1].eq_ignore_ascii_case("config.yaml"))
+                || w[1].eq_ignore_ascii_case("config.yaml")
+                || w[1].eq_ignore_ascii_case("config.local.yaml"))
     })
 }
 

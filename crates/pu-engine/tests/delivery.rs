@@ -55,6 +55,7 @@ async fn spawn_fake(env: &[(&str, &str)]) -> Fake {
             rows: 24,
             cgroup_procs: None,
             disclaim: false,
+            low_priority: false,
         })
         .await
         .unwrap();

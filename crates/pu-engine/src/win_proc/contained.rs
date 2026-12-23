@@ -25,9 +25,10 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, INFINITE, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, WaitForSingleObject,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 use super::{AttributeList, create_kill_on_close_job, env_block};
@@ -260,7 +261,9 @@ pub(crate) fn spawn_into_job(launch: Launch<'_>) -> io::Result<(ContainedChild, 
                 pu_core::process::HELPER_CREATION_FLAGS
                     | CREATE_SUSPENDED
                     | CREATE_UNICODE_ENVIRONMENT
-                    | EXTENDED_STARTUPINFO_PRESENT,
+                    | EXTENDED_STARTUPINFO_PRESENT
+                    // An agent and all it starts give way to the person's apps.
+                    | BELOW_NORMAL_PRIORITY_CLASS,
                 env.as_ptr().cast(),
                 cwd.as_ref().map_or(null(), |w| w.as_ptr()),
                 &si.StartupInfo,
