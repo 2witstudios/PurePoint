@@ -846,6 +846,14 @@ impl Engine {
         self.scan_inventory(project_root, kind, filter, true).await
     }
 
+    /// How many agents are running in one project, or on the whole machine.
+    pub(super) async fn count_running(&self, project_root: Option<String>) -> usize {
+        self.scan_inventory(project_root, InventoryKind::Summary, None, false)
+            .await
+            .summary
+            .running
+    }
+
     /// The inventory, with each screen-aware agent's input `phase` only when
     /// `with_phase`: reading it scans the agent's whole terminal screen.
     async fn scan_inventory(
@@ -1208,6 +1216,7 @@ impl Engine {
                 started_at: handle.started_at,
                 session_id: None,
                 prompt: None,
+                command: None,
                 suspended: false,
                 trigger_seq_index: None,
                 trigger_state: None,

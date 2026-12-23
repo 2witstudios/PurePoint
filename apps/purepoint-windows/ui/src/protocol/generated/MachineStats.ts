@@ -46,5 +46,10 @@ export type MachineStats = {
    * The built-in agent CLIs, then the other known ones that are installed.
    */
   agent_clis: Array<AgentCli>;
+  /**
+   * The machine's operating system: `macos`, `linux` or `windows`.
+   * Absent from a daemon too old to say.
+   */
+  os?: string;
   sampled_at: string;
 };

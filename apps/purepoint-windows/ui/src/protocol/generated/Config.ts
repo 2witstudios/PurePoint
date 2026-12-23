@@ -7,6 +7,18 @@ export type Config = {
   agents: { [key in string]: AgentConfig };
   envFiles: Array<string>;
   /**
+   * The environment variables work in this project needs, by name. Each
+   * machine sets its own values, in the env files of its checkout or in
+   * its login environment; a spawn names the ones it can't find.
+   */
+  env?: Array<string>;
+  /**
+   * A command that makes a new worktree ready to work in, such as
+   * `bun install`. It runs in the worktree before anything else starts
+   * there, and never in the project's own checkout.
+   */
+  setup?: string;
+  /**
    * Stop a chat agent's process after it has had nothing to do for this
    * many minutes, to free its memory. Unset (the default) or 0 keeps the
    * process running between turns, so what the agent left running in the

@@ -681,6 +681,7 @@ export const responseOutputs: Response[] = [
       { name: 'claude', installed: true },
       { name: 'codex', installed: false },
     ],
+    os: 'macos',
     sampled_at: '2026-12-21T12:00:00Z',
   },
   { type: 'project_order', project_roots: ['/b', '/a'] },
@@ -719,6 +720,13 @@ export const responseOutputs: Response[] = [
   },
   { type: 'push_test_result', result: 'gone', reason: 'Unregistered' },
   { type: 'spawn_result', worktree_id: null, agent_id: 'ag-1', status: 'running' },
+  {
+    type: 'spawn_result',
+    worktree_id: 'wt-1',
+    agent_id: 'ag-1',
+    status: 'running',
+    missing_env: ['DATABASE_URL'],
+  },
   {
     type: 'publish_project_result',
     project_root: '/test',

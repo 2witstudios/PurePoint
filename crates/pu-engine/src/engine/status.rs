@@ -137,6 +137,7 @@ impl Engine {
             started_at: agent.started_at,
             session_id: agent.session_id.clone(),
             prompt: agent.prompt.clone(),
+            command: agent.command.clone(),
             suspended: agent.suspended,
             trigger_seq_index: agent.trigger_seq_index,
             trigger_state: agent.trigger_state,

@@ -2,6 +2,8 @@
 
 PurePoint is configured through `.pu/config.yaml` in your project root. Created by `pu init`.
 
+It can be shared in git, so a clone on another machine works the same way. Your own agent launch settings go in `.pu/config.local.yaml` instead, which stays on your machine (see [Sharing the config](#sharing-the-config)).
+
 ## Default config
 
 ```yaml
@@ -45,6 +47,27 @@ Or per-spawn with `--agent`:
 ```sh
 pu spawn "fix bug" --agent codex
 ```
+
+## Sharing the config
+
+To share `.pu/config.yaml` with your team and your other machines, commit it and ignore everything else in `.pu/`:
+
+```gitignore
+.pu/*
+!.pu/config.yaml
+```
+
+Agent settings (`agents:`: commands, launch args, modes) are personal, so PurePoint saves them in `.pu/config.local.yaml`, and an agent there replaces the one of the same name in `config.yaml`. If you had agent settings in a `config.yaml` that git doesn't track, PurePoint moves them to `config.local.yaml` the first time it opens the project. An `agents:` section in a tracked file stays there and applies to everyone.
+
+## Setting up new worktrees
+
+`setup` is a command that makes a new worktree ready to work in. It runs in your login shell, in the worktree, before any agent starts there, on whichever machine the worktree is made:
+
+```yaml
+setup: bun install
+```
+
+If it fails, or takes more than 10 minutes, the worktree is removed and you see the end of its output. It never runs in your own checkout. Like a package's install script, it runs with your permissions, so read the `config.yaml` of a project you don't trust before you spawn in it.
 
 ## Customizing launch args
 
@@ -158,8 +181,20 @@ envFiles:
 
 Files are loaded in order; later files override earlier ones.
 
+### Variables the project needs
+
+List the variables work in this project needs, by name:
+
+```yaml
+env:
+  - DATABASE_URL
+  - STRIPE_SECRET_KEY
+```
+
+Values never go in this file, and never travel between machines. Set them once on each machine, in the env files of its checkout or in its login environment. When a new worktree's machine lacks one, `pu spawn` names it and carries on.
+
 ## Scope
 
-Configuration is project-level (`.pu/config.yaml`), apart from the machine settings in `~/.pu/agent-settings.yaml` (launch args for all projects, agent status tracking). For other cross-project defaults, use global definitions (templates, agent defs, swarms, triggers in `~/.pu/`).
+Configuration is project-level (`.pu/config.yaml`, with your own agent settings in `.pu/config.local.yaml`), apart from the machine settings in `~/.pu/agent-settings.yaml` (launch args for all projects, agent status tracking). For other cross-project defaults, use global definitions (templates, agent defs, swarms, triggers in `~/.pu/`).
 
 See [Concepts: Scope](concepts.md#scope) for how local and global definitions interact.

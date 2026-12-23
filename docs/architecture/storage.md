@@ -15,7 +15,8 @@ PurePoint uses flat files for all storage:
 | Path | Purpose | Format |
 |------|---------|--------|
 | `manifest-v2.json` | Workspace state (worktrees, agents) | JSON |
-| `config.yaml` | Project configuration (default agent, env files) | YAML |
+| `config.yaml` | Project configuration (default agent, env files, `env`, `setup`); can be shared in git | YAML |
+| `config.local.yaml` | This machine's agent settings for the project, over `config.yaml`'s `agents`; never shared | YAML |
 | `prompts/{agent_id}.md` | Agent prompt files | Markdown |
 | `templates/{name}.md` | Prompt templates with YAML frontmatter | Markdown |
 | `agents/{name}.yaml` | Agent definitions | YAML |

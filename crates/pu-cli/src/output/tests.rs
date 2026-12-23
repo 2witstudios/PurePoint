@@ -16,6 +16,7 @@ fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
         started_at: chrono::Utc::now(),
         session_id: None,
         prompt: None,
+        command: None,
         suspended: false,
         trigger_seq_index: None,
         trigger_state: None,
@@ -118,6 +119,7 @@ fn given_spawn_result_with_worktree_should_not_panic() {
         worktree_id: Some("wt-abc".into()),
         agent_id: "ag-xyz".into(),
         status: AgentStatus::Running,
+        missing_env: vec![],
     };
     print_response(&resp, false).unwrap();
 }
@@ -128,6 +130,7 @@ fn given_spawn_result_without_worktree_should_not_panic() {
         worktree_id: None,
         agent_id: "ag-xyz".into(),
         status: AgentStatus::Running,
+        missing_env: vec![],
     };
     print_response(&resp, false).unwrap();
 }

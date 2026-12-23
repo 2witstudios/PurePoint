@@ -4831,14 +4831,14 @@ pub(crate) fn spawn_contained(
     command.stdin(stdin).stdout(stdout).stderr(stderr);
     // Its own session and process group, like a PTY agent: a run never
     // shares the daemon's, and the sweep refuses any process that does.
-    // SAFETY: setsid(2) is async-signal-safe.
+    // SAFETY: setsid(2) and `lower_priority` are async-signal-safe.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
+                return Err(std::io::Error::last_os_error());
             }
+            crate::os::lower_priority();
+            Ok(())
         });
     }
     Ok((command.spawn()?, ()))

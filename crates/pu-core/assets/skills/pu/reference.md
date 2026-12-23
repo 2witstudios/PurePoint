@@ -88,7 +88,7 @@ pu status --mesh                   # every mesh machine: state, agents, load
 pu status --mesh --json            # ...with each machine's full `stats`
 ```
 
-`pu status --mesh` shows a load column such as `load 2.1/10 · mem 61% · 212 GB free · 3 agents` (plus `on battery`, `building`), or `—` for a machine too old to report it. In `--json`, `stats` holds `cpu_count`, `load_1m` (load average in CPUs; on Windows, CPU busy fraction × cores), `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`, `disk_total_bytes` (the volume holding worktrees), `agents_running`, `heavy_builds_running` (0 or 1), `on_battery` (absent without a battery), `agent_clis` (`[{name, installed}]`) and `sampled_at`. Use it to pick a machine for heavy work, then `pu spawn --at <machine>` (see "Choosing a machine for heavy work" in SKILL.md).
+`pu status --mesh` shows a load column such as `load 2.1/10 · mem 61% · 212 GB free · 3 agents` (plus `on battery`, `building`), or `—` for a machine too old to report it. In `--json`, `stats` holds `cpu_count`, `load_1m` (load average in CPUs; on Windows, CPU busy fraction × cores), `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`, `disk_total_bytes` (the volume holding worktrees), `agents_running`, `heavy_builds_running` (0 or 1), `on_battery` (absent without a battery), `agent_clis` (`[{name, installed}]`), `os` (`macos`, `linux` or `windows`) and `sampled_at`. Run in a project, each machine also has `project_root`: its path there, or `null` when that machine has yet to clone it (absent when it can't say). Use it to pick a machine for heavy work, then `pu spawn --at <machine>` (see "Choosing a machine for heavy work" in SKILL.md).
 
 ### Read agent output
 ```bash
@@ -112,6 +112,15 @@ pu send <agent_id> --keys "C-c"             # interrupt a chat turn or send Ctrl
 ```
 
 Chat accepts only `--keys C-c`. Use `pu read` to see the conversation, `pu wait` to wait for the turn, and `pu status --agent <id>` to see its activity.
+
+### Wait for a command
+```bash
+pu spawn --root --agent terminal --command "cargo test -p api" --json   # prints the agent_id
+pu wait <agent_id> --timeout 1800 --json    # {"state": "exited", "exit_code": 0}
+pu read <agent_id>                          # its output
+```
+
+`pu wait` exits with the command's own exit code. It exits 2 if the terminal was stopped first, 4 if the command ended without a recorded code and 124 on a timeout; `state` in the JSON (`exited`, `stopped`, `uncertain`, `timeout`) tells those from a command that exits with the same number. A terminal without a command has no end to wait for, so `pu wait` refuses it.
 
 ### Kill agents
 ```bash

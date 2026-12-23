@@ -1761,6 +1761,10 @@ pub enum Response {
         worktree_id: Option<String>,
         agent_id: String,
         status: AgentStatus,
+        /// Variables the project's `env` names that the machine doesn't set.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+        missing_env: Vec<String>,
     },
     StatusReport {
         worktrees: Vec<WorktreeEntry>,

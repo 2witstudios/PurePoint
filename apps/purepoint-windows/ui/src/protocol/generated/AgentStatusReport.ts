@@ -21,6 +21,11 @@ export type AgentStatusReport = {
   started_at: string;
   session_id?: string;
   prompt?: string;
+  /**
+   * The command a terminal was started with (`pu spawn --command`), which
+   * the terminal ends with. Absent for a shell, an agent or a chat.
+   */
+  command?: string;
   suspended: boolean;
   trigger_seq_index?: number | null;
   trigger_state?: TriggerState | null;

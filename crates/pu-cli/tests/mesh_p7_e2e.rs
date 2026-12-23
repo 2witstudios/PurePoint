@@ -807,7 +807,34 @@ async fn given_a_hub_mirror_should_start_worktrees_without_the_origin() {
     assert_eq!(worktrees.len(), 1, "{worktrees:?}");
     let path = worktrees[0]["path"].as_str().unwrap();
     assert_eq!(git(Path::new(path), &["rev-parse", "HEAD"]), commit);
-    // Both went through the hub's mirror, each under its own grant.
+    // From inside a worktree it is that worktree's code that goes, not the
+    // main checkout's (MESH-RUN.4).
+    let here = w.a.worktrees(&w.a_root).await[0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let here = Path::new(&here);
+    git(
+        here,
+        &["commit", "-q", "--allow-empty", "-m", "worktree only"],
+    );
+    std::fs::write(here.join("draft.txt"), "x").unwrap();
+    let commit = git(here, &["rev-parse", "HEAD"]);
+    let from_here = spawn("", "bravo", "from-worktree");
+    let spawned = w.a.pu_in(here, &args(&from_here[2..])).await;
+    assert!(spawned.ok, "{spawned:?}");
+    assert!(
+        spawned.stderr.contains("uncommitted changes"),
+        "{spawned:?}"
+    );
+    let worktrees = w.b.worktrees(&w.b_root).await;
+    let started = worktrees
+        .iter()
+        .find(|worktree| worktree["name"] == "from-worktree")
+        .unwrap_or_else(|| panic!("{worktrees:?}"));
+    let path = started["path"].as_str().unwrap();
+    assert_eq!(git(Path::new(path), &["rev-parse", "HEAD"]), commit);
+    // All went through the hub's mirror, each under its own grant.
     let audit = w.a.audit();
     for op in ["mirror_push", "mirror_fetch"] {
         assert!(
@@ -1127,4 +1154,124 @@ async fn given_two_computers_should_report_and_stream_each_others_load() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// alpha may do on bravo what a machine's own sign-in allows (Manage).
+async fn manage_bravo(w: &World) {
+    let ops = pu_core::mesh::policy::presets::ops("manage").unwrap();
+    let granted =
+        w.a.send(json!({"type": "mesh_grant", "grant": {
+            "from": w.a_id, "to": w.b_id, "ops": ops,
+        }}))
+        .await;
+    assert_ne!(granted["type"], "error", "{granted}");
+    policy_reaches_bravo(w).await;
+}
+
+/// MESH-RUN.1: `--at` a machine that has never had the project clones it
+/// there, then starts at this machine's exact commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_machine_without_the_project_should_clone_it_there_and_start() {
+    let w = world().await;
+    manage_bravo(&w).await;
+    let removed =
+        w.b.send(json!({"type": "remove_project", "project_root": w.b_root}))
+            .await;
+    assert_ne!(removed["type"], "error", "{removed}");
+    let there = TempDir::new().unwrap();
+    // Clones go beside the machine's last project.
+    let neighbour = there.path().join("neighbour");
+    std::fs::create_dir(&neighbour).unwrap();
+    git(&neighbour, &["init", "-q", "-b", "main"]);
+    git(
+        &neighbour,
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+    );
+    w.b.send(json!({"type": "init", "project_root": canonical(&neighbour)}))
+        .await;
+    let b_address = w.b.listening().await;
+    w.a.send(json!({"type": "mesh_peer_add", "member": w.b_id, "address": b_address}))
+        .await;
+    let commit = git(Path::new(&w.a_root), &["rev-parse", "HEAD"]);
+    let spawn = |base: Option<&str>, name: &str| {
+        let mut args = vec![
+            "--project",
+            &w.a_root,
+            "spawn",
+            "--at",
+            "bravo",
+            "--agent",
+            "terminal",
+            "--command",
+            "sleep 300",
+            "--json",
+            "--name",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        args.push(name.to_owned());
+        args.extend(
+            base.into_iter()
+                .flat_map(|b| ["--base".to_owned(), b.to_owned()]),
+        );
+        args
+    };
+    let clone = there.path().join("origin");
+
+    let refused =
+        w.a.pu(&args(&spawn(Some("no-such-branch"), "bad-base")))
+            .await;
+    assert!(!refused.ok, "{refused:?}");
+    assert!(!clone.exists(), "a bad base clones nothing: {refused:?}");
+
+    let spawned = w.a.pu(&args(&spawn(None, "first"))).await;
+    assert!(spawned.ok, "{spawned:?}\nbravo's log:\n{}", w.b.log());
+    assert!(spawned.stderr.contains("cloning"), "{spawned:?}");
+    let root = canonical(&clone);
+    assert_eq!(w.b.project_id(&root).await, w.project_id);
+    let worktrees = w.b.worktrees(&root).await;
+    assert_eq!(worktrees.len(), 1, "{worktrees:?}");
+    let path = worktrees[0]["path"].as_str().unwrap();
+    assert_eq!(git(Path::new(path), &["rev-parse", "HEAD"]), commit);
+
+    // Cloned once: the next spawn uses that checkout.
+    let again = w.a.pu(&args(&spawn(None, "second"))).await;
+    assert!(again.ok, "{again:?}");
+    assert!(!again.stderr.contains("cloning"), "{again:?}");
+    assert_eq!(w.b.worktrees(&root).await.len(), 2);
+}
+
+/// A clone that fails says why and leaves the other machine as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_clone_that_fails_should_say_why_and_register_nothing() {
+    let mut w = world().await;
+    manage_bravo(&w).await;
+    w.b.send(json!({"type": "remove_project", "project_root": w.b_root}))
+        .await;
+    let b_address = w.b.listening().await;
+    w.a.send(json!({"type": "mesh_peer_add", "member": w.b_id, "address": b_address}))
+        .await;
+    drop(w.origin.take());
+
+    let refused =
+        w.a.pu(&[
+            "--project",
+            &w.a_root,
+            "spawn",
+            "--at",
+            "bravo",
+            "--agent",
+            "terminal",
+            "--command",
+            "sleep 300",
+        ])
+        .await;
+
+    assert!(!refused.ok, "{refused:?}");
+    assert!(refused.stderr.contains("could not clone"), "{refused:?}");
+    let left =
+        w.b.send(json!({"type": "inventory", "kind": "projects"}))
+            .await;
+    assert_eq!(left["projects"], json!([]), "{left}");
 }

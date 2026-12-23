@@ -123,7 +123,7 @@ pu spawn [prompt] [options]
 | `--no-publish` | With `--at <machine>`: don't put a base commit no remote branch contains into the hub's mirror first |
 | `--json` | Machine-readable output |
 
-With `--at <machine>` the agent runs on that machine, in its own checkout of this project (found by project ID; the project must be registered there), and needs a `spawn` grant there for this project. A new worktree starts at exactly the commit the base names here (`--base`, else the current branch), so the remote run sees what you see; `--base` may also be a full commit ID, the start itself. `--fetch` and `--allow-local-base` don't apply: that machine never starts from a branch tip it fetches by name. That machine uses the commit if it has it, else fetches it from its own copy of the project's remote, then from the hub's mirror. A commit that no remote branch here contains is first put into the hub's mirror, when the mesh has a hub (see [Mesh hub](mesh-hub.md#project-mirror)), so a mesh with no internet still works; `--no-publish` keeps it on this machine. If no source has it, the spawn is refused with `SOURCE_UNAVAILABLE` and nothing is created: push the commit first. It never falls back to a branch tip. Run from inside the checkout, `--at` needs no `--project`. If that machine is a Mac and keeps the project in a folder macOS guards (Desktop, Documents, Downloads, iCloud Drive or a removable volume), the CLI warns that its daemon may need access to it. A spawn whose connection drops, or whose machine is busy or unreachable, is retried once; one still running there is waited for (up to 10 minutes). If it still gets no answer, the CLI prints the flags to repeat it with (`--op-id <id> --base <commit>`): the machine answers a repeat from its record, and starts nothing twice, even if the branch here has moved since. Without `--at`, `pu spawn` runs here; the project's default location (see [`pu projects location`](#projects-location)) is what the apps' location picker starts from.
+With `--at <machine>` the agent runs on that machine, in its own checkout of this project (found by project ID), and needs a `spawn` grant there for this project. If it doesn't have the project yet, it is cloned there first, with that machine's own git sign-in, which needs the Manage grant. A new worktree starts at exactly the commit the base names here (`--base`, else the branch of the worktree you are in, else the main checkout's current branch), so the remote run sees what you see; `--base` may also be a full commit ID, the start itself. `--fetch` and `--allow-local-base` don't apply: that machine never starts from a branch tip it fetches by name. That machine uses the commit if it has it, else fetches it from its own copy of the project's remote, then from the hub's mirror. A commit that no remote branch here contains is first put into the hub's mirror, when the mesh has a hub (see [Mesh hub](mesh-hub.md#project-mirror)), so a mesh with no internet still works; `--no-publish` keeps it on this machine. If no source has it, the spawn is refused with `SOURCE_UNAVAILABLE` and nothing is created: push the commit first. It never falls back to a branch tip. Run from inside the checkout, `--at` needs no `--project`. If that machine is a Mac and keeps the project in a folder macOS guards (Desktop, Documents, Downloads, iCloud Drive or a removable volume), the CLI warns that its daemon may need access to it. A spawn whose connection drops, or whose machine is busy or unreachable, is retried once; one still running there is waited for (up to 10 minutes). If it still gets no answer, the CLI prints the flags to repeat it with (`--op-id <id> --base <commit>`): the machine answers a repeat from its record, and starts nothing twice, even if the branch here has moved since. Without `--at`, `pu spawn` runs here; the project's default location (see [`pu projects location`](#projects-location)) is what the apps' location picker starts from.
 
 ### Examples
 
@@ -187,7 +187,9 @@ pu status --mesh [--timeout <1-30>] [--json]
 ```
 
 Each row shows the machine's state (`self`, `ok`, `unreachable`, `timeout`,
-`not_granted`, …), its agent count, protocol, load and member ID. The load
+`not_granted`, …), its operating system, agent count, protocol, load and member
+ID. Run in a project with a git remote, it also shows whether each machine has it
+(`cloned` or `not cloned`; `pu spawn --at` clones it when needed). The load
 column reads `load 2.1/10 · mem 61% · 212 GB free · 3 agents`, adding
 `on battery` and `building` (a heavy build holds its lock) when they apply. A
 machine whose daemon is too old to report its load shows `—`. Each machine
@@ -198,8 +200,10 @@ deadline (3 s by default).
 `load_1m`, `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`,
 `disk_total_bytes` (the volume holding worktrees), `agents_running`,
 `heavy_builds_running`, `on_battery` (absent without a battery),
-`agent_clis` (`[{name, installed}]`) and `sampled_at`. A machine that didn't
-report has no `stats`. Agents read this to choose where to run heavy work,
+`agent_clis` (`[{name, installed}]`), `os` (`macos`, `linux` or `windows`) and
+`sampled_at`. A machine that didn't report has no `stats`. In a project, each
+machine also has `project_root`: the project's path there, or `null` when it is
+not cloned (absent when the machine can't say). Agents read this to choose where to run heavy work,
 then `pu spawn --at <machine>`; see the `pu` skill.
 
 ## bench
@@ -292,6 +296,25 @@ pu send <agent_id> [text] [--request-id <id>] [--queue | --steer] [--no-enter] [
 Chat sends with `--json` print a durable receipt. Use `pu wait <agent_id> --request-id <id> --json` or `pu wait <agent_id> --turn <turn_id> --json` to follow that submission through the queue and check its outcome.
 
 For Claude agents running in a terminal, delivery is confirmed against the agent’s screen: `pu send` (and the prompt given to `pu spawn`) returns success only once the complete text was submitted as one turn. If the input box never appears, the text does not fully arrive, or it is not submitted, the command fails with a non-zero exit and a `DELIVERY_FAILED` / `PROMPT_DELIVERY_FAILED` error. If Enter cleared the input box but the submitted turn was not seen on screen, `pu send` fails with `DELIVERY_UNCONFIRMED` instead: the prompt was probably submitted, so check the agent before sending it again. If the input box could not be read at all after Enter (the agent was redrawing), or it ended up empty while someone else was typing into the agent, it fails with `DELIVERY_UNKNOWN`: the prompt may have been submitted or may still be in the input box, so check the agent before doing anything else. No follow-up "nudge" (an empty `pu send`) is needed; sending one can submit a duplicate.
+
+## wait
+
+Wait for a chat's turn, or for the command a terminal was started with.
+
+```sh
+pu wait <agent_id> [--request-id <id> | --turn <id>] [--timeout <seconds>] [--json]
+```
+
+For a chat, the exit code says how the turn ended: see [Chat agents](chat-agents.md). For a terminal started with `pu spawn --command`, it is the command's own exit code, or:
+
+| `state` with `--json` | Exit code | Meaning |
+|---|---|---|
+| `exited` | the command's | The command ended; `exit_code` has its code |
+| `stopped` | 2 | The terminal was killed or suspended first |
+| `uncertain` | 4 | The command ended, but no exit code was recorded |
+| `timeout` | 124 | The command is still running |
+
+A command can itself exit with 2, 4 or 124, so scripts that need to tell them apart should read `state`. A terminal without a command has no end to wait for, so `pu wait` refuses it. `--request-id` and `--turn` are for chats only.
 
 ## health
 

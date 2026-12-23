@@ -748,6 +748,7 @@ fn given_spawn_result_should_round_trip() {
         worktree_id: Some("wt-abc".into()),
         agent_id: "ag-xyz".into(),
         status: crate::types::AgentStatus::Running,
+        missing_env: vec![],
     };
     let json = serde_json::to_string(&resp).unwrap();
     let parsed: Response = serde_json::from_str(&json).unwrap();
@@ -3188,6 +3189,7 @@ fn machine_stats_sample(on_battery: Option<bool>) -> MachineStats {
                 installed: false,
             },
         ],
+        os: Some("macos".into()),
         sampled_at: "2026-12-21T12:00:00Z".parse().unwrap(),
     }
 }

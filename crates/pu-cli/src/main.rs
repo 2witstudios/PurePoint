@@ -268,8 +268,10 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Wait for a chat turn or receipt. Exit code: 0 finished, 1 failed,
-    /// 2 stopped or withdrawn, 3 waiting on you, 4 uncertain, 124 timed out
+    /// Wait for a chat turn or receipt, or for the command a terminal was
+    /// started with. Exit code for a chat: 0 finished, 1 failed, 2 stopped or
+    /// withdrawn, 3 waiting on you, 4 uncertain, 124 timed out. For a terminal:
+    /// the command's own, or 2, 4 or 124 as above (`--json` tells them apart)
     Wait {
         agent_id: String,
         /// Follow the submission with this client request ID
@@ -1360,9 +1362,7 @@ async fn async_main() {
             json,
         } => {
             let outcome = match (request_id, turn) {
-                (None, None) => {
-                    commands::conversation::wait(&socket, &agent_id, timeout, json).await
-                }
+                (None, None) => commands::wait::run(&socket, &agent_id, timeout, json).await,
                 (request_id, turn_id) => {
                     commands::conversation::wait_delivery(
                         &socket, &agent_id, request_id, turn_id, timeout, json,

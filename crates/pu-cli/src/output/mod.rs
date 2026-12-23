@@ -298,6 +298,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
             worktree_id,
             agent_id,
             status,
+            ..
         } => {
             agents::print_spawn_result(worktree_id, agent_id, *status);
         }

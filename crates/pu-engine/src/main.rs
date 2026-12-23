@@ -263,6 +263,8 @@ async fn daemon_run() {
     if let Some(dir) = global_dir.filter(|dir| socket.parent() == Some(dir.as_path())) {
         server.engine().start_point_guard_removal(dir.clone());
         server.engine().start_ssh_removal(dir);
+        #[cfg(target_os = "linux")]
+        pu_engine::service_unit::start_update();
     }
     // After the SSH removal: its first look pushes the questions still open,
     // and a device registered over SSH must not get them.

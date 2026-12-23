@@ -37,17 +37,36 @@ pub const DELIVERY_TIMEOUT: Duration = Duration::from_secs(180);
 /// Longest a connect may take before the request counts as failed.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How many worktree setups a swarm is given time for. They run one after
+/// another, and only the daemon knows how many worktrees it makes; one that
+/// stops answers at once, by closing the connection.
+const SWARM_SETUPS: u32 = 12;
+
+/// How many new worktrees `request` may make, each with a setup command to
+/// finish before the daemon answers.
+fn setups(request: &Request) -> u32 {
+    match request {
+        Request::Spawn { root, worktree, .. } if !root && worktree.is_none() => 1,
+        Request::CreateWorktree { .. } => 1,
+        Request::RunSwarm { .. } => SWARM_SETUPS,
+        _ => 0,
+    }
+}
+
 /// The timeout `pu` applies to `request`.
 pub fn timeout_for(request: &Request) -> Duration {
-    match request {
-        Request::SpawnMachineHome { launch, .. } => timeout_for(launch),
-        Request::Input { submit: true, .. } => DELIVERY_TIMEOUT,
-        // Plan mode prefixes its own instructions, so even a blank prompt is delivered.
-        Request::Spawn {
-            prompt, plan_mode, ..
-        } if *plan_mode || !prompt.trim().is_empty() => DELIVERY_TIMEOUT,
-        _ => REQUEST_TIMEOUT,
-    }
+    let setup = pu_core::config::SETUP_TIMEOUT * setups(request);
+    setup
+        + match request {
+            Request::SpawnMachineHome { launch, .. } => timeout_for(launch),
+            Request::Input { submit: true, .. } => DELIVERY_TIMEOUT,
+            // Plan mode prefixes its own instructions, so even a blank prompt is delivered.
+            Request::Spawn {
+                prompt, plan_mode, ..
+            } if *plan_mode || !prompt.trim().is_empty() => DELIVERY_TIMEOUT,
+            Request::NestedWorktree { request, .. } => return timeout_for(request),
+            _ => REQUEST_TIMEOUT,
+        }
 }
 
 /// The read half of a daemon connection.

@@ -309,6 +309,138 @@ fn apply_global_agent_settings(config: &mut Config, settings: &GlobalAgentSettin
     }
 }
 
+/// The longest a project's `setup` command may take in a new worktree.
+/// Clients wait longer than this for a launch that creates one.
+pub const SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// This machine's own agent settings for a project, in
+/// `.pu/config.local.yaml`. An agent named here replaces the one the shared
+/// `config.yaml` defines, so a project can keep that file in git.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct LocalConfig {
+    #[serde(default)]
+    agents: indexmap::IndexMap<String, AgentConfig>,
+}
+
+fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, PuError> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(Some(serde_yaml_ng::from_str(&content)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(PuError::Io(e)),
+    }
+}
+
+/// Temp file, fsync, rename: a plain truncating write can leave a torn file
+/// that fails every later load.
+fn write_atomically(path: &Path, content: &str) -> Result<(), PuError> {
+    let tmp_path = path.with_extension("yaml.tmp");
+    let mut tmp = std::fs::File::create(&tmp_path)?;
+    std::io::Write::write_all(&mut tmp, content.as_bytes())?;
+    tmp.sync_all()?;
+    crate::fs_retry::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// Held across a read-modify-write of a project's settings, so overlapping
+/// updates (the daemon serves each request on its own blocking thread) can't
+/// lose or interleave writes. The lock file is left in place: unlinking it on
+/// release would let a waiter and a new caller lock different inodes.
+fn lock_config(project_root: &Path) -> Result<std::fs::File, PuError> {
+    let lock = std::fs::File::create(paths::config_path(project_root).with_extension("yaml.lock"))?;
+    fs4::FileExt::lock(&lock)?;
+    Ok(lock)
+}
+
+/// Move the agents of a `config.yaml` that isn't shared yet into this
+/// machine's `config.local.yaml`, once, so the file can go into git without
+/// anyone's launch settings. Whether anything moved.
+pub fn move_agents_to_local_config(project_root: &Path) -> Result<bool, PuError> {
+    let (shared, local) = (
+        paths::config_path(project_root),
+        paths::local_config_path(project_root),
+    );
+    if local.exists() || !shared.exists() {
+        return Ok(false);
+    }
+    let _lock = lock_config(project_root)?;
+    if local.exists() {
+        return Ok(false);
+    }
+    let content = std::fs::read_to_string(&shared)?;
+    let agents = serde_yaml_ng::from_str::<LocalConfig>(&content)?;
+    if agents.agents.is_empty() {
+        return Ok(false);
+    }
+    // The copy first: stopped in between, both files say the same.
+    write_atomically(&local, &serde_yaml_ng::to_string(&agents)?)?;
+    let rest = without_agents(&content).and_then(|rest| write_atomically(&shared, &rest));
+    if rest.is_err() {
+        // As it was, so the next opening tries again.
+        let _ = std::fs::remove_file(&local);
+    }
+    rest.map(|()| true)
+}
+
+/// `content` less its top-level `agents`, with the rest as written, comments
+/// included, where the section can be cut out as text.
+fn without_agents(content: &str) -> Result<String, PuError> {
+    let mut wanted: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(content)?;
+    wanted.shift_remove("agents");
+    let mut inside = false;
+    let kept: String = content
+        .split_inclusive('\n')
+        .filter(|line| {
+            // A comment at the margin belongs to the file, not to an agent.
+            if line.starts_with('#') {
+                return true;
+            }
+            if line.starts_with("agents:") {
+                inside = true;
+            } else if line.starts_with(|c: char| !c.is_whitespace()) {
+                inside = false;
+            }
+            !inside
+        })
+        .collect();
+    match serde_yaml_ng::from_str::<serde_yaml_ng::Mapping>(&kept) {
+        Ok(cut) if cut == wanted => Ok(kept),
+        _ if wanted.is_empty() => Ok(String::from("{}\n")),
+        _ => Ok(serde_yaml_ng::to_string(&wanted)?),
+    }
+}
+
+/// The names in `env` that neither `known` nor an env file of the project's
+/// checkout on this machine gives a value.
+pub fn missing_env(
+    config: &Config,
+    project_root: &Path,
+    known: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    if config.env.is_empty() {
+        return Vec::new();
+    }
+    let files: Vec<String> = config
+        .env_files
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(project_root.join(file)).ok())
+        .collect();
+    let in_files = |name: &str| {
+        files.iter().flat_map(|file| file.lines()).any(|line| {
+            let line = line.trim();
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            line.split_once('=').is_some_and(|(key, value)| {
+                key.trim() == name && !value.trim().trim_matches(['"', '\'']).is_empty()
+            })
+        })
+    };
+    config
+        .env
+        .iter()
+        .filter(|name| !known(name) && !in_files(name))
+        .cloned()
+        .collect()
+}
+
 pub fn load_config(project_root: &Path) -> Config {
     load_config_result(project_root).unwrap_or_default()
 }
@@ -325,23 +457,27 @@ pub fn load_config_strict(project_root: &Path) -> Result<Config, PuError> {
     load_config_result(project_root)
 }
 
+/// The agents `config.yaml` itself names.
+fn shared_agents(project_root: &Path) -> Result<indexmap::IndexMap<String, AgentConfig>, PuError> {
+    let shared: Option<LocalConfig> = read_yaml(&paths::config_path(project_root))?;
+    Ok(shared.unwrap_or_default().agents)
+}
+
 fn load_config_result(project_root: &Path) -> Result<Config, PuError> {
-    let path = paths::config_path(project_root);
-    let mut config = match std::fs::read_to_string(&path) {
-        Ok(content) => {
-            let mut config: Config = serde_yaml_ng::from_str(&content)?;
-            for agent in config.agents.values_mut() {
-                agent.project_command = non_blank(&std::mem::take(&mut agent.command));
-            }
-            // Fill in any agents missing from file with code defaults
-            for (name, agent) in crate::types::default_agents() {
-                config.agents.entry(name).or_insert(agent);
-            }
-            Ok(config)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(PuError::Io(e)),
-    }?;
+    let shared: Option<Config> = read_yaml(&paths::config_path(project_root))?;
+    let local: Option<LocalConfig> = read_yaml(&paths::local_config_path(project_root))?;
+    let mut config = shared.unwrap_or_default();
+    // Only those the file names: the built-in ones it leaves out aren't the
+    // project's, and take this machine's command.
+    config.agents = shared_agents(project_root)?;
+    config.agents.extend(local.unwrap_or_default().agents);
+    for agent in config.agents.values_mut() {
+        agent.project_command = non_blank(&std::mem::take(&mut agent.command));
+    }
+    // Fill in any agents missing from both files with code defaults
+    for (name, agent) in crate::types::default_agents() {
+        config.agents.entry(name).or_insert(agent);
+    }
     apply_global_agent_settings(&mut config, &load_global_agent_settings()?);
     Ok(config)
 }
@@ -361,62 +497,45 @@ pub struct AgentConfigUpdate {
     pub remove: bool,
 }
 
-/// Update one agent's command and launch args in the project config.
-/// Loads existing config, modifies the named agent, writes back to YAML.
-/// Returns the updated (merged) config.
+/// Update one agent's command and launch args in this machine's settings for
+/// the project (`config.local.yaml`), starting from the shared definition when
+/// it has one. Returns the updated (merged) config.
 pub fn update_agent_config(
     project_root: &Path,
     agent_name: &str,
     update: AgentConfigUpdate,
 ) -> Result<Config, PuError> {
     check_agent_name(agent_name)?;
-    let path = paths::config_path(project_root);
-
-    // Hold an exclusive lock across the read-modify-write so overlapping updates
-    // (the daemon serves each request on its own blocking thread) can't lose or
-    // interleave writes. The lock file is left in place: unlinking it on release
-    // would let a waiter and a new caller lock different inodes.
-    use fs4::FileExt;
-    let lock_file = std::fs::File::create(path.with_extension("yaml.lock"))?;
-    FileExt::lock(&lock_file)?;
-
-    // Load raw config from file (without merging code defaults)
-    let mut raw_config: Config = match std::fs::read_to_string(&path) {
-        Ok(content) => serde_yaml_ng::from_str(&content)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config {
-            default_agent: "claude".into(),
-            agents: indexmap::IndexMap::new(),
-            env_files: vec![".env".into(), ".env.local".into()],
-            chat_idle_stop_minutes: None,
-            worktrees: None,
-        },
-        Err(e) => return Err(PuError::Io(e)),
-    };
+    let lock = lock_config(project_root)?;
+    let path = paths::local_config_path(project_root);
+    // Neither file is merged with code defaults here.
+    let mut shared = shared_agents(project_root)?;
+    let mut local: LocalConfig = read_yaml(&path)?.unwrap_or_default();
 
     if update.remove {
-        raw_config.agents.shift_remove(agent_name);
+        local.agents.shift_remove(agent_name);
+        if shared.contains_key(agent_name) {
+            return Err(PuError::InvalidArgument(format!(
+                "{agent_name} is set in this project's .pu/config.yaml, which may be shared: remove it there"
+            )));
+        }
     } else {
         // Only what the user sets is written: an unset command stays inherited.
-        let agent = raw_config
+        let agent = local
             .agents
             .entry(agent_name.to_string())
-            .or_insert_with(|| AgentConfig::named(agent_name));
+            .or_insert_with(|| {
+                shared
+                    .shift_remove(agent_name)
+                    .unwrap_or_else(|| AgentConfig::named(agent_name))
+            });
         if let Some(command) = update.command {
             agent.command = non_blank(&command).unwrap_or_default();
         }
         agent.launch_args = update.launch_args;
     }
-
-    // Write back to YAML atomically: temp file, fsync, rename. A plain truncating
-    // write can leave a torn file (e.g. a duplicated `envFiles:` tail) that fails
-    // every later load.
-    let yaml = serde_yaml_ng::to_string(&raw_config)?;
-    let tmp_path = path.with_extension("yaml.tmp");
-    let mut tmp = std::fs::File::create(&tmp_path)?;
-    std::io::Write::write_all(&mut tmp, yaml.as_bytes())?;
-    tmp.sync_all()?;
-    crate::fs_retry::rename(&tmp_path, &path)?;
-    drop(lock_file);
+    write_atomically(&path, &serde_yaml_ng::to_string(&local)?)?;
+    drop(lock);
 
     // Return fully merged config (with code defaults filled in)
     load_config_strict(project_root)
@@ -431,31 +550,24 @@ envFiles:
   - .env
   - .env.local
 
-# Agent launch configuration — uncomment and customize as needed.
-# Agents launch with their bare command (claude, codex, opencode) and no
-# permission or auto-approve flags unless you add them here. launchArgs is one
-# free-form string, split like a shell command line (quotes are respected).
+# Runs in every new worktree before anything starts there:
+# setup: bun install
 #
-# To set your own default for every project on this machine instead, put it in
-# ~/.pu/agent-settings.yaml:
-#   commands:
-#     claude: "claude"
+# Variables this project needs. Each machine sets its own values, in the env
+# files above:
+# env:
+#   - DATABASE_URL
+#
+# Your own agent settings for this project (command, launchArgs) belong in
+# .pu/config.local.yaml, which stays on this machine:
+#   agents:
+#     claude:
+#       name: claude
+#       command: claude
+#       launchArgs: "--model opus"
+# For every project on this machine, use ~/.pu/agent-settings.yaml:
 #   launchArgs:
 #     claude: "--dangerously-skip-permissions"
-# A project command or launchArgs (even "") takes precedence over the machine default.
-# agents:
-#   claude:
-#     name: claude
-#     command: claude
-#     launchArgs: "--model opus --append-system-prompt 'Be terse.'"
-#   codex:
-#     name: codex
-#     command: codex
-#     launchArgs: "--sandbox workspace-write --ask-for-approval on-request"
-#   opencode:
-#     name: opencode
-#     command: opencode
-#     launchArgs: "--auto"
 "#;
     use std::io::Write;
     match std::fs::OpenOptions::new()
@@ -661,8 +773,8 @@ envFiles: [".env"]
         );
         // Comments should document key flags for discoverability
         assert!(content.contains("--dangerously-skip-permissions"));
-        assert!(content.contains("--ask-for-approval"));
         assert!(content.contains("agent-settings.yaml"));
+        assert!(content.contains("config.local.yaml"));
         assert!(content.contains("--model"));
         assert!(!content.contains("# Default: ["));
     }
@@ -925,7 +1037,7 @@ agents:
         };
         // when — only args are set, the command stays inherited
         update_agent_config(root, "claude", update(None, false)).unwrap();
-        let written = std::fs::read_to_string(paths::config_path(root)).unwrap();
+        let written = std::fs::read_to_string(paths::local_config_path(root)).unwrap();
         assert!(!written.contains("command:"), "{written}");
         // when — a command is set
         let config = update_agent_config(root, "aider", update(Some(" aider "), false)).unwrap();
@@ -1101,11 +1213,101 @@ agents:
         )
         .unwrap();
 
-        let written = std::fs::read_to_string(crate::paths::config_path(root)).unwrap();
+        let written = std::fs::read_to_string(crate::paths::local_config_path(root)).unwrap();
         assert!(
             written.contains("launchArgs: --append-system-prompt 'be terse'"),
             "{written}"
         );
+    }
+
+    fn project(shared: &str) -> TempDir {
+        let project = TempDir::new().unwrap();
+        std::fs::create_dir_all(paths::pu_dir(project.path())).unwrap();
+        std::fs::write(paths::config_path(project.path()), shared).unwrap();
+        project
+    }
+
+    /// MESH-RUN.7: the shared file is the project's, so nobody's launch
+    /// settings are written to it.
+    #[test]
+    fn given_a_shared_agent_a_personal_change_should_leave_the_shared_file_alone() {
+        let _home = TestHome::new();
+        let shared = "defaultAgent: claude\nagents:\n  claude:\n    name: claude\n    command: claude-wrapper\n    mode: terminal\n";
+        let project = project(shared);
+        let root = project.path();
+
+        let config = update_agent_config(root, "claude", args(Some(vec!["--yes".into()]))).unwrap();
+
+        assert_eq!(resolved(&config, "claude"), ["--yes"]);
+        assert_eq!(config.agents["claude"].command, "claude-wrapper");
+        assert_eq!(
+            config.agents["claude"].mode,
+            Some(crate::types::AgentMode::Terminal)
+        );
+        assert_eq!(
+            std::fs::read_to_string(paths::config_path(root)).unwrap(),
+            shared
+        );
+    }
+
+    #[test]
+    fn given_an_unshared_config_should_move_its_agents_once_and_keep_the_rest_as_written() {
+        let _home = TestHome::new();
+        let project = project(
+            "# Ours\ndefaultAgent: codex\nagents:\n  claude:\n    name: claude\n    launchArgs:\n    - --yes\n# env files\nenvFiles:\n- .env\nsetup: make deps\n",
+        );
+        let root = project.path();
+        let before = load_config_strict(root).unwrap();
+
+        assert!(move_agents_to_local_config(root).unwrap());
+
+        let shared = std::fs::read_to_string(paths::config_path(root)).unwrap();
+        assert!(
+            shared.starts_with("# Ours\ndefaultAgent: codex\n"),
+            "{shared}"
+        );
+        assert!(
+            shared.ends_with("# env files\nenvFiles:\n- .env\nsetup: make deps\n"),
+            "{shared}"
+        );
+        assert!(!shared.contains("--yes"), "{shared}");
+        let after = load_config_strict(root).unwrap();
+        assert_eq!(resolved(&after, "claude"), ["--yes"]);
+        assert_eq!(after.default_agent, before.default_agent);
+        assert_eq!(after.setup.as_deref(), Some("make deps"));
+        // Agents the project never named still take this machine's command.
+        assert_eq!(after.agents["codex"].project_command, None);
+        // Agents shared on purpose afterwards stay shared, and removing one
+        // here says so rather than doing nothing.
+        std::fs::write(
+            paths::config_path(root),
+            "agents:\n  aider:\n    name: aider\n",
+        )
+        .unwrap();
+        assert!(!move_agents_to_local_config(root).unwrap());
+        let remove = AgentConfigUpdate {
+            command: None,
+            launch_args: None,
+            remove: true,
+        };
+        let refused = update_agent_config(root, "aider", remove).unwrap_err();
+        assert!(refused.to_string().contains("config.yaml"), "{refused}");
+    }
+
+    #[test]
+    fn given_needed_variables_should_name_the_ones_with_no_value_here() {
+        let _home = TestHome::new();
+        let project = project("env: [IN_FILE, EXPORTED, IN_LOGIN, EMPTY, ABSENT]\n");
+        std::fs::write(
+            project.path().join(".env"),
+            "IN_FILE=1\nexport EXPORTED=2\nEMPTY=\"\"\n#ABSENT=3\n",
+        )
+        .unwrap();
+        let config = load_config_strict(project.path()).unwrap();
+
+        let missing = missing_env(&config, project.path(), |name| name == "IN_LOGIN");
+
+        assert_eq!(missing, ["EMPTY", "ABSENT"]);
     }
 
     #[test]
@@ -1174,7 +1376,8 @@ agents:
         )
         .unwrap();
 
-        assert!(crate::paths::config_path(root).exists());
+        assert!(crate::paths::local_config_path(root).exists());
+        assert!(!crate::paths::config_path(root).exists());
         assert_eq!(
             config.agents["claude"].launch_args,
             Some(vec!["--permission-mode".to_string(), "plan".to_string()])

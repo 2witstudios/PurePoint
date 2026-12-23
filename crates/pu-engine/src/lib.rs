@@ -48,6 +48,7 @@ pub(crate) mod test_helpers;
 pub mod test_isolation;
 
 pub(crate) mod push;
+pub mod service_unit;
 pub mod signals;
 
 #[cfg(windows)]

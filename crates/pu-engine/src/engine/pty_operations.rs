@@ -934,6 +934,7 @@ mod tests {
                     rows: 40,
                     cgroup_procs: None,
                     disclaim: false,
+                    low_priority: false,
                 })
                 .await
                 .unwrap();
@@ -1109,6 +1110,7 @@ mod tests {
                 rows: 40,
                 cgroup_procs: None,
                 disclaim: false,
+                low_priority: false,
             })
             .await
             .unwrap();

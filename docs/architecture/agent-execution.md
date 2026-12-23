@@ -32,6 +32,7 @@ Different agent types may need different context formats and injection methods. 
 
 ## Design Directions
 
+- Agents, the commands they run (`--command`) and a project's `setup` run at lower priority (nice 10; below normal on Windows), and so does all they start, so a build gives way to the person's apps and the daemon. A shell opened for a person keeps the normal priority (MESH-RUN.9)
 - Support for multiple agent types (configurable via `.pu/config.yaml` — `AgentConfig` with command, prompt_flag, interactive flag)
 - Agent output capture for streaming and log retrieval (1MB circular buffer per agent)
 - Process exit detection via waitpid; turn outcome requires authoritative native observation

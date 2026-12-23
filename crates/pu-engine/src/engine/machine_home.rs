@@ -87,6 +87,11 @@ impl Engine {
         Some(Path::new(&home.scope).join(".pu/workspaces.json"))
     }
 
+    /// The machine Home's scope, once it has been opened.
+    pub(super) fn machine_home_scope(&self) -> Option<String> {
+        self.machine_home.get().map(|home| home.scope.clone())
+    }
+
     pub(super) fn is_machine_home(&self, scope: &str) -> bool {
         self.machine_home
             .get()

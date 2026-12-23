@@ -171,7 +171,16 @@ export type Response =
       reason: string;
       local_tip: string | null;
     }
-  | { type: 'spawn_result'; worktree_id: string | null; agent_id: string; status: AgentStatus }
+  | {
+      type: 'spawn_result';
+      worktree_id: string | null;
+      agent_id: string;
+      status: AgentStatus;
+      /**
+       * Variables the project's `env` names that the machine doesn't set.
+       */
+      missing_env?: Array<string>;
+    }
   | { type: 'status_report'; worktrees: Array<WorktreeEntry>; agents: Array<AgentStatusReport> }
   | ({ type: 'agent_status' } & AgentStatusReport)
   | {

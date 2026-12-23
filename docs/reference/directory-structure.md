@@ -9,7 +9,8 @@ Created by `pu init` in your project root.
 ```
 .pu/
 ├── manifest.json          # Workspace state (source of truth)
-├── config.yaml            # Project configuration
+├── config.yaml            # Project configuration, can be shared in git
+├── config.local.yaml      # This machine's agent settings, not shared
 ├── agent-context/         # Written by the daemon for every agent launch
 │   └── {agent-id}.md      # Workspace context note (path in PU_AGENT_CONTEXT)
 ├── workspaces.json        # Workspaces, panes and tabs (with who opened each), saved by the app
@@ -31,6 +32,7 @@ Created by `pu init` in your project root.
 |---|---|---|---|
 | `manifest.json` | JSON | Daemon | No (daemon-managed) |
 | `config.yaml` | YAML | User / `pu init` | Yes |
+| `config.local.yaml` | YAML | User / PurePoint's settings | Yes |
 | `agent-context/` | Markdown | Daemon | No (rewritten at each launch) |
 | `workspaces.json` | JSON | PurePoint app | No (app-managed) |
 

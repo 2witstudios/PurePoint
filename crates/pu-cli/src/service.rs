@@ -142,6 +142,9 @@ fn systemd_quote(value: &str) -> String {
 
 /// `KillMode=mixed`: stop sends SIGTERM to the daemon alone, so it suspends its
 /// agents resumably; anything still alive after the timeout is SIGKILLed.
+/// `OOMPolicy=continue`: a process the kernel kills for memory is lost alone,
+/// not with the daemon and every agent (systemd's default). The daemon adds it
+/// to services installed before (`pu_engine::service_unit`).
 /// `Restart=on-failure`: `pu daemon stop` (exit 0) stays stopped, crashes don't.
 pub fn systemd_unit(engine: &Path, socket: &Path, path_env: &str) -> String {
     format!(
@@ -157,6 +160,7 @@ Environment={path}
 Restart=on-failure
 RestartSec=2
 KillMode=mixed
+OOMPolicy=continue
 TimeoutStopSec=15
 
 [Install]
@@ -1089,6 +1093,7 @@ mod tests {
         );
         assert!(unit.contains("Restart=on-failure\n"));
         assert!(unit.contains("KillMode=mixed\n"));
+        assert!(unit.contains("OOMPolicy=continue\n"));
         assert!(unit.contains("WantedBy=default.target\n"));
     }
 

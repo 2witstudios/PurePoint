@@ -49,7 +49,7 @@ Key behaviors:
 | `pu read <agent_id>` | `--limit <n>` (default 50), `--since <cursor>`, `--session <exact-id>`, `--json` | Read exact native conversation or labeled terminal text |
 | `pu read <agent_id> --follow` | `--limit <n>`, `--json` | Chat agents: print the conversation, then each item as it finishes |
 | `pu chat <agent_id>` | `--json` | Chat agents: the conversation and anything it is waiting on |
-| `pu wait <agent_id>` | `--request-id <id>` or `--turn <id>`, `--timeout <s>`, `--json` | Wait for a chat turn or exact receipt. Exit 0 finished, 1 failed, 2 stopped or withdrawn, 3 waiting on you, 4 uncertain, 124 timed out |
+| `pu wait <agent_id>` | `--request-id <id>` or `--turn <id>`, `--timeout <s>`, `--json` | Wait for a chat turn or exact receipt. Exit 0 finished, 1 failed, 2 stopped or withdrawn, 3 waiting on you, 4 uncertain, 124 timed out. For a terminal started with `--command`, wait for the command and exit with its code |
 | `pu doctor` | `--json` | Each configured agent: installed, version, signed in, usable as a chat. Runs only quick, passive commands, and none set by the project's config (those are only looked up on `PATH`) |
 | `pu stop <agent_id>` | `--json` | Chat agents: stop the running turn, keeping the agent |
 | `pu approve <agent_id>` | `--request <id>`, `--session`, `--always`, `--option <id>`, `--json` | Chat agents: allow a pending approval |

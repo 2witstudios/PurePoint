@@ -246,7 +246,7 @@ impl Engine {
             Ok(fetched) => fetched,
             Err(error) => return error,
         };
-        let _activity = self.lock_project(project_root).await;
+        let activity = self.lock_project(project_root).await;
         if let Some(error) = self.project_removed(project_root) {
             return error;
         }
@@ -330,20 +330,18 @@ impl Engine {
             };
         }
 
-        // Install git hooks for trigger gate enforcement
-        if let Err(e) = git::install_hooks(&wt_path, root_path).await {
-            tracing::warn!("failed to install git hooks in worktree: {e}");
-        }
-
-        // Copy env files into new worktree
-        for env_file in &cfg.env_files {
-            let src = root_path.join(env_file);
-            let dst = wt_path.join(env_file);
-            match tokio::fs::copy(&src, &dst).await {
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !src.exists() => {}
-                Err(e) => tracing::warn!("failed to copy {env_file} to worktree: {e}"),
-            }
+        self.furnish_worktree(root_path, &wt_path, &cfg).await;
+        // Setup can take minutes, and the project lock would hold up its
+        // removal and every other new worktree.
+        drop(activity);
+        let ready = self.set_up_worktree(&wt_path, &cfg).await;
+        let _activity = self.lock_project(project_root).await;
+        let removed = self.project_removed(project_root);
+        if let Some(error) = ready.err().or(removed) {
+            let removed = self
+                .rollback_worktree(root_path, Some(&wt_id), Some(&rollback_branch))
+                .await;
+            return Self::after_rollback(error, removed, &wt_path);
         }
 
         // Write manifest entry (worktree only, no agents)
@@ -597,7 +595,8 @@ impl Engine {
         root_path: &Path,
         worktree_id: Option<&str>,
         branch: Option<&str>,
-    ) {
+    ) -> bool {
+        let mut removed = true;
         let _git = self.lock_worktree_git(root_path).await;
         if let Some(wt_id) = worktree_id {
             match WorktreeLayout::for_project(root_path) {
@@ -605,14 +604,19 @@ impl Engine {
                     let wt_path = layout.new_path(wt_id);
                     if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
                         tracing::warn!("rollback: failed to remove worktree directory: {e}");
+                        removed = !wt_path.exists();
                     }
                 }
-                Err(e) => tracing::warn!("rollback: no worktree layout: {e}"),
+                Err(e) => {
+                    tracing::warn!("rollback: no worktree layout: {e}");
+                    removed = false;
+                }
             }
         }
         if let Some(b) = branch {
             git::delete_local_branch(root_path, b).await.ok();
         }
+        removed
     }
 }
 

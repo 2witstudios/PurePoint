@@ -7,6 +7,35 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// Niceness of agents and the commands they run: `nice`'s own default step,
+/// so a build they start gives way to the person's apps and to the daemon.
+#[cfg(unix)]
+const AGENT_NICE: libc::c_int = 10;
+
+/// Make this process, and all it starts, give way to the rest of the
+/// machine. For a child between fork and exec. Best effort: a process that
+/// already gives way more keeps its own priority.
+///
+/// # Safety
+/// Calls only async-signal-safe functions, so it is sound after fork.
+#[cfg(unix)]
+pub(crate) unsafe fn lower_priority() {
+    // SAFETY: plain system calls on constant arguments.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS as _, 0, AGENT_NICE);
+        // Linux may give each session its own scheduling group, within which
+        // niceness means nothing to other sessions: the group has its own.
+        #[cfg(target_os = "linux")]
+        {
+            let fd = libc::open(c"/proc/self/autogroup".as_ptr(), libc::O_WRONLY);
+            if fd >= 0 {
+                libc::write(fd, b"10".as_ptr().cast(), 2);
+                libc::close(fd);
+            }
+        }
+    }
+}
+
 /// The user's login shell: `$SHELL`, then the passwd entry, then `/bin/sh`.
 /// Never a shell that might not be installed (e.g. zsh on a Linux server).
 #[cfg(unix)]
