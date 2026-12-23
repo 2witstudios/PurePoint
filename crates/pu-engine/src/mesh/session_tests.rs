@@ -86,6 +86,7 @@ async fn over_memory_to(
         hello,
         b_guard,
         Duration::from_secs(5),
+        b.engine.mesh_budget().member(&a.member_id),
     )
     .await;
     (outbound, served)
@@ -127,7 +128,7 @@ async fn given_a_hello_should_serve_default_reads_and_refuse_the_rest() {
     let (session, _served) =
         over_memory(&a, &b, cert_of(&b), hello_of(&b), Default::default()).await;
     let session = session.unwrap();
-    assert_eq!(session.agreed.version, 1);
+    assert_eq!(session.agreed.version, 2);
     assert_eq!(session.agreed.features, vec!["ops", "attach"]);
     let project = tempfile::tempdir().unwrap();
 
@@ -186,7 +187,7 @@ async fn given_versions_2_against_1_should_end_with_peer_version() {
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
     let mut hello = hello_of(&b);
-    hello.versions = vec![2];
+    hello.versions = vec![1];
 
     let (session, served) = over_memory(&a, &b, cert_of(&b), hello, Default::default()).await;
 

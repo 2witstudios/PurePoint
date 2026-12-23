@@ -642,8 +642,12 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   conversation_attachment_data: (o) => ({
     type: 'conversation_attachment_data',
     data_base64: at(o, 'data_base64', string, '$'),
-    done: at(o, 'done', boolean, '$'),
   }),
+  // Batches: the backend puts them together, so none reaches the page.
+  conversation_items: passthrough(),
+  data_chunk: passthrough(),
+  inventory_rows: passthrough(),
+  read_records: passthrough(),
   agent_health_report: passthrough(),
   attach_ready: (o) => ({
     type: 'attach_ready',

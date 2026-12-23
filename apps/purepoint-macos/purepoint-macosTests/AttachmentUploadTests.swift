@@ -36,19 +36,19 @@ struct AttachmentUploadTests {
         }
     }
 
-    @Test func givenDataLargerThanOneChunkShouldSplitInOrderAndFinishOnLast() throws {
-        let data = Data(repeating: 7, count: AttachmentUpload.chunkSize * 2 + 10)
-        let objects = try AttachmentUpload.requests(for: data, name: "a.bin", uploadId: "u1").map(json)
-        #expect(objects.map { $0["offset"] as? Int } == [0, AttachmentUpload.chunkSize, AttachmentUpload.chunkSize * 2])
-        #expect(objects.map { $0["done"] as? Bool } == [false, false, true])
-        let sizes = objects.compactMap { ($0["data_base64"] as? String).flatMap { Data(base64Encoded: $0)?.count } }
-        #expect(sizes == [AttachmentUpload.chunkSize, AttachmentUpload.chunkSize, 10])
+    @Test func givenDataLargerThanOneChunkShouldSplitInOrderAndFinishOnLast() {
+        let size = DaemonUpload.chunkBytes
+        // A slice, whose indices don't start at zero.
+        let chunks = Array(DaemonUpload.chunks(of: Data(repeating: 7, count: size * 2 + 11).dropFirst()))
+        #expect(chunks.map(\.offset) == [0, size, size * 2])
+        #expect(chunks.map(\.done) == [false, false, true])
+        #expect(chunks.map(\.data.count) == [size, size, 10])
     }
 
-    @Test func givenEmptyFileShouldSendOneFinishedChunk() throws {
-        let objects = try AttachmentUpload.requests(for: Data(), name: "empty", uploadId: "u1").map(json)
-        #expect(objects.count == 1)
-        #expect(objects.first?["done"] as? Bool == true)
+    @Test func givenEmptyFileShouldSendOneFinishedChunk() {
+        let chunks = Array(DaemonUpload.chunks(of: Data()))
+        #expect(chunks.map(\.done) == [true])
+        #expect(chunks.first?.data.isEmpty == true)
     }
 
     @Test func givenCommandVWithCapsLockShouldStillBeAPaste() {

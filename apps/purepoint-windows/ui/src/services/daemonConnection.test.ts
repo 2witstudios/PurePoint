@@ -102,12 +102,10 @@ describe('projects_changed and inventory git identity (MESH-PROJ.1)', () => {
 });
 
 describe('DaemonClientParseTests', () => {
-  it('decodes a conversation attachment chunk from the daemon', () => {
+  it('decodes a conversation attachment from the daemon', () => {
     expect(
-      parseDaemonResponse(
-        '{"type":"conversation_attachment_data","data_base64":"aGk=","done":true}',
-      ),
-    ).toEqual({ type: 'conversation_attachment_data', data_base64: 'aGk=', done: true });
+      parseDaemonResponse('{"type":"conversation_attachment_data","data_base64":"aGk="}'),
+    ).toEqual({ type: 'conversation_attachment_data', data_base64: 'aGk=' });
   });
 
   it('testParseHealthReport', () => {

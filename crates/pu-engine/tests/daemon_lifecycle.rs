@@ -272,7 +272,7 @@ done
         })
     })
     .await;
-    let Response::Conversation { snapshot } = send(
+    let Response::Conversation { snapshot, .. } = send(
         &socket,
         &Request::ConversationGet {
             queue_preview: false,

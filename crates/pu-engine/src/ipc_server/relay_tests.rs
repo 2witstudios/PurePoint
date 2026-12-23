@@ -515,10 +515,308 @@ mod detail {
     async fn relayed(side: impl Fn() -> Detail, sent: &str) -> String {
         let mut remote = tokio::io::BufReader::new(sent.as_bytes());
         let mut out = Vec::new();
-        relay_lines(&mut remote, &mut out, &side, None)
+        relay_lines(&mut remote, &mut out, &side, None, None, false, &|| ())
             .await
             .expect("written");
         String::from_utf8(out).unwrap()
+    }
+
+    use crate::ipc_server::relay::WHOLE_LINE;
+
+    /// A full phone opens a terminal on another computer through this one: its
+    /// long lines pass in a place kept for that. Any other long reply waits,
+    /// and one opening nobody reads gives its place to the next.
+    #[tokio::test(start_paused = true)]
+    async fn given_a_full_device_should_still_relay_what_it_opens() {
+        use pu_transport::budget::{Budget, Limits};
+        let member = Budget::new(Limits::for_memory(0)).member("m-phone");
+        let (stream, _end) = crate::ipc_server::conn::channel_for(member.clone()).await;
+        let account = stream.reader.account();
+        account.prove();
+        let _held = member.try_charge(member.free(), false).unwrap();
+        let full = member.used();
+        let line = format!("{}\n", "a".repeat(20_000));
+        let relayed = async |opens: bool, room: usize| {
+            let mut remote = tokio::io::BufReader::new(line.as_bytes());
+            let (mut client, _unread) = tokio::io::duplex(room);
+            let detail = || side("attach", false);
+            let account = Some(&account);
+            relay_lines(
+                &mut remote,
+                &mut client,
+                &detail,
+                None,
+                account,
+                opens,
+                &|| (),
+            )
+            .await
+        };
+        let wait = std::time::Duration::from_secs(10);
+
+        assert!(relayed(true, 30_000).await.is_ok());
+        let reply = tokio::time::timeout(wait / 50, relayed(false, 30_000)).await;
+        assert!(reply.is_err(), "another long reply waits");
+        let next = async {
+            tokio::time::sleep(wait / 50).await;
+            relayed(true, 30_000).await
+        };
+        let all = async {
+            tokio::join!(
+                relayed(true, 1),
+                relayed(true, 1),
+                relayed(true, 1),
+                relayed(true, 1),
+                next
+            )
+        };
+        // Those that keep their place wait for their client for good.
+        let mut all = std::pin::pin!(all);
+        let more = tokio::time::timeout(2 * wait, &mut all).await;
+        assert!(more.is_err());
+        assert_eq!(member.used(), full + 3 * 256 * 1024);
+    }
+
+    /// Four terminals whose machine stops in the middle of a line hold every
+    /// place: the next one gets that of the first that is ended, at once.
+    #[tokio::test(start_paused = true)]
+    async fn given_a_stalled_machine_should_give_up_the_place_it_holds() {
+        use pu_transport::budget::{Budget, Limits};
+        use tokio::io::AsyncWriteExt as _;
+        for part in [20_000, WHOLE_LINE + 1_000] {
+            let member = Budget::new(Limits::for_memory(0)).member("m-phone");
+            let (stream, _end) = crate::ipc_server::conn::channel_for(member.clone()).await;
+            let account = stream.reader.account();
+            account.prove();
+            let _held = member.try_charge(member.free(), false).unwrap();
+            let full = member.used();
+            let mut stalled = tokio::task::JoinSet::new();
+            let mut machines = Vec::new();
+            for _ in 0..4 {
+                let (mut machine, remote) = tokio::io::duplex(2 * WHOLE_LINE);
+                let line = format!(r#"{{"type":"output","data":"{}"#, "a".repeat(part));
+                machine.write_all(line.as_bytes()).await.unwrap();
+                machines.push(machine);
+                let account = account.clone();
+                stalled.spawn(async move {
+                    let mut remote = tokio::io::BufReader::new(remote);
+                    let detail = || side("attach", false);
+                    let mut client = tokio::io::sink();
+                    let account = Some(&account);
+                    relay_lines(
+                        &mut remote,
+                        &mut client,
+                        &detail,
+                        None,
+                        account,
+                        true,
+                        &|| (),
+                    )
+                    .await
+                    .map(|_| ())
+                });
+            }
+            let second = std::time::Duration::from_secs(1);
+            tokio::time::sleep(second).await;
+            assert_eq!(member.used(), full + 4 * 256 * 1024);
+
+            let began = tokio::time::Instant::now();
+            let next = tokio::time::timeout(30 * second, account.open()).await;
+            next.expect("one gives up its place");
+            assert!(
+                began.elapsed() > 5 * second,
+                "waiting isn't the client's fault"
+            );
+            let ended = stalled.join_next().await.unwrap().unwrap();
+            let kind = ended.expect_err("ended").kind();
+            assert_eq!(kind, std::io::ErrorKind::ResourceBusy);
+            assert_eq!(stalled.len(), 3);
+        }
+    }
+
+    /// Six terminals of another machine that go on printing long lines, which
+    /// their clients stop reading after the screen: they hold one place between
+    /// them, and what a person opens gets another at once.
+    #[tokio::test(start_paused = true)]
+    async fn given_busy_relayed_terminals_should_leave_places_for_openings() {
+        use pu_transport::budget::{Budget, Limits};
+        use tokio::io::AsyncReadExt as _;
+        const SCREEN: usize = 20_000;
+        let member = Budget::new(Limits::for_memory(0)).member("m-phone");
+        let (stream, _end) = crate::ipc_server::conn::channel_for(member.clone()).await;
+        let account = stream.reader.account();
+        account.prove();
+        let _held = member.try_charge(member.free(), false).unwrap();
+        let full = member.used();
+        let output = format!(
+            "{}\n",
+            serde_json::json!({"type": "output", "data": "a".repeat(SCREEN)})
+        );
+        let mut terminals = tokio::task::JoinSet::new();
+        let mut clients = Vec::new();
+        for _ in 0..6 {
+            let (mut client, mut to_client) = tokio::io::duplex(1_000);
+            let sent = format!("{{\"type\":\"attach_ready\"}}\n{}", output.repeat(50));
+            let account = account.clone();
+            terminals.spawn(async move {
+                let mut remote = tokio::io::BufReader::new(std::io::Cursor::new(sent));
+                let detail = || side("attach", false);
+                let account = Some(&account);
+                relay_lines(
+                    &mut remote,
+                    &mut to_client,
+                    &detail,
+                    None,
+                    account,
+                    true,
+                    &|| (),
+                )
+                .await
+                .map(|_| ())
+            });
+            let mut screen = vec![0; SCREEN];
+            client.read_exact(&mut screen).await.unwrap();
+            // The rest of its line, and the start of the next.
+            let mut rest = vec![0; 200];
+            client.read_exact(&mut rest).await.unwrap();
+            clients.push(client);
+        }
+        let second = std::time::Duration::from_secs(1);
+        tokio::time::sleep(second).await;
+        assert_eq!(member.used(), full + 256 * 1024, "one place between them");
+        for _ in 0..3 {
+            let opening = tokio::time::timeout(second / 10, account.open()).await;
+            std::mem::forget(opening.expect("a person's opening waits for none of them"));
+        }
+    }
+
+    /// A reply that stops after some of its batches, or in the middle of a
+    /// line, isn't one: the connection must not go on to the next request.
+    #[tokio::test]
+    async fn given_a_reply_cut_short_should_not_count_as_answered() {
+        async fn answered(sent: String) -> bool {
+            let mut remote = tokio::io::BufReader::new(sent.as_bytes());
+            let detail = || side("git_exec", false);
+            relay_lines(
+                &mut remote,
+                &mut Vec::new(),
+                &detail,
+                None,
+                None,
+                false,
+                &|| (),
+            )
+            .await
+            .expect("written")
+            .answered
+        }
+        let batch = r#"{"type":"data_chunk","part":"stdout","data_base64":"QQ=="}"#;
+        let long = "A".repeat(3 * WHOLE_LINE);
+        let end = r#"{"type":"git_exec_result","exit_code":0,"stdout_base64":"","stderr_base64":"","truncated":false}"#;
+
+        assert!(answered(format!("{batch}\n{end}\n")).await);
+        assert!(
+            answered(format!(
+                "{}\n",
+                end.replacen(":\"\"", &format!(":\"{long}\""), 1)
+            ))
+            .await
+        );
+        assert!(!answered(format!("{batch}\n")).await, "no end");
+        assert!(
+            !answered(format!("{batch}\n{}", &end[..20])).await,
+            "half its end"
+        );
+        let long_batch = batch.replace("QQ==", &long);
+        assert!(!answered(format!("{long_batch}\n")).await);
+        assert!(!answered(format!("{end}\n{}", &long_batch[..2 * WHOLE_LINE])).await);
+        assert!(!answered(String::new()).await);
+    }
+
+    /// What waits for the client to take it is charged before it is held.
+    #[tokio::test]
+    async fn given_a_client_that_reads_nothing_should_charge_it_what_waits() {
+        for line in [2_000, 20_000, 3 * WHOLE_LINE] {
+            let member = pu_transport::budget::Member::standalone(64 * 1024 * 1024);
+            let (stream, _end) = crate::ipc_server::conn::channel_for(member.clone()).await;
+            let account = stream.reader.account();
+            let base = member.used();
+            let line = format!(r#"{{"type":"output","data":"{}"}}"#, "a".repeat(line));
+            let sent = format!("{line}\n").repeat(200);
+            let relaying = tokio::spawn(async move {
+                let mut remote = tokio::io::BufReader::new(sent.as_bytes());
+                let (mut full, _unread) = tokio::io::duplex(1);
+                let detail = || side("git_exec", false);
+                relay_lines(
+                    &mut remote,
+                    &mut full,
+                    &detail,
+                    None,
+                    Some(&account),
+                    false,
+                    &|| (),
+                )
+                .await
+                .ok();
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let held = member.used() - base;
+            relaying.abort();
+            let _ = relaying.await;
+
+            assert!(
+                held >= line.len().min(WHOLE_LINE),
+                "{held} for {}",
+                line.len()
+            );
+            assert!(held <= 2 * WHOLE_LINE, "{held}");
+            assert_eq!(member.used(), base, "given back");
+        }
+    }
+
+    /// Hundreds of replies relayed to a device that reads none of them: what
+    /// is really held is within that device's budget and its channels' cost.
+    #[test]
+    fn given_300_relayed_replies_nobody_reads_should_hold_the_devices_budget_at_most() {
+        const STREAMS: usize = 300;
+        const LIMIT: usize = 8 * 1024 * 1024;
+        let (runtime, heap) = crate::heap_count::Heap::runtime(2);
+        let member = pu_transport::budget::Member::standalone(LIMIT);
+        let reply = |bytes: usize| {
+            let line = format!(r#"{{"type":"output","data":"{}"}}"#, "a".repeat(bytes));
+            let lines = format!("{line}\n").repeat(400_000 / bytes + 2);
+            &*Box::leak(lines.into_bytes().into_boxed_slice())
+        };
+        let replies = [reply(100), reply(7_000), reply(30_000), reply(200_000)];
+        let (stream, _end) = runtime.block_on(crate::ipc_server::conn::channel_for(member.clone()));
+        let account = stream.reader.account();
+        let before = heap.live();
+        for at in 0..STREAMS {
+            let (account, sent) = (account.clone(), replies[at % replies.len()]);
+            runtime.spawn(async move {
+                let mut remote = tokio::io::BufReader::new(sent);
+                let (mut full, _unread) = tokio::io::duplex(1);
+                let detail = || side("attach", false);
+                relay_lines(
+                    &mut remote,
+                    &mut full,
+                    &detail,
+                    None,
+                    Some(&account),
+                    false,
+                    &|| (),
+                )
+                .await
+                .ok();
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let (held, charged) = (heap.live().saturating_sub(before), member.used());
+        runtime.shutdown_background();
+
+        assert!(charged > LIMIT / 2, "{charged} charged");
+        let channels = STREAMS * pu_transport::mux::CHANNEL_COST;
+        assert!(held <= LIMIT + channels, "{held} held, {charged} charged");
     }
 
     fn lines(out: &str) -> Vec<serde_json::Value> {
@@ -588,6 +886,47 @@ mod detail {
             out,
             "{\"type\":\"output\",\"agent_id\":\"ag-1\",\"data\":\"0a\"}\n"
         );
+    }
+
+    /// A line over 64 KiB passes byte for byte without being held, and the
+    /// lines around it are still checked.
+    #[tokio::test]
+    async fn given_a_long_answer_should_pass_it_through_and_check_the_next_line() {
+        // Nested keys and values that would be a refusal at the top level.
+        let long = format!(
+            r#"{{"type":"conversation_items","agent_id":"ag-1","items":[{{"type":"error","type":"x","text":"{}\"}}{{"}}]}}"#,
+            "a".repeat(300 * 1024)
+        );
+        let sent = format!(
+            "{{\"type\":\"ok\"}}\n{long}\n{}\n",
+            r#"{"type":"error","code":"not_granted","message":"m","detail":{"grant_hint":"x"}}"#
+        );
+        let out = relayed(|| side("input", false), &sent).await;
+        assert!(out.starts_with(&format!("{{\"type\":\"ok\"}}\n{long}\n")));
+        let refusal = &lines(&out)[2];
+        assert_eq!(refusal["detail"]["member_id"], "m-target");
+        assert!(refusal["detail"].get("grant_hint").is_none(), "{refusal}");
+    }
+
+    /// C43 for a line too long to complete: one a client could read as an
+    /// error never ends, wherever its tag is and however it is spelled.
+    #[tokio::test]
+    async fn given_a_long_refusal_should_cut_it_before_its_end() {
+        let pad = "a".repeat(100 * 1024);
+        for long in [
+            format!(r#"{{"type":"error","code":"not_granted","message":"{pad}"}}"#),
+            format!(r#"{{"message":"{pad}","type":"error"}}"#),
+            format!(r#"{{"message":"{pad}","typ\u0065":"\u0065rror"}}"#),
+            format!(r#"{{"type":"output","data":"{pad}","type":"error"}}"#),
+            format!(r#"{{"type":"output","data":"{pad}"}}{{"type":"error"}}"#),
+            format!(r#"["{pad}"]"#),
+        ] {
+            let sent = format!("{long}\n{{\"type\":\"ok\"}}\n");
+            let out = relayed(|| side("input", true), &sent).await;
+            assert!(!out.contains('\n'), "{}", &out[out.len() - 80..]);
+            assert!(out.len() < long.len());
+            assert!(!out.starts_with(r#"{"type":"error""#));
+        }
     }
 
     /// A well-formed project ID from the member stays, and an admin's hint

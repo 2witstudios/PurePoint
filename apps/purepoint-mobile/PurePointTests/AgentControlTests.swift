@@ -192,7 +192,7 @@ final class AgentControlTests: XCTestCase {
 
 extension AgentControlTests {
     @MainActor func testGivenAttachedFilesShouldUploadInChunksAndAddQuotedPathsToTheDraft() async throws {
-        try await AgentControlScenarios.attachmentsUploadInChunksAndAddPathsToTheDraft()
+        try await AgentControlScenarios.attachmentsUploadInOrderAndAddPathsToTheDraft()
     }
 
     func testGivenLongMultibyteNameShouldFitTheUploadLimitBetweenCharactersAndKeepItsExtension() {

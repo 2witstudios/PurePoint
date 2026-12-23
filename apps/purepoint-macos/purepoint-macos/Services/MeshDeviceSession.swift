@@ -3,7 +3,7 @@ import Foundation
 import Network
 import Security
 
-// The device's side of `pu-device/2` (C1, C45) over Network.framework: its keys in the keychain
+// The device's side of `pu-device/3` (C1, C45) over Network.framework: its keys in the keychain
 // under either Secure Enclave outcome, C47's race over the machine's routes with the device's
 // certificate and its own check of the machine's, B2's `device_proof`, the MACH-013 mux
 // (DeviceMux.swift) and `DeviceHello`. Past that the session is the daemon's own protocol: a
@@ -146,9 +146,9 @@ extension MeshDeviceKeychain: MeshDeviceKeyStore {}
 
 // MARK: - The dial
 
-/// Opens `pu-device/2` sessions to one machine at a time (C1).
+/// Opens `pu-device/3` sessions to one machine at a time (C1).
 nonisolated struct MeshDeviceDialer: Sendable {
-    static let alpn = "pu-device/2"
+    static let alpn = "pu-device/3"
     var timing = MeshRaceTiming()
     /// From the TLS handshake to the machine's answer to `DeviceHello`.
     var helloTimeout: Double = 15
@@ -207,7 +207,7 @@ nonisolated struct MeshDeviceDialer: Sendable {
         }
     }
 
-    /// The TLS options for one candidate (C45): TLS 1.3 only, ALPN exactly `pu-device/2`, SNI
+    /// The TLS options for one candidate (C45): TLS 1.3 only, ALPN exactly `pu-device/3`, SNI
     /// `<computer>.mesh.pu` (the hub splices by it), the device's certificate, no resumption or
     /// tickets, and the computer checked against the pinned root and the cached policy only.
     func parameters(computer: String, trust: MeshDeviceTrust, credentials: MeshDeviceCredentials, now: Int64,
@@ -256,7 +256,7 @@ nonisolated struct MeshDeviceDialer: Sendable {
     }
 }
 
-/// An open `pu-device/2` session after its `DeviceHello`: a daemon client for each machine.
+/// An open `pu-device/3` session after its `DeviceHello`: a daemon client for each machine.
 nonisolated final class MeshDeviceSession: Sendable {
     let mux: DeviceMux
     /// The machine's hello, checked against the TLS peer and this device.

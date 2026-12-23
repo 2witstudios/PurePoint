@@ -1,8 +1,8 @@
-//! A device's `pu-device/2` session (MESH-PHONE; C45, Rev 2.8.5 rulings
+//! A device's `pu-device/3` session (MESH-PHONE; C45, Rev 2.8.5 rulings
 //! 20, 21 and 34).
 //!
 //! - The edge picks the device configuration from the ClientHello when the
-//!   client offers exactly `pu-device/2`. Its verifier takes only a device
+//!   client offers exactly `pu-device/3`. Its verifier takes only a device
 //!   certificate (ruling 21: a computer certificate fails in the handshake
 //!   with `bad_certificate`).
 //! - Right after the handshake, and before anything else, a device whose
@@ -24,9 +24,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use pu_core::mesh::root::MemberCert;
@@ -39,30 +37,6 @@ use crate::engine::Engine;
 pub const SESSIONS_PER_DEVICE: usize = 4;
 /// Devices that may hold sessions here at once (C45).
 pub const DEVICES: usize = 16;
-/// Requests one device may have running here at once, over all its
-/// sessions (C45, V3.2); past it, `PEER_BUSY`. A stream counts for as long
-/// as it is open, and an iPad follows two per project on this machine.
-///
-/// What a device's channels ([`CHANNELS`]) can make this machine hold of
-/// request bytes it hasn't acted on, at worst, with every channel sending
-/// lines it never ends:
-///
-/// - 128 channels × (256 KiB mux window + 64 KiB in-process pipe + 64 KiB
-///   [`FREE_LINE`]) = 48 MiB
-/// - [`LONG_LINES`]: 16 × 1 MiB (the longest request line) = 16 MiB
-///
-/// About 64 MiB for a device, over all its sessions. That is its input only:
-/// not the parsed copy of a long line, nor what the mux adds per channel
-/// (its 64 KiB copy buffer, and up to 256 KiB of answers the device doesn't
-/// read, with 64 KiB more in the pipe).
-pub const IN_FLIGHT: usize = 128;
-/// What a channel may hold of one request line before it needs one of the
-/// device's [`LONG_LINES`] places (V3.2).
-pub const FREE_LINE: usize = 64 * 1024;
-/// Request lines longer than [`FREE_LINE`] one device may have here at
-/// once, over all its sessions (V3.2). Past it the next one waits, unread,
-/// until one's request has ended: nothing is refused.
-pub const LONG_LINES: usize = 16;
 /// A live device session, which each of its channels is served for.
 #[derive(Clone)]
 pub struct Bound {
@@ -73,14 +47,6 @@ pub struct Bound {
     pub closed: watch::Receiver<Option<String>>,
     /// The mesh session's registry ID, for the audit.
     pub mesh_session: u64,
-    /// The device's requests in flight, shared by all its sessions.
-    pub in_flight: Arc<tokio::sync::Semaphore>,
-    /// The device's open channels, shared by all its sessions
-    /// ([`CHANNELS`]): each channel holds a permit for its whole life.
-    pub channels: Arc<tokio::sync::Semaphore>,
-    /// The device's places for long request lines ([`LONG_LINES`]), shared
-    /// by all its sessions.
-    pub long_lines: Arc<tokio::sync::Semaphore>,
     /// Where it is from and since when, for SubscribeMesh (ruling 33).
     pub from: Where,
 }
@@ -210,9 +176,7 @@ impl DeviceSessions {
     }
 
     /// Open the session `reservation` held for the device `cert` names: its
-    /// ID (128 random bits), unregistered when the returned guard drops. It
-    /// shares the device's in-flight budget with the device's other open
-    /// sessions.
+    /// ID (128 random bits), unregistered when the returned guard drops.
     pub fn open(
         self: &Arc<Self>,
         mut reservation: Reservation,
@@ -226,26 +190,6 @@ impl DeviceSessions {
         if let Some(member) = reservation.member_id.take() {
             release(&mut live, &member);
         }
-        let (in_flight, channels, long_lines) = live
-            .open
-            .values()
-            .find(|bound| bound.cert.member_id == cert.member_id)
-            .map_or_else(
-                || {
-                    (
-                        Arc::new(tokio::sync::Semaphore::new(IN_FLIGHT)),
-                        Arc::new(tokio::sync::Semaphore::new(CHANNELS)),
-                        Arc::new(tokio::sync::Semaphore::new(LONG_LINES)),
-                    )
-                },
-                |bound| {
-                    (
-                        bound.in_flight.clone(),
-                        bound.channels.clone(),
-                        bound.long_lines.clone(),
-                    )
-                },
-            );
         live.open.insert(
             id.clone(),
             Bound {
@@ -253,9 +197,6 @@ impl DeviceSessions {
                 cert,
                 closed,
                 mesh_session,
-                in_flight,
-                channels,
-                long_lines,
                 from,
             },
         );
@@ -427,49 +368,6 @@ pub fn check_proof(line: &[u8], se_spki: &[u8], exporter: &[u8]) -> Result<(), &
 #[cfg(test)]
 pub(crate) static FAILING_PROOF: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Channels one device may hold open at once over all its sessions (C2.1:
-/// concurrency is channels, within the device's budget). Each holds a permit
-/// until both the mux and its server task are done with it ([`Permitted`]),
-/// so idle or abandoned channels can't pile up buffers; past it, `open_fail`
-/// (too many channels).
-pub const CHANNELS: usize = IN_FLIGHT;
-
-/// The mux's end of a channel, holding the channel's permit. The mux can keep
-/// a channel, and up to a window of its input, long after its server task
-/// ended: until the device takes the answers it was sent.
-struct Permitted {
-    stream: tokio::io::DuplexStream,
-    _permit: Arc<tokio::sync::OwnedSemaphorePermit>,
-}
-
-impl AsyncRead for Permitted {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for Permitted {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
-    }
-}
-
 /// How long a closing session lets its channels write their
 /// last line (`REVOKED`, `CERT_EXPIRED`, …) and then the mux flush it.
 const CLOSING_GRACE: Duration = if cfg!(test) {
@@ -527,7 +425,7 @@ async fn serve_protocol<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    use pu_transport::mux::{self, OpenRefusal, ServerConfig, frame};
+    use pu_transport::mux::{self, MuxStream, OpenRefusal, ServerConfig, frame};
     let Some(bound) = engine.mesh_device_sessions().get(&open.id) else {
         return "ended".into();
     };
@@ -535,49 +433,25 @@ where
     // certificate's expiry, which the registry doesn't see. Told exactly.
     let (close, closed) = watch::channel(None::<String>);
     let bound = Bound { closed, ..bound };
-    // Every channel's task, so none outlives the session.
-    let tasks: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::default();
-    let connect = {
+    let accept = {
         let engine = engine.clone();
-        let tasks = tasks.clone();
-        move || {
-            let result = if bound.closed.borrow().is_some() {
-                Err(std::io::Error::other(OpenRefusal {
+        // Dropped with this closure when the mux ends, so that no channel
+        // outlives the session.
+        let mut tasks = tokio::task::JoinSet::new();
+        move |stream: MuxStream| {
+            if bound.closed.borrow().is_some() {
+                return Err(OpenRefusal {
                     reason: frame::REASON_OTHER,
                     message: "the device session is closing".into(),
-                }))
-            } else {
-                match bound.channels.clone().try_acquire_owned() {
-                    Err(_) => Err(std::io::Error::other(OpenRefusal {
-                        reason: frame::REASON_TOO_MANY_CHANNELS,
-                        message: format!(
-                            "{}: this device has {CHANNELS} channels open already",
-                            crate::engine_state::codes::PEER_BUSY
-                        ),
-                    })),
-                    Ok(permit) => {
-                        let (ours, theirs) = tokio::io::duplex(64 * 1024);
-                        let permit = Arc::new(permit);
-                        let theirs = Permitted {
-                            stream: theirs,
-                            _permit: permit.clone(),
-                        };
-                        let engine = engine.clone();
-                        let bound = bound.clone();
-                        let task = tokio::spawn(async move {
-                            let _permit = permit;
-                            crate::ipc_server::device::serve_channel(bound, ours, engine).await;
-                        });
-                        let mut tasks = tasks
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        tasks.retain(|task| !task.is_finished());
-                        tasks.push(task.abort_handle());
-                        Ok(theirs)
-                    }
-                }
-            };
-            std::future::ready(result)
+                });
+            }
+            while tasks.try_join_next().is_some() {}
+            tasks.spawn(crate::ipc_server::device::serve_channel(
+                bound.clone(),
+                stream,
+                engine.clone(),
+            ));
+            Ok(())
         }
     };
     let expires_in = until(cert.expires_at, &cert.member_id);
@@ -597,11 +471,8 @@ where
     let served = mux::serve_until(
         read,
         write,
-        connect,
-        ServerConfig {
-            max_channels: CHANNELS,
-            ..ServerConfig::default()
-        },
+        accept,
+        ServerConfig::new(engine.mesh_budget().member(&cert.member_id)),
         shutdown,
         CLOSING_GRACE,
     )
@@ -609,18 +480,7 @@ where
     // Every last line is out (`serve_until` flushed it): tell the device
     // the stream ends, within the grace.
     let _ = tokio::time::timeout(CLOSING_GRACE, tls.shutdown()).await;
-    // Ended by the device, or the mux: any channel still running stops.
     let code = close.borrow().clone();
-    if code.is_none() {
-        let _ = close.send(Some("ended".into()));
-    }
-    for task in tasks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .drain(..)
-    {
-        task.abort();
-    }
     match (code, served) {
         (Some(code), _) => code,
         (None, Ok(())) => "ended".into(),
@@ -628,7 +488,7 @@ where
     }
 }
 
-/// How long a refused `pu-device/2` device has to open its first channel,
+/// How long a refused `pu-device/3` device has to open its first channel,
 /// ask, and take the answer ([`refuse`]).
 pub(crate) const REFUSAL_DEADLINE: Duration = if cfg!(test) {
     Duration::from_secs(2)
@@ -636,11 +496,8 @@ pub(crate) const REFUSAL_DEADLINE: Duration = if cfg!(test) {
     Duration::from_secs(3)
 };
 
-/// The most a refused device may send. The mux queues what it answers with
-/// no limit of its own (an `open` or a `ping` is at least 9 bytes and queues
-/// one small frame), so this is what bounds the memory a refused device that
-/// floods and never reads can take: at most ~900 small frames. A `DeviceHello`
-/// needs well under 200 bytes.
+/// The most a refused device may send. A `DeviceHello` needs well under 200
+/// bytes.
 pub(crate) const REFUSAL_INPUT: u64 = 8 * 1024;
 
 /// Whether `cert` has expired. The handshake checked it; the proof may have
@@ -649,50 +506,42 @@ pub(crate) fn expired(cert: &MemberCert) -> bool {
     until(cert.expires_at, &cert.member_id).is_zero()
 }
 
-/// C2.2: tell a device this machine won't serve why. On `pu-device/2` the
+/// C2.2: tell a device this machine won't serve why. On `pu-device/3` the
 /// mux runs just long enough for the first channel: its first line is read
 /// and dropped unparsed, whatever it asks, and answered with one
 /// `Error{code}`; any other channel is refused; then the session closes. All
 /// of it within [`REFUSAL_DEADLINE`] and [`REFUSAL_INPUT`] (past which it
 /// ends at once), and with no place in [`DeviceSessions`],
-/// no channel permit and no task of its own: the caller's handshake permit is
-/// what bounds it.
+/// no part of the device's budget and no task of its own: the caller's
+/// handshake permit is what bounds it.
 pub(crate) async fn refuse<S>(tls: &mut S, code: &str)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    use pu_transport::mux::{self, OpenRefusal, ServerConfig, frame};
+    use pu_transport::mux;
     use tokio::io::AsyncReadExt as _;
     let message = format!("this machine refused the device session ({code})");
-    // The first channel's far end, taken by the channel that opens first.
-    let (mut ours, theirs) = tokio::io::duplex(4 * 1024);
-    let mut first = Some(theirs);
-    let connect = || {
-        std::future::ready(first.take().ok_or_else(|| {
-            std::io::Error::other(OpenRefusal {
-                reason: frame::REASON_OTHER,
-                message: code.into(),
-            })
-        }))
-    };
+    let (accept, first) = super::only_channel(code.to_string());
     // Resolves, closing the mux, once the first channel has its answer.
     let answered = async {
-        if skip_line(&mut ours).await {
+        let Some(mut channel) = first.await else {
+            return;
+        };
+        if skip_line(&mut channel.reader).await {
             let answer = pu_core::protocol::Response::error(code, message.as_str());
             if let Ok(mut line) = serde_json::to_vec(&answer) {
                 line.push(b'\n');
-                let _ = ours.write_all(&line).await;
+                let _ = channel.writer.write_all(&line).await;
             }
         }
-        drop(ours);
     };
     let told = async {
         let (read, write) = tokio::io::split(&mut *tls);
         let _ = mux::serve_until(
             read.take(REFUSAL_INPUT),
             write,
-            connect,
-            ServerConfig::default(),
+            accept,
+            super::control_config(),
             answered,
             CLOSING_GRACE,
         )

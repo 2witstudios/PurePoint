@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-// A `pu-device/2` session drives an `AgentControlModel` (C2.1): every machine in the mesh through the
+// A `pu-device/3` session drives an `AgentControlModel` (C2.1): every machine in the mesh through the
 // one the session is open to. The iPhone and the iPad wire it the same way.
 
 /// The session as anything beside the agent model sees it (the iPhone's push registration).
@@ -38,7 +38,7 @@ extension AgentControlModel {
     }
 }
 
-/// This device's mesh, on the iPhone and the iPad alike: its membership, and one `pu-device/2`
+/// This device's mesh, on the iPhone and the iPad alike: its membership, and one `pu-device/3`
 /// session at a time to a machine in it, driving the mesh's agent model.
 @MainActor final class DeviceMesh: ObservableObject {
     let membership: MeshMembershipModel

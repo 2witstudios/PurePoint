@@ -7,8 +7,9 @@ import XCTest
 final class MuxFrameTests: XCTestCase {
     /// Every kind of frame, in the shared file's order.
     private static let frames: [MuxFrame] = [
-        .open(1), .openOK(2), .openFail(3, reason: 1, message: "no daemon at /x — é"), .data(.max, Data(repeating: 7, count: 8)),
+        .open(1, credit: 8192), .openOK(2, credit: 8192), .openFail(3, reason: 1, message: "no daemon at /x — é"), .data(.max, Data(repeating: 7, count: 8)),
         .data(4, Data([0])), .eof(5), .close(6), .window(7, credit: 256 * 1024), .ping(Data(1...8)), .pong(Data(repeating: 9, count: 8)),
+        .blocked(8), .reclaim(9, credit: 1024), .returned(9, credit: 512),
     ]
 
     private static let fixtureURL = URL(fileURLWithPath: #filePath)
@@ -95,13 +96,18 @@ final class DeviceMuxTests: XCTestCase {
         /// Frames other than the keep-alives.
         var calls: [MuxFrame] { frames.filter { if case .ping = $0 { false } else { true } } }
         func push(_ frames: MuxFrame...) { pipe.push(frames.map(\.encoded).reduce(Data(), +)) }
+        func asked(_ id: UInt32) -> Bool { frames.contains(.open(id, credit: UInt32(DeviceMux.firstWindow))) }
+        /// What the device granted on a channel after its first window.
+        func granted(on id: UInt32) -> Int {
+            frames.reduce(0) { if case .window(id, let credit) = $1 { $0 + Int(credit) } else { $0 } }
+        }
         func bytes(on id: UInt32) -> Data {
             frames.reduce(Data()) { if case .data(id, let data) = $1 { $0 + data } else { $0 } }
         }
     }
 
-    private func start(_ peer: Peer, timing: DeviceMux.Timing = .init()) async throws -> DeviceMux {
-        let mux = try await DeviceMux.start(peer.pipe, timing: timing)
+    private func start(_ peer: Peer, timing: DeviceMux.Timing = .init(), budget: MuxBudget = MuxBudget(32 << 20)) async throws -> DeviceMux {
+        let mux = try await DeviceMux.start(peer.pipe, timing: timing, budget: budget)
         addTeardownBlock { mux.close() }
         return mux
     }
@@ -115,10 +121,10 @@ final class DeviceMuxTests: XCTestCase {
     }
 
     /// A channel the peer took.
-    private func open(_ mux: DeviceMux, _ peer: Peer, id: UInt32 = 1) async throws -> any DaemonByteStream {
+    private func open(_ mux: DeviceMux, _ peer: Peer, id: UInt32 = 1, credit: Int = DeviceMux.firstWindow) async throws -> any DaemonByteStream {
         async let stream = mux.openStream(cancellable: true)
-        try await until("open \(id)") { peer.frames.contains(.open(id)) }
-        peer.push(.openOK(id))
+        try await until("open \(id)") { peer.asked(id) }
+        peer.push(.openOK(id, credit: UInt32(credit)))
         return try await stream
     }
 
@@ -136,7 +142,7 @@ final class DeviceMuxTests: XCTestCase {
     func testGivenTheDaemonsGreetingInPiecesTheDeviceShouldAnswerItOnce() async throws {
         let peer = Peer(greeting: Data("PUM".utf8))
         async let started = DeviceMux.start(peer.pipe)
-        peer.pipe.push(Data("UX 1\n".utf8))
+        peer.pipe.push(Data("UX 2\n".utf8))
         let mux = try await started
         defer { mux.close() }
         XCTAssertEqual(peer.pipe.sent.prefix(8), DeviceMux.hello)
@@ -144,7 +150,7 @@ final class DeviceMuxTests: XCTestCase {
     }
 
     func testGivenAnotherGreetingTheDeviceShouldSendNothing() async throws {
-        for greeting in ["PUMUX 2\n", "HTTP/1.1 400 Bad Request\r\n", String(repeating: "x", count: 100)] {
+        for greeting in ["PUMUX 1\n", "HTTP/1.1 400 Bad Request\r\n", String(repeating: "x", count: 100)] {
             let peer = Peer(greeting: Data(greeting.utf8))
             do {
                 _ = try await DeviceMux.start(peer.pipe)
@@ -166,7 +172,7 @@ final class DeviceMuxTests: XCTestCase {
         try await second.send(Data("b".utf8))
         try await first.send(Data("a".utf8))
         try await until("both") { peer.calls.count == 4 }
-        XCTAssertEqual(peer.calls, [.open(1), .open(2), .data(2, Data("b".utf8)), .data(1, Data("a".utf8))])
+        XCTAssertEqual(peer.calls, [.open(1, credit: 8192), .open(2, credit: 8192), .data(2, Data("b".utf8)), .data(1, Data("a".utf8))])
         peer.push(.data(2, Data("for b".utf8)), .data(1, Data("for a".utf8)))
         let a = try await first.receive(), b = try await second.receive()
         XCTAssertEqual(a, Data("for a".utf8))
@@ -212,11 +218,11 @@ final class DeviceMuxTests: XCTestCase {
         let peer = Peer()
         let mux = try await start(peer)
         let opening = Task { try await mux.openStream(cancellable: true) }
-        try await until("the open") { peer.frames.contains(.open(1)) }
+        try await until("the open") { peer.asked(1) }
         opening.cancel()
         await fails("cancelled") { try await opening.value }
         try await until("the close") { peer.frames.contains(.close(1)) }
-        peer.push(.openOK(1))
+        peer.push(.openOK(1, credit: 8192))
         _ = try await open(mux, peer, id: 2)
         XCTAssertTrue(mux.isOpen)
     }
@@ -235,55 +241,57 @@ final class DeviceMuxTests: XCTestCase {
         let mux = try await start(peer, timing: .init(busy: [0.01, 0.01]))
         let refused = MuxFrame.reasonTooManyChannels
         async let opened = mux.openStream(cancellable: true)
-        try await until("the first try") { peer.frames.contains(.open(1)) }
+        try await until("the first try") { peer.asked(1) }
         peer.push(.openFail(1, reason: refused, message: "32 channels"))
-        try await until("the second try") { peer.frames.contains(.open(2)) }
-        peer.push(.openOK(2))
+        try await until("the second try") { peer.asked(2) }
+        peer.push(.openOK(2, credit: 8192))
         let stream = try await opened
         stream.close()
 
         async let never = mux.openStream(cancellable: true)
         for id in UInt32(3)...5 {
-            try await until("try \(id)") { peer.frames.contains(.open(id)) }
+            try await until("try \(id)") { peer.asked(id) }
             peer.push(.openFail(id, reason: refused, message: "32 channels"))
         }
         do {
             _ = try await never
             XCTFail("a busy daemon opened a channel")
         } catch DaemonClientError.busy {}
-        XCTAssertFalse(peer.frames.contains(.open(6)))
+        XCTAssertFalse(peer.asked(6))
     }
 
     func testGivenAnotherRefusalTheOpenShouldFailAtOnce() async throws {
         let peer = Peer()
         let mux = try await start(peer)
         async let none = mux.openStream(cancellable: true)
-        try await until("the open") { peer.frames.contains(.open(1)) }
+        try await until("the open") { peer.asked(1) }
         peer.push(.openFail(1, reason: MuxFrame.reasonNoDaemon, message: "no daemon"))
         do { _ = try await none; XCTFail("no daemon") } catch DaemonClientError.notRunning {}
         async let other = mux.openStream(cancellable: true)
-        try await until("the open") { peer.frames.contains(.open(2)) }
+        try await until("the open") { peer.asked(2) }
         peer.push(.openFail(2, reason: 9, message: "not today"))
         do { _ = try await other; XCTFail("refused") } catch { XCTAssertEqual(error as? MuxError, .refused("not today")) }
     }
 
     // MARK: Flow control
 
-    func testGivenMoreThanAWindowTheDeviceShouldWaitForCredit() async throws {
+    func testGivenMoreThanItsCreditTheDeviceShouldSayItIsBlockedAndWait() async throws {
         let peer = Peer()
         let mux = try await start(peer)
-        let stream = try await open(mux, peer)
-        let bytes = Data((0..<DeviceMux.window + 100_000).map { UInt8($0 % 251) })
+        let stream = try await open(mux, peer, credit: 20_000)
+        let bytes = Data((0..<200_000).map { UInt8($0 % 251) })
         let sending = Task { try await stream.send(bytes) }
-        try await until("a window") { peer.bytes(on: 1).count == DeviceMux.window }
+        try await until("that it is blocked") { peer.frames.contains(.blocked(1)) }
         try await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(peer.bytes(on: 1).count, DeviceMux.window, "nothing past the window")
+        XCTAssertEqual(peer.bytes(on: 1).count, 20_000, "nothing past the credit")
+        XCTAssertEqual(peer.frames.filter { $0 == .blocked(1) }.count, 1, "said once")
         // Another channel isn't held up by it.
         let other = try await open(mux, peer, id: 2)
         try await other.send(Data([1]))
         peer.push(.window(1, credit: 40_000))
-        try await until("the credit") { peer.bytes(on: 1).count == DeviceMux.window + 40_000 }
-        peer.push(.window(1, credit: 100_000))
+        try await until("the credit") { peer.bytes(on: 1).count == 60_000 }
+        try await until("blocked again") { peer.frames.filter { $0 == .blocked(1) }.count == 2 }
+        peer.push(.window(1, credit: 140_000))
         try await sending.value
         XCTAssertEqual(peer.bytes(on: 1), bytes)
     }
@@ -292,18 +300,98 @@ final class DeviceMuxTests: XCTestCase {
         let peer = Peer()
         let mux = try await start(peer)
         let stream = try await open(mux, peer)
-        let chunk = Data(repeating: 1, count: MuxFrame.maxPayload)
-        peer.push(.data(1, chunk), .data(1, chunk), .data(1, chunk), .data(1, chunk))
+        let half = Data(repeating: 1, count: DeviceMux.firstWindow / 2)
+        peer.push(.data(1, half), .data(1, half))
         _ = try await open(mux, peer, id: 2)
-        XCTAssertFalse(peer.frames.contains { if case .window = $0 { true } else { false } }, "unread bytes are not granted back")
+        XCTAssertEqual(peer.granted(on: 1), 0, "unread bytes are not granted back")
         _ = try await stream.receive()
-        try await until("the grant") { peer.frames.contains(.window(1, credit: 65_536)) }
+        try await until("the grant") { peer.granted(on: 1) == half.count }
         // What it granted may be sent, and no more.
-        peer.push(.data(1, chunk))
+        peer.push(.data(1, half))
         _ = try await open(mux, peer, id: 3)
         XCTAssertTrue(mux.isOpen)
         peer.push(.data(1, Data([1])))
         try await until("the session to end") { !mux.isOpen }
+    }
+
+    func testGivenADaemonThatRunsOutAndAReaderThatKeepsUpTheWindowShouldDouble() async throws {
+        let peer = Peer(), budget = MuxBudget(1 << 20)
+        let mux = try await start(peer, budget: budget)
+        let stream = try await open(mux, peer)
+        var window = DeviceMux.firstWindow, sent = 0
+        for _ in 0..<4 {
+            var left = window
+            while left > 0 {
+                let piece = min(left, MuxFrame.maxPayload)
+                peer.push(.data(1, Data(count: piece)))
+                left -= piece
+            }
+            sent += window
+            peer.push(.blocked(1))
+            var read = 0
+            while read < window { read += try await stream.receive().count }
+            window *= 2
+            try await until("a window of \(window)") { peer.granted(on: 1) == sent + window - DeviceMux.firstWindow }
+        }
+        XCTAssertEqual(budget.used, window, "the budget is charged the window")
+        stream.close()
+        try await until("the memory back") { budget.used == 0 }
+    }
+
+    func testGivenAReaderThatDoesNotKeepUpOrNoMemoryTheWindowShouldStay() async throws {
+        for (limit, wait) in [(1 << 20, Duration.milliseconds(200)), (DeviceMux.firstWindow, .zero)] {
+            let peer = Peer(), budget = MuxBudget(limit)
+            let mux = try await start(peer, budget: budget)
+            let stream = try await open(mux, peer)
+            peer.push(.data(1, Data(count: DeviceMux.firstWindow)), .blocked(1))
+            _ = try await open(mux, peer, id: 2)
+            try await Task.sleep(for: wait)
+            _ = try await stream.receive()
+            try await until("the grant") { peer.granted(on: 1) == DeviceMux.firstWindow }
+            XCTAssertEqual(budget.used, DeviceMux.firstWindow)
+        }
+    }
+
+    func testGivenAnIdleChannelItsWindowShouldShrinkBack() async throws {
+        let peer = Peer(), budget = MuxBudget(1 << 20)
+        let mux = try await start(peer, timing: .init(ping: 0.05, pong: 30, idle: 0.2), budget: budget)
+        let stream = try await open(mux, peer)
+        peer.push(.data(1, Data(count: DeviceMux.firstWindow)), .blocked(1))
+        _ = try await stream.receive()
+        try await until("twice the window") { peer.granted(on: 1) == 2 * DeviceMux.firstWindow }
+        let extra = MuxFrame.reclaim(1, credit: UInt32(DeviceMux.firstWindow))
+        try await until("the asking") { peer.frames.contains(extra) }
+        // The daemon used some of it in the meantime.
+        peer.push(.data(1, Data(count: 10)), .returned(1, credit: UInt32(DeviceMux.firstWindow - 10)))
+        _ = try await stream.receive()
+        try await until("the memory back") { budget.used <= DeviceMux.firstWindow + 10 }
+        XCTAssertTrue(mux.isOpen)
+    }
+
+    func testGivenTheDaemonAsksForCreditBackTheDeviceShouldReturnWhatIsLeft() async throws {
+        let peer = Peer()
+        let mux = try await start(peer)
+        let stream = try await open(mux, peer, credit: 100)
+        try await stream.send(Data(count: 40))
+        peer.push(.reclaim(1, credit: 1000))
+        try await until("the answer") { peer.frames.contains(.returned(1, credit: 60)) }
+        let sending = Task { try await stream.send(Data(count: 5)) }
+        try await until("that it is blocked") { peer.frames.contains(.blocked(1)) }
+        XCTAssertEqual(peer.bytes(on: 1).count, 40)
+        peer.push(.window(1, credit: 5))
+        try await sending.value
+    }
+
+    func testGivenABusyChannelAQuietOneShouldGoAhead() async throws {
+        let peer = Peer()
+        let mux = try await start(peer)
+        let busy = try await open(mux, peer, credit: 1 << 20), quiet = try await open(mux, peer, id: 2)
+        peer.pipe.sendDelay = .milliseconds(20)
+        let sending = Task { try await busy.send(Data(count: 1 << 20)) }
+        try await until("some data") { !peer.bytes(on: 1).isEmpty }
+        try await quiet.send(Data([1]))
+        XCTAssertLessThan(peer.bytes(on: 1).count, 1 << 19, "typing doesn't wait for the upload")
+        try await sending.value
     }
 
     // MARK: The end
@@ -311,9 +399,9 @@ final class DeviceMuxTests: XCTestCase {
     func testGivenAPingTheDeviceShouldAnswerItAheadOfItsBulkData() async throws {
         let peer = Peer()
         let mux = try await start(peer)
-        let stream = try await open(mux, peer)
+        let stream = try await open(mux, peer, credit: 1 << 18)
         peer.pipe.sendDelay = .milliseconds(20)
-        let sending = Task { try await stream.send(Data(count: DeviceMux.window)) }
+        let sending = Task { try await stream.send(Data(count: 1 << 18)) }
         try await until("some data") { !peer.bytes(on: 1).isEmpty }
         peer.push(.ping(Data(1...8)))
         try await sending.value
@@ -345,7 +433,7 @@ final class DeviceMuxTests: XCTestCase {
         let said = try await open(mux, peer), waiting = try await open(mux, peer, id: 2)
         let reading = Task { try await waiting.receive() }
         async let opening = mux.openStream(cancellable: true)
-        try await until("the open") { peer.frames.contains(.open(3)) }
+        try await until("the open") { peer.asked(3) }
         peer.push(.data(1, Data("REVOKED".utf8)))
         peer.pipe.finish()
         await fails("eof") { try await reading.value }
@@ -363,9 +451,11 @@ final class DeviceMuxTests: XCTestCase {
 
     func testGivenABrokenProtocolTheSessionShouldEnd() async throws {
         let breaks: [(String, [MuxFrame])] = [
-            ("the daemon never opens", [.open(1)]),
+            ("the daemon never opens", [.open(1, credit: 8192)]),
             ("a channel nobody opened", [.data(7, Data([1]))]),
-            ("opened twice", [.openOK(1)]),
+            ("opened twice", [.openOK(1, credit: 8192)]),
+            ("more than its window", [.data(1, Data(count: DeviceMux.firstWindow)), .data(1, Data([1]))]),
+            ("credit returned unasked", [.returned(1, credit: 1)]),
             ("refused once open", [.openFail(1, reason: 1, message: "")]),
         ]
         for (name, frames) in breaks {
@@ -421,5 +511,114 @@ final class DeviceMuxTests: XCTestCase {
         XCTAssertEqual(sent.first?["member"] as? String, "m-b")
         XCTAssertEqual((sent.first?["request"] as? [String: Any])?["type"] as? String, "attach")
         XCTAssertEqual(sent.last?["type"] as? String, "claim_size", "only the first line is a call")
+    }
+
+    func testGivenAnAnswerInBatchesTheClientShouldGiveItWhole() async throws {
+        let text = String(repeating: "x", count: 300)
+        func rows(_ range: Range<Int>) -> [MuxDaemon.Frame] {
+            range.map { ["project_root": "/repo\($0)", "name": text, "available": true] }
+        }
+        nonisolated(unsafe) let batches: [MuxDaemon.Frame] = (0..<20).map { ["type": "inventory_rows", "projects": rows($0 * 100..<$0 * 100 + 100)] }
+        nonisolated(unsafe) let last: MuxDaemon.Frame = ["type": "inventory", "complete": true, "projects": rows(2000..<2010)]
+        let bytes = Data((0..<150_000).map { UInt8($0 % 251) }), chunk = DaemonUpload.chunkBytes
+        let pipe = MemoryPipe()
+        let daemon = MuxDaemon(out: { [weak pipe] in pipe?.push($0) }) { request, channel in
+            if request["type"] as? String == "inventory" {
+                (batches + [last]).forEach(channel.reply)
+            } else {
+                for at in 0..<3 {
+                    channel.reply(["type": "data_chunk", "part": at == 1 ? "stderr" : "stdout",
+                                   "data_base64": bytes[at * chunk..<(at + 1) * chunk].base64EncodedString()])
+                }
+                channel.reply(["type": "git_exec_result", "exit_code": 0, "truncated": false, "stderr_base64": "",
+                               "stdout_base64": bytes[(3 * chunk)...].base64EncodedString()])
+            }
+            channel.finish()
+        }
+        pipe.onSend = { daemon.feed($0) }
+        daemon.start()
+        let mux = try await DeviceMux.start(pipe)
+        defer { mux.close() }
+        let client = DaemonClient(socketPath: "mesh:m-a", over: mux)
+        guard case let .inventory(report) = try await client.send(.inventory(kind: "projects")) else { return XCTFail("no inventory") }
+        XCTAssertEqual(report.projects.map(\.projectRoot), (0..<2010).map { "/repo\($0)" })
+        guard case let .gitExecResult(_, stdout, stderr, _) = try await client.send(.gitExec(cwd: "/", program: "git", args: []))
+        else { return XCTFail("no output") }
+        XCTAssertEqual(stderr, bytes[chunk..<2 * chunk])
+        XCTAssertEqual(stdout, bytes[..<chunk] + bytes[(2 * chunk)...])
+    }
+
+    func testGivenAnUploadItsChunksShouldShareAChannelAndNotWaitForEachOther() async throws {
+        let bytes = Data((0..<500_000).map { UInt8($0 % 251) })
+        let pipe = MemoryPipe()
+        // Answers nothing until the last chunk came: an upload that waited for each answer would hang.
+        nonisolated(unsafe) var held: [MuxDaemon.Frame] = [], channels: Set<UInt32> = []
+        let daemon = MuxDaemon(out: { [weak pipe] in pipe?.push($0) }) { request, channel in
+            let data = Data(base64Encoded: request["data_base64"] as? String ?? "") ?? Data()
+            channels.insert(channel.id)
+            let received = (request["offset"] as? Int ?? 0) + data.count, done = request["done"] as? Bool == true
+            held.append(["type": "attach_file_result", "received": received].merging(done ? ["path": "/a/x.bin"] : [:]) { $1 })
+            if done { held.forEach(channel.reply) }
+        }
+        pipe.onSend = { daemon.feed($0) }
+        daemon.start()
+        let mux = try await DeviceMux.start(pipe)
+        defer { mux.close() }
+        let reply = try await DaemonClient(socketPath: "mesh:m-a", over: mux).upload(bytes, name: "x.bin")
+        guard case .attachFileResult(500_000, "/a/x.bin") = reply else { return XCTFail("\(reply)") }
+        let chunks = daemon.requests
+        XCTAssertEqual(chunks.compactMap { Data(base64Encoded: $0["data_base64"] as? String ?? "") }.reduce(Data(), +), bytes)
+        XCTAssertEqual(Set(chunks.compactMap { $0["upload_id"] as? String }).count, 1)
+        XCTAssertEqual(channels.count, 1)
+    }
+
+    func testGivenARefusedChunkTheUploadShouldAnswerWithTheRefusal() async throws {
+        let pipe = MemoryPipe()
+        let daemon = MuxDaemon(out: { [weak pipe] in pipe?.push($0) }) { request, channel in
+            guard request["offset"] as? Int == 0 else { return }
+            channel.reply(["type": "error", "code": "not_granted", "message": "Read only"])
+            channel.finish()
+        }
+        pipe.onSend = { daemon.feed($0) }
+        daemon.start()
+        let mux = try await DeviceMux.start(pipe)
+        defer { mux.close() }
+        let reply = try await DaemonClient(socketPath: "mesh:m-a", over: mux).upload(Data(count: 1 << 20), name: "x.bin")
+        guard case .error("not_granted", _, _) = reply else { return XCTFail("\(reply)") }
+    }
+
+    /// The app's own load: many conversations growing at once over one session, within its budget.
+    func testGivenHundredsOfStreamsAtOnceEachShouldArriveWholeWithinTheBudget() async throws {
+        let streams = 300, lines = 40, budget = MuxBudget(32 << 20)
+        let line = String(repeating: "y", count: 8_000)
+        let pipe = MemoryPipe()
+        let daemon = MuxDaemon(out: { [weak pipe] in pipe?.push($0) }) { _, channel in
+            for at in 0..<lines { channel.reply(["type": "error", "code": "\(at)", "message": line]) }
+            channel.finish()
+        }
+        pipe.onSend = { daemon.feed($0) }
+        daemon.start()
+        let mux = try await DeviceMux.start(pipe, budget: budget)
+        defer { mux.close() }
+        let client = DaemonClient(socketPath: "mesh:m-a", over: mux)
+        let whole = try await withThrowingTaskGroup(of: (Bool, Int).self) { group in
+            for _ in 0..<streams {
+                group.addTask {
+                    let (stream, reader) = try await client.connect()
+                    defer { stream.close() }
+                    try await DaemonClient.write(.health, to: stream)
+                    var most = 0
+                    for at in 0..<lines {
+                        guard case .error("\(at)", line, _) = try await reader.readReply() else { return (false, most) }
+                        most = max(most, budget.used)
+                    }
+                    return (true, most)
+                }
+            }
+            return try await group.reduce(into: (0, 0)) { $0 = ($0.0 + ($1.0 ? 1 : 0), max($0.1, $1.1)) }
+        }
+        XCTAssertEqual(whole.0, streams)
+        XCTAssertLessThanOrEqual(whole.1, budget.limit)
+        try await until("the memory back") { budget.used == 0 }
     }
 }

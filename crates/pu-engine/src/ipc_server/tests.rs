@@ -1156,8 +1156,9 @@ async fn given_pending_old_geometry_output_should_reset_at_matching_size_and_liv
     buffer.write(b"old\r\nold\r\nold\r\nold\r\n\x1b[2J\x1b[H");
     let (_, mut sizes) = engine.register_attachment(&id, Some("viewer".into())).await;
     let (initial, offset, size) = engine
-        .attachment_replay(&id, &buffer, true, &mut sizes)
-        .await;
+        .attachment_replay(&id, &buffer, true, &mut sizes, usize::MAX)
+        .await
+        .unwrap();
     let mut rendered = vt100::Parser::new(3, 5, 1024);
     rendered.process(&initial);
     let mut cursor = crate::engine::AttachmentCursor {
@@ -1165,6 +1166,8 @@ async fn given_pending_old_geometry_output_should_reset_at_matching_size_and_liv
         size,
         snapshot: true,
         identified: true,
+        sizes: Vec::new(),
+        lagged: false,
     };
     // Both batches remain unread by the viewer when the size changes.
     buffer.write(b"ABCDEF");
@@ -1172,8 +1175,9 @@ async fn given_pending_old_geometry_output_should_reset_at_matching_size_and_liv
     buffer.write(b"G");
     engine.attachment_resize(&id, owner, 8, 3, true).await;
     let update = engine
-        .attachment_update(&id, &buffer, &mut cursor, &mut sizes, None)
-        .await;
+        .attachment_update(&id, &buffer, &mut cursor, &mut sizes, None, usize::MAX)
+        .await
+        .unwrap();
     assert!(update.resync);
     assert_eq!(
         update.sizes.iter().map(|size| size.0).collect::<Vec<_>>(),
@@ -1188,7 +1192,7 @@ async fn given_pending_old_geometry_output_should_reset_at_matching_size_and_liv
     let (_, mut writer) = server.into_conn();
     let (read, _) = client.into_conn();
     let mut reader = BufReader::new(read);
-    streams::write_attachment_update(&mut writer, &id, update)
+    streams::write_attachment_update(&mut writer, &id, update, usize::MAX)
         .await
         .unwrap();
     assert!(matches!(next_response(&mut reader).await, Response::Resync));
@@ -1214,8 +1218,9 @@ async fn given_pending_old_geometry_output_should_reset_at_matching_size_and_liv
     assert_eq!(cursor.offset, buffer.current_offset());
     buffer.write(b"H");
     let live = engine
-        .attachment_update(&id, &buffer, &mut cursor, &mut sizes, None)
-        .await;
+        .attachment_update(&id, &buffer, &mut cursor, &mut sizes, None, usize::MAX)
+        .await
+        .unwrap();
     assert!(!live.resync);
     assert!(live.sizes.is_empty());
     rendered.process(&live.data);

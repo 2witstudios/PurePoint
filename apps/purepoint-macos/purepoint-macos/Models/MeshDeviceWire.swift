@@ -1,6 +1,6 @@
 import Foundation
 
-// What a device trusts on a `pu-device/2` session (C45, C1): the check of the machine's certificate
+// What a device trusts on a `pu-device/3` session (C45, C1): the check of the machine's certificate
 // against the pinned root and the cached policy. The transport is in
 // Services/MeshDeviceSession.swift. The iPhone and the iPad both compile this.
 
@@ -41,7 +41,7 @@ nonisolated struct MeshDeviceTrust: Equatable, Sendable {
                   policy: enrollment.policy)
     }
 
-    /// The computer's TLS chain on `pu-device/2` (C45): its leaf chains to the pinned root, carries
+    /// The computer's TLS chain on `pu-device/3` (C45): its leaf chains to the pinned root, carries
     /// both EKUs and the `pu://<mesh>/computer/<id>` binding, its key derives `computer`, it is valid
     /// with A2's leeway, and neither its ID nor its serial is revoked in the cached policy.
     func verifyComputer(chain: [Data], computer: String, now: Int64) -> Result<MeshMemberCertificate, MeshCertificateFailure> {

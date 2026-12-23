@@ -18,6 +18,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::Engine;
 use crate::engine_state::{OpBegin, OpState};
+use crate::parts::Parts;
 use crate::principal::Principal;
 
 /// Take the caller's op ID out of a launch request, with the receipt kind
@@ -66,7 +67,7 @@ fn op_error(code: &str, message: String) -> Response {
 impl Engine {
     /// Run `request` once for `principal`'s `op_id`, or answer a repeat from
     /// its receipt. Without durable state (tests), it just runs. Called by
-    /// [`Engine::handle_prepared_request_as`] after its checks
+    /// [`Engine::answer_in_parts`] after its checks
     /// (authorization, peer claims, a registered project), so it hands the
     /// request straight to [`Engine::dispatch`] rather than through them
     /// again (MESH-ISSUE.76).
@@ -76,9 +77,10 @@ impl Engine {
         kind: &str,
         op_id: String,
         request: Request,
+        parts: &Parts,
     ) -> Response {
         let Some(state) = self.engine_state() else {
-            return self.dispatch(principal, request).await;
+            return self.dispatch(principal, request, parts).await;
         };
         let key = principal.key();
         match state
@@ -110,7 +112,7 @@ impl Engine {
                 return op_error(error.code().unwrap_or("STATE_ERROR"), error.to_string());
             }
         }
-        let response = self.dispatch(principal, request).await;
+        let response = self.dispatch(principal, request, parts).await;
         let settled = if matches!(response, Response::Error { .. }) {
             OpState::Failed
         } else {

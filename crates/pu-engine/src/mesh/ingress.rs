@@ -17,7 +17,6 @@ use pu_core::protocol::Response;
 
 use crate::engine::Engine;
 use crate::ipc_server::{IpcServer, PeerExchange};
-use crate::mesh::sessions::InFlight;
 use crate::principal::{NOT_GRANTED, Principal, operation_name};
 
 /// What a session's request channels are served with.
@@ -40,23 +39,19 @@ impl Ingress {
         }
     }
 
-    /// Serve one request channel; returns the mux's end of it. The request
-    /// counts against the member's in-flight limit until it ends.
-    pub fn open_channel(&self, in_flight: InFlight) -> tokio::io::DuplexStream {
-        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+    /// Serve one request channel in a task of its own.
+    pub fn serve_channel(&self, channel: pu_transport::mux::MuxStream) {
         let ingress = self.clone();
         tokio::spawn(async move {
-            let _in_flight = in_flight;
             let started = Instant::now();
             let exchange = IpcServer::serve_peer_channel(
-                ours,
+                channel,
                 ingress.engine.clone(),
                 ingress.principal.clone(),
             )
             .await;
             ingress.audit(&exchange, started.elapsed().as_millis());
         });
-        theirs
     }
 
     fn audit(&self, exchange: &PeerExchange, ms: u128) {

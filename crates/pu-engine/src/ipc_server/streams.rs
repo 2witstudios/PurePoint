@@ -1,13 +1,17 @@
 use std::sync::Arc;
 
-use crate::engine::{AttachmentCursor, Engine};
+use crate::engine::{AttachmentCursor, Engine, NeedsRoom, OutputRoom, PtySize};
+use crate::output_buffer::OutputBuffer;
 use pu_core::protocol::{Request, Response};
+use pu_transport::budget::{Charge, Opening};
 use tokio::io::AsyncWriteExt;
 
 use super::{
-    ATTACH_OUTPUT_CHUNK_SIZE, Frame, IpcReader, IpcWriter, parse_stream_request, read_frame,
-    reject_frame_too_large, write_response,
+    ATTACH_OUTPUT_CHUNK_SIZE, Frame, IpcReader, IpcWriter, SHORT_LINE, end_opening,
+    parse_stream_request, read_frame, reject_frame_too_large, unless_ended, write_batches,
+    write_covered, write_end, write_response,
 };
+use crate::parts::{Parts, Room, newest};
 
 /// Streaming attach sub-loop: sends all buffered output, then streams new output
 /// while accepting Input/Resize commands from the client. Like every stream
@@ -89,31 +93,53 @@ async fn run_attachment(
     };
     let mut gate = FrameGate::new(engine, principal, &opened).await;
     let mut watcher = buffer.subscribe();
-    let (data, offset, initial_size) = engine
-        .attachment_replay(agent_id, &buffer, snapshot, size_rx)
-        .await;
-    if write_response(
-        writer,
-        &Response::AttachReady {
-            buffered_bytes: data.len(),
-        },
-    )
-    .await
-    .is_err()
-    {
-        return true;
-    }
+    // The screen is drawn once there is room for it; output held is read a
+    // chunk at a time below.
+    let mut room = Output::free(0);
+    let (data, offset, initial_size) = loop {
+        match engine
+            .attachment_replay(agent_id, &buffer, snapshot, size_rx, room.room)
+            .await
+        {
+            Ok(replay) => break replay,
+            Err(NeedsRoom(more)) => room = Output::screen(writer, room, more).await,
+        }
+    };
+    let end = buffer.current_offset();
+    let buffered_bytes = if snapshot { data.len() } else { end - offset };
+    let ready = Response::AttachReady { buffered_bytes };
     let mut cursor = AttachmentCursor {
         offset,
         size: initial_size.clone(),
         snapshot,
         identified,
+        sizes: Vec::new(),
+        lagged: false,
     };
-    if identified && write_size(writer, initial_size).await.is_err() {
-        return true;
+    let first = async {
+        write_response(writer, &ready).await?;
+        if identified {
+            write_size(writer, initial_size).await?;
+        }
+        write_output_chunks(writer, agent_id, data, room.chunk()).await
+    };
+    let mut written = unless_ended(room.opening(), first).await;
+    drop(room);
+    if written.is_ok() && !snapshot {
+        written = send_updates(
+            writer,
+            engine,
+            agent_id,
+            &buffer,
+            &mut cursor,
+            size_rx,
+            None,
+        )
+        .await;
     }
-    if write_output_chunks(writer, agent_id, &data).await.is_err() {
-        return true;
+    if let Err(error) = written {
+        end_opening(writer, &error).await;
+        return false;
     }
     if exit_rx.borrow().is_some() {
         return true;
@@ -124,16 +150,22 @@ async fn run_attachment(
             biased;
             result = size_rx.recv(), if identified => {
                 if matches!(result, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break }
-                let update = engine.attachment_update(agent_id, &buffer, &mut cursor, size_rx, Some(result)).await;
-                if write_attachment_update(writer, agent_id, update).await.is_err() { break }
+                if let Err(error) = send_updates(writer, engine, agent_id, &buffer, &mut cursor, size_rx, Some(result)).await {
+                    end_opening(writer, &error).await;
+                    return false;
+                }
             }
             Ok(()) = watcher.changed() => {
-                let update = engine.attachment_update(agent_id, &buffer, &mut cursor, size_rx, None).await;
-                if write_attachment_update(writer, agent_id, update).await.is_err() { break }
+                if let Err(error) = send_updates(writer, engine, agent_id, &buffer, &mut cursor, size_rx, None).await {
+                    end_opening(writer, &error).await;
+                    return false;
+                }
             }
             Ok(()) = exit_rx.changed() => {
-                let update = engine.attachment_update(agent_id, &buffer, &mut cursor, size_rx, None).await;
-                let _ = write_attachment_update(writer, agent_id, update).await;
+                if let Err(error) = send_updates(writer, engine, agent_id, &buffer, &mut cursor, size_rx, None).await {
+                    end_opening(writer, &error).await;
+                    return false;
+                }
                 break;
             }
             frame = read_frame(reader, partial) => {
@@ -241,10 +273,153 @@ impl<'a> FrameGate<'a> {
     }
 }
 
+/// Room in a peer's budget for some output of a terminal: itself, and one
+/// chunk's line.
+struct Output {
+    room: OutputRoom,
+    held: Held,
+}
+
+enum Held {
+    /// A little needs no room, and neither does a local client.
+    Nothing,
+    Charge(Charge),
+    Opening(Opening),
+}
+
+/// How much goes at a time while there is no room for more. What that costs is
+/// little enough for the part of the budget that is kept for small replies.
+const SMALL_OUTPUT: usize = 8 * 1024;
+
+impl Output {
+    fn free(bytes: usize) -> Self {
+        Self {
+            room: bytes.into(),
+            held: Held::Nothing,
+        }
+    }
+
+    /// Room for up to `bytes` of what a terminal wrote: for less where there is
+    /// none for so much, and waiting only for that.
+    async fn some(writer: &IpcWriter, bytes: usize) -> Self {
+        let cost = output_cost(bytes, ATTACH_OUTPUT_CHUNK_SIZE);
+        let Some(account) = writer.account().filter(|_| cost > SHORT_LINE) else {
+            return Self::free(bytes);
+        };
+        let (bytes, charge) = match account.member().try_reply(cost) {
+            Some(charge) => (bytes, charge),
+            None => {
+                let bytes = bytes.min(SMALL_OUTPUT);
+                let cost = output_cost(bytes, SMALL_OUTPUT);
+                (bytes, account.reserve(cost).await)
+            }
+        };
+        Self {
+            room: bytes.into(),
+            held: Held::Charge(charge),
+        }
+    }
+
+    /// Room for a screen of `bytes`, which `before` didn't hold. While other
+    /// replies take all there is, it is a place kept for openings, which holds
+    /// a full screen with its history; the oldest of a longer one is left out.
+    async fn screen(writer: &IpcWriter, before: Self, bytes: usize) -> Self {
+        let no_place = matches!(before.held, Held::Opening(_));
+        drop(before);
+        let cost = output_cost(bytes, ATTACH_OUTPUT_CHUNK_SIZE);
+        let Some(account) = writer.account().filter(|_| cost > SHORT_LINE) else {
+            return Self::free(bytes);
+        };
+        let charge = match account.member().try_reply(cost.min(account.largest())) {
+            None if no_place => account.reserve(cost).await,
+            None => {
+                let opening = account.open().await;
+                let line = output_cost(SMALL_OUTPUT, SMALL_OUTPUT) - SMALL_OUTPUT;
+                let room = OutputRoom {
+                    bytes: opening.bytes().saturating_sub(line),
+                    all: true,
+                };
+                let held = Held::Opening(opening);
+                return Self { room, held };
+            }
+            Some(charge) => charge,
+        };
+        Self {
+            room: bytes.into(),
+            held: Held::Charge(charge),
+        }
+    }
+
+    fn opening(&self) -> Option<&Opening> {
+        match &self.held {
+            Held::Opening(opening) => Some(opening),
+            _ => None,
+        }
+    }
+
+    /// How much of it goes in one line.
+    fn chunk(&self) -> usize {
+        match self.held {
+            Held::Opening(_) => SMALL_OUTPUT,
+            _ => ATTACH_OUTPUT_CHUNK_SIZE,
+        }
+    }
+
+    /// It holds `bytes`, no more.
+    fn shrink(&mut self, bytes: usize) {
+        if let Held::Charge(charge) = &mut self.held {
+            let needs = output_cost(bytes, ATTACH_OUTPUT_CHUNK_SIZE);
+            charge.shrink(charge.bytes().saturating_sub(needs));
+        }
+    }
+}
+
+/// What sending `bytes` of output in lines of `chunk` holds: a line is twice
+/// its chunk in hex.
+fn output_cost(bytes: usize, chunk: usize) -> usize {
+    bytes.saturating_add(3 * bytes.min(chunk))
+}
+
+/// Send what the terminal wrote up to now, and any new size. Each chunk is
+/// read from the output buffer once there is room for it and the client took
+/// the one before, so a client that reads nothing holds one at most.
+async fn send_updates(
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    agent_id: &str,
+    buffer: &OutputBuffer,
+    cursor: &mut AttachmentCursor,
+    size_rx: &mut tokio::sync::broadcast::Receiver<PtySize>,
+    mut first: Option<Result<PtySize, tokio::sync::broadcast::error::RecvError>>,
+) -> std::io::Result<()> {
+    let end = buffer.current_offset();
+    loop {
+        let unread = buffer.current_offset().saturating_sub(cursor.offset);
+        let mut room = Output::some(writer, unread.min(ATTACH_OUTPUT_CHUNK_SIZE)).await;
+        let update = loop {
+            match engine
+                .attachment_update(agent_id, buffer, cursor, size_rx, first.take(), room.room)
+                .await
+            {
+                Ok(update) => break update,
+                Err(NeedsRoom(more)) => room = Output::screen(writer, room, more).await,
+            }
+        };
+        room.shrink(update.data.len());
+        let write = write_attachment_update(writer, agent_id, update, room.chunk());
+        unless_ended(room.opening(), write).await?;
+        if cursor.offset >= end {
+            return Ok(());
+        }
+    }
+}
+
+/// Write an update whose memory is set aside already.
 pub(super) async fn write_attachment_update(
     writer: &mut IpcWriter,
     agent_id: &str,
     update: crate::engine::AttachmentUpdate,
+    chunk: usize,
 ) -> std::io::Result<()> {
     if update.resync {
         write_response(writer, &Response::Resync).await?;
@@ -252,7 +427,7 @@ pub(super) async fn write_attachment_update(
     for size in update.sizes {
         write_size(writer, size).await?;
     }
-    write_output_chunks(writer, agent_id, &update.data).await
+    write_output_chunks(writer, agent_id, update.data, chunk).await
 }
 
 async fn write_size(
@@ -374,11 +549,26 @@ pub(super) async fn handle_status_stream(
                 if changed.is_err() {
                     break;
                 }
-                let frame = rx.borrow_and_update().clone();
-                if let Some(frame) = frame
-                    && writer.write_all(&frame.line).await.is_err()
-                {
-                    break;
+                let frame = newest(writer.account(), || {
+                    let frame = rx.borrow_and_update().clone()?;
+                    let bytes = frame.line.len();
+                    Some((frame, bytes))
+                });
+                match frame.await {
+                    Ok(Some((frame, _room))) => {
+                        if writer.write_all(&frame.line).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(too_large) => {
+                        let told = too_large.tell(
+                            "the project's status",
+                            "remove agents and worktrees that are done",
+                        );
+                        let _ = write_response(writer, &told).await;
+                        break;
+                    }
                 }
             }
             frame = read_frame(reader, partial) => {
@@ -408,53 +598,25 @@ pub(super) async fn handle_conversation_stream(
     agent_id: &str,
     limit: Option<usize>,
 ) -> bool {
-    let trim = |snapshot: pu_core::conversation::Snapshot| match limit {
-        Some(limit) => snapshot.tail(limit),
-        None => snapshot,
+    use pu_core::conversation::Event;
+    // Every change after `sent`, the last revision the client got, is in `rx`.
+    let wire = Parts::wire(writer.account());
+    let first = Box::pin(send_snapshot(writer, engine, agent_id, limit, wire)).await;
+    let (mut sent, mut rx) = match first {
+        Ok(Ok(snapshot)) => snapshot,
+        Ok(Err(refusal)) => return write_response(writer, &refusal).await.is_ok(),
+        Err(error) => {
+            end_opening(writer, &error).await;
+            return false;
+        }
     };
-    let (snapshot, mut rx) = match engine.subscribe_conversation(agent_id).await {
-        Ok(subscription) => subscription,
-        Err(response) => return write_response(writer, &response).await.is_ok(),
-    };
-    let first = Response::ConversationSubscribed {
-        snapshot: Box::new(trim(snapshot)),
-    };
-    if write_response(writer, &first).await.is_err() {
-        return false;
-    }
+    // The client is behind, and what it missed is sent some at a time, the
+    // first of it taking this many bytes.
+    let mut behind = None;
     loop {
-        tokio::select! {
-            update = rx.recv() => {
-                let response = match update {
-                    Ok(update) if !matches!(update.event, pu_core::conversation::Event::SnapshotChanged) => Response::ConversationUpdate {
-                        agent_id: agent_id.to_owned(),
-                        revision: update.revision,
-                        event: Box::new(update.event),
-                    },
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        match engine.subscribe_conversation(agent_id).await {
-                            Ok((snapshot, fresh)) => {
-                                rx = fresh;
-                                Response::ConversationSubscribed { snapshot: Box::new(trim(snapshot)) }
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        // The agent was killed. Say so, or the client waits forever.
-                        let gone = Response::Error {
-                            code: "CONVERSATION_CLOSED".into(),
-                            message: format!("agent {agent_id} no longer exists"),
-                            detail: None,
-                        };
-                        let _ = write_response(writer, &gone).await;
-                        break;
-                    }
-                };
-                if write_response(writer, &response).await.is_err() {
-                    return false;
-                }
-            }
+        // The reader goes first, so a client far behind can still end this.
+        let snapshot = tokio::select! {
+            biased;
             frame = read_frame(reader, partial) => {
                 match frame {
                     // Any request ends the stream.
@@ -466,15 +628,221 @@ pub(super) async fn handle_conversation_stream(
                     Err(_) => return false,
                 }
             }
+            bytes = async { behind.unwrap_or(0) }, if behind.is_some() => {
+                // Until none is missing: what is left out would wait for the
+                // conversation to change once more.
+                match Box::pin(send_missed(writer, engine, agent_id, sent, bytes)).await {
+                    Ok(Some(revision)) => {
+                        behind = (revision > sent).then_some(0);
+                        sent = revision;
+                        false
+                    }
+                    Ok(None) => true,
+                    Err(error) => {
+                        end_opening(writer, &error).await;
+                        return false;
+                    }
+                }
+            }
+            update = rx.recv(), if behind.is_none() => match update {
+                Ok(update) if matches!(update.event, Event::SnapshotChanged) => true,
+                Ok(update) if update.revision <= sent => false,
+                // Some between them are gone from `rx`.
+                Ok(update) if update.revision > sent + 1 => {
+                    behind = Some(0);
+                    false
+                }
+                Ok(update) => {
+                    let revision = update.revision;
+                    let response = conversation_update(agent_id, update);
+                    match room_now(writer, &response) {
+                        Some(_room) => {
+                            if write_covered(writer, &response).await.is_err() {
+                                return false;
+                            }
+                            sent = revision;
+                        }
+                        // Not held while there is no room for it.
+                        None => behind = Some(pu_core::protocol::json_len(&response)),
+                    }
+                    false
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    behind = Some(0);
+                    false
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    // The agent was killed. Say so, or the client waits forever.
+                    let gone = Response::Error {
+                        code: "CONVERSATION_CLOSED".into(),
+                        message: format!("agent {agent_id} no longer exists"),
+                        detail: None,
+                    };
+                    let _ = write_response(writer, &gone).await;
+                    break;
+                }
+            },
+        };
+        if snapshot {
+            let wire = Parts::catching_up(writer.account());
+            match Box::pin(send_snapshot(writer, engine, agent_id, limit, wire)).await {
+                Ok(Ok(snapshot)) => (sent, rx) = snapshot,
+                Ok(Err(refusal)) => {
+                    let _ = write_response(writer, &refusal).await;
+                    break;
+                }
+                Err(error) => {
+                    end_opening(writer, &error).await;
+                    return false;
+                }
+            }
+            behind = None;
         }
     }
     true
 }
 
+/// Room for `response` and its line, if there is any now.
+fn room_now(writer: &IpcWriter, response: &Response) -> Option<Room> {
+    let account = writer.account();
+    let bytes = account
+        .as_ref()
+        .map_or(0, |_| 2 * pu_core::protocol::json_len(response));
+    Room::now(account.as_ref(), bytes)
+}
+
+fn conversation_update(agent_id: &str, update: crate::chat::Update) -> Response {
+    Response::ConversationUpdate {
+        agent_id: agent_id.to_owned(),
+        revision: update.revision,
+        event: Box::new(update.event),
+    }
+}
+
+/// Once there is room for them, send the changes after `sent`, of which the
+/// first takes `first` bytes, from the few the conversation keeps, and return the
+/// last one's revision, `sent` when it missed none. `None`: only a snapshot brings the client up to date.
+async fn send_missed(
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    agent_id: &str,
+    sent: u64,
+    first: usize,
+) -> std::io::Result<Option<u64>> {
+    let bytes = first.max(pu_core::protocol::BATCH_BYTES);
+    let parts = Parts::catching_up(writer.account()).0;
+    if parts.fits(2 * bytes).is_err() {
+        return Ok(None);
+    }
+    // Fewer at a time while there is no room for so many. A longer one goes
+    // through a place, and one that doesn't fit there with a snapshot.
+    let few = pu_core::protocol::BATCH_BYTES / 4;
+    let (mut room, most) = match Room::now(writer.account().as_ref(), 2 * bytes) {
+        Some(room) => (room, bytes),
+        None if first <= few => (parts.room(few).await, few),
+        None => parts.open(bytes).await,
+    };
+    let mut updates = engine.conversation_changes(agent_id, sent, most).await;
+    if updates.is_none() && most == few {
+        // The next one's length isn't known: it may be longer than that.
+        drop(room);
+        let most;
+        (room, most) = parts.open(bytes).await;
+        updates = engine.conversation_changes(agent_id, sent, most).await;
+    }
+    let Some(updates) = updates else {
+        return Ok(None);
+    };
+    let opening = parts.opening();
+    let mut last = sent;
+    for update in updates {
+        last = update.revision;
+        let response = conversation_update(agent_id, update);
+        super::unless_ended(opening.as_deref(), write_covered(writer, &response)).await?;
+    }
+    drop(room);
+    Ok(Some(last))
+}
+
+type Updates = tokio::sync::broadcast::Receiver<crate::chat::Update>;
+
+/// Send the conversation as it is now, in batches where it is long, and
+/// return its revision and every change after it; the inner error is the
+/// engine's refusal, not yet written.
+async fn send_snapshot(
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    agent_id: &str,
+    limit: Option<usize>,
+    (parts, mut batches): (Parts, tokio::sync::mpsc::Receiver<crate::parts::Part>),
+) -> std::io::Result<Result<(u64, Updates), Response>> {
+    let snapshot = engine.subscribe_conversation(agent_id, limit, &parts);
+    match write_batches(writer, &parts, &mut batches, snapshot).await? {
+        Ok((closing, updates)) => {
+            write_end(writer, &parts, &closing).await?;
+            let revision = match &closing {
+                Response::ConversationSubscribed { snapshot, .. } => snapshot.revision,
+                _ => 0,
+            };
+            Ok(Ok((revision, updates)))
+        }
+        Err(refusal) => Ok(Err(refusal)),
+    }
+}
+
+/// The rest of an upload: the client sends its chunks without waiting, and
+/// each is checked, stored and answered in turn, until the last one or an
+/// error. Over a mesh the whole file goes on one request channel.
+pub(super) async fn handle_upload_stream(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    principal: &crate::principal::Principal,
+    upload_id: &str,
+) -> bool {
+    loop {
+        let line = match read_frame(reader, partial).await {
+            Ok(Frame::Line(line)) => line,
+            Ok(Frame::TooLarge) => {
+                reject_frame_too_large(writer).await;
+                return false;
+            }
+            Ok(Frame::Eof) | Err(_) => return false,
+        };
+        let request = match serde_json::from_str(line.trim()) {
+            Ok(Request::AttachFile { upload_id: id, .. }) if id != upload_id => None,
+            Ok(request @ Request::AttachFile { .. }) => Some(request),
+            _ => None,
+        };
+        let Some(request) = request else {
+            let refusal = Response::error(
+                "INVALID_ARGUMENT",
+                format!("upload {upload_id} isn't finished: send its next chunk"),
+            );
+            let _ = write_response(writer, &refusal).await;
+            return false;
+        };
+        let last = matches!(request, Request::AttachFile { done: true, .. });
+        let response = engine.handle_prepared_request_as(principal, request).await;
+        if write_response(writer, &response).await.is_err() {
+            return false;
+        }
+        if !matches!(response, Response::AttachFileResult { .. }) {
+            // What the client already sent of the rest means nothing now.
+            return false;
+        }
+        if last {
+            return true;
+        }
+    }
+}
+
 async fn send_projects(writer: &mut IpcWriter, engine: &Engine) -> bool {
-    write_response(writer, &engine.project_list().await)
-        .await
-        .is_ok()
+    let parts = Parts::wire(writer.account()).0;
+    let list = parts.again(0, || engine.project_list()).await;
+    let list = list.unwrap_or_else(Response::from);
+    write_end(writer, &parts, &list).await.is_ok()
 }
 
 /// Streaming project registry: pushes the full list of registered roots now
@@ -523,14 +891,21 @@ pub(super) async fn handle_projects_stream(
 async fn write_output_chunks(
     writer: &mut IpcWriter,
     agent_id: &str,
-    data: &[u8],
+    data: Vec<u8>,
+    chunk: usize,
 ) -> std::io::Result<()> {
-    for chunk in data.chunks(ATTACH_OUTPUT_CHUNK_SIZE) {
-        let resp = Response::Output {
-            agent_id: agent_id.to_string(),
-            data: chunk.to_vec(),
-        };
-        write_response(writer, &resp).await?;
+    let output = |data| Response::Output {
+        agent_id: agent_id.to_string(),
+        data,
+    };
+    if data.len() <= chunk {
+        if !data.is_empty() {
+            write_covered(writer, &output(data)).await?;
+        }
+        return Ok(());
+    }
+    for chunk in data.chunks(chunk) {
+        write_covered(writer, &output(chunk.to_vec())).await?;
     }
     Ok(())
 }
@@ -542,15 +917,15 @@ const FS_EVENT_QUEUE: usize = 4096;
 /// asleep at the far end of a mesh session) is treated as gone.
 const FS_EVENT_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Writes one `FsEvent`; false when the write failed or timed out, which ends
-/// the stream.
+/// Writes one `FsEvent` whose memory is set aside already; false when the
+/// write failed or timed out, which ends the stream.
 async fn write_fs_event(
     writer: &mut IpcWriter,
     resp: &Response,
     timeout: std::time::Duration,
 ) -> bool {
     matches!(
-        tokio::time::timeout(timeout, write_response(writer, resp)).await,
+        tokio::time::timeout(timeout, write_covered(writer, resp)).await,
         Ok(Ok(()))
     )
 }
@@ -719,9 +1094,15 @@ pub(super) async fn handle_fs_stream(
                 if overflowed.swap(false, Ordering::Relaxed) {
                     pending.insert(root_str.clone());
                 }
-                let resp = Response::FsEvent {
+                let event = |paths| Response::FsEvent {
                     root: root_str.clone(),
-                    paths: std::mem::take(&mut pending).into_iter().collect(),
+                    paths,
+                };
+                let resp = event(std::mem::take(&mut pending).into_iter().collect());
+                // Without room for the paths, all of the root changed.
+                let (resp, _room) = match room_now(writer, &resp) {
+                    Some(room) => (resp, Some(room)),
+                    None => (event(vec![root_str.clone()]), None),
                 };
                 if !write_fs_event(writer, &resp, FS_EVENT_WRITE_TIMEOUT).await {
                     break;
@@ -746,7 +1127,12 @@ const BROWSER_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// `write_response` with [`BROWSER_WRITE_TIMEOUT`]. A timed-out write may have
 /// sent part of a line, so the caller must close the connection on any error.
 async fn write_bounded(writer: &mut IpcWriter, response: &Response) -> std::io::Result<()> {
-    match tokio::time::timeout(BROWSER_WRITE_TIMEOUT, write_response(writer, response)).await {
+    bounded(write_response(writer, response)).await
+}
+
+/// `write`, given up after [`BROWSER_WRITE_TIMEOUT`].
+async fn bounded(write: impl Future<Output = std::io::Result<()>>) -> std::io::Result<()> {
+    match tokio::time::timeout(BROWSER_WRITE_TIMEOUT, write).await {
         Ok(result) => result,
         Err(_) => Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
@@ -866,10 +1252,11 @@ async fn browser_stream_loop(
     info.mark_changed();
     let mut in_flight: VecDeque<u64> = VecDeque::new();
     // Replies carry the permit of the op that made them, so an op counts against
-    // BROWSER_OPS_OUTSTANDING until its reply is written, not just until it ran.
+    // BROWSER_OPS_OUTSTANDING until its reply is written, not just until it ran,
+    // and what was set aside for the reply.
     let (replies_tx, mut replies_rx) = tokio::sync::mpsc::unbounded_channel::<(
         Response,
-        Option<tokio::sync::OwnedSemaphorePermit>,
+        Option<(Parts, tokio::sync::OwnedSemaphorePermit)>,
     )>();
     let ops = std::sync::Arc::new(tokio::sync::Semaphore::new(BROWSER_OPS_OUTSTANDING));
     // Resizes wait on Chromium; they run beside the stream so frames, input and
@@ -922,8 +1309,19 @@ async fn browser_stream_loop(
                 if changed.is_err() {
                     break;
                 }
-                let frame = frames.borrow_and_update().clone();
-                if let Some(frame) = frame {
+                let mut sent = None;
+                let written = bounded(async {
+                    let frame = newest(writer.account(), || {
+                        let frame = frames.borrow_and_update().clone()?;
+                        // The frame, its reply and the line.
+                        let bytes = 3 * frame.data.len();
+                        Some((frame, bytes))
+                    });
+                    let (frame, _room) = match frame.await {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => return Ok(()),
+                        Err(too_large) => return write_response(writer, &too_large.into()).await,
+                    };
                     let resp = Response::BrowserFrame {
                         tab_id: tab_id.clone(),
                         seq: frame.seq,
@@ -931,11 +1329,13 @@ async fn browser_stream_loop(
                         width: frame.width,
                         height: frame.height,
                     };
-                    if write_bounded(writer, &resp).await.is_err() {
-                        return false;
-                    }
-                    in_flight.push_back(frame.seq);
+                    sent = Some(frame.seq);
+                    write_covered(writer, &resp).await
+                });
+                if written.await.is_err() {
+                    return false;
                 }
+                in_flight.extend(sent);
             }
             changed = info.changed() => {
                 if changed.is_err() {
@@ -951,9 +1351,12 @@ async fn browser_stream_loop(
                     return write_bounded(writer, &closed_response()).await.is_ok();
                 }
             }
-            Some((reply, permit)) = replies_rx.recv() => {
-                let written = write_bounded(writer, &reply).await;
-                drop(permit);
+            Some((reply, held)) = replies_rx.recv() => {
+                let written = match &held {
+                    Some((parts, _)) => bounded(write_end(writer, parts, &reply)).await,
+                    None => write_bounded(writer, &reply).await,
+                };
+                drop(held);
                 if written.is_err() {
                     return false;
                 }
@@ -1052,9 +1455,10 @@ async fn browser_stream_loop(
                 let browsers = browsers.clone();
                 let root = project_root.to_string();
                 let replies = replies_tx.clone();
+                let parts = Parts::wire(writer.account()).0;
                 tokio::spawn(async move {
-                    let resp = browsers.handle(&root, op, caller).await;
-                    let _ = replies.send((resp, Some(permit)));
+                    let resp = browsers.reply(&root, op, caller, &parts).await;
+                    let _ = replies.send((resp, Some((parts, permit))));
                 });
             }
         }

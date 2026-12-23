@@ -1,6 +1,6 @@
 import Foundation
 
-// What the agent model asks of the mesh's machines. `DeviceMachines` answers over a `pu-device/2`
+// What the agent model asks of the mesh's machines. `DeviceMachines` answers over a `pu-device/3`
 // session, in the daemon's own protocol; the tests and the managed-chat fixture answer from memory.
 // Every machine, the session's own included, is named by its mesh member ID.
 
@@ -28,8 +28,8 @@ nonisolated protocol AgentService: Sendable {
     func openTerminal(machine: String, agent: String) async throws -> any AgentTerminalStream
     /// Submits a prompt, answered when the agent took it.
     func prompt(machine: String, agent: String, text: String) async throws -> AgentPromptResult
-    /// Sends one chunk of a file to `machine`; the last answers where it is.
-    func attach(machine: String, upload: String, name: String, offset: Int, data: Data, done: Bool) async throws -> AgentAttachReply
+    /// Sends a file to `machine`, answered with where it is there.
+    func attach(machine: String, file: AgentAttachment) async throws -> String
     func openBrowser(machine: String, project: String, tab: String) async throws -> (tab: BrowserTabInfo, stream: any AgentBrowserStream)
     /// The machine's daemon, for what speaks to it directly (a chat's conversation).
     func client(for machine: String) -> DaemonClient
@@ -105,18 +105,43 @@ nonisolated struct WorkspaceRequest: Equatable, Sendable {
 }
 
 /// Work that has to finish in time: past `seconds` it is cancelled, and this throws.
-nonisolated enum ReplyDeadline {
+nonisolated final class ReplyDeadline: @unchecked Sendable {
     struct Passed: LocalizedError {
         var errorDescription: String? { "The machine didn't answer in time." }
     }
 
+    private let seconds: Double
+    private let lock = NSLock()
+    private var until: ContinuousClock.Instant
+
+    private init(_ seconds: Double) {
+        self.seconds = seconds
+        until = .now + .seconds(seconds)
+    }
+
+    /// Starts the wait again: part of the answer came.
+    @Sendable func extend() { lock.withLock { until = .now + .seconds(seconds) } }
+
+    private func pass() async throws -> Never {
+        while true {
+            let until = lock.withLock { self.until }
+            guard ContinuousClock.now < until else { throw Passed() }
+            try await Task.sleep(until: until, clock: .continuous)
+        }
+    }
+
     static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await work() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(seconds))
-                throw Passed()
-            }
+        try await within(seconds) { _ in try await work() }
+    }
+
+    /// `seconds` without a sign of an answer, for one that comes in many parts.
+    static func within<T: Sendable>(
+        _ seconds: Double, _ work: @escaping @Sendable (ReplyDeadline) async throws -> T
+    ) async throws -> T {
+        let deadline = ReplyDeadline(seconds)
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work(deadline) }
+            group.addTask { try await deadline.pass() }
             defer { group.cancelAll() }
             return try await group.next()!
         }

@@ -420,7 +420,7 @@ async fn given_a_write_whose_answer_is_lost_should_deliver_once() {
         receipt.contains("conversation_receipt") && receipt.contains("r-once"),
         "{receipt}"
     );
-    let Response::Conversation { snapshot } =
+    let Response::Conversation { snapshot, .. } =
         m.a.engine
             .handle_request(Request::ConversationGet {
                 agent_id: agent.clone(),

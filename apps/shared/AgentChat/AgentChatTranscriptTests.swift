@@ -392,25 +392,6 @@ final class AgentChatAttachmentPreviewTests: XCTestCase {
         }
         XCTAssertNil(result)
     }
-
-    @MainActor
-    func testDownloadAdvancesByTheDecodedByteCountAndRejectsAStalledChunk() async {
-        var offsets: [Int] = []
-        let image = await AgentChatAttachmentPreview.download { offset in
-            offsets.append(offset)
-            return offset == 0
-                ? AgentChatAttachmentChunk(data: Data([1, 2]), done: false)
-                : AgentChatAttachmentChunk(data: Data([3]), done: true)
-        }
-        XCTAssertEqual(offsets, [0, 2])
-        XCTAssertEqual(image, Data([1, 2, 3]))
-
-        let stalled = await AgentChatAttachmentPreview.download { offset in
-            XCTAssertEqual(offset, 0)
-            return AgentChatAttachmentChunk(data: Data(), done: false)
-        }
-        XCTAssertNil(stalled)
-    }
 }
 
 final class AgentChatDurationTests: XCTestCase {

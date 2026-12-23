@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-// One `pu-device/2` session at a time from an iPhone or iPad to a machine in its mesh (C45; C2.1):
+// One `pu-device/3` session at a time from an iPhone or iPad to a machine in its mesh (C45; C2.1):
 // opening it over the membership's routes, keeping it open while the app is in front, its state and
 // this device's grants for the screens, and the newer-policy notice. What runs over the session is
 // the agent model's (`apps/shared/AgentControl`). The iPhone and the iPad both compile this.

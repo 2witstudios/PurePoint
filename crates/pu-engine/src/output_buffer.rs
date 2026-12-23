@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
@@ -11,8 +11,18 @@ const DEFAULT_CAPACITY: usize = 4 * 1024 * 1024; // 4MB
 /// substantive content. Spinner output (1–2 chars) stays below this threshold.
 const SUBSTANTIVE_CONTENT_MIN_CHARS: usize = 5;
 
+/// Stands where a snapshot's oldest lines were left out.
+const HISTORY_CUT: &[u8] =
+    b"[earlier output isn't shown: this device had no memory left for it]\r\n";
+
 pub struct OutputBuffer {
+    /// Taken with [`Self::read`] and [`Self::change`] only.
     inner: RwLock<BufferInner>,
+    /// Held while waiting for `inner`, so whoever waits goes next. An agent
+    /// writing as fast as it can takes `inner` again the moment it lets go,
+    /// before a waiting reader wakes: an attach waited 470 ms for it, on a
+    /// runtime worker, and its whole mesh session with it.
+    next: Mutex<()>,
     /// When anything, and anything substantive, was last written. Kept out
     /// of `inner` so status and idle checks never wait for the terminal
     /// parser: an agent writing as fast as it can holds `inner` for writing
@@ -71,6 +81,7 @@ impl OutputBuffer {
         let (written_tx, written_rx) = watch::channel(0usize);
         Self {
             writes: WriteTimes::new(),
+            next: Mutex::new(()),
             inner: RwLock::new(BufferInner {
                 data: VecDeque::new(),
                 capacity,
@@ -82,8 +93,20 @@ impl OutputBuffer {
         }
     }
 
+    /// `inner` to read, after about one write: with several waiting, the writer may win again.
+    fn read(&self) -> RwLockReadGuard<'_, BufferInner> {
+        let _next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `inner` to change, after whoever waits for it already.
+    fn change(&self) -> RwLockWriteGuard<'_, BufferInner> {
+        let _next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.write().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn write(&self, bytes: &[u8]) {
-        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.change();
         inner.total_written += bytes.len();
         inner.terminal.process(bytes);
         // Trim before extending so the deque never grows past capacity. Extending
@@ -113,24 +136,33 @@ impl OutputBuffer {
     /// Read bytes written since `offset`. Returns `(bytes, new_offset)`.
     /// Uses read lock + as_slices to avoid blocking concurrent readers.
     pub fn read_from(&self, offset: usize) -> (Vec<u8>, usize, bool) {
-        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        self.read_some(offset, usize::MAX)
+    }
+
+    /// [`Self::read_from`], but at most `most` bytes: the new offset is where
+    /// they end.
+    pub fn read_some(&self, offset: usize, most: usize) -> (Vec<u8>, usize, bool) {
+        let inner = self.read();
         let total = inner.total_written;
         if offset >= total {
             return (vec![], total, false);
         }
-        let wanted = total - offset;
         let available = inner.data.len();
-        let can_provide = wanted.min(available);
-        let skip = available - can_provide;
+        let first = total - available;
+        let start = offset.max(first);
+        let len = (total - start).min(most);
         let (a, b) = inner.data.as_slices();
-        let mut bytes = Vec::with_capacity(can_provide);
-        if skip < a.len() {
-            bytes.extend_from_slice(&a[skip..]);
-            bytes.extend_from_slice(b);
-        } else {
-            bytes.extend_from_slice(&b[skip - a.len()..]);
-        }
-        (bytes, total, wanted > available)
+        let (from, to) = (start - first, start - first + len);
+        let mut bytes = Vec::with_capacity(len);
+        bytes.extend_from_slice(&a[from.min(a.len())..to.min(a.len())]);
+        bytes.extend_from_slice(&b[from.saturating_sub(a.len())..to.saturating_sub(a.len())]);
+        (bytes, start + len, offset < first)
+    }
+
+    /// Where the oldest output still held starts, and where the newest ends.
+    pub fn held(&self) -> (usize, usize) {
+        let inner = self.read();
+        (inner.total_written - inner.data.len(), inner.total_written)
     }
 
     /// Get a watch receiver for subscribing to write notifications.
@@ -142,18 +174,11 @@ impl OutputBuffer {
 
     /// Current total bytes written (monotonic offset).
     pub fn current_offset(&self) -> usize {
-        self.inner
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .total_written
+        self.read().total_written
     }
 
     pub fn len(&self) -> usize {
-        self.inner
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .data
-            .len()
+        self.read().data.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -161,7 +186,7 @@ impl OutputBuffer {
     }
 
     pub fn read_all(&self) -> Vec<u8> {
-        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let inner = self.read();
         let (a, b) = inner.data.as_slices();
         let mut bytes = Vec::with_capacity(inner.data.len());
         bytes.extend_from_slice(a);
@@ -170,14 +195,12 @@ impl OutputBuffer {
     }
 
     pub fn read_tail(&self, n: usize) -> Vec<u8> {
-        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let inner = self.read();
         self.read_tail_inner(&inner, n)
     }
 
     pub fn resize_terminal(&self, rows: u16, cols: u16) {
-        self.inner
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
+        self.change()
             .terminal
             .screen_mut()
             .set_size(rows.max(1), cols.max(1));
@@ -191,7 +214,7 @@ impl OutputBuffer {
         cols: u16,
         resize: impl FnOnce() -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.change();
         resize()?;
         inner
             .terminal
@@ -204,7 +227,7 @@ impl OutputBuffer {
     /// When either history bound is reached, a changed generation invalidates
     /// incremental cursors instead of silently skipping evicted output.
     pub fn terminal_snapshot(&self) -> (String, usize) {
-        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.change();
         let screen = inner.terminal.screen_mut();
         screen.set_scrollback(usize::MAX);
         let history = screen.scrollback();
@@ -229,7 +252,14 @@ impl OutputBuffer {
 
     /// Screen reconstruction and next live offset are captured under one lock.
     pub fn attach_snapshot(&self) -> (Vec<u8>, usize) {
-        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        self.attach_snapshot_within(usize::MAX)
+    }
+
+    /// [`Self::attach_snapshot`] without its oldest history, and saying so,
+    /// where all of it takes more than `most` bytes. The screen itself is never
+    /// cut, however much it takes.
+    pub fn attach_snapshot_within(&self, most: usize) -> (Vec<u8>, usize) {
+        let inner = self.read();
         let original = inner.terminal.screen();
         let (rows, cols) = original.size();
         let mut copy = vt100::Parser::new(rows, cols, 1024);
@@ -241,11 +271,13 @@ impl OutputBuffer {
         screen.set_scrollback(usize::MAX);
         let history = screen.scrollback();
         let mut data = b"\x1bc".to_vec();
+        let start = data.len();
         for offset in (1..=history).rev() {
             screen.set_scrollback(offset);
             data.extend(screen.rows(0, cols).next().unwrap_or_default().as_bytes());
             data.extend(b"\r\n");
         }
+        let history = start..data.len();
         // Push every history row into scrollback before the visible-screen redraw.
         // A short history otherwise remains on screen and is erased by the redraw.
         for _ in 1..rows {
@@ -262,20 +294,25 @@ impl OutputBuffer {
             data.extend(b"\x1b[?47l");
         }
         data.extend(inner.terminal.screen_pending_formatted());
+        if data.len() > most && !history.is_empty() {
+            let excess = data.len() - most + HISTORY_CUT.len();
+            let from = history.end.min(history.start + excess);
+            // Up to the end of the line that is cut into.
+            let line = data[from - 1..history.end]
+                .windows(2)
+                .position(|two| two == b"\r\n");
+            let kept = line.map_or(history.end, |at| from - 1 + at + 2);
+            data.splice(history.start..kept, HISTORY_CUT.iter().copied());
+        }
         (data, inner.total_written)
     }
 
     pub fn terminal_size(&self) -> (u16, u16) {
-        self.inner
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .terminal
-            .screen()
-            .size()
+        self.read().terminal.screen().size()
     }
 
     pub fn input_phase(&self) -> &'static str {
-        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let inner = self.read();
         crate::screen::input_phase(inner.terminal.screen())
     }
 
@@ -293,7 +330,7 @@ impl OutputBuffer {
     }
 
     pub fn looks_like_shell_prompt(&self) -> bool {
-        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let inner = self.read();
         if inner.data.is_empty() {
             return false;
         }
@@ -1082,5 +1119,96 @@ mod tests {
         let (data, _, _) = buf.read_from(0);
         assert_eq!(data.len(), 10);
         assert_eq!(data, b"4567890abc");
+    }
+
+    /// What a client gets a chunk at a time is what it would get at once, also
+    /// once the buffer has wrapped; what was overwritten is reported.
+    #[test]
+    fn given_output_read_in_chunks_should_read_all_that_is_held() {
+        let buffer = OutputBuffer::with_capacity(100);
+        for at in 0..25 {
+            buffer.write(format!("{at:06}\n").as_bytes());
+        }
+        assert_eq!(buffer.held(), (75, 175));
+        let (whole, end, gap) = buffer.read_from(0);
+        assert!(gap);
+        assert_eq!((whole.len(), end), (100, 175));
+
+        let (mut read, mut offset) = (Vec::new(), 0);
+        let mut gaps = Vec::new();
+        while offset < end {
+            let (chunk, next, gap) = buffer.read_some(offset, 7);
+            assert!(chunk.len() <= 7);
+            read.extend(chunk);
+            offset = next;
+            gaps.push(gap);
+        }
+
+        assert_eq!(read, whole);
+        assert_eq!(gaps.iter().filter(|gap| **gap).count(), 1);
+        assert_eq!(buffer.read_some(end, 7), (Vec::new(), end, false));
+    }
+
+    #[test]
+    fn given_less_room_than_a_snapshot_takes_should_leave_out_its_oldest_lines() {
+        let buffer = OutputBuffer::new();
+        for at in 0..1_100 {
+            buffer.write(format!("line {at:04} {}\r\n", "x".repeat(100)).as_bytes());
+        }
+        buffer.write(b"\x1b[31mprompt");
+        let (whole, offset) = buffer.attach_snapshot();
+        assert_eq!(buffer.attach_snapshot_within(whole.len()).0, whole);
+
+        for most in [whole.len() - 1, 50_000, 20_000] {
+            let (short, at) = buffer.attach_snapshot_within(most);
+            assert_eq!(at, offset);
+            assert!(short.len() <= most && most - short.len() < 200, "{most}");
+            let shown = String::from_utf8_lossy(&short);
+            assert!(shown.starts_with("\u{1b}c[earlier output isn't shown"));
+            let next = shown.split("\r\n").nth(1).unwrap();
+            assert!(next.starts_with("line ") && next.len() == 110, "{next}");
+            // The rest is the same, and so is the screen.
+            let rest = short.len() - 2 - HISTORY_CUT.len();
+            assert!(whole.ends_with(&short[short.len() - rest..]));
+        }
+        // The screen itself stays, whatever it takes.
+        let (screen, _) = buffer.attach_snapshot_within(10);
+        let mut restored = vt100::Parser::new(40, 120, 1024);
+        restored.process(&screen);
+        assert!(restored.screen().contents().ends_with("prompt"));
+        assert!(restored.screen().contents().contains("line 1099"));
+    }
+
+    /// An agent that never stops writing takes the lock again at once.
+    #[test]
+    fn given_output_without_a_pause_a_reader_should_wait_for_about_one_write() {
+        use std::sync::atomic::AtomicUsize;
+        // Each try has a writer of its own: a reader that starves waits until
+        // its writer is done.
+        let mut waited = [0; 5].map(|_| {
+            let buffer = OutputBuffer::new();
+            let writes = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        let write = || {
+                            writes.fetch_add(1, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(10));
+                            Ok(())
+                        };
+                        buffer.resize_transaction(40, 120, write).unwrap();
+                    }
+                });
+                while writes.load(Ordering::SeqCst) == 0 {
+                    std::thread::yield_now();
+                }
+                let before = writes.load(Ordering::SeqCst);
+                buffer.current_offset();
+                writes.load(Ordering::SeqCst) - before
+            })
+        });
+        // This thread may be paused for longer than a write on a busy machine.
+        waited.sort_unstable();
+        assert!(waited[2] <= 2, "{waited:?} writes went ahead of the reader");
     }
 }

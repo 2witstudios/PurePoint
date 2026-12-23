@@ -67,7 +67,7 @@ nonisolated final class MemoryPipe: MeshByteStream, @unchecked Sendable {
     }
 }
 
-/// The daemon's side of a `pu-device/2` session past its proof (MACH-013): it takes every channel
+/// The daemon's side of a `pu-device/3` session past its proof (MACH-013): it takes every channel
 /// and gives each request line on one to `answer`.
 nonisolated final class MuxDaemon: @unchecked Sendable {
     typealias Frame = [String: Any]
@@ -82,8 +82,7 @@ nonisolated final class MuxDaemon: @unchecked Sendable {
         }
         /// Ends the connection, as the daemon does after its last answer.
         func finish() {
-            daemon.write(.eof(id))
-            daemon.write(.close(id))
+            daemon.finish(id)
         }
     }
 
@@ -97,6 +96,10 @@ nonisolated final class MuxDaemon: @unchecked Sendable {
     /// Each open channel's first request.
     private var kinds: [UInt32: String] = [:]
     private var received: [Frame] = []
+    /// What the device may still be sent on each channel, and what waits for more.
+    private var credits: [UInt32: Int] = [:]
+    private var waiting: [UInt32: Data] = [:]
+    private var ending: Set<UInt32> = []
 
     init(out: @escaping @Sendable (Data) -> Void, answer: @escaping @Sendable (Frame, Channel) -> Void) {
         self.out = out
@@ -126,9 +129,22 @@ nonisolated final class MuxDaemon: @unchecked Sendable {
 
     private func take(_ frame: MuxFrame) {
         switch frame {
-        case let .open(id):
-            lock.withLock { lines[id] = Data() }
-            write(.openOK(id))
+        case let .open(id, credit):
+            lock.withLock {
+                lines[id] = Data()
+                credits[id] = Int(credit)
+            }
+            write(.openOK(id, credit: UInt32(DeviceMux.firstWindow)))
+        case let .window(id, credit):
+            lock.withLock { credits[id]? += Int(credit) }
+            drain(id)
+        case let .reclaim(id, credit):
+            let back = lock.withLock { () -> Int in
+                let back = min(credits[id] ?? 0, Int(credit))
+                credits[id]? -= back
+                return back
+            }
+            write(.returned(id, credit: UInt32(back)))
         case let .data(id, data):
             write(.window(id, credit: UInt32(data.count)))
             let whole = lock.withLock { () -> [Data] in
@@ -150,18 +166,35 @@ nonisolated final class MuxDaemon: @unchecked Sendable {
                 }
                 answer(request, Channel(id: id, daemon: self))
             }
-        case let .close(id): lock.withLock { lines[id] = nil }
+        case let .close(id): lock.withLock { (lines[id], credits[id], waiting[id]) = (nil, nil, nil) }
         case let .ping(data): write(.pong(data))
         default: break
         }
     }
 
-    /// Whole small answers only: the device's window isn't tracked.
     fileprivate func write(_ line: Data, on id: UInt32) {
-        var rest = line
-        while !rest.isEmpty {
-            write(.data(id, Data(rest.prefix(MuxFrame.maxPayload))))
-            rest = Data(rest.dropFirst(MuxFrame.maxPayload))
+        lock.withLock { waiting[id, default: Data()].append(line) }
+        drain(id)
+    }
+    fileprivate func finish(_ id: UInt32) {
+        _ = lock.withLock { ending.insert(id) }
+        drain(id)
+    }
+    /// Sends what the device has granted, in order, and says so when it wants more.
+    private func drain(_ id: UInt32) {
+        lock.withLock {
+            while let rest = waiting[id], !rest.isEmpty, let credit = credits[id], credit > 0 {
+                let piece = Data(rest.prefix(min(credit, MuxFrame.maxPayload)))
+                credits[id] = credit - piece.count
+                waiting[id] = Data(rest.dropFirst(piece.count))
+                write(.data(id, piece))
+            }
+            if waiting[id]?.isEmpty == false {
+                if credits[id] == 0 { write(.blocked(id)) }
+            } else if ending.remove(id) != nil {
+                write(.eof(id))
+                write(.close(id))
+            }
         }
     }
     fileprivate func write(_ frame: MuxFrame) { out(frame.encoded) }

@@ -153,12 +153,12 @@ async fn attempt(
         super::unix_now(),
     )
     .map_err(|e| PeerError::new(PEER_IDENTITY, format!("{address}: {e}")))?;
-    // Nothing falls back to a default protocol (C21), and `pu-peer/1` is
+    // Nothing falls back to a default protocol (C21), and `pu-peer/2` is
     // between computers only.
     if tls.get_ref().1.alpn_protocol() != Some(super::ALPN_PEER) {
         return Err(PeerError::new(
             PEER_VERSION,
-            format!("{address}: the server did not select pu-peer/1"),
+            format!("{address}: the server did not select pu-peer/2"),
         ));
     }
     if cert.kind != pu_core::mesh::root::MemberKind::Computer {
@@ -171,7 +171,7 @@ async fn attempt(
 }
 
 /// The `Error` code a failed handshake is reported with.
-fn classify(address: &str, error: &std::io::Error) -> PeerError {
+pub(crate) fn classify(address: &str, error: &std::io::Error) -> PeerError {
     let tls = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>());
@@ -185,6 +185,13 @@ fn classify(address: &str, error: &std::io::Error) -> PeerError {
         // declined certificate with access_denied (C21 names
         // unrecognized_name; rustls cannot send that one).
         Some(rustls::Error::AlertReceived(rustls::AlertDescription::AccessDenied)) => PEER_IDENTITY,
+        // It doesn't know this protocol: a PurePoint before v0.18.
+        Some(rustls::Error::AlertReceived(rustls::AlertDescription::NoApplicationProtocol)) => {
+            return PeerError::new(
+                PEER_VERSION,
+                format!("{address}: it runs an older PurePoint; update PurePoint on that machine"),
+            );
+        }
         _ => PEER_UNREACHABLE,
     };
     PeerError::new(code, format!("{address}: {error}"))
@@ -209,7 +216,8 @@ fn most_telling(errors: Vec<PeerError>, hub_tried: bool) -> PeerError {
     let rank = |error: &PeerError| match error.code.as_str() {
         PEER_IDENTITY | NOT_IN_ROSTER => 0,
         CERT_EXPIRED => 1,
-        _ => 2,
+        PEER_VERSION => 2,
+        _ => 3,
     };
     let hub_down = hub_tried
         && errors
@@ -272,6 +280,7 @@ async fn open_session(
             _ => PeerError::new(PEER_UNREACHABLE, "the session could not register"),
         })?;
     engine.mesh_sessions().set_route(guard.id, route);
+    let budget = engine.mesh_budget().member(&member_id);
     Outbound::start(
         Arc::downgrade(&engine),
         reached.tls,
@@ -279,6 +288,7 @@ async fn open_session(
         Hello::ours(&identity),
         guard,
         limits.hello,
+        budget,
     )
     .await
     .map(|session| (session, route))

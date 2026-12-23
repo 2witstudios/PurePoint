@@ -8,9 +8,6 @@ import UniformTypeIdentifiers
 /// Sends a file to an agent's daemon so the agent can read it by path, even when
 /// it runs on another machine. The daemon keeps it in `~/.pu/attachments` there.
 nonisolated enum AttachmentUpload {
-    /// Raw bytes per `attach_file` request: base64 keeps each request well under
-    /// the daemon's 1 MB message limit.
-    static let chunkSize = 512 * 1024
     /// Matches the daemon's own limit.
     static let maxBytes = 64 * 1024 * 1024
 
@@ -34,37 +31,14 @@ nonisolated enum AttachmentUpload {
         }
     }
 
-    /// The `attach_file` requests that carry `data`, in order.
-    static func requests(for data: Data, name: String, uploadId: String) -> [DaemonRequest] {
-        guard !data.isEmpty else {
-            return [.attachFile(uploadId: uploadId, name: name, offset: 0, data: Data(), done: true)]
-        }
-        return stride(from: 0, to: data.count, by: chunkSize).map { offset in
-            let end = min(offset + chunkSize, data.count)
-            return .attachFile(
-                uploadId: uploadId, name: name, offset: offset,
-                data: data.subdata(in: data.startIndex + offset..<data.startIndex + end),
-                done: end == data.count)
-        }
-    }
-
     /// Uploads `data` and returns its path on the daemon's machine.
     static func upload(_ data: Data, name: String, via client: DaemonClient) async throws -> String {
         guard data.count <= maxBytes else { throw UploadError.tooLarge(name: name) }
-        let uploadId = UUID().uuidString.lowercased()
-        for request in requests(for: data, name: name, uploadId: uploadId) {
-            switch try await client.send(request) {
-            case .attachFileResult(_, let path?):
-                return path
-            case .attachFileResult(_, nil):
-                continue
-            case .error(let code, let message, _):
-                throw UploadError.daemon(code: code, message: message)
-            default:
-                throw UploadError.unexpectedResponse
-            }
+        switch try await client.upload(data, name: name) {
+        case .attachFileResult(_, let path?): return path
+        case .error(let code, let message, _): throw UploadError.daemon(code: code, message: message)
+        default: throw UploadError.unexpectedResponse
         }
-        throw UploadError.unexpectedResponse
     }
 
     /// Uploads files in order, then types their remote paths without submitting.

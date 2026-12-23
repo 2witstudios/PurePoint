@@ -29,15 +29,11 @@ nonisolated final class DeviceMachines: AgentService {
     /// How many machines are asked for their inventory at once.
     private static let batch = 4
     private static let maxLayouts = 64
-    /// How many saved layouts are read at once, over all machines. A device has 32 connections on its
-    /// session, and terminals, prompts and launches need theirs while the tree refreshes.
-    static let layoutReads = 8
     static let maxInput = 65_536
 
     let sessionMachine: String
     private let roster: MachineRoster
     private let clients: @Sendable (String) -> DaemonClient
-    private let layoutSlots = Slots(layoutReads)
 
     init(sessionMachine: String, roster: MachineRoster, clients: @escaping @Sendable (String) -> DaemonClient) {
         self.sessionMachine = sessionMachine
@@ -54,7 +50,9 @@ nonisolated final class DeviceMachines: AgentService {
         let client = clients(machine)
         var busy = [0.25, 0.5, 1, 2]
         while true {
-            let reply = try await ReplyDeadline.within(seconds) { try await client.sendTracked(request) }
+            let reply = try await ReplyDeadline.within(seconds) { deadline in
+                try await client.sendTracked(request, onReceive: deadline.extend)
+            }
             guard case let .error(code, message, _) = reply else { return reply }
             // A machine at its limit ran nothing.
             guard code == "PEER_BUSY", !busy.isEmpty else { throw AgentControlFailure(message: message, code: code) }
@@ -160,13 +158,9 @@ nonisolated final class DeviceMachines: AgentService {
         return await withTaskGroup(of: (String, [SavedWorkspace])?.self) { group in
             for project in report.projects.filter(\.available).prefix(Self.maxLayouts) {
                 group.addTask {
-                    await self.layoutSlots.take()
-                    var saved = Task.isCancelled ? nil : try? await self.layoutFile(machine, project.projectRoot).file.summaries
-                    if let all = saved {
-                        saved = await self.withOpenBrowsers(all, machine: machine, project: project.projectRoot, agents: agents)
-                    }
-                    await self.layoutSlots.give()
-                    return saved.map { (project.projectRoot, $0) }
+                    guard let layout = try? await self.layoutFile(machine, project.projectRoot) else { return nil }
+                    let saved = await self.withOpenBrowsers(layout.file.summaries, machine: machine, project: project.projectRoot, agents: agents)
+                    return (project.projectRoot, saved)
                 }
             }
             return await group.reduce(into: [:]) { found, one in if let one { found[one.0] = one.1 } }
@@ -378,6 +372,8 @@ nonisolated final class DeviceMachines: AgentService {
     private static func neverRan(_ error: Error, _ request: WorkspaceRequest) -> Bool {
         if let failure = error as? DaemonSendFailure { return !failure.mayHaveReachedDaemon }
         guard let code = (error as? AgentControlFailure)?.code else { return false }
+        // It went through, and only its answer is missing.
+        if code == "REPLY_DROPPED" { return false }
         // A refused conversion changed nothing, and converting again is safe.
         if case .migrateWorktrees = request.action { return !MeshErrors.sessionCodes.contains(code) }
         return refusals.contains(code)
@@ -541,10 +537,9 @@ nonisolated final class DeviceMachines: AgentService {
         }
     }
 
-    func attach(machine: String, upload: String, name: String, offset: Int, data: Data, done: Bool) async throws -> AgentAttachReply {
-        let request = DaemonRequest.attachFile(uploadId: upload, name: name, offset: offset, data: data, done: done)
-        guard case let .attachFileResult(received, path) = try await ask(machine, request, within: Limit.change) else { throw Self.unexpected() }
-        return AgentAttachReply(received: Int(received), path: path)
+    func attach(machine: String, file: AgentAttachment) async throws -> String {
+        let client = clients(machine)
+        return try await ReplyDeadline.within(Limit.change) { try await file.upload(to: client, onReceive: $0.extend) }
     }
 
     func openTerminal(machine: String, agent: String) async throws -> any AgentTerminalStream {
@@ -575,7 +570,7 @@ nonisolated final class DeviceMachines: AgentService {
                     try await ReplyDeadline.within(Limit.read) {
                         try await withTaskCancellationHandler {
                             try await DaemonClient.write(request, to: stream)
-                            return DaemonClient.parse(try await reader.readLine())
+                            return try await reader.readReply()
                         } onCancel: { connection.close() }
                     }
                 } onCancel: { connection.close() }
@@ -589,22 +584,6 @@ nonisolated final class DeviceMachines: AgentService {
                 throw error
             }
         }
-    }
-}
-
-/// Lets a number of tasks run at once; the rest wait their turn.
-private actor Slots {
-    private var free: Int
-    private var waiting: [CheckedContinuation<Void, Never>] = []
-
-    init(_ count: Int) { free = count }
-
-    func take() async {
-        if free > 0 { free -= 1 } else { await withCheckedContinuation { waiting.append($0) } }
-    }
-
-    func give() {
-        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
     }
 }
 
@@ -625,7 +604,7 @@ private nonisolated final class DeviceStream: @unchecked Sendable {
 
     var isClosed: Bool { lock.withLock { closed } }
 
-    @concurrent func read() async throws -> DaemonResponse { DaemonClient.parse(try await reader.readLine()) }
+    @concurrent func read() async throws -> DaemonResponse { try await reader.readReply() }
     @concurrent func send(_ request: DaemonRequest) async throws { try await DaemonClient.write(request, to: stream) }
 
     func close() {

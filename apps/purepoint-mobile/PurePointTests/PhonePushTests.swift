@@ -97,7 +97,7 @@ final class PhonePushTests: XCTestCase {
 
         let studio = ScriptedMachine(), laptop = ScriptedMachine()
         for (machine, push) in [(studio, true), (laptop, laptopPush)] {
-            machine.always("health", #"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":24,"agent_count":0}"#)
+            machine.always("health", #"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":25,"agent_count":0}"#)
             machine.always("device_grants", #"{"type":"device_grants","terminals":"view","machine_terminals":"view","workspace_management":false,"machine_home":false,"push":\#(push)}"#)
             machine.always("inventory", #"{"type":"inventory","complete":true}"#)
             machine.always("push_unregister", #"{"type":"ok"}"#)

@@ -3,6 +3,7 @@ import type { ActionResult } from './ActionResult';
 import type { AgentConfigInfo } from './AgentConfigInfo';
 import type { AgentDefInfo } from './AgentDefInfo';
 import type { AgentHealth } from './AgentHealth';
+import type { AgentInventoryEntry } from './AgentInventoryEntry';
 import type { AgentMode } from './AgentMode';
 import type { AgentPulseEntry } from './AgentPulseEntry';
 import type { AgentStatus } from './AgentStatus';
@@ -11,6 +12,7 @@ import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
 import type { ClonePhase } from './ClonePhase';
 import type { CompanionHealth } from './CompanionHealth';
+import type { DataPart } from './DataPart';
 import type { Delivery } from './Delivery';
 import type { DeviceGrantsReport } from './DeviceGrantsReport';
 import type { DeviceHelloReport } from './DeviceHelloReport';
@@ -20,6 +22,7 @@ import type { ErrorDetail } from './ErrorDetail';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
+import type { Item } from './Item';
 import type { MachineStats } from './MachineStats';
 import type { MeshDeviceAccess } from './MeshDeviceAccess';
 import type { MeshHubStatus } from './MeshHubStatus';
@@ -33,9 +36,11 @@ import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
 import type { ProjectIdentityEntry } from './ProjectIdentityEntry';
+import type { ProjectInventoryEntry } from './ProjectInventoryEntry';
 import type { ProjectLocationsReport } from './ProjectLocationsReport';
 import type { ProjectSettings } from './ProjectSettings';
 import type { PushDeviceSummary } from './PushDeviceSummary';
+import type { ReadRecord } from './ReadRecord';
 import type { ReadReport } from './ReadReport';
 import type { RecoveredRun } from './RecoveredRun';
 import type { ReviewSources } from './ReviewSources';
@@ -53,6 +58,7 @@ import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 import type { WorktreeDiffEntry } from './WorktreeDiffEntry';
 import type { WorktreeEntry } from './WorktreeEntry';
+import type { WorktreeInventoryEntry } from './WorktreeInventoryEntry';
 import type { WorktreeMigrationReport } from './WorktreeMigrationReport';
 import type { WorktreePulseEntry } from './WorktreePulseEntry';
 import type { JsonValue } from './serde_json/JsonValue';
@@ -236,8 +242,35 @@ export type Response =
       command: WorkspaceCommand;
     }
   | { type: 'workspace_result'; answer: WorkspaceAnswer }
-  | { type: 'conversation'; snapshot: Snapshot }
-  | { type: 'conversation_subscribed'; snapshot: Snapshot }
+  | {
+      type: 'conversation_items';
+      agent_id: string;
+      /**
+       * The first batch of a snapshot: drop any items kept so far.
+       */
+      start: boolean;
+      items: Array<Item>;
+    }
+  | {
+      type: 'conversation';
+      snapshot: Snapshot;
+      /**
+       * With `conversation_items` before it: the snapshot's items are those
+       * batches', from this one on, brought up to date with `items` here.
+       * Without it, `items` is all there is.
+       */
+      first_item_id?: string;
+    }
+  | {
+      type: 'conversation_subscribed';
+      snapshot: Snapshot;
+      /**
+       * With `conversation_items` before it: the snapshot's items are those
+       * batches', from this one on, brought up to date with `items` here.
+       * Without it, `items` is all there is.
+       */
+      first_item_id?: string;
+    }
   | {
       type: 'conversation_update';
       agent_id: string;
@@ -254,7 +287,15 @@ export type Response =
       delivery: Delivery;
       requests: Array<RuntimeRequest>;
     }
-  | { type: 'conversation_attachment_data'; data_base64: string; done: boolean }
+  | { type: 'conversation_attachment_data'; data_base64: string }
+  | { type: 'data_chunk'; part: DataPart; data_base64: string }
+  | {
+      type: 'inventory_rows';
+      projects: Array<ProjectInventoryEntry>;
+      agents: Array<AgentInventoryEntry>;
+      worktrees: Array<WorktreeInventoryEntry>;
+    }
+  | { type: 'read_records'; records: Array<ReadRecord> }
   | { type: 'conversation_action_result'; agent_id: string; result: ActionResult }
   | { type: 'conversation_review_sources'; agent_id: string; sources: ReviewSources }
   | {

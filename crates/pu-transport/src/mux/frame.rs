@@ -3,7 +3,7 @@
 //!
 //! A frame is a 4-byte big-endian length (of everything after it), a 1-byte
 //! type, a 4-byte big-endian channel id and a payload. Decoding is strict:
-//! a length outside `5..=65541`, an unknown type, a payload of the wrong size
+//! a length outside `5..=16389`, an unknown type, a payload of the wrong size
 //! for its type, or a channel id of the wrong kind is a protocol error.
 
 use std::fmt;
@@ -11,8 +11,8 @@ use std::io;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-/// Largest `data` payload (64 KiB).
-pub const MAX_PAYLOAD: usize = 64 * 1024;
+/// Largest `data` payload (16 KiB): what one channel can hold another up by.
+pub const MAX_PAYLOAD: usize = 16 * 1024;
 /// Smallest frame length: type plus channel id.
 pub const MIN_LEN: u32 = 5;
 /// Largest frame length: type, channel id and a full payload.
@@ -27,6 +27,9 @@ pub const TYPE_CLOSE: u8 = 6;
 pub const TYPE_WINDOW: u8 = 7;
 pub const TYPE_PING: u8 = 8;
 pub const TYPE_PONG: u8 = 9;
+pub const TYPE_BLOCKED: u8 = 10;
+pub const TYPE_RECLAIM: u8 = 11;
+pub const TYPE_RETURNED: u8 = 12;
 
 /// `open_fail` reason: no daemon answered (the plain relay's exit 69).
 pub const REASON_NO_DAEMON: u8 = 1;
@@ -38,11 +41,15 @@ pub const REASON_OTHER: u8 = 3;
 /// One decoded frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
+    /// Open a channel, with the credit its answers may use.
     Open {
         id: u32,
+        credit: u32,
     },
+    /// The channel is open, with the credit the client may use.
     OpenOk {
         id: u32,
+        credit: u32,
     },
     OpenFail {
         id: u32,
@@ -68,6 +75,20 @@ pub enum Frame {
     },
     Pong {
         data: [u8; 8],
+    },
+    /// The sender has data for the channel and no credit left.
+    Blocked {
+        id: u32,
+    },
+    /// The receiver asks for up to `credit` unused bytes of credit back.
+    Reclaim {
+        id: u32,
+        credit: u32,
+    },
+    /// The answer to `Reclaim`: how much credit the sender gave up.
+    Returned {
+        id: u32,
+        credit: u32,
     },
 }
 
@@ -108,25 +129,31 @@ impl Frame {
             Frame::Window { .. } => TYPE_WINDOW,
             Frame::Ping { .. } => TYPE_PING,
             Frame::Pong { .. } => TYPE_PONG,
+            Frame::Blocked { .. } => TYPE_BLOCKED,
+            Frame::Reclaim { .. } => TYPE_RECLAIM,
+            Frame::Returned { .. } => TYPE_RETURNED,
         }
     }
 
     /// The frame's channel id (0 for `ping` and `pong`).
     pub fn channel(&self) -> u32 {
         match self {
-            Frame::Open { id }
-            | Frame::OpenOk { id }
+            Frame::Open { id, .. }
+            | Frame::OpenOk { id, .. }
             | Frame::OpenFail { id, .. }
             | Frame::Data { id, .. }
             | Frame::Eof { id }
             | Frame::Close { id }
-            | Frame::Window { id, .. } => *id,
+            | Frame::Window { id, .. }
+            | Frame::Blocked { id }
+            | Frame::Reclaim { id, .. }
+            | Frame::Returned { id, .. } => *id,
             Frame::Ping { .. } | Frame::Pong { .. } => 0,
         }
     }
 
     /// Append the encoded frame to `out`. An `open_fail` message is cut at a
-    /// character boundary to fit; `data` must hold 1 – 64 KiB.
+    /// character boundary to fit; `data` must hold 1 – 16 KiB.
     pub fn encode(&self, out: &mut Vec<u8>) {
         let start = out.len();
         out.extend_from_slice(&[0; 4]);
@@ -147,10 +174,13 @@ impl Frame {
                 debug_assert!(!bytes.is_empty() && bytes.len() <= MAX_PAYLOAD);
                 out.extend_from_slice(bytes);
             }
-            Frame::Window { credit, .. } => out.extend_from_slice(&credit.to_be_bytes()),
+            Frame::Open { credit, .. }
+            | Frame::OpenOk { credit, .. }
+            | Frame::Window { credit, .. }
+            | Frame::Reclaim { credit, .. }
+            | Frame::Returned { credit, .. } => out.extend_from_slice(&credit.to_be_bytes()),
             Frame::Ping { data } | Frame::Pong { data } => out.extend_from_slice(data),
-            Frame::Open { .. } | Frame::OpenOk { .. } | Frame::Eof { .. } | Frame::Close { .. } => {
-            }
+            Frame::Eof { .. } | Frame::Close { .. } | Frame::Blocked { .. } => {}
         }
         let len = (out.len() - start - 4) as u32;
         out[start..start + 4].copy_from_slice(&len.to_be_bytes());
@@ -166,9 +196,11 @@ impl Frame {
     /// Decode a frame body: everything after the length prefix.
     pub fn decode(body: &[u8]) -> Result<Frame, FrameError> {
         check_len(body.len() as u64)?;
-        let kind = body[0];
         let id = u32::from_be_bytes([body[1], body[2], body[3], body[4]]);
-        let payload = &body[5..];
+        Self::from_parts(body[0], id, body[5..].to_vec())
+    }
+
+    fn from_parts(kind: u8, id: u32, payload: Vec<u8>) -> Result<Frame, FrameError> {
         let need_channel = || {
             if id == 0 {
                 Err(protocol(format!("frame type {kind} on channel 0")))
@@ -190,7 +222,7 @@ impl Frame {
             if id != 0 {
                 return Err(protocol(format!("frame type {kind} on channel {id}")));
             }
-            payload.try_into().map_err(|_| {
+            payload.as_slice().try_into().map_err(|_| {
                 protocol(format!(
                     "frame type {kind} carries {} payload bytes, expected 8",
                     payload.len()
@@ -198,14 +230,13 @@ impl Frame {
             })
         };
         match kind {
-            TYPE_OPEN | TYPE_OPEN_OK | TYPE_EOF | TYPE_CLOSE => {
+            TYPE_EOF | TYPE_CLOSE | TYPE_BLOCKED => {
                 need_channel()?;
                 need_empty()?;
                 Ok(match kind {
-                    TYPE_OPEN => Frame::Open { id },
-                    TYPE_OPEN_OK => Frame::OpenOk { id },
                     TYPE_EOF => Frame::Eof { id },
-                    _ => Frame::Close { id },
+                    TYPE_CLOSE => Frame::Close { id },
+                    _ => Frame::Blocked { id },
                 })
             }
             TYPE_OPEN_FAIL => {
@@ -224,22 +255,23 @@ impl Frame {
                 if payload.is_empty() {
                     return Err(protocol("empty data frame"));
                 }
-                Ok(Frame::Data {
-                    id,
-                    bytes: payload.to_vec(),
-                })
+                Ok(Frame::Data { id, bytes: payload })
             }
-            TYPE_WINDOW => {
+            TYPE_OPEN | TYPE_OPEN_OK | TYPE_WINDOW | TYPE_RECLAIM | TYPE_RETURNED => {
                 need_channel()?;
-                let credit: [u8; 4] = payload.try_into().map_err(|_| {
+                let credit: [u8; 4] = payload.as_slice().try_into().map_err(|_| {
                     protocol(format!(
-                        "window frame carries {} payload bytes, expected 4",
+                        "frame type {kind} carries {} payload bytes, expected 4",
                         payload.len()
                     ))
                 })?;
-                Ok(Frame::Window {
-                    id,
-                    credit: u32::from_be_bytes(credit),
+                let credit = u32::from_be_bytes(credit);
+                Ok(match kind {
+                    TYPE_OPEN => Frame::Open { id, credit },
+                    TYPE_OPEN_OK => Frame::OpenOk { id, credit },
+                    TYPE_WINDOW => Frame::Window { id, credit },
+                    TYPE_RECLAIM => Frame::Reclaim { id, credit },
+                    _ => Frame::Returned { id, credit },
                 })
             }
             TYPE_PING => Ok(Frame::Ping { data: eight()? }),
@@ -272,9 +304,18 @@ pub async fn read_frame<R: AsyncRead + Unpin>(read: &mut R) -> Result<Option<Fra
         .map_err(FrameError::Io)?;
     let len = u32::from_be_bytes(len);
     check_len(u64::from(len))?;
-    let mut body = vec![0u8; len as usize];
-    read.read_exact(&mut body).await.map_err(FrameError::Io)?;
-    Frame::decode(&body).map(Some)
+    let kind = read.read_u8().await.map_err(FrameError::Io)?;
+    let id = read.read_u32().await.map_err(FrameError::Io)?;
+    // The payload is read into the vector the frame keeps.
+    let size = (len - MIN_LEN) as usize;
+    let mut payload = Vec::with_capacity(size);
+    let mut rest = read.take(size as u64);
+    while payload.len() < size {
+        if rest.read_buf(&mut payload).await.map_err(FrameError::Io)? == 0 {
+            return Err(FrameError::Io(io::ErrorKind::UnexpectedEof.into()));
+        }
+    }
+    Frame::from_parts(kind, id, payload).map(Some)
 }
 
 #[cfg(test)]
@@ -283,8 +324,14 @@ mod tests {
 
     fn all_types() -> Vec<Frame> {
         vec![
-            Frame::Open { id: 1 },
-            Frame::OpenOk { id: 2 },
+            Frame::Open {
+                id: 1,
+                credit: 8 * 1024,
+            },
+            Frame::OpenOk {
+                id: 2,
+                credit: 8 * 1024,
+            },
             Frame::OpenFail {
                 id: 3,
                 reason: REASON_NO_DAEMON,
@@ -308,6 +355,12 @@ mod tests {
                 data: [1, 2, 3, 4, 5, 6, 7, 8],
             },
             Frame::Pong { data: [9; 8] },
+            Frame::Blocked { id: 8 },
+            Frame::Reclaim {
+                id: 9,
+                credit: 1024,
+            },
+            Frame::Returned { id: 9, credit: 512 },
         ]
     }
 
@@ -430,7 +483,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn given_length_above_65541_should_be_rejected_before_reading_body() {
+    async fn given_length_above_16389_should_be_rejected_before_reading_body() {
         // given: only the length, no body at all
         let bytes = (MAX_LEN + 1).to_be_bytes();
 
@@ -446,7 +499,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn given_length_exactly_65541_should_decode() {
+    async fn given_length_exactly_16389_should_decode() {
         // given
         let mut body = vec![TYPE_DATA, 0, 0, 0, 1];
         body.extend(std::iter::repeat_n(5u8, MAX_PAYLOAD));
@@ -462,7 +515,7 @@ mod tests {
 
     #[tokio::test]
     async fn given_unknown_type_should_be_a_protocol_error() {
-        for kind in [0u8, 10, 255] {
+        for kind in [0u8, 13, 255] {
             // given
             let bytes = with_len(&[kind, 0, 0, 0, 1]);
 
@@ -481,14 +534,15 @@ mod tests {
     fn given_wrong_payload_or_channel_should_be_a_protocol_error() {
         // given
         let bad: Vec<Vec<u8>> = vec![
-            vec![TYPE_OPEN, 0, 0, 0, 0],                         // open on channel 0
-            vec![TYPE_OPEN, 0, 0, 0, 1, 9],                      // open with payload
-            vec![TYPE_CLOSE, 0, 0, 0, 1, 9],                     // close with payload
-            vec![TYPE_DATA, 0, 0, 0, 1],                         // empty data
-            vec![TYPE_DATA, 0, 0, 0, 0, 1],                      // data on channel 0
-            vec![TYPE_OPEN_FAIL, 0, 0, 0, 1],                    // open_fail without reason
-            vec![TYPE_WINDOW, 0, 0, 0, 1, 0, 0, 1],              // short window
-            vec![TYPE_PING, 0, 0, 0, 0, 1, 2, 3],                // short ping
+            vec![TYPE_OPEN, 0, 0, 0, 0, 0, 0, 0, 1], // open on channel 0
+            vec![TYPE_OPEN, 0, 0, 0, 1],             // open without credit
+            vec![TYPE_BLOCKED, 0, 0, 0, 1, 9],       // blocked with payload
+            vec![TYPE_CLOSE, 0, 0, 0, 1, 9],         // close with payload
+            vec![TYPE_DATA, 0, 0, 0, 1],             // empty data
+            vec![TYPE_DATA, 0, 0, 0, 0, 1],          // data on channel 0
+            vec![TYPE_OPEN_FAIL, 0, 0, 0, 1],        // open_fail without reason
+            vec![TYPE_WINDOW, 0, 0, 0, 1, 0, 0, 1],  // short window
+            vec![TYPE_PING, 0, 0, 0, 0, 1, 2, 3],    // short ping
             vec![TYPE_PONG, 0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8], // pong on a channel
         ];
 

@@ -31,6 +31,8 @@
 use std::sync::Arc;
 
 use pu_core::protocol::{ErrorDetail, Request, Response};
+use pu_transport::budget::{Charge, Opening};
+use pu_transport::mux::ChannelAccount;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::{IpcReader, IpcWriter, write_response};
@@ -148,18 +150,46 @@ pub(super) async fn relay(
     // A socket's endpoint is named by member ID already.
     let health_of =
         (carry == Carry::Socket && matches!(request, Request::Health)).then_some(member);
+    // This side doesn't authorize the call, the member does: its first
+    // answer that isn't a refusal says it did.
+    let account = reader.get_ref().account();
+    let allowed = || {
+        if let Some(account) = &account {
+            account.prove();
+        }
+    };
+    // What waits for a peer to read it is its own; for a client of this
+    // machine, the other machine's.
+    let held_for = writer.account().unwrap_or_else(|| remote_read.account());
+    let opens = writer.account().is_some() && opens(request);
     let mut answered = false;
     let download = async {
         let mut remote = BufReader::new(remote_read);
-        let Some(Relayed {
+        let relayed = relay_lines(
+            &mut remote,
+            writer,
+            &detail,
+            health_of,
+            Some(&held_for),
+            opens,
+            &allowed,
+        )
+        .await;
+        let Relayed {
             last,
             answered: lines,
             failed,
-        }) = relay_lines(&mut remote, writer, &detail, health_of).await
-        else {
-            return;
+        } = match relayed {
+            Ok(relayed) => relayed,
+            Err(error) => {
+                drop(remote);
+                super::end_opening(writer, &error).await;
+                return;
+            }
         };
-        answered = lines;
+        // Cut or broken off, it may have stopped mid-line or mid-reply: the
+        // connection can't carry another request.
+        answered = lines && !failed;
         // An end the request did not explain may be its session closing,
         // whose code can be recorded a moment after the channel's EOF
         // (MESH-ISSUE.30): wait briefly for it. An answered request whose
@@ -204,24 +234,39 @@ pub(super) async fn relay(
 pub(super) struct Relayed {
     /// The last byte written (`\n` when nothing was).
     pub(super) last: u8,
-    /// Whether a whole line was written.
+    /// Whether the last line written was whole and ended its reply: a batch
+    /// has more to come.
     pub(super) answered: bool,
     /// Whether the member's bytes ended in a read error or an overlong line.
     pub(super) failed: bool,
 }
 
-/// Pass the member's lines on to the client, line by line, so every line
-/// passes [`Detail::complete_line`] (C43): a refusal is completed, and no
-/// line carries a hint, a member ID or a project this side did not check,
-/// the first or any later one in a stream. `health_of` checks the first
-/// line only. Lines are batched into one write while the member's bytes are
-/// already here. `None` when the client could not be written to.
+/// Pass the member's lines on to the client, so that every line up to
+/// [`WHOLE_LINE`] passes [`Detail::complete_line`] (C43): a refusal is
+/// completed, and no line carries a hint, a member ID or a project this side
+/// did not check, the first or any later one in a stream. `health_of` checks
+/// the first line only. Lines are batched into one write while the member's
+/// bytes are already here.
+///
+/// A longer line goes straight through, in parts, each seen by [`TopLevel`]
+/// before it is passed on: no refusal is that long, so one that would read as
+/// an `Error` is cut off before its end and never decodes.
+///
+/// `account` is what everything held until the client takes it is charged to,
+/// before more than [`super::SHORT_LINE`] of a line is read. `allowed` is
+/// called once the member's first answer is no refusal. A long line of what
+/// somebody `opens` goes through a place kept for that while there is no other
+/// room. The error is the write's: the client's, or that the place was lost
+/// ([`super::end_opening`]).
 pub(super) async fn relay_lines<R, W>(
     remote: &mut BufReader<R>,
     writer: &mut W,
     detail: &impl Fn() -> Detail,
     health_of: Option<&str>,
-) -> Option<Relayed>
+    account: Option<&ChannelAccount>,
+    opens: bool,
+    allowed: &impl Fn(),
+) -> std::io::Result<Relayed>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
@@ -232,29 +277,83 @@ where
         failed: false,
     };
     let mut out = Vec::new();
+    let mut out_room: Option<Charge> = None;
     let mut first = true;
+    // A long reply came whole: the terminal or chat is open now, and what
+    // follows catches up.
+    let mut opened = false;
     let mut built: Option<Detail> = None;
     loop {
         let mut line = Vec::new();
-        let read = (&mut *remote)
-            .take(MAX_RELAYED_LINE + 1)
-            .read_until(b'\n', &mut line)
-            .await;
-        match read {
-            Ok(0) => {}
-            Err(_) => relayed.failed = true,
-            Ok(_) if line.len() as u64 > MAX_RELAYED_LINE => {
-                // Not seen whole, so not checked: never passed on.
-                tracing::warn!("a relayed line exceeds {MAX_RELAYED_LINE} bytes");
-                relayed.failed = true;
-                line.clear();
+        let mut read = read_part(remote, &mut line, super::SHORT_LINE).await;
+        let mut line_room: Option<LineRoom> = None;
+        let long = read.is_ok() && line.len() == super::SHORT_LINE && !line.ends_with(b"\n");
+        if long {
+            // What is ready goes first, and doesn't hold its room while this
+            // waits for more.
+            writer.write_all(&out).await?;
+            (out, out_room) = (Vec::new(), None);
+            if let Some(account) = account {
+                let now = account.member().try_charge(2 * WHOLE_LINE, false);
+                line_room = Some(match now.filter(|_| opens) {
+                    Some(charge) => LineRoom::Charge(charge),
+                    None if opens && opened => LineRoom::Opening(account.catch_up().await),
+                    None if opens => LineRoom::Opening(account.open().await),
+                    None => LineRoom::Charge(account.reserve(2 * WHOLE_LINE).await),
+                });
             }
-            Ok(_) => {}
         }
-        let ended = line.is_empty() || relayed.failed;
-        if !line.is_empty() {
-            let health = if first { health_of } else { None };
-            first = false;
+        let opening = match &line_room {
+            Some(LineRoom::Opening(opening)) => Some(opening),
+            _ => None,
+        };
+        if long {
+            // The other machine may stall, and the place is given up then too.
+            let more = async { Ok(read_part(remote, &mut line, WHOLE_LINE).await) };
+            read = super::unless_ended(opening, more).await?;
+        }
+        relayed.failed = read.is_err();
+        let mut ended = line.is_empty() || relayed.failed;
+        let health = if first { health_of } else { None };
+        if line.len() == WHOLE_LINE && !line.ends_with(b"\n") && !relayed.failed {
+            writer.write_all(&out).await?;
+            out.clear();
+            let mut scan = TopLevel::default();
+            let batch = is_batch(&line);
+            loop {
+                if health.is_some() || !scan.accepts(&line) {
+                    tracing::warn!("cut a relayed line over {WHOLE_LINE} bytes");
+                    relayed.failed = true;
+                    return Ok(relayed);
+                }
+                if first {
+                    // What comes before the tag says nothing yet, but a
+                    // refusal this long is cut off all the same.
+                    first = false;
+                    allowed();
+                }
+                super::unless_ended(opening, writer.write_all(&line)).await?;
+                relayed.last = line[line.len() - 1];
+                relayed.answered = false;
+                if relayed.last == b'\n' {
+                    relayed.answered = !batch;
+                    break;
+                }
+                line.clear();
+                let more = async { Ok(read_part(remote, &mut line, super::SHORT_LINE).await) };
+                relayed.failed = super::unless_ended(opening, more).await?.is_err();
+                if line.is_empty() || relayed.failed {
+                    ended = true;
+                    break;
+                }
+            }
+        } else if !line.is_empty() {
+            if first {
+                first = false;
+                if !is_error(&line) {
+                    allowed();
+                }
+            }
             // Built once, and only for a line that may change.
             let line = if health.is_some() || may_be_error(&line) {
                 built.get_or_insert_with(detail).complete_line(line, health)
@@ -263,20 +362,68 @@ where
             };
             if let Some(&end) = line.last() {
                 relayed.last = end;
-                relayed.answered |= line.contains(&b'\n');
+                relayed.answered = end == b'\n' && !is_batch(&line);
+                if let Some(account) = account
+                    && line_room.is_none()
+                    && !out_room
+                        .as_mut()
+                        .is_some_and(|room: &mut Charge| room.grow(line.len()))
+                {
+                    writer.write_all(&out).await?;
+                    out = Vec::new();
+                    drop(out_room.take());
+                    out_room = Some(account.reserve(line.len()).await);
+                }
                 out.extend_from_slice(&line);
             }
         }
-        if ended || remote.buffer().is_empty() || out.len() >= 64 * 1024 {
-            if writer.write_all(&out).await.is_err() {
-                return None;
-            }
-            out.clear();
+        if ended || line_room.is_some() || remote.buffer().is_empty() || out.len() >= WHOLE_LINE {
+            super::unless_ended(opening, writer.write_all(&out)).await?;
+            (out, out_room) = (Vec::new(), None);
         }
         if ended {
-            return Some(relayed);
+            return Ok(relayed);
         }
+        opened |= long && relayed.answered;
     }
+}
+
+/// What a long line is charged to until the client takes it.
+enum LineRoom {
+    Charge(#[allow(dead_code)] Charge),
+    Opening(Opening),
+}
+
+/// Whether `request` is a person opening a terminal or a chat.
+fn opens(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Attach { .. }
+            | Request::ConversationGet { .. }
+            | Request::ConversationSubscribe { .. }
+    )
+}
+
+/// Whether `line` starts as a batch of a longer reply does (protocol 25).
+fn is_batch(line: &[u8]) -> bool {
+    const BATCHES: [&[u8]; 4] = [
+        b"conversation_items\"",
+        b"data_chunk\"",
+        b"inventory_rows\"",
+        b"read_records\"",
+    ];
+    line.strip_prefix(br#"{"type":""#)
+        .is_some_and(|tag| BATCHES.iter().any(|batch| tag.starts_with(batch)))
+}
+
+/// Read into `line` until it ends or holds `limit` bytes.
+async fn read_part<R: tokio::io::AsyncRead + Unpin>(
+    remote: &mut BufReader<R>,
+    line: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<usize> {
+    let room = limit.saturating_sub(line.len()) as u64;
+    remote.take(room).read_until(b'\n', line).await
 }
 
 /// Relay a `MeshPeerCall`. The connection ends with the relay.
@@ -301,10 +448,107 @@ pub(super) async fn handle_peer_call(
     .await
 }
 
-/// The longest line a member may send through the relay: it is held whole
-/// to be checked, and the largest answer (an attachment read, 64 MiB as
-/// base64) fits.
-pub(super) const MAX_RELAYED_LINE: u64 = 128 * 1024 * 1024;
+/// The longest line held whole, to be checked and completed (C43). Every
+/// `Error` fits.
+pub(super) const WHOLE_LINE: usize = 64 * 1024;
+
+/// Reads a long line's top-level keys as it goes by, to say whether a client
+/// could decode it as an `Error`: its `type` is `error`, or a key repeats
+/// (a client may read either copy). A line that isn't an object, or whose
+/// keys are absurd, is no answer of the protocol either.
+#[derive(Default)]
+pub(super) struct TopLevel {
+    begun: bool,
+    depth: usize,
+    /// Inside a string: whether the next byte is escaped.
+    string: Option<bool>,
+    /// The top-level string being read, with its quotes.
+    text: Option<Vec<u8>>,
+    /// The key whose value comes next.
+    key: Option<String>,
+    seen: Vec<String>,
+}
+
+impl TopLevel {
+    /// More than any key or tag of the protocol.
+    const LONGEST_KEY: usize = 256;
+    const MOST_KEYS: usize = 256;
+
+    /// Take the line's next part; `false` when it must not be passed on, nor
+    /// anything after it.
+    pub(super) fn accepts(&mut self, part: &[u8]) -> bool {
+        part.iter().all(|&byte| self.next(byte))
+    }
+
+    fn next(&mut self, byte: u8) -> bool {
+        if let Some(escaped) = self.string {
+            if let Some(text) = &mut self.text {
+                // A long value is no tag; a long key is refused below.
+                if text.len() <= Self::LONGEST_KEY {
+                    text.push(byte);
+                }
+            }
+            self.string = match (escaped, byte) {
+                (false, b'"') => None,
+                (false, b'\\') => Some(true),
+                _ => Some(false),
+            };
+            return self.string.is_some() || self.string_ended();
+        }
+        match byte {
+            b' ' | b'\t' | b'\r' | b'\n' => {}
+            b'{' | b'[' => {
+                // One object, and nothing after it.
+                if self.depth == 0 && (byte != b'{' || std::mem::replace(&mut self.begun, true)) {
+                    return false;
+                }
+                self.depth += 1;
+            }
+            b'}' | b']' => match self.depth.checked_sub(1) {
+                Some(depth) => self.depth = depth,
+                None => return false,
+            },
+            // Between a line's braces only.
+            _ if self.depth == 0 => return false,
+            b'"' => {
+                self.string = Some(false);
+                self.text = (self.depth == 1).then(|| vec![b'"']);
+            }
+            b',' if self.depth == 1 => self.key = None,
+            _ => {}
+        }
+        true
+    }
+
+    /// A string ended: at the top level it is a key, or a key's value.
+    fn string_ended(&mut self) -> bool {
+        let Some(text) = self.text.take() else {
+            return true;
+        };
+        let text = serde_json::from_slice::<String>(&text).ok();
+        match &self.key {
+            Some(key) => key != "type" || text.is_some_and(|tag| tag != "error"),
+            None => {
+                let Some(key) = text else { return false };
+                if self.seen.contains(&key) || self.seen.len() == Self::MOST_KEYS {
+                    return false;
+                }
+                self.seen.push(key.clone());
+                self.key = Some(key);
+                true
+            }
+        }
+    }
+}
+
+/// Whether `line` is an `Error`.
+fn is_error(line: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Tag {
+        r#type: String,
+    }
+    may_be_error(line) && serde_json::from_slice::<Tag>(line).is_ok_and(|tag| tag.r#type == "error")
+}
 
 /// Whether `line` may decode to an `Error`: its tag spells `error`,
 /// literally or with a `\u` escape (the only escape that spells a letter).

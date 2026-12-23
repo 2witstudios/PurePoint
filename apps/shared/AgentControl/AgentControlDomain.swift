@@ -167,11 +167,6 @@ nonisolated struct AgentPromptResult: Decodable, Sendable {
     let reason: String?
 }
 
-nonisolated struct AgentAttachReply: Decodable, Sendable {
-    let received: Int
-    let path: String?
-}
-
 nonisolated struct AgentSubmission: Equatable, Sendable {
     let id: UUID
     let text: String
@@ -257,8 +252,6 @@ nonisolated enum AgentEditKey: String, CaseIterable, Identifiable, Sendable {
 /// A photo or file sent to the agent's machine (`AttachFile`), which the agent
 /// then reads by the path the phone puts in its draft, as Claude Code and Codex take images.
 nonisolated struct AgentAttachment: Sendable {
-    /// Raw bytes per request, which fits a line of the daemon's protocol once encoded.
-    static let chunkBytes = 128 * 1024
     /// Keeps a single attachment reasonable over a phone connection.
     static let maxBytes = 20 * 1024 * 1024
     /// The longest name sent, in UTF-8 bytes.
@@ -283,12 +276,12 @@ nonisolated struct AgentAttachment: Sendable {
         return (stem.isEmpty ? "Attachment" : String(stem)) + String(suffix)
     }
 
-    /// The chunks that carry `data`, in order. An empty file is one empty last chunk.
-    var chunks: [(offset: Int, data: Data, done: Bool)] {
-        guard !data.isEmpty else { return [(0, Data(), true)] }
-        return stride(from: 0, to: data.count, by: Self.chunkBytes).map { offset in
-            let end = min(offset + Self.chunkBytes, data.count)
-            return (offset, data.subdata(in: data.startIndex + offset..<data.startIndex + end), end == data.count)
+    /// Sends the file to `client`'s machine, answered with where it is there.
+    func upload(to client: DaemonClient, onReceive: (@Sendable () -> Void)? = nil) async throws -> String {
+        switch try await client.upload(data, name: Self.fittedName(name), onReceive: onReceive) {
+        case let .attachFileResult(_, path?): return path
+        case let .error(code, message, _): throw AgentControlFailure(message: message, code: code)
+        default: throw AgentControlFailure(message: "The agent's machine did not accept \(name).")
         }
     }
 

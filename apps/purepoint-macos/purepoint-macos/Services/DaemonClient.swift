@@ -34,9 +34,10 @@ nonisolated final class DaemonClient: @unchecked Sendable {
     /// `send`, except that a transport failure is a `DaemonSendFailure` saying whether the
     /// request may have reached the daemon, so a caller can tell whether resending is safe.
     /// Cancellation still throws `CancellationError`. Runs off the caller's actor, as `send`.
+    /// `onReceive` hears of every arrival of a long answer.
     @concurrent
-    func sendTracked(_ request: DaemonRequest) async throws -> DaemonResponse {
-        Self.parse(try await exchange(request))
+    func sendTracked(_ request: DaemonRequest, onReceive: (@Sendable () -> Void)? = nil) async throws -> DaemonResponse {
+        try await exchange(request, onReceive: onReceive) { try await $0.readReply() }
     }
 
     /// `send`, returning the reply line undecoded, for fields the typed `DaemonResponse` drops
@@ -44,15 +45,68 @@ nonisolated final class DaemonClient: @unchecked Sendable {
     @concurrent
     func sendRaw(_ request: DaemonRequest) async throws -> Data {
         do {
-            return try await exchange(request)
+            return try await exchange(request) { try await $0.readLine() }
         } catch let failure as DaemonSendFailure {
             throw failure.underlying
         }
     }
 
-    /// One request and its reply line; a transport failure is a `DaemonSendFailure`.
+    /// Sends a file to the daemon's machine and returns its answer to the last chunk, or the first
+    /// that isn't an acceptance. The chunks share a connection, each sent without waiting for the
+    /// one before it to be answered; how far ahead they get is up to the connection.
     @concurrent
-    private func exchange(_ request: DaemonRequest) async throws -> Data {
+    func upload(_ data: Data, name: String, uploadId: String = UUID().uuidString.lowercased(),
+                onReceive: (@Sendable () -> Void)? = nil) async throws -> DaemonResponse {
+        let holder = StreamHolder()
+        defer { holder.close() }
+        return try await withTaskCancellationHandler {
+            do {
+                try Task.checkCancellation()
+                let stream = try await transport.openStream(cancellable: true)
+                holder.hold(stream)
+                return try await withThrowingTaskGroup(of: DaemonResponse?.self) { group in
+                    group.addTask {
+                        let reader = DaemonLineReader(stream: stream, onReceive: onReceive)
+                        while true {
+                            let reply = try await reader.readReply()
+                            if case .attachFileResult(_, nil) = reply { continue }
+                            return reply
+                        }
+                    }
+                    group.addTask {
+                        do {
+                            for chunk in DaemonUpload.chunks(of: data) {
+                                try Task.checkCancellation()
+                                try await Self.write(
+                                    .attachFile(uploadId: uploadId, name: name, offset: chunk.offset, data: chunk.data, done: chunk.done),
+                                    to: stream)
+                            }
+                        } catch {
+                            // A daemon that refuses a chunk hangs up on the rest: its answer says why.
+                        }
+                        return nil
+                    }
+                    defer { holder.close() }
+                    while let ended = try await group.next() {
+                        if let ended { return ended }
+                    }
+                    throw DaemonClientError.eof
+                }
+            } catch {
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                throw error
+            }
+        } onCancel: {
+            holder.close()
+        }
+    }
+
+    /// One request and what `read` makes of its answer; a transport failure is a `DaemonSendFailure`.
+    @concurrent
+    private func exchange<Answer: Sendable>(
+        _ request: DaemonRequest, onReceive: (@Sendable () -> Void)? = nil,
+        read: @Sendable (DaemonLineReader) async throws -> Answer
+    ) async throws -> Answer {
         let holder = StreamHolder()
         defer { holder.close() }
 
@@ -62,11 +116,11 @@ nonisolated final class DaemonClient: @unchecked Sendable {
                 try Task.checkCancellation()
                 let stream = try await transport.openStream(cancellable: true)
                 holder.hold(stream)
-                let reader = DaemonLineReader(stream: stream)
+                let reader = DaemonLineReader(stream: stream, onReceive: onReceive)
                 // From here a failure may come after some or all of the request went out.
                 writeStarted = true
                 try await Self.write(request, to: stream)
-                return try await reader.readLine()
+                return try await read(reader)
             } catch {
                 // Our own cancellation closed the stream; whatever that failed with is noise.
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
@@ -91,15 +145,17 @@ nonisolated final class DaemonClient: @unchecked Sendable {
         try stream.write(payload)
 
         var line = Data()
+        var batches = DaemonReplyBatches()
         while true {
-            let chunk = try stream.read()
-            if let newline = chunk.firstIndex(of: 0x0A) {
-                line.append(chunk[chunk.startIndex..<newline])
-                break
+            var chunk = try stream.read()[...]
+            while let newline = chunk.firstIndex(of: 0x0A) {
+                line.append(chunk[..<newline])
+                if let reply = batches.take(Self.parse(line)) { return reply }
+                line = Data()
+                chunk = chunk[(newline + 1)...]
             }
             line.append(chunk)
         }
-        return Self.parse(line)
     }
 
     /// Open a long-lived stream to the daemon and return it with a line reader. The connect
@@ -125,6 +181,20 @@ nonisolated final class DaemonClient: @unchecked Sendable {
             let preview = String(data: data.prefix(200), encoding: .utf8) ?? "<binary>"
             print("[DaemonClient] parse error: \(error)\n  raw: \(preview)")
             return .unknown(type: "parse_error")
+        }
+    }
+}
+
+/// How a file is cut for `attach_file`.
+nonisolated enum DaemonUpload {
+    /// Raw bytes per chunk: 64 KiB as base64 (Rust: `pu_core::protocol::CHUNK_BYTES`).
+    static let chunkBytes = 48 * 1024
+
+    /// The chunks of `data`, in order; an empty file is one empty last chunk.
+    static func chunks(of data: Data) -> some Sequence<(offset: Int, data: Data, done: Bool)> {
+        stride(from: 0, to: max(data.count, 1), by: chunkBytes).lazy.map { offset in
+            let end = Swift.min(offset + chunkBytes, data.count)
+            return (offset, data.subdata(in: data.startIndex + offset..<data.startIndex + end), end == data.count)
         }
     }
 }

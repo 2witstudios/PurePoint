@@ -3,7 +3,7 @@ import Foundation
 
 // The iPhone's and the iPad's mesh membership (C45, C46; MESH-PHONE): joining from an invite,
 // waiting for an admin with the fingerprint on screen, resuming that wait after a relaunch,
-// leaving, and opening `pu-device/2` sessions to the mesh's machines. Both apps compile this.
+// leaving, and opening `pu-device/3` sessions to the mesh's machines. Both apps compile this.
 
 @MainActor final class MeshMembershipModel: ObservableObject {
     enum Phase: Equatable {

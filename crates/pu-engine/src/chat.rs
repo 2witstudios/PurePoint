@@ -35,10 +35,13 @@ use crate::chat_revision::RevisionWindow;
 
 #[path = "chat_sessions.rs"]
 mod sessions;
+#[path = "chat_transfer.rs"]
+mod transfer;
+pub(crate) use transfer::{Ask, TransferError};
 
 /// How long a process with nothing to do is kept before it is stopped, for
 /// launches that ask to be stopped when idle (`Launch::idle_stop`).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const WAIT_FOR_BACKGROUND_START: Duration = Duration::from_secs(20);
@@ -319,6 +322,8 @@ struct Inner {
     /// The most recent changes, so a client that polls can be sent only
     /// what it has not seen.
     recent: VecDeque<Update>,
+    /// What changed, for the transfers sending this conversation now.
+    changes: transfer::Changes,
     /// FIFO dispatch input. Only work waiting behind earlier work is mirrored
     /// in the snapshot's `queued` list.
     queue: VecDeque<QueuedEntry>,
@@ -921,6 +926,7 @@ impl ChatSession {
                 last_activity: Instant::now(),
                 next_open: None,
                 recent: VecDeque::new(),
+                changes: transfer::Changes::default(),
                 queue,
                 dispatch_queue: false,
                 sent: VecDeque::new(),
@@ -964,7 +970,14 @@ impl ChatSession {
     /// and the caller needs a whole snapshot.
     /// A queue mutation also requires a snapshot when returning a bounded
     /// preview. The snapshot refills rows and pairs them with the exact total.
-    pub async fn updates_since(&self, revision: u64, queue_preview: bool) -> Option<Vec<Update>> {
+    /// No more than `most` bytes of them, but always one: the caller asks
+    /// again from the last one's revision.
+    pub(crate) async fn updates_since(
+        &self,
+        revision: u64,
+        queue_preview: bool,
+        most: usize,
+    ) -> Option<Vec<Update>> {
         let inner = self.inner.lock().await;
         let current = inner.conversation.snapshot().revision;
         if revision == current {
@@ -985,6 +998,20 @@ impl ChatSession {
         {
             return None;
         }
+        let len = |update: &Update| pu_core::protocol::json_len(&update.event);
+        // One that is too long on its own goes with the conversation.
+        if updates
+            .clone()
+            .next()
+            .is_some_and(|first| len(first) > most)
+        {
+            return None;
+        }
+        let mut bytes = 0;
+        let updates = updates.take_while(|update| {
+            bytes += len(update);
+            bytes <= most
+        });
         Some(updates.cloned().collect())
     }
 
@@ -3813,6 +3840,8 @@ impl ChatSession {
                     {
                         inner.queue.retain(|entry| entry.ids.message_id != *id);
                     }
+                    let items = &inner.conversation.snapshot().items;
+                    let also = inner.changes.before(&event, items);
                     if !inner.conversation.apply(&event, now_ms) {
                         continue;
                     }
@@ -3890,6 +3919,7 @@ impl ChatSession {
                         revision: inner.conversation.snapshot().revision,
                         event,
                     };
+                    inner.changes.applied(&update.event, update.revision, also);
                     if inner.recent.len() == RECENT_UPDATES {
                         inner.recent.pop_front();
                     }
@@ -4953,6 +4983,33 @@ while IFS= read -r line; do
 done
 "#;
 
+#[cfg(test)]
+pub(crate) fn fake_launch(dir: &std::path::Path, script: &str) -> Launch {
+    Launch {
+        version: Default::default(),
+        version_note: Default::default(),
+        remote_control: None,
+        allow_safety_checks: false,
+        launch_notes: Vec::new(),
+        kind: DriverKind::Acp,
+        command: "sh".into(),
+        project_program: false,
+        args: vec!["-c".into(), script.into()],
+        cwd: dir.display().to_string(),
+        env: std::env::vars().collect(),
+        env_remove: vec![],
+        workspace_context: None,
+        permission: PermissionMode::AgentDefault,
+        codex_sandbox: None,
+        model: None,
+        session_id: None,
+        origin: None,
+        host_capabilities: Capabilities::default(),
+        idle_stop: Some(IDLE_STOP),
+        disclaim: false,
+    }
+}
+
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
@@ -5250,32 +5307,6 @@ done
             }],
         );
         assert!(inner.conversation.snapshot().items.is_empty());
-    }
-
-    pub(crate) fn fake_launch(dir: &Path, script: &str) -> Launch {
-        Launch {
-            version: Default::default(),
-            version_note: Default::default(),
-            remote_control: None,
-            allow_safety_checks: false,
-            launch_notes: Vec::new(),
-            kind: DriverKind::Acp,
-            command: "sh".into(),
-            project_program: false,
-            args: vec!["-c".into(), script.into()],
-            cwd: dir.display().to_string(),
-            env: std::env::vars().collect(),
-            env_remove: vec![],
-            workspace_context: None,
-            permission: PermissionMode::AgentDefault,
-            codex_sandbox: None,
-            model: None,
-            session_id: None,
-            origin: None,
-            host_capabilities: Capabilities::default(),
-            idle_stop: Some(IDLE_STOP),
-            disclaim: false,
-        }
     }
 
     #[tokio::test]
@@ -6360,7 +6391,11 @@ done
         let starting = chat.snapshot().await;
         assert!(starting.thread.native_session_id.is_none());
         assert!(starting.queued.is_empty());
-        assert!(chat.updates_since(initial.revision, true).await.is_some());
+        assert!(
+            chat.updates_since(initial.revision, true, usize::MAX)
+                .await
+                .is_some()
+        );
         let checkpoint = std::fs::read(directory.path().join("conversation.json")).unwrap();
         let stored = StoredConversation::decode(&checkpoint).unwrap();
         assert!(!stored.has_held_message());
@@ -6384,7 +6419,11 @@ done
             .unwrap();
         assert_eq!(second.state, DeliveryState::Queued);
         assert_eq!(chat.snapshot().await.queued[0].id, second.message_id);
-        assert!(chat.updates_since(initial.revision, true).await.is_none());
+        assert!(
+            chat.updates_since(initial.revision, true, usize::MAX)
+                .await
+                .is_none()
+        );
         std::fs::remove_file(hold).unwrap();
         until(&mut updates, turns_ended(2)).await;
 
@@ -6402,7 +6441,7 @@ done
         );
         assert!(snapshot.queued.is_empty());
         assert_eq!(
-            chat.updates_since(initial.revision, false)
+            chat.updates_since(initial.revision, false, usize::MAX)
                 .await
                 .unwrap()
                 .iter()
@@ -8179,7 +8218,11 @@ done
         let snapshot = chat.snapshot().await;
         assert!(snapshot.turn.is_none());
         assert!(snapshot.queued.is_empty());
-        assert!(chat.updates_since(revision, true).await.is_some());
+        assert!(
+            chat.updates_since(revision, true, usize::MAX)
+                .await
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -9311,7 +9354,7 @@ rl.on('line', (line) => {
 
 #[cfg(all(test, unix))]
 mod action_tests {
-    use super::tests::{fake_launch, session};
+    use super::tests::session;
     use super::*;
 
     /// A driver standing in for an agent: answers `list_sessions` at once,

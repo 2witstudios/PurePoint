@@ -154,40 +154,32 @@ async fn given_a_line_over_one_mib_should_answer_frame_too_large() {
     assert_ne!(code(&status), Some(NOT_GRANTED));
 }
 
+/// V7: a member with no room left in its budget has its next channel wait,
+/// never refused; another member is served meanwhile.
 #[tokio::test]
-async fn given_the_in_flight_limit_should_refuse_the_next_channel_with_peer_busy() {
+async fn given_a_member_out_of_budget_should_open_its_next_channel_when_room_comes_back() {
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
-    let limits = Limits {
-        member_in_flight: 2,
-        ..Limits::default()
-    };
-    let (_listener, address) = listen(&a, limits).await;
+    let c = MeshComputer::join(&a, "c");
+    let (_listener, address) = listen(&a, Limits::default()).await;
     let session = dial(&b.engine, &a.member_id, &[address], DialLimits::default())
         .await
         .unwrap();
+    let other = dial(&c.engine, &a.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    let budget = a.engine.mesh_budget();
+    let member = budget.member(&b.member_id);
+    let taken = member.exhaust();
 
-    // Two channels that send nothing hold their requests open.
-    let first = session.open().await.unwrap();
-    let _second = session.open().await.unwrap();
-    let third = session.open().await;
+    let waiting = tokio::time::timeout(Duration::from_millis(200), session.open()).await;
+    let served = other.open().await;
+    drop(taken);
+    let opened = tokio::time::timeout(Duration::from_secs(5), session.open()).await;
 
-    assert_eq!(third.err().map(|e| e.code), Some(PEER_BUSY.to_string()));
-    drop(first);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        match session.open().await {
-            Ok(_) => break,
-            Err(error) => {
-                assert_eq!(error.code, PEER_BUSY);
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "the slot never freed"
-                );
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }
-    }
+    assert!(waiting.is_err(), "{:?}", waiting.map(|r| r.err()));
+    assert!(served.is_ok(), "{:?}", served.err());
+    assert!(matches!(opened, Ok(Ok(_))));
 }
 
 #[tokio::test]
@@ -515,7 +507,7 @@ async fn handshake_to(
 }
 
 /// Review #5: a client that offers no ALPN completes TLS (rustls lets it)
-/// but gets no session: `pu-peer/1` is required, never assumed.
+/// but gets no session: `pu-peer/2` is required, never assumed.
 #[tokio::test]
 async fn given_a_client_offering_no_alpn_should_refuse_its_session() {
     use pu_core::mesh::root::MemberKind;
@@ -531,7 +523,7 @@ async fn given_a_client_offering_no_alpn_should_refuse_its_session() {
     assert!(a.engine.mesh_sessions().list().is_empty());
 }
 
-/// Review #5: `pu-peer/1` is between computers: a device's certificate,
+/// Review #5: `pu-peer/2` is between computers: a device's certificate,
 /// valid in the mesh, gets no session on it. Since C45 (ruling 21) it fails
 /// in the handshake itself.
 #[tokio::test]
@@ -591,7 +583,7 @@ async fn given_a_server_selecting_no_alpn_should_refuse_it_with_peer_version() {
     let error = dial(&b.engine, &member, &[address], DialLimits::default())
         .await
         .err()
-        .expect("a session without pu-peer/1");
+        .expect("a session without pu-peer/2");
 
     assert_eq!(
         error.code,

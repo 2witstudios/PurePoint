@@ -225,7 +225,7 @@ nonisolated enum MeshEnrollmentFixtures {
         "ec8EpyTygyrDKsYzAgIIAA==")!
 
     /// The device certificate with its key (`deviceKey`) and the root: the client identity a
-    /// `pu-device/2` session presents (C45).
+    /// `pu-device/3` session presents (C45).
     static let deviceIdentity = Data(base64Encoded:
         "MIIHFAIBAzCCBsIGCSqGSIb3DQEHAaCCBrMEggavMIIGqzCCBVoGCSqGSIb3DQEHBqCCBUswggVHAgEAMIIFQAYJKoZIhvcNAQcB" +
         "MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBDt9Ik4g/tFf59x4Q7ZRmVkAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFl" +

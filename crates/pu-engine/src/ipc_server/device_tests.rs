@@ -9,8 +9,8 @@ use pu_core::mesh::root::MemberKind;
 use tokio::sync::watch;
 
 struct Client {
-    read: BufReader<conn::ConnReader>,
-    write: conn::ConnWriter,
+    read: BufReader<tokio::io::ReadHalf<conn::ClientEnd>>,
+    write: tokio::io::WriteHalf<conn::ClientEnd>,
 }
 
 impl Client {
@@ -38,14 +38,21 @@ impl Client {
 
 /// One channel of the device session `id`, served as the session's mux
 /// serves it.
-fn channel(engine: &Arc<Engine>, id: &str) -> Client {
+async fn channel(engine: &Arc<Engine>, id: &str) -> Client {
+    serve(engine, id, conn::channel().await)
+}
+
+fn serve(
+    engine: &Arc<Engine>,
+    id: &str,
+    (ours, theirs): (pu_transport::mux::MuxStream, conn::ClientEnd),
+) -> Client {
     let bound = engine.mesh_device_sessions().get(id).unwrap();
-    let (ours, theirs) = tokio::io::duplex(64 * 1024);
     tokio::spawn(device::serve_channel(bound, ours, engine.clone()));
     let (read, write) = tokio::io::split(theirs);
     Client {
-        read: BufReader::new(conn::ConnReader::peer(read)),
-        write: conn::ConnWriter::peer(write),
+        read: BufReader::new(read),
+        write,
     }
 }
 
@@ -84,7 +91,7 @@ fn code(response: &Response) -> Option<&str> {
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_session_channel_should_check_the_devices_grants() {
     let (_mesh, engine, open, _close) = device_session(&["push_register"]);
-    let mut client = channel(&engine, &open.id);
+    let mut client = channel(&engine, &open.id).await;
 
     let granted = client
         .call(&Request::CheckGrant {
@@ -118,7 +125,7 @@ async fn given_a_session_channel_should_check_the_devices_grants() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_session_channel_should_refuse_what_the_device_may_not_call() {
     let (_mesh, engine, open, _close) = device_session(&[]);
-    let mut client = channel(&engine, &open.id);
+    let mut client = channel(&engine, &open.id).await;
 
     let shutdown = client.call(&Request::Shutdown).await;
     let status = client.call(&Request::MeshStatus).await;
@@ -132,7 +139,7 @@ async fn given_a_session_channel_should_refuse_what_the_device_may_not_call() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_the_session_ending_should_close_its_channels_with_revoked() {
     let (_mesh, engine, open, close) = device_session(&[]);
-    let mut client = channel(&engine, &open.id);
+    let mut client = channel(&engine, &open.id).await;
 
     close.send_replace(Some(REVOKED.into()));
 
@@ -171,177 +178,6 @@ async fn audit_of(mesh: &crate::test_helpers::TestMesh, engine: &Engine) -> Stri
         .unwrap_or_default()
 }
 
-/// C45, V3.2: a device has at most `IN_FLIGHT` requests running here, over
-/// all its sessions; past that, `PEER_BUSY`, audited.
-#[tokio::test(flavor = "current_thread")]
-async fn given_every_request_place_taken_should_tell_the_next_peer_busy() {
-    let (mesh, engine, open, _close) = device_session(&["health"]);
-    let bound = engine.mesh_device_sessions().get(&open.id).unwrap();
-    // Another session of the same device shares the budget.
-    let (_close_other, closed) = watch::channel(None);
-    let other = engine
-        .mesh_device_sessions()
-        .open_now(bound.cert.clone(), closed, 8, here());
-    let shared = engine.mesh_device_sessions().get(&other.id).unwrap();
-    assert!(Arc::ptr_eq(&bound.in_flight, &shared.in_flight));
-    let running = bound
-        .in_flight
-        .clone()
-        .acquire_many_owned(crate::mesh::device::IN_FLIGHT as u32)
-        .await
-        .unwrap();
-    let mut client = channel(&engine, &other.id);
-
-    let busy = client.call(&Request::Health).await;
-    drop(running);
-    let health = client.call(&Request::Health).await;
-
-    assert_eq!(
-        code(&busy),
-        Some(crate::engine_state::codes::PEER_BUSY),
-        "{busy:?}"
-    );
-    assert!(
-        matches!(health, Response::HealthReport { .. }),
-        "{health:?}"
-    );
-    let audit = audit_of(&mesh, &engine).await;
-    let member = &bound.cert.member_id;
-    assert!(
-        audit.contains(&format!("peer={member} session=8 op=health"))
-            && audit.contains("outcome=error:PEER_BUSY"),
-        "{audit}"
-    );
-}
-
-/// `request`'s line, padded with spaces to `len` bytes, without its newline.
-fn padded(request: &[u8], len: usize) -> Vec<u8> {
-    let mut line = request.to_vec();
-    line.resize(len, b' ');
-    line
-}
-
-/// V3.2: with every channel of a device sending a line it never ends, only
-/// `LONG_LINES` are read past the free length; the others wait, unread, and
-/// go on when one's line is done.
-#[tokio::test(flavor = "current_thread")]
-async fn given_every_channel_sending_a_long_line_should_read_only_the_places() {
-    use crate::mesh::device::{CHANNELS, FREE_LINE, LONG_LINES};
-    let (_mesh, engine, open, _close) = device_session(&["health"]);
-    let bound = engine.mesh_device_sessions().get(&open.id).unwrap();
-    // More than a waiting channel takes: its free length, its read buffer
-    // and its pipe.
-    let line = padded(br#"{"type":"health"}"#, 3 * FREE_LINE);
-    let mut writing = tokio::task::JoinSet::new();
-    for _ in 0..CHANNELS {
-        let mut client = channel(&engine, &open.id);
-        let line = line.clone();
-        writing.spawn(async move {
-            client.write.write_all(&line).await.unwrap();
-            client
-        });
-    }
-    let mut holders = Vec::new();
-    while let Ok(Some(client)) =
-        tokio::time::timeout(Duration::from_millis(500), writing.join_next()).await
-    {
-        holders.push(client.unwrap());
-    }
-    assert_eq!(holders.len(), LONG_LINES);
-    assert_eq!(bound.long_lines.available_permits(), 0);
-
-    let mut done = 0;
-    while let Some(mut client) = holders.pop() {
-        client.write.write_all(b"\n").await.unwrap();
-        let answer = client.next().await;
-        assert!(
-            matches!(answer, Some(Response::HealthReport { .. })),
-            "{answer:?}"
-        );
-        done += 1;
-        if let Some(next) = tokio::time::timeout(Duration::from_secs(5), writing.join_next())
-            .await
-            .expect("the freed place goes to a channel that waits")
-        {
-            holders.push(next.unwrap());
-        }
-    }
-    assert_eq!(done, CHANNELS);
-}
-
-/// V3.2: a long line gives its place back however its request ends:
-/// refused, busy, unreadable, too long or cut off by a hang-up.
-#[tokio::test(flavor = "current_thread")]
-async fn given_a_long_request_that_fails_should_give_its_place_back() {
-    use crate::mesh::device::{FREE_LINE, IN_FLIGHT, LONG_LINES};
-    let (_mesh, engine, open, _close) = device_session(&["health"]);
-    let bound = engine.mesh_device_sessions().get(&open.id).unwrap();
-    // One place left, so any that is kept stops the next long line.
-    let _others = bound
-        .long_lines
-        .clone()
-        .acquire_many_owned(LONG_LINES as u32 - 1)
-        .await
-        .unwrap();
-    let long = |request: &[u8]| {
-        let mut line = padded(request, 3 * FREE_LINE);
-        line.push(b'\n');
-        line
-    };
-    let health = br#"{"type":"health"}"#;
-    // Kept open, so no place comes back by its channel closing.
-    let mut open_channels = Vec::new();
-
-    for (request, expected) in [
-        (&br#"{"type":"shutdown"}"#[..], NOT_GRANTED),
-        (&b"not a request"[..], "PARSE_ERROR"),
-    ] {
-        let mut client = channel(&engine, &open.id);
-        client.write.write_all(&long(request)).await.unwrap();
-        let answer = client.next().await.unwrap();
-        assert_eq!(code(&answer), Some(expected), "{answer:?}");
-        open_channels.push(client);
-    }
-
-    let running = bound
-        .in_flight
-        .clone()
-        .acquire_many_owned(IN_FLIGHT as u32)
-        .await
-        .unwrap();
-    let mut client = channel(&engine, &open.id);
-    client.write.write_all(&long(health)).await.unwrap();
-    let busy = client.next().await.unwrap();
-    assert_eq!(code(&busy), Some(crate::engine_state::codes::PEER_BUSY));
-    drop(running);
-    open_channels.push(client);
-
-    let mut client = channel(&engine, &open.id);
-    let too_long = padded(health, MAX_MESSAGE_SIZE as usize);
-    client.write.write_all(&too_long).await.unwrap();
-    let refused = client.next().await.unwrap();
-    assert_eq!(code(&refused), Some("FRAME_TOO_LARGE"));
-
-    let mut client = channel(&engine, &open.id);
-    let cut = padded(health, 3 * FREE_LINE);
-    client.write.write_all(&cut).await.unwrap();
-    drop(client);
-
-    let mut client = channel(&engine, &open.id);
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        client.write.write_all(&long(health)),
-    )
-    .await
-    .expect("the place is free again")
-    .unwrap();
-    let answer = client.next().await.unwrap();
-    assert!(
-        matches!(answer, Response::HealthReport { .. }),
-        "{answer:?}"
-    );
-}
-
 /// C45: A's audit names the device for each request on a bound
 /// connection, refused or not.
 #[tokio::test(flavor = "current_thread")]
@@ -353,7 +189,7 @@ async fn given_a_session_channel_should_audit_each_request_as_the_device() {
         .unwrap()
         .cert
         .member_id;
-    let mut client = channel(&engine, &open.id);
+    let mut client = channel(&engine, &open.id).await;
 
     client.call(&Request::Health).await;
     client.call(&Request::Shutdown).await;
@@ -384,7 +220,7 @@ async fn given_a_session_channel_should_audit_each_request_as_the_device() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_request_answered_with_an_error_should_audit_that_error() {
     let (mesh, engine, open, _close) = device_session(&["push_register"]);
-    let mut client = channel(&engine, &open.id);
+    let mut client = channel(&engine, &open.id).await;
     let member = engine
         .mesh_device_sessions()
         .get(&open.id)
@@ -413,9 +249,8 @@ async fn given_a_request_answered_with_an_error_should_audit_that_error() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_session_ending_mid_line_should_finish_the_line_before_revoked() {
     use tokio::io::AsyncReadExt as _;
-    let (ours, client) = tokio::io::duplex(1024);
-    let (_server_read, write) = tokio::io::split(ours);
-    let mut writer = conn::ConnWriter::device_channel(write);
+    let (ours, client) = conn::channel().await;
+    let mut writer = conn::ConnWriter::device_channel(ours.writer);
     writer
         .write_all(b"{\"type\":\"output\",\"data\":\"cut")
         .await
@@ -458,7 +293,7 @@ async fn given_a_grant_in_one_project_should_answer_any_project_by_it() {
     let open = engine
         .mesh_device_sessions()
         .open_now(device.cert, closed, 7, here());
-    let mut client = channel(&engine, &open.id);
+    let mut client = channel(&engine, &open.id).await;
     let check = |op: &str, any_project| Request::CheckGrant {
         op: op.into(),
         project_id: None,
@@ -496,7 +331,7 @@ async fn given_a_session_channel_should_answer_the_signed_policy() {
         .unwrap()
         .cert
         .member_id;
-    let mut client = channel(&engine, &open.id);
+    let mut client = channel(&engine, &open.id).await;
 
     let from_device = client.call(&Request::MeshPolicyGet).await;
     let from_local = engine.handle_request(Request::MeshPolicyGet).await;
@@ -578,7 +413,7 @@ async fn as_device(
     device: &str,
     request: Request,
 ) -> Response {
-    let (ours, theirs) = tokio::io::duplex(64 * 1024);
+    let (ours, theirs) = conn::channel().await;
     let served = tokio::spawn(IpcServer::serve_peer_channel(ours, engine.clone(), relay));
     let (read, mut write) = tokio::io::split(theirs);
     let mut line = serde_json::to_vec(&Request::AsDevice {
@@ -837,7 +672,7 @@ async fn given_a_device_granted_one_project_should_never_reach_another_projects_
             op: BrowserOp::List,
         });
         for request in named_b {
-            let refused = channel(&engine, &open.id).call(&request).await;
+            let refused = channel(&engine, &open.id).await.call(&request).await;
             assert_eq!(
                 code(&refused),
                 Some(NOT_GRANTED),
@@ -850,8 +685,8 @@ async fn given_a_device_granted_one_project_should_never_reach_another_projects_
             .iter()
             .zip(requests(&a, "no-such-tab"))
         {
-            let refused = channel(&engine, &open.id).call(theirs).await;
-            let unknown = channel(&engine, &open.id).call(&unknown).await;
+            let refused = channel(&engine, &open.id).await.call(theirs).await;
+            let unknown = channel(&engine, &open.id).await.call(&unknown).await;
             assert_eq!(
                 code(&refused),
                 Some("BROWSER_TAB_NOT_FOUND"),
@@ -863,6 +698,7 @@ async fn given_a_device_granted_one_project_should_never_reach_another_projects_
             );
         }
         let listed = channel(&engine, &open.id)
+            .await
             .call(&Request::Browser {
                 project_root: a.clone(),
                 op: BrowserOp::List,
@@ -887,10 +723,10 @@ async fn given_a_device_granted_one_project_should_never_reach_another_projects_
         },
     };
     for done in [false, true] {
-        let refused = channel(&engine, &open.id).call(&sign_in(done)).await;
+        let refused = channel(&engine, &open.id).await.call(&sign_in(done)).await;
         assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
     }
-    let mut pane = channel(&engine, &open.id);
+    let mut pane = channel(&engine, &open.id).await;
     let attached = pane
         .call(&Request::BrowserAttach {
             project_root: a.clone(),
@@ -921,7 +757,7 @@ async fn given_a_device_granted_one_project_should_never_reach_another_projects_
         op: serde_json::from_str(&op.replace("TAB", &mine.id)).unwrap(),
     };
     let close = on_mine(r#"{"action":"close","tab_id":"TAB"}"#);
-    let refused = channel(&engine, &open.id).call(&close).await;
+    let refused = channel(&engine, &open.id).await.call(&close).await;
     assert_eq!(code(&refused), Some("BROWSER_SIGNING_IN"), "{refused:?}");
     for op in [
         on_mine(r#"{"action":"click","tab_id":"TAB","ref":"e1"}"#),
@@ -949,4 +785,187 @@ async fn given_a_device_granted_one_project_should_never_reach_another_projects_
         mine.page().is_some_and(|page| Arc::ptr_eq(&page, &window)),
         "still in the window"
     );
+}
+
+/// A subscriber that reads nothing while the conversation gets `changes` more
+/// entries of `bytes`, with no room in its budget meanwhile if `full`. It ends
+/// with the conversation as it is and never misses a change. The revisions
+/// jump to the daemon's next range after `jump` changes. Returns how often it
+/// was sent the whole conversation again. Nothing is published once it reads.
+async fn fall_behind(changes: u64, bytes: usize, full: bool, jump: Option<u64>) -> usize {
+    fall_behind_and(changes, bytes, full, jump, false).await
+}
+
+/// [`fall_behind`]; or, to `leave`, it ends the stream after ten changes, and
+/// what is returned is how many more it was sent all the same.
+async fn fall_behind_and(
+    changes: u64,
+    bytes: usize,
+    full: bool,
+    jump: Option<u64>,
+    leave: bool,
+) -> usize {
+    use pu_core::conversation::{Conversation, Event, Item, ItemBody, ItemStatus, Thread};
+    let message = |id: String, bytes: usize| {
+        let body = ItemBody::AssistantMessage {
+            text: "x".repeat(bytes),
+        };
+        Item::new(id, None, ItemStatus::Completed, body)
+    };
+    let (_mesh, engine, open, _close) = device_session(&["conversation_subscribe"]);
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().display().to_string();
+    let thread: Thread = serde_json::from_value(serde_json::json!({"driver": "claude"})).unwrap();
+    let mut snapshot = Conversation::new("ag-long", thread, Default::default())
+        .snapshot()
+        .clone();
+    snapshot.items = (0..100).map(|n| message(format!("m{n}"), 4_000)).collect();
+    let window = jump.map(|jump| {
+        let epochs = crate::chat_revision::Epochs::open(&project.path().join("registry")).unwrap();
+        let window = epochs.window_after(0).unwrap();
+        // Other conversations have the ranges up to the one after the next.
+        window.next().unwrap().next().unwrap();
+        snapshot.revision = window.last - jump;
+        window
+    });
+    let start = snapshot.revision;
+    let launch = crate::chat::fake_launch(std::path::Path::new("/"), "");
+    let chat = crate::chat::ChatSession::from_store(
+        "ag-long",
+        &root,
+        launch,
+        Some(snapshot.into()),
+        None,
+        Arc::new(|| {}),
+        window,
+    );
+    engine.add_chat(chat.clone());
+    let member = pu_transport::budget::Member::standalone(64 * 1024 * 1024);
+    let mut client = serve(&engine, &open.id, conn::channel_for(member.clone()).await);
+    let mut batches = pu_core::protocol::Batches::default();
+    let subscribe = serde_json::json!({"type": "conversation_subscribe", "agent_id": "ag-long"});
+    client
+        .send(&serde_json::from_value(subscribe).unwrap())
+        .await;
+
+    let first = loop {
+        let line = client.next().await.expect("the conversation");
+        if let Some(whole) = batches.take(line) {
+            break whole;
+        }
+    };
+    let Response::ConversationSubscribed { snapshot, .. } = first else {
+        panic!("{first:?}");
+    };
+    assert_eq!((snapshot.items.len(), snapshot.revision), (100, start));
+    let mut items = snapshot.items;
+    let taken = full.then(|| member.try_charge(member.free(), false).expect("it is free"));
+    for n in 0..changes {
+        let item = message(format!("new{n}"), bytes);
+        chat.apply_host_events(vec![Event::Item { item }]).await;
+    }
+    drop(taken);
+    if leave {
+        for _ in 0..10 {
+            client.next().await.expect("a change");
+        }
+        // The first ends the stream, the second is answered after it.
+        client.send(&Request::Health).await;
+        client.send(&Request::Health).await;
+        let mut sent = 0;
+        while let Response::ConversationUpdate { .. } = client.next().await.expect("an answer") {
+            sent += 1;
+        }
+        return sent;
+    }
+    let end = chat.snapshot().await.revision;
+    assert_eq!(end > start + changes, jump.is_some(), "{start} to {end}");
+    let (mut again, mut at) = (0, start);
+    while at < end {
+        match batches.take(client.next().await.expect("the rest")) {
+            Some(Response::ConversationUpdate {
+                revision, event, ..
+            }) => {
+                assert_eq!(revision, at + 1, "a change is missing");
+                at = revision;
+                match *event {
+                    Event::Item { item } => items.push(item),
+                    other => panic!("{other:?}"),
+                }
+            }
+            Some(Response::ConversationSubscribed { snapshot, .. }) => {
+                again += 1;
+                at = snapshot.revision;
+                items = snapshot.items;
+            }
+            Some(other) => panic!("{other:?}"),
+            None => {}
+        }
+    }
+    assert!(items == chat.snapshot().await.items, "another conversation");
+    again
+}
+
+/// V7: a subscriber that falls too far behind gets the whole conversation
+/// again, in batches on the same channel, and the changes from there on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_subscriber_that_fell_behind_should_send_the_conversation_again() {
+    // More changes than the conversation keeps.
+    assert!(fall_behind(3_000, 200, false, None).await > 0);
+}
+
+/// One behind by more than its queue holds (1,024), but by less than the
+/// conversation keeps (2,048), gets each change it missed, 64 KiB at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_subscriber_that_lagged_should_send_every_change_it_missed() {
+    assert_eq!(fall_behind(1_500, 200, false, None).await, 0);
+}
+
+/// The same for one that had no room for them meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_subscriber_that_lagged_without_room_should_send_every_change_it_missed() {
+    assert_eq!(fall_behind(1_500, 9_000, true, None).await, 0);
+}
+
+/// Long changes, of which one fits in each 64 KiB: it gets the last of them
+/// too, without waiting for the conversation to change once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_subscriber_that_lagged_by_long_changes_should_send_them_to_the_last() {
+    assert_eq!(fall_behind(1_500, 40_000, true, None).await, 0);
+}
+
+/// One far behind can still end the stream: it isn't sent the rest first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_subscriber_that_lagged_and_leaves_should_end_the_stream_at_once() {
+    let sent = fall_behind_and(1_500, 40_000, true, None, true).await;
+    assert!(sent < 100, "{sent} changes sent first");
+}
+
+/// Revisions that jump to the daemon's next range while it lags: the changes
+/// before the jump are no longer kept, so it gets the whole conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_subscriber_that_lagged_over_a_revision_jump_should_miss_nothing() {
+    assert!(fall_behind(1_500, 200, false, Some(700)).await > 0);
+}
+
+/// A channel that never asks anything is let go, so it can't keep the room
+/// of one that would. One that asked may wait before it asks again.
+#[tokio::test(start_paused = true)]
+async fn given_a_channel_that_asks_nothing_should_be_closed_after_the_first_line_timeout() {
+    let (_mesh, engine, open, _close) = device_session(&[]);
+    let mut silent = channel(&engine, &open.id).await;
+    let mut asked = channel(&engine, &open.id).await;
+    let grants = Request::DeviceGrants { subscribe: false };
+    assert!(matches!(
+        asked.call(&grants).await,
+        Response::DeviceGrants(_)
+    ));
+
+    tokio::time::sleep(FIRST_LINE_TIMEOUT + Duration::from_secs(1)).await;
+
+    assert!(silent.next().await.is_none(), "closed");
+    assert!(matches!(
+        asked.call(&grants).await,
+        Response::DeviceGrants(_)
+    ));
 }

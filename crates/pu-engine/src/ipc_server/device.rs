@@ -1,4 +1,4 @@
-//! One channel of a device's `pu-device/2` session (C1, C2.1): one daemon
+//! One channel of a device's `pu-device/3` session (C1, C2.1): one daemon
 //! connection, every request on it the device's: a [`Principal::Peer`] for
 //! the device's certificate, checked against its grants as a computer's
 //! are, plus `CheckGrant`, which only a device's own connection answers for
@@ -10,9 +10,12 @@ use std::sync::Arc;
 
 use tokio::sync::{Notify, watch};
 
-use super::{IpcReader, IpcServer, IpcWriter, read_frame, write_response};
+use super::{
+    IpcReader, IpcServer, IpcWriter, read_frame, write_covered, write_end, write_response,
+};
 use crate::engine::Engine;
 use crate::mesh::device::Bound;
+use crate::parts::{Parts, newest};
 use crate::principal::{PeerContext, Principal, ResolvedProject};
 use pu_core::protocol::{Request, Response};
 
@@ -73,17 +76,12 @@ enum Step<T> {
 /// session ends: the daemon's own protocol, every request the device's.
 pub(crate) async fn serve_channel(
     bound: Bound,
-    stream: tokio::io::DuplexStream,
+    stream: pu_transport::mux::MuxStream,
     engine: Arc<Engine>,
 ) {
     use tokio::io::AsyncWriteExt as _;
-    let (read, write) = tokio::io::split(stream);
-    let mut reader = tokio::io::BufReader::new(super::conn::ConnReader::device_channel(
-        read,
-        bound.long_lines.clone(),
-        crate::mesh::device::FREE_LINE,
-    ));
-    let mut writer = super::conn::ConnWriter::device_channel(write);
+    let mut reader = tokio::io::BufReader::new(super::conn::ConnReader::peer(stream.reader));
+    let mut writer = super::conn::ConnWriter::device_channel(stream.writer);
     let mut pending = Vec::new();
     serve_requests(bound, &mut reader, &mut pending, &mut writer, &engine).await;
     let _ = writer.shutdown().await;
@@ -98,11 +96,15 @@ async fn serve_requests(
     engine: &Arc<Engine>,
 ) {
     let mut watch = bound.closed.clone();
-    // A device never shuts the daemon down (an admin request).
-    let shutdown = Notify::new();
+    // A channel that asks nothing goes as a computer's does; one that asked
+    // may wait as long as it likes before it asks again.
+    let first = tokio::time::sleep(super::FIRST_LINE_TIMEOUT);
+    tokio::pin!(first);
+    let mut asked = false;
     loop {
         let frame = tokio::select! {
             frame = read_frame(reader, pending) => Step::Done(frame),
+            () = &mut first, if !asked => return,
             code = closed(&mut watch) => Step::Closed(code),
         };
         let line = match frame {
@@ -113,174 +115,184 @@ async fn serve_requests(
             }
             Step::Done(_) => return,
         };
-        // A long line keeps its place until the request ends, however it
-        // ends (V3.2): dropped with `line`.
-        let _place = reader.get_mut().take_line_place();
-        let request = serde_json::from_str::<Request>(line.trim()).ok();
-        let mut peer = PeerContext::new(bound.cert.clone());
-        peer.session = bound.mesh_session;
-        // The device's budget across its sessions (C45): a stream holds its
-        // permit until it ends.
-        let Ok(permit) = bound.in_flight.clone().try_acquire_owned() else {
-            let busy = Response::Error {
-                code: crate::engine_state::codes::PEER_BUSY.into(),
-                message: format!(
-                    "this device has {} requests running here already",
-                    crate::mesh::device::IN_FLIGHT
-                ),
-                detail: None,
-            };
-            audit(engine, &Principal::Peer(peer), request.as_ref(), &busy, 0);
-            if write_response(writer, &busy).await.is_err() {
-                return;
-            }
-            continue;
-        };
-        let started = std::time::Instant::now();
-        // What only a device's own connection answers for a device, whatever its
-        // grants: a grant check (ruling 25), and the signed policy in force,
-        // which the device refreshes from and checks itself (C46 "After
-        // joining", C19).
-        let answered = match &request {
-            Some(Request::CheckGrant {
-                op,
-                project_id,
-                any_project,
-            }) => Some(engine.check_grant(
-                &Principal::Peer(peer.clone()),
-                op,
-                project_id.as_deref(),
-                *any_project,
-            )),
-            // The mesh's reads a device needs after joining: the signed
-            // policy, and who the hub reports online and where (its routes,
-            // C47). Neither changes anything.
-            Some(read @ (Request::MeshPolicyGet | Request::MeshPresence)) => {
-                Some(engine.handle_request(read.clone()).await)
-            }
-            // Its session here (C2.1), and what it may do (without a
-            // subscription: one answer).
-            Some(Request::DeviceHello { protocol_version }) => {
-                Some(hello(engine, &bound, *protocol_version))
-            }
-            Some(Request::DeviceGrants { subscribe: false }) => {
-                Some(engine.device_grants_report(&Principal::Peer(peer.clone())))
-            }
-            _ => None,
-        };
-        if let Some(response) = answered {
-            let principal = Principal::Peer(peer);
-            audit(engine, &principal, request.as_ref(), &response, 0);
-            drop(permit);
-            if write_response(writer, &response).await.is_err() {
-                return;
-            }
-            continue;
-        }
-        // What it may do, again on every change, until the session ends or
-        // the device hangs up (C2.1).
-        if let Some(Request::DeviceGrants { subscribe: true }) = &request {
-            let principal = Principal::Peer(peer);
-            let step = grants_stream(engine, &principal, reader, writer, &mut watch).await;
-            drop(permit);
-            audit(engine, &principal, request.as_ref(), &Response::Ok, 0);
-            match step {
-                Step::Done(()) => return,
-                Step::Closed(code) => return close(writer, &code).await,
-            }
-        }
-        // Another machine of the mesh, for the device (MESH-AGG, C2.1): the
-        // request goes as `AsDevice`, so that machine authorizes it for the
-        // device and for this machine. One hop, operations only (and the
-        // device's own grant reads there).
-        if let Some(Request::MeshPeerCall {
-            member,
-            request: call,
-        }) = &request
+        asked = true;
+        // In memory of its own, held only while there is a request.
+        if !Box::pin(serve_request(
+            &bound, &line, reader, pending, writer, engine, &mut watch,
+        ))
+        .await
         {
-            writer.restart_head();
-            let principal = Principal::Peer(peer);
-            // A device revoked here dials nothing, even before its session
-            // has closed.
-            if let Err(refusal) = engine.refuse_revoked(&principal) {
-                audit(engine, &principal, request.as_ref(), &refusal, 0);
-                drop(permit);
-                if write_response(writer, &refusal).await.is_err() {
-                    return;
-                }
-                continue;
-            }
-            let step = tokio::select! {
-                more = super::relay::relay(
-                    reader,
-                    pending,
-                    writer,
-                    engine,
-                    member,
-                    call,
-                    super::relay::Carry::Socket,
-                    Some(bound.cert.member_id.as_str()),
-                ) => Step::Done(more),
-                code = closed(&mut watch) => Step::Closed(code),
-            };
-            drop(permit);
-            crate::mesh::ingress::audit_request(
-                engine,
-                &principal,
-                request.as_ref(),
-                &crate::mesh::ingress::outcome(writer.first_line()),
-                started.elapsed().as_millis(),
-            );
-            match step {
-                Step::Done(true) => continue,
-                Step::Done(false) => return,
-                Step::Closed(code) => return close(writer, &code).await,
-            }
+            return;
         }
-        // The project, resolved once for the authorization (MESH-ISSUE.29).
-        peer.project = Some(match &request {
-            Some(request) => engine.project_of(request).await,
-            None => ResolvedProject::None,
-        });
+    }
+}
+
+/// Answer one request. Returns whether the channel goes on to its next.
+async fn serve_request(
+    bound: &Bound,
+    line: &str,
+    reader: &mut IpcReader,
+    pending: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Arc<Engine>,
+    watch: &mut watch::Receiver<Option<String>>,
+) -> bool {
+    // A device never shuts the daemon down (an admin request).
+    let shutdown = Notify::new();
+    let request = serde_json::from_str::<Request>(line.trim()).ok();
+    let mut peer = PeerContext::new(bound.cert.clone());
+    peer.session = bound.mesh_session;
+    let started = std::time::Instant::now();
+    // What only a device's own connection answers for a device, whatever its
+    // grants: a grant check (ruling 25), and the signed policy in force,
+    // which the device refreshes from and checks itself (C46 "After
+    // joining", C19).
+    let parts = Parts::wire(writer.account()).0;
+    let answered = match &request {
+        Some(Request::CheckGrant {
+            op,
+            project_id,
+            any_project,
+        }) => Some(engine.check_grant(
+            &Principal::Peer(peer.clone()),
+            op,
+            project_id.as_deref(),
+            *any_project,
+        )),
+        // The mesh's reads a device needs after joining: the signed
+        // policy, and who the hub reports online and where (its routes,
+        // C47). Neither changes anything.
+        Some(read @ (Request::MeshPolicyGet | Request::MeshPresence)) => {
+            let read = || Box::pin(engine.handle_request(read.clone()));
+            Some(parts.again(0, read).await.unwrap_or_else(Response::from))
+        }
+        // Its session here (C2.1), and what it may do (without a
+        // subscription: one answer).
+        Some(Request::DeviceHello { protocol_version }) => {
+            Some(hello(engine, bound, *protocol_version))
+        }
+        Some(Request::DeviceGrants { subscribe: false }) => {
+            let principal = Principal::Peer(peer.clone());
+            let report = || async { engine.device_grants_report(&principal) };
+            Some(parts.again(0, report).await.unwrap_or_else(Response::from))
+        }
+        _ => None,
+    };
+    if let Some(response) = answered {
         let principal = Principal::Peer(peer);
-        // Refused here, so the audit records why; dispatch checks again.
-        if let Some(request) = &request
-            && let Err(refusal) = engine.authorize_request(&principal, request).await
-        {
-            audit(engine, &principal, Some(request), &refusal, 0);
-            drop(permit);
-            if write_response(writer, &refusal).await.is_err() {
-                return;
-            }
-            continue;
+        audit(engine, &principal, request.as_ref(), &response, 0);
+        if write_end(writer, &parts, &response).await.is_err() {
+            return false;
         }
-        writer.restart_head();
-        let step = tokio::select! {
-            more = IpcServer::dispatch_request_as(
-                &line, reader, pending, writer, engine, &shutdown, &principal,
-            ) => Step::Done(more),
-            code = closed(&mut watch) => Step::Closed(code),
-        };
-        drop(permit);
-        // The outcome is the response's, as a computer's is (C26).
-        let outcome = match (&request, &step) {
-            (None, _) => "error:PARSE_ERROR".to_string(),
-            (Some(_), Step::Closed(code)) if writer.first_line().is_none() => {
-                format!("error:{code}")
+        return true;
+    }
+    // A stream below may stay for days.
+    drop(parts);
+    // What it may do, again on every change, until the session ends or
+    // the device hangs up (C2.1).
+    if let Some(Request::DeviceGrants { subscribe: true }) = &request {
+        let principal = Principal::Peer(peer);
+        let step = Box::pin(grants_stream(engine, &principal, reader, writer, watch)).await;
+        audit(engine, &principal, request.as_ref(), &Response::Ok, 0);
+        match step {
+            Step::Done(()) => return false,
+            Step::Closed(code) => {
+                close(writer, &code).await;
+                return false;
             }
-            (Some(_), _) => crate::mesh::ingress::outcome(writer.first_line()),
+        }
+    }
+    // Another machine of the mesh, for the device (MESH-AGG, C2.1): the
+    // request goes as `AsDevice`, so that machine authorizes it for the
+    // device and for this machine. One hop, operations only (and the
+    // device's own grant reads there).
+    if let Some(Request::MeshPeerCall {
+        member,
+        request: call,
+    }) = &request
+    {
+        writer.restart_head();
+        let principal = Principal::Peer(peer);
+        // A device revoked here dials nothing, even before its session
+        // has closed.
+        if let Err(refusal) = engine.refuse_revoked(&principal) {
+            audit(engine, &principal, request.as_ref(), &refusal, 0);
+            if write_response(writer, &refusal).await.is_err() {
+                return false;
+            }
+            return true;
+        }
+        let step = tokio::select! {
+            more = Box::pin(super::relay::relay(
+                reader,
+                pending,
+                writer,
+                engine,
+                member,
+                call,
+                super::relay::Carry::Socket,
+                Some(bound.cert.member_id.as_str()),
+            )) => Step::Done(more),
+            code = closed(watch) => Step::Closed(code),
         };
         crate::mesh::ingress::audit_request(
             engine,
             &principal,
             request.as_ref(),
-            &outcome,
+            &crate::mesh::ingress::outcome(writer.first_line()),
             started.elapsed().as_millis(),
         );
         match step {
-            Step::Done(true) => {}
-            Step::Done(false) => return,
-            Step::Closed(code) => return close(writer, &code).await,
+            Step::Done(more) => return more,
+            Step::Closed(code) => {
+                close(writer, &code).await;
+                return false;
+            }
+        }
+    }
+    // The project, resolved once for the authorization (MESH-ISSUE.29).
+    peer.project = Some(match &request {
+        Some(request) => engine.project_of(request).await,
+        None => ResolvedProject::None,
+    });
+    let principal = Principal::Peer(peer);
+    // Refused here, so the audit records why; dispatch checks again.
+    if let Some(request) = &request
+        && let Err(refusal) = engine.authorize_request(&principal, request).await
+    {
+        audit(engine, &principal, Some(request), &refusal, 0);
+        if write_response(writer, &refusal).await.is_err() {
+            return false;
+        }
+        return true;
+    }
+    writer.restart_head();
+    let step = tokio::select! {
+        more = IpcServer::dispatch_request_as(
+            line, reader, pending, writer, engine, &shutdown, &principal,
+        ) => Step::Done(more),
+        code = closed(watch) => Step::Closed(code),
+    };
+    // The outcome is the response's, as a computer's is (C26).
+    let outcome = match (&request, &step) {
+        (None, _) => "error:PARSE_ERROR".to_string(),
+        (Some(_), Step::Closed(code)) if writer.first_line().is_none() => {
+            format!("error:{code}")
+        }
+        (Some(_), _) => crate::mesh::ingress::outcome(writer.first_line()),
+    };
+    crate::mesh::ingress::audit_request(
+        engine,
+        &principal,
+        request.as_ref(),
+        &outcome,
+        started.elapsed().as_millis(),
+    );
+    match step {
+        Step::Done(more) => more,
+        Step::Closed(code) => {
+            close(writer, &code).await;
+            false
         }
     }
 }
@@ -339,19 +351,37 @@ async fn grants_stream(
     writer: &mut IpcWriter,
     watch: &mut watch::Receiver<Option<String>>,
 ) -> Step<()> {
+    use std::hash::{Hash as _, Hasher as _};
     use tokio::io::AsyncReadExt as _;
     let mut changes = engine.mesh_changes();
-    let mut last = None;
+    // The hash of the last report sent.
+    let mut last: Option<u64> = None;
     loop {
-        let report = engine.device_grants_report(principal);
-        let refused = matches!(report, Response::Error { .. });
-        let seen = serde_json::to_string(&report).ok();
-        if seen.is_none() || last != seen {
-            if write_response(writer, &report).await.is_err() {
+        let mut seen = last;
+        let report = newest(writer.account(), || {
+            let report = engine.device_grants_report(principal);
+            let line = serde_json::to_string(&report).unwrap_or_default();
+            let mut hasher = std::hash::DefaultHasher::new();
+            line.hash(&mut hasher);
+            seen = Some(hasher.finish());
+            // One the device has already takes nothing.
+            let bytes = if seen == last { 0 } else { 2 * line.len() };
+            Some((report, bytes))
+        });
+        let (report, room) = match report.await {
+            Ok(Some(report)) => report,
+            Ok(None) => return Step::Done(()),
+            Err(too_large) => {
+                let _ = write_response(writer, &too_large.into()).await;
                 return Step::Done(());
             }
-            last = seen;
+        };
+        let refused = matches!(report, Response::Error { .. });
+        if seen != last && write_covered(writer, &report).await.is_err() {
+            return Step::Done(());
         }
+        last = seen;
+        drop((report, room));
         if refused {
             return Step::Done(());
         }

@@ -34,7 +34,9 @@ mod push;
 mod ssh_removal;
 pub(crate) mod workspace_context;
 pub(crate) use launch_runs::RunLauncher;
-pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
+pub(crate) use pty_operations::{
+    AttachmentCursor, AttachmentUpdate, NeedsRoom, OutputRoom, PtySize,
+};
 mod launch;
 mod locations;
 mod mirror;
@@ -70,10 +72,12 @@ use pu_core::protocol::{AgentConfigInfo, PROTOCOL_VERSION, Request, Response};
 use pu_core::types::{Manifest, format_launch_args};
 use tokio::sync::OnceCell;
 
+use crate::parts::{Parts, TooLarge, send_inventory, send_records};
 use crate::principal::Principal;
 use crate::pty_manager::{AgentHandle, NativePtyHost};
 #[cfg(unix)]
 use crate::pty_manager::{descendants_from_tree, snapshot_process_tree};
+use pu_transport::budget::Making;
 
 pub(crate) type LoginEnvironment = OnceCell<Vec<(String, String)>>;
 
@@ -167,6 +171,7 @@ pub struct Engine {
     mesh_edits: tokio::sync::Mutex<()>,
     /// Live mesh sessions, both directions (C22).
     mesh_sessions: Arc<crate::mesh::sessions::Sessions>,
+    mesh_budget: pu_transport::budget::Budget,
     /// Live device sessions (C45).
     mesh_device_sessions: Arc<crate::mesh::device::DeviceSessions>,
     /// Outbound mesh sessions, one per member (C22).
@@ -417,6 +422,32 @@ fn resolve_catalog_executable(
     crate::chat::unix_agent_program(&command, env, cwd)
 }
 
+/// Requests that change nothing and may have a long reply that goes in one
+/// line, so it can be made again if there is no memory for it. Longer ones
+/// (`read`, `inventory`, `diff`, …) have their own way in [`Parts`].
+fn is_long_read(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Status { .. }
+            | Request::Pulse { .. }
+            | Request::AgentHealth { .. }
+            | Request::GetConfig { .. }
+            | Request::ListTemplates { .. }
+            | Request::GetTemplate { .. }
+            | Request::ListAgentDefs { .. }
+            | Request::GetAgentDef { .. }
+            | Request::ListSwarmDefs { .. }
+            | Request::GetSwarmDef { .. }
+            | Request::ListTriggers { .. }
+            | Request::GetTrigger { .. }
+            | Request::ConversationReviewSources { .. }
+            | Request::ConversationDelivery { .. }
+            | Request::MeshProjectSettingsGet
+            | Request::SkillsList { .. }
+            | Request::SkillRead { .. }
+    )
+}
+
 impl Engine {
     /// Keep push devices in `dir` instead of `~/.pu/push`.
     pub fn with_push_dir(mut self, dir: std::path::PathBuf) -> Self {
@@ -475,6 +506,7 @@ impl Engine {
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
+            mesh_budget: pu_transport::budget::Budget::for_machine(),
             mesh_device_sessions: Arc::new(crate::mesh::device::DeviceSessions::telling(
                 mesh_monitor.clone(),
             )),
@@ -862,11 +894,25 @@ impl Engine {
             .await
     }
 
-    /// Handles a prepared request on behalf of `principal`.
+    /// Handles a prepared request on behalf of `principal`; the reply comes
+    /// back whole.
     pub(crate) async fn handle_prepared_request_as(
         &self,
         principal: &Principal,
+        request: Request,
+    ) -> Response {
+        let parts = Parts::collect();
+        let closing = self.answer_in_parts(principal, request, &parts).await;
+        parts.whole(closing)
+    }
+
+    /// Handles a prepared request on behalf of `principal`: a reply that may
+    /// be large goes to `parts` in batches, then its end is returned.
+    pub(crate) async fn answer_in_parts(
+        &self,
+        principal: &Principal,
         mut request: Request,
+        parts: &Parts,
     ) -> Response {
         #[cfg(test)]
         self.dispatches
@@ -881,18 +927,37 @@ impl Engine {
             return refusal;
         }
         if let Some((kind, op_id)) = launch::take_op_id(&mut request) {
-            return Box::pin(self.launch_once(principal, kind, op_id, request)).await;
+            let launch = Box::pin(self.launch_once(principal, kind, op_id, request, parts));
+            return parts.cover(launch.await);
         }
-        self.dispatch(principal, request).await
+        if parts.charged() && is_long_read(&request) {
+            let source = match &request {
+                Request::Status { project_root, .. } | Request::Pulse { project_root } => {
+                    status::manifest_len(project_root).await
+                }
+                _ => 0,
+            };
+            let read = || Box::pin(self.dispatch(principal, request.clone(), parts));
+            return parts
+                .again(source, read)
+                .await
+                .unwrap_or_else(Response::from);
+        }
+        parts.cover(self.dispatch(principal, request, parts).await)
     }
 
-    /// Runs a request that [`Self::handle_prepared_request_as`] has checked
+    /// Runs a request that [`Self::answer_in_parts`] has checked
     /// (authorized, peer claims stripped, its project registered) and, for a
     /// launch with an operation ID, begun a receipt for. Every request passes
     /// through here once: [`Self::launch_once`] calls it directly rather than
     /// the checks again (MESH-ISSUE.76), so a launch is no deeper than any
     /// other request.
-    pub(super) async fn dispatch(&self, principal: &Principal, request: Request) -> Response {
+    pub(super) async fn dispatch(
+        &self,
+        principal: &Principal,
+        request: Request,
+        parts: &Parts,
+    ) -> Response {
         let (request, parent_worktree_id) = match request {
             Request::NestedWorktree {
                 project_root,
@@ -938,7 +1003,24 @@ impl Engine {
                 project_root,
                 kind,
                 state,
-            } => Response::Inventory(self.inventory(project_root, kind, state).await),
+            } => {
+                let tell = |too_large: TooLarge| {
+                    too_large.tell(
+                        "the list of projects and agents",
+                        "ask for one project, or remove agents and worktrees that are done",
+                    )
+                };
+                if parts.charged()
+                    && let Err(too_large) = self.inventory_fits(project_root.as_deref()).await
+                {
+                    return tell(too_large);
+                }
+                let inventory = || self.inventory(project_root.clone(), kind, state);
+                match parts.build(Making::Inventory, inventory).await {
+                    Ok(report) => send_inventory(report, parts).await,
+                    Err(too_large) => tell(too_large),
+                }
+            }
             Request::ReorderProjects { project_roots } => {
                 self.wait_for_registry_scan().await;
                 match self.reorder_projects(project_roots).await {
@@ -1001,12 +1083,12 @@ impl Engine {
                 request_id,
                 launch,
             } => {
-                self.handle_spawn_machine_home(
+                Box::pin(self.handle_spawn_machine_home(
                     &scope,
                     &request_id,
                     *launch,
                     principal.launched_by(),
-                )
+                ))
                 .await
             }
             Request::AddProject {
@@ -1238,7 +1320,7 @@ impl Engine {
             Request::ProjectLocations { project_root } => {
                 self.handle_project_locations(&project_root).await
             }
-            Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
+            Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail, parts).await,
             Request::ConversationGet {
                 agent_id,
                 limit,
@@ -1250,6 +1332,7 @@ impl Engine {
                     limit,
                     before_item_id.as_deref(),
                     queue_preview,
+                    parts,
                 )
                 .await
             }
@@ -1259,15 +1342,20 @@ impl Engine {
                 limit,
                 queue_preview,
             } => {
-                self.handle_conversation_poll(&agent_id, after_revision, limit, queue_preview)
-                    .await
+                self.handle_conversation_poll(
+                    &agent_id,
+                    after_revision,
+                    limit,
+                    queue_preview,
+                    parts,
+                )
+                .await
             }
             Request::AgentHealth { project_root } => self.handle_agent_health(&project_root).await,
             // The IPC server answers this itself so the snapshot and the
             // stream that follows it have no gap; here it only validates.
-            Request::ConversationSubscribe { agent_id, limit } => {
-                self.handle_conversation_get(&agent_id, limit, None, false)
-                    .await
+            Request::ConversationSubscribe { agent_id, .. } => {
+                self.check_conversation(&agent_id).await
             }
             Request::ConversationSend {
                 agent_id,
@@ -1374,6 +1462,7 @@ impl Engine {
                     &item_id,
                     attachment_index,
                     offset,
+                    parts,
                 )
                 .await
             }
@@ -1396,8 +1485,12 @@ impl Engine {
                     .await
             }
             Request::ConversationAction { agent_id, action } => {
-                self.handle_conversation_action(&agent_id, action, principal.launched_by())
-                    .await
+                Box::pin(self.handle_conversation_action(
+                    &agent_id,
+                    action,
+                    principal.launched_by(),
+                ))
+                .await
             }
             Request::ConversationReviewSources { agent_id } => {
                 self.handle_conversation_review_sources(&agent_id).await
@@ -1449,20 +1542,32 @@ impl Engine {
                 since,
                 session_id,
             } => {
-                self.handle_read(
-                    &project_root,
-                    &agent_id,
-                    limit,
-                    since.as_deref(),
-                    session_id.as_deref(),
-                )
-                .await
+                let read = || async {
+                    let mut read = self
+                        .handle_read(
+                            &project_root,
+                            &agent_id,
+                            limit,
+                            since.as_deref(),
+                            session_id.as_deref(),
+                            parts.room_in_use(),
+                        )
+                        .await;
+                    parts.shorten_records(&mut read);
+                    read
+                };
+                match parts.build(Making::Read, read).await {
+                    Ok(read) => send_records(read, parts).await,
+                    Err(too_large) => too_large.tell(
+                        "this part of the transcript",
+                        "ask for fewer records at once (`--limit`)",
+                    ),
+                }
             }
             Request::Attach { agent_id, .. } => self.handle_attach(&agent_id).await,
             Request::Browser { project_root, op } => {
-                self.browsers
-                    .handle(&project_root, op, crate::browser::Caller::Agent)
-                    .await
+                let caller = crate::browser::Caller::Agent;
+                self.browsers.reply(&project_root, op, caller, parts).await
             }
             Request::BrowserAttach {
                 project_root,
@@ -1706,8 +1811,13 @@ impl Engine {
                 worktree_id,
                 stat,
             } => {
-                self.handle_diff(&project_root, worktree_id.as_deref(), stat)
-                    .await
+                let diff = || self.handle_diff(&project_root, worktree_id.as_deref(), stat);
+                parts.diff(diff).await.unwrap_or_else(|too_large| {
+                    too_large.tell(
+                        "the diff",
+                        "ask for its summary (`--stat`), or for one worktree",
+                    )
+                })
             }
             Request::Pulse { project_root } => self.handle_pulse(&project_root).await,
             request @ (Request::FsList { .. }
@@ -1716,7 +1826,7 @@ impl Engine {
             | Request::FsWrite { .. }
             | Request::FsDelete { .. }
             | Request::SubscribeFs { .. }
-            | Request::GitExec { .. }) => self.handle_fs_request(request).await,
+            | Request::GitExec { .. }) => self.handle_fs_request(request, parts).await,
             request @ Request::AttachFile { .. } => self.handle_attach_file(request).await,
             request @ (Request::SkillsList { .. }
             | Request::SkillRead { .. }

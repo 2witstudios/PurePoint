@@ -169,7 +169,7 @@ nonisolated enum MeshDeviceJoin {
 
     /// Whether this computer takes phones and tablets (`MeshStatus.devices`, C45, ruling 26).
     struct Access: Equatable, Sendable, Decodable {
-        /// Whether the edge offers `pu-device/2`.
+        /// Whether the edge offers `pu-device/3`.
         let offered: Bool
         /// Why it doesn't, when it doesn't.
         var reason: String? = nil

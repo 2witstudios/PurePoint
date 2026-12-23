@@ -20,7 +20,7 @@ This is not a variant of the iPhone app (`apps/purepoint-mobile`). That app is a
 ```
 iPad app (target purepoint-ipad, same source groups as purepoint-macos)
   Membership          this iPad's place in one mesh, joined with an invite; its keys stay on the device
-  Mesh (IPAD-018)     one pu-device/2 session to any machine of the mesh; the others through it
+  Mesh (IPAD-018)     one pu-device/3 session to any machine of the mesh; the others through it
   DaemonTransport     MeshMachineTransport (iPad) | UnixSocketTransport (Mac)
   Projects            always machine-backed: (machineId, projectRoot), DaemonProjectHost
 ```
@@ -34,7 +34,7 @@ iPad app (target purepoint-ipad, same source groups as purepoint-macos)
 What this spec builds on:
 
 - Remote machines (APP-016, `machines.md`) already have full project parity through `DaemonProjectHost`, for files and git over daemon RPC (protocol ≥ 9).
-- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach its machines over a `pu-device/2` session, under the device's mesh grants.
+- Since C47 (2026-12-15) the iPhone and the iPad both join a mesh and reach its machines over a `pu-device/3` session, under the device's mesh grants.
 
 ## Decisions
 
@@ -50,7 +50,7 @@ What this spec builds on:
 
 ! [IPAD-014] Local notifications while running, pushes otherwise — agent-signal notifications and the app badge are posted with `UNUserNotificationCenter` while the app is running or suspended (DEC-10). Machines whose daemons push to this iPad ([push notifications](push-notifications.md)) reach it while the app is closed or the device is locked, and the iPad skips local alerts for those machines so nothing arrives twice (REQ-PUSH-015).
 
-! [IPAD-018] The mesh is the only source of machines. While the app is in use the iPad keeps one `pu-device/2` session open (`TabletMesh`), to the machine it used last, and moves on to the next when that one can't be reached. Every other machine is called through it. Each of the mesh's machines is a sidebar machine with its projects, terminals, files and chats (`MeshMachineConnection`, `MeshMachineTransport`), under the grants this iPad has there. Rationale: the Mac already shows mesh machines this way (C41), so the views need nothing new.
+! [IPAD-018] The mesh is the only source of machines. While the app is in use the iPad keeps one `pu-device/3` session open (`TabletMesh`), to the machine it used last, and moves on to the next when that one can't be reached. Every other machine is called through it. Each of the mesh's machines is a sidebar machine with its projects, terminals, files and chats (`MeshMachineConnection`, `MeshMachineTransport`), under the grants this iPad has there. Rationale: the Mac already shows mesh machines this way (C41), so the views need nothing new.
 
 IPAD-005 to IPAD-010 specified machines reached over SSH. They are retired and their numbers are not reused.
 

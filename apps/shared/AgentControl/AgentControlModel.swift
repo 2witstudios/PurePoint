@@ -860,19 +860,11 @@ import UserNotifications
             var failure: String?
             do {
                 for file in files {
-                    let uploadId = UUID().uuidString.lowercased()
-                    var path: String?
-                    for chunk in file.chunks {
-                        guard let self, generationToken == self.generation,
-                            permissionToken == self.accessRevisions[scope.machine], self.permission(on: scope.machine) == .control
-                        else { throw AgentControlFailure(message: "Connection or permission changed while attaching. Attach again.") }
-                        let reply = try await service.attach(
-                            machine: scope.machine, upload: uploadId, name: AgentAttachment.fittedName(file.name),
-                            offset: chunk.offset, data: chunk.data, done: chunk.done)
-                        path = reply.path
-                    }
-                    guard let path else { throw AgentControlFailure(message: "The agent's machine did not accept \(file.name).") }
-                    paths.append(path)
+                    // The machine checks the permission itself, for every chunk.
+                    guard let self, generationToken == self.generation,
+                        permissionToken == self.accessRevisions[scope.machine], self.permission(on: scope.machine) == .control
+                    else { throw AgentControlFailure(message: "Connection or permission changed while attaching. Attach again.") }
+                    paths.append(try await service.attach(machine: scope.machine, file: file))
                 }
             } catch {
                 failure = error.localizedDescription

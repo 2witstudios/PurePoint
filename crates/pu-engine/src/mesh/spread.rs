@@ -34,7 +34,7 @@ use pu_core::mesh::root::MemberKind;
 use tokio::io::AsyncWrite;
 use tokio::sync::{Notify, mpsc};
 
-use super::link::Control;
+use super::link::{Control, Line};
 use super::peer::{Closing, write_json};
 use crate::engine::Engine;
 use crate::engine_state::codes::PEER_BUSY;
@@ -348,7 +348,7 @@ pub(crate) async fn converse<W: AsyncWrite + Unpin>(
     member: &str,
     ours: Standing,
     theirs: Standing,
-    lines: &mut mpsc::Receiver<String>,
+    lines: &mut mpsc::Receiver<Line>,
     write: &mut W,
     stop: impl Future<Output = Option<String>>,
 ) -> End {

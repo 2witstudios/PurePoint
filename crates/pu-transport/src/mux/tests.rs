@@ -4,7 +4,7 @@
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::io::{
@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 use super::frame::{self, Frame};
 use super::*;
+use crate::budget::{Budget, Charge, Limits, Member};
 use crate::{Endpoint, Listener};
 
 const PIPE: usize = 64 * 1024;
@@ -86,6 +87,48 @@ fn socket_connect(
     }
 }
 
+fn server_config() -> ServerConfig {
+    ServerConfig::new(Member::standalone(64 * 1024 * 1024))
+}
+
+/// Serve each channel by copying it to and from a connection of its own.
+fn relay<C, Fut, S>(mut connect: C) -> impl FnMut(MuxStream) -> Result<(), OpenRefusal>
+where
+    C: FnMut() -> Fut,
+    Fut: std::future::Future<Output = io::Result<S>> + Send + 'static,
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    move |stream| {
+        let connected = connect();
+        tokio::spawn(async move {
+            let (mut from_daemon, mut to_daemon) = tokio::io::split(connected.await.unwrap());
+            let MuxStream {
+                mut reader,
+                mut writer,
+            } = stream;
+            reader.prove();
+            let download = async {
+                let _ = tokio::io::copy(&mut from_daemon, &mut writer).await;
+                let _ = writer.shutdown().await;
+            };
+            tokio::pin!(download);
+            let upload = async {
+                let ended = tokio::io::copy(&mut reader, &mut to_daemon).await;
+                let _ = to_daemon.shutdown().await;
+                // A client that hung up ends the connection.
+                ended.is_err_and(|e| e.kind() == io::ErrorKind::ConnectionReset)
+            };
+            tokio::select! {
+                () = &mut download => {}
+                hung_up = upload => if !hung_up {
+                    download.await;
+                },
+            }
+        });
+        Ok(())
+    }
+}
+
 /// In-memory daemon connections with the same commands, for paused-time tests.
 fn memory_connect() -> impl FnMut() -> std::future::Ready<io::Result<DuplexStream>> {
     || {
@@ -108,7 +151,7 @@ where
 {
     let (client_io, server_io) = tokio::io::duplex(PIPE);
     let (server_read, server_write) = tokio::io::split(server_io);
-    let serve = tokio::spawn(serve(server_read, server_write, connect, server));
+    let serve = tokio::spawn(serve(server_read, server_write, relay(connect), server));
     let (client_read, client_write) = tokio::io::split(client_io);
     let client = MuxClient::handshake(client_read, client_write, client)
         .await
@@ -176,7 +219,7 @@ where
         tokio::spawn(forward(sf_read, cf_write, Arc::clone(&blackhole))),
     ];
     let (server_read, server_write) = tokio::io::split(server_io);
-    let serve = tokio::spawn(serve(server_read, server_write, connect, server));
+    let serve = tokio::spawn(serve(server_read, server_write, relay(connect), server));
     let (client_read, client_write) = tokio::io::split(client_io);
     let client = MuxClient::handshake(client_read, client_write, client)
         .await
@@ -221,13 +264,29 @@ where
 {
     let (client_io, server_io) = tokio::io::duplex(PIPE);
     let (server_read, server_write) = tokio::io::split(server_io);
-    let serve = tokio::spawn(serve(server_read, server_write, connect, server));
+    let serve = tokio::spawn(serve(server_read, server_write, relay(connect), server));
     let (mut read, mut write) = tokio::io::split(client_io);
     let mut hello = [0u8; 8];
     read.read_exact(&mut hello).await.unwrap();
     assert_eq!(&hello, HELLO);
     write.write_all(HELLO).await.unwrap();
     (read, write, serve)
+}
+
+/// An `open` whose answers may use 256 KiB.
+fn open(id: u32) -> Frame {
+    Frame::Open {
+        id,
+        credit: 256 * 1024,
+    }
+}
+
+/// The answer to it from a server with the usual windows.
+fn open_ok(id: u32) -> Frame {
+    Frame::OpenOk {
+        id,
+        credit: FLOOR_WINDOW as u32,
+    }
 }
 
 async fn send(write: &mut (impl AsyncWrite + Unpin), frame: Frame) {
@@ -240,14 +299,20 @@ async fn next_frame(read: &mut (impl AsyncRead + Unpin)) -> Frame {
 
 fn small_window_server(window: u32) -> ServerConfig {
     ServerConfig {
-        initial_window: window,
-        ..ServerConfig::default()
+        windows: WindowConfig {
+            floor: window as usize,
+            max: window as usize,
+        },
+        ..server_config()
     }
 }
 
 fn small_window_client(window: u32) -> ClientConfig {
     ClientConfig {
-        initial_window: window,
+        windows: WindowConfig {
+            floor: window as usize,
+            max: window as usize,
+        },
         ..ClientConfig::default()
     }
 }
@@ -261,7 +326,7 @@ async fn given_200_concurrent_channels_should_echo_each_distinct_payload() {
     let endpoint = spawn_daemon(&dir);
     let (client, _serve) = session(
         socket_connect(endpoint),
-        ServerConfig::default(),
+        server_config(),
         ClientConfig::default(),
     )
     .await;
@@ -295,7 +360,7 @@ async fn given_multi_mib_payload_should_round_trip_byte_for_byte() {
     let endpoint = spawn_daemon(&dir);
     let (client, _serve) = session(
         socket_connect(endpoint),
-        ServerConfig::default(),
+        server_config(),
         ClientConfig::default(),
     )
     .await;
@@ -325,7 +390,7 @@ async fn given_unread_channel_should_not_block_another_channel() {
     let endpoint = spawn_daemon(&dir);
     let (client, _serve) = session(
         socket_connect(endpoint),
-        ServerConfig::default(),
+        server_config(),
         ClientConfig::default(),
     )
     .await;
@@ -354,48 +419,28 @@ async fn given_unread_channel_should_not_block_another_channel() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn given_no_daemon_open_should_fail_with_no_daemon_and_keep_session() {
-    // given
-    let dir = tempfile::tempdir().unwrap();
-    let missing = Endpoint::for_socket(&dir.path().join("missing.sock")).unwrap();
-    let (client, _serve) = session(
-        socket_connect(missing),
-        ServerConfig::default(),
-        ClientConfig::default(),
-    )
-    .await;
-
-    // when
-    let first = client.open().await;
-    let second = client.open().await;
-
-    // then
-    assert!(
-        matches!(first, Err(OpenError::NoDaemon(ref m)) if m.contains("cannot connect")),
-        "{:?}",
-        first.err()
-    );
-    assert!(matches!(second, Err(OpenError::NoDaemon(_))));
-    assert!(!client.is_closed());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn given_a_connect_refusal_should_fail_the_open_with_its_reason_and_keep_session() {
-    // given: a relay whose connect refuses every channel as over a limit
-    let connect = || async {
-        Err::<DuplexStream, _>(io::Error::other(OpenRefusal {
-            reason: frame::REASON_TOO_MANY_CHANNELS,
-            message: "32 requests in flight".into(),
-        }))
+async fn given_a_refusal_should_fail_the_open_with_its_reason_and_keep_session() {
+    // given: a server that refuses every channel
+    let (client_io, server_io) = tokio::io::duplex(PIPE);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let refuse = |_| {
+        Err(OpenRefusal {
+            reason: frame::REASON_OTHER,
+            message: "not here".into(),
+        })
     };
-    let (client, _serve) = session(connect, ServerConfig::default(), ClientConfig::default()).await;
+    let _serve = tokio::spawn(serve(server_read, server_write, refuse, server_config()));
+    let (r, w) = tokio::io::split(client_io);
+    let client = MuxClient::handshake(r, w, ClientConfig::default())
+        .await
+        .unwrap();
 
     // when
     let opened = client.open().await;
 
     // then
     assert!(
-        matches!(opened, Err(OpenError::TooManyChannels(ref m)) if m == "32 requests in flight"),
+        matches!(opened, Err(OpenError::Refused(ref m)) if m == "not here"),
         "{:?}",
         opened.err()
     );
@@ -423,7 +468,7 @@ async fn given_daemon_answers_then_stops_reading_should_still_deliver_the_answer
         });
         Ok::<_, io::Error>(theirs)
     };
-    let (client, _serve) = session(connect, ServerConfig::default(), ClientConfig::default()).await;
+    let (client, _serve) = session(connect, server_config(), ClientConfig::default()).await;
 
     for _ in 0..10 {
         let (mut reader, mut writer) = client.open().await.unwrap();
@@ -453,7 +498,7 @@ async fn given_daemon_closes_should_give_reader_eof_and_leave_others_unaffected(
     let endpoint = spawn_daemon(&dir);
     let (client, _serve) = session(
         socket_connect(endpoint),
-        ServerConfig::default(),
+        server_config(),
         ClientConfig::default(),
     )
     .await;
@@ -492,7 +537,7 @@ async fn given_client_shutdown_should_half_close_daemon_and_still_get_reply() {
     let endpoint = spawn_daemon(&dir);
     let (client, _serve) = session(
         socket_connect(endpoint),
-        ServerConfig::default(),
+        server_config(),
         ClientConfig::default(),
     )
     .await;
@@ -516,7 +561,7 @@ async fn given_channel_limit_should_refuse_with_too_many_channels_until_one_clos
     let endpoint = spawn_daemon(&dir);
     let config = ServerConfig {
         max_channels: 3,
-        ..ServerConfig::default()
+        ..server_config()
     };
     let (client, _serve) = session(socket_connect(endpoint), config, ClientConfig::default()).await;
     let mut open = Vec::new();
@@ -542,12 +587,8 @@ async fn given_channel_limit_should_refuse_with_too_many_channels_until_one_clos
 #[tokio::test(flavor = "current_thread")]
 async fn given_channel_ids_should_be_nonzero_and_never_reused() {
     // given
-    let (client, _serve) = session(
-        memory_connect(),
-        ServerConfig::default(),
-        ClientConfig::default(),
-    )
-    .await;
+    let (client, _serve) =
+        session(memory_connect(), server_config(), ClientConfig::default()).await;
 
     // when
     let mut ids = Vec::new();
@@ -568,7 +609,7 @@ async fn given_both_halves_dropped_should_close_the_daemon_connection() {
     let endpoint = spawn_daemon(&dir);
     let (client, _serve) = session(
         socket_connect(endpoint),
-        ServerConfig::default(),
+        server_config(),
         ClientConfig::default(),
     )
     .await;
@@ -586,12 +627,7 @@ async fn given_both_halves_dropped_should_close_the_daemon_connection() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_client_close_should_end_session_and_serve_should_return_ok() {
     // given
-    let (client, serve) = session(
-        memory_connect(),
-        ServerConfig::default(),
-        ClientConfig::default(),
-    )
-    .await;
+    let (client, serve) = session(memory_connect(), server_config(), ClientConfig::default()).await;
     let (mut reader, mut writer) = open_command(&client, "hold").await;
 
     // when
@@ -616,12 +652,7 @@ async fn given_client_close_should_end_session_and_serve_should_return_ok() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_last_handle_dropped_should_end_session() {
     // given
-    let (client, serve) = session(
-        memory_connect(),
-        ServerConfig::default(),
-        ClientConfig::default(),
-    )
-    .await;
+    let (client, serve) = session(memory_connect(), server_config(), ClientConfig::default()).await;
     let (mut reader, _writer) = open_command(&client, "hold").await;
 
     // when
@@ -650,8 +681,14 @@ async fn given_client_sending_beyond_window_should_end_session_with_protocol_err
         std::future::ready(Ok::<_, io::Error>(ours))
     };
     let (mut read, mut write, serve) = raw_client(held, small_window_server(1024)).await;
-    send(&mut write, Frame::Open { id: 1 }).await;
-    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 1 });
+    send(&mut write, open(1)).await;
+    assert_eq!(
+        next_frame(&mut read).await,
+        Frame::OpenOk {
+            id: 1,
+            credit: 1024
+        }
+    );
 
     // when: the whole window, then one byte more
     send(
@@ -691,10 +728,10 @@ async fn given_relay_sending_beyond_window_should_end_client_session_with_protoc
         write.write_all(HELLO).await.unwrap();
         let mut hello = [0u8; 8];
         read.read_exact(&mut hello).await.unwrap();
-        let Frame::Open { id } = next_frame(&mut read).await else {
+        let Frame::Open { id, .. } = next_frame(&mut read).await else {
             panic!("expected open");
         };
-        send(&mut write, Frame::OpenOk { id }).await;
+        send(&mut write, Frame::OpenOk { id, credit: 1024 }).await;
         send(
             &mut write,
             Frame::Data {
@@ -761,12 +798,12 @@ async fn given_small_window_should_still_move_large_payload() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_reused_channel_id_should_end_serve_with_protocol_error() {
     // given
-    let (mut read, mut write, serve) = raw_client(memory_connect(), ServerConfig::default()).await;
-    send(&mut write, Frame::Open { id: 5 }).await;
-    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 5 });
+    let (mut read, mut write, serve) = raw_client(memory_connect(), server_config()).await;
+    send(&mut write, open(5)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(5));
 
     // when
-    send(&mut write, Frame::Open { id: 5 }).await;
+    send(&mut write, open(5)).await;
 
     // then
     let served = serve.await.unwrap();
@@ -776,7 +813,7 @@ async fn given_reused_channel_id_should_end_serve_with_protocol_error() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_frame_for_never_opened_channel_should_end_serve_with_protocol_error() {
     // given
-    let (_read, mut write, serve) = raw_client(memory_connect(), ServerConfig::default()).await;
+    let (_read, mut write, serve) = raw_client(memory_connect(), server_config()).await;
 
     // when
     send(
@@ -796,9 +833,9 @@ async fn given_frame_for_never_opened_channel_should_end_serve_with_protocol_err
 #[tokio::test(flavor = "current_thread")]
 async fn given_late_frames_for_closed_channel_should_be_ignored() {
     // given
-    let (mut read, mut write, serve) = raw_client(memory_connect(), ServerConfig::default()).await;
-    send(&mut write, Frame::Open { id: 1 }).await;
-    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 1 });
+    let (mut read, mut write, serve) = raw_client(memory_connect(), server_config()).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
     send(&mut write, Frame::Close { id: 1 }).await;
     assert_eq!(next_frame(&mut read).await, Frame::Close { id: 1 });
 
@@ -823,7 +860,7 @@ async fn given_late_frames_for_closed_channel_should_be_ignored() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_garbage_frame_should_end_serve_with_protocol_error() {
     // given
-    let (_read, mut write, serve) = raw_client(memory_connect(), ServerConfig::default()).await;
+    let (_read, mut write, serve) = raw_client(memory_connect(), server_config()).await;
 
     // when: a frame length of 3
     write.write_all(&[0, 0, 0, 3, 1, 2, 3]).await.unwrap();
@@ -836,9 +873,9 @@ async fn given_garbage_frame_should_end_serve_with_protocol_error() {
 #[tokio::test(flavor = "current_thread")]
 async fn given_daemon_closing_should_send_eof_then_close() {
     // given
-    let (mut read, mut write, _serve) = raw_client(memory_connect(), ServerConfig::default()).await;
-    send(&mut write, Frame::Open { id: 1 }).await;
-    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 1 });
+    let (mut read, mut write, _serve) = raw_client(memory_connect(), server_config()).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
 
     // when
     send(
@@ -880,10 +917,9 @@ async fn given_stdin_eof_serve_should_return_ok_and_drop_daemon_connections() {
     // given: an open channel to an echo daemon
     let dir = tempfile::tempdir().unwrap();
     let endpoint = spawn_daemon(&dir);
-    let (mut read, mut write, serve) =
-        raw_client(socket_connect(endpoint), ServerConfig::default()).await;
-    send(&mut write, Frame::Open { id: 1 }).await;
-    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 1 });
+    let (mut read, mut write, serve) = raw_client(socket_connect(endpoint), server_config()).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
 
     // when: stdin closes (a split half needs shutdown to signal EOF)
     write.shutdown().await.unwrap();
@@ -921,9 +957,9 @@ async fn given_garbage_first_line_handshake_should_be_unsupported() {
         &b"error: unexpected argument '--mux' found\n"[..],
         b"PUMUX\n",
         b"PUMUX x\n",
-        b"PUMUX 1 \n",
-        b"PUMUX 2\n",
-        b"pumux 1\n",
+        b"PUMUX 2 \n",
+        b"PUMUX 1\n",
+        b"pumux 2\n",
         &[b'A'; 200][..],
     ] {
         // given
@@ -963,8 +999,8 @@ async fn given_relay_hello_handshake_should_answer_with_own_hello() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn given_client_version_2_serve_should_fail_with_version_error() {
-    for line in [&b"PUMUX 2\n"[..], b"hello\n"] {
+async fn given_client_version_1_serve_should_fail_with_version_error() {
+    for line in [&b"PUMUX 1\n"[..], b"hello\n"] {
         // given
         let (client_io, server_io) = tokio::io::duplex(PIPE);
         let (sr, sw) = tokio::io::split(server_io);
@@ -972,7 +1008,7 @@ async fn given_client_version_2_serve_should_fail_with_version_error() {
 
         // when
         write.write_all(line).await.unwrap();
-        let served = serve(sr, sw, memory_connect(), ServerConfig::default()).await;
+        let served = serve(sr, sw, relay(memory_connect()), server_config()).await;
 
         // then
         assert!(matches!(served, Err(ServeError::Version(_))), "{served:?}");
@@ -988,7 +1024,7 @@ async fn given_input_closed_before_client_hello_serve_should_return_ok() {
     let (sr, sw) = (tokio::io::empty(), tokio::io::sink());
 
     // when
-    let served = serve(sr, sw, memory_connect(), ServerConfig::default()).await;
+    let served = serve(sr, sw, relay(memory_connect()), server_config()).await;
 
     // then
     assert!(served.is_ok(), "{served:?}");
@@ -999,12 +1035,8 @@ async fn given_input_closed_before_client_hello_serve_should_return_ok() {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn given_blackholed_link_should_end_with_ping_timeout_and_fail_channels() {
     // given
-    let (client, _serve, link) = linked_session(
-        memory_connect(),
-        ServerConfig::default(),
-        ClientConfig::default(),
-    )
-    .await;
+    let (client, _serve, link) =
+        linked_session(memory_connect(), server_config(), ClientConfig::default()).await;
     let (mut reader, mut writer) = open_command(&client, "echo").await;
     writer.write_all(b"ok\n").await.unwrap();
     let mut ok = [0u8; 3];
@@ -1037,12 +1069,8 @@ async fn given_blackholed_link_should_end_with_ping_timeout_and_fail_channels() 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn given_blackholed_link_should_fail_a_pending_open() {
     // given
-    let (client, _serve, link) = linked_session(
-        memory_connect(),
-        ServerConfig::default(),
-        ClientConfig::default(),
-    )
-    .await;
+    let (client, _serve, link) =
+        linked_session(memory_connect(), server_config(), ClientConfig::default()).await;
     link.blackhole();
 
     // when
@@ -1062,12 +1090,7 @@ async fn given_blackholed_link_should_fail_a_pending_open() {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn given_answered_pings_should_keep_session_open_past_relay_idle_timeout() {
     // given
-    let (client, serve) = session(
-        memory_connect(),
-        ServerConfig::default(),
-        ClientConfig::default(),
-    )
-    .await;
+    let (client, serve) = session(memory_connect(), server_config(), ClientConfig::default()).await;
 
     // when: three minutes with no channel traffic at all
     tokio::time::sleep(Duration::from_secs(180)).await;
@@ -1081,12 +1104,8 @@ async fn given_answered_pings_should_keep_session_open_past_relay_idle_timeout()
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn given_cut_link_should_fail_all_channels_and_resolve_closed() {
     // given
-    let (client, _serve, link) = linked_session(
-        memory_connect(),
-        ServerConfig::default(),
-        ClientConfig::default(),
-    )
-    .await;
+    let (client, _serve, link) =
+        linked_session(memory_connect(), server_config(), ClientConfig::default()).await;
     let mut channels = Vec::new();
     for _ in 0..3 {
         channels.push(open_command(&client, "hold").await);
@@ -1112,9 +1131,9 @@ async fn given_cut_link_should_fail_all_channels_and_resolve_closed() {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn given_nothing_received_serve_should_exit_after_60s() {
     // given: a client that handshakes, opens a channel, then goes silent
-    let (mut read, mut write, serve) = raw_client(memory_connect(), ServerConfig::default()).await;
-    send(&mut write, Frame::Open { id: 1 }).await;
-    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 1 });
+    let (mut read, mut write, serve) = raw_client(memory_connect(), server_config()).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
     let start = Instant::now();
 
     // when
@@ -1132,7 +1151,7 @@ async fn given_nothing_received_serve_should_exit_after_60s() {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn given_traffic_serve_idle_timer_should_restart() {
     // given
-    let (mut read, mut write, serve) = raw_client(memory_connect(), ServerConfig::default()).await;
+    let (mut read, mut write, serve) = raw_client(memory_connect(), server_config()).await;
     let start = Instant::now();
 
     // when: a ping every 50 s keeps it alive past 60 s
@@ -1327,52 +1346,6 @@ async fn given_pong_in_a_blocking_read_when_the_deadline_wakes_should_keep_the_s
     }
 }
 
-/// A channel with a full window queued doesn't hold back a reply on another
-/// channel: the writer takes a frame from each channel in turn, and each
-/// channel's frames keep their order.
-#[tokio::test]
-async fn given_a_channel_with_a_window_queued_should_write_another_channels_reply_next() {
-    let (out, rx) = Outbox::new();
-    for n in 0..4u8 {
-        out.send(Frame::Data {
-            id: 1,
-            bytes: vec![n; frame::MAX_PAYLOAD],
-        });
-    }
-    out.send(Frame::Eof { id: 1 });
-    out.send(Frame::Data {
-        id: 2,
-        bytes: b"reply".to_vec(),
-    });
-    out.send(Frame::Close { id: 2 });
-    drop(out);
-    let mut written = Vec::new();
-    write_loop(rx, &mut written).await.unwrap();
-
-    let mut read = written.as_slice();
-    let mut frames = Vec::new();
-    while let Some(frame) = frame::read_frame(&mut read).await.unwrap() {
-        frames.push(match frame {
-            Frame::Data { id, bytes } => format!("data {id} {}", bytes[0]),
-            Frame::Eof { id } => format!("eof {id}"),
-            Frame::Close { id } => format!("close {id}"),
-            other => panic!("{other:?}"),
-        });
-    }
-    assert_eq!(
-        frames,
-        [
-            "data 1 0",
-            "data 2 114",
-            "data 1 1",
-            "close 2",
-            "data 1 2",
-            "data 1 3",
-            "eof 1"
-        ]
-    );
-}
-
 // --- closing from the relay side ------------------------------------------
 
 /// Daemon connections whose far ends the test keeps, in open order.
@@ -1401,9 +1374,9 @@ async fn ended(theirs: &mut DuplexStream) -> bool {
 async fn given_serve_dropped_should_end_every_daemon_connection() {
     let kept = Kept::default();
     let (mut read, mut write, serve) =
-        raw_client(kept_connect(kept.clone()), ServerConfig::default()).await;
-    send(&mut write, Frame::Open { id: 1 }).await;
-    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 1 });
+        raw_client(kept_connect(kept.clone()), server_config()).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
 
     serve.abort();
     let _ = serve.await;
@@ -1424,7 +1397,7 @@ async fn given_shutdown_should_refuse_opens_deliver_last_bytes_and_abort_the_stu
     let serve = tokio::spawn(serve_until(
         server_read,
         server_write,
-        kept_connect(kept.clone()),
+        relay(kept_connect(kept.clone())),
         small_window_server(1024),
         async {
             let _ = stopped.await;
@@ -1435,10 +1408,22 @@ async fn given_shutdown_should_refuse_opens_deliver_last_bytes_and_abort_the_stu
     let mut hello = [0u8; 8];
     read.read_exact(&mut hello).await.unwrap();
     write.write_all(HELLO).await.unwrap();
-    send(&mut write, Frame::Open { id: 1 }).await;
-    send(&mut write, Frame::Open { id: 2 }).await;
-    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 1 });
-    assert_eq!(next_frame(&mut read).await, Frame::OpenOk { id: 2 });
+    send(&mut write, open(1)).await;
+    send(&mut write, open(2)).await;
+    assert_eq!(
+        next_frame(&mut read).await,
+        Frame::OpenOk {
+            id: 1,
+            credit: 1024
+        }
+    );
+    assert_eq!(
+        next_frame(&mut read).await,
+        Frame::OpenOk {
+            id: 2,
+            credit: 1024
+        }
+    );
     let (mut stuck, mut finishing) = {
         let mut kept = kept.lock().unwrap();
         let first = kept.remove(0);
@@ -1449,7 +1434,7 @@ async fn given_shutdown_should_refuse_opens_deliver_last_bytes_and_abort_the_stu
 
     stop.send(()).unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
-    send(&mut write, Frame::Open { id: 3 }).await;
+    send(&mut write, open(3)).await;
     finishing.write_all(b"last\n").await.unwrap();
     drop(finishing);
     let mut frames = Vec::new();
@@ -1478,4 +1463,469 @@ async fn given_shutdown_should_refuse_opens_deliver_last_bytes_and_abort_the_stu
     }));
     assert!(frames.contains(&Frame::Close { id: 2 }), "{frames:?}");
     assert!(ended(&mut stuck).await, "the stuck channel's task was left");
+}
+
+// --- windows that follow the load -----------------------------------------
+
+/// Read frames until one that `wanted` takes.
+async fn until<T>(
+    read: &mut (impl AsyncRead + Unpin),
+    mut wanted: impl FnMut(Frame) -> Option<T>,
+) -> T {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(found) = wanted(next_frame(read).await) {
+                return found;
+            }
+        }
+    })
+    .await
+    .expect("the frame")
+}
+
+/// Send all the credit held, say `blocked`, and take `expected` credit back.
+async fn exhaust(
+    read: &mut (impl AsyncRead + Unpin),
+    write: &mut (impl AsyncWrite + Unpin),
+    credit: usize,
+    expected: usize,
+) {
+    for chunk in vec![b'\n'; credit].chunks(frame::MAX_PAYLOAD) {
+        let bytes = chunk.to_vec();
+        send(write, Frame::Data { id: 1, bytes }).await;
+    }
+    send(write, Frame::Blocked { id: 1 }).await;
+    let mut granted = 0;
+    while granted < expected {
+        granted += until(read, |frame| match frame {
+            Frame::Window { credit, .. } => Some(credit as usize),
+            _ => None,
+        })
+        .await;
+    }
+    assert_eq!(granted, expected);
+}
+
+/// Reads and discards everything on each channel.
+fn sink(proven: bool) -> impl FnMut(MuxStream) -> Result<(), OpenRefusal> {
+    move |mut stream| {
+        if proven {
+            stream.reader.prove();
+        }
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut stream.reader, &mut tokio::io::sink()).await;
+        });
+        Ok(())
+    }
+}
+
+/// The test plays the client against `accept`, past the handshake.
+async fn raw_session(
+    accept: impl FnMut(MuxStream) -> Result<(), OpenRefusal> + Send + 'static,
+    config: ServerConfig,
+) -> (
+    tokio::io::ReadHalf<DuplexStream>,
+    tokio::io::WriteHalf<DuplexStream>,
+    ServeHandle,
+) {
+    let (client_io, server_io) = tokio::io::duplex(PIPE);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let serve = tokio::spawn(serve(server_read, server_write, accept, config));
+    let (mut read, mut write) = tokio::io::split(client_io);
+    read.read_exact(&mut [0u8; 8]).await.unwrap();
+    write.write_all(HELLO).await.unwrap();
+    (read, write, serve)
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_starved_sender_should_double_its_window_then_take_it_back_when_idle() {
+    let config = server_config();
+    let member = config.member.clone();
+    let (mut read, mut write, _serve) = raw_session(sink(true), config).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
+
+    let mut credit = FLOOR_WINDOW;
+    for _ in 0..6 {
+        // The bytes' own credit comes back before `blocked` is even read: the
+        // window grows all the same.
+        exhaust(&mut read, &mut write, credit, credit * 2).await;
+        credit *= 2;
+    }
+    assert!(member.used() >= credit);
+
+    // Idle, it is asked back down to the floor; what is returned is freed.
+    let asked = until(&mut read, |frame| match frame {
+        Frame::Reclaim { id: 1, credit } => Some(credit as usize),
+        _ => None,
+    })
+    .await;
+    assert_eq!(asked, credit - FLOOR_WINDOW);
+    send(
+        &mut write,
+        Frame::Returned {
+            id: 1,
+            credit: asked as u32,
+        },
+    )
+    .await;
+    send(&mut write, Frame::Ping { data: [1; 8] }).await;
+    until(&mut read, |frame| {
+        matches!(frame, Frame::Pong { .. }).then_some(())
+    })
+    .await;
+    assert_eq!(member.used(), CHANNEL_COST + FLOOR_WINDOW);
+}
+
+#[tokio::test]
+async fn given_a_slow_reader_or_an_unproven_channel_should_not_widen() {
+    // A channel nobody reads: `blocked` changes nothing.
+    let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = {
+        let kept = kept.clone();
+        move |stream: MuxStream| {
+            stream.reader.prove();
+            kept.lock().unwrap().push(stream);
+            Ok(())
+        }
+    };
+    let config = server_config();
+    let member = config.member.clone();
+    let (mut read, mut write, _serve) = raw_session(keep, config).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
+    let bytes = vec![0; FLOOR_WINDOW];
+    send(&mut write, Frame::Data { id: 1, bytes }).await;
+    send(&mut write, Frame::Blocked { id: 1 }).await;
+    send(&mut write, Frame::Ping { data: [1; 8] }).await;
+    assert_eq!(next_frame(&mut read).await, Frame::Pong { data: [1; 8] });
+    assert_eq!(member.used(), CHANNEL_COST + FLOOR_WINDOW);
+
+    // One with no authorized request keeps the floor, however fast it reads.
+    let config = server_config();
+    let member = config.member.clone();
+    let (mut read, mut write, _serve) = raw_session(sink(false), config).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
+    for _ in 0..4 {
+        exhaust(&mut read, &mut write, FLOOR_WINDOW, FLOOR_WINDOW).await;
+    }
+    assert_eq!(member.used(), CHANNEL_COST + FLOOR_WINDOW);
+}
+
+#[tokio::test]
+async fn given_no_room_in_the_budget_should_open_when_a_channel_ends_and_refuse_none() {
+    let member = Budget::new(Limits {
+        total: 4 * 1024 * 1024,
+        member: 1024 * 1024,
+        unproven: 3 * (CHANNEL_COST + FLOOR_WINDOW),
+        builds: 1,
+    })
+    .member("m-a");
+    let (mut read, mut write, serve) =
+        raw_session(sink(false), ServerConfig::new(member.clone())).await;
+    for id in 1..=5 {
+        send(&mut write, open(id)).await;
+    }
+    for id in 1..=3 {
+        assert_eq!(next_frame(&mut read).await, open_ok(id));
+    }
+    send(&mut write, Frame::Ping { data: [1; 8] }).await;
+    assert_eq!(next_frame(&mut read).await, Frame::Pong { data: [1; 8] });
+
+    // One given up while it waits is answered and leaves its turn.
+    send(&mut write, Frame::Close { id: 4 }).await;
+    assert_eq!(next_frame(&mut read).await, Frame::Close { id: 4 });
+    send(&mut write, Frame::Close { id: 1 }).await;
+
+    let opened = until(&mut read, |frame| match frame {
+        Frame::OpenOk { id, .. } => Some(id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(opened, 5);
+    // Its credit isn't there before it is open.
+    send(&mut write, open(6)).await;
+    let bytes = vec![0];
+    send(&mut write, Frame::Data { id: 6, bytes }).await;
+    assert!(matches!(serve.await.unwrap(), Err(ServeError::Protocol(_))));
+}
+
+#[tokio::test]
+async fn given_credit_returned_unasked_or_too_much_should_end_the_session() {
+    let (mut read, mut write, serve) = raw_session(sink(true), server_config()).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
+
+    send(&mut write, Frame::Returned { id: 1, credit: 1 }).await;
+
+    assert!(matches!(serve.await.unwrap(), Err(ServeError::Protocol(_))));
+}
+
+/// Credit the peer grants doesn't make this side hold more: it stages one
+/// frame however much it may send, and answers nothing more once 64 KiB of
+/// answers wait unread.
+#[tokio::test(start_paused = true)]
+async fn given_a_peer_that_grants_everything_and_never_reads_should_stay_small_and_be_let_go() {
+    let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let flood = {
+        let written = written.clone();
+        move |mut stream: MuxStream| {
+            stream.reader.prove();
+            let written = written.clone();
+            tokio::spawn(async move {
+                let chunk = [0u8; 4096];
+                while let Ok(n) = stream.writer.write(&chunk).await {
+                    written.fetch_add(n, Ordering::SeqCst);
+                }
+            });
+            Ok(())
+        }
+    };
+    let config = server_config();
+    let member = config.member.clone();
+    let (read, mut write, serve) = raw_session(flood, config).await;
+    send(
+        &mut write,
+        Frame::Open {
+            id: 1,
+            credit: u32::MAX,
+        },
+    )
+    .await;
+    let pings = async {
+        loop {
+            send(&mut write, Frame::Ping { data: [1; 8] }).await;
+        }
+    };
+    let sent = tokio::time::timeout(Duration::from_secs(30), pings).await;
+
+    assert!(sent.is_err(), "the server stopped reading");
+    // The pipe, one write batch and one stage.
+    let held = written.load(Ordering::SeqCst);
+    assert!(held <= PIPE + 64 * 1024 + 2 * frame::MAX_PAYLOAD, "{held}");
+    assert_eq!(
+        member.used(),
+        CHANNEL_COST + FLOOR_WINDOW + frame::MAX_PAYLOAD
+    );
+    let served = tokio::time::timeout(Duration::from_secs(60), serve).await;
+    assert!(matches!(
+        served.expect("let go").unwrap(),
+        Err(ServeError::IdleTimeout)
+    ));
+    assert_eq!(member.used(), 0);
+    drop(read);
+}
+
+/// Busy channels take turns, a frame each, and a quiet one goes first.
+#[tokio::test]
+async fn given_busy_channels_should_take_turns_and_let_a_quiet_one_go_first() {
+    let core = Core::new(
+        self::core::Role::Server,
+        Member::standalone(64 * 1024 * 1024),
+        WindowConfig::default(),
+    );
+    let mut streams: Vec<MuxStream> = (1..=3)
+        .map(|id| {
+            let charge = core.member.try_charge(1, false).unwrap();
+            let place = core.member.channel().unwrap();
+            let stream = core.accept(id, u32::MAX, charge, place);
+            core.opened(id);
+            stream
+        })
+        .collect();
+    let mut written = Vec::new();
+    core.fill(&mut written, usize::MAX);
+    // Each wrote a frame already: 1 and 2 are busy.
+    let full = vec![0u8; frame::MAX_PAYLOAD];
+    let mut order = Vec::new();
+    for round in 0..3 {
+        for stream in &mut streams[..2] {
+            assert_eq!(stream.writer.write(&full).await.unwrap(), full.len());
+        }
+        if round == 2 {
+            streams[2].writer.write_all(b"key").await.unwrap();
+        }
+        written.clear();
+        core.fill(&mut written, usize::MAX);
+        let mut read = written.as_slice();
+        while let Some(frame) = frame::read_frame(&mut read).await.unwrap() {
+            order.push(frame.channel());
+        }
+    }
+
+    assert_eq!(order, [1, 2, 1, 2, 3, 1, 2]);
+}
+
+/// A long line's place widens an unproven channel a little, for as long as
+/// it is held.
+#[tokio::test]
+async fn given_a_long_lines_place_should_be_charged_and_widen_the_channel() {
+    let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = {
+        let kept = kept.clone();
+        move |stream: MuxStream| {
+            kept.lock().unwrap().push(stream);
+            Ok(())
+        }
+    };
+    let config = server_config();
+    let member = config.member.clone();
+    let (mut read, mut write, _serve) = raw_session(keep, config).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
+    let MuxStream { mut reader, writer } = kept.lock().unwrap().pop().unwrap();
+    let base = member.used();
+
+    let place = reader.reserve_line(1024 * 1024).await;
+    assert_eq!(member.used(), base + 1024 * 1024);
+    let reading = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+    });
+    let wider = 2 * FLOOR_WINDOW;
+    exhaust(&mut read, &mut write, FLOOR_WINDOW, wider).await;
+    let line = place.read(10_000);
+    assert!(
+        member.used() < base + 1024 * 1024,
+        "only the line's own size"
+    );
+    exhaust(&mut read, &mut write, wider, wider).await;
+
+    assert_eq!(member.used(), base + FLOOR_WINDOW + 10_000);
+    drop(line);
+    assert_eq!(member.used(), base + FLOOR_WINDOW);
+    drop(writer);
+    reading.abort();
+}
+
+/// A window follows what its reader reads: `blocked` said over and over with
+/// nothing sent widens nothing, and frames of one byte come through whole.
+#[tokio::test]
+async fn given_blocked_with_nothing_sent_should_keep_the_window() {
+    let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = {
+        let kept = kept.clone();
+        move |stream: MuxStream| {
+            stream.reader.prove();
+            kept.lock().unwrap().push(stream);
+            Ok(())
+        }
+    };
+    let config = server_config();
+    let member = config.member.clone();
+    let (mut read, mut write, _serve) = raw_session(keep, config).await;
+    send(&mut write, open(1)).await;
+    assert_eq!(next_frame(&mut read).await, open_ok(1));
+
+    for _ in 0..20 {
+        send(&mut write, Frame::Blocked { id: 1 }).await;
+    }
+    let sent: Vec<u8> = (0..5_000u32).map(|at| at as u8).collect();
+    for &byte in &sent {
+        let bytes = vec![byte];
+        send(&mut write, Frame::Data { id: 1, bytes }).await;
+    }
+    send(&mut write, Frame::Ping { data: [1; 8] }).await;
+    assert_eq!(next_frame(&mut read).await, Frame::Pong { data: [1; 8] });
+    assert_eq!(member.used(), CHANNEL_COST + FLOOR_WINDOW);
+    let mut stream = kept.lock().unwrap().pop().unwrap();
+    let mut came = vec![0; sent.len()];
+    stream.reader.read_exact(&mut came).await.unwrap();
+
+    assert_eq!(came, sent);
+}
+
+/// A member whose long replies take all they may, so that what it opens goes
+/// through the places kept for that, and a session of it whose answers arrive at
+/// `rate` bytes a second, with a socket's buffer before that. Every channel is
+/// answered with `bytes` through such a place; those that lost it are counted.
+async fn slow_openings(rate: usize, bytes: usize) -> (MuxClient, Arc<AtomicUsize>, Member, Charge) {
+    let member = Budget::new(Limits::for_memory(0)).member("m-phone");
+    let held = member.try_charge(member.free(), false).unwrap();
+    let ended = Arc::new(AtomicUsize::new(0));
+    let accept = {
+        let ended = ended.clone();
+        move |mut stream: MuxStream| {
+            stream.reader.prove();
+            let ended = ended.clone();
+            tokio::spawn(async move {
+                let opening = stream.writer.account().open().await;
+                let answer = vec![b'a'; bytes];
+                tokio::select! {
+                    biased;
+                    written = stream.writer.write_all(&answer) => written.unwrap(),
+                    () = opening.ended() => {
+                        ended.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(())
+        }
+    };
+    let (client_io, far) = tokio::io::duplex(PIPE);
+    let (near, server_io) = tokio::io::duplex(128 * 1024);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    tokio::spawn(serve(
+        server_read,
+        server_write,
+        accept,
+        ServerConfig::new(member.clone()),
+    ));
+    let (mut from_server, mut to_server) = tokio::io::split(near);
+    let (mut from_client, mut to_client) = tokio::io::split(far);
+    tokio::spawn(async move { tokio::io::copy(&mut from_client, &mut to_server).await });
+    tokio::spawn(async move {
+        let mut part = vec![0; 1024];
+        while let Ok(n @ 1..) = from_server.read(&mut part).await {
+            tokio::time::sleep(Duration::from_secs(1) * n as u32 / rate as u32).await;
+            if to_client.write_all(&part[..n]).await.is_err() {
+                break;
+            }
+        }
+    });
+    let (read, write) = tokio::io::split(client_io);
+    let client = MuxClient::handshake(read, write, ClientConfig::default());
+    (client.await.unwrap(), ended, member, held)
+}
+
+/// Five openings on a link of 50 KB/s, one more than there are places, all read
+/// as fast as they come: each arrives whole.
+#[tokio::test(start_paused = true)]
+async fn given_a_slow_link_should_never_end_an_opening_that_is_read() {
+    const BYTES: usize = 240 * 1024;
+    let (client, ended, ..) = slow_openings(50_000, BYTES).await;
+    let mut reads = tokio::task::JoinSet::new();
+    for _ in 0..5 {
+        let (mut read, _write) = client.open().await.unwrap();
+        reads.spawn(async move {
+            let mut got = Vec::new();
+            let _ = read.read_to_end(&mut got).await;
+            got.len()
+        });
+    }
+    let got = reads.join_all().await;
+    assert_eq!(ended.load(Ordering::SeqCst), 0, "{got:?}");
+    assert_eq!(got, [BYTES; 5]);
+}
+
+/// Of four that take every place on a slow link, one isn't read: a fifth gets
+/// that one's, and soon.
+#[tokio::test(start_paused = true)]
+async fn given_a_slow_link_should_end_the_opening_that_is_not_read() {
+    const BYTES: usize = 240 * 1024;
+    let (client, ended, ..) = slow_openings(50_000, BYTES).await;
+    let _unread = client.open().await.unwrap();
+    let mut reads = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        let (mut read, _write) = client.open().await.unwrap();
+        reads.spawn(async move {
+            let mut got = Vec::new();
+            let _ = read.read_to_end(&mut got).await;
+            got.len()
+        });
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(ended.load(Ordering::SeqCst), 1);
+    assert_eq!(reads.join_all().await, [BYTES; 4]);
+    assert_eq!(ended.load(Ordering::SeqCst), 1);
 }

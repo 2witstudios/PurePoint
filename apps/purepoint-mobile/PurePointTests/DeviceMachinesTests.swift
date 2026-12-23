@@ -32,7 +32,7 @@ final class DeviceMachinesTests: XCTestCase {
 
     /// A machine with one project: `ag-1` in it, and `ag-2` in its worktree `wt-1`.
     private func serve(_ machine: ScriptedMachine, phase: String = "input_ready") {
-        machine.always("health", #"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":24,"agent_count":2}"#)
+        machine.always("health", #"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":25,"agent_count":2}"#)
         machine.always("device_grants") { _ in [Self.grants] }
         machine.always("inventory") { request in
             let kind = request["kind"] as? String
@@ -81,7 +81,7 @@ final class DeviceMachinesTests: XCTestCase {
         studio.always("fs_read") { [layout = layout([workspace("ag-1")])] _ in [layout] }
         let read = try await machines.inventory().machines
         XCTAssertEqual(read.map(\.id), ["studio", "laptop"], "in the roster's order")
-        XCTAssertTrue(read.allSatisfy { $0.online && $0.complete && $0.protocolVersion == 24 && $0.grants?.permission == .control })
+        XCTAssertTrue(read.allSatisfy { $0.online && $0.complete && $0.protocolVersion == DaemonProtocol.version && $0.grants?.permission == .control })
         XCTAssertEqual(read[0].agents.map(\.id), ["ag-1", "ag-2"])
         XCTAssertEqual(read[0].registeredProjects?.map(\.id), [root])
         XCTAssertEqual(read[0].registeredProjects?.first?.workspaces?.map(\.id), ["ws-ag-1"])
@@ -217,6 +217,16 @@ final class DeviceMachinesTests: XCTestCase {
         XCTAssertTrue(lost.message?.contains("may still have been made") == true)
     }
 
+    func testGivenAConversionWhoseReplyWasDroppedItShouldBeUncertain() async throws {
+        serve(studio)
+        studio.fail("migrate_worktrees", "this went through; only its reply is missing", code: "REPLY_DROPPED")
+        let dropped = await perform(.migrateWorktrees(apply: true))
+        XCTAssertEqual(dropped.state, "uncertain")
+        studio.fail("migrate_worktrees", "a worktree has changes", code: "CONFLICT")
+        let refused = await perform(.migrateWorktrees(apply: true))
+        XCTAssertEqual(refused.state, "failed")
+    }
+
     func testGivenAnAgentOfAnotherProjectNothingShouldBeSent() async throws {
         serve(studio)
         for action in [WorkspaceRequest.Action.stop(agent: "ag-9"), .rename(agent: "ag-9", name: "x"), .removeWorktreeLocal(worktree: "wt-9")] {
@@ -295,40 +305,6 @@ final class DeviceMachinesTests: XCTestCase {
         let after = await terminal.next()
         XCTAssertNil(after)
         XCTAssertTrue(studio.streams("attach").isEmpty, "its connection closed")
-    }
-
-    /// A device has 32 connections on its session; the tree's refresh must leave most of them free.
-    func testGivenManyProjectsTheirLayoutsShouldBeReadAFewAtATimeOverAllMachines() async throws {
-        let roots = (0..<30).map { "/repo\($0)" }
-        for machine in [studio, laptop] {
-            serve(machine)
-            machine.always("inventory") { request in
-                var report: Frame = ["type": "inventory", "complete": true]
-                report["project_root"] = request["project_root"]
-                report["projects"] = roots.map { ["project_root": $0, "name": $0, "available": true] as Frame }
-                return [report]
-            }
-            machine.always("fs_read") { _ in nil }
-        }
-        let service = machines
-        let reading = Task { try await service.inventory() }
-        func open() -> [ScriptedDaemon.Connection] { studio.streams("fs_read") + laptop.streams("fs_read") }
-        func asked() -> Int { studio.requests("fs_read").count + laptop.requests("fs_read").count }
-        var most = 0
-        for _ in 0..<2000 where asked() < 60 || !open().isEmpty {
-            // Long enough for more to be asked, were they allowed.
-            if most == 0, open().count == DeviceMachines.layoutReads { try await Task.sleep(for: .milliseconds(100)) }
-            let now = open()
-            most = max(most, now.count)
-            if now.count == DeviceMachines.layoutReads || asked() == 60 {
-                now.forEach { $0.reply(Self.error("not_found", "No such file")) }
-            }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        XCTAssertEqual(asked(), 60, "every project's layout is still read")
-        XCTAssertEqual(most, DeviceMachines.layoutReads)
-        let inventory = try await reading.value
-        XCTAssertEqual(inventory.machines.map(\.online), [true, true])
     }
 
     func testGivenARefusedTerminalItShouldSayWhyAndCloseItsConnection() async throws {
