@@ -674,7 +674,7 @@ struct ConversationModelTests {
 
 /// `AgentConversation`'s own glue against a recording daemon: Review… asks the daemon for its
 /// sources and the picker opens on them; a generated image's bytes come back through
-/// `conversation_attachment_read`, chunk by chunk.
+/// one `conversation_attachment_read`.
 @MainActor
 struct AgentConversationHostTests {
     @Test func givenADaemonShouldAskItForReviewSourcesAndReadImageBytes() async throws {
@@ -713,12 +713,12 @@ struct AgentConversationHostTests {
 
         let sent = daemon.requests.filter { $0["type"] as? String != "conversation_subscribe" }
         #expect(sent.map { $0["type"] as? String } == [
-            "conversation_review_sources", "conversation_attachment_read", "conversation_attachment_read",
+            "conversation_review_sources", "conversation_attachment_read",
         ])
         #expect(sent.allSatisfy { $0["agent_id"] as? String == "ag-1" })
-        #expect(sent.dropFirst().map { $0["item_id"] as? String } == ["img-1", "img-1"])
-        #expect(sent.dropFirst().map { $0["attachment_index"] as? Int } == [0, 0])
-        #expect(sent.dropFirst().map { $0["offset"] as? Int } == [0, 2])
+        #expect(sent.dropFirst().map { $0["item_id"] as? String } == ["img-1"])
+        #expect(sent.dropFirst().map { $0["attachment_index"] as? Int } == [0])
+        #expect(sent.dropFirst().map { $0["offset"] as? Int } == [0])
     }
 }
 
