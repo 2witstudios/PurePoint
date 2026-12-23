@@ -218,6 +218,7 @@ impl Tab {
     pub fn bind(&self, page: Arc<Page>) {
         self.reopening.store(true, Ordering::SeqCst);
         self.viewport_unknown();
+        self.misfits.store(0, Ordering::SeqCst);
         let mut attention = self.attention.lock().unwrap_or_else(|e| e.into_inner());
         attention.awake = false;
         *self.page.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
@@ -782,7 +783,9 @@ impl Tab {
 
     /// Starts the cast to the tab's viewers over, which new frame bounds need.
     pub fn recast(&self, page: &Page) {
-        if self.has_viewers() {
+        // Held through both, so the last viewer leaving meanwhile still ends the cast.
+        let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        if *viewers > 0 {
             page.send("Page.stopScreencast", json!({}));
             self.start_screencast();
         }

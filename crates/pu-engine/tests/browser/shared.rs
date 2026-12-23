@@ -1169,7 +1169,8 @@ async fn given_another_projects_tab_closing_should_keep_a_panes_picture_its_size
     .await;
 
     let other = open_in(&manager, B, &url).await;
-    manager.handle(B, close(&other), Caller::Agent).await;
+    let closed = manager.handle(B, close(&other), Caller::Agent).await;
+    assert!(matches!(closed, Response::Ok), "{closed:?}");
     // The page keeps drawing, and every picture of it the pane gets is the pane's size.
     let drawing =
         "setInterval(() => { document.body.style.paddingTop = (Date.now() % 97) + 'px' }, 50); 1";

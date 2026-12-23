@@ -662,8 +662,9 @@ async fn restore_size(page: &Arc<Page>, tab: &Tab) {
     if let Err(error) = apply_viewport(page, tab.viewport()).await {
         tracing::debug!("could not restore a page's size: {}", error.message);
         tab.viewport_unknown();
-        return;
     }
+    // Even then: the fresh cast's first frame, if still wrong, asks for another restore
+    // (`SIZE_RESTORES` at most), where a page that draws nothing new would stay stale.
     tab.recast(page);
 }
 
