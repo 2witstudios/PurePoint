@@ -163,6 +163,11 @@ pub struct AgentStatusReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub prompt: Option<String>,
+    /// The command a terminal was started with (`pu spawn --command`), which
+    /// the terminal ends with. Absent for a shell, an agent or a chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub command: Option<String>,
     #[serde(default)]
     pub suspended: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

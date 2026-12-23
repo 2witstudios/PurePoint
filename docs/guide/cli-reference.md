@@ -293,6 +293,25 @@ Chat sends with `--json` print a durable receipt. Use `pu wait <agent_id> --requ
 
 For Claude agents running in a terminal, delivery is confirmed against the agent’s screen: `pu send` (and the prompt given to `pu spawn`) returns success only once the complete text was submitted as one turn. If the input box never appears, the text does not fully arrive, or it is not submitted, the command fails with a non-zero exit and a `DELIVERY_FAILED` / `PROMPT_DELIVERY_FAILED` error. If Enter cleared the input box but the submitted turn was not seen on screen, `pu send` fails with `DELIVERY_UNCONFIRMED` instead: the prompt was probably submitted, so check the agent before sending it again. If the input box could not be read at all after Enter (the agent was redrawing), or it ended up empty while someone else was typing into the agent, it fails with `DELIVERY_UNKNOWN`: the prompt may have been submitted or may still be in the input box, so check the agent before doing anything else. No follow-up "nudge" (an empty `pu send`) is needed; sending one can submit a duplicate.
 
+## wait
+
+Wait for a chat's turn, or for the command a terminal was started with.
+
+```sh
+pu wait <agent_id> [--request-id <id> | --turn <id>] [--timeout <seconds>] [--json]
+```
+
+For a chat, the exit code says how the turn ended: see [Chat agents](chat-agents.md). For a terminal started with `pu spawn --command`, it is the command's own exit code, or:
+
+| `state` with `--json` | Exit code | Meaning |
+|---|---|---|
+| `exited` | the command's | The command ended; `exit_code` has its code |
+| `stopped` | 2 | The terminal was killed or suspended first |
+| `uncertain` | 4 | The command ended, but no exit code was recorded |
+| `timeout` | 124 | The command is still running |
+
+A command can itself exit with 2, 4 or 124, so scripts that need to tell them apart should read `state`. A terminal without a command has no end to wait for, so `pu wait` refuses it. `--request-id` and `--turn` are for chats only.
+
 ## health
 
 Check daemon health.

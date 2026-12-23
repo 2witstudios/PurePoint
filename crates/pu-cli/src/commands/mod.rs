@@ -30,6 +30,7 @@ pub mod spawn;
 pub mod status;
 pub mod swarm;
 pub mod trigger;
+pub mod wait;
 pub mod watch;
 pub mod workspace;
 pub mod worktrees;

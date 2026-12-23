@@ -383,7 +383,7 @@ PurePoint supplies the note through the adapter's instruction channel when avail
 | `pu spawn --chat` / `--terminal` | Choose the mode for one spawn |
 | `pu read <agent> --follow` | Print the conversation, then each item as it finishes |
 | `pu chat <agent>` | The conversation and anything it is waiting on |
-| `pu wait <agent> [--timeout s]` | Block until the turn ends or the agent needs a person. Exit: 0 finished, 1 failed, 2 stopped, 3 waiting on you, 124 timed out |
+| `pu wait <agent> [--timeout s]` | Block until the turn ends or the agent needs a person. Exit: 0 finished, 1 failed, 2 stopped, 3 waiting on you, 124 timed out. A terminal started with `--command` ends the wait with the command's own exit code |
 | `pu stop <agent>` | Stop the running turn; the agent stays |
 | `pu approve <agent> [--session\|--always\|--option id]` | Allow a pending approval |
 | `pu deny <agent> [--reason text]` | Refuse a pending approval |

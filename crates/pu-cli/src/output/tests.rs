@@ -16,6 +16,7 @@ fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
         started_at: chrono::Utc::now(),
         session_id: None,
         prompt: None,
+        command: None,
         suspended: false,
         trigger_seq_index: None,
         trigger_state: None,

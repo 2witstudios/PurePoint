@@ -113,6 +113,15 @@ pu send <agent_id> --keys "C-c"             # interrupt a chat turn or send Ctrl
 
 Chat accepts only `--keys C-c`. Use `pu read` to see the conversation, `pu wait` to wait for the turn, and `pu status --agent <id>` to see its activity.
 
+### Wait for a command
+```bash
+pu spawn --root --agent terminal --command "cargo test -p api" --json   # prints the agent_id
+pu wait <agent_id> --timeout 1800 --json    # {"state": "exited", "exit_code": 0}
+pu read <agent_id>                          # its output
+```
+
+`pu wait` exits with the command's own exit code. It exits 2 if the terminal was stopped first, 4 if the command ended without a recorded code and 124 on a timeout; `state` in the JSON (`exited`, `stopped`, `uncertain`, `timeout`) tells those from a command that exits with the same number. A terminal without a command has no end to wait for, so `pu wait` refuses it.
+
 ### Kill agents
 ```bash
 pu kill --agent <agent_id>                    # kill one agent

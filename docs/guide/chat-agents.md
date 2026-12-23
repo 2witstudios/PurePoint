@@ -86,6 +86,8 @@ pu answer <agent> "Blue"       # answer a question it asked
 | 4 | Delivery or the outcome is uncertain |
 | 124 | The wait timed out, with the last known receipt in JSON |
 
+`pu wait` also follows a terminal started with a command: see [`pu wait`](cli-reference.md#wait).
+
 `pu attach` and `pu logs` do not apply to a chat agent, because it has no terminal.
 
 ## Which agents work
