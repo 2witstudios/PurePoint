@@ -126,7 +126,7 @@ final class PhoneMeshTests: XCTestCase {
     func testGivenMachinesThatDropEverySessionItShouldPauseBetweenRounds() async throws {
         let mesh = try mesh()
         var pauses = 0
-        mesh.connection.sleep = { _ in
+        mesh.connection.sleep = { @MainActor _ in
             pauses += 1
             try await Task.sleep(for: .seconds(60))
         }
@@ -207,15 +207,15 @@ final class PhoneMeshTests: XCTestCase {
         mesh.start()
         try await until("the studio's agents") { try agents(Self.studio, mesh) == ["ag-1"] && machine(Self.laptop, mesh).online }
         var asked = 0
-        let agents = mesh.agentControl
-        agents.openFromPush(host: agents.hostIdentity, machine: Self.laptop, agent: "ag-2") { asked += 1 }
+        let control = mesh.agentControl
+        control.openFromPush(host: control.hostIdentity, machine: Self.laptop, agent: "ag-2") { asked += 1 }
         let studio = try machine(Self.studio, mesh)
-        agents.open(machine: studio, agent: try XCTUnwrap(studio.agents.first), context: agents.contextToken)
-        XCTAssertEqual(agents.selected?.agent, "ag-1")
+        control.open(machine: studio, agent: try XCTUnwrap(studio.agents.first), context: control.contextToken)
+        XCTAssertEqual(control.selected?.agent, "ag-1")
         fleet.turnOff(Self.laptop)
         try await until("the laptop to go") { try !machine(Self.laptop, mesh).online && !machine(Self.laptop, mesh).pending }
         XCTAssertEqual(asked, 0, "the person moved on")
-        XCTAssertEqual(agents.selected?.agent, "ag-1")
+        XCTAssertEqual(control.selected?.agent, "ag-1")
     }
 
     func testGivenATapForTheMachineThatJustFailedItShouldBeTriedAtOnce() async throws {
