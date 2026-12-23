@@ -3545,10 +3545,18 @@ impl ChatSession {
                 ))
             });
         }
+        let mut wanted_mode = mode.clone();
         if start != Start::List
             && let Some(mode) = &mode
             && let Ok(more) = driver.set_mode(mode)
         {
+            // Codex confirms it at once: what it reports from here on counts.
+            if more.iter().any(|effect| {
+                matches!(effect, Effect::Event(event) if matches!(event.as_ref(),
+                    Event::SessionInfo { session } if session.current_mode.as_ref() == Some(mode)))
+            }) {
+                wanted_mode = None;
+            }
             effects.extend(more);
         }
         if start == Start::Explicit {
@@ -3571,7 +3579,7 @@ impl ChatSession {
                     .recovery
                     .as_ref()
                     .is_some_and(|record| record.prompted),
-            wanted_mode: mode.clone(),
+            wanted_mode: mode,
             must_ask,
             _containment: containment,
         });
@@ -3613,7 +3621,7 @@ impl ChatSession {
         }
         // A restored chat shows its saved mode at once. That was not the agent.
         if let Some(process) = inner.process.as_mut() {
-            process.wanted_mode = mode;
+            process.wanted_mode = wanted_mode;
         }
 
         let lines = Arc::new(StdMutex::new(VecDeque::new()));
@@ -6697,6 +6705,70 @@ done
         })
         .await
         .expect("it happened");
+    }
+
+    #[tokio::test]
+    async fn given_a_codex_chat_told_to_plan_first_should_still_plan_after_a_restart() {
+        let script = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -En 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+  case "$frame" in
+    *'"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"thread/start"'*|*'"thread/resume"'*)
+      sleep 0.2
+      printf '{"id":%s,"result":{"thread":{"id":"t1","turns":[]},"approvalPolicy":"never","model":"base"}}\n' "$id" ;;
+    *'"model/list"'*) printf '{"id":%s,"result":{"data":[{"id":"base"}]}}\n' "$id" ;;
+    *'"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"turn"}}}\n' "$id"
+      echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"turn","status":"completed"}}}' ;;
+    *'"id":'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#;
+        for restored in [false, true] {
+            // given: a chat left in Auto, opened again by the daemon or by a message
+            let dir = tempfile::tempdir().unwrap();
+            let mut launch = fake_launch(dir.path(), script);
+            launch.kind = DriverKind::Codex;
+            let reopen = async |chat: Arc<ChatSession>| {
+                chat.stop_for_shutdown().await;
+                chat.flush(Duration::from_secs(2)).await;
+                let stored = std::fs::read(dir.path().join("conversation.json")).unwrap();
+                let stored = serde_json::from_slice(&stored).unwrap();
+                stored_chat(dir.path(), &launch, Some(stored))
+            };
+            let completed = |s: &Snapshot| {
+                s.turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.status == TurnStatus::Completed)
+            };
+            let chat = stored_chat(dir.path(), &launch, None);
+            chat.start_early().await;
+            snapshot_when(&chat, |s| !s.session.modes.is_empty()).await;
+            chat.set_mode("auto").await.unwrap();
+            let chat = reopen(chat).await;
+            if restored {
+                chat.restore_process(Restore::Running).await;
+                assert!(chat.pid().await.is_some());
+            }
+
+            // when
+            chat.send("/plan look around").await.unwrap();
+            snapshot_when(&chat, completed).await;
+
+            // then
+            assert_eq!(
+                saved_mode(dir.path()).as_deref(),
+                Some("plan"),
+                "{restored}"
+            );
+            let chat = reopen(chat).await;
+            chat.restore_process(Restore::Running).await;
+            assert!(chat.pid().await.is_some());
+            let again = chat.snapshot().await;
+            assert_eq!(again.session.current_mode.as_deref(), Some("plan"));
+            chat.stop().await;
+        }
     }
 
     #[tokio::test]
