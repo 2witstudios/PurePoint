@@ -52,6 +52,7 @@ export function ConnectionLogDialog({
         className="sidebar-confirm sidebar-sheet connection-log"
         role="dialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-labelledby={titleId}
         data-testid="connection-log"
         onKeyDown={(event) => {

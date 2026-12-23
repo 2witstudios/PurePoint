@@ -53,7 +53,8 @@ export function SidebarContextMenu({
       x: Math.max(MARGIN, Math.min(position.x, maxX)),
       y: Math.max(MARGIN, Math.min(position.y, maxY)),
     });
-    items(element)[0]?.focus();
+    // With every entry disabled the menu itself takes the keys, so Escape still closes it.
+    (items(element)[0] ?? element).focus();
   }, [position]);
 
   // A press anywhere else, or the window losing focus, closes it.
@@ -109,6 +110,7 @@ export function SidebarContextMenu({
       ref={menu}
       className="menu-dropdown sidebar-context-menu"
       role="menu"
+      tabIndex={-1}
       aria-label={label}
       data-testid="sidebar-context-menu"
       style={{ left: placed.x, top: placed.y }}
@@ -126,6 +128,7 @@ export function SidebarContextMenu({
             <button
               type="button"
               role="menuitem"
+              data-destructive={entry.isDestructive}
               disabled={!entry.isEnabled}
               title={entry.tooltip}
               aria-description={entry.tooltip}

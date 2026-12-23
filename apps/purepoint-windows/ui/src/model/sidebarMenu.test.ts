@@ -14,6 +14,7 @@ import {
   SIDEBAR_DEVICE,
   contextMenu,
   sidebarConfirmation,
+  type SidebarMenuContext,
   type SidebarMenuEntry,
   worktreeConversionNotice,
 } from './sidebarMenu.ts';
@@ -73,6 +74,82 @@ describe('SidebarMenuModelTests', () => {
       'projectGroup',
     ]);
     expect(titles(contextMenu(row(computerRows(nodes)[0])))).toEqual(['Connect m']);
+  });
+
+  describe('a machine row in a mesh', () => {
+    const connected = { kind: 'connected', daemon: { kind: 'running' } } as const;
+    const machineRow = (overrides: Parameters<typeof makeMachine>[1]) =>
+      row(computerRows(buildSidebarTree([], [makeMachine('studio', overrides)], {}))[0]);
+    const inMesh = (byAdmin: boolean): SidebarMenuContext => ({
+      meshMember: (machineId) => ({ id: machineId ?? 'm-this', name: 'studio', byAdmin }),
+    });
+
+    it('given an admin, should offer Rename… and, apart and destructive, Remove from mesh…', () => {
+      const node = machineRow({ state: connected });
+      const memberId = node.location?.machineId;
+      expect(contextMenu(node, inMesh(true))).toEqual([
+        {
+          type: 'action',
+          title: 'Rename…',
+          action: { kind: 'renameMachine', memberId, name: 'studio' },
+          isEnabled: true,
+        },
+        { type: 'separator' },
+        {
+          type: 'action',
+          title: 'Remove from mesh…',
+          action: { kind: 'removeMachine', memberId, name: 'studio' },
+          isEnabled: true,
+          isDestructive: true,
+        },
+      ]);
+    });
+
+    it('given it is offline or disconnected, should offer both, after Connect', () => {
+      const offline = contextMenu(
+        machineRow({ state: { kind: 'offline', reason: 'no route' } }),
+        inMesh(true),
+      );
+      expect(titles(offline)).toEqual(['Rename…', '-', 'Remove from mesh…']);
+      const disconnected = contextMenu(
+        machineRow({ state: { kind: 'disconnected' } }),
+        inMesh(true),
+      );
+      expect(titles(disconnected)).toEqual([
+        'Connect studio',
+        '-',
+        'Rename…',
+        '-',
+        'Remove from mesh…',
+      ]);
+      for (const entry of [...offline, ...disconnected]) {
+        if (entry.type === 'action') expect(entry.isEnabled).toBe(true);
+      }
+    });
+
+    it('given this PC is not an admin, should disable both and say why', () => {
+      const entries = contextMenu(machineRow({ state: connected }), inMesh(false)).filter(
+        (entry) => entry.type === 'action',
+      );
+      expect(entries.map((entry) => entry.title)).toEqual(['Rename…', 'Remove from mesh…']);
+      for (const entry of entries) {
+        expect(entry.isEnabled).toBe(false);
+        expect(entry.tooltip).toBe(
+          'Only a mesh admin can rename or remove machines. You can make this PC an admin in Settings › Machines & devices.',
+        );
+      }
+    });
+
+    it('given this PC, should offer only Rename…', () => {
+      const entries = contextMenu(machineRow({ isLocal: true, state: connected }), inMesh(true));
+      expect(titles(entries)).toEqual(['Rename…']);
+    });
+
+    it('given no mesh, should offer neither', () => {
+      const none: SidebarMenuContext = { meshMember: () => null };
+      expect(contextMenu(machineRow({ state: connected }), none)).toEqual([]);
+      expect(contextMenu(machineRow({ isLocal: true, state: connected }), none)).toEqual([]);
+    });
   });
 
   it('givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions', () => {

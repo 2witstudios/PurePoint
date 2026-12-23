@@ -425,7 +425,8 @@ export class AppState implements ProjectStateOwner {
   private stopMachineWatcher: (() => void) | null = null;
   private readonly signalNotifications: AgentSignalNotifications | null;
   private readonly cloneStreams: (machineId: string | null) => DaemonStreamRequester;
-  private readonly mesh: MeshFollower;
+  /** This PC's mesh, followed. */
+  readonly mesh: MeshFollower;
   private readonly showNewWorktreeDialog: (target: NewWorktreeDialogTarget | null) => void;
   private readonly projectLocations: (projectRoot: string) => Promise<Response | null>;
   private readonly sidebarExpansion: {
@@ -779,13 +780,15 @@ export class AppState implements ProjectStateOwner {
     this.store.setState({ pendingFocusAgentId: agentId });
   }
 
-  setShowSettings(show: boolean): void {
-    this.store.setState({ showSettings: show });
+  /** Shows Settings, open or not, at `section` when given (the Swift `openSettings(_:)`). */
+  openSettings(section: SettingsSection | null = null): void {
+    this.store.setState({ showSettings: true, requestedSettingsSection: section });
   }
 
-  /** Shows Settings at `section`, open or not (the Swift `openSettings(_:)`). */
-  openSettings(section: SettingsSection): void {
-    this.store.setState({ showSettings: true, requestedSettingsSection: section });
+  /** Closes Settings, except while a new mesh's recovery key is not saved yet. */
+  closeSettings(): void {
+    if (this.mesh.store.getState().recoveryKey !== null) return;
+    this.store.setState({ showSettings: false });
   }
 
   /** The Settings view has shown the requested section. */

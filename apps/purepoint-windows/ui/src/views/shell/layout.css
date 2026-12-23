@@ -154,10 +154,15 @@
   top: 0;
   left: 0;
   right: 0;
-  z-index: 10;
   display: flex;
   align-items: stretch;
   height: var(--title-bar-height);
+}
+
+.title-bar-leading,
+.title-bar-drag {
+  position: relative;
+  z-index: 10;
 }
 
 .title-bar-leading {
@@ -186,7 +191,10 @@
   background: var(--control-hover);
 }
 
+/* Above the backdrops of Settings and the confirmations (30): the window can always be closed. */
 .caption-buttons {
+  position: relative;
+  z-index: 31;
   display: flex;
   height: 100%;
 }

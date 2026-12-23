@@ -67,10 +67,13 @@ export function retryInstall(store = useInstallerBannerStore): void {
 export function ShellBanners({
   installerStore = useInstallerBannerStore,
   mesh = sharedMeshFollower(),
+  inert = false,
 }: {
   readonly installerStore?: typeof useInstallerBannerStore;
   /** This computer's mesh: the roster and admin requests behind a toast's Grant… (ruling 17). */
   readonly mesh?: Pick<MeshFollower, 'store' | 'adminRequests'>;
+  /** A dialog covers the window: the banners take no clicks or focus. */
+  readonly inert?: boolean;
 }) {
   const app = useAppState();
   const toast = useStore(app.store, (state) => state.toast);
@@ -95,7 +98,7 @@ export function ShellBanners({
     return null;
   }
   return (
-    <div className="shell-banners">
+    <div className="shell-banners" inert={inert}>
       {toast !== null && (
         <div className="shell-toast" role="status">
           <button

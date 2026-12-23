@@ -161,6 +161,10 @@ export function wireCallbacks(
       machine(machineId)?.connect();
     },
 
+    onManageMachine: (sheet) => {
+      useMachineSheets.getState().openMember(sheet);
+    },
+
     onShowConnectionLog: (machineId) => {
       useMachineSheets.getState().openConnectionLog(machineId);
     },

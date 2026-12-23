@@ -107,6 +107,7 @@ export function destructiveAction(node: SidebarNode): SidebarMenuAction | null {
       if (only === undefined || others.length > 0) return null;
       return { kind: 'removeProject', projectId: only.project.projectId };
     }
+    // Removing a machine from the mesh is only its menu's.
     case 'computer':
     case 'addProjectPrompt':
     case 'section':
@@ -126,6 +127,12 @@ export function performSidebarMenuAction(
       return;
     case 'showConnectionLog':
       callbacks.onShowConnectionLog?.(action.machineId);
+      return;
+    case 'renameMachine':
+      callbacks.onManageMachine?.({ kind: 'rename', id: action.memberId, name: action.name });
+      return;
+    case 'removeMachine':
+      callbacks.onManageMachine?.({ kind: 'remove', id: action.memberId, name: action.name });
       return;
     case 'renameWorkspace':
       context.beginRename(action.workspaceId);

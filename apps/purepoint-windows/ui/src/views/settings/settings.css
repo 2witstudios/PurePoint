@@ -38,16 +38,50 @@
   }
 }
 
-/* A page over the workspace, under the title bar's controls (z-index 10) and any sheet or banner. */
-.settings-view {
+/* A dialog over the dimmed workspace, clear of the caption buttons and the window's edges. */
+.settings-backdrop {
   position: absolute;
   inset: 0;
-  z-index: 5;
+  z-index: 30;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  box-sizing: border-box;
+  padding: calc(var(--title-bar-height) + 8px) 24px 24px;
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.settings-view {
+  position: relative;
   display: flex;
+  width: min(1100px, 100%);
+  height: min(760px, 100%);
+  border-radius: 12px;
   background: var(--pp-app-background);
+  box-shadow: 0 10px 20px rgba(0, 0, 0, 0.3);
   outline: none;
   color: var(--pp-app-text);
   font: 13px var(--pp-font-ui);
+}
+
+.settings-close {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary-text);
+}
+
+.settings-close:hover {
+  background: var(--control-hover);
+  color: var(--pp-app-text);
 }
 
 .settings-sidebar {
@@ -55,28 +89,10 @@
   flex-direction: column;
   gap: 2px;
   flex: 0 0 var(--pp-settings-sidebar-width);
-  padding: calc(var(--title-bar-height) + 8px) 8px 12px;
+  padding: 8px 8px 12px;
   border-right: 1px solid var(--column-divider);
+  border-radius: 12px 0 0 12px;
   background: var(--pp-sidebar-background);
-}
-
-.settings-back {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--secondary-text);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-}
-
-.settings-back:hover {
-  background: var(--control-hover);
-  color: var(--pp-app-text);
 }
 
 .settings-sidebar-title {
@@ -125,8 +141,7 @@
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  margin-top: var(--title-bar-height);
-  padding: 16px 28px 28px;
+  padding: 20px 28px 28px;
 }
 
 .settings-pane {
@@ -152,12 +167,6 @@
 .settings-agents > .agents-hub {
   margin: 0 -28px -28px;
   border-top: 1px solid var(--column-divider);
-}
-
-.settings-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
 }
 
 .settings-title-row,
@@ -266,7 +275,7 @@
 .settings-toggle input:focus-visible,
 .settings-button:focus-visible,
 .settings-icon-button:focus-visible,
-.settings-back:focus-visible,
+.settings-close:focus-visible,
 .settings-sidebar-row:focus-visible,
 .machines-row:focus-visible,
 .machines-choice:focus-visible,
@@ -654,39 +663,39 @@
   font-size: 12px;
 }
 
-/* Machines & devices: a top bar, then the list beside the selected one's detail. */
-.machines-page {
+/* A section: its header bar, then its content (Machines & devices: a list beside the detail). */
+.settings-section {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
-  padding-top: var(--title-bar-height);
 }
 
-.machines-top {
+.settings-header {
   display: flex;
   flex: none;
   align-items: center;
   gap: 10px;
   min-height: 48px;
-  padding: 0 22px;
+  /* Clear of the close button. */
+  padding: 0 52px 0 22px;
   border-bottom: 1px solid var(--column-divider);
 }
 
-.machines-top h1 {
+.settings-header h1 {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
 }
 
-.machines-top > .settings-secondary {
+.settings-header > .settings-secondary {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.machines-top .settings-button {
+.settings-header .settings-button {
   flex: none;
   align-self: center;
   padding: 5px 12px;
@@ -1269,4 +1278,36 @@
   gap: 6px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* A small window: a narrower section list, and Machines & devices' list above the detail. */
+@media (max-width: 860px) {
+  .settings-sidebar {
+    flex-basis: 170px;
+  }
+
+  .settings-header {
+    flex-wrap: wrap;
+    padding-top: 12px;
+    padding-bottom: 10px;
+  }
+
+  .settings-header > .settings-spacer {
+    display: none;
+  }
+
+  /* The title's row, so the buttons wrap below the close button. */
+  .settings-header > .settings-secondary {
+    flex: 1 1 calc(100% - 200px);
+  }
+
+  .machines-body {
+    flex-direction: column;
+  }
+
+  .machines-list {
+    flex: 0 0 40%;
+    border-right: none;
+    border-bottom: 1px solid var(--column-divider);
+  }
 }

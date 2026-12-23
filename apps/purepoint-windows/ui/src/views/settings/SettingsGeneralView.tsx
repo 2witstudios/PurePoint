@@ -79,8 +79,6 @@ export function SettingsGeneralView({
 
   return (
     <div className="settings-pane" data-testid="settings-general">
-      <h2 className="settings-title">General</h2>
-
       <SettingsGroup>
         <SettingsToggle
           label="Restore projects on launch"

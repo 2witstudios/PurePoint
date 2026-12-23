@@ -2,6 +2,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { sharedMeshFollower } from '../../services/meshStream.ts';
 import * as windowChrome from '../../services/windowChrome.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MachineState } from '../../state/appState.ts';
+import { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
+import { MemoryWorkspacePersistence } from '../../state/workspaceRegistry.fixtures.ts';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { useSidebarVisibilityStore } from '../../state/sidebarVisibilityStore.ts';
 import { useUpdaterStore } from '../../state/updaterStore.ts';
@@ -124,8 +127,7 @@ describe('ContentView', () => {
     localStorage.clear();
   });
 
-  function renderShell() {
-    const app = makeTestApp();
+  function renderShell(app = makeTestApp()) {
     render(
       <AppStateContext.Provider value={app}>
         <ContentView />
@@ -195,11 +197,146 @@ describe('ContentView', () => {
     // Ctrl+, opens Settings; Escape closes it.
     fireEvent.keyDown(window, { code: 'Comma', ctrlKey: true });
     expect(app.store.getState().showSettings).toBe(true);
-    const page = screen.getByRole('region', { name: 'Settings' });
-    // The workspace stays mounted under the page, out of reach.
-    expect(document.querySelector('main.detail-column')).toHaveAttribute('inert');
-    fireEvent.keyDown(page, { key: 'Escape' });
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Settings' }), { key: 'Escape' });
     expect(app.store.getState().showSettings).toBe(false);
+  });
+
+  /** Minimize and Close act on the window; the rest of the title bar is out of reach. */
+  function expectOnlyCaptionButtons() {
+    const action = vi.spyOn(windowChrome, 'runWindowAction').mockReturnValue();
+    for (const name of ['Minimize', 'Close']) {
+      const button = screen.getByRole('button', { name });
+      expect(button.closest('[inert]')).toBeNull();
+      // Pressing it leaves the keyboard focus in the dialog.
+      expect(button).toHaveAttribute('tabindex', '-1');
+      expect(fireEvent.mouseDown(button)).toBe(false);
+      fireEvent.pointerDown(button);
+      fireEvent.click(button);
+    }
+    expect(action.mock.calls).toEqual([['minimize'], ['close']]);
+    action.mockRestore();
+    for (const covered of [
+      screen.getByRole('menubar', { hidden: true }),
+      screen.getByRole('button', { name: 'Hide Sidebar', hidden: true }),
+    ]) {
+      expect(covered.closest('[inert]')).not.toBeNull();
+    }
+  }
+
+  describe('Settings', () => {
+    function opened() {
+      const app = renderShell();
+      act(() => {
+        app.openSettings();
+      });
+      return { app, dialog: screen.getByRole('dialog', { name: 'Settings' }) };
+    }
+    const shown = (app: ReturnType<typeof makeTestApp>) => app.store.getState().showSettings;
+
+    it('should be a modal dialog with the focus, the window under it mounted and out of reach', () => {
+      const { dialog } = opened();
+      expect(dialog).toHaveAttribute('aria-modal', 'true');
+      expect(dialog).toHaveFocus();
+      expect(within(dialog).getByRole('heading', { level: 1 })).toHaveTextContent('General');
+      for (const behind of ['aside.sidebar-column', 'main.detail-column', '.title-bar-leading']) {
+        expect(document.querySelector(behind)).toHaveAttribute('inert');
+      }
+    });
+
+    it('should leave the window its Minimize and Close, and stay open', () => {
+      const { app } = opened();
+      expectOnlyCaptionButtons();
+      expect(shown(app)).toBe(true);
+    });
+
+    it('should close from its close button and a click outside, not a click inside', () => {
+      const { app, dialog } = opened();
+      fireEvent.pointerDown(dialog);
+      expect(shown(app)).toBe(true);
+      fireEvent.pointerDown(dialog.parentElement as HTMLElement);
+      expect(shown(app)).toBe(false);
+      act(() => {
+        app.openSettings();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Close Settings' }));
+      expect(shown(app)).toBe(false);
+    });
+
+    it('given a dialog opened from it, Escape and a click outside should close only that one', () => {
+      const mesh = sharedMeshFollower();
+      vi.spyOn(mesh, 'start').mockReturnValue();
+      vi.spyOn(mesh, 'refreshRoster').mockResolvedValue(true);
+      const { app } = opened();
+      act(() => {
+        mesh.store.setState({ roster: null, loaded: true, live: true });
+        app.openSettings('machines');
+      });
+      const create = () => screen.queryByTestId('machines-create');
+      const open = () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Add a machine/ }));
+        return create() as HTMLElement;
+      };
+      fireEvent.keyDown(open(), { key: 'Escape' });
+      expect(create()).toBeNull();
+      expect(shown(app)).toBe(true);
+      fireEvent.pointerDown(open().closest('.sidebar-confirm-backdrop') as HTMLElement);
+      expect(create()).toBeNull();
+      expect(shown(app)).toBe(true);
+      // Focus that left the dialog must not turn its Escape into Settings'.
+      open();
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(shown(app)).toBe(true);
+      vi.restoreAllMocks();
+    });
+  });
+
+  it('given a machine leaves the mesh, should drop a selection on it and keep any other', () => {
+    const app = makeTestApp();
+    const machine = (id: string, name: string) =>
+      ({
+        machine: { id, name },
+        projects: [],
+        snapshot: () => ({
+          id,
+          name,
+          state: { kind: 'connected', daemon: { kind: 'running' } },
+          statusText: 'Connected',
+          actionError: null,
+          hiddenProjectCount: 0,
+          hiddenCountRevision: 0,
+          hasLoadedProjects: true,
+          projects: [],
+        }),
+      }) as unknown as MachineState;
+    const studio = machine('m-studio', 'studio');
+    const attic = machine('m-attic', 'attic');
+    app.store.setState({ machines: [studio, attic] });
+    renderShell(app);
+    fireEvent.mouseDown(screen.getByTestId('sidebar-row-computer-studio'), { button: 0 });
+    expect(app.activeSidebarSelection).toEqual({ kind: 'environment', id: 'm-studio' });
+    act(() => {
+      app.store.setState({ machines: [studio] });
+    });
+    expect(app.activeSidebarSelection).toEqual({ kind: 'environment', id: 'm-studio' });
+    act(() => {
+      app.store.setState({ machines: [] });
+    });
+    expect(app.activeSidebarSelection).toBeNull();
+    expect(screen.getByText('Select an item')).toBeInTheDocument();
+
+    // A worktree there goes too.
+    act(() => {
+      app.store.setState({ machines: [studio] });
+      app.setPendingWorktreeDestination({
+        projectId: 'machine:m-studio:/srv/app',
+        worktreeId: 'wt-1',
+      });
+    });
+    expect(app.activeSidebarSelection).toMatchObject({ kind: 'worktree', id: 'wt-1' });
+    act(() => {
+      app.store.setState({ machines: [] });
+    });
+    expect(app.activeSidebarSelection).toBeNull();
   });
 
   describe("a new mesh's recovery key", () => {
@@ -228,7 +365,7 @@ describe('ContentView', () => {
           };
         }),
       );
-      const app = renderShell();
+      const app = renderShell(makeTestApp(null, mesh));
       act(() => {
         mesh.store.setState({ roster: null, loaded: true, live: true });
         app.openSettings('machines');
@@ -249,7 +386,7 @@ describe('ContentView', () => {
       };
     }
 
-    it('should stay up through Escape and anything that closes Settings, until saved', async () => {
+    it('should keep itself and Settings up through everything that closes Settings, until saved', async () => {
       const { app, land } = creating();
       await land();
       const dialog = screen.getByRole('dialog', { name: 'Save your recovery key' });
@@ -258,6 +395,10 @@ describe('ContentView', () => {
       fireEvent.keyDown(dialog, { key: 'Escape' });
       // Escape with focus outside the dialog.
       fireEvent.keyDown(document.body, { key: 'Escape' });
+      // Settings' own ways to close.
+      fireEvent.pointerDown(document.querySelector('.settings-backdrop') as HTMLElement);
+      fireEvent.click(screen.getByRole('button', { name: 'Close Settings' }));
+      expect(app.store.getState().showSettings).toBe(true);
       expect(key()).toBeVisible();
       act(() => {
         app.openSettings('agents');
@@ -266,7 +407,7 @@ describe('ContentView', () => {
       act(() => {
         app.setPendingWorktreeDestination({ projectId: 'p-1', worktreeId: 'wt-1' });
       });
-      expect(app.store.getState().showSettings).toBe(false);
+      expect(app.store.getState().showSettings).toBe(true);
       expect(key()).toBeVisible();
       expect(document.querySelector('main.detail-column')).toHaveAttribute('inert');
 
@@ -275,7 +416,65 @@ describe('ContentView', () => {
       fireEvent.click(within(dialog).getByRole('checkbox'));
       fireEvent.click(next);
       expect(key()).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Close Settings' }));
+      expect(app.store.getState().showSettings).toBe(false);
       expect(document.querySelector('main.detail-column')).not.toHaveAttribute('inert');
+    });
+
+    it('should leave the window its Minimize and Close, and stay up with Settings', async () => {
+      const { app, land } = creating();
+      await land();
+      expectOnlyCaptionButtons();
+      expect(app.store.getState().showSettings).toBe(true);
+      expect(key()).toBeVisible();
+    });
+
+    it('given a new agent, worktree or notification, should show it behind Settings, which stays', async () => {
+      const { app, land } = creating();
+      const registry = new WorkspaceRegistry({ persistence: new MemoryWorkspacePersistence() });
+      vi.spyOn(registry, 'workspaceIdForAgent').mockReturnValue('ws-agent');
+      app.registry = registry;
+      await land();
+      const selected = vi.spyOn(app, 'rememberWorktreeSelection');
+      const arrives = (arrive: () => void) => {
+        selected.mockClear();
+        act(arrive);
+        expect(app.store.getState().showSettings).toBe(true);
+        expect(key()).toBeVisible();
+        return expect(selected.mock.calls[0]?.[0]);
+      };
+
+      arrives(() => {
+        app.setPendingWorktreeDestination({ projectId: 'p-1', worktreeId: 'wt-1' });
+      }).toEqual({ kind: 'worktree', id: 'wt-1', projectId: 'p-1' });
+      arrives(() => {
+        app.setPendingSelectAgentId('agent-1');
+      }).toEqual({ kind: 'workspace', id: 'ws-agent' });
+      expect(app.store.getState().pendingSelectAgentId).toBeNull();
+
+      vi.spyOn(app, 'takeSignalDestination').mockImplementationOnce(() => {
+        app.setPendingSignalDestination(null);
+        return {
+          projectId: 'p-1',
+          worktreeId: null,
+          agentId: 'agent-2',
+          workspaceId: 'ws-signal',
+          surfaceId: 1,
+          leafId: 1,
+          workspaceOrdinal: 0,
+        };
+      });
+      arrives(() => {
+        app.setPendingSignalDestination({
+          projectId: 'p-1',
+          worktreeId: null,
+          agentId: 'agent-2',
+          launchId: 'l',
+          generation: 1,
+          nativeSessionId: 'n',
+          eventId: 'e',
+        });
+      }).toEqual({ kind: 'workspace', id: 'ws-signal' });
     });
 
     it('given PurePoint is closed before it is saved, should ask first', async () => {
@@ -340,7 +539,7 @@ describe('ContentView', () => {
     it('given Settings closes while the mesh is being made, should still show', async () => {
       const { app, land } = creating();
       act(() => {
-        app.setShowSettings(false);
+        app.closeSettings();
       });
       expect(screen.queryByTestId('machines-create')).toBeNull();
       await land();
@@ -350,7 +549,7 @@ describe('ContentView', () => {
   it('given a new worktree to show, should close Settings and show it', () => {
     const app = renderShell();
     act(() => {
-      app.setShowSettings(true);
+      app.openSettings();
       app.setPendingWorktreeDestination({ projectId: 'p-1', worktreeId: 'wt-1' });
     });
     expect(app.store.getState().showSettings).toBe(false);

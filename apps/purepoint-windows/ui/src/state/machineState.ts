@@ -852,7 +852,7 @@ export class LiveMachineState implements MachineState {
   removeAllProjects(keepingUnsaved: boolean): RemoteLayoutSaver[] {
     const savers: RemoteLayoutSaver[] = [];
     if (this.homeWorkspace !== null) {
-      if (keepingUnsaved) {
+      if (keepingUnsaved && this.hasUnsavedTabs(this.homeWorkspace)) {
         this.markUnavailable(this.homeWorkspace);
       } else {
         const saver = this.forget(this.homeWorkspace);

@@ -293,7 +293,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Settings/DeviceQRScanner+iOS.swift` | 108 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/MachineDetail.swift` | 401 | `ui/src/views/settings/MachineDetail.tsx`, `ui/src/views/settings/MeshDialogs.tsx` | WIN-9.5 | ported | V5, V5.1: a machine, this machine, a phone or tablet |
 | `Views/Settings/MachineParts.swift` | 300 | `ui/src/views/settings/settingsParts.tsx`, `ui/src/views/settings/MachineDetail.tsx` | WIN-9.5 | ported | V5: the list, the detail header and the connection card, shared with the iPad |
-| `Views/Settings/MachinesSheets.swift` | 643 | `ui/src/views/settings/MeshJoinSheets.tsx`, `ui/src/views/settings/MeshDialogs.tsx` | WIN-9.5 | ported | V5: add, join, approve, rename, access and recovery key dialogs |
+| `Views/Settings/MachinesSheets.swift` | 643 | `ui/src/views/settings/MeshJoinSheets.tsx`, `ui/src/views/settings/MeshDialogs.tsx`, `ui/src/views/settings/MemberAdminSheet.tsx` (rename and remove, for Settings and the sidebar's machine menu) | WIN-9.5 | ported | V5: add, join, approve, rename, access and recovery key dialogs |
 | `Views/Settings/MachinesView+iOS.swift` | 268 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/MachinesView.swift` | 424 | `ui/src/views/settings/MachinesView.tsx`, `ui/src/views/settings/settings.css` | WIN-9.5 | ported | V5: list and detail, waiting joins, first run |
 | `Views/Settings/QRCodeImage.swift` | 19 | `ui/src/views/settings/InviteQrCode.tsx` (`uqr` SVG), shown by `ui/src/views/settings/MeshJoinSheets.tsx` | WIN-9.5 | ported | the Core Image QR of the C46 device invite (LANP pairing is gone, C47) |
@@ -304,9 +304,9 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Settings/SettingsGeneralView.swift` | 132 | `ui/src/views/settings/SettingsGeneralView.tsx` (notification sound toggles not ported: toasts play the Windows sound) | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsHotkeysView+iOS.swift` | 106 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/SettingsHotkeysView.swift` | 215 | `ui/src/views/settings/SettingsHotkeysView.tsx`, `ui/src/views/settings/hotkeyRecorder.ts` (records `KeyboardEvent.code`; refuses reserved terminal chords) | WIN-8.11 | ported | — |
-| `Views/Settings/SettingsPageParts.swift` | 293 | `ui/src/views/settings/SettingsGroup.tsx`, `ui/src/views/settings/settings.css` | WIN-8.11 | ported | V4: header, cards, buttons and notices of the Settings page |
+| `Views/Settings/SettingsPageParts.swift` | 293 | `ui/src/views/settings/SettingsGroup.tsx`, `ui/src/views/settings/settings.css` | WIN-8.11 | ported | V4: header, cards, buttons and notices of Settings |
 | `Views/Settings/SettingsSection.swift` | 43 | `ui/src/views/settings/SettingsSection.ts` | WIN-8.11 | ported | — |
-| `Views/Settings/SettingsView.swift` | 176 | `ui/src/views/settings/SettingsView.tsx`, `ui/src/views/settings/SettingsGroup.tsx`, `ui/src/views/settings/settings.css` | WIN-8.11 | ported | — |
+| `Views/Settings/SettingsView.swift` | 176 | `ui/src/views/settings/SettingsView.tsx`, `ui/src/views/settings/SettingsGroup.tsx`, `ui/src/views/settings/settings.css` | WIN-8.11 | ported | A dialog over the workspace, at most 1100 × 760; closed through `AppState.closeSettings` |
 | `Views/Sidebar/MachineHomeLauncher.swift` | 184 | `ui/src/views/palette/openPalette.ts`, `ui/src/views/sidebar/RemoteFolderPicker.tsx` | WIN-7.5 | ported | Home launcher and directory picker |
 | `Views/Sidebar/MachineConnectionLogView.swift` | 64 | `ui/src/views/sidebar/ConnectionLogDialog.tsx` | WIN-8.14 | ported | — |
 | `Views/Sidebar/NewWorktreeSheet.swift` | 56 | `ui/src/views/sidebar/NewWorktreeLocationDialog.tsx` (shown by the shell from `ui/src/state/newWorktreeDialog.ts`, so it is there while the sidebar is hidden) | WIN-6.5 | ported | MESH-PROJ.5 |

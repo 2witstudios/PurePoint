@@ -193,7 +193,6 @@ export function SettingsHotkeysView({ store = useKeyBindingStore }: { store?: Ke
   return (
     <div className="settings-pane" data-testid="settings-hotkeys">
       <div className="settings-title-row">
-        <h2 className="settings-title">Hotkeys</h2>
         <span className="settings-spacer" />
         <button
           type="button"

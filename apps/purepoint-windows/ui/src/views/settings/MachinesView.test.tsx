@@ -9,16 +9,11 @@ import { localTime } from '../../model/meshDeviceJoin.ts';
 import { meshDay } from '../../model/meshDeviceText.ts';
 import { MachinesView } from './MachinesView.tsx';
 import { SettingsView } from './SettingsView.tsx';
-import {
-  type MeshAdminRequest,
-  type MeshBackend,
-  MeshFollower,
-} from '../../services/meshStream.ts';
+import type { MeshAdminRequest, MeshFollower } from '../../services/meshStream.ts';
 import { MESH_PRESETS, type MeshPolicyGrant, type MeshPreset } from '../../model/meshGrants.ts';
 import { PRESETS } from '../../model/machinesPage.ts';
 import type { Response } from '../../protocol';
-import type { MeshStreamMessage } from '../../model/meshDeviceCatalog.ts';
-import type { SubscriptionStateEvent } from '../../services/subscriptions.ts';
+import { MEMBERS, type RosterOptions, meshFollower, rosterReply } from '../../test/meshDaemon.ts';
 import { meshSnapshot } from '../../test/meshSnapshot.ts';
 import { hostNameStore } from '../../services/hostName.ts';
 
@@ -37,51 +32,6 @@ function machine(id: string, name: string): MachineState {
     }),
     disconnect: vi.fn(),
   } as unknown as MachineState;
-}
-
-/** A follower over a fake daemon: `roster` answers `mesh_status`; `send` delivers a frame. */
-function meshFollower(
-  roster: Response = { type: 'mesh_result', mesh: null },
-  reply: (request: MeshAdminRequest) => Promise<Response> = () =>
-    Promise.resolve({ type: 'ok' } as Response),
-) {
-  const request = vi.fn(reply);
-  const status = vi.fn(() => Promise.resolve(roster));
-  let handler: ((message: MeshStreamMessage) => void) | null = null;
-  let stateHandler: ((state: SubscriptionStateEvent['state']) => void) | null = null;
-  const backend: MeshBackend = {
-    status,
-    request,
-    start: () => Promise.resolve(true),
-    stop: () => Promise.resolve(true),
-    onMessage: (listener) => {
-      handler = listener;
-      return () => {
-        handler = null;
-      };
-    },
-    onStreamState: (listener) => {
-      stateHandler = listener;
-      return () => {
-        stateHandler = null;
-      };
-    },
-  };
-  return {
-    follower: new MeshFollower(backend),
-    request,
-    status,
-    send: (message: MeshStreamMessage) => {
-      act(() => {
-        handler?.(message);
-      });
-    },
-    streamState: (state: SubscriptionStateEvent['state']) => {
-      act(() => {
-        stateHandler?.(state);
-      });
-    },
-  };
 }
 
 const NOW = 1_000;
@@ -104,54 +54,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   hostNameStore.setState({ hostName: null });
 });
-
-interface RosterOptions {
-  readonly admin?: boolean;
-  readonly grants?: readonly MeshPolicyGrant[];
-  readonly status?: object;
-  readonly members?: readonly object[];
-}
-
-const MEMBERS = [
-  { id: 'm-studio', kind: 'computer', name: 'studio', cert_serial: '2', admin: false },
-  { id: 'm-attic', kind: 'computer', name: 'attic', cert_serial: '3', admin: false },
-  { id: 'd-phone', kind: 'device', name: 'phone', cert_serial: '4', admin: false },
-];
-
-function rosterReply({
-  admin = true,
-  grants = [],
-  status = {},
-  members = MEMBERS,
-}: RosterOptions = {}): Response {
-  return {
-    type: 'mesh_result',
-    mesh: {
-      mesh_id: 'x',
-      name: 'Home',
-      member_id: 'm-this',
-      admin,
-      policy_version: 4,
-      cert_expires_at: 1,
-      root_fingerprint: 'aa',
-    },
-    policy: {
-      mesh_id: 'x',
-      name: 'Home',
-      version: 4,
-      issued_at: 1,
-      admin_epoch: 1,
-      hub: null,
-      members: [
-        { id: 'm-this', kind: 'computer', name: 'laptop', cert_serial: '1', admin },
-        ...members,
-      ],
-      revoked: [],
-      grants,
-    },
-    ...status,
-  } as unknown as Response;
-}
 
 /**
  * A daemon that keeps the phone's grants as pu_core does: a grant is added, an exact ungrant takes
@@ -1319,9 +1221,9 @@ describe('SettingsView', () => {
     expect(screen.getByTestId('settings-machines')).toBeVisible();
   });
 
-  it('given a join waiting, should mark Machines & devices; Back to workspace should close', () => {
+  it('given a join waiting, should mark Machines & devices; the close button should close', () => {
     const app = makeTestApp();
-    app.setShowSettings(true);
+    app.openSettings();
     const mesh = meshFollower();
     render(<SettingsView app={app} mesh={mesh.follower} />);
     expect(screen.queryByTestId('settings-machines-attention')).toBeNull();
@@ -1347,7 +1249,7 @@ describe('SettingsView', () => {
       mesh.follower.handle(meshSnapshot());
     });
     expect(screen.queryByTestId('settings-machines-attention')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Back to workspace' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close Settings' }));
     expect(app.store.getState().showSettings).toBe(false);
   });
 });

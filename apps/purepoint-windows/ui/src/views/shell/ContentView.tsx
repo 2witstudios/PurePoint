@@ -3,9 +3,9 @@
 // The window: a flush sidebar column and the detail, both running the full window height under a
 // transparent title bar band (WindowChrome) that holds the menu bar, the sidebar toggle and the
 // caption buttons. The sidebar is resizable (its width persists, sidebarWidth.ts); the banners
-// overlay the top; Settings is a page over both columns, which stay mounted (and inert) under it,
-// so terminals keep their size and state. Layout is CSS (layout.css), which replaces the
-// Mac's Auto Layout helper (Services/NSView+Constraints.swift).
+// overlay the top; Settings is a dialog over the window, which stays mounted (and inert) under it,
+// so terminals keep their size and state and never take its focus. Layout is CSS (layout.css), which
+// replaces the Mac's Auto Layout helper (Services/NSView+Constraints.swift).
 //
 // Differences from Swift:
 // - The session's workspace restore (`pendingSelectWorkspaceId`) is not selected here yet. A spawn's workspace is selected
@@ -17,6 +17,7 @@
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import { type SidebarSelection, selection as sidebarSelection } from '../../model/sidebarItem.ts';
+import { parseProjectKey } from '../../model/projectKey.ts';
 import type { AppState } from '../../state/appState.ts';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { SIDEBAR_KEY, useSidebarVisibilityStore } from '../../state/sidebarVisibilityStore.ts';
@@ -84,6 +85,24 @@ function followSelection(app: AppState, selection: SidebarSelection | null): voi
   if (registry === null) return;
   if (selection?.kind === 'workspace') registry.activate(selection.id);
   else registry.activeWorkspaceId = null;
+}
+
+/** The other machine a selected machine, project or worktree is on; else null. */
+function selectedMachine(selection: SidebarSelection | null): string | null {
+  switch (selection?.kind) {
+    case 'environment':
+      return selection.id === 'local' ? null : selection.id;
+    case 'projectGroup':
+      return parseProjectKey(selection.checkout).machineId;
+    case 'project':
+      return parseProjectKey(selection.id).machineId;
+    case 'worktree':
+      return selection.projectId === undefined
+        ? null
+        : parseProjectKey(selection.projectId).machineId;
+    default:
+      return null;
+  }
 }
 
 /** The drag handle between the sidebar and the detail. */
@@ -284,6 +303,19 @@ export function ContentView() {
     return registry.store.subscribe(check);
   }, [app, select, selection]);
 
+  // So does a machine that left the mesh, for its own row and for a project or worktree there. (A
+  // workspace with unsaved files stays in the registry, and selected.)
+  useEffect(
+    () =>
+      app.store.subscribe((state, before) => {
+        if (state.machines === before.machines) return;
+        const machineId = selectedMachine(selection);
+        if (machineId === null) return;
+        if (!state.machines.some(({ machine }) => machine.id === machineId)) select(null);
+      }),
+    [app, select, selection],
+  );
+
   useEffect(() => {
     const selectPending = () => {
       const pending = app.store.getState().pendingWorktreeDestination;
@@ -293,7 +325,7 @@ export function ContentView() {
       if (pending === null) return;
       // Cleared first: each store change below runs this again.
       app.setPendingWorktreeDestination(null);
-      app.setShowSettings(false);
+      app.closeSettings();
     };
     const unsubscribe = app.store.subscribe(selectPending);
     selectPending();
@@ -312,7 +344,7 @@ export function ContentView() {
       if (workspaceId === null) return;
       app.setPendingSelectAgentId(null);
       app.setPendingFocusAgentId(agentId);
-      app.setShowSettings(false);
+      app.closeSettings();
       select(sidebarSelection.workspace(workspaceId));
       clearTimeout(clearFocus);
       clearFocus = setTimeout(() => {
@@ -336,7 +368,7 @@ export function ContentView() {
         if (state.pendingSignalDestination === null) return;
         const target = app.takeSignalDestination();
         if (target === null) return;
-        app.setShowSettings(false);
+        app.closeSettings();
         // takeSignalDestination already selected the agent's tab and focused its pane.
         select(sidebarSelection.workspace(target.workspaceId));
       }),
@@ -353,7 +385,7 @@ export function ContentView() {
           useSidebarVisibilityStore.getState().toggleFor(action);
         },
         showSettings: () => {
-          app.setShowSettings(true);
+          app.openSettings();
         },
         openProject: () => {
           appLifecycleHooks.openProject(app);
@@ -427,7 +459,7 @@ export function ContentView() {
         <main className="detail-column" ref={detailRef} tabIndex={-1} inert={covered}>
           <DetailView selection={selection} />
         </main>
-        <WindowChrome>
+        <WindowChrome covered={covered}>
           <MenuBar
             onCommand={runCommand}
             isDisabled={(command) => command === 'checkForUpdates' && !updatesCanCheck}
@@ -445,7 +477,7 @@ export function ContentView() {
             <Icon name="sidebar.left" />
           </button>
         </WindowChrome>
-        <ShellBanners />
+        <ShellBanners inert={covered} />
         <TabCloseConfirmationDialog />
         <CommandPaletteHost />
         <NewWorktreeLocationHost />

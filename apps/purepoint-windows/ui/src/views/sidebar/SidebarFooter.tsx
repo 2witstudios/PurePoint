@@ -98,7 +98,7 @@ export function SidebarFooter({
         aria-label="Settings"
         title="Settings"
         onClick={() => {
-          app.setShowSettings(true);
+          app.openSettings();
         }}
       >
         <Icon name="gear" size={14} />

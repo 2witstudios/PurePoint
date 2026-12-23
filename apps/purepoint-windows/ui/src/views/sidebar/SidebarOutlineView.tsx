@@ -10,6 +10,7 @@ import { createStore, useStore } from 'zustand';
 import type { MachineSnapshot, SidebarSelection } from '../../model/sidebarItem.ts';
 import type { SidebarMenuContext } from '../../model/sidebarMenu.ts';
 import { localMachineName } from '../../model/meshName.ts';
+import { meshIsAdmin } from '../../model/meshMachines.ts';
 import { hostNameStore } from '../../services/hostName.ts';
 import { meshActionGate } from '../../model/meshGrants.ts';
 import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
@@ -93,6 +94,12 @@ export function SidebarOutlineView({
         const machineId = app.projectState(project.projectId)?.machineId ?? null;
         return machines.find((machine) => machine.machine.id === machineId)?.machine.name ?? null;
       },
+      meshMember: (machineId) => {
+        const id = machineId ?? meshRoster?.thisMember.toLowerCase();
+        const member = meshRoster?.members.find((each) => each.id.toLowerCase() === id);
+        if (member === undefined) return null;
+        return { id: member.id, name: member.name, byAdmin: meshIsAdmin(meshRoster) };
+      },
       openAtTargets: (group) => app.openAtTargets(group),
       projectGroupIds: () => app.projectGroups.map((group) => group.id),
       meshActionGate: (machineId, action, projectKey) => {
@@ -113,7 +120,7 @@ export function SidebarOutlineView({
         return state === null ? [] : (machine?.unsavedFileNamesIn?.(state) ?? []);
       },
     }),
-    [app, machines, grants],
+    [app, machines, grants, meshRoster],
   );
 
   return (
