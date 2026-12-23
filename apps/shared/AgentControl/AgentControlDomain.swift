@@ -954,6 +954,20 @@ nonisolated enum PhoneProjectGrouping {
         }
     }
 
+    /// What to say when there are no groups: that there are none only once every machine's list was
+    /// read, else which lists weren't. Nil when the machines' own rows already say they are offline.
+    static func emptyNote(_ machines: [AgentMachine], connected: Bool) -> String? {
+        let reachable = machines.filter { PhoneCheckoutLocation.machine($0, connected: connected).isReachable }
+        let unread = reachable.filter {
+            $0.grants?.permission == .off || !($0.projectListAuthoritative ?? ($0.metadataStatus == "complete"))
+        }
+        if !unread.isEmpty {
+            let names = unread.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            return "Couldn't read the projects on \(names.formatted(.list(type: .and)))."
+        }
+        return connected && reachable.count == machines.count ? "No projects yet." : nil
+    }
+
 }
 
 // MARK: - New worktree location (MESH-PROJ.5)

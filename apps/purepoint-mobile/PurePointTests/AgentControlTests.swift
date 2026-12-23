@@ -544,6 +544,29 @@ final class PhoneProjectGroupingTests: XCTestCase {
         XCTAssertTrue(PhoneProjectGrouping.groups([zed, alpha], connected: true).isEmpty)
     }
 
+    func testGivenNoProjectsShouldSaySoOnlyOnceEveryMachinesListWasRead() throws {
+        let read = try machine("a", name: "alpha", projects: [])
+        let partial = try machine("b", name: "Studio", projects: [], metadataStatus: "partial")
+        let other = try machine("c", name: "Mini", projects: [], metadataStatus: "partial")
+        let offline = try machine("d", name: "Den", online: false, projects: [])
+        let failed = try machine("e", name: "Loft", projects: [], metadataStatus: "error")
+        var refused = read
+        refused.grants = .denied
+        func note(_ machines: [AgentMachine], connected: Bool = true) -> String? {
+            PhoneProjectGrouping.emptyNote(machines, connected: connected)
+        }
+        XCTAssertEqual(note([]), "No projects yet.")
+        XCTAssertEqual(note([read]), "No projects yet.")
+        // Its row says nothing, so this does.
+        XCTAssertEqual(note([read, partial]), "Couldn't read the projects on Studio.")
+        XCTAssertEqual(note([partial, other]), "Couldn't read the projects on Mini and Studio.")
+        XCTAssertEqual(note([refused]), "Couldn't read the projects on alpha.")
+        // Their rows say Offline.
+        XCTAssertNil(note([read, offline]))
+        XCTAssertNil(note([failed]))
+        XCTAssertNil(note([read], connected: false))
+    }
+
     func testGivenComputersShouldListEachByNameHoldingTheSessionsAtItsRoot() throws {
         let zed = try machine("z", name: "Zed", projects: [], home: "/home", agents: #"[{"id":"claude","name":"claude","agentType":"claude","state":"waiting","projectRoot":"/home","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":1,"startedAt":""},{"id":"other","name":"other","agentType":"claude","state":"waiting","projectRoot":"/repo","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":1,"startedAt":""}]"#)
         let alpha = try machine("a", name: "alpha", projects: [], home: "/ahome")
