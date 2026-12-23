@@ -837,8 +837,6 @@ struct HomeView: View {
     let openConnections: () -> Void
     /// A connection problem with the device session, shown with the other notices.
     var connectionNotice: AnyView? = nil
-    /// A computer whose Home to launch in, set from Devices' Home (MESH-ONE).
-    var homeLaunch: Binding<AgentMachine?> = .constant(nil)
     @AppStorage("pi.workspaceCollapsedRows") private var collapsedRows = Data()
     @State private var collapsed: Set<String> = []
     @State private var launchTarget: WorkspaceTarget?
@@ -854,7 +852,7 @@ struct HomeView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if let connectionNotice { connectionNotice }
                 notices
-                if model.permission != .off {
+                if !model.accessRefused {
                     // MESH-FOUNDATION: each computer by name, holding its root sessions, then one row
                     // per project holding every checkout's sessions and worktrees, each ending in its
                     // computer's icon in its color.
@@ -939,13 +937,6 @@ struct HomeView: View {
         } message: {
             Text(actions.convertedNeedingRelaunch.map { "Some agents in this project were waiting to be recovered. Relaunch PurePoint on \($0.machineName) once to recover them." } ?? "")
         }
-        .onChange(of: homeLaunch.wrappedValue?.id) { _, id in
-            guard id != nil, let machine = homeLaunch.wrappedValue, let home = machine.machineHome else { return }
-            homeLaunch.wrappedValue = nil
-            launchTarget = WorkspaceTarget(
-                host: model.hostIdentity, machine: machine.id, machineName: machine.name,
-                project: home.id, projectName: "Home", isMachineHome: true)
-        }
         .onAppear { collapsed = (try? JSONDecoder().decode(Set<String>.self, from: collapsedRows)) ?? [] }
         .onChange(of: collapsed) { _, rows in
             if let data = try? JSONEncoder().encode(rows) { collapsedRows = data }
@@ -959,10 +950,7 @@ struct HomeView: View {
     // MARK: Rows
 
     @ViewBuilder private var notices: some View {
-        if !model.connected {
-            NoticeBanner(text: "Not connected to a machine. Agents below are cached and can't be opened.", systemImage: "wifi.slash").padding(.horizontal, 4).padding(.top, 6)
-        }
-        if model.permission == .off {
+        if model.accessRefused {
             VStack(spacing: 10) {
                 Image(systemName: "lock").font(.title2).foregroundStyle(Theme.muted)
                     .frame(width: 56, height: 56).background(Color(hex: 0x1F1F23), in: Circle())
@@ -1004,7 +992,7 @@ struct HomeView: View {
             disclosure(computerKey, label: machine.name)
             Image(systemName: "desktopcomputer").font(.footnote).foregroundStyle(WorkspaceSidebarPalette.computer(computer.location.hue))
             Text(machine.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-            if !computer.location.isReachable { Text("Offline").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
+            if machine.pending { ProgressView().controlSize(.mini).accessibilityLabel("Connecting") } else if !computer.location.isReachable { Text("Offline").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer()
             if let home = machine.machineHome {
                 plusButton("New on \(machine.name)") {

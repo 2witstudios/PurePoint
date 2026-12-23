@@ -105,7 +105,9 @@ import SwiftUI
 
     @MainActor func grants() async throws -> DeviceGrants { granted }
 
-    @MainActor func inventory() async throws -> AgentInventory {
+    nonisolated func inventory(skipping: Set<String>) -> AsyncThrowingStream<AgentMachine, Error> { .answers { await self.inventory() } }
+
+    private func inventory() -> AgentInventory {
         let root = mode == "fresh"
         let visible = omitNotesInFirstInventory ? names.filter { $0.0 != "ag-second" } : names
         omitNotesInFirstInventory = false

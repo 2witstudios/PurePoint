@@ -10,13 +10,23 @@ import UserNotifications
 @MainActor final class PhonePush: NSObject, UNUserNotificationCenterDelegate {
     static let shared = PhonePush()
 
-    weak var mesh: DeviceMesh?
+    weak var mesh: DeviceMesh? {
+        didSet {
+            guard mesh != nil, let route = held else { return }
+            held = nil
+            open(route)
+        }
+    }
+    /// A push tapped before there was a mesh to open it in: the tap launched the app.
+    private var held: PushRoute?
     private let defaults: UserDefaults
     private let config: PushConfig?
     /// Seconds a machine has to answer, so one that doesn't can't hold up the others.
     private let replyLimit: Double
     private var token: Data?
     private var session: DeviceSessionLink?
+    /// Counts sessions: a mesh's next one has the same host.
+    private var sessions = 0
     private var machines: AnyCancellable?
     /// What each machine was last told in this session: a registration, or nil to forget this phone.
     private var told: [String: (device: PushDeviceRegistration?, taken: Bool, at: Date)] = [:]
@@ -38,13 +48,13 @@ import UserNotifications
 
     var isAvailable: Bool { config != nil }
 
-    /// Launch, or the person changed a push setting.
-    func start() {
+    /// Hears taps. iOS drops the one that launched the app unless this is set before launch finishes.
+    func hearTaps() {
         guard config != nil else { return }
         UNUserNotificationCenter.current().delegate = self
-        refresh()
     }
 
+    /// Launch, or the person changed a push setting.
     func refresh() {
         guard config != nil else { return }
         if PushSettings.load(defaults).wantsPush {
@@ -65,6 +75,7 @@ import UserNotifications
     /// A session opened or ended. While it is open, each machine is told as it is seen.
     func connected(_ session: DeviceSessionLink?) {
         self.session = session
+        sessions += 1
         told = [:]
         machines = session == nil ? nil : mesh?.agentControl.$machines.sink { [weak self] _ in
             Task { @MainActor in self?.sync() }
@@ -78,6 +89,7 @@ import UserNotifications
         let granted = mesh.agentControl.machines.filter { $0.online && mesh.agentControl.grants[$0.id]?.push == true }.map(\.id)
         guard !granted.isEmpty else { return }
         syncing = true
+        let current = sessions
         Task {
             defer {
                 syncing = false
@@ -99,7 +111,7 @@ import UserNotifications
                 let request: DaemonRequest = device.map { .pushRegister(device: $0) } ?? .pushUnregister(deviceId: PushDeviceRegistration.deviceID(member: member))
                 let client = session.service.client(for: machine)
                 let reply = try? await ReplyDeadline.within(replyLimit) { try await client.send(request) }
-                guard self.session?.host == session.host else { return }
+                guard sessions == current else { return }
                 told[machine] = (device, reply.map { if case .error = $0 { false } else { true } } ?? false, Date())
             }
         }
@@ -129,15 +141,8 @@ import UserNotifications
 
     /// The machine that sent a push, by the tag it was registered with: its member ID.
     func open(_ route: PushRoute) {
-        guard let mesh, let membership = mesh.membership.membership,
-            let computer = membership.computers.first(where: { $0.id == route.hostTag })
-        else { return }
-        // Any open session reaches every machine, unless its own can't reach this one. The one that
-        // just pushed is on.
-        let unreached = mesh.agentControl.machines.first { $0.id == computer.id }?.online == false
-        if !mesh.agentControl.connected || unreached, mesh.connection.computer?.id != computer.id { mesh.connection.open(computer) }
-        mesh.agentControl.openFromPush(
-            host: MeshDeviceConnection.host(mesh: membership.meshID), machine: computer.id, agent: route.agentID)
+        guard let mesh else { held = route; return }
+        mesh.openFromPush(machine: route.hostTag, agent: route.agentID)
     }
 
     private func isOnScreen(_ route: PushRoute) -> Bool {
@@ -169,8 +174,15 @@ import UserNotifications
     }
 }
 
-/// The app delegate iOS hands the APNs token to.
+/// The app delegate: hears taps from launch on, and iOS hands it the APNs token.
 final class PhonePushAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        PhonePush.shared.hearTaps()
+        return true
+    }
+
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         Task { @MainActor in PhonePush.shared.didRegister(token: deviceToken) }
     }

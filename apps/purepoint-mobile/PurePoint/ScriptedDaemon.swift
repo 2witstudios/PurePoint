@@ -1,6 +1,20 @@
 #if DEBUG
 import Foundation
 
+nonisolated extension AsyncThrowingStream where Element == AgentMachine, Failure == Error {
+    /// Machines in memory, all answering at once.
+    static func answers(_ read: @escaping @Sendable () async throws -> AgentInventory) -> Self {
+        Self { answers in
+            Task {
+                do {
+                    for machine in try await read().machines { answers.yield(machine) }
+                    answers.finish()
+                } catch { answers.finish(throwing: error) }
+            }
+        }
+    }
+}
+
 /// A daemon that answers from a script, in memory: each request line goes to `answer`, which writes
 /// what the daemon would. For the acceptance fixture and the tests.
 nonisolated final class ScriptedDaemon: DaemonTransport, @unchecked Sendable {

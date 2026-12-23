@@ -70,6 +70,7 @@
 		AD0A00000000000000000101 /* PhoneRoot.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0A00000000000000000001 /* PhoneRoot.swift */; };
 		AD0A00000000000000000102 /* MeshAddressRuleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0A00000000000000000002 /* MeshAddressRuleTests.swift */; };
 		CC0800000000000000000105 /* MeshEnrollmentFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000005 /* MeshEnrollmentFixtures.swift */; };
+		CC0900000000000000001022 /* MeshFleet.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0900000000000000000022 /* MeshFleet.swift */; };
 		CC0800000000000000000106 /* MeshEnrollmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000006 /* MeshEnrollmentTests.swift */; };
 		CC0800000000000000000107 /* MeshDeviceKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000007 /* MeshDeviceKeys.swift */; };
 		CC0800000000000000000108 /* MeshDeviceWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000008 /* MeshDeviceWire.swift */; };
@@ -115,6 +116,7 @@
 		CC0500000000000000000004 /* ManagedChatHeaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500000000000000000003 /* ManagedChatHeaderTests.swift */; };
 		CC0900000000000000000102 /* AgentControlView+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0900000000000000000002 /* AgentControlView+iOS.swift */; };
 		CC0900000000000000000103 /* MeshAgentControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0900000000000000000003 /* MeshAgentControl.swift */; };
+		CC0900000000000000001020 /* MeshSessionKeeper.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0900000000000000000020 /* MeshSessionKeeper.swift */; };
 		CC1000000000000000001001 /* DeviceMux.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1000000000000000000001 /* DeviceMux.swift */; };
 		CC1000000000000000001002 /* DaemonTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1000000000000000000002 /* DaemonTransport.swift */; };
 		CC1000000000000000001003 /* DaemonClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1000000000000000000003 /* DaemonClient.swift */; };
@@ -143,6 +145,7 @@
 		CC200000000000CC675E1000 /* WorkspaceLayoutFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */; };
 		CC200000000000886C581000 /* AgentStateMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000886C580000 /* AgentStateMigrationTests.swift */; };
 		CC2000000000009F72A91000 /* DeviceMachinesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2000000000009F72A90000 /* DeviceMachinesTests.swift */; };
+		CC0900000000000000001021 /* PhoneMeshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0900000000000000000021 /* PhoneMeshTests.swift */; };
 		CC2000000000007693191000 /* PhonePushTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2000000000007693190000 /* PhonePushTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -229,6 +232,7 @@
 		AD0A00000000000000000001 /* PhoneRoot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneRoot.swift; sourceTree = "<group>"; };
 		AD0A00000000000000000002 /* MeshAddressRuleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshAddressRuleTests.swift; sourceTree = "<group>"; };
 		CC0800000000000000000005 /* MeshEnrollmentFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshEnrollmentFixtures.swift; path = "../purepoint-macos/purepoint-macosTests/MeshEnrollmentFixtures.swift"; sourceTree = SOURCE_ROOT; };
+		CC0900000000000000000022 /* MeshFleet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshFleet.swift; path = "../purepoint-macos/purepoint-macosTests/MeshFleet.swift"; sourceTree = SOURCE_ROOT; };
 		CC0800000000000000000006 /* MeshEnrollmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshEnrollmentTests.swift; path = "../purepoint-macos/purepoint-macosTests/MeshEnrollmentTests.swift"; sourceTree = SOURCE_ROOT; };
 		CC0800000000000000000007 /* MeshDeviceKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshDeviceKeys.swift; path = "../purepoint-macos/purepoint-macos/Models/MeshDeviceKeys.swift"; sourceTree = SOURCE_ROOT; };
 		CC0800000000000000000008 /* MeshDeviceWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MeshDeviceWire.swift; path = "../purepoint-macos/purepoint-macos/Models/MeshDeviceWire.swift"; sourceTree = SOURCE_ROOT; };
@@ -253,6 +257,7 @@
 		CC0500000000000000000006 /* PurePointUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PurePointUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC0900000000000000000002 /* AgentControlView+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentControlView+iOS.swift"; path = "../shared/AgentControl/AgentControlView+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		CC0900000000000000000003 /* MeshAgentControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MeshAgentControl.swift"; path = "../shared/AgentControl/MeshAgentControl.swift"; sourceTree = SOURCE_ROOT; };
+		CC0900000000000000000020 /* MeshSessionKeeper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MeshSessionKeeper.swift"; path = "../shared/AgentControl/MeshSessionKeeper.swift"; sourceTree = SOURCE_ROOT; };
 		CC1000000000000000000001 /* DeviceMux.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceMux.swift"; path = "../purepoint-macos/purepoint-macos/Services/DeviceMux.swift"; sourceTree = SOURCE_ROOT; };
 		CC1000000000000000000002 /* DaemonTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DaemonTransport.swift"; path = "../purepoint-macos/purepoint-macos/Services/DaemonTransport.swift"; sourceTree = SOURCE_ROOT; };
 		CC1000000000000000000003 /* DaemonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DaemonClient.swift"; path = "../purepoint-macos/purepoint-macos/Services/DaemonClient.swift"; sourceTree = SOURCE_ROOT; };
@@ -281,6 +286,7 @@
 		CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceLayoutFileTests.swift"; sourceTree = "<group>"; };
 		CC200000000000886C580000 /* AgentStateMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentStateMigrationTests.swift"; sourceTree = "<group>"; };
 		CC2000000000009F72A90000 /* DeviceMachinesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceMachinesTests.swift"; sourceTree = "<group>"; };
+		CC0900000000000000000021 /* PhoneMeshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PhoneMeshTests.swift"; sourceTree = "<group>"; };
 		CC2000000000007693190000 /* PhonePushTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PhonePushTests.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -428,6 +434,7 @@
 				CC0100000000000000000001 /* AgentControlModel.swift */,
 				CC0100000000000000000000 /* AgentControlDomain.swift */,
 				CC0900000000000000000003 /* MeshAgentControl.swift */,
+				CC0900000000000000000020 /* MeshSessionKeeper.swift */,
 				CC0900000000000000000002 /* AgentControlView+iOS.swift */,
 				CC0100000000000000000007 /* AgentConversationView.swift */,
 				CC0100000000000000000006 /* PhoneConversation.swift */,
@@ -466,12 +473,14 @@
 				CC0100000000000000000008 /* PhoneConversationTests.swift */,
 				CC2000000000007693190000 /* PhonePushTests.swift */,
 				CC2000000000009F72A90000 /* DeviceMachinesTests.swift */,
+				CC0900000000000000000021 /* PhoneMeshTests.swift */,
 				CC200000000000886C580000 /* AgentStateMigrationTests.swift */,
 				CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */,
 				CC200000000000A174830000 /* ScriptedMachine.swift */,
 				CC0100000000000000000009 /* SecureEnclaveSpikeTests.swift */,
 				CC0600000000000000000003 /* MeshModelsTests.swift */,
 				CC0800000000000000000005 /* MeshEnrollmentFixtures.swift */,
+				CC0900000000000000000022 /* MeshFleet.swift */,
 				CC0800000000000000000006 /* MeshEnrollmentTests.swift */,
 				CC080000000000000000000A /* MeshDeviceSessionTests.swift */,
 				CC0800000000000000000013 /* PhoneScanTests.swift */,
@@ -717,6 +726,7 @@
 				CC0200000000000000000001 /* AgentControlModel.swift in Sources */,
 				CC0200000000000000000000 /* AgentControlDomain.swift in Sources */,
 				CC0900000000000000000103 /* MeshAgentControl.swift in Sources */,
+				CC0900000000000000001020 /* MeshSessionKeeper.swift in Sources */,
 				CC0900000000000000000102 /* AgentControlView+iOS.swift in Sources */,
 				CC0200000000000000000007 /* AgentConversationView.swift in Sources */,
 				CC0200000000000000000006 /* PhoneConversation.swift in Sources */,
@@ -748,6 +758,7 @@
 			files = (
 				CC2000000000007693191000 /* PhonePushTests.swift in Sources */,
 				CC2000000000009F72A91000 /* DeviceMachinesTests.swift in Sources */,
+				CC0900000000000000001021 /* PhoneMeshTests.swift in Sources */,
 				CC200000000000886C581000 /* AgentStateMigrationTests.swift in Sources */,
 				CC200000000000CC675E1000 /* WorkspaceLayoutFileTests.swift in Sources */,
 				CC2000000000008765F91000 /* DeviceMuxTests.swift in Sources */,
@@ -765,6 +776,7 @@
 				CC0200000000000000000009 /* SecureEnclaveSpikeTests.swift in Sources */,
 				CC0600000000000000000004 /* MeshModelsTests.swift in Sources */,
 				CC0800000000000000000105 /* MeshEnrollmentFixtures.swift in Sources */,
+				CC0900000000000000001022 /* MeshFleet.swift in Sources */,
 				CC0800000000000000000106 /* MeshEnrollmentTests.swift in Sources */,
 				CC080000000000000000010A /* MeshDeviceSessionTests.swift in Sources */,
 				CC0800000000000000000113 /* PhoneScanTests.swift in Sources */,

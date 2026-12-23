@@ -26,8 +26,8 @@ nonisolated final class DeviceMachines: AgentService {
         /// A launch and a prompt wait until the agent takes its input.
         static let delivery = 360.0
     }
-    /// How many machines are asked for their inventory at once.
-    private static let batch = 4
+    /// How many machines that answered send their inventory at once.
+    private let turns = Turns(4)
     private static let maxLayouts = 64
     static let maxInput = 65_536
 
@@ -80,25 +80,23 @@ nonisolated final class DeviceMachines: AgentService {
         return grants
     }
 
-    @concurrent func inventory() async throws -> AgentInventory {
-        let machines = roster.machines
-        let read = await withTaskGroup(of: (Int, AgentMachine).self) { group in
-            var next = 0, found: [(Int, AgentMachine)] = []
-            func start() {
-                guard next < machines.count else { return }
-                let index = next
-                next += 1
-                group.addTask { (index, await self.read(machines[index])) }
+    func inventory(skipping: Set<String>) -> AsyncThrowingStream<AgentMachine, Error> {
+        let machines = roster.machines.filter { !skipping.contains($0.id) }
+        return AsyncThrowingStream { answers in
+            let reading = Task {
+                await withTaskGroup(of: Void.self) { group in
+                    for machine in machines {
+                        group.addTask {
+                            let found = await self.read(machine)
+                            // Stopped half way, it says nothing about the machine.
+                            if !Task.isCancelled { answers.yield(found) }
+                        }
+                    }
+                }
+                answers.finish(throwing: Task.isCancelled ? CancellationError() : nil)
             }
-            for _ in 0..<Self.batch { start() }
-            while let one = await group.next() {
-                found.append(one)
-                start()
-            }
-            return found
+            answers.onTermination = { _ in reading.cancel() }
         }
-        try Task.checkCancellation()
-        return AgentInventory(machines: read.sorted { $0.0 < $1.0 }.map(\.1))
     }
 
     /// One machine: that it answers and what this device may do there, then its agents, then their
@@ -124,6 +122,9 @@ nonisolated final class DeviceMachines: AgentService {
                 registeredProjects: [], worktrees: [], metadataStatus: "complete", metadataError: nil, projectListAuthoritative: true,
                 grants: grants)
         }
+        // Only a machine that answered takes a turn, so one that doesn't holds nobody up.
+        await turns.take()
+        defer { Task { await turns.give() } }
         let agents: InventoryReportPayload
         do { agents = try await inventory(machine.id, "agents") } catch {
             return unavailable(
@@ -766,5 +767,21 @@ nonisolated extension ControlledAgent {
         self.init(id: entry.id, name: entry.name, agentType: entry.agentType, state: entry.state, projectRoot: entry.projectRoot,
                   worktreeId: entry.worktreeId, screenAware: entry.screenAware == true, phase: entry.phase, idleSeconds: entry.idleSeconds,
                   startedAt: entry.startedAt, signal: entry.signal, mode: entry.mode, cwd: entry.cwd)
+    }
+}
+
+/// So many at once; the others wait, in order.
+private actor Turns {
+    private var free: Int
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    init(_ count: Int) { free = count }
+
+    func take() async {
+        if free > 0 { free -= 1; return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func give() {
+        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
     }
 }

@@ -2,7 +2,7 @@ import Combine
 import Foundation
 
 // A `pu-device/3` session drives an `AgentControlModel` (C2.1): every machine in the mesh through the
-// one the session is open to. The iPhone and the iPad wire it the same way.
+// one the session is open to.
 
 /// The session as anything beside the agent model sees it (the iPhone's push registration).
 struct DeviceSessionLink {
@@ -38,40 +38,102 @@ extension AgentControlModel {
     }
 }
 
-/// This device's mesh, on the iPhone and the iPad alike: its membership, and one `pu-device/3`
-/// session at a time to a machine in it, driving the mesh's agent model.
+/// This device's mesh: its membership, and the one `pu-device/3` session `MeshSessionKeeper` keeps to
+/// it, driving the mesh's agent model.
 @MainActor final class DeviceMesh: ObservableObject {
     let membership: MeshMembershipModel
     let connection: MeshDeviceConnection
     let agentControl: AgentControlModel
     /// The open session, for what else uses it (the iPhone's push registration).
     @Published private(set) var session: DeviceSessionLink?
+    private let keeper: MeshSessionKeeper
     private let roster: MachineRoster
+    private let defaults: UserDefaults
+    /// The member ID this device had when the mesh said it was removed; until a machine takes it again.
+    private static let removedKey = "PP_mesh_removed_member"
     private var forward: AnyCancellable?
     private var members: AnyCancellable?
 
     /// Nil arguments are the device's own (tests give theirs).
-    init(membership: MeshMembershipModel? = nil, agentControl: AgentControlModel? = nil) {
+    init(membership: MeshMembershipModel? = nil, agentControl: AgentControlModel? = nil, defaults: UserDefaults = .standard) {
         let membership = membership ?? MeshMembershipModel()
         let agentControl = agentControl ?? AgentControlModel.forMesh()
         self.membership = membership
         self.agentControl = agentControl
+        self.defaults = defaults
         let roster = MachineRoster(Self.machines(membership.membership))
         self.roster = roster
         connection = MeshDeviceConnection(membership: membership)
+        keeper = MeshSessionKeeper(membership: membership, connection: connection, defaults: defaults)
         connection.drive(
             agentControl, roster: roster, opened: { [weak self] link in self?.session = link },
             ended: { [weak self] in self?.session = nil })
-        // Screens that show the open computer follow the connection through the mesh.
-        forward = connection.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
-        members = membership.$membership.dropFirst().sink { next in
+        listMachines(of: membership.membership)
+        keeper.onStatus = { [weak self] status in
+            guard let self else { return }
+            switch status {
+            // A later round doesn't hide that the last one reached no machine.
+            case .connecting: agentControl.setReaching(keeper.failure == nil)
+            case .failed:
+                agentControl.setReaching(false)
+                if connection.isRefused { removed() }
+            case .connected: takenBack()
+            case .idle: break
+            }
+        }
+        // Screens that show the session follow it through the mesh.
+        forward = connection.objectWillChange.merge(with: keeper.objectWillChange)
+            .sink { [weak self] in self?.objectWillChange.send() }
+        members = membership.$membership.dropFirst().sink { [weak self] next in
             let before = roster.machines
             roster.machines = Self.machines(next)
             Task { @MainActor in
                 // Out of the mesh, nothing seen of its machines stays here.
-                if next == nil { agentControl.revokeAccess() } else if roster.machines != before { await agentControl.refresh() }
+                guard let next else { return agentControl.revokeAccess() }
+                self?.listMachines(of: next)
+                if roster.machines != before { await agentControl.refresh() }
             }
         }
+    }
+
+    /// Why no machine could be reached, once each was tried; until one is.
+    var failure: String? { keeper.failure }
+    /// Why each machine tried since took no session.
+    var reasons: [String: String] { keeper.reasons }
+
+    /// Connects through any machine, now and whenever this device joins a mesh.
+    func start() { keeper.start() }
+    /// The network changed, or the person asked: try again now rather than at the next delay.
+    func retry(byPerson: Bool = false) { keeper.retry(byPerson: byPerson) }
+
+    /// A tapped push: opens its agent on `machine`, going to that machine itself when there is no
+    /// session yet, or the open one can't reach it. The machine that just pushed is on.
+    func openFromPush(machine: String, agent: String) {
+        guard let current = membership.membership, current.computers.contains(where: { $0.id == machine }) else { return }
+        agentControl.openFromPush(
+            host: MeshDeviceConnection.host(mesh: current.meshID), machine: machine, agent: agent,
+            unreached: { [weak self] in self?.keeper.reach(machine) })
+    }
+
+    /// Whether the mesh said this device was removed, now or before a relaunch.
+    private func isRemoved(_ membership: MeshMembership) -> Bool { defaults.string(forKey: Self.removedKey) == membership.memberID }
+
+    /// Removed from the mesh, this device keeps nothing it saw of the machines, not even their rows.
+    private func removed() {
+        defaults.set(membership.membership?.memberID, forKey: Self.removedKey)
+        agentControl.revokeAccess()
+    }
+
+    /// A machine took a session, so this device is in the mesh.
+    private func takenBack() {
+        guard let current = membership.membership, isRemoved(current) else { return }
+        defaults.removeObject(forKey: Self.removedKey)
+        listMachines(of: current)
+    }
+
+    private func listMachines(of membership: MeshMembership?) {
+        guard let membership, !isRemoved(membership) else { return }
+        agentControl.setRoster(Self.machines(membership), host: MeshDeviceConnection.host(mesh: membership.meshID))
     }
 
     private static func machines(_ membership: MeshMembership?) -> [MachineRoster.Machine] {
@@ -79,7 +141,7 @@ extension AgentControlModel {
     }
 
     func setForeground(_ active: Bool) {
-        connection.setForeground(active)
+        keeper.setForeground(active)
         agentControl.setInventoryForeground(active)
     }
 }

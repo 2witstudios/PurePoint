@@ -51,8 +51,9 @@ final class PhonePushTests: XCTestCase {
             for _ in 0..<500 where laptop.requests("push_unregister").isEmpty { try await Task.sleep(for: .milliseconds(5)) }
             let next = ScriptedMachine()
             next.always("push_unregister", #"{"type":"ok"}"#)
-            self.push?.connected(DeviceSessionLink(host: "mesh:next", service: DeviceMachines(
-                sessionMachine: "studio", roster: MachineRoster([.init(id: "studio", name: "Studio")])) { next.daemon.client($0) }))
+            // The same mesh, through another machine.
+            self.push?.connected(DeviceSessionLink(host: "mesh:\(MeshEnrollmentFixtures.meshId)", service: DeviceMachines(
+                sessionMachine: "laptop", roster: MachineRoster([.init(id: "laptop", name: "Laptop")])) { next.daemon.client($0) }))
             for _ in 0..<500 where next.requests("push_unregister").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertFalse(next.requests("push_unregister").isEmpty)
         }
@@ -65,7 +66,7 @@ final class PhonePushTests: XCTestCase {
             @MainActor func tap(_ machine: String) throws {
                 self.push?.open(try XCTUnwrap(PushRoute(userInfo: ["pp": ["v": 1, "h": machine, "a": "ag-1", "k": "question", "e": "e-1"] as [String: Any]])))
             }
-            for _ in 0..<500 where mesh.agentControl.machines.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+            for _ in 0..<500 where mesh.agentControl.machines.contains(where: \.pending) { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertEqual(mesh.agentControl.machines.first { $0.id == "laptop" }?.online, false)
             XCTAssertEqual(mesh.agentControl.machines.first { $0.id == "studio" }?.online, true)
             try tap("studio")
@@ -74,7 +75,7 @@ final class PhonePushTests: XCTestCase {
             try tap("laptop")
             XCTAssertEqual(mesh.connection.computer?.id, "laptop")
             for _ in 0..<500 where dialled.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
-            XCTAssertEqual(dialled, ["laptop"])
+            XCTAssertEqual(dialled.first, "laptop")
             mesh.connection.close()
         }
     }
@@ -93,7 +94,7 @@ final class PhonePushTests: XCTestCase {
             enrollment: MeshEnrollment(meshID: F.meshId, memberID: F.device, memberCertDER: F.deviceCert, rootCertDER: F.root,
                                        policyEnvelope: policy, policy: MeshPolicyRank(adminEpoch: 1, version: 7)),
             invite: MeshInvite(meshID: F.meshId, rootSHA256: "", computer: F.computer, name: "studio", endpoints: [], hub: [], token: "t", expiresAt: 0)))
-        let mesh = DeviceMesh(membership: MeshMembershipModel(store: store, enrollStore: store), agentControl: AgentControlModel(defaults: defaults))
+        let mesh = DeviceMesh(membership: MeshMembershipModel(store: store, enrollStore: store), agentControl: AgentControlModel(defaults: defaults), defaults: defaults)
 
         let studio = ScriptedMachine(), laptop = ScriptedMachine()
         for (machine, push) in [(studio, true), (laptop, laptopPush)] {

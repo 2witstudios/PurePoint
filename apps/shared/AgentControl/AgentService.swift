@@ -9,8 +9,9 @@ nonisolated protocol AgentService: Sendable {
     var sessionMachine: String { get }
     /// This device's grants there.
     func grants() async throws -> DeviceGrants
-    /// Every machine with its agents, projects, worktrees and this device's grants there.
-    func inventory() async throws -> AgentInventory
+    /// Every machine but `skipping`, each as it answers: its agents, projects, worktrees and this
+    /// device's grants there. One that can't be read is answered for, offline.
+    func inventory(skipping: Set<String>) -> AsyncThrowingStream<AgentMachine, Error>
 
     func catalog(machine: String, project: String, home: Bool) async throws -> WorkspaceCatalog
     /// The workspace holding `agent`, with its panes and tabs.

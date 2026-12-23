@@ -29,7 +29,7 @@ import Foundation
     /// The session ended, from either side.
     var onEnd: (_ host: String) -> Void = { _ in }
     /// The machine to open instead once `computer` failed or its session ended, at once or after the
-    /// usual delay. Nil stays with the machine: on the iPhone the person chooses it.
+    /// usual delay (`MeshSessionKeeper`). Nil stays with the machine.
     var alternate: (_ computer: MeshComputer, _ end: MeshSessionEnd) -> (computer: MeshComputer, now: Bool)? = { _, _ in nil }
     /// Opens the session; tests replace it.
     var dial: (MeshComputer) async throws -> MeshDeviceSession
@@ -44,7 +44,7 @@ import Foundation
     private var session: MeshDeviceSession?
     private var openTask: Task<Void, Never>?
     private var watcher: Task<Void, Never>?
-    private var foreground = true
+    private(set) var foreground = true
     private var attempt = 0
     private var host: String?
     private var opened: ContinuousClock.Instant?

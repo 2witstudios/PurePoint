@@ -1,26 +1,21 @@
 import Combine
+import Network
 import SwiftUI
 import UIKit
 
 /// Screens pushed over the sidebar home.
 enum MobileRoute: Hashable { case agent, browser(PhoneBrowserRoute) }
 
-/// App root: the open mesh computer's sidebar is the home screen; its agents and browsers push over
-/// it. Devices opens a computer (C47). The root owns the device's mesh (`DeviceMesh`), which holds the
-/// one `pu-device/3` session and drives the agent model.
+/// App root: the home screen is the sidebar of every machine in the mesh; its agents and browsers
+/// push over it. The root owns the device's mesh (`DeviceMesh`), which keeps the one `pu-device/3`
+/// session open by itself and drives the agent model.
 struct PhoneRootView: View {
     @StateObject private var actions = WorkspaceActions()
     @StateObject private var mesh = DeviceMesh()
-    /// The computer last opened, reopened at launch.
-    @AppStorage("mesh.lastComputer") private var lastComputer = ""
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [MobileRoute] = []
     @State private var showConnection = false
-    /// The computer whose Home Devices asked to open: its launch sheet opens once Devices has
-    /// closed (MESH-ONE).
-    @State private var pendingHome: AgentMachine?
-    @State private var homeLaunch: AgentMachine?
-    /// The host of the last session; a session to another one returns to the sidebar.
+    /// The mesh of the last session; a session to another one returns to the sidebar.
     @State private var sessionHost: String?
 
     var body: some View {
@@ -36,8 +31,7 @@ struct PhoneRootView: View {
                     mesh.agentControl.cancelPendingAgentRestore()
                     showConnection = true
                 },
-                connectionNotice: AnyView(MeshConnectionNotice(connection: mesh.connection)),
-                homeLaunch: $homeLaunch)
+                connectionNotice: AnyView(MeshConnectionNotice(mesh: mesh)))
             .navigationDestination(for: MobileRoute.self) { route in
                 switch route {
                 case .agent:
@@ -48,11 +42,7 @@ struct PhoneRootView: View {
             }
         }
         .tint(Theme.accentText)
-        .sheet(isPresented: $showConnection, onDismiss: {
-            if let machine = pendingHome { pendingHome = nil; homeLaunch = machine }
-        }) {
-            ConnectionView(mesh: mesh, openHome: { machine in pendingHome = machine; showConnection = false })
-        }
+        .sheet(isPresented: $showConnection) { ConnectionView(mesh: mesh) }
         .sheet(item: $actions.review) { launch in LaunchStatusSheet(model: mesh.agentControl, actions: actions, launch: launch) }
         .onReceive(mesh.agentControl.$pushOpenRevision.dropFirst()) { _ in
             showConnection = false
@@ -75,8 +65,6 @@ struct PhoneRootView: View {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
-        // Closing a computer, or its leaving the mesh, forgets it; the background keeps it.
-        .onReceive(mesh.connection.$computer.dropFirst()) { computer in lastComputer = computer?.id ?? "" }
         .onReceive(mesh.$session) { session in
             PhonePush.shared.mesh = mesh
             PhonePush.shared.connected(session)
@@ -88,14 +76,13 @@ struct PhoneRootView: View {
             LaunchLog.logger.notice("Home appeared"); updateInventoryVisibility()
             mesh.membership.resumePendingJoin()
             PhonePush.shared.mesh = mesh
-            PhonePush.shared.start()
+            PhonePush.shared.refresh()
+            mesh.start()
         }
+        // Devices is where a mesh is joined.
+        .task { if mesh.membership.membership == nil { showConnection = true } }
         .task {
-            guard mesh.connection.computer == nil else { return }
-            // Reopen the computer last open; with none, Devices is where one is chosen or a mesh joined.
-            if let computer = mesh.membership.membership?.computers.first(where: { $0.id == lastComputer }) {
-                mesh.connection.open(computer)
-            } else { showConnection = true }
+            for await path in NWPathMonitor() where path.status == .satisfied { mesh.retry() }
         }
     }
 
