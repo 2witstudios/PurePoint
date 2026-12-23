@@ -76,7 +76,7 @@ struct PhoneRootView: View {
             LaunchLog.logger.notice("Home appeared"); updateInventoryVisibility()
             mesh.membership.resumePendingJoin()
             PhonePush.shared.mesh = mesh
-            PhonePush.shared.start()
+            PhonePush.shared.refresh()
             mesh.start()
         }
         // Devices is where a mesh is joined.

@@ -205,6 +205,64 @@ final class PhoneMeshTests: XCTestCase {
         XCTAssertEqual(fleet.dials, [Self.studio, Self.laptop, Self.studio])
     }
 
+    func testGivenATapBeforeThereIsAMeshItShouldOpenOnceThereIs() async throws {
+        fleet.run("ag-2", on: Self.laptop)
+        let push = PhonePush(defaults: try defaults())
+        push.open(try XCTUnwrap(PushRoute(userInfo: ["pp": ["v": 1, "h": Self.laptop, "a": "ag-2", "k": "question", "e": "e-1"] as [String: Any]])))
+        let mesh = try mesh()
+        push.mesh = mesh
+        mesh.start()
+        try await until("its agent") { mesh.agentControl.selected?.agent == "ag-2" }
+        XCTAssertEqual(mesh.agentControl.selected?.machine, Self.laptop)
+        XCTAssertEqual(fleet.dials, [Self.laptop], "the machine that pushed is on")
+        mesh.agentControl.closeScreen()
+        push.mesh = mesh
+        XCTAssertNil(mesh.agentControl.selected, "a tap opens its agent once")
+    }
+
+    // MARK: Removal
+
+    func testGivenThisIPhoneWasRemovedNothingOfTheMachinesShouldStayUntilItIsTakenBack() async throws {
+        fleet.run("ag-1", on: Self.studio)
+        let defaults = try defaults(), first = try mesh(defaults)
+        func cached() -> Bool { defaults.dictionaryRepresentation().keys.contains { $0.hasPrefix("pi.workspaceInventory.v1.") } }
+        first.start()
+        try await until("both") { first.agentControl.machines.allSatisfy(\.online) && !first.agentControl.loading }
+        first.connection.close()
+        XCTAssertTrue(cached())
+
+        for member in [Self.studio, Self.laptop] { fleet.refuse(member, .refused(code: "REVOKED", message: "")) }
+        let removed = try mesh(defaults)
+        XCTAssertEqual(try agents(Self.studio, removed), ["ag-1"], "cached rows, before it is told")
+        removed.start()
+        try await until("the refusal") { removed.connection.isRefused }
+        XCTAssertTrue(removed.agentControl.machines.isEmpty)
+        XCTAssertFalse(cached())
+        XCTAssertEqual(MeshSessionCopy.problem(removed), MeshSessionEnd.removed.message, "and why")
+
+        let relaunched = try mesh(defaults)
+        XCTAssertTrue(relaunched.agentControl.machines.isEmpty, "not even the names, before any answer")
+        relaunched.start()
+        try await until("the refusal again") { relaunched.connection.isRefused }
+        XCTAssertTrue(relaunched.agentControl.machines.isEmpty)
+
+        for member in [Self.studio, Self.laptop] { fleet.refuse(member, nil) }
+        relaunched.retry(byPerson: true)
+        try await until("the list") {
+            relaunched.agentControl.machines.count == 2 && relaunched.agentControl.machines.allSatisfy(\.online)
+        }
+        XCTAssertEqual(try agents(Self.studio, relaunched), ["ag-1"])
+        XCTAssertEqual(try mesh(defaults).agentControl.machines.count, 2, "and the next launch lists them at once")
+    }
+
+    func testGivenAnExpiredCertificateTheRowsShouldStay() async throws {
+        fleet.refuse(Self.studio, .refused(code: "CERT_EXPIRED", message: ""))
+        let mesh = try mesh()
+        mesh.start()
+        try await until("the refusal") { mesh.failure != nil }
+        XCTAssertEqual(mesh.agentControl.machines.count, 2)
+    }
+
     // MARK: Words
 
     func testGivenNoMachineToReachTheWordsShouldFitTheMesh() {

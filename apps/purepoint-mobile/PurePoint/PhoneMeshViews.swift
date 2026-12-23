@@ -57,10 +57,12 @@ enum MeshSessionCopy {
     }
 
     /// One machine, and why when it is offline. `reason`: what it said when it was tried itself.
+    /// Nil when nothing may be known of it: this iPhone was removed.
     static func machine(_ machine: AgentMachine?, connected: Bool, reason: String?) -> (text: String, tone: Color) {
         switch machine.map({ PhoneCheckoutLocation.machine($0, connected: connected).health }) {
+        case nil: ("Not connected", offline)
         case .online: ("Online", Theme.online)
-        case .connecting, nil: ("Connecting…", connecting)
+        case .connecting: ("Connecting…", connecting)
         case .offline(let why): ("Offline. \(connected ? why : reason ?? why)", offline)
         }
     }
