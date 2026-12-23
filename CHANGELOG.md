@@ -6,6 +6,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 
 - **Update your machines together.** A machine still on v0.18.0 refuses a `pu spawn --at` from an updated one when no agent is named.
 - **Update the iPhone and iPad apps too**, for the changes to them below.
+- **⌘W on the Mac now closes the current tab, not the window.** Closing a tab stops the agent running in it, and PurePoint asks first only when that would stop more than one agent or lose unsaved changes.
 
 ## Upgrading from v0.17
 
