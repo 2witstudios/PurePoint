@@ -104,8 +104,8 @@ impl Engine {
         }
     }
 
-    /// Tell the clients, then the agent's own note, about a name just
-    /// written. Whether `manifest` has the agent.
+    /// Tell the live terminal, the clients, then the agent's own note about a
+    /// name just written. Whether `manifest` has the agent.
     pub(super) async fn publish_name(
         &self,
         project_root: &str,
@@ -116,6 +116,12 @@ impl Engine {
         let Some(location) = manifest.find_agent(agent_id) else {
             return false;
         };
+        let name = match location {
+            AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. } => &agent.name,
+        };
+        if let Some(handle) = self.sessions.lock().await.get_mut(agent_id) {
+            handle.name.clone_from(name);
+        }
         // Status comes from the manifest, so clients learn of the name as
         // soon as it is written. The context note is fsync'd files and must
         // not delay it.

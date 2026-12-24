@@ -338,9 +338,19 @@ impl ChatSession {
 
     /// The agent's own sessions in this worktree, for a `list_sessions`
     /// action. The list is the one `/resume` offers.
+    ///
+    /// In its own task: whoever asked may stop waiting, and the list must
+    /// still let go of the chat, or it would never take a message again.
     pub(crate) async fn list_native_sessions(
         self: &Arc<Self>,
     ) -> Result<Vec<NativeSession>, ChatError> {
+        let chat = Arc::clone(self);
+        tokio::spawn(async move { chat.load_native_sessions().await })
+            .await
+            .unwrap_or(Err(ChatError::NotDelivered))
+    }
+
+    async fn load_native_sessions(self: &Arc<Self>) -> Result<Vec<NativeSession>, ChatError> {
         let request_id = format!("list-sessions:{}", pu_core::id::session_id());
         let (generation, loading) = {
             let mut inner = self.inner.lock().await;

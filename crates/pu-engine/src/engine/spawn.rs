@@ -1452,7 +1452,17 @@ impl Engine {
         {
             tracing::warn!(agent_id, error = %e, "native binding could not be persisted");
         }
-        self.notify_status_change(&project_root).await;
+        // Its number may have changed as it was written.
+        let numbered = match numbered {
+            true => self.read_manifest_async(&project_root).await.ok(),
+            false => None,
+        };
+        match numbered {
+            Some(manifest) => {
+                self.publish_name(&project_root, &agent_id, &manifest).await;
+            }
+            None => self.notify_status_change(&project_root).await,
+        }
 
         // Removal (of the project, this worktree or its parent) can now see
         // and stop this agent even while prompt delivery waits.

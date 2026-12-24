@@ -62,6 +62,7 @@ impl Engine {
             return;
         }
         self.wait_for_registry_scan().await;
+        self.restore_machine_home().await;
         let roots = self.agent_storage_roots();
         let renamed = tokio::task::spawn_blocking(move || {
             // First: a start that stops halfway must not make this run again.
@@ -69,23 +70,34 @@ impl Engine {
                 tracing::warn!(%error, "could not record that Point Guard names are replaced");
                 return Vec::new();
             }
-            roots.into_iter().filter(|root| rename(root)).collect()
+            roots
+                .into_iter()
+                .map(|root| {
+                    let renamed = rename(&root);
+                    (root, renamed)
+                })
+                .collect()
         })
         .await
         .unwrap_or_default();
-        for root in renamed {
-            self.notify_status_change(&root).await;
+        for (root, agents) in renamed {
+            let Ok(manifest) = self.read_manifest_async(&root).await else {
+                continue;
+            };
+            for agent in agents {
+                self.publish_name(&root, &agent, &manifest).await;
+            }
         }
     }
 }
 
-/// Whether any agent in `root` took its title.
-fn rename(root: &str) -> bool {
+/// The agents in `root` that took their title.
+fn rename(root: &str) -> Vec<String> {
     let path = Path::new(root);
     let Ok(manifest) = pu_core::manifest::read_manifest(path) else {
-        return false;
+        return Vec::new();
     };
-    let titles: Vec<(String, String)> = manifest
+    let titles: Vec<(String, String, String)> = manifest
         .all_agents()
         .into_iter()
         .filter(|agent| generated(&agent.name))
@@ -97,20 +109,24 @@ fn rename(root: &str) -> bool {
                 .session
                 .title?;
             // Some old titles describe the note sent beside a message.
-            (!title.starts_with("PurePoint sender context")).then(|| (agent.id.clone(), title))
+            (!title.starts_with("PurePoint sender context"))
+                .then(|| (agent.id.clone(), agent.name.clone(), title))
         })
         .collect();
     if titles.is_empty() {
-        return false;
+        return Vec::new();
     }
-    let mut changed = false;
+    let mut renamed = Vec::new();
     let written = pu_core::manifest::update_manifest(path, |mut manifest| {
-        for (id, title) in &titles {
+        for (id, name, title) in &titles {
+            // Renamed meanwhile, it keeps that name, whatever it is.
             if let Some(agent) = manifest.find_agent_mut(id)
-                && generated(&agent.name)
+                && agent.name == *name
             {
                 agent.naming = Some(Naming::Draft);
-                changed |= agent.name_from_title(title);
+                if agent.name_from_title(title) {
+                    renamed.push(id.clone());
+                }
                 agent.naming = None;
             }
         }
@@ -118,7 +134,7 @@ fn rename(root: &str) -> bool {
     });
     if let Err(error) = written {
         tracing::warn!(root, %error, "could not replace Point Guard names");
-        return false;
+        return Vec::new();
     }
-    changed
+    renamed
 }

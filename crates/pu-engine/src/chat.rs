@@ -6648,6 +6648,25 @@ done
         )
     }
 
+    #[tokio::test]
+    async fn given_a_session_list_nobody_waits_for_any_more_should_let_the_chat_send_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // Slow to start, as a cold agent is
+        let launch = fake_launch(dir.path(), &format!("sleep 1\n{GOOSE}"));
+        let chat = stored_chat(dir.path(), &launch, None);
+
+        let listed =
+            tokio::time::timeout(Duration::from_millis(100), chat.list_native_sessions()).await;
+        assert!(listed.is_err(), "{listed:?}");
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while let Err(error) = chat.send("hello").await {
+            assert!(Instant::now() < deadline, "still refused: {error}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        chat.stop().await;
+    }
+
     async fn snapshot_when(chat: &Arc<ChatSession>, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {

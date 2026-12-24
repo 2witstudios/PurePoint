@@ -167,6 +167,17 @@ async fn given_terminals_should_number_them_and_name_a_command_after_its_program
 
     assert_eq!(f.named(&first), ("Terminal".into(), None));
     assert_eq!(f.named(&second), ("Terminal 2".into(), None));
+    let note = Path::new(&f.root).join(format!(".pu/agent-context/{second}.md"));
+    assert!(
+        std::fs::read_to_string(note)
+            .unwrap()
+            .contains("Terminal 2")
+    );
+    f.rename(&second, "Logs").await;
+    let sessions = f.engine.sessions.lock().await;
+    assert_eq!(sessions[&second].name, "Logs");
+    drop(sessions);
+    f.rename(&second, "Terminal 2").await;
     assert_eq!(f.named(&command), ("sleep".into(), None));
     f.engine
         .handle_request(Request::Kill {
@@ -390,6 +401,12 @@ async fn given_point_guard_names_should_replace_them_once_where_a_title_was_save
 
     // then
     assert_eq!(f.named(&titled), ("Login redirect loop".into(), None));
+    let note = Path::new(&f.root).join(format!(".pu/agent-context/{titled}.md"));
+    assert!(
+        std::fs::read_to_string(note)
+            .unwrap()
+            .contains("Login redirect loop")
+    );
     assert_eq!(f.named(&untitled), ("Magic Johnson".into(), None));
     assert_eq!(f.named(&other), ("Penny Lane".into(), None));
 
