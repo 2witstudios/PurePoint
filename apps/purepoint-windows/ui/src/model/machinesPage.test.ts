@@ -195,7 +195,7 @@ describe("a device's access", () => {
     expect(held([grant(['fs_read', 'diff'], { to: 'm-studio' })])).toBe(
       'phone still has custom access (read files and changes) on studio.',
     );
-    expect(held([grant(['unknown_op'])])).toBe('phone still has custom access on every machine.');
+    expect(held([grant(['read'])])).toBe('phone still has custom access on every machine.');
     expect(held([])).toBe('phone has no access now.');
   });
 

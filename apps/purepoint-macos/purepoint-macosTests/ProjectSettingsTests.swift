@@ -120,6 +120,25 @@ struct ProjectSettingsTests {
         #expect(app.toast != nil)
     }
 
+    @Test func givenTheHubsRefusalShouldPutTheOrderBackAndNameTheHubAndWhatIsMissing() async throws {
+        MeshNames.register("studio", memberId: "m-reorder-hub")
+        for (code, op, said) in [
+            ("not_granted", "projects", "Not allowed on studio. projects needs a grant from an admin. Ask an admin."),
+            ("PEER_VERSION", "mesh_project_settings_update",
+             "studio runs an older PurePoint. studio needs a newer PurePoint to work with this machine."),
+        ] {
+            let app = AppState(service: DaemonWorkspaceService(), startProject: { _ in }, followsLocalDaemon: false)
+            app.applyMeshFrame(try frame(
+                #"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"project_settings":\#(Self.document)}"#))
+            app.meshAdminSendForTesting = { _ in
+                Data(#"{"type":"error","code":"\#(code)","message":"internal words","detail":{"op":"\#(op)","member_id":"m-reorder-hub"}}"#.utf8)
+            }
+            app.updateProjectSettings(.order(["p-a"]))
+            try await until { app.projectSettings.order == ["p-b", "p-a"] }
+            #expect(app.toast?.text == said)
+        }
+    }
+
     private func until(_ done: () -> Bool) async throws {
         for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(10)) }
         #expect(done())

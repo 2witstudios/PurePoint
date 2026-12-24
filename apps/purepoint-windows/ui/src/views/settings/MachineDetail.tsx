@@ -21,7 +21,9 @@ import {
   PRESETS,
   PRESET_NAMES,
   type StatusTone,
+  adminsNote,
   capabilities,
+  deviceAccess,
   dialledAddresses,
   isOlderVersion,
   machineHelp,
@@ -631,7 +633,7 @@ export function ThisPcDetail({
           <Fact label="Name">{roster.meshName}</Fact>
           <Fact
             label="Admins"
-            note={PAGE_WORDS.adminsText}
+            note={adminsNote(admin, deviceAccess(roster.grants, roster.thisMember, nowSeconds))}
             action={
               admin ? undefined : (
                 <button type="button" className="settings-button" onClick={onBecomeAdmin}>

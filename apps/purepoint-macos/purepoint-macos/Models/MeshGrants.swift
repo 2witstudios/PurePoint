@@ -158,6 +158,34 @@ nonisolated enum MeshGrants {
         "delete_worktree", "delete_worktree_local", "attach_file", "mirror_push",
     ]
 
+    // MARK: - What a grant really allows
+
+    /// What holding an operation allows besides (pu_core `mesh::policy::IMPLIED`).
+    static let implied: [String: [String]] = [
+        "projects": ["mesh_project_settings_update"],
+        "spawn": ["get_config", "list_agent_defs"],
+        "conversation_get": ["agent_triggers_get"],
+        "conversation_submit": [
+            "list_templates", "get_template", "agent_trigger_add", "agent_trigger_add_preset",
+            "agent_trigger_update", "agent_trigger_set", "agent_trigger_remove", "agent_trigger_report",
+            "agent_pr_offer_dismiss", "agent_pr_subscribe", "list_trigger_presets", "get_trigger_preset",
+            "commit_checks_get",
+        ],
+        "conversation_action": ["conversation_review_sources"],
+    ]
+
+    /// Every operation a grant can name: the ones listed here are in no preset, group or `implied`.
+    static let operations: Set<String> = Set(Preset.manage.ops + groupOps + implied.values.joined()).union([
+        "answer_workspace", "evaluate_gate", "get_agent_def", "get_swarm_def", "list_swarm_defs",
+        "mesh_join_announce", "mesh_project_settings_get", "mesh_project_settings_push", "run_swarm",
+        "workspace",
+    ])
+
+    /// What `ops` really allow: what each implies too, and none this version doesn't know.
+    static func allowed(_ ops: some Sequence<String>) -> Set<String> {
+        Set(ops.filter(operations.contains).flatMap { [$0] + (implied[$0] ?? []) })
+    }
+
     // MARK: - Grants (MeshGrant, the policy's grants)
 
     /// One signed grant: `from` (a member, `*computers` or `*devices`) may call `ops` on `to`.
@@ -189,6 +217,9 @@ nonisolated enum MeshGrants {
             projects = try c.decodeIfPresent([String].self, forKey: .projects)
             expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt)
         }
+
+        /// Its ops less those that allow nothing: a group op in a grant limited to projects.
+        var effectiveOps: [String] { projects == nil ? ops : ops.filter { !groupOps.contains($0) } }
 
         /// Every field, null ones included, as `pu mesh grant` sends it.
         func encode(to encoder: Encoder) throws {
@@ -258,12 +289,11 @@ nonisolated enum MeshGrants {
     }
 
     private static func label(_ grant: Grant) -> String {
-        let ops = Set(grant.ops)
-        for preset in Preset.allCases.reversed() {
-            let full = Set(preset.ops)
-            if ops == full || (grant.projects != nil && ops == full.subtracting(groupOps)) { return preset.title }
+        let held = allowed(grant.effectiveOps)
+        let preset = Preset.allCases.first { preset in
+            held == allowed(Grant(from: "", to: "", ops: preset.ops, projects: grant.projects).effectiveOps)
         }
-        return grant.ops.joined(separator: ", ")
+        return preset?.title ?? grant.ops.joined(separator: ", ")
     }
 
     // MARK: - Words (the fixture's `texts`)

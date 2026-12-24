@@ -101,6 +101,8 @@ nonisolated enum MachinesPage {
         static let hubLinked = "<this> is connected to it"
         static let hubNotLinked = "<this> isn't connected to it"
         static let adminsText = "Admins approve what joins, and change or remove it."
+        static let adminsHere =
+            "<this> already has full access. An admin can also add and remove devices, and change access."
         static let recoveryKeyText = "The key you saved when you made the mesh"
         static let recoveryKeyNote =
             "It makes any machine in the mesh an admin, and removing an admin takes it. PurePoint doesn't keep it, so it can't be shown again."
@@ -326,46 +328,51 @@ nonisolated enum MachinesPage {
 
     struct Access: Equatable, Sendable {
         var level: Level = .none
-        /// Every op some machine allows it.
+        /// Every op its grants name on some machine, for Customize… to keep: ones another implies too.
         var ops: Set<String> = []
         /// `everyMachine`, or the machines it may use.
         var targets: [String] = []
     }
 
-    /// What `member` may do now, from the policy's grants: expired and redundant ones left out.
+    /// What `member` can really do now, by all its grants together: its own, and every device's (every
+    /// machine's, for a machine). Ended ones and ones that add nothing are left out.
     static func access(_ grants: [MeshGrants.Grant], member: String, now: Date) -> Access {
         struct Live {
             let to: String
-            let ops: Set<String>
+            let ops: [String]
             let limited: Bool
         }
         let seconds = Int64(now.timeIntervalSince1970)
+        let everyone = member.hasPrefix("m-") ? everyMachine : everyDevice
         let live = grants
-            .filter { $0.from == member || $0.from == everyDevice }
+            .filter { $0.from == member || $0.from == everyone }
             .filter { ($0.expiresAt ?? .max) > seconds }
-            .map {
-                Live(to: $0.to, ops: Set($0.ops), limited: $0.projects != nil || $0.expiresAt != nil)
-            }
-            .filter { !$0.ops.isEmpty }
-        // One that another covers entirely (View beside Control) changes nothing.
-        let kept = live.enumerated().filter { index, grant in
-            !live.enumerated().contains { at, other in
-                guard at != index, !other.limited, other.to == everyMachine || other.to == grant.to,
-                    grant.ops.isSubset(of: other.ops)
-                else { return false }
-                let equal = !grant.limited && other.to == grant.to && other.ops == grant.ops
-                return !equal || at < index
-            }
-        }.map(\.element)
+            .map { Live(to: $0.to, ops: $0.effectiveOps, limited: $0.projects != nil || $0.expiresAt != nil) }
+        /// What the grants with no limit allow on `to`, those on every machine included.
+        func allowed(on to: String) -> Set<String> {
+            MeshGrants.allowed(live.filter { !$0.limited && ($0.to == to || $0.to == everyMachine) }.flatMap(\.ops))
+        }
+        let everywhere = allowed(on: everyMachine)
+        let kept = live.filter { grant in
+            if grant.limited { return !MeshGrants.allowed(grant.ops).isSubset(of: allowed(on: grant.to)) }
+            return grant.to == everyMachine ? !everywhere.isEmpty : !allowed(on: grant.to).isSubset(of: everywhere)
+        }
         guard let first = kept.first else { return Access() }
-        let uniform = kept.allSatisfy { !$0.limited && $0.ops == first.ops }
-        let preset = MeshGrants.Preset.allCases.first { Set($0.ops) == first.ops }
+        let same = allowed(on: first.to)
+        let uniform = kept.allSatisfy { !$0.limited && allowed(on: $0.to) == same }
+        let preset = MeshGrants.Preset.allCases.first { MeshGrants.allowed($0.ops) == same }
         var targets: [String] = []
         for grant in kept where !targets.contains(grant.to) { targets.append(grant.to) }
         return Access(
             level: uniform ? preset.map(Level.preset) ?? .custom : .custom,
-            ops: kept.reduce(into: []) { $0.formUnion($1.ops) },
+            ops: Set(live.flatMap(\.ops)),
             targets: targets.contains(everyMachine) ? [everyMachine] : targets)
+    }
+
+    /// What an admin is for, beside Make this Mac an admin… where it isn't one (`access`: its own).
+    static func adminsNote(isAdmin: Bool, access: Access) -> String {
+        let full = access.level == .preset(.manage) && access.targets.contains(everyMachine)
+        return !isAdmin && full ? Words.text(Words.adminsHere) : Words.adminsText
     }
 
     /// The list's line under a device's name: "Can control · active now".

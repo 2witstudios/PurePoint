@@ -100,6 +100,71 @@ export const MESH_GROUP_OPS: readonly string[] = [
   'wake',
 ];
 
+/** What holding an operation allows besides (pu_core `mesh::policy::IMPLIED`). */
+export const MESH_IMPLIED: Readonly<Record<string, readonly string[]>> = {
+  projects: ['mesh_project_settings_update'],
+  spawn: ['get_config', 'list_agent_defs'],
+  conversation_get: ['agent_triggers_get'],
+  conversation_submit: [
+    'list_templates',
+    'get_template',
+    'agent_trigger_add',
+    'agent_trigger_add_preset',
+    'agent_trigger_update',
+    'agent_trigger_set',
+    'agent_trigger_remove',
+    'agent_trigger_report',
+    'agent_pr_offer_dismiss',
+    'agent_pr_subscribe',
+    'list_trigger_presets',
+    'get_trigger_preset',
+    'commit_checks_get',
+  ],
+  conversation_action: ['conversation_review_sources'],
+};
+
+/** Every operation a grant can name: these are in no preset, group or `MESH_IMPLIED`. */
+export const MESH_OPERATIONS: ReadonlySet<string> = new Set([
+  ...MESH_PRESETS.manage,
+  ...MESH_GROUP_OPS,
+  ...Object.values(MESH_IMPLIED).flat(),
+  'answer_workspace',
+  'evaluate_gate',
+  'get_agent_def',
+  'get_swarm_def',
+  'list_swarm_defs',
+  'mesh_join_announce',
+  'mesh_project_settings_get',
+  'mesh_project_settings_push',
+  'run_swarm',
+  'workspace',
+]);
+
+/** What `ops` really allow: what each implies too, and none this version doesn't know. */
+export function meshAllowed(ops: readonly string[]): ReadonlySet<string> {
+  return new Set(
+    ops.filter((op) => MESH_OPERATIONS.has(op)).flatMap((op) => [op, ...(MESH_IMPLIED[op] ?? [])]),
+  );
+}
+
+/** Whether `ops` hold everything in `others`. */
+export function holdsOps(ops: ReadonlySet<string>, others: ReadonlySet<string>): boolean {
+  return [...others].every((op) => ops.has(op));
+}
+
+/** Whether two sets hold the same operations. */
+export function sameOps(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  return a.size === b.size && holdsOps(a, b);
+}
+
+/** A grant's ops less those that allow nothing: a group op in a grant limited to projects. */
+export function grantOps(
+  ops: readonly string[],
+  projects: readonly string[] | null | undefined,
+): readonly string[] {
+  return projects == null ? ops : ops.filter((op) => !MESH_GROUP_OPS.includes(op));
+}
+
 const PRESET_TITLES: Readonly<Record<MeshPreset, string>> = {
   view: 'View',
   control: 'Control',
@@ -254,19 +319,12 @@ export interface MeshPolicyGrant {
 }
 
 function grantLabel(grant: MeshPolicyGrant): string {
-  const ops = new Set(grant.ops);
-  const same = (expected: readonly string[]) =>
-    expected.length === ops.size && expected.every((op) => ops.has(op));
-  for (const preset of ['manage', 'control', 'view'] as const) {
-    const full = MESH_PRESETS[preset];
-    if (
-      same(full) ||
-      ((grant.projects ?? null) !== null && same(full.filter((op) => !MESH_GROUP_OPS.includes(op))))
-    ) {
-      return PRESET_TITLES[preset];
-    }
-  }
-  return grant.ops.join(', ');
+  const allowed = (ops: readonly string[]) => meshAllowed(grantOps(ops, grant.projects));
+  const held = allowed(grant.ops);
+  const preset = (['manage', 'control', 'view'] as const).find((name) =>
+    sameOps(held, allowed(MESH_PRESETS[name])),
+  );
+  return preset === undefined ? grant.ops.join(', ') : PRESET_TITLES[preset];
 }
 
 /** The grants whose `from` is `member`, in policy order. */

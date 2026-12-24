@@ -35,8 +35,14 @@ struct MachinesPageFixtureTests {
             }
         }
         struct Device: Decodable {
-            struct Expect: Decodable { let level: String; let targets: [String]; let line: String }
+            struct Expect: Decodable {
+                let level: String
+                let targets: [String]
+                let line: String
+                let keeps: [String]?
+            }
             let name: String
+            let member: String?
             let grants: [Grant]
             let active: Bool
             let expect: Expect
@@ -96,7 +102,7 @@ struct MachinesPageFixtureTests {
         #expect(!fixture.devices.isEmpty)
         for test in fixture.devices {
             let access = MachinesPage.access(
-                test.grants.map(\.grant), member: "d-phone", now: Date(timeIntervalSince1970: fixture.now))
+                test.grants.map(\.grant), member: test.member ?? "d-phone", now: Date(timeIntervalSince1970: fixture.now))
             let level = switch access.level {
             case .none: "none"
             case .preset(let preset): preset.rawValue
@@ -104,8 +110,20 @@ struct MachinesPageFixtureTests {
             }
             #expect(level == test.expect.level, "\(test.name)")
             #expect(access.targets == test.expect.targets, "\(test.name)")
+            #expect(access.ops.isSuperset(of: test.expect.keeps ?? []), "\(test.name)")
             #expect(MachinesPage.line(access, active: test.active) == test.expect.line, "\(test.name)")
         }
+    }
+
+    @Test func givenAMachineThatIsNoAdminShouldSayWhatItHasAndWhatAnAdminCanDoBesides() {
+        func note(_ preset: MeshGrants.Preset, isAdmin: Bool = false) -> String {
+            let grants = [MeshGrants.Grant(from: "*computers", to: "*computers", ops: preset.ops)]
+            return MachinesPage.adminsNote(
+                isAdmin: isAdmin, access: MachinesPage.access(grants, member: "m-this", now: Date()))
+        }
+        #expect(note(.manage).hasPrefix(MachinesPage.thisMachine + " already has full access."))
+        #expect(note(.control) == MachinesPage.Words.adminsText)
+        #expect(note(.manage, isAdmin: true) == MachinesPage.Words.adminsText)
     }
 
     @Test func givenEachPresetShouldListWhatItAllowsLikeWindows() throws {
@@ -212,6 +230,7 @@ struct MachinesPageFixtureTests {
             "hubLinked": Words.hubLinked,
             "hubNotLinked": Words.hubNotLinked,
             "adminsText": Words.adminsText,
+            "adminsHere": Words.adminsHere,
             "recoveryKeyText": Words.recoveryKeyText,
             "recoveryKeyNote": Words.recoveryKeyNote,
             "leaveNote": Words.leaveNote,

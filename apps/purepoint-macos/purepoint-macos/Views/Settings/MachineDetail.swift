@@ -222,7 +222,7 @@ struct ThisMachineDetail: View {
     private var meshCard: some View {
         SettingsCard(title: "Your mesh") {
             if let name = roster.meshName, !name.isEmpty { SettingsCardRow(name: "Name", value: name) }
-            SettingsCardRow(name: "Admins", value: admins, detail: Words.adminsText) {
+            SettingsCardRow(name: "Admins", value: admins, detail: adminsNote) {
                 if !roster.isAdmin {
                     Button(Words.text(Words.adminOpen)) { page.sheet = .becomeAdmin }.buttonStyle(SettingsButtonStyle())
                 }
@@ -235,6 +235,12 @@ struct ThisMachineDetail: View {
                     .accessibilityIdentifier("machines-leave")
             }
         }
+    }
+
+    private var adminsNote: String {
+        MachinesPage.adminsNote(
+            isAdmin: roster.isAdmin,
+            access: MachinesPage.access(roster.grants, member: roster.thisMember ?? "", now: Date()))
     }
 
     private var admins: String {

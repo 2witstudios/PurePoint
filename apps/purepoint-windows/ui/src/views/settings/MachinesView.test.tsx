@@ -821,6 +821,25 @@ describe('this PC', () => {
     });
   });
 
+  it('given it is not an admin, should say what it has and what an admin can do besides', async () => {
+    const everyone = (ops: readonly string[]): MeshPolicyGrant[] => [
+      { from: '*computers', to: '*computers', ops, projects: null, expires_at: null },
+    ];
+    const full = 'This PC already has full access.';
+    for (const [admin, ops, shown] of [
+      [false, MESH_PRESETS.manage, true],
+      [false, MESH_PRESETS.view, false],
+      [true, MESH_PRESETS.manage, false],
+    ] as const) {
+      const mesh = meshFollower(rosterReply({ admin, grants: everyone(ops) }));
+      renderPage({ mesh: mesh.follower });
+      const detail = await screen.findByTestId('machines-this-pc');
+      if (shown) expect(detail).toHaveTextContent(full);
+      else expect(detail).not.toHaveTextContent(full);
+      cleanup();
+    }
+  });
+
   it('given it is not an admin, should become one with the recovery key', async () => {
     const mesh = meshFollower(rosterReply({ admin: false }));
     renderPage({ mesh: mesh.follower });

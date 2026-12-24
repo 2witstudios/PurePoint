@@ -1131,3 +1131,58 @@ fn given_a_device_client_id_should_always_scope_it_to_the_device() {
         Some("tab-1")
     );
 }
+
+/// A change of the mesh's project settings comes with `projects`, so its
+/// refusal names that, and a local deny of either means no grant helps.
+#[test]
+fn given_a_refused_project_settings_change_should_name_projects() {
+    let change = request(json!({"type": "mesh_project_settings_update",
+        "change": {"kind": "order", "order": []}}));
+    assert!(ask(&["projects"], &change).is_ok());
+    assert_eq!(ask(&["machine_home"], &change), Err(Denied::NotGranted));
+    let mut grants = granted(&[]);
+    let refusal = |grants: &Grants| peer().refusal(&change, Some(grants), ProjectScope::None);
+    assert_eq!(refusal(&grants), ("projects".to_string(), true));
+    for op in ["projects", "mesh_project_settings_update"] {
+        grants.local.deny = vec![pu_core::mesh::policy::Deny {
+            from: None,
+            ops: Some(vec![op.into()]),
+            projects: None,
+        }];
+        assert_eq!(refusal(&grants), ("projects".to_string(), false), "{op}");
+    }
+    // Whatever the reason: only a machine from before names the request.
+    let unreadable = peer().refusal(&change, None, ProjectScope::None);
+    assert_eq!(unreadable, ("projects".to_string(), false));
+    grants.now = i64::MAX;
+    assert_eq!(refusal(&grants), ("projects".to_string(), false));
+}
+
+/// The apps tell a real operation from one they don't know by the shared
+/// fixture's `operations` (docs/reference/fixtures/mesh-grants): every one a
+/// grant can name, and what a held one implies.
+#[test]
+fn given_the_grants_fixture_should_list_every_grantable_operation_and_what_each_implies() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docs/reference/fixtures/mesh-grants/grants.json"
+    ))
+    .unwrap();
+    let mut ops: BTreeSet<String> = super::PEER_OPERATIONS
+        .iter()
+        // Granted as `mesh_join`; their own names allow nothing.
+        .filter(|name| !["MeshJoinClaim", "MeshJoinDeliver"].contains(name))
+        .map(|name| super::snake(name))
+        .filter(|op| super::is_grantable(op))
+        .collect();
+    ops.extend(
+        pu_core::mesh::policy::GROUP_OPS
+            .iter()
+            .map(|op| op.to_string()),
+    );
+    assert_eq!(fixture["operations"], json!(ops));
+    let implied: serde_json::Map<_, _> = pu_core::mesh::policy::IMPLIED
+        .iter()
+        .map(|(action, ops)| (action.to_string(), json!(ops)))
+        .collect();
+    assert_eq!(fixture["implied"], json!(implied));
+}

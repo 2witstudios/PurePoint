@@ -465,12 +465,17 @@ async fn run_with(engine: Weak<Engine>, catch_up_limit: Duration) {
             .may_stop_waiting(&strong)
             .then(|| waiting.unwrap_or_else(tokio::time::Instant::now));
         let left = waiting.map(|since| catch_up_limit.saturating_sub(since.elapsed()));
-        if left == Some(Duration::ZERO) || strong.mesh_spread().caught_up(&strong) {
-            strong.upgrade_v017_grants().await;
-        }
-        let wait = match left {
-            Some(left) if !left.is_zero() => Some(wait.map_or(left, |wait| wait.min(left))),
-            _ => wait,
+        let due = left == Some(Duration::ZERO) || strong.mesh_spread().caught_up(&strong);
+        // A failure (a full disk) is tried again: with every machine
+        // current, nothing else might end the wait below.
+        let again = if due && !strong.upgrade_v017_grants().await {
+            Some(catch_up_limit)
+        } else {
+            left.filter(|left| !left.is_zero())
+        };
+        let wait = match again {
+            Some(again) => Some(wait.map_or(again, |wait| wait.min(again))),
+            None => wait,
         };
         drop(strong);
         let woken = tokio::select! {

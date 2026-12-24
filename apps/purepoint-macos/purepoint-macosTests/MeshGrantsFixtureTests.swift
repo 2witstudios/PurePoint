@@ -25,6 +25,8 @@ struct MeshGrantsFixtureTests {
         let presets = try #require(fixture["presets"] as? [String: [String]])
         #expect(presets == Dictionary(uniqueKeysWithValues: MeshGrants.Preset.allCases.map { ($0.rawValue, $0.ops) }))
         #expect(fixture["groupOps"] as? [String] == MeshGrants.groupOps)
+        #expect(fixture["implied"] as? [String: [String]] == MeshGrants.implied)
+        #expect(fixture["operations"] as? [String] == MeshGrants.operations.sorted())
         let actions = try #require(fixture["actions"] as? [[String: String]])
         #expect(actions.map { $0["id"] } == MeshGrants.Action.allCases.map(\.rawValue))
         for action in MeshGrants.Action.allCases {
