@@ -676,17 +676,34 @@ impl Engine {
         .unwrap_or_else(|_| crate::win_env::daemon_env())
     }
 
+    /// Asks `shell` for the environment a login gives, in a session of its own:
+    /// an interactive shell that finds the daemon's terminal, but not itself in
+    /// the foreground of it, stops its whole process group, the daemon too.
+    #[cfg(unix)]
+    fn login_env_command(shell: &str) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(shell);
+        command
+            .args(["-li", "-c", "env -0"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        // SAFETY: setsid(2) is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                nix::unistd::setsid()
+                    .map(drop)
+                    .map_err(std::io::Error::from)
+            });
+        }
+        command
+    }
+
     #[cfg(unix)]
     async fn resolve_login_env() -> Vec<(String, String)> {
         let shell = crate::os::login_shell();
         // Every spawn and resume waits on this one probe (it fills a OnceCell),
         // so a login shell that hangs on a prompt must not hang them all.
-        let probe = tokio::process::Command::new(&shell)
-            .args(["-li", "-c", "env -0"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output();
+        let probe = Self::login_env_command(&shell).output();
         match tokio::time::timeout(LOGIN_SHELL_TIMEOUT, probe).await {
             Ok(Ok(output)) if output.status.success() => output
                 .stdout
@@ -2195,6 +2212,30 @@ mod tests {
     use pu_core::canon::CanonicalPath;
     use pu_core::protocol::{Request, Response};
     use tempfile::TempDir;
+
+    /// Sharing the daemon's group and terminal, an interactive shell would stop
+    /// a daemon started in the background of one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_the_login_shell_is_asked_for_its_environment_should_run_apart_from_the_daemon() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let shell = tmp.path().join("shell");
+        std::fs::write(&shell, "#!/bin/sh\necho $$ $(ps -o pgid= -o tty= -p $$)\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let output = Engine::login_env_command(shell.to_str().unwrap())
+            .output()
+            .await
+            .unwrap();
+
+        let said = String::from_utf8(output.stdout).unwrap();
+        let [pid, group, terminal] = said.split_whitespace().collect::<Vec<_>>()[..] else {
+            panic!("{said:?}");
+        };
+        assert_eq!(pid, group);
+        assert!(terminal.starts_with('?'), "{said}");
+    }
 
     #[tokio::test]
     async fn given_initialized_project_should_expose_it_in_global_health() {
