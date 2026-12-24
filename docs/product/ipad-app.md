@@ -9,7 +9,7 @@ The iPad app is the macOS app minus the local machine. It is the desktop app as 
 - sidebar outline, pane grid and tabs;
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and the menu bar;
-- the Agents & skills page, without its Skills section;
+- the Agents & skills page, for one machine at a time;
 - Settings.
 
 Every project lives on a machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). The iPad reaches it through its mesh (IPAD-018). When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
