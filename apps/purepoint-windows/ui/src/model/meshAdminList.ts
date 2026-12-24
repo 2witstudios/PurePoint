@@ -8,6 +8,11 @@ export interface MeshAdminEntry {
   readonly founding: boolean;
   /** The founding admin that added it; null for a founding one. It may have left the mesh since. */
   readonly addedBy: string | null;
+  /**
+   * It is an admin only on the other side of a conflict that the recovery key settles, by this name
+   * there: this machine's roster may not have it. Null for an admin in force here.
+   */
+  readonly rivalName: string | null;
 }
 
 /** A wire list of admins; an entry that can't be read is skipped. */
@@ -15,13 +20,14 @@ export function adminsFrom(value: unknown): MeshAdminEntry[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry: unknown) => {
     if (typeof entry !== 'object' || entry === null) return [];
-    const { member_id, founding, added_by } = entry as Record<string, unknown>;
+    const { member_id, founding, added_by, rival_name } = entry as Record<string, unknown>;
     if (typeof member_id !== 'string') return [];
     return [
       {
         memberId: member_id,
         founding: founding === true,
         addedBy: typeof added_by === 'string' ? added_by : null,
+        rivalName: typeof rival_name === 'string' ? rival_name : null,
       },
     ];
   });

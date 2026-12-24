@@ -131,7 +131,7 @@ export function addAdminRefusal(
   return adminRefusal(refusal, name, roster, member);
 }
 
-/** The join went through and the admin step didn't: an `admin_error`, which names no machines. */
+/** The join went through and the admin step didn't: the approval's `admin_error`. */
 export function joinedWithoutAdmin(
   refusal: DaemonRefusal,
   name: string,
@@ -139,7 +139,7 @@ export function joinedWithoutAdmin(
 ): string {
   let line = refusalMessage(refusal, name, roster);
   if (refusal.code === 'OP_CONFLICT') line = PAGE_WORDS.adminOvertaken;
-  // With none named, the table's row would say "every machine"; the daemon's words say more.
+  // The table's row would say "every machine"; the daemon's sentence names the ones it means.
   else if (MACHINE_CODES.includes(refusal.code)) line = refusal.message;
   return pageWords(PAGE_WORDS.adminApproveFailed, {
     name,
@@ -157,21 +157,33 @@ export interface AdminChoice {
   readonly how: string;
 }
 
+/** The admins to ask about as a recovery key dialog opens, both sides' in a conflict it settles. */
+export function adminsForKey(roster: MeshRoster | null): readonly MeshAdminEntry[] {
+  return [...(roster?.admins ?? []), ...(roster?.rivalAdmins ?? [])];
+}
+
 /** Every admin the key's use must name: all but this machine and the one it removes. */
 export function adminChoices(
   admins: readonly MeshAdminEntry[],
   roster: MeshRoster | null,
   removed: string | null,
 ): AdminChoice[] {
+  // This machine's roster may lack an admin only the other side has: it goes by its name there.
+  const named = (id: string) => {
+    const rival = admins.find(({ memberId }) => memberId === id)?.rivalName;
+    return id !== roster?.thisMember && rosterName(roster, id) === null && rival != null
+      ? rival
+      : nameOf(roster, id);
+  };
   return admins
     .filter(({ memberId }) => memberId !== roster?.thisMember && memberId !== removed)
     .map(({ memberId, addedBy }) => ({
       id: memberId,
-      name: nameOf(roster, memberId),
+      name: named(memberId),
       how:
         addedBy === null
           ? PAGE_WORDS.keepFounding
-          : pageWords(PAGE_WORDS.keepAdded, { admin: nameOf(roster, addedBy) }),
+          : pageWords(PAGE_WORDS.keepAdded, { admin: named(addedBy) }),
     }));
 }
 

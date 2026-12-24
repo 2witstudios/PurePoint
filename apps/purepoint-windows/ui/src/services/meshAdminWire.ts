@@ -1,6 +1,6 @@
 // What the daemon half (#738) adds to the protocol for admins, until its generated types are here:
 // delete this file then and use those (`Request`, `Response`, `MeshSummary`, `MeshAdmin`,
-// `MeshMemberState`, `PendingMember`, `MeshFrame`). The fields follow the plan's section 9.
+// `MeshAdminError`, `MeshPolicyConflict`, `MeshMemberState`, `PendingMember`, `MeshFrame`). The fields follow the plan's section 9.
 
 export type MeshAdminWireRequest =
   | { type: 'mesh_add_admin'; member: string; anyway?: boolean }
@@ -16,15 +16,21 @@ export type MeshAdminWireRequest =
       drop?: string[];
     };
 
-/** `mesh_policy_result` after an approval whose admin step failed. */
+/** `mesh_policy_result` after an approval whose admin step failed, as `mesh_add_admin` would say it. */
 export interface MeshApprovedWire {
-  readonly admin_error?: { readonly code: string; readonly message: string };
+  readonly admin_error?: {
+    readonly code: string;
+    readonly message: string;
+    readonly detail?: unknown;
+  };
 }
 
 /** `mesh_status`: who is an admin, and what this machine can do. */
 export interface MeshStatusAdminsWire {
   readonly admins?: unknown;
   readonly mesh?: { readonly founding?: unknown; readonly root_key?: unknown } | null;
+  /** With `recovery`, the admins only the other side has. */
+  readonly policy_conflict?: { readonly admins?: unknown };
 }
 
 /** On a member's state and on a waiting join. */

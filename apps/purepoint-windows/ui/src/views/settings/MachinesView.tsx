@@ -43,6 +43,7 @@ import {
   adminChoices,
   adminEntry,
   adminRefusal,
+  adminsForKey,
   foundingNames,
   hasAddedAdmins,
   joinedWithoutAdmin,
@@ -370,7 +371,7 @@ export function MachinesView({
               admins: foundingNames(roster) || 'an admin machine',
             })}
             confirm={sheet.settle ? PAGE_WORDS.settleConfirm : PAGE_WORDS.adminConfirm}
-            admins={adminChoices(roster?.admins ?? [], roster, null)}
+            admins={adminChoices(adminsForKey(roster), roster, null)}
             onSubmit={async (recoveryKey, others) => {
               const done = pageWords(sheet.settle ? PAGE_WORDS.settleDone : PAGE_WORDS.adminDone);
               const refusal = await mesh.adminRequests([
