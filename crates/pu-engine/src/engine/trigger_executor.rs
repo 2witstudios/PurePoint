@@ -350,8 +350,15 @@ impl Engine {
         let timeout = timeout_secs.map_or(CHECK_TIMEOUT, Duration::from_secs);
         let worktree = (cwd != Path::new(&chat.project_root)).then_some(cwd.as_path());
         let env = self.check_env(worktree).await;
+        let owner = Some(chat.agent_id.as_str());
+        let started = self.checks.start(owner, &command, &cwd, &env, &[]);
+        // Looked at again once it is listed: a chat that stops from here on
+        // finds the check and kills it.
+        if !self.is_still_due(chat, &agent, view).await {
+            return Step::Again;
+        }
         let result = {
-            let check = crate::gate::run_check(&command, &cwd, timeout, &env);
+            let check = async { started?.finish(timeout).await };
             tokio::pin!(check);
             loop {
                 tokio::select! {
@@ -366,6 +373,10 @@ impl Engine {
                 }
             }
         };
+        // Nobody decided anything: the chat goes on when it is next woken.
+        if self.chat_shutdown.load(Ordering::Acquire) || matches!(&result, Ok(run) if run.stopped) {
+            return Step::Wait;
+        }
         if !self.is_still_due(chat, &agent, view).await {
             return Step::Again;
         }

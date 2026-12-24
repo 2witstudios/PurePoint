@@ -4084,9 +4084,11 @@ impl ChatSession {
                     }
                     if matches!(
                         &event,
-                        Event::TurnEnded { .. }
+                        Event::TurnStarted { .. }
+                            | Event::TurnEnded { .. }
                             | Event::Delivery { .. }
                             | Event::Request { .. }
+                            | Event::Queued { .. }
                             | Event::Unqueued { .. }
                     ) && inner.process.as_ref().is_none_or(|p| !p.background)
                     {

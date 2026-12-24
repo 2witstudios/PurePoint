@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::push::events::Kind;
 
+mod checks;
+
 /// Answers any number of prompts. `HOLD` waits for the file `release`, `BOOM`
 /// fails, `ASK` asks for permission first. Every prompt is counted in `prompts`.
 const AGENT: &str = r#"
