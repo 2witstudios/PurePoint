@@ -46,20 +46,13 @@ enum WorkspaceSidebarPalette {
     }
 }
 
-/// Colors for one agent signal: the row dot and the pill beside the name.
-struct SignalStyle {
-    let dot: Color
-    let pillText: Color
-    static func of(_ label: String) -> SignalStyle {
-        let color: Color
-        switch label {
-        case "Permission", "Question", "Dialog", "Working": color = Theme.accent
-        case "Finished", "Running": color = WorkspaceSidebarPalette.success
-        case "Error": color = WorkspaceSidebarPalette.error
-        default:
-            return SignalStyle(dot: WorkspaceSidebarPalette.icon, pillText: WorkspaceSidebarPalette.secondaryText)
-        }
-        return SignalStyle(dot: color, pillText: color)
+/// The color of a sidebar status label's icon.
+private func statusColor(_ label: String) -> Color {
+    switch label {
+    case "Permission", "Question", "Dialog", "Working": Theme.accent
+    case "Finished", "Running": WorkspaceSidebarPalette.success
+    case "Error": WorkspaceSidebarPalette.error
+    default: WorkspaceSidebarPalette.icon
     }
 }
 
@@ -67,10 +60,11 @@ extension ControlledAgent {
     var phaseLabel: String? { phase?.replacingOccurrences(of: "_", with: " ") }
     var shortIdleLabel: String? { idleSeconds == nil ? nil : idleLabel }
     func tone(available: Bool) -> Color {
-        SignalStyle.of(sidebarStatus(available: available).label).dot
+        statusColor(sidebarStatus(available: available).label)
     }
 }
 
+/// An agent's state as one icon; the phone has no room for the word, which VoiceOver reads.
 private struct WorkspaceAgentStatus: View {
     let agent: ControlledAgent
     let available: Bool
@@ -78,8 +72,9 @@ private struct WorkspaceAgentStatus: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let status = agent.sidebarStatus(available: available, now: context.date).label
-            let color = SignalStyle.of(status).dot
+            let state = agent.sidebarStatus(available: available, now: context.date)
+            let status = state.label
+            let color = statusColor(status)
             Group {
                 switch status {
                 case "Working":
@@ -88,22 +83,26 @@ private struct WorkspaceAgentStatus: View {
                             .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                             .rotationEffect(.degrees(reduceMotion ? 0 : frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.1) * 360 / 1.1))
                     }
-                    .frame(width: 9, height: 9)
+                    .frame(width: 10, height: 10)
+                case "Question", "Dialog": glyph("questionmark", color: color)
+                case "Permission": glyph("exclamationmark", color: color)
                 case "Finished": glyph("checkmark", color: color)
                 case "Error": glyph("xmark", color: color)
                 case "Idle": glyph("circle", color: color)
                 case "Suspended": glyph("pause.fill", color: color)
                 case "Stopped": glyph("square", color: color)
+                case "Unavailable": glyph("wifi.slash", color: color)
                 default: StatusDot(color: color)
                 }
             }
-            .frame(width: 7)
+            .frame(width: 14)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Agent state: \(state.accessibilityDescription)")
         }
-        .accessibilityHidden(true)
     }
 
     private func glyph(_ symbol: String, color: Color) -> some View {
-        Image(systemName: symbol).font(.system(size: 8, weight: .medium)).foregroundStyle(color)
+        Image(systemName: symbol).font(.system(size: 11, weight: .bold)).foregroundStyle(color)
     }
 }
 
@@ -162,25 +161,6 @@ struct LogoRing: View {
             .overlay(Circle().stroke(Color.white.opacity(0.09), lineWidth: 1))
             .background(Circle().fill(Theme.ground.opacity(0.9)).padding(-size * 0.08))
             .accessibilityHidden(true)
-    }
-}
-
-struct AgentStatePill: View {
-    let agent: ControlledAgent
-    let available: Bool
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let state = agent.signalPresentation(available: available, now: context.date)
-            if state.label != AgentSignalPresentation.unknown.label {
-                let style = SignalStyle.of(state.label)
-                Text(state.label)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(style.pillText)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityLabel("Agent state: \(state.accessibilityDescription)")
-            }
-        }
     }
 }
 
@@ -1215,11 +1195,6 @@ struct HomeView: View {
                 WorkspaceAgentStatus(agent: row.statusAgent(available: available), available: available)
                 Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
                 WorkspaceCounts(panes: row.panes, tabs: row.tabs)
-                if available {
-                    AgentStatePill(agent: row.statusAgent(available: available), available: available)
-                } else {
-                    Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
-                }
                 Spacer()
                 if let location { computerIcon(location) }
             }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
@@ -1820,9 +1795,8 @@ struct AgentScreen: View {
         if let context = model.destinationContext {
             VStack(spacing: 1) {
                 HStack(spacing: 6) {
-                    StatusDot(color: model.agent?.tone(available: model.connected) ?? Color(hex: 0x6A6A72))
+                    if let agent = model.agent { WorkspaceAgentStatus(agent: agent, available: model.connected) }
                     Text(context.agentName).font(.headline).lineLimit(1)
-                    if let agent = model.agent { AgentStatePill(agent: agent, available: model.connected) }
                 }
                 Text([context.machineName, context.projectLabel, context.worktreeLabel == "Project root" ? "root" : context.worktreeLabel].joined(separator: " · "))
                     .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
