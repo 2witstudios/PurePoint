@@ -585,13 +585,7 @@ async fn given_requests_about_triggers_should_edit_the_list_and_say_what_is_wron
     assert_eq!((summary.on, summary.paused), (1, 0));
     assert_eq!(summary.revision, updated.revision);
 
-    let mut later = send("x", "every");
-    later["event"] = json!("review");
     for (request, expected) in [
-        (
-            json!({"type": "agent_trigger_add", "triggers": [later]}),
-            "EVENT_UNAVAILABLE",
-        ),
         (
             json!({"type": "agent_trigger_add", "triggers": [limited(send("x", "once"), 3)]}),
             "INVALID_TRIGGER",
@@ -616,6 +610,20 @@ async fn given_requests_about_triggers_should_edit_the_list_and_say_what_is_wron
         );
     }
     assert_eq!(chat.list().await, updated);
+
+    // Pull request events are taken, before the chat has a pull request.
+    let mut review = send("x", "every");
+    review["event"] = json!("review");
+    let added = triggers(
+        chat.ask(json!({"type": "agent_trigger_add", "triggers": [review]}))
+            .await,
+    );
+    assert_eq!(added.triggers.len(), updated.triggers.len() + 1);
+    assert_eq!(
+        serde_json::to_value(&added.triggers.last().unwrap().spec).unwrap(),
+        review
+    );
+    assert_eq!((added.pull_request, added.offer_pr_events), (None, false));
 }
 
 #[tokio::test]

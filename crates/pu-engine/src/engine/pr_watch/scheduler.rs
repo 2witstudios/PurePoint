@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::PrReading;
 use super::evaluate::{self, Occurrence, WatchState, evaluate};
 use super::gh::{GhError, PrRef};
-use super::policy::{CommentStreak, NextRead, Pause, ReadHealth};
+use super::policy::{CommentStreak, NextRead, Pause, READ_INTERVAL, ReadHealth};
 
 /// A chat linked to a pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,11 @@ pub(crate) struct StoredWatch {
 }
 
 impl StoredWatch {
+    /// It saw the pull request merged or closed: nothing more is read.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.state.as_ref().is_some_and(WatchState::closed)
+    }
+
     /// Stop counting `chats` as up to date, so each gets the current state
     /// when it follows again. Whether anything changed.
     fn forget(&mut self, chats: &[&str]) -> bool {
@@ -78,18 +83,16 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
-    /// A chat's branch was linked to the open pull request `pr`. A watch that
-    /// saw it merged or closed (it was reopened) starts afresh.
-    pub(crate) fn link(&mut self, host: &impl Host, pr: &PrRef) {
-        let closed = host
-            .load(pr)
-            .and_then(|watch| watch.state)
-            .is_some_and(|state| state.closed());
-        if closed {
-            host.save(pr, &StoredWatch::default());
+    /// A chat's branch was linked to the open pull request `pr`: a watch
+    /// that saw it merged or closed (it was reopened) starts afresh. Answers
+    /// the stored watch to keep.
+    pub(crate) fn link(&mut self, pr: &PrRef, watch: Option<StoredWatch>) -> Option<StoredWatch> {
+        if watch.as_ref().is_some_and(StoredWatch::is_closed) {
             self.due.remove(pr);
             self.health.remove(pr);
+            return None;
         }
+        watch
     }
 
     /// Read every pull request that is due and wanted, and deliver what
@@ -121,7 +124,7 @@ impl Scheduler {
                 continue;
             }
             let mut stored = host.load(pr).unwrap_or_default();
-            if stored.state.as_ref().is_some_and(WatchState::closed) {
+            if stored.is_closed() {
                 continue;
             }
             let result = host.read(&chats[0].root, pr).await;
@@ -130,7 +133,9 @@ impl Scheduler {
                     self.due.insert(pr.clone(), now + wait);
                 }
                 NextRead::Pause(pause) => {
-                    self.due.remove(pr);
+                    // Paused chats stop wanting reads; one still waiting on an
+                    // offer is read again after the usual interval.
+                    self.due.insert(pr.clone(), now + READ_INTERVAL);
                     for chat in chats {
                         host.pause(&chat.agent_id, pause.clone()).await;
                     }

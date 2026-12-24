@@ -4,8 +4,8 @@ use std::path::Path;
 
 use pu_core::protocol::{AgentTriggers, Request, Response, TriggerReport, TriggerSwitch};
 use pu_core::types::{
-    AgentEntry, AgentLocation, MessageDraft, StoredTrigger, TriggerDraft, TriggerEvent,
-    TriggerMessage, TriggerSpec,
+    AgentEntry, AgentLocation, MessageDraft, StoredTrigger, TriggerDraft, TriggerMessage,
+    TriggerSpec,
 };
 use pu_core::{template, trigger_preset};
 
@@ -40,8 +40,8 @@ fn listed(agent: &AgentEntry) -> Response {
     Response::AgentTriggers(AgentTriggers {
         agent_id: agent.id.clone(),
         revision: agent.trigger_revision,
-        pull_request: None,
-        offer_pr_events: false,
+        pull_request: agent.pull_request.as_ref().map(|pr| pr.link.clone()),
+        offer_pr_events: agent.offers_pr_events(),
         triggers: triggers.map(|stored| stored.trigger.clone()).collect(),
     })
 }
@@ -51,12 +51,6 @@ fn resolve(project_root: &Path, draft: TriggerDraft) -> Result<TriggerSpec, Refu
     let spec = draft.try_map(|message| message_text(project_root, message))?;
     spec.validate()
         .map_err(|error| refuse("INVALID_TRIGGER", error.to_string()))?;
-    if spec.event != TriggerEvent::TurnFinished {
-        return Err(refuse(
-            "EVENT_UNAVAILABLE",
-            "pull request events are not available yet",
-        ));
-    }
     Ok(spec)
 }
 
@@ -188,12 +182,15 @@ impl Engine {
                 })
                 .await
             }
-            // There are no pull request events to offer yet.
             Request::AgentPrOfferDismiss {
                 project_root,
                 agent_id,
                 ..
-            } => Ok(listed(&self.chat_entry(&project_root, &agent_id).await?)),
+            } => {
+                self.chat_entry(&project_root, &agent_id).await?;
+                self.close_pr_offer(&project_root, &agent_id).await;
+                Ok(listed(&self.chat_entry(&project_root, &agent_id).await?))
+            }
             _ => unreachable!("dispatch sends only trigger requests here"),
         }
     }

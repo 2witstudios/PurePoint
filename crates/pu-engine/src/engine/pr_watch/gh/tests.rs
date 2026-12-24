@@ -60,6 +60,17 @@ fn has(args: &[String], needle: &str) -> bool {
     args.iter().any(|a| a.contains(needle))
 }
 
+fn found(number: u64) -> Found {
+    Found {
+        pr: PrRef {
+            repo: "o/r".into(),
+            number,
+        },
+        url: format!("https://github.com/o/r/pull/{number}"),
+        title: format!("T{number}"),
+    }
+}
+
 fn cwd() -> PathBuf {
     PathBuf::from(".")
 }
@@ -80,10 +91,10 @@ fn repository(push: Option<&'static str>) -> Fake {
         "gh" if args[0] == "repo" => ok(json!({"nameWithOwner": "o/r"})),
         "gh" if has(args, "head=feature") => {
             ok(json!({"data": {"repository": {"pullRequests": {"nodes": [
-                {"number": 9, "headRepository": {"nameWithOwner": "someone/r"}},
-                {"number": 8, "headRepository": null},
-                {"number": 7, "headRepository": {"nameWithOwner": "Me/R"}},
-                {"number": 6, "headRepository": {"nameWithOwner": "o/r"}},
+                {"number": 9, "url": "https://github.com/o/r/pull/9", "title": "T9", "headRepository": {"nameWithOwner": "someone/r"}},
+                {"number": 8, "url": "https://github.com/o/r/pull/8", "title": "T8", "headRepository": null},
+                {"number": 7, "url": "https://github.com/o/r/pull/7", "title": "T7", "headRepository": {"nameWithOwner": "Me/R"}},
+                {"number": 6, "url": "https://github.com/o/r/pull/6", "title": "T6", "headRepository": {"nameWithOwner": "o/r"}},
             ]}}}}))
         }
         "gh" if has(args, "head=") => {
@@ -96,37 +107,19 @@ fn repository(push: Option<&'static str>) -> Fake {
 #[tokio::test]
 async fn given_a_branch_pushed_to_a_fork_should_find_the_pull_request_from_that_fork() {
     let fake = repository(Some("my/fork/feature"));
-    assert_eq!(
-        find(&fake, &cwd(), "local-name").await,
-        Ok(Some(PrRef {
-            repo: "o/r".into(),
-            number: 7
-        }))
-    );
+    assert_eq!(find(&fake, &cwd(), "local-name").await, Ok(Some(found(7))));
 }
 
 #[tokio::test]
 async fn given_a_branch_pushed_to_the_base_should_skip_same_named_fork_branches() {
     let fake = repository(Some("origin/feature"));
-    assert_eq!(
-        find(&fake, &cwd(), "feature").await,
-        Ok(Some(PrRef {
-            repo: "o/r".into(),
-            number: 6
-        }))
-    );
+    assert_eq!(find(&fake, &cwd(), "feature").await, Ok(Some(found(6))));
 }
 
 #[tokio::test]
 async fn given_no_push_destination_should_look_for_the_branch_in_the_base_repository() {
     let fake = repository(None);
-    assert_eq!(
-        find(&fake, &cwd(), "feature").await,
-        Ok(Some(PrRef {
-            repo: "o/r".into(),
-            number: 6
-        }))
-    );
+    assert_eq!(find(&fake, &cwd(), "feature").await, Ok(Some(found(6))));
     assert_eq!(find(&fake, &cwd(), "other").await, Ok(None));
 }
 

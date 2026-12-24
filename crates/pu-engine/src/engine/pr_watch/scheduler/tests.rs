@@ -397,8 +397,22 @@ async fn given_a_reopened_pull_request_linked_again_should_watch_it_afresh() {
     host.answer(1, Ok(failing(1)));
     scheduler.tick(&host, start + READ_INTERVAL).await;
     assert_eq!(host.reads(), [1]);
-    scheduler.link(&host, &pr(1));
+    let kept = scheduler.link(&pr(1), host.load(&pr(1)));
+    assert_eq!(kept, None);
+    host.stored.lock().unwrap().remove(&pr(1));
     scheduler.tick(&host, start + READ_INTERVAL).await;
     assert_eq!(host.reads(), [1]);
     assert_eq!(host.published(), [wake("a", &["checks_failed:lint:abc"])]);
+}
+
+#[tokio::test]
+async fn given_an_open_watch_linked_again_should_keep_it() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    scheduler.tick(&host, Instant::now()).await;
+    let watch = host.load(&pr(1));
+    assert!(watch.is_some());
+    assert_eq!(scheduler.link(&pr(1), watch.clone()), watch);
 }

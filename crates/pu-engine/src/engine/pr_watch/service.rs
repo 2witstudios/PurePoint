@@ -1,0 +1,481 @@
+//! The pull request watch in the daemon: finds a chat's pull request when a
+//! turn ends in a worktree whose branch has none linked, keeps the link on
+//! the chat, and runs the scheduler against the engine.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use pu_core::types::{
+    AgentEntry, ChatPullRequest, Manifest, PauseReason, PullRequestLink, PullRequestState,
+    TriggerEvent,
+};
+use serde::{Deserialize, Serialize};
+
+use super::PrReading;
+use super::PrState;
+use super::evaluate::Occurrence;
+use super::gh::{self, Found, GhError, PrRef, Programs, Runner};
+use super::policy::Pause;
+use super::scheduler::{Follower, Host, Scheduler, StoredWatch};
+use crate::engine::Engine;
+use crate::engine::trigger_state;
+
+/// How often the watch looks at its projects. Reads happen only when due.
+const TICK: Duration = Duration::from_secs(15);
+/// Each project's watches, under its `.pu/`.
+const WATCH_FILE: &str = "pr-watches.json";
+
+/// The last ended turn of a live chat: the moment to look for a new pull
+/// request.
+pub(crate) trait Turns: Send + Sync {
+    fn ended(&self, agent_id: &str) -> impl Future<Output = Option<String>> + Send;
+}
+
+struct LiveTurns<'a>(&'a Engine);
+
+impl Turns for LiveTurns<'_> {
+    async fn ended(&self, agent_id: &str) -> Option<String> {
+        let turn = self
+            .0
+            .live_chat(agent_id)?
+            .trigger_view()
+            .await
+            .ended_turn();
+        (!turn.is_empty()).then_some(turn)
+    }
+}
+
+/// A project's watches and the turns already looked at, persisted.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct WatchFile {
+    #[serde(default)]
+    watches: BTreeMap<String, StoredWatch>,
+    /// Per chat, the last turn a look was made for: one look per turn.
+    #[serde(default)]
+    looked: BTreeMap<String, String>,
+}
+
+fn watch_key(pr: &PrRef) -> String {
+    format!("{}#{}", pr.repo, pr.number)
+}
+
+fn watch_path(root: &str) -> std::path::PathBuf {
+    pu_core::paths::pu_dir(Path::new(root)).join(WATCH_FILE)
+}
+
+impl WatchFile {
+    async fn load(root: &str) -> Self {
+        let path = watch_path(root);
+        let text = tokio::fs::read_to_string(&path).await;
+        match text {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
+                tracing::warn!(path = %path.display(), %error, "pull request watches unreadable; starting over");
+                Self::default()
+            }),
+            Err(_) => Self::default(),
+        }
+    }
+
+    async fn save(&self, root: &str) {
+        let path = watch_path(root);
+        let bytes = serde_json::to_vec(self).expect("watches serialize");
+        let written = tokio::task::spawn_blocking(move || {
+            pu_core::private_fs::write_private_file(&path, &bytes)
+        })
+        .await;
+        if !matches!(written, Ok(Ok(()))) {
+            tracing::warn!(root, "pull request watches could not be saved");
+        }
+    }
+
+    /// Keep only what a chat in `manifest` still links or is.
+    fn prune(&mut self, manifest: &Manifest) {
+        let chats = chats(manifest);
+        let linked: Vec<String> = chats
+            .iter()
+            .filter_map(|(_, agent)| agent.pull_request.as_ref())
+            .map(|pr| watch_key(&pr_ref(pr)))
+            .collect();
+        self.watches.retain(|key, _| linked.contains(key));
+        self.looked
+            .retain(|id, _| chats.iter().any(|(_, agent)| &agent.id == id));
+    }
+}
+
+fn pr_ref(pr: &ChatPullRequest) -> PrRef {
+    PrRef {
+        repo: pr.repo.clone(),
+        number: pr.link.number,
+    }
+}
+
+/// Every chat in a worktree, with that worktree's branch.
+fn chats(manifest: &Manifest) -> Vec<(&str, &AgentEntry)> {
+    let worktrees = manifest.worktrees.values();
+    worktrees
+        .flat_map(|wt| {
+            wt.agents
+                .values()
+                .map(move |agent| (wt.branch.as_str(), agent))
+        })
+        .filter(|(_, agent)| agent.mode.is_chat())
+        .collect()
+}
+
+/// Linked to an open pull request of `branch`.
+fn linked(agent: &AgentEntry, branch: &str) -> bool {
+    agent
+        .pull_request
+        .as_ref()
+        .is_some_and(|pr| pr.link.state == PullRequestState::Open && pr.branch == branch)
+}
+
+/// Has a pull request trigger switched on and not paused.
+fn follows_now(agent: &AgentEntry) -> bool {
+    let mut triggers = agent.triggers.iter();
+    triggers.any(|stored| stored.trigger.is_on() && stored.trigger.spec.event.is_pull_request())
+}
+
+fn followers(manifest: &Manifest, root: &str) -> Vec<Follower> {
+    chats(manifest)
+        .into_iter()
+        .filter(|(branch, agent)| linked(agent, branch))
+        .map(|(_, agent)| Follower {
+            agent_id: agent.id.clone(),
+            pr: pr_ref(agent.pull_request.as_ref().expect("linked")),
+            root: root.into(),
+            active: !agent.suspended && (follows_now(agent) || agent.offers_pr_events()),
+        })
+        .collect()
+}
+
+fn reason(pause: Pause) -> (PauseReason, Option<String>) {
+    match pause {
+        Pause::GithubFailures(detail) => (PauseReason::GithubFailures, Some(detail)),
+        Pause::GithubUnavailable => (PauseReason::GithubUnavailable, None),
+        Pause::CommentLimit => (PauseReason::CommentLimit, None),
+    }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// The scheduler's view of one project.
+struct ProjectHost<'a, R: Runner> {
+    engine: &'a Engine,
+    root: &'a str,
+    runner: &'a R,
+    bots: Vec<String>,
+    file: Mutex<WatchFile>,
+    followers: Vec<Follower>,
+}
+
+impl<R: Runner> Host for ProjectHost<'_, R> {
+    fn followers(&self) -> Vec<Follower> {
+        self.followers.clone()
+    }
+
+    async fn read(&self, root: &Path, pr: &PrRef) -> Result<PrReading, GhError> {
+        gh::read(self.runner, root, pr, &self.bots).await
+    }
+
+    async fn observed(&self, pr: &PrRef, reading: &PrReading) {
+        let link = PullRequestLink {
+            number: reading.number,
+            url: reading.url.clone(),
+            title: reading.title.clone(),
+            state: match reading.state {
+                PrState::Open => PullRequestState::Open,
+                PrState::Merged => PullRequestState::Merged,
+                PrState::Closed => PullRequestState::Closed,
+            },
+        };
+        for follower in self.followers.iter().filter(|f| &f.pr == pr) {
+            let link = link.clone();
+            self.engine
+                .change_pull_request(self.root, &follower.agent_id, move |current| {
+                    let current = current.as_mut()?;
+                    (current.link != link).then(|| current.link = link)
+                })
+                .await;
+        }
+    }
+
+    async fn publish(&self, agent_id: &str, occurrences: Vec<Occurrence>) {
+        for occurrence in occurrences {
+            let published = self
+                .engine
+                .publish_trigger_event(self.root, agent_id, occurrence.into())
+                .await;
+            if let Err(error) = published {
+                tracing::warn!(agent = agent_id, %error, "pull request event not recorded");
+            }
+        }
+    }
+
+    async fn pause(&self, agent_id: &str, pause: Pause) {
+        let (reason, detail) = reason(pause);
+        let changed = self
+            .engine
+            .change_triggers(self.root, agent_id, move |agent| {
+                let at_ms = now_ms();
+                for stored in &mut agent.triggers {
+                    let event = stored.trigger.spec.event;
+                    let applies = match reason {
+                        PauseReason::CommentLimit => event == TriggerEvent::Review,
+                        _ => event.is_pull_request(),
+                    };
+                    if applies && stored.trigger.is_on() {
+                        trigger_state::pause(stored, reason, detail.clone(), at_ms);
+                    }
+                }
+            })
+            .await;
+        if let Err(error) = changed {
+            tracing::warn!(agent = agent_id, %error, "pull request triggers could not pause");
+        }
+    }
+
+    fn load(&self, pr: &PrRef) -> Option<StoredWatch> {
+        let file = self.file.lock().expect("watch file");
+        file.watches.get(&watch_key(pr)).cloned()
+    }
+
+    fn save(&self, pr: &PrRef, watch: &StoredWatch) {
+        let mut file = self.file.lock().expect("watch file");
+        file.watches.insert(watch_key(pr), watch.clone());
+    }
+}
+
+impl Engine {
+    /// Watch the pull requests of every registered project's chats, until
+    /// the engine goes.
+    pub fn start_pr_watch(self: &Arc<Self>) {
+        let engine = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut schedulers: BTreeMap<String, Scheduler> = BTreeMap::new();
+            let mut ticks = tokio::time::interval(TICK);
+            loop {
+                ticks.tick().await;
+                let Some(engine) = engine.upgrade() else {
+                    break;
+                };
+                let roots = engine.registered_projects();
+                schedulers.retain(|root, _| roots.contains(root));
+                for root in roots {
+                    let scheduler = schedulers.entry(root.clone()).or_default();
+                    engine
+                        .watch_project(
+                            &root,
+                            scheduler,
+                            &Programs,
+                            &LiveTurns(&engine),
+                            Instant::now(),
+                        )
+                        .await;
+                }
+            }
+        });
+    }
+
+    /// One round for one project: look for new pull requests, then read
+    /// those that are due.
+    pub(super) async fn watch_project(
+        &self,
+        root: &str,
+        scheduler: &mut Scheduler,
+        runner: &impl Runner,
+        turns: &impl Turns,
+        now: Instant,
+    ) {
+        let Ok(manifest) = self.read_manifest_async(root).await else {
+            return;
+        };
+        let mut file = WatchFile::load(root).await;
+        let before = serde_json::to_value(&file).ok();
+        for (worktree, branch, chats) in self.to_look(&manifest, &mut file, turns).await {
+            self.look(
+                root, &worktree, &branch, &chats, scheduler, runner, &mut file,
+            )
+            .await;
+        }
+        self.close_answered_offers(root, &manifest).await;
+        let Ok(manifest) = self.read_manifest_async(root).await else {
+            return;
+        };
+        file.prune(&manifest);
+        let host = ProjectHost {
+            engine: self,
+            root,
+            runner,
+            bots: review_bots().await,
+            file: Mutex::new(file),
+            followers: followers(&manifest, root),
+        };
+        scheduler.tick(&host, now).await;
+        let file = host.file.into_inner().expect("watch file");
+        if serde_json::to_value(&file).ok() != before {
+            file.save(root).await;
+        }
+    }
+
+    /// The worktrees to look in now: a chat there with no open pull request
+    /// of its branch ended a turn not looked at yet.
+    async fn to_look(
+        &self,
+        manifest: &Manifest,
+        file: &mut WatchFile,
+        turns: &impl Turns,
+    ) -> Vec<(String, String, Vec<String>)> {
+        let mut looks = Vec::new();
+        for wt in manifest.worktrees.values() {
+            let unlinked: Vec<&AgentEntry> = wt
+                .agents
+                .values()
+                .filter(|agent| agent.mode.is_chat() && !linked(agent, &wt.branch))
+                .collect();
+            let mut fresh = false;
+            for agent in &unlinked {
+                let Some(turn) = turns.ended(&agent.id).await else {
+                    continue;
+                };
+                if file.looked.get(&agent.id) != Some(&turn) {
+                    file.looked.insert(agent.id.clone(), turn);
+                    fresh = true;
+                }
+            }
+            if fresh {
+                let ids = unlinked.iter().map(|agent| agent.id.clone()).collect();
+                looks.push((wt.path.clone(), wt.branch.clone(), ids));
+            }
+        }
+        looks
+    }
+
+    /// Find the branch's open pull request and link it to `chats`.
+    #[allow(clippy::too_many_arguments)]
+    async fn look(
+        &self,
+        root: &str,
+        worktree: &str,
+        branch: &str,
+        chats: &[String],
+        scheduler: &mut Scheduler,
+        runner: &impl Runner,
+        file: &mut WatchFile,
+    ) {
+        let found = match gh::find(runner, Path::new(worktree), branch).await {
+            Ok(Some(found)) => found,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::debug!(worktree, ?error, "no pull request look");
+                return;
+            }
+        };
+        let key = watch_key(&found.pr);
+        if let Some(kept) = scheduler.link(&found.pr, file.watches.remove(&key)) {
+            file.watches.insert(key, kept);
+        }
+        for id in chats {
+            self.link_chat(root, id, branch, &found).await;
+        }
+    }
+
+    async fn link_chat(&self, root: &str, agent_id: &str, branch: &str, found: &Found) {
+        let Found { pr, url, title } = found.clone();
+        let branch = branch.to_owned();
+        self.change_pull_request_of(root, agent_id, move |agent| {
+            // Answered for this very pull request (it was reopened): stays so.
+            let answered = agent.pull_request.as_ref().is_some_and(|old| {
+                old.repo == pr.repo && old.link.number == pr.number && old.offer_closed
+            });
+            agent.pull_request = Some(ChatPullRequest {
+                repo: pr.repo,
+                branch,
+                link: PullRequestLink {
+                    number: pr.number,
+                    url,
+                    title,
+                    state: PullRequestState::Open,
+                },
+                offer_closed: answered || agent.follows_pull_request(),
+            });
+            Some(())
+        })
+        .await;
+    }
+
+    /// A chat that follows its pull request has had its offer: once per
+    /// pull request, even if it stops following.
+    async fn close_answered_offers(&self, root: &str, manifest: &Manifest) {
+        let answered = chats(manifest).into_iter().filter(|(_, agent)| {
+            agent.follows_pull_request()
+                && agent
+                    .pull_request
+                    .as_ref()
+                    .is_some_and(|pr| !pr.offer_closed)
+        });
+        let ids: Vec<String> = answered.map(|(_, agent)| agent.id.clone()).collect();
+        for id in ids {
+            self.close_pr_offer(root, &id).await;
+        }
+    }
+
+    /// The person dismissed the offer, or answered it: it isn't made again
+    /// for this pull request.
+    pub(in crate::engine) async fn close_pr_offer(&self, root: &str, agent_id: &str) {
+        self.change_pull_request(root, agent_id, |current| {
+            let current = current.as_mut().filter(|pr| !pr.offer_closed)?;
+            current.offer_closed = true;
+            Some(())
+        })
+        .await;
+    }
+
+    /// Change a chat's pull request; `change` answers `Some` when it changed
+    /// something, which then counts as a change to its triggers list.
+    async fn change_pull_request(
+        &self,
+        root: &str,
+        agent_id: &str,
+        change: impl FnOnce(&mut Option<ChatPullRequest>) -> Option<()> + Send + 'static,
+    ) {
+        self.change_pull_request_of(root, agent_id, move |agent| change(&mut agent.pull_request))
+            .await;
+    }
+
+    async fn change_pull_request_of(
+        &self,
+        root: &str,
+        agent_id: &str,
+        change: impl FnOnce(&mut AgentEntry) -> Option<()> + Send + 'static,
+    ) {
+        let changed = self
+            .change_triggers(root, agent_id, move |agent| {
+                if change(agent).is_some() {
+                    agent.trigger_revision += 1;
+                }
+            })
+            .await;
+        if let Err(error) = changed {
+            tracing::warn!(agent = agent_id, %error, "pull request link could not be saved");
+        }
+    }
+}
+
+/// The owner's allowed review bots, from `~/.pu/agent-settings.yaml`.
+async fn review_bots() -> Vec<String> {
+    tokio::task::spawn_blocking(pu_core::config::load_global_agent_settings)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|settings| settings.review_bots)
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests;

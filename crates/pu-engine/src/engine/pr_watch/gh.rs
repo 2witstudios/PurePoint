@@ -106,7 +106,7 @@ pub(crate) struct PrRef {
 
 const FIND_QUERY: &str = "query($owner:String!,$name:String!,$head:String!){repository(owner:$owner,name:$name){\
 pullRequests(headRefName:$head,states:OPEN,first:20,orderBy:{field:CREATED_AT,direction:DESC}){\
-nodes{number headRepository{nameWithOwner}}}}}";
+nodes{number url title headRepository{nameWithOwner}}}}}";
 
 const READ_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){viewer{login}\
 repository(owner:$owner,name:$name){collaborators(first:100){edges{permission node{login}}}\
@@ -119,13 +119,21 @@ reviews(last:50){nodes{id state body url createdAt submittedAt author{login}}} \
 reviewThreads(last:50){nodes{path comments(last:20){nodes{id body url createdAt author{login} pullRequestReview{id}}}}} \
 comments(last:50){nodes{id body url createdAt author{login}}}}}}";
 
+/// An open pull request found for a branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Found {
+    pub pr: PrRef,
+    pub url: String,
+    pub title: String,
+}
+
 /// The open pull request whose head is `branch` in the repository it is
 /// pushed to (a fork, or the base itself), or none.
 pub(crate) async fn find(
     runner: &impl Runner,
     cwd: &Path,
     branch: &str,
-) -> Result<Option<PrRef>, GhError> {
+) -> Result<Option<Found>, GhError> {
     let base = gh_json(
         runner,
         cwd,
@@ -160,8 +168,16 @@ pub(crate) async fn find(
                 .as_str()
                 .is_some_and(|repo| repo.eq_ignore_ascii_case(&head_repo))
         })
-        .and_then(|node| node["number"].as_u64())
-        .map(|number| PrRef { repo: base, number }))
+        .and_then(|node| {
+            Some(Found {
+                pr: PrRef {
+                    repo: base,
+                    number: node["number"].as_u64()?,
+                },
+                url: node["url"].as_str()?.to_string(),
+                title: node["title"].as_str()?.to_string(),
+            })
+        }))
 }
 
 /// Read one pull request. Authors with write access, or on `allowed_bots`,
