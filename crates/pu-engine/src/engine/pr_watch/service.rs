@@ -280,9 +280,12 @@ impl Engine {
     /// which `git_exec` and agents get too.
     async fn watch_programs(&self) -> Programs {
         let env = self.login_env.get_or_init(Self::resolve_login_env).await;
-        let path = env.iter().find(|(key, _)| key == "PATH");
+        let login = env.iter().find(|(key, _)| key == "PATH");
         Programs {
-            path: path.map(|(_, value)| value.clone()),
+            path: gh_path(
+                std::env::var("PU_PR_WATCH_PATH").ok(),
+                login.map(|(_, value)| value.clone()),
+            ),
         }
     }
 
@@ -532,6 +535,22 @@ async fn to_look(manifest: &Manifest, file: &WatchFile, turns: &impl Turns) -> V
         }
     }
     looks
+}
+
+/// The `PATH` the watch runs `gh` on: the login shell's. A debug build takes
+/// `PU_PR_WATCH_PATH` instead when it is set, so end-to-end tests can put a
+/// stand-in `gh` ahead of a real one; a release build ignores it.
+fn gh_path(asked: Option<String>, login: Option<String>) -> Option<String> {
+    #[cfg(debug_assertions)]
+    if asked.is_some() {
+        return asked;
+    }
+    #[cfg(not(debug_assertions))]
+    if asked.is_some() {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| tracing::warn!("PU_PR_WATCH_PATH is ignored in a release build"));
+    }
+    login
 }
 
 /// The owner's allowed review bots, from `~/.pu/agent-settings.yaml`.

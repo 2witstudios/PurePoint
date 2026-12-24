@@ -605,3 +605,16 @@ async fn given_a_chat_suspended_while_its_pull_request_is_read_should_keep_nothi
     assert_eq!(taken(&stored), ["checks_failed:lint:abc1234"]);
     assert_eq!(stored.waiting.len(), 1);
 }
+
+#[test]
+fn given_pu_pr_watch_path_in_a_debug_build_should_run_gh_on_it_instead_of_the_login_path() {
+    let login = Some("/login/bin".to_owned());
+    assert_eq!(gh_path(None, login.clone()), login);
+    let asked = Some("/stand-in/bin".to_owned());
+    let expected = if cfg!(debug_assertions) {
+        &asked
+    } else {
+        &login
+    };
+    assert_eq!(&gh_path(asked.clone(), login.clone()), expected);
+}
