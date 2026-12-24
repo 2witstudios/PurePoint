@@ -18,10 +18,27 @@ pub(crate) fn status_colored_with_suspended(
     }
     match status {
         AgentStatus::Running => "running".green().to_string(),
-        AgentStatus::Broken => match exit_code {
-            Some(0) => "done".dimmed().to_string(),
-            _ => "broken".red().to_string(),
-        },
+        AgentStatus::Broken => ended_colored(exit_code),
+    }
+}
+
+/// How an agent whose process has ended is shown: `done` when it exited 0,
+/// `failed (exit N)` with another code, and `broken` when it ended with
+/// none (lost with a daemon, or its exit never seen). The daemon reports
+/// all three as `broken` with the exit code beside it.
+pub(crate) fn ended_label(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(0) => "done".into(),
+        Some(code) => format!("failed (exit {code})"),
+        None => "broken".into(),
+    }
+}
+
+pub(crate) fn ended_colored(exit_code: Option<i32>) -> String {
+    let label = ended_label(exit_code);
+    match exit_code {
+        Some(0) => label.dimmed().to_string(),
+        _ => label.red().to_string(),
     }
 }
 

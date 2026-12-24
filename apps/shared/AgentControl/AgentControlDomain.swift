@@ -106,6 +106,8 @@ nonisolated struct ControlledAgent: Codable, Identifiable, Sendable {
     var mode: String? = nil
     /// The folder it works in: its worktree's, or the project's.
     var cwd: String? = nil
+    /// How its process ended, once it has: 0 is done, another code failed, none broken.
+    var exitCode: Int? = nil
     var isChat: Bool { mode == "chat" }
 
     func signalPresentation(available: Bool = true, now: Date = Date()) -> AgentSignalPresentation {
@@ -120,7 +122,7 @@ nonisolated struct ControlledAgent: Codable, Identifiable, Sendable {
         let label: String
         switch (available, state, signal.label, phase) {
         case (false, _, _, _): label = "Unavailable"
-        case (true, "broken", _, _): label = "Error"
+        case (true, "broken", _, _): label = exitCode == 0 ? "Done" : "Error"
         case (_, _, let current, _) where current != AgentSignalPresentation.unknown.label: return signal
         case (_, _, _, "busy"): label = "Working"
         case (_, _, _, "dialog"): label = "Dialog"
@@ -741,6 +743,7 @@ nonisolated struct AgentDestinationContext: Equatable, Sendable {
 nonisolated extension ControlledAgent {
     enum CodingKeys: String, CodingKey {
         case id, name, agentType, state, projectRoot, worktreeId, screenAware, phase, idleSeconds, startedAt, signal, mode, cwd
+        case exitCode
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -757,6 +760,7 @@ nonisolated extension ControlledAgent {
         signal = try? c.decodeIfPresent(AgentSignalSnapshot.self, forKey: .signal)
         mode = try? c.decodeIfPresent(String.self, forKey: .mode)
         cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
+        exitCode = try? c.decodeIfPresent(Int.self, forKey: .exitCode)
     }
 }
 

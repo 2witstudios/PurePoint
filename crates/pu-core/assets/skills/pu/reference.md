@@ -50,7 +50,7 @@ Agents have two observable states:
 | Status | Meaning |
 |---|---|
 | `running` | Process alive — agent is working or awaiting input |
-| `broken` | Process exited or gone — check exit_code for details |
+| `broken` | Process exited or gone. `exit_code` says how: `0` is done (`pu status` shows `done`), another code failed (`failed (exit N)`), none means it ended without one (`broken`: lost with a daemon) |
 
 ## Agent Lifecycle Rules
 

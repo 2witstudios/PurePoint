@@ -748,7 +748,10 @@ impl Engine {
         // Store handle in session map BEFORE writing manifest.
         // ManifestWatcher in Swift fires on manifest write and immediately
         // tries to attach — the session must already be in the map.
+        // What the last process left is read live from this one now.
+        Self::remove_finished_output(Path::new(project_root), &[agent_id.to_owned()]);
         self.watch_natural_exit(project_root, agent_id, handle.pid, handle.exit_rx.clone());
+        self.keep_output_when_finished(project_root, agent_id, &handle);
         self.sessions
             .lock()
             .await
@@ -799,6 +802,7 @@ impl Engine {
             };
         }
 
+        self.record_exit_if_ended(project_root, agent_id).await;
         self.notify_status_change(project_root).await;
 
         Response::ResumeResult {

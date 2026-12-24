@@ -256,6 +256,23 @@ extension SidebarOutlineModelTests {
         #expect(running.description == "new-agent, Running")
     }
 
+    /// An agent whose command exited 0 is done, not broken; one that
+    /// failed says its exit code, and one that ended with none is broken.
+    @Test func givenAnEndedAgentShouldShowDoneForExitZeroAndFailedWithItsCodeOtherwise() {
+        let project = makeProject(root: "/tmp/sample", worktreeCount: 1)
+        let workspace = Workspace.adopting(agentId: "job", container: .worktree("wt-0"))
+        var job = AgentModel(id: "job", name: "job", agentType: "terminal", status: .broken, prompt: "", startedAt: "")
+        for (code, glyph, spoken) in [
+            (0, SidebarGlyph.finished, "Done"), (2, .error, "Failed (exit 2)"), (nil, .error, "Broken"),
+        ] as [(Int?, SidebarGlyph, String)] {
+            job.exitCode = code
+            project.worktrees[0].agents = [job]
+            let row = SidebarRenderState.workspace(workspace, in: project)
+            #expect(row.glyph == glyph)
+            #expect(row.description == "job, \(spoken)")
+        }
+    }
+
     @Test func givenMultiplePanesShouldShowTheHighestPriorityAttentionAndKeepTheFirstNameAndCounts() throws {
         let now = Date()
         let project = makeProject(root: "/tmp/sample", worktreeCount: 1)

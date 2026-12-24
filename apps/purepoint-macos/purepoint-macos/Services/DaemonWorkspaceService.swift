@@ -31,6 +31,7 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
                     placement: report.placement
                 )
                 model.isChat = report.mode == "chat"
+                model.exitCode = report.exitCode
                 return model
             }
             return WorkspaceSnapshot(worktrees: worktreeModels, rootAgents: rootAgents)

@@ -245,27 +245,38 @@ impl Engine {
                 }
             };
         let runtime = match agent_type.as_str() {
-            _ if terminal_command => Runtime::Terminal,
+            kind if super::finished_output::reads_as_terminal(kind, terminal_command) => {
+                // No transcript we can read: what its screen shows, labelled so.
+                Runtime::Terminal
+            }
             "claude" => Runtime::Claude,
             "codex" => Runtime::Codex,
             "opencode" => Runtime::Opencode,
-            "pi" => Runtime::Pi,
-            // No transcript we can read: what its screen shows, labelled so.
-            _ => Runtime::Terminal,
+            // "pi": any other type reads as a terminal, above.
+            _ => Runtime::Pi,
         };
         if runtime == Runtime::Terminal {
             if requested_session.is_some() {
                 return read_error(SourceError::IdentityMismatch);
             }
-            let Some((_, _, pid, started, buffer)) = live else {
-                return Response::Error {
-                    code: "READ_SOURCE_UNAVAILABLE".into(),
-                    message: "terminal capture is unavailable after its process has been reaped"
-                        .into(),
-                    detail: None,
-                };
+            // Live while its session is held; once reaped, or after a restart,
+            // what was kept when its process ended.
+            let (text, generation, pid, started) = match live {
+                Some((_, _, pid, started, buffer)) => {
+                    let (text, generation) = buffer.terminal_snapshot();
+                    (text, generation, pid, started)
+                }
+                None => match Self::finished_output(project_root, agent_id).await {
+                    Some(kept) => (kept.text, kept.generation, kept.pid, kept.started_at),
+                    None => {
+                        return Response::Error {
+                            code: "READ_SOURCE_UNAVAILABLE".into(),
+                            message: "this terminal has no live process and no kept output".into(),
+                            detail: None,
+                        };
+                    }
+                },
             };
-            let (text, generation) = buffer.terminal_snapshot();
             let session = format!("terminal:{pid}:{started}");
             let source = format!("{agent_id}:{session}:{generation}");
             let transcript = Transcript {
@@ -848,5 +859,81 @@ Start-Sleep 60
                 .as_deref(),
             Some("s-1")
         );
+    }
+
+    /// `pu read` of a terminal agent, as text, or its refusal code.
+    async fn read_terminal(engine: &Engine, root: &str, id: &str) -> Result<String, String> {
+        match engine
+            .handle_request(Request::Read {
+                project_root: root.into(),
+                agent_id: id.into(),
+                limit: 200,
+                since: None,
+                session_id: None,
+            })
+            .await
+        {
+            Response::ReadResult(report) => Ok(report
+                .page
+                .records
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")),
+            Response::Error { code, .. } => Err(code),
+            other => panic!("unexpected read answer: {other:?}"),
+        }
+    }
+
+    /// A finished command's output stayed readable only until its
+    /// session handle was reaped. It is kept until the agent is removed,
+    /// across a daemon restart too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_finished_command_should_keep_its_output_readable_until_the_agent_is_removed() {
+        let (engine, id, tmp) =
+            crate::test_helpers::init_and_spawn_command(Some("printf 'kept-%s\\n' output")).await;
+        let root = tmp.path().join("project").to_string_lossy().into_owned();
+        let mut exit = engine.sessions.lock().await[&id].exit_rx.clone();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            exit.wait_for(Option::is_some),
+        )
+        .await
+        .expect("the command ends")
+        .unwrap();
+        let kept = Engine::finished_output_path(std::path::Path::new(&root), &id);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !kept.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the output is kept");
+        pu_core::private_fs::check_private(&kept).unwrap();
+
+        // The reaper takes its session handle.
+        engine.sessions.lock().await.remove(&id);
+        let text = read_terminal(&engine, &root, &id).await.unwrap();
+        assert!(text.contains("kept-output"), "{text}");
+
+        // Another daemon on the same project.
+        let restarted = Engine::new();
+        let text = read_terminal(&restarted, &root, &id).await.unwrap();
+        assert!(text.contains("kept-output"), "{text}");
+
+        // Removed with the agent.
+        assert!(matches!(
+            restarted
+                .handle_request(Request::Kill {
+                    project_root: root.clone(),
+                    target: pu_core::protocol::KillTarget::Agent(id.clone()),
+                    exclude: Vec::new(),
+                })
+                .await,
+            Response::KillResult { .. }
+        ));
+        assert!(!kept.exists());
+        assert!(read_terminal(&restarted, &root, &id).await.is_err());
     }
 }

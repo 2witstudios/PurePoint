@@ -107,7 +107,7 @@ impl Section {
             }
             for worktree in worktrees {
                 for agent in worktree.agents.values() {
-                    totals.record_entry(agent.status, agent.suspended, agent.signal.as_ref());
+                    totals.record_entry(agent);
                 }
             }
         }
@@ -271,7 +271,7 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
                             "{:<14} {:<16} {}",
                             agent.id.dimmed(),
                             agent.name,
-                            inventory_state_colored(agent.state),
+                            inventory_state_colored(agent.state, agent.exit_code),
                         );
                     }
                 }
@@ -303,7 +303,7 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
                 "{:<14} {:<16} {}",
                 agent.id.dimmed(),
                 agent.name,
-                inventory_state_colored(agent.state),
+                inventory_state_colored(agent.state, agent.exit_code),
             );
         }
     }
@@ -312,12 +312,15 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
 
 /// The board's only place the coarse inventory state appears, for sessions
 /// that belong to no project: Home agents and standalone shells.
-fn inventory_state_colored(state: pu_core::protocol::AgentQueryState) -> String {
+fn inventory_state_colored(
+    state: pu_core::protocol::AgentQueryState,
+    exit_code: Option<i32>,
+) -> String {
     use owo_colors::OwoColorize as _;
     match state {
         pu_core::protocol::AgentQueryState::Running => "running".green().to_string(),
         pu_core::protocol::AgentQueryState::Suspended => "suspended".yellow().to_string(),
-        pu_core::protocol::AgentQueryState::Broken => "broken".red().to_string(),
+        pu_core::protocol::AgentQueryState::Broken => output::ended_colored(exit_code),
         pu_core::protocol::AgentQueryState::Unknown => "unknown".dimmed().to_string(),
     }
 }
@@ -330,12 +333,20 @@ struct Totals {
     working: usize,
     waiting: usize,
     suspended: usize,
+    /// Ended: exit 0, another code, and no code (see `output::ended_label`).
+    done: usize,
+    failed: usize,
     broken: usize,
 }
 
 impl Totals {
     fn record_report(&mut self, agent: &AgentStatusReport) {
-        self.record(agent.status, agent.suspended, agent.signal.as_deref());
+        self.record(
+            agent.status,
+            agent.exit_code,
+            agent.suspended,
+            agent.signal.as_deref(),
+        );
     }
 
     /// Unowned agents (Home, standalone shells) report the coarse inventory
@@ -346,28 +357,42 @@ impl Totals {
         match agent.state {
             AgentQueryState::Running => self.running += 1,
             AgentQueryState::Suspended => self.suspended += 1,
-            AgentQueryState::Broken => self.broken += 1,
+            AgentQueryState::Broken => self.ended(agent.exit_code),
             AgentQueryState::Unknown => {}
         }
     }
 
-    fn record_entry(
+    fn record_entry(&mut self, agent: &pu_core::types::AgentEntry) {
+        self.record(
+            agent.status,
+            agent.exit_code,
+            agent.suspended,
+            agent.signal.as_ref(),
+        );
+    }
+
+    fn ended(&mut self, exit_code: Option<i32>) {
+        match exit_code {
+            Some(0) => self.done += 1,
+            Some(_) => self.failed += 1,
+            None => self.broken += 1,
+        }
+    }
+
+    fn record(
         &mut self,
         status: AgentStatus,
+        exit_code: Option<i32>,
         suspended: bool,
         signal: Option<&SignalSnapshot>,
     ) {
-        self.record(status, suspended, signal);
-    }
-
-    fn record(&mut self, status: AgentStatus, suspended: bool, signal: Option<&SignalSnapshot>) {
         self.agents += 1;
         if suspended {
             self.suspended += 1;
             return;
         }
         match status {
-            AgentStatus::Broken => self.broken += 1,
+            AgentStatus::Broken => self.ended(exit_code),
             AgentStatus::Running => {
                 self.running += 1;
                 match signal {
@@ -404,8 +429,14 @@ impl Totals {
         if self.suspended > 0 {
             header.push_str(&format!(" · {} suspended", self.suspended));
         }
-        if self.broken > 0 {
-            header.push_str(&format!(" · {} broken", self.broken));
+        for (count, label) in [
+            (self.done, "done"),
+            (self.failed, "failed"),
+            (self.broken, "broken"),
+        ] {
+            if count > 0 {
+                header.push_str(&format!(" · {count} {label}"));
+            }
         }
         header
     }
@@ -495,5 +526,22 @@ mod tests {
 
         let plain = status_json(&response, None).unwrap();
         assert!(plain.get("project_id").is_none());
+    }
+
+    /// The board's header counted a command that exited 0 as
+    /// broken. Ended agents are counted by how they ended.
+    #[test]
+    fn given_ended_agents_should_count_them_as_done_failed_or_broken() {
+        let mut totals = Totals::default();
+        for code in [Some(0), Some(0), Some(2), None] {
+            totals.record(AgentStatus::Broken, code, false, None);
+        }
+        let header = totals.header(1);
+        assert!(
+            header.ends_with(" · 2 done · 1 failed · 1 broken"),
+            "{header}"
+        );
+        let colored = inventory_state_colored(pu_core::protocol::AgentQueryState::Broken, Some(0));
+        assert!(colored.contains("done"), "{colored}");
     }
 }

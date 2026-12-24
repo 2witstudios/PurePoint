@@ -254,6 +254,25 @@ describe('SidebarOutlineModelTests', () => {
     }
   });
 
+  // An agent whose command exited 0 is done, not broken; one that failed says its
+  // exit code, and one that ended with none is broken.
+  it.each([
+    [0, 'finished', 'Done'],
+    [2, 'error', 'Failed (exit 2)'],
+    [null, 'error', 'Broken'],
+  ] as const)('shows an agent that ended with %s as %s', (exitCode, glyph, spoken) => {
+    const project = makeProject('/tmp/sample');
+    const workspace = adoptingWorkspace('job', worktreeContainer('wt-0'));
+    const state = workspaceRenderState(workspace, {
+      ...project,
+      rootAgents: [{ ...makeAgent('job', 'broken'), exitCode }],
+    });
+    expect(workspacePresentation(state)).toMatchObject({
+      glyph,
+      accessibilityLabel: `job, ${spoken}`,
+    });
+  });
+
   it('keeps the full branch', () => {
     expect(displayBranch('pu/sample')).toBe('sample');
     expect(displayBranch('release/1.4')).toBe('release/1.4');

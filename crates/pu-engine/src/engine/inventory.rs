@@ -1315,8 +1315,26 @@ impl Engine {
                 format!("agent '{id}' exists in multiple projects; specify a project"),
             ));
         }
-        if !report.complete {
-            return Err(Self::inventory_error("INVENTORY_INCOMPLETE", "cannot resolve ownership while a project is unavailable; specify a readable project".into()));
+        // A readable project that holds the ID owns it: IDs are unique, so a
+        // project that can't be read takes nothing from it. Only an ID no
+        // readable project holds might be in one that can't be read.
+        if matches.is_empty() && !report.complete {
+            let unreadable: Vec<&str> = report
+                .projects
+                .iter()
+                .filter(|p| p.error.is_some())
+                .map(|p| p.project_root.as_str())
+                .collect();
+            let message = match unreadable.as_slice() {
+                [] => format!(
+                    "agent '{id}' was not found, and a project could not be read; specify its project"
+                ),
+                roots => format!(
+                    "agent '{id}' was not found in any readable project; it could be in {}, which can't be read",
+                    roots.join(", ")
+                ),
+            };
+            return Err(Self::inventory_error("INVENTORY_INCOMPLETE", message));
         }
         match matches.first() {
             Some(a) => {
@@ -2189,6 +2207,46 @@ mod tests {
         engine.kill_all_sessions(Duration::from_millis(10)).await;
     }
 
+    /// One unreadable project used to refuse every agent ID on
+    /// the machine. An ID a readable project holds resolves; one no readable
+    /// project holds is refused naming the project it could be in.
+    #[tokio::test]
+    async fn given_unreadable_project_should_resolve_agents_of_readable_ones_and_name_it_otherwise()
+    {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::new();
+        let readable = init(&engine, &tmp.path().join("readable")).await;
+        let unreadable = init(&engine, &tmp.path().join("unreadable")).await;
+        // A finished agent: only its manifest entry is left to find it by.
+        pu_core::manifest::update_manifest(Path::new(&readable), |mut m| {
+            let agent: AgentEntry = serde_json::from_value(serde_json::json!({
+                "id": "ag-finished", "name": "x", "agentType": "terminal",
+                "status": "broken", "exitCode": 0, "startedAt": chrono::Utc::now(),
+            }))
+            .unwrap();
+            m.agents.insert(agent.id.clone(), agent);
+            m
+        })
+        .unwrap();
+        std::fs::write(
+            pu_core::paths::manifest_path(Path::new(&unreadable)),
+            "{ not a manifest",
+        )
+        .unwrap();
+
+        let (root, worktree) = engine.resolve_agent("ag-finished", None).await.unwrap();
+        assert_eq!(root.as_deref(), Some(readable.as_str()));
+        assert_eq!(worktree, None);
+        match engine.resolve_agent("ag-elsewhere", None).await {
+            Err(Response::Error { code, message, .. }) => {
+                assert_eq!(code, "INVENTORY_INCOMPLETE");
+                assert!(message.contains(&unreadable), "{message}");
+                assert!(!message.contains(&readable), "{message}");
+            }
+            other => panic!("expected INVENTORY_INCOMPLETE, got {other:?}"),
+        }
+    }
+
     /// Replace `root`'s manifest with a FIFO: any read of it blocks until a
     /// writer appears, so a scan of that project shows up as a stall.
     #[cfg(unix)]
@@ -2538,6 +2596,25 @@ mod tests {
                 .registered_projects()
                 .is_empty()
         );
+    }
+
+    /// The machine a project is opened on judges its root: a client on
+    /// another OS sends it as typed, and a relative one is refused here, not
+    /// taken from the daemon's own folder.
+    #[tokio::test]
+    async fn given_relative_root_should_refuse_to_open_it() {
+        let engine = Engine::new();
+        let response = engine
+            .handle_request(Request::ReopenProject {
+                project_root: "relative/project".into(),
+            })
+            .await;
+        assert!(
+            matches!(&response, Response::Error { code, .. } if code == "INVALID_ARGUMENT"),
+            "{response:?}"
+        );
+        assert!(engine.registered_projects().is_empty());
+        assert!(!Path::new("relative").exists());
     }
 
     #[tokio::test]

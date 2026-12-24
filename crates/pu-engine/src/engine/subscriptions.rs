@@ -265,6 +265,37 @@ impl Engine {
         });
     }
 
+    /// Record the exit of `agent_id`'s process if it has already ended: called
+    /// once a spawn or resume has published the agent. A command that ends in
+    /// milliseconds ends before then, and [`Self::watch_natural_exit`] found
+    /// no entry to record it in; the next project open would retire it as
+    /// broken, with no exit code. Recording twice changes nothing: only the
+    /// running entry of that process lifetime is touched.
+    pub(super) async fn record_exit_if_ended(&self, project_root: &str, agent_id: &str) {
+        let ended = self
+            .sessions
+            .lock()
+            .await
+            .get(agent_id)
+            .and_then(|h| h.exit_rx.borrow().map(|code| (h.pid, code)));
+        let Some((pid, code)) = ended else { return };
+        if self
+            .shutdown_killed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&pid)
+        {
+            return;
+        }
+        let root = project_root.to_owned();
+        let agent_id = agent_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            Self::record_natural_exit(Path::new(&root), &agent_id, pid, Some(code))
+        })
+        .await
+        .ok();
+    }
+
     fn record_natural_exit(project_root: &Path, agent_id: &str, pid: u32, exit_code: Option<i32>) {
         let is_this_lifetime = |a: &AgentEntry| {
             a.pid == Some(pid) && !a.suspended && matches!(a.status, AgentStatus::Running)

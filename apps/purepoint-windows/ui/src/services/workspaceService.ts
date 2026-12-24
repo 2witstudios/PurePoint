@@ -84,6 +84,7 @@ export function rootAgentModels(reports: readonly AgentStatusReport[]): AgentMod
       signal: report.signal?.identity.worktree_id == null ? (report.signal ?? null) : null,
       placement: report.placement ?? null,
       isChat: report.mode === 'chat',
+      exitCode: report.exit_code ?? null,
     }),
   );
 }

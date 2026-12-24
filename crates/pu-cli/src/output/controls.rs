@@ -1,4 +1,4 @@
-//! Text for the chat control commands: effort, settings and actions.
+//! Text for the chat control commands: effort, mode, settings and actions.
 
 use pu_core::conversation::{
     ActionResult, PermissionAction, SessionInfo, SessionSetting, SettingKind,
@@ -42,6 +42,59 @@ fn efforts(session: &SessionInfo) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `pu mode <agent>`: the modes offered, the current one marked.
+pub fn format_modes(session: &SessionInfo) -> String {
+    if session.modes.is_empty() {
+        return "This agent offers no mode choice.".into();
+    }
+    clean_text(
+        &session
+            .modes
+            .iter()
+            .map(|mode| {
+                let mark = if session.current_mode.as_deref() == Some(mode.id.as_str()) {
+                    "*"
+                } else {
+                    " "
+                };
+                let label = if mode.label == mode.id {
+                    String::new()
+                } else {
+                    format!("  {}", mode.label)
+                };
+                format!("{mark} {}{label}", mode.id)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// The ID of the mode `asked` names, by ID or label (any case), among those
+/// the session offers. A session that lists none yet (a chat whose agent
+/// hasn't started) gets `asked` as given, for the agent to judge.
+pub fn mode_id(session: &SessionInfo, asked: &str) -> Result<String, String> {
+    if session.modes.is_empty() {
+        return Ok(asked.to_owned());
+    }
+    session
+        .modes
+        .iter()
+        .find(|mode| mode.id == asked)
+        .or_else(|| {
+            session.modes.iter().find(|mode| {
+                mode.id.eq_ignore_ascii_case(asked) || mode.label.eq_ignore_ascii_case(asked)
+            })
+        })
+        .map(|mode| mode.id.clone())
+        .ok_or_else(|| {
+            let offered: Vec<&str> = session.modes.iter().map(|m| m.id.as_str()).collect();
+            clean_text(&format!(
+                "{asked} is not one of this agent's modes ({})",
+                offered.join(", ")
+            ))
+        })
 }
 
 /// `pu setting <agent>`: each setting, its current value and what it takes.

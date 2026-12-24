@@ -482,10 +482,13 @@ fn render_agent_table<'a>(
                 ("⏸".to_string(), "suspended".yellow().to_string())
             }
             AgentStatus::Running => (spinner.green().to_string(), "running".green().to_string()),
-            AgentStatus::Broken => match agent.exit_code {
-                Some(0) => ("✓".dimmed().to_string(), "done".dimmed().to_string()),
-                _ => ("✗".red().to_string(), "broken".red().to_string()),
-            },
+            AgentStatus::Broken => {
+                let indicator = match agent.exit_code {
+                    Some(0) => "✓".dimmed().to_string(),
+                    _ => "✗".red().to_string(),
+                };
+                (indicator, crate::output::ended_colored(agent.exit_code))
+            }
         };
 
         let elapsed = format_elapsed(agent.started_at);

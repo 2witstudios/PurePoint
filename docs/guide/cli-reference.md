@@ -262,7 +262,7 @@ pu read <agent_id> [--limit <records>] [--since <cursor>] [--session <exact-id>]
 
 Default limit: 50 records; range: 1–200. JSON includes source metadata and `next_cursor`; use it with `--since` for incremental reads. On stale cursors, restart without `--since`. Missing identity or unsupported data fails explicitly. `--session` persists an explicitly verified native session binding; never select the newest transcript by timestamp.
 
-Retained native sources can be read after an agent stops. Reaped terminal captures are unavailable.
+Retained native sources can be read after an agent stops. A terminal whose command has ended keeps its output (the last 1 MiB) readable until the agent or its worktree is removed, across a daemon restart too.
 
 For a [chat agent](chat-agents.md), `pu read` returns its conversation, and `pu read <agent_id> --follow` keeps printing each item as it finishes.
 

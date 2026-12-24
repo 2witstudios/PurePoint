@@ -11,6 +11,7 @@ import {
   agentDisplayName,
   agentSignalPresentation,
   isAgentAlive,
+  isAgentDone,
 } from './workspaceModel.ts';
 import {
   type AgentSignalPresentation,
@@ -144,8 +145,11 @@ export type WorkspaceRenderState = {
   readonly paneCount: number;
   readonly tabCount: number;
   readonly agentIds: readonly string[];
-  readonly process: 'files' | 'broken' | 'unresolved' | 'running';
+  /** `done`: its agents' processes ended with exit code 0; `broken`: one with another code, or none. */
+  readonly process: 'files' | 'done' | 'broken' | 'unresolved' | 'running';
   readonly signal: AgentSignalPresentation | null;
+  /** The exit code of the agent that failed with one, said beside `broken`. */
+  readonly failedExitCode: number | null;
 };
 
 export const attentionLabels = ['Permission', 'Question', 'Error'] as const;
@@ -175,9 +179,14 @@ export function workspaceRenderState(
   const attention = attentionLabels
     .map((label) => signals.find((signal) => signal?.label === label))
     .find((signal) => signal !== undefined);
+  const ended = agents.filter(
+    (agent): agent is AgentModel => agent !== null && !isAgentAlive(agent),
+  );
+  const failed = ended.find((agent) => !isAgentDone(agent));
   let process: WorkspaceRenderState['process'] = 'running';
   if (ids.length === 0) process = 'files';
-  else if (agents.some((agent) => agent !== null && !isAgentAlive(agent))) process = 'broken';
+  else if (failed !== undefined) process = 'broken';
+  else if (ended.length > 0) process = 'done';
   else if (agents.includes(null)) process = 'unresolved';
   return {
     id: workspace.id,
@@ -187,7 +196,11 @@ export function workspaceRenderState(
     agentIds: ids,
     process,
     signal:
-      attention ?? (process === 'broken' ? UNKNOWN_SIGNAL_PRESENTATION : (signals[0] ?? null)),
+      attention ??
+      (process === 'broken' || process === 'done'
+        ? UNKNOWN_SIGNAL_PRESENTATION
+        : (signals[0] ?? null)),
+    failedExitCode: failed?.exitCode ?? null,
   };
 }
 

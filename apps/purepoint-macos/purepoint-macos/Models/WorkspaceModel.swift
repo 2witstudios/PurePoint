@@ -30,6 +30,12 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
     /// The daemon drives this agent over a structured protocol: it has a
     /// conversation to render and no terminal to attach.
     var isChat = false
+    /// How its process ended, once it has: 0 is done, another code failed,
+    /// none broken. The daemon reports all three as `broken`.
+    var exitCode: Int? = nil
+
+    /// Its process ended with exit code 0: done, not broken.
+    var isDone: Bool { !status.isAlive && exitCode == 0 }
 
     var displayName: String {
         name.isEmpty ? id : name
@@ -74,5 +80,6 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
         )
         signal = entry.signal
         isChat = entry.mode == "chat"
+        exitCode = entry.exitCode
     }
 }

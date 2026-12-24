@@ -766,7 +766,8 @@ nonisolated extension ControlledAgent {
     init(_ entry: InventoryAgentPayload) {
         self.init(id: entry.id, name: entry.name, agentType: entry.agentType, state: entry.state, projectRoot: entry.projectRoot,
                   worktreeId: entry.worktreeId, screenAware: entry.screenAware == true, phase: entry.phase, idleSeconds: entry.idleSeconds,
-                  startedAt: entry.startedAt, signal: entry.signal, mode: entry.mode, cwd: entry.cwd)
+                  startedAt: entry.startedAt, signal: entry.signal, mode: entry.mode, cwd: entry.cwd,
+                  exitCode: entry.exitCode)
     }
 }
 

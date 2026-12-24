@@ -1315,6 +1315,7 @@ impl Engine {
         // ManifestWatcher in Swift fires on manifest write and immediately
         // tries to attach — the session must already be in the map.
         self.watch_natural_exit(&project_root, &agent_id, handle.pid, handle.exit_rx.clone());
+        self.keep_output_when_finished(&project_root, &agent_id, &handle);
         self.sessions.lock().await.insert(agent_id.clone(), handle);
         // Begin ownership capture immediately; startup may precede manifest publication.
         if read_type == "codex" {
@@ -1452,6 +1453,7 @@ impl Engine {
         {
             tracing::warn!(agent_id, error = %e, "native binding could not be persisted");
         }
+        self.record_exit_if_ended(&project_root, &agent_id).await;
         // Its number may have changed as it was written.
         let numbered = match numbered {
             true => self.read_manifest_async(&project_root).await.ok(),
@@ -1934,6 +1936,7 @@ mod project_lock_tests {
     use std::time::Duration;
 
     use pu_core::protocol::{Request, Response};
+    use pu_core::types::AgentStatus;
 
     use crate::test_helpers::fake_claude_project as project;
 
@@ -2141,5 +2144,81 @@ mod project_lock_tests {
                 .count()
         });
         assert_eq!(left, 0, "a worktree was left in {}", worktrees.display());
+    }
+
+    /// A command that ends before its agent is published (a
+    /// fast `git log -1`) had its exit lost, and the next project open
+    /// retired it as broken with no exit code. Its exit is recorded once the
+    /// agent is published, as done (code 0).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_a_command_that_ends_before_its_agent_is_published_should_record_its_exit() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.to_string_lossy().into_owned();
+        let engine = crate::engine::Engine::new();
+        engine
+            .handle_request(Request::Init {
+                project_root: root.clone(),
+            })
+            .await;
+        let (release, held) = tokio::sync::oneshot::channel();
+        *engine.before_spawn_publish.lock().unwrap() = Some(held);
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "type": "spawn", "project_root": root, "agent": "terminal",
+            "prompt": "", "root": true, "command": "true",
+        }))
+        .unwrap();
+        let spawning = engine.handle_request(request);
+        tokio::pin!(spawning);
+        // The command ends while the spawn is held before publishing.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let ended = engine
+                    .sessions
+                    .lock()
+                    .await
+                    .values()
+                    .any(|h| h.exit_rx.borrow().is_some());
+                if ended {
+                    break;
+                }
+                tokio::select! {
+                    reply = &mut spawning => panic!("spawn finished early: {reply:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+            }
+        })
+        .await
+        .expect("the command never ended");
+        let _ = release.send(());
+        let reply = spawning.await;
+        assert!(matches!(reply, Response::SpawnResult { .. }), "{reply:?}");
+
+        let recorded = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let agent = agents(&root).remove(0);
+                if agent.status == AgentStatus::Broken {
+                    break agent;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the exit is recorded in the manifest");
+        assert_eq!(recorded.exit_code, Some(0));
+        assert!(recorded.completed_at.is_some());
+        // Its output is kept too, though it ended before it was published.
+        let kept = crate::engine::Engine::finished_output_path(Path::new(&root), &recorded.id);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !kept.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the output is kept");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(kept.exists(), "kept, not removed as an orphan");
     }
 }

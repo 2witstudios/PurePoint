@@ -10,6 +10,7 @@ pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
 mod conpty_tests;
 mod control;
 mod definitions;
+mod finished_output;
 mod fs_ops;
 mod git_identity;
 mod guardian_link;
@@ -1987,6 +1988,14 @@ impl Engine {
         explicit: bool,
         initialize_git: bool,
     ) -> Response {
+        // This machine judges the root: a client on another OS sends it as
+        // typed, and a relative one would name a folder of the daemon's own.
+        if !Path::new(root).is_absolute() {
+            return Self::inventory_error(
+                "INVALID_ARGUMENT",
+                format!("{root} must be an absolute path on this machine"),
+            );
+        }
         // An open cannot create a manifest before startup checks for the
         // legacy removal marker. A guarded root must finish its old removal
         // before either registration path can touch the checkout.

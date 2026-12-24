@@ -14,6 +14,8 @@ use pu_core::protocol::Response;
 
 use crate::error::CliError;
 
+pub(crate) use formatters::{ended_colored, ended_label};
+
 // Re-imports for test visibility via `use super::*`
 #[cfg(test)]
 use {
@@ -211,12 +213,16 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 println!("{}", system::project_line(p));
             }
             for a in &report.agents {
+                let state = match a.state {
+                    pu_core::protocol::AgentQueryState::Broken => ended_label(a.exit_code),
+                    state => format!("{state:?}"),
+                };
                 println!(
-                    "{}  {}  {}  {:?}  {}",
+                    "{}  {}  {}  {}  {}",
                     a.id,
                     a.name,
                     a.agent_type,
-                    a.state,
+                    state,
                     a.project_root.as_deref().unwrap_or("standalone")
                 );
             }
