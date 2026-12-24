@@ -38,7 +38,14 @@ import { AppStateContext } from '../shell/appContext.ts';
 import { DetailView } from '../detail/DetailView.tsx';
 import { ContentView } from '../shell/ContentView.tsx';
 import { makeTestApp } from '../shell/testApp.ts';
+import type { AgentStatusReport } from '../../protocol';
 import type { MachineState } from '../../state/appState.ts';
+import { ProjectState } from '../../state/projectState.ts';
+import {
+  ManualScheduler,
+  MemoryWorkspacePersistence,
+} from '../../state/workspaceRegistry.fixtures.ts';
+import { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { dismissPalette, isPaletteVisible } from '../palette/paletteStore.ts';
 import { SidebarFooter } from './SidebarFooter.tsx';
 import {
@@ -50,6 +57,8 @@ import {
 } from './SidebarOutlineViewController.tsx';
 import { SidebarView } from './SidebarView.tsx';
 
+// xterm.js needs a canvas.
+vi.mock('../terminal/TerminalPane.tsx', () => ({ TerminalPane: () => null }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => undefined)) }));
 
 // MARK: - Helpers
@@ -1119,6 +1128,56 @@ describe('SidebarView', () => {
     for (const name of ['Point Guard', 'Agents']) {
       expect(within(sidebar).queryByRole('button', { name })).toBeNull();
     }
+  });
+
+  it("shows an agent's new name in its row and its open tab as soon as it arrives", async () => {
+    const registry = new WorkspaceRegistry({
+      persistence: new MemoryWorkspacePersistence(),
+      scheduler: new ManualScheduler(),
+    });
+    const app = makeTestApp();
+    app.registry = registry;
+    const root = '/tmp/names-itself';
+    const project = new ProjectState({
+      projectRoot: root,
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+      registry,
+    });
+    const named = (name: string) => {
+      const agent: AgentStatusReport = {
+        id: 'ag-1',
+        name,
+        agent_type: 'terminal',
+        status: 'running',
+        pid: null,
+        exit_code: null,
+        idle_seconds: null,
+        worktree_id: null,
+        started_at: '',
+        suspended: false,
+      };
+      act(() => {
+        project.applyStatusEvent([], [agent]);
+      });
+    };
+    act(() => {
+      app.store.setState({ projects: [project], activeProjectRoot: root });
+      app.followProject(project);
+    });
+    named('New Claude');
+    renderShell(app);
+    fireEvent.mouseDown(await screen.findByRole('treeitem', { name: /^New Claude/ }), {
+      button: 0,
+    });
+    expect(await screen.findByTestId('pane-tab')).toHaveTextContent('New Claude');
+
+    named('Login page redirect loop');
+
+    expect(
+      await screen.findByRole('treeitem', { name: /^Login page redirect loop/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('pane-tab')).toHaveTextContent('Login page redirect loop');
+    expect(screen.queryByText('New Claude')).toBeNull();
   });
 
   it('shows no Computers section, and the project at the top level with no main row', () => {

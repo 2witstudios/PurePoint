@@ -3,9 +3,9 @@ import UIKit
 
 // MARK: - CommandPaletteViewController
 
-/// iOS twin of the Mac palette content: the search field over the result rows, then the
-/// naming and prompt steps, with the same layout metrics, filtering and keys. AppKit's field
-/// editor commands become key commands (↑ ↓ Esc Tab) and text field return handling.
+/// iOS twin of the Mac palette content: the search field over the result rows, then the prompt
+/// step (for a worktree, its name), with the same layout metrics, filtering and keys. AppKit's
+/// field editor commands become key commands (↑ ↓ Esc Tab) and text field return handling.
 class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITextViewDelegate {
 
     var onSelect: ((CommandPaletteResult) -> Void)?
@@ -15,17 +15,11 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
 
     private enum Phase {
         case selection
-        case naming(CommandPaletteItem)
         case prompt(CommandPaletteItem)
     }
 
     private var phase: Phase = .selection
-    var usePointGuardNames = true
     private var draftItemID: String?
-
-    private func requiresName(_ item: CommandPaletteItem) -> Bool {
-        !usePointGuardNames && item.isIndividualLaunch
-    }
 
     // Phase 1 — Selection
     private let searchField = UITextField()
@@ -259,13 +253,11 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
     @objc private func nextLocationPressed() {
         location?.cycle(by: 1)
         if case .prompt(let item) = phase { showLocation(for: item) }
-        if case .naming(let item) = phase { showLocation(for: item) }
     }
 
     @objc private func previousLocationPressed() {
         location?.cycle(by: -1)
         if case .prompt(let item) = phase { showLocation(for: item) }
-        if case .naming(let item) = phase { showLocation(for: item) }
     }
 
     private func setupNameField() {
@@ -385,52 +377,14 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         }
     }
 
-    /// Deferred search focus must not steal focus from a naming/prompt step entered
+    /// Deferred search focus must not steal focus from a prompt step entered
     /// in the meantime (e.g. `show(initialItem:)` selects an item right after loading).
     private func focusSearchFieldIfSelecting() {
         guard case .selection = phase, view.window != nil else { return }
         searchField.becomeFirstResponder()
     }
 
-    /// Lays out the naming step directly (never via the prompt layout) so the panel
-    /// resizes once and focus lands in the name field before any typed keys are delivered.
-    private func showNamingPhase(item: CommandPaletteItem) {
-        phase = .naming(item)
-        prepareItemPhase(item: item)
-        promptHeaderLabel.text = "Name \(item.displayName)"
-
-        nameLabel.isHidden = false
-        nameField.isHidden = false
-        nameField.placeholder = "e.g., Fix authentication"
-        slugPreview.isHidden = false
-        slugPreview.text = "Enter to continue"
-        promptScrollTopConstraint?.isActive = false
-        NSLayoutConstraint.activate(nameFieldConstraints)
-        promptTextView.isHidden = true
-        promptHint.isHidden = true
-
-        focus(nameField)
-        resizePanelHeight(to: 150)
-    }
-
-    private func submitName() {
-        guard case .naming(let item) = phase else { return }
-        let name = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else {
-            slugPreview.text = "Enter a name to continue"
-            return
-        }
-        nameField.text = name
-        if item.skipsPromptPhase {
-            if case .agentDef(let def) = item {
-                onSelect?(.spawnAgentDef(def: def, prompt: nil, name: name))
-            }
-        } else {
-            showPromptPhase(item: item)
-        }
-    }
-
-    /// Shared setup for the naming and prompt steps: hide selection UI, show the item header,
+    /// Setup for the prompt step: hide selection UI, show the item header,
     /// and reset drafts when switching to a different item.
     private func prepareItemPhase(item: CommandPaletteItem) {
         searchField.isHidden = true
@@ -588,12 +542,10 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
     }
 
     func selectItem(_ item: CommandPaletteItem) {
-        if requiresName(item) {
-            showNamingPhase(item: item)
-        } else if item.skipsPromptPhase {
+        if item.skipsPromptPhase {
             let result: CommandPaletteResult
             switch item {
-            case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: nil, name: nil)
+            case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: nil)
             case .swarm(let s): result = .runSwarm(def: s)
             case .files: result = .openFilePane(path: nil)
             case .browser: result = .openBrowserPane
@@ -610,21 +562,18 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
     private func submitPrompt() {
         guard case .prompt(let item) = phase else { return }
         let prompt = promptTextView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = (item.showsNameField || requiresName(item))
-            ? (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        guard !requiresName(item) || name?.isEmpty == false else { return }
         let promptOrNil = prompt.isEmpty ? nil : prompt
-        let nameOrNil = name?.isEmpty == true ? nil : name
 
         let result: CommandPaletteResult
         switch item {
         case .builtIn(let v):
             if v.createsWorktree {
-                result = .createWorktree(name: nameOrNil, nested: v.kind == .childWorktree)
+                let name = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                result = .createWorktree(name: name.isEmpty ? nil : name, nested: v.kind == .childWorktree)
             } else {
-                result = .spawnBuiltIn(variant: v, prompt: promptOrNil, name: nameOrNil)
+                result = .spawnBuiltIn(variant: v, prompt: promptOrNil)
             }
-        case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: promptOrNil, name: nameOrNil)
+        case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: promptOrNil)
         case .swarm(let s): result = .runSwarm(def: s)
         case .files: result = .openFilePane(path: nil)
         case .browser: result = .openBrowserPane
@@ -638,10 +587,8 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         switch phase {
         case .selection:
             onDismiss?()
-        case .naming:
+        case .prompt:
             showSelectionPhase()
-        case .prompt(let item):
-            if requiresName(item) { showNamingPhase(item: item) } else { showSelectionPhase() }
         }
     }
 
@@ -736,11 +683,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         if field === searchField {
             filterItems(query: field.text ?? "")
         } else if field === nameField {
-            if case .naming = phase {
-                slugPreview.text = "Enter to continue"
-            } else {
-                updateSlugPreview()
-            }
+            updateSlugPreview()
         }
     }
 
@@ -748,9 +691,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         if textField === searchField {
             selectCurrentItem()
         } else if textField === nameField {
-            if case .naming = phase {
-                submitName()
-            } else if case .prompt(let item) = phase, !item.showsPromptField {
+            if case .prompt(let item) = phase, !item.showsPromptField {
                 submitPrompt()
             } else {
                 promptTextView.becomeFirstResponder()

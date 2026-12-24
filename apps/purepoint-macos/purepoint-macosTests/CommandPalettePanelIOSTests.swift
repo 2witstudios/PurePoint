@@ -41,10 +41,9 @@ import UIKit
         }
     }
 
-    @Test func browserSelectionOpensImmediatelyEvenWhenAutomaticNamingIsOff() throws {
+    @Test func browserSelectionOpensImmediately() throws {
         let vc = CommandPaletteViewController()
         vc.loadViewIfNeeded()
-        vc.usePointGuardNames = false
         var results: [CommandPaletteResult] = []
         vc.onSelect = { results.append($0) }
 
@@ -100,7 +99,7 @@ import UIKit
         _ = try keyWindow()
         CommandPalettePanel.registerPresenter()
         let hook = try #require(AppLifecycleHooks.presentPalette)
-        hook(CommandPalettePresentation(items: items, usePointGuardNames: true) { _ in })
+        hook(CommandPalettePresentation(items: items) { _ in })
 
         let root = try #require(NSApp.keyWindow?.rootViewController)
         var top = root

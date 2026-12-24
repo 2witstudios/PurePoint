@@ -182,7 +182,7 @@ done
     )).unwrap();
 
     let request: Request = serde_json::from_value(serde_json::json!({
-        "type": "spawn", "project_root": project_root, "agent": "fake",
+        "type": "spawn", "project_root": project_root, "agent": "fake", "name": "Fake",
         "prompt": "", "root": true, "mode": AgentMode::Chat
     }))
     .unwrap();

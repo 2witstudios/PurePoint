@@ -148,7 +148,7 @@ pub(super) fn stuck_request(at_ms: i64) -> String {
 }
 
 impl Engine {
-    fn chat_store(project_root: &Path, agent_id: &str) -> PathBuf {
+    pub(super) fn chat_store(project_root: &Path, agent_id: &str) -> PathBuf {
         paths::pu_dir(project_root)
             .join("conversations")
             .join(format!("{agent_id}.json"))
@@ -405,6 +405,7 @@ impl Engine {
         launch: Launch,
         stored: Option<StoredConversation>,
         has_trigger: bool,
+        named: bool,
     ) -> Result<Arc<ChatSession>, Response> {
         // Checked and inserted under one lock: two requests that both find no
         // session must end up sharing one.
@@ -421,6 +422,9 @@ impl Engine {
                 });
             }
             let revision = stored.as_ref().map_or(0, |saved| saved.snapshot.revision);
+            let title = stored
+                .as_ref()
+                .and_then(|saved| saved.snapshot.session.title.clone());
             let window = self
                 .chat_epochs
                 .as_ref()
@@ -444,6 +448,9 @@ impl Engine {
                 let _ = session.runs.set(launcher);
             }
             chats.insert(agent_id.to_owned(), session.clone());
+            if !named {
+                crate::naming::watch(&session, title);
+            }
             if has_trigger {
                 self.watch_chat_triggers(&session);
             }
@@ -741,6 +748,7 @@ impl Engine {
             launch,
             stored,
             !entry.triggers.is_empty(),
+            entry.naming.is_none(),
         )?;
         self.attach_routes(&entry.agent_type, &project_root, cwd, &session)
             .await;
@@ -2553,6 +2561,8 @@ mod tests {
         }
     }
 
+    /// Named: an agent without a name also starts a title session, whose
+    /// launch and messages these tests would take for the chat's.
     fn fake_chat_launch(pr: &str, agent: &str, prompt: &str, mode: Option<AgentMode>) -> Request {
         Request::Spawn {
             prefer_chat: Default::default(),
@@ -2560,7 +2570,7 @@ mod tests {
             project_root: pr.into(),
             prompt: prompt.into(),
             agent: agent.into(),
-            name: None,
+            name: Some("Fake".into()),
             base: None,
             root: true,
             worktree: None,
@@ -5128,6 +5138,9 @@ done
             format!("touch '{}'; exec sleep 300\n", marker.display()),
         )
         .unwrap();
+        // Read before the clock starts: a login shell takes seconds on a busy
+        // computer, and is not what this times.
+        engine.agent_env().await;
 
         let manifest_path = pu_core::paths::manifest_path(Path::new(&root));
         let manifest_lock = std::fs::OpenOptions::new()
@@ -5221,6 +5234,9 @@ done
             format!("echo $$ > '{}'; exec sleep 300\n", pid_path.display()),
         )
         .unwrap();
+        // Read before the clock starts: a login shell takes seconds on a busy
+        // computer, and is not what this times.
+        engine.agent_env().await;
         let agent_id = tokio::time::timeout(Duration::from_secs(5), spawned(&engine, &project, ""))
             .await
             .expect("a slow agent does not block blank spawn");
@@ -5800,7 +5816,7 @@ esac
                 project_root: pr.clone(),
                 prompt: "list the files".into(),
                 agent: "fake".into(),
-                name: None,
+                name: Some("Fake".into()),
                 base: None,
                 root: true,
                 worktree: None,

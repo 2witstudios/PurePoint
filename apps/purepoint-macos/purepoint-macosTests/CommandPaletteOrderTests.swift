@@ -58,7 +58,7 @@ struct CommandPaletteOrderTests {
         #expect(child.id == "builtin:claude:childWorktree")
         #expect(child.subtitle == "Create under pu/integration")
         for item in [worktree, child] {
-            #expect([item.showsNameField, item.showsPromptField, item.isIndividualLaunch] == [true, false, false])
+            #expect([item.showsNameField, item.showsPromptField] == [true, false])
         }
         #expect(Array(palette.map(\.displayName).suffix(2)) == ["Worktree", "Child Worktree"])
         #expect(palette.first(where: { $0.displayName == "Terminal" })?.subtitle == "Shell session")

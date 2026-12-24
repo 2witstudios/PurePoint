@@ -2,7 +2,7 @@
 // (WIN-7.5): the floating command palette. A 500px rounded panel over the window, centred and
 // 60px above the middle at its full height (keeping its top edge as it resizes), that lists the
 // built-in variants, agent definitions, swarms and files, filters them as you type, and walks
-// the selection → naming → prompt flow (model/commandPaletteFlow.ts) before handing back a
+// the selection → prompt flow (model/commandPaletteFlow.ts) before handing back a
 // `CommandPaletteResult`. A mouse-down outside it dismisses it.
 //
 // Differences from Swift:
@@ -26,11 +26,7 @@ import {
   isSpawnLocationEnabled,
   spawnLocationTitle,
 } from '../../model/locationPicker.ts';
-import {
-  CommandPaletteFlow,
-  type CommandPalettePhase,
-  NAME_HINT,
-} from '../../model/commandPaletteFlow.ts';
+import { CommandPaletteFlow, type CommandPalettePhase } from '../../model/commandPaletteFlow.ts';
 import { normalizeWorktreeName } from '../../model/worktreeName.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { CommandPaletteRowView, paletteRowId } from './CommandPaletteRowView.tsx';
@@ -44,7 +40,6 @@ const PROMPT_MAX_HEIGHT = 120;
 
 export interface CommandPalettePanelProps {
   items: readonly CommandPaletteItem[];
-  usePointGuardNames: boolean;
   scopeLabel?: string;
   initialItem?: CommandPaletteItem | null;
   /** Which computer a new agent or worktree starts on (MESH-FOUNDATION); null for no choice. */
@@ -61,7 +56,6 @@ export function CommandPaletteHost() {
     <CommandPalettePanel
       key={presentation.id}
       items={presentation.items}
-      usePointGuardNames={presentation.usePointGuardNames}
       initialItem={presentation.initialItem}
       location={presentation.location}
       {...(presentation.scopeLabel === undefined ? {} : { scopeLabel: presentation.scopeLabel })}
@@ -73,15 +67,14 @@ export function CommandPaletteHost() {
 
 export function CommandPalettePanel({
   items,
-  usePointGuardNames,
   initialItem = null,
   scopeLabel,
   location = null,
   onSelect,
   onDismiss,
 }: CommandPalettePanelProps) {
-  // A presentation's handlers and naming preference are fixed, so the first render's are kept.
-  const [flow] = useState(() => createFlow(usePointGuardNames, onSelect, onDismiss));
+  // A presentation's handlers are fixed, so the first render's are kept.
+  const [flow] = useState(() => createFlow(onSelect, onDismiss));
   const [view, setView] = useState(() => flowView(flow));
 
   const [query, setQuery] = useState('');
@@ -240,9 +233,7 @@ export function CommandPalettePanel({
     phase.kind === 'selection' ? null : (
       <div className="palette-item-header" data-testid="palette-item-header">
         <Icon name={paletteIcon(phase.item)} size={18} />
-        <span className="palette-item-title">
-          {phase.kind === 'naming' ? `Name ${displayName(phase.item)}` : displayName(phase.item)}
-        </span>
+        <span className="palette-item-title">{displayName(phase.item)}</span>
         {location !== null && itemStartsAtLocation(phase.item) && (
           <span className="palette-location" title="Where this starts. Ctrl+Tab to change">
             on{' '}
@@ -272,7 +263,7 @@ export function CommandPalettePanel({
     );
 
   const slug = normalizeWorktreeName(view.name);
-  const nameNote = phase.kind === 'naming' ? view.nameHint : slug === '' ? ' ' : `pu/${slug}`;
+  const nameNote = slug === '' ? ' ' : `pu/${slug}`;
 
   return (
     <div
@@ -366,13 +357,10 @@ export function CommandPalettePanel({
                   type="text"
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder={
-                    phase.kind === 'naming' ? 'e.g., Fix authentication' : 'e.g., fix-auth-bug'
-                  }
+                  placeholder="e.g., fix-auth-bug"
                   value={view.name}
                   onChange={(event) => {
                     setFlowText(flow, 'name', event.target.value);
-                    if (flow.phase.kind === 'naming') setFlowText(flow, 'nameHint', NAME_HINT);
                     setView(flowView(flow));
                   }}
                   onKeyDown={onNameKeyDown}
@@ -416,12 +404,10 @@ function fitPrompt(field: HTMLTextAreaElement): void {
 }
 
 function createFlow(
-  usePointGuardNames: boolean,
   onSelect: (result: CommandPaletteResult) => void,
   onDismiss: () => void,
 ): CommandPaletteFlow {
   const flow = new CommandPaletteFlow();
-  flow.usePointGuardNames = usePointGuardNames;
   flow.onSelect = onSelect;
   flow.onDismiss = onDismiss;
   return flow;
@@ -432,7 +418,6 @@ interface FlowView {
   readonly phase: CommandPalettePhase;
   readonly name: string;
   readonly prompt: string;
-  readonly nameHint: string;
   readonly nameVisible: boolean;
   readonly promptVisible: boolean;
 }
@@ -442,17 +427,12 @@ function flowView(flow: CommandPaletteFlow): FlowView {
     phase: flow.phase,
     name: flow.name,
     prompt: flow.prompt,
-    nameHint: flow.nameHint,
     nameVisible: flow.isNameFieldVisible,
     promptVisible: flow.isPromptFieldVisible,
   };
 }
 
 /** The field texts the view binds; the flow owns them, as the Mac's view controller does. */
-function setFlowText(
-  flow: CommandPaletteFlow,
-  field: 'name' | 'prompt' | 'nameHint',
-  value: string,
-): void {
+function setFlowText(flow: CommandPaletteFlow, field: 'name' | 'prompt', value: string): void {
   flow[field] = value;
 }

@@ -91,6 +91,7 @@ final class SidebarRowCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         renameField?.removeFromSuperview()
+        renameField = nil
         key = nil
         isRowVisible = false
         isHovered = false
@@ -268,6 +269,9 @@ final class SidebarRowCell: UICollectionViewCell {
         nameLabel?.text = text
         nameLabel?.isHidden = false
         renameField?.removeFromSuperview()
+        // Whoever is ending the rename may still hold the field, and `configure` skips a row being
+        // renamed, so a name that arrived meanwhile would not be drawn.
+        renameField = nil
         // The label keeps the typed name until the rename reaches the state and the row rebuilds.
         updateSelectionBackground()
     }

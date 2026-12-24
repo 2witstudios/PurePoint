@@ -25,7 +25,11 @@ nonisolated enum PointGuardCleanup {
     }
 
     static func removeDefaults(_ defaults: UserDefaults) {
-        let removed: Set = ["PP_pointGuardPlays", "PP_pointGuardShowConversations", "PurePointPointGuardFolders"]
+        let removed: Set = [
+            "PP_pointGuardPlays", "PP_pointGuardShowConversations", "PurePointPointGuardFolders",
+            // The "Name agents automatically" setting: agents name themselves now.
+            "PP_usePointGuardNames",
+        ]
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("pointguard.") || removed.contains(key) {
             defaults.removeObject(forKey: key)
         }

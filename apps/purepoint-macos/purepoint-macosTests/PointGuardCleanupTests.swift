@@ -12,16 +12,15 @@ struct PointGuardCleanupTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let removed = [
             "pointguard.clientId", "pointguard.drafts", "PP_pointGuardPlays", "PP_pointGuardShowConversations",
-            "PurePointPointGuardFolders",
+            "PurePointPointGuardFolders", "PP_usePointGuardNames",
         ]
         for key in removed { defaults.set("saved", forKey: key) }
-        // The automatic agent names setting stays.
-        defaults.set(false, forKey: "PP_usePointGuardNames")
+        defaults.set(["claude"], forKey: "PP_commandPaletteOrder")
 
         PointGuardCleanup.removeDefaults(defaults)
 
         for key in removed { #expect(defaults.object(forKey: key) == nil, "\(key)") }
-        #expect(defaults.object(forKey: "PP_usePointGuardNames") as? Bool == false)
+        #expect(defaults.stringArray(forKey: "PP_commandPaletteOrder") == ["claude"])
     }
 
     @Test func givenSavedPointGuardFilesShouldRemoveOnlyItsFolders() throws {

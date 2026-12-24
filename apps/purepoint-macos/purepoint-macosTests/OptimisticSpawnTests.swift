@@ -158,16 +158,16 @@ struct OptimisticSpawnTests {
         defer { fixture.tearDown() }
 
         let clicked = ContinuousClock.now
-        fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
+        fixture.project.createAgent(agent: "claude", prompt: "", selection: nil)
         let shown = clicked.duration(to: .now)
 
         // No await has run: the row, its title and the selection are already there.
         let placeholder = try #require(fixture.workspaces.only)
-        #expect(fixture.row(placeholder).title == "reviewer")
+        #expect(fixture.row(placeholder).title == "New Claude")
         #expect(fixture.row(placeholder).process == .starting)
         let tab = try #require(placeholder.surfaces.only?.surface)
         #expect(tab.content == .empty)
-        #expect(fixture.project.placeholder(workspaceId: placeholder.id, surface: tab)?.title == "reviewer")
+        #expect(fixture.project.placeholder(workspaceId: placeholder.id, surface: tab)?.title == "New Claude")
         #expect(fixture.app.pendingSelectWorkspaceId == placeholder.id)
         let ms = Double(shown.components.attoseconds) / 1e15 + Double(shown.components.seconds) * 1000
         print(String(format: "PERF AG-1 spawn click → placeholder row: %.2fms (budget 100ms)", ms))
@@ -186,7 +186,7 @@ struct OptimisticSpawnTests {
     func givenTheReplyThenTheSnapshotTheAgentFillsThePlaceholderRowInPlace() async throws {
         let fixture = Fixture("reply-first")
         defer { fixture.tearDown() }
-        fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
+        fixture.project.createAgent(agent: "claude", prompt: "", selection: nil)
         let placeholder = try #require(fixture.workspaces.only)
         let before = fixture.rows
 
@@ -197,7 +197,7 @@ struct OptimisticSpawnTests {
         #expect(fixture.workspaces.map(\.id) == [placeholder.id])
         let bound = try #require(fixture.workspaces.only)
         #expect(bound.agentIds == ["ag-new"])
-        #expect(fixture.row(bound).title == "reviewer")
+        #expect(fixture.row(bound).title == "New Claude")
         #expect(fixture.row(bound).process == .starting)
 
         let token = SpawnPlacement(workspace: placeholder.id, surface: 0)
@@ -220,7 +220,7 @@ struct OptimisticSpawnTests {
     func givenTheSnapshotListsTheAgentBeforeTheReplyItFillsThePlaceholderOnce() async throws {
         let fixture = Fixture("snapshot-first")
         defer { fixture.tearDown() }
-        fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
+        fixture.project.createAgent(agent: "claude", prompt: "", selection: nil)
         let placeholder = try #require(fixture.workspaces.only)
         let token = SpawnPlacement(workspace: placeholder.id, surface: 0)
 
@@ -240,7 +240,7 @@ struct OptimisticSpawnTests {
     func givenARefusedSpawnThePlaceholderGoesAndTheDaemonsMessageShows() async throws {
         let fixture = Fixture("refused")
         defer { fixture.tearDown() }
-        fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
+        fixture.project.createAgent(agent: "claude", prompt: "", selection: nil)
         #expect(fixture.workspaces.count == 1)
 
         fixture.daemon.answer(refusal("agent name already exists"))
@@ -256,7 +256,7 @@ struct OptimisticSpawnTests {
         let fixture = Fixture("slow")
         defer { fixture.tearDown() }
         fixture.project.spawnSlowAfter = .milliseconds(50)
-        fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
+        fixture.project.createAgent(agent: "claude", prompt: "", selection: nil)
         let placeholder = try #require(fixture.workspaces.only)
         #expect(fixture.row(placeholder).process == .starting)
 
@@ -282,7 +282,7 @@ struct OptimisticSpawnTests {
         let fixture = Fixture("unconfirmed")
         defer { fixture.tearDown() }
         fixture.project.spawnSettleTimeout = .milliseconds(50)
-        fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
+        fixture.project.createAgent(agent: "claude", prompt: "", selection: nil)
 
         fixture.daemon.answer(spawnResult("ag-gone"))
         await until { fixture.workspaces.isEmpty }
@@ -296,7 +296,7 @@ struct OptimisticSpawnTests {
     func givenTheConnectionDropsMidSpawnThePlaceholderGoesAndSaysSo() async throws {
         let fixture = Fixture("dropped")
         defer { fixture.tearDown() }
-        fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
+        fixture.project.createAgent(agent: "claude", prompt: "", selection: nil)
 
         // Written, then dropped: the daemon may have run it, so it is not resent.
         fixture.daemon.answer(nil)
@@ -312,7 +312,7 @@ struct OptimisticSpawnTests {
     func givenTheAppRestartsMidSpawnTheSavedPlaceholderIsFilledByPlacementOrPruned() async throws {
         let fixture = Fixture("restart")
         defer { fixture.tearDown() }
-        fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
+        fixture.project.createAgent(agent: "claude", prompt: "", selection: nil)
         let placeholder = try #require(fixture.workspaces.only)
         // The layout was written before the request went out.
         await fixture.daemon.received(1)
@@ -339,7 +339,7 @@ struct OptimisticSpawnTests {
     func givenThePlaceholderRowIsClosedBeforeTheReplyTheAgentIsKilled() async throws {
         let fixture = Fixture("closed")
         defer { fixture.tearDown() }
-        fixture.project.createAgent(agent: "claude", prompt: "", name: "reviewer", selection: nil)
+        fixture.project.createAgent(agent: "claude", prompt: "", selection: nil)
         let placeholder = try #require(fixture.workspaces.only)
 
         fixture.registry.closeWorkspace(placeholder.id)
@@ -355,6 +355,29 @@ struct OptimisticSpawnTests {
         fixture.daemon.answer(#"{"type":"kill_result","killed":["ag-new"],"exit_codes":{}}"#)
     }
 
+    @Test func givenAnAgentNamesItselfItsRowTabAndRosterFollow() throws {
+        let fixture = Fixture("names-itself")
+        defer { fixture.tearDown() }
+        fixture.project.applyStatusEvent(rootAgents: [agent("ag-1", name: "New Claude")], worktrees: [])
+        let workspace = try #require(fixture.workspaces.only)
+        // What the open tab and the chat pane observe.
+        let slot = try #require(fixture.project.agentIndex.slot(for: "ag-1"))
+        let before = fixture.rows
+
+        fixture.project.applyStatusEvent(
+            rootAgents: [agent("ag-1", name: "Login page redirect loop")], worktrees: [])
+
+        #expect(fixture.row(workspace).title == "Login page redirect loop")
+        #expect(slot.agent?.displayName == "Login page redirect loop")
+        #expect(fixture.project.agentIndex.roster.names["ag-1"] == "Login page redirect loop")
+        // The row redraws in place: same rows, so selection, scroll and expansion stay.
+        guard case .rows(let changed) = SidebarTree.change(from: before, to: fixture.rows) else {
+            Issue.record("Expected only the agent's row to change")
+            return
+        }
+        #expect(changed.count == 1)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func givenATabSpawnTheTabShowsThePlaceholderUntilTheAgentArrives() async throws {
         let fixture = Fixture("tab")
@@ -367,7 +390,7 @@ struct OptimisticSpawnTests {
         fixture.project.spawnAgentForSurface(
             agent: "codex", prompt: "", workspaceId: workspace.id, surfaceId: surfaceId)
 
-        #expect(fixture.project.placeholder(workspaceId: workspace.id, surface: tab)?.title == "codex")
+        #expect(fixture.project.placeholder(workspaceId: workspace.id, surface: tab)?.title == "New Codex")
         // The row holds a real agent, so it keeps its own title.
         #expect(fixture.row(try #require(fixture.workspaces.only)).title == "First")
 

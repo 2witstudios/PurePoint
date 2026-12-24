@@ -25,6 +25,7 @@ pub mod identity;
 pub mod install_id;
 pub mod manifest;
 pub mod mesh;
+pub mod naming;
 pub mod opencode_server;
 pub mod paths;
 pub mod private_fs;

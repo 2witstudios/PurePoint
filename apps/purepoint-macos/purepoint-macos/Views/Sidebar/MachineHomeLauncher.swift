@@ -23,7 +23,7 @@ enum MachineHomeLauncher {
                 let items = CommandPaletteItem.buildItems(
                     builtInVariants: variants, agents: [], swarms: [], preferredOrder: settings.commandPaletteOrder)
                 CommandPalettePanel.show(
-                    relativeTo: window, items: items + [.addProject], usePointGuardNames: settings.usePointGuardNames,
+                    relativeTo: window, items: items + [.addProject],
                     scopeLabel: info.available ? "\(name) / Home · \(info.cwd)" : "\(name) / Home unavailable"
                 ) { result in
                     switch result {

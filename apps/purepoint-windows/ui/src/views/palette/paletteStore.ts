@@ -13,7 +13,6 @@ import { CommandPaletteOpenCoordinator } from '../../state/commandPaletteOpenCoo
 
 export interface PalettePresentation {
   readonly items: readonly CommandPaletteItem[];
-  readonly usePointGuardNames: boolean;
   readonly scopeLabel?: string;
   /** Selected as soon as the palette shows (the worktree add menu's New Terminal). */
   readonly initialItem: CommandPaletteItem | null;
@@ -51,10 +50,9 @@ export function requestPaletteOpen(open: () => Promise<void> | void): Promise<vo
   return openCoordinator.request(open);
 }
 
-/** Swift `show(relativeTo:items:usePointGuardNames:initialItem:onSelect:)`. */
+/** Swift `show(relativeTo:items:initialItem:onSelect:)`. */
 export function showPalette(options: {
   items: readonly CommandPaletteItem[];
-  usePointGuardNames: boolean;
   initialItem?: CommandPaletteItem | null;
   scopeLabel?: string;
   location?: SpawnLocationChoice | null;
@@ -69,7 +67,6 @@ export function showPalette(options: {
   usePaletteStore.setState({
     presentation: {
       items: options.items,
-      usePointGuardNames: options.usePointGuardNames,
       initialItem: options.initialItem ?? null,
       location: options.location ?? null,
       ...(options.scopeLabel === undefined ? {} : { scopeLabel: options.scopeLabel }),
