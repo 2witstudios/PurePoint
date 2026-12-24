@@ -613,6 +613,33 @@ fn given_an_older_policy_from_a_founding_admin_should_not_roll_back_a_later_admi
     assert_eq!(all[3].envelope(), signed);
 }
 
+/// Nor with proof, from elsewhere, that the one who signed it is an admin no
+/// more: only a policy that says so itself comes next whatever its version.
+#[test]
+fn given_an_older_policy_beside_a_later_removal_should_not_roll_back() {
+    let (all, _) = fleet(4);
+    add(&all[0], &all[1], &all);
+    let old = all[0].envelope();
+    let signed = all[1].sign_again();
+    all[0].store.apply(&signed).unwrap();
+    all[3].store.apply(&signed).unwrap();
+    let stopped = all[0].store.stop_admin(&all[1].id(), now()).unwrap();
+    let mut replayed = old.clone();
+    replayed.beside.admins_withdrawn = old_policy(&stopped).admins_withdrawn;
+
+    for older in [&replayed, &old] {
+        let error = all[3].store.apply(older).unwrap_err();
+        assert!(error.to_string().contains("rollback"), "{error}");
+        all[3].hear(older);
+        assert_eq!(all[3].envelope().policy, signed.policy);
+        assert!(
+            !all[3].admins().contains(&all[1].id()),
+            "the removal counts"
+        );
+    }
+    all[3].store.apply(&stopped).unwrap();
+}
+
 /// The recovery key's new epoch starts with its founding admins alone.
 #[test]
 fn given_a_new_epoch_entries_of_the_old_one_should_mean_nothing() {

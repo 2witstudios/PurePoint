@@ -854,9 +854,9 @@ fn held(policy: &Policy, beside: &Entries) -> Entries {
 /// [`MAX_VERSION_STEP`] and keeps nothing (the store carries the revocations
 /// it drops, delta review N1). Within an epoch the founding admins are the
 /// same, the version rises, by at most that step, and the signer is an admin
-/// with everything known here. Only when the held policy's own signer no
-/// longer is one does the version not matter: an admin being removed can't
-/// keep its removal out by counting up.
+/// with everything known here. Only when the policy itself ends the role of
+/// the held one's signer does the version not matter: an admin being removed
+/// can't keep its removal out by counting up.
 pub(super) fn take(
     root: &[u8],
     mesh_id: &str,
@@ -909,7 +909,10 @@ pub(super) fn take(
     if left_before || !founders.may_sign(pool, &known, &incoming.signer) {
         return refuse(format!("{} is no admin any more", incoming.signer));
     }
-    let author_gone = !founders.may_sign(pool, &known, &held_envelope.signer);
+    // By the policy's own word: proof beside an older one is no reason to go
+    // back to it.
+    let everyone = founders.pool(ours.additions().chain(theirs.additions()));
+    let author_gone = !founders.may_sign(&everyone, &Entries::of(&policy), &held_envelope.signer);
     if !author_gone {
         if policy.version <= cached.version {
             return refuse(format!(
