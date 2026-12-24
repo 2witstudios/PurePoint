@@ -1513,6 +1513,39 @@ done
         assert!(chat.send("first").await.is_ok(), "sending works again");
     }
 
+    /// It never opens the chat's session, so it does not say that the agent
+    /// can: a restored chat has the ID of one from before.
+    #[tokio::test]
+    async fn given_a_process_that_only_lists_sessions_should_not_count_as_an_open_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = fixture(dir.path(), None);
+        chat.send("first").await.unwrap();
+        until(&chat, |snapshot| {
+            snapshot
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.status == TurnStatus::Completed)
+        })
+        .await;
+        assert!(chat.open_model().await.is_some());
+        chat.stop().await;
+        assert!(chat.open_model().await.is_none());
+
+        let mut ready = {
+            let mut inner = chat.inner.lock().await;
+            chat.ensure_process(&mut inner, Start::List).await.unwrap();
+            inner.process.as_ref().unwrap().initialized.subscribe()
+        };
+        tokio::time::timeout(Duration::from_secs(8), ready.wait_for(|ready| *ready))
+            .await
+            .expect("the lister did not start")
+            .unwrap();
+
+        let saved = chat.snapshot().await.thread.native_session_id;
+        assert_eq!(saved.as_deref(), Some("native-1"));
+        assert!(chat.open_model().await.is_none());
+    }
+
     #[tokio::test]
     async fn given_a_scoped_resume_picker_should_reload_the_exact_session_and_no_other_history() {
         let dir = tempfile::tempdir().unwrap();

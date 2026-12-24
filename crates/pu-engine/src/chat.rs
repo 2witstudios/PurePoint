@@ -1843,7 +1843,9 @@ impl ChatSession {
     /// none is: a saved session's ID says nothing about this process.
     pub(crate) async fn open_model(&self) -> Option<Option<String>> {
         let inner = self.inner.lock().await;
-        if !*inner.process.as_ref()?.initialized.borrow() {
+        let process = inner.process.as_ref()?;
+        // One that only lists sessions is ready without opening any.
+        if process.start == Start::List || !*process.initialized.borrow() {
             return None;
         }
         let snapshot = inner.conversation.snapshot();
