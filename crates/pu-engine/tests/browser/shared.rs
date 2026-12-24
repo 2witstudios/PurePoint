@@ -1139,3 +1139,52 @@ async fn given_a_tab_nobody_uses_should_let_it_sleep_until_it_is_used_again() {
     watched.remove_viewer();
     manager.shutdown().await;
 }
+
+// Tabs share one window: when its front tab closes, Chromium draws the others at the
+// window's size, and a pane showed its page squashed until it was reloaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_another_projects_tab_closing_should_keep_a_panes_picture_its_size() {
+    let _permit = browser_or_skip!();
+    let url = serve().await;
+    let tmp = TempDir::new().unwrap();
+    let manager = manager(&tmp);
+    let shown = open_in(&manager, A, &url).await;
+    let pane = manager.attach(A, Some(&shown.tab_id)).await.unwrap();
+    pane.add_viewer();
+    let size = BrowserOp::Resize {
+        tab_id: Some(shown.tab_id.clone()),
+        width: 640,
+        height: 900,
+        scale: 1.0,
+    };
+    let resized = manager.handle(A, size, Caller::Viewer).await;
+    assert!(matches!(resized, Response::Ok), "{resized:?}");
+    let mut frames = pane.subscribe_frames();
+    let picture = |frames: &tokio::sync::watch::Receiver<
+        Option<Arc<pu_engine::browser::tab::Frame>>,
+    >| { frames.borrow().as_ref().map(|f| (f.width, f.height)) };
+    eventually("the pane's picture has its size", async || {
+        picture(&frames) == Some((640.0, 900.0))
+    })
+    .await;
+
+    let other = open_in(&manager, B, &url).await;
+    let closed = manager.handle(B, close(&other), Caller::Agent).await;
+    assert!(matches!(closed, Response::Ok), "{closed:?}");
+    // The page keeps drawing, and every picture of it the pane gets is the pane's size.
+    let drawing =
+        "setInterval(() => { document.body.style.paddingTop = (Date.now() % 97) + 'px' }, 50); 1";
+    look(&pane, drawing).await;
+    let mut seen = 0;
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    while seen < 20 {
+        tokio::time::timeout_at(until, frames.changed())
+            .await
+            .expect("the pane keeps getting pictures")
+            .unwrap();
+        assert_eq!(picture(&frames), Some((640.0, 900.0)), "picture {seen}");
+        seen += 1;
+    }
+    pane.remove_viewer();
+    manager.shutdown().await;
+}

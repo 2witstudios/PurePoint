@@ -39,7 +39,7 @@ use tokio::sync::Mutex;
 use cdp::{Cdp, CdpError, CdpEvent};
 use launch::platform;
 use session_cookies::NotKept;
-use tab::{Page, Tab, Viewport};
+use tab::{FollowUp, Page, Tab, Viewport};
 
 use crate::parts::Parts;
 
@@ -521,10 +521,16 @@ impl Instance {
             if self.sign_in.is_some() && event.method == "Page.frameNavigated" {
                 self.touch(); // the person is using the window
             }
-            if let Some((tab, page)) = self.tabs.with_page(|page| page.session_id == *session_id)
-                && tab.on_event(event, &page)
-            {
-                tokio::spawn(async move { refresh_history(&page, &tab).await });
+            if let Some((tab, page)) = self.tabs.with_page(|page| page.session_id == *session_id) {
+                match tab.on_event(event, &page) {
+                    FollowUp::None => {}
+                    FollowUp::RefreshHistory => {
+                        tokio::spawn(async move { refresh_history(&page, &tab).await });
+                    }
+                    FollowUp::RestoreSize => {
+                        tokio::spawn(async move { restore_size(&page, &tab).await });
+                    }
+                }
             }
             return;
         }
@@ -644,6 +650,22 @@ async fn apply_viewport(page: &Page, viewport: Viewport) -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// Gives `page` the tab's size again, after Chromium drew it at another.
+async fn restore_size(page: &Arc<Page>, tab: &Tab) {
+    let _resizing = tab.lock_resize().await;
+    // Settled while this waited its turn, or the tab is on another page now.
+    if !tab.is_misfitting() || !tab.page().is_some_and(|now| Arc::ptr_eq(&now, page)) {
+        return;
+    }
+    if let Err(error) = apply_viewport(page, tab.viewport()).await {
+        tracing::debug!("could not restore a page's size: {}", error.message);
+        tab.viewport_unknown();
+    }
+    // Even then: the fresh cast's first frame, if still wrong, asks for another restore
+    // (`SIZE_RESTORES` at most), where a page that draws nothing new would stay stale.
+    tab.recast(page);
 }
 
 async fn refresh_history(page: &Page, tab: &Tab) {
@@ -2218,11 +2240,7 @@ async fn resize(
             return Err(error);
         }
         tab.set_viewport(viewport);
-        if tab.has_viewers() {
-            // New frame bounds take effect on a fresh screencast.
-            page.send("Page.stopScreencast", json!({}));
-            tab.start_screencast();
-        }
+        tab.recast(&page);
     }
     Ok(Response::Ok)
 }

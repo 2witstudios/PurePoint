@@ -8,7 +8,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use pu_core::protocol::{
     BrowserConsoleEntry, BrowserDriver, BrowserSignInNeeded, BrowserSignInReason, BrowserTabInfo,
@@ -47,6 +47,20 @@ pub struct Viewport {
 /// A URL without its `#fragment`: a fragment change stays in the same document.
 fn without_fragment(url: &str) -> &str {
     url.split_once('#').map_or(url, |(base, _)| base)
+}
+
+/// How many times in a row a wrong-sized frame gets the page's size sent again. Past that
+/// the frames are shown as they come: a stretched page is better than a blank one.
+const SIZE_RESTORES: u32 = 3;
+
+/// What an event leaves for the browser to do ([`Tab::on_event`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FollowUp {
+    None,
+    /// The main frame finished loading.
+    RefreshHistory,
+    /// Chromium drew the page at another size than the tab's.
+    RestoreSize,
 }
 
 /// The document and URL a snapshot started on.
@@ -134,6 +148,8 @@ pub struct Tab {
     /// Whether the recorded viewport is known to be the one Chromium uses (false
     /// after a resize failed partway, so the next one is applied, not skipped).
     viewport_confirmed: AtomicBool,
+    /// Wrong-sized frames since the last right one, each answered by one size restore.
+    misfits: AtomicU32,
 }
 
 impl Tab {
@@ -183,6 +199,7 @@ impl Tab {
             next_ref: AtomicU64::new(1),
             history: Mutex::new(0),
             viewport_confirmed: AtomicBool::new(true),
+            misfits: AtomicU32::new(0),
         }
     }
 
@@ -201,6 +218,7 @@ impl Tab {
     pub fn bind(&self, page: Arc<Page>) {
         self.reopening.store(true, Ordering::SeqCst);
         self.viewport_unknown();
+        self.misfits.store(0, Ordering::SeqCst);
         let mut attention = self.attention.lock().unwrap_or_else(|e| e.into_inner());
         attention.awake = false;
         *self.page.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
@@ -763,6 +781,16 @@ impl Tab {
         *self.viewers.lock().unwrap_or_else(|e| e.into_inner()) > 0
     }
 
+    /// Starts the cast to the tab's viewers over, which new frame bounds need.
+    pub fn recast(&self, page: &Page) {
+        // Held through both, so the last viewer leaving meanwhile still ends the cast.
+        let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        if *viewers > 0 {
+            page.send("Page.stopScreencast", json!({}));
+            self.start_screencast();
+        }
+    }
+
     pub fn start_screencast(&self) {
         let Some(page) = self.page() else {
             return; // starts with the tab's next page (`bind`)
@@ -784,9 +812,36 @@ impl Tab {
 
     // --- Events ---
 
-    /// Applies one event of `page`, the tab's page. Returns true when the main
-    /// frame finished loading, so the caller can refresh history.
-    pub fn on_event(&self, event: &CdpEvent, page: &Page) -> bool {
+    /// What to do instead of showing a frame of `page` that shows `width` x `height`;
+    /// none if it is to be shown.
+    ///
+    /// Every tab shares one window, and Chromium draws a tab at that window's size, not the
+    /// one it was given, once another tab closes or comes to the front. The page's layout
+    /// keeps the right size, so its picture alone comes out squashed.
+    fn misfit(&self, page: &Page, width: f64, height: f64) -> Option<FollowUp> {
+        let viewport = self.viewport();
+        let off = |shown: f64, wanted: u32| (shown - f64::from(wanted)).abs() > 1.0;
+        // The sign-in window sets its own pages' size.
+        if page.window || !(off(width, viewport.width) || off(height, viewport.height)) {
+            self.misfits.store(0, Ordering::SeqCst);
+            return None;
+        }
+        if self.resizing.try_lock().is_err() {
+            // A pane being resized shows frames that lag its size, so it keeps moving; one
+            // whose size is being restored waits for the right frame.
+            return self.is_misfitting().then_some(FollowUp::None);
+        }
+        let restores = self.misfits.fetch_add(1, Ordering::SeqCst);
+        (restores < SIZE_RESTORES).then_some(FollowUp::RestoreSize)
+    }
+
+    /// Whether the latest frame was wrong-sized.
+    pub fn is_misfitting(&self) -> bool {
+        self.misfits.load(Ordering::SeqCst) > 0
+    }
+
+    /// Applies one event of `page`, the tab's page, and returns what is left to do.
+    pub fn on_event(&self, event: &CdpEvent, page: &Page) -> FollowUp {
         let params = &event.params;
         match event.method.as_str() {
             "Page.screencastFrame" => {
@@ -796,7 +851,7 @@ impl Tab {
                     page.send("Page.screencastFrameAck", json!({ "sessionId": id }));
                 }
                 let Some(data) = params.get("data").and_then(Value::as_str) else {
-                    return false;
+                    return FollowUp::None;
                 };
                 // A frame of a cast that ended (its last viewer left) arriving late must
                 // not become the cached frame a later viewer is shown first. Checked and
@@ -804,7 +859,7 @@ impl Tab {
                 // clears the cache, so the two can never interleave.
                 let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
                 if *viewers == 0 {
-                    return false;
+                    return FollowUp::None;
                 }
                 let metadata = params.get("metadata");
                 let viewport = self.viewport();
@@ -814,18 +869,23 @@ impl Tab {
                         .and_then(Value::as_f64)
                         .unwrap_or(f64::from(fallback))
                 };
+                let width = dim("deviceWidth", viewport.width);
+                let height = dim("deviceHeight", viewport.height);
+                if let Some(instead) = self.misfit(page, width, height) {
+                    return instead;
+                }
                 let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                 self.frame.send_replace(Some(Arc::new(Frame {
                     seq,
                     data: data.to_string(),
-                    width: dim("deviceWidth", viewport.width),
-                    height: dim("deviceHeight", viewport.height),
+                    width,
+                    height,
                 })));
             }
             "Page.frameStartedLoading" if page.is_main_frame(params) => self.set_loading(true),
             "Page.frameStoppedLoading" if page.is_main_frame(params) => {
                 self.set_loading(false);
-                return true;
+                return FollowUp::RefreshHistory;
             }
             "Page.frameNavigated" => {
                 let frame = params.get("frame");
@@ -838,7 +898,7 @@ impl Tab {
             }
             "Page.navigatedWithinDocument" if page.is_main_frame(params) => {
                 self.set_page(params.get("url").and_then(Value::as_str), None);
-                return true;
+                return FollowUp::RefreshHistory;
             }
             "Runtime.consoleAPICalled" => {
                 let level = params.get("type").and_then(Value::as_str).unwrap_or("log");
@@ -883,7 +943,7 @@ impl Tab {
             }
             _ => {}
         }
-        false
+        FollowUp::None
     }
 }
 
@@ -1109,21 +1169,30 @@ mod tests {
     async fn given_main_frame_loading_events_should_track_loading_and_report_the_stop() {
         let tab = tab();
         let page = page();
-        assert!(!tab.on_event(
-            &event("Page.frameStartedLoading", json!({"frameId": "T1"})),
-            &page
-        ));
+        assert_eq!(
+            tab.on_event(
+                &event("Page.frameStartedLoading", json!({"frameId": "T1"})),
+                &page
+            ),
+            FollowUp::None
+        );
         assert!(tab.info().loading);
         // A subframe never changes the tab's loading state.
-        assert!(!tab.on_event(
-            &event("Page.frameStoppedLoading", json!({"frameId": "X"})),
-            &page
-        ));
+        assert_eq!(
+            tab.on_event(
+                &event("Page.frameStoppedLoading", json!({"frameId": "X"})),
+                &page
+            ),
+            FollowUp::None
+        );
         assert!(tab.info().loading);
-        assert!(tab.on_event(
-            &event("Page.frameStoppedLoading", json!({"frameId": "T1"})),
-            &page
-        ));
+        assert_eq!(
+            tab.on_event(
+                &event("Page.frameStoppedLoading", json!({"frameId": "T1"})),
+                &page
+            ),
+            FollowUp::RefreshHistory
+        );
         assert!(!tab.info().loading);
     }
 
@@ -1377,6 +1446,51 @@ mod tests {
         // A frame of the ended cast arriving late is not cached for the next viewer.
         tab.on_event(&frame("LATE"), &page);
         assert!(tab.subscribe_frames().borrow().is_none());
+    }
+
+    #[tokio::test]
+    async fn given_a_frame_of_another_size_should_skip_it_and_restore_the_size_a_few_times() {
+        let (tab, page) = (tab(), page());
+        let Viewport { width, height, .. } = tab.viewport();
+        let frame = |width: u32, height: u32| {
+            event(
+                "Page.screencastFrame",
+                json!({"data": "AAA", "sessionId": 1, "metadata": {"deviceWidth": width, "deviceHeight": height}}),
+            )
+        };
+        let (fits, squashed) = (frame(width, height), frame(width + 500, height - 87));
+        tab.add_viewer();
+        assert_eq!(tab.on_event(&squashed, &page), FollowUp::RestoreSize);
+        // Nor is one that comes while the size is being restored shown.
+        let restoring = tab.lock_resize().await;
+        assert_eq!(tab.on_event(&squashed, &page), FollowUp::None);
+        drop(restoring);
+        assert!(tab.subscribe_frames().borrow().is_none());
+        assert!(tab.is_misfitting());
+        assert_eq!(tab.on_event(&fits, &page), FollowUp::None);
+        assert!(!tab.is_misfitting());
+        // Mid-resize, frames lag the size: shown, with nothing to restore.
+        let resizing = tab.lock_resize().await;
+        assert_eq!(tab.on_event(&squashed, &page), FollowUp::None);
+        assert_eq!(
+            tab.subscribe_frames().borrow().as_ref().unwrap().width,
+            f64::from(width + 500)
+        );
+        drop(resizing);
+        // A browser that never gives the size still shows the page.
+        for _ in 0..SIZE_RESTORES {
+            assert_eq!(tab.on_event(&squashed, &page), FollowUp::RestoreSize);
+        }
+        assert_eq!(tab.on_event(&squashed, &page), FollowUp::None);
+        assert_eq!(
+            tab.subscribe_frames().borrow().as_ref().unwrap().width,
+            f64::from(width + 500)
+        );
+        // The sign-in window's own size is right for its pages.
+        assert_eq!(
+            tab.on_event(&squashed, &page_for_test(true)),
+            FollowUp::None
+        );
     }
 
     #[test]
