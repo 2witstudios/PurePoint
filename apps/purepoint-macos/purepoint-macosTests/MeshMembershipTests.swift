@@ -273,15 +273,15 @@ final class MeshMembershipTests: XCTestCase {
         XCTAssertEqual(held.policy.version, 9, "the added admin's own policy")
 
         let stopped = try held.adopting(policy: policy(10, added: false, stopped: true), now: now).get()
-        for (name, next) in [("its own policy", try policy(11, added: true, by: addedID)),
-                             ("a policy that lists it again", try policy(11, added: true))] {
-            XCTAssertThrowsError(try stopped.adopting(policy: next, now: now).get(), name)
-        }
+        XCTAssertThrowsError(try stopped.adopting(policy: policy(11, added: true, by: addedID), now: now).get(), "its own policy")
         XCTAssertNoThrow(try stopped.adopting(policy: policy(11, added: false, stopped: true), now: now).get())
 
-        let unaware = try stopped.adopting(policy: policy(11, added: false), now: now).get()
-        XCTAssertThrowsError(try unaware.adopting(policy: policy(12, added: true, by: addedID), now: now).get(),
-                             "a founding admin's policy that leaves out the withdrawal doesn't undo it")
+        // A founding admin that hasn't heard signs on; what this device knows stays in force beside it.
+        for listed in [false, true] {
+            let unaware = try stopped.adopting(policy: policy(11, added: listed), now: now).get()
+            XCTAssertThrowsError(try unaware.adopting(policy: policy(12, added: true, by: addedID), now: now).get(),
+                                 "listed again: \(listed)")
+        }
     }
 
     @MainActor func testGivenPresenceTheDeviceShouldDialOnlyRuleCheckedReportedAddresses() {
