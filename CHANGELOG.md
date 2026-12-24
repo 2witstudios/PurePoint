@@ -71,6 +71,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+
+- **`pu mode <agent> [mode]` changes a chat agent's mode**, its permission mode among them, on this machine or another with `--machine`. An agent that asks before every command can be moved on in one step instead of a `pu approve` per prompt. Without a mode it lists the ones the agent offers.
+
 ### Changed
 
 - **Starting an agent never asks for a name**, on the Mac, iPad and Windows. Choose an agent, type a prompt or leave it empty, and press Enter. New worktrees still ask for theirs.
@@ -82,6 +86,9 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
+- **A finished command's output stays readable** with `pu read` until you remove its agent or worktree, after a daemon restart too. Before, it was gone about 30 seconds after the command ended. The last 1 MiB is kept, in a file only you can read.
+- **A command that ended with exit code 0 shows as done**, not broken, and one that ended with another code as failed with that code, in `pu status`, `pu watch` and the apps' sidebars. A very quick command could also lose its exit code entirely and show as broken.
+- **`pu --machine <name> projects add|clone|remove` takes that machine's own paths**: a `C:\...` path from macOS or Linux, and a `/home/...` path from Windows, were refused as not absolute.
 
 ## [0.18.6] — 2026-12-23
 

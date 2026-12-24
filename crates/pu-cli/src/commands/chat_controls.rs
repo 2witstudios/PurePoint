@@ -1,6 +1,6 @@
 //! Commands for a chat agent's controls: reasoning effort, mode (its
-//! permission mode among them), the agent's own settings, and conversation actions (sessions, fork, rewind, redo and the
-//! rest through `pu action`).
+//! permission mode among them), the agent's own settings, and conversation
+//! actions (sessions, fork, rewind, redo and the rest through `pu action`).
 
 use std::path::Path;
 
