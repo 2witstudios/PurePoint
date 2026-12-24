@@ -51,7 +51,7 @@ impl Turns for LiveTurns {
 }
 
 /// A project's watches and the turns already looked at, persisted.
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct WatchFile {
     #[serde(default)]
     watches: BTreeMap<String, StoredWatch>,
@@ -263,6 +263,11 @@ impl<R: Runner> Host for ProjectHost<'_, R> {
     fn save(&self, pr: &PrRef, watch: &StoredWatch) {
         let mut file = self.file.lock().expect("watch file");
         file.watches.insert(watch_key(pr), watch.clone());
+    }
+
+    async fn persist(&self) {
+        let file = self.file.lock().expect("watch file").clone();
+        file.save(self.root).await;
     }
 
     fn now(&self) -> chrono::DateTime<chrono::Utc> {

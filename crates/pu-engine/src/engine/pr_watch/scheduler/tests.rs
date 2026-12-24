@@ -19,8 +19,12 @@ struct Fake {
     refusing: Mutex<BTreeSet<String>>,
     paused: Mutex<Vec<(String, Pause)>>,
     stored: Mutex<HashMap<PrRef, StoredWatch>>,
-    /// The wall clock, in minutes after the readings' base time.
-    minute: Mutex<i64>,
+    /// What was last written to disk: all a restart has.
+    disk: Mutex<HashMap<PrRef, StoredWatch>>,
+    /// Pull requests whose read never comes back.
+    hang: Mutex<BTreeSet<u64>>,
+    /// The wall clock, in seconds after the readings' base time.
+    second: Mutex<i64>,
 }
 
 impl Host for Fake {
@@ -29,6 +33,9 @@ impl Host for Fake {
     }
 
     async fn read(&self, root: &Path, pr: &PrRef) -> Result<PrReading, GhError> {
+        if self.hang.lock().unwrap().contains(&pr.number) {
+            std::future::pending::<()>().await;
+        }
         self.reads.lock().unwrap().push(pr.number);
         self.roots.lock().unwrap().push(root.to_path_buf());
         self.answers.lock().unwrap()[&pr.number].clone()
@@ -63,8 +70,12 @@ impl Host for Fake {
             .insert(pr.clone(), watch.clone());
     }
 
+    async fn persist(&self) {
+        *self.disk.lock().unwrap() = self.stored.lock().unwrap().clone();
+    }
+
     fn now(&self) -> DateTime<Utc> {
-        DateTime::from_timestamp(1_800_000_000 + *self.minute.lock().unwrap() * 60, 0).unwrap()
+        DateTime::from_timestamp(1_800_000_000 + *self.second.lock().unwrap(), 0).unwrap()
     }
 }
 
@@ -100,7 +111,11 @@ impl Fake {
 
     /// Set the wall clock to `minute` after the readings' base time.
     fn at(&self, minute: i64) {
-        *self.minute.lock().unwrap() = minute;
+        self.at_second(minute * 60);
+    }
+
+    fn at_second(&self, second: i64) {
+        *self.second.lock().unwrap() = second;
     }
 
     fn answer(&self, number: u64, answer: Result<PrReading, GhError>) {
@@ -403,9 +418,10 @@ async fn given_a_sole_follower_resumed_should_get_the_current_state_not_what_it_
     scheduler.tick(&host, start).await;
     host.follow("a", 1, true);
     scheduler.tick(&host, start + READ_INTERVAL).await;
-    // While nobody reads: a comment and a failure arrive. a is resumed after.
+    // While nobody reads: a comment and a failure arrive. a is resumed more
+    // than a read interval after.
     host.answer(1, Ok(with_comment(failing(1), "c1", 1)));
-    host.at(2);
+    host.at(4);
     host.follow("a", 1, false);
     scheduler.tick(&host, start + READ_INTERVAL * 2).await;
     assert_eq!(host.reads(), [1, 1]);
@@ -616,21 +632,22 @@ async fn given_a_review_between_a_resume_and_the_first_reading_should_reach_the_
     let mut scheduler = Scheduler::default();
     let start = Instant::now();
     scheduler.tick(&host, start).await;
-    // b is resumed at minute 2, between two readings.
-    host.at(2);
+    // b is resumed at minute 4, between two readings.
+    host.at(4);
     host.follow("b", 1, false);
     scheduler.tick(&host, start + Duration::from_secs(15)).await;
     assert_eq!(host.reads(), [1]);
-    // One comment made while b was suspended, one after it was resumed.
-    let r = with_comment(with_comment(reading(1), "c1", 1), "c3", 3);
+    // One comment made while b was suspended, more than a read interval
+    // before it was resumed, and one after.
+    let r = with_comment(with_comment(reading(1), "c1", 1), "c5", 5);
     host.answer(1, Ok(r));
-    host.at(4);
+    host.at(6);
     scheduler.tick(&host, start + READ_INTERVAL).await;
     assert_eq!(
         host.published(),
         [
-            wake("a", &["review:c1", "review:c3"]),
-            wake("b", &["review:c3"])
+            wake("a", &["review:c1", "review:c5"]),
+            wake("b", &["review:c5"])
         ]
     );
 }
@@ -656,4 +673,61 @@ async fn given_a_newcomer_while_mergeable_is_unknown_should_hear_the_conflict_on
     host.answer(1, Ok(conflicting));
     scheduler.tick(&host, start + READ_INTERVAL * 2).await;
     assert!(host.published().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_comment_seconds_after_a_chat_follows_should_tell_it_once() {
+    let host = Fake::default();
+    host.follow("b", 1, false);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    // a subscribes at minute 1; a comment follows 5 s later; the next round
+    // notices a 15 s after it subscribed.
+    host.follow("a", 1, false);
+    let mut commented = reading(1);
+    commented.comments = with_comment(reading(1), "c1", 1).comments;
+    commented.comments[0].at += chrono::Duration::seconds(5);
+    host.at_second(75);
+    scheduler.tick(&host, start + Duration::from_secs(75)).await;
+    host.answer(1, Ok(commented));
+    host.at_second(120);
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(
+        host.published(),
+        [wake("b", &["review:c1"]), wake("a", &["review:c1"])]
+    );
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert!(host.published().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_round_stopped_after_a_new_conflict_should_not_tell_it_again_after_a_restart() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.follow("b", 2, false);
+    let mut conflicting = reading(1);
+    conflicting.mergeable = Mergeable::Conflicting;
+    host.answer(1, Ok(conflicting.clone()));
+    host.answer(2, Ok(reading(2)));
+    host.hang.lock().unwrap().insert(2);
+    let stopped = tokio::time::timeout(
+        Duration::from_millis(200),
+        Scheduler::default().tick(&host, Instant::now()),
+    )
+    .await;
+    assert!(stopped.is_err(), "the round never got past pull request 2");
+    assert_eq!(host.published(), [wake("a", &["conflict:abc:1800000000"])]);
+
+    // Restarted: only what reached the disk is left, and a minute has passed.
+    let restarted = Fake::default();
+    restarted.follow("a", 1, false);
+    restarted.follow("b", 2, false);
+    *restarted.stored.lock().unwrap() = host.disk.lock().unwrap().clone();
+    conflicting.read_at += chrono::Duration::seconds(60);
+    restarted.answer(1, Ok(conflicting));
+    restarted.answer(2, Ok(reading(2)));
+    Scheduler::default().tick(&restarted, Instant::now()).await;
+    assert!(restarted.published().is_empty());
 }

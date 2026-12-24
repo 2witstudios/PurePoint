@@ -53,6 +53,8 @@ pub(crate) trait Host: Send + Sync {
     fn pause(&self, agent_id: &str, pause: Pause) -> impl Future<Output = ()> + Send;
     fn load(&self, pr: &PrRef) -> Option<StoredWatch>;
     fn save(&self, pr: &PrRef, watch: &StoredWatch);
+    /// Write what was saved so far where a restart finds it.
+    fn persist(&self) -> impl Future<Output = ()> + Send;
     /// The wall clock, comparable with GitHub's times.
     fn now(&self) -> DateTime<Utc>;
 }
@@ -199,8 +201,12 @@ impl Scheduler {
             let idle: Vec<&str> = idle.iter().map(String::as_str).collect();
             let forgot = stored.forget(&idle);
             // Every tick, not only when a read is due: the time a chat came
-            // back is what keeps out reviews made while it was away.
-            if forgot | stored.note_joined(chats, host.now()) {
+            // back is what keeps out reviews made while it was away. Counted
+            // from a read interval earlier, since this tick may notice it a
+            // while after and GitHub's clock isn't ours: a review from just
+            // before it followed may be told, one from a long absence isn't.
+            let back = host.now() - chrono::TimeDelta::from_std(READ_INTERVAL).expect("short");
+            if forgot | stored.note_joined(chats, back) {
                 host.save(pr, &stored);
             }
             if chats.is_empty() || self.due.get(pr).is_some_and(|due| *due > now) {
@@ -244,6 +250,7 @@ async fn deliver(
     let (changes, state) = evaluate(stored.state.as_ref(), reading);
     let mut current = None;
     let mut delivered_to = BTreeMap::new();
+    let mut handed = false;
     for chat in chats {
         let id = &chat.agent_id;
         // Showing the offer isn't being told: it hears the state once it follows.
@@ -273,8 +280,11 @@ async fn deliver(
             }
             wake
         };
-        if !wake.is_empty() && !host.publish(id, wake.clone()).await {
-            continue;
+        if !wake.is_empty() {
+            if !host.publish(id, wake.clone()).await {
+                continue;
+            }
+            handed = true;
         }
         delivered_to.insert(id.clone(), chat.follows.clone());
         let limit = stored.streaks.entry(id.clone()).or_default().record(&wake);
@@ -291,6 +301,11 @@ async fn deliver(
         .streaks
         .retain(|id, _| stored.delivered_to.contains_key(id));
     host.save(pr, stored);
+    // A chat was handed something: written now, not at the end of the round,
+    // so a restart before then doesn't tell it again under a new key.
+    if handed {
+        host.persist().await;
+    }
 }
 
 #[cfg(test)]
