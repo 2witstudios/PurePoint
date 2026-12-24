@@ -1293,6 +1293,20 @@ impl ChatSession {
         TriggerView::of(&*self.inner.lock().await)
     }
 
+    /// The ID of the last message a person sent: not an agent, nor a trigger.
+    /// Another computer doesn't say which of them it sends for.
+    pub(crate) async fn last_from_person(&self) -> Option<String> {
+        use pu_core::conversation::SenderSource::{ManagedAgent, Trigger, UnresolvedAgent};
+        let inner = self.inner.lock().await;
+        let mut items = inner.conversation.snapshot().items.iter().rev();
+        let last = items.find(|item| {
+            let source = item.sender.as_ref().map(|sender| sender.source);
+            matches!(item.body, ItemBody::UserMessage { .. })
+                && !matches!(source, Some(ManagedAgent | UnresolvedAgent | Trigger))
+        })?;
+        Some(last.id.clone())
+    }
+
     /// The current state and every change after it, with no gap between.
     pub async fn subscribe(&self) -> (Snapshot, broadcast::Receiver<Update>) {
         let inner = self.inner.lock().await;

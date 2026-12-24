@@ -15,6 +15,7 @@ use crate::engine_state::ProcessIdentity;
 use crate::push::events::Kind;
 
 mod checks;
+mod tracked;
 
 /// Answers any number of prompts. `HOLD` waits for the file `release`, `BOOM`
 /// fails, `ASK` asks for permission first. Every prompt is counted in `prompts`.
@@ -1243,7 +1244,11 @@ async fn given_a_cloned_project_with_triggers_on_should_switch_them_off_and_run_
         assert!(!chat.root.join("ran").exists(), "{start}");
     }
 
-    // Switched on by a person, one starts afresh.
+    // Out of Git and switched on by a person, one starts afresh.
+    git(
+        &chat.root,
+        &["rm", "-q", "--cached", ".pu/manifest-v2.json"],
+    );
     let id = chat.list().await.triggers[1].id.clone();
     chat.set(&id, TriggerSwitch::On).await;
     chat.settle().await;

@@ -285,9 +285,16 @@ pub enum PauseReason {
     TurnFailed,
     CheckError,
     DeliveryUncertain,
-    CommentLimit,
+    /// The name it has in manifests is from when only comments counted.
+    #[serde(rename = "comment_limit")]
+    WakeLimit,
     GithubFailures,
     GithubUnavailable,
+    /// The project's manifest is in Git, so whoever wrote the branch may have
+    /// written the trigger.
+    ManifestTracked,
+    /// Git can't say whether the manifest is in it.
+    GitUnreadable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,9 +385,11 @@ impl Trigger {
             PauseReason::TurnFailed => "the turn failed",
             PauseReason::CheckError => "the check couldn't start",
             PauseReason::DeliveryUncertain => "the message may not have arrived",
-            PauseReason::CommentLimit => "10 comments in a row",
+            PauseReason::WakeLimit => "10 pull request updates in a row",
             PauseReason::GithubFailures => "can't read GitHub",
             PauseReason::GithubUnavailable => "gh is missing or signed out",
+            PauseReason::ManifestTracked => ".pu/manifest-v2.json is in Git",
+            PauseReason::GitUnreadable => "can't read Git",
         };
         format!("Paused: {why}")
     }

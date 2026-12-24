@@ -490,6 +490,18 @@ impl Engine {
                 if engine.chat_shutdown.load(Ordering::Acquire) {
                     break;
                 }
+                let quiet = match intent {
+                    Some(_) => engine.quiet_tracked_chat(&agent_id).await,
+                    None => Ok(false),
+                };
+                let intent = match quiet {
+                    Ok(true) => None,
+                    Ok(false) => intent,
+                    Err(error) => {
+                        tracing::warn!(agent_id, %error, "a chat isn't restored: can't tell whether its files are in Git");
+                        continue;
+                    }
+                };
                 match intent {
                     Some(intent) => {
                         if let Ok(session) = engine.load_chat(&agent_id, Some(intent)).await
@@ -543,13 +555,6 @@ impl Engine {
     /// chat for the person.
     pub(super) fn make_chats_inert(root: &Path) -> Result<(), PuError> {
         const REASON: &str = "It was waiting when this project was added to this computer.";
-        // One that does not exist has nothing to act on.
-        fn found<T>(done: std::io::Result<T>) -> std::io::Result<Option<T>> {
-            match done {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                done => done.map(Some),
-            }
-        }
         let manifest = match pu_core::manifest::read_manifest(root) {
             Err(PuError::NotInitialized) => return Ok(()),
             manifest => manifest?,
@@ -560,29 +565,75 @@ impl Engine {
         for id in agents.flat_map(|(key, agent)| [key, &agent.id]) {
             // They are in the project.
             pu_core::validation::validate_name(id)?;
-            let running = Self::chat_recovery_path(root, id);
-            found(pu_core::fs_retry::remove_file(&running))?;
-            let path = Self::chat_store(root, id);
-            let Some(bytes) = found(std::fs::read(&path))? else {
-                continue;
-            };
-            let mut stored = match StoredConversation::decode(&bytes) {
-                Ok(stored) => stored,
-                // A later version may decode it, and send what waits in it.
-                Err(error) => {
-                    let aside =
-                        path.with_extension(format!("{}.unreadable", pu_core::id::session_id()));
-                    pu_core::fs_retry::rename(&path, &aside)?;
-                    pu_core::private_fs::sync_dir(&Self::chats_dir(root))?;
-                    tracing::warn!(agent_id = id, %error, aside = %aside.display(), "set aside a chat that can't be read");
-                    continue;
-                }
-            };
-            if stored.keep_unsent(REASON) {
-                pu_core::private_fs::write_private_file(&path, &serde_json::to_vec(&stored)?)?;
-            }
+            Self::make_chat_inert(root, id, REASON)?;
         }
         Ok(())
+    }
+
+    /// Don't reopen this chat as running, and leave what waits in it unsent,
+    /// saying why.
+    fn make_chat_inert(root: &Path, id: &str, reason: &str) -> Result<(), PuError> {
+        // One that does not exist has nothing to act on.
+        fn found<T>(done: std::io::Result<T>) -> std::io::Result<Option<T>> {
+            match done {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                done => done.map(Some),
+            }
+        }
+        let running = Self::chat_recovery_path(root, id);
+        found(pu_core::fs_retry::remove_file(&running))?;
+        let path = Self::chat_store(root, id);
+        let Some(bytes) = found(std::fs::read(&path))? else {
+            return Ok(());
+        };
+        let mut stored = match StoredConversation::decode(&bytes) {
+            Ok(stored) => stored,
+            // A later version may decode it, and send what waits in it.
+            Err(error) => {
+                let aside =
+                    path.with_extension(format!("{}.unreadable", pu_core::id::session_id()));
+                pu_core::fs_retry::rename(&path, &aside)?;
+                pu_core::private_fs::sync_dir(&Self::chats_dir(root))?;
+                tracing::warn!(agent_id = id, %error, aside = %aside.display(), "set aside a chat that can't be read");
+                return Ok(());
+            }
+        };
+        if stored.keep_unsent(reason) {
+            pu_core::private_fs::write_private_file(&path, &serde_json::to_vec(&stored)?)?;
+        }
+        Ok(())
+    }
+
+    /// Make a chat inert before startup restores it, if a checkout can write
+    /// it. Whether one can.
+    async fn quiet_tracked_chat(&self, agent_id: &str) -> Result<bool, PuError> {
+        let Some(root) = self.find_chat_project(agent_id).await else {
+            return Ok(false);
+        };
+        let _activity = self.lock_project(&root).await;
+        // A client opened it first.
+        if self.live_chat(agent_id).is_some() {
+            return Ok(false);
+        }
+        Self::make_tracked_chat_inert(&root, agent_id).await
+    }
+
+    /// Whoever wrote the branch may have written a chat that is in Git, or how
+    /// it runs, which the manifest says.
+    async fn make_tracked_chat_inert(root: &str, agent_id: &str) -> Result<bool, PuError> {
+        const REASON: &str = "This chat's file or .pu/manifest-v2.json is in Git, so someone else may have changed it.";
+        let chat = format!(".pu/conversations/{agent_id}.json");
+        let running = format!(".pu/conversations/{agent_id}.running.json");
+        let files = [".pu/manifest-v2.json", &chat, &running];
+        let root = PathBuf::from(root);
+        if !crate::git::any_tracked(&root, &files).await? {
+            return Ok(false);
+        }
+        let agent_id = agent_id.to_owned();
+        tokio::task::spawn_blocking(move || Self::make_chat_inert(&root, &agent_id, REASON))
+            .await
+            .map_err(std::io::Error::other)??;
+        Ok(true)
     }
 
     fn chat_recovery_path(project_root: &Path, agent_id: &str) -> PathBuf {
@@ -771,25 +822,23 @@ impl Engine {
                 detail: None,
             });
         }
+        let unreadable = |error: std::io::Error| Response::Error {
+            code: "CONVERSATION_STORE_ERROR".into(),
+            message: format!("could not read the stored conversation: {error}"),
+            detail: None,
+        };
         let store = Self::chat_store(Path::new(&project_root), agent_id);
-        let stored =
-            tokio::task::spawn_blocking(move || -> std::io::Result<Option<StoredConversation>> {
-                match std::fs::read(store) {
-                    Ok(bytes) => StoredConversation::decode(&bytes)
-                        .map(Some)
-                        .map_err(std::io::Error::other),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Err(error) => Err(error),
-                }
-            })
+        let mut stored = Self::read_stored_chat(store.clone())
             .await
-            .map_err(std::io::Error::other)
-            .and_then(|result| result)
-            .map_err(|error| Response::Error {
-                code: "CONVERSATION_STORE_ERROR".into(),
-                message: format!("could not read the stored conversation: {error}"),
-                detail: None,
-            })?;
+            .map_err(unreadable)?;
+        // What waits in it would go ahead of what the person sends.
+        if stored.as_ref().is_some_and(|it| it.has_held_message())
+            && Self::make_tracked_chat_inert(&project_root, agent_id)
+                .await
+                .map_err(|error| unreadable(std::io::Error::other(error)))?
+        {
+            stored = Self::read_stored_chat(store).await.map_err(unreadable)?;
+        }
         // Another request may have loaded it while this one read the disk.
         if let Some(session) = self.live_chat(agent_id) {
             return Ok(session);
@@ -805,6 +854,18 @@ impl Engine {
         self.attach_routes(&entry.agent_type, &project_root, cwd, &session)
             .await;
         Ok(session)
+    }
+
+    async fn read_stored_chat(path: PathBuf) -> std::io::Result<Option<StoredConversation>> {
+        tokio::task::spawn_blocking(move || match std::fs::read(path) {
+            Ok(bytes) => StoredConversation::decode(&bytes)
+                .map(Some)
+                .map_err(std::io::Error::other),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     pub(super) async fn lock_chat(
@@ -5446,6 +5507,66 @@ done
             std::sync::Arc::new(engine)
         })
         .await;
+    }
+
+    /// Its chats, or what the manifest says of them, came later with a checkout.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_known_project_whose_chats_are_in_git_should_not_act_for_them() {
+        for tracked in [".pu/conversations", ".pu/manifest-v2.json"] {
+            assert_inert_when_tracked(tracked).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn assert_inert_when_tracked(tracked: &str) {
+        let (theirs, project, tmp) = project_with_pi().await;
+        let env = theirs.login_env.get().unwrap().clone();
+        let registry = tmp.path().join("projects.json");
+        let start = || {
+            let engine = Engine::with_project_registry(registry.clone()).unwrap();
+            engine.login_env.set(env.clone()).unwrap();
+            std::sync::Arc::new(engine)
+        };
+        let known = start()
+            .handle_request(Request::Init {
+                project_root: project.clone(),
+            })
+            .await;
+        assert!(matches!(known, Response::InitResult { .. }), "{known:?}");
+        let agent_id = left_waiting(&theirs, &project, "pi").await;
+        // It may change how a chat runs, in ways its record doesn't hold.
+        if tracked.ends_with("manifest-v2.json") {
+            pu_core::manifest::update_manifest(Path::new(&project), |mut manifest| {
+                manifest.find_agent_mut(&agent_id).unwrap().bare_launch = true;
+                manifest
+            })
+            .unwrap();
+        }
+        for args in [&["init", "-q"][..], &["add", "--force", tracked]] {
+            let mut git = crate::test_isolation::git();
+            let output = git.args(args).current_dir(&project).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let files = [
+            Engine::chat_store(Path::new(&project), &agent_id),
+            Engine::chat_recovery_path(Path::new(&project), &agent_id),
+        ];
+        let kept = files.each_ref().map(|file| std::fs::read(file).unwrap());
+        assert_inert_once_added(&project, &agent_id, start).await;
+
+        // Opened by a client before the daemon looked at it.
+        for (file, bytes) in files.iter().zip(&kept) {
+            std::fs::write(file, bytes).unwrap();
+        }
+        let engine = start();
+        let opened = conversation(&engine, &agent_id).await;
+        assert!(opened.queued.is_empty(), "{:?}", opened.queued);
+        assert!(
+            serde_json::to_string(&opened)
+                .unwrap()
+                .contains("came along")
+        );
     }
 
     #[tokio::test]

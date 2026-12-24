@@ -245,6 +245,21 @@ export function presentMeshError(
 }
 
 /**
+ * What an error site shows for a daemon's refusal. One too old to know the request answers with
+ * its parser's words, which say nothing to a person.
+ */
+export function refusalText({
+  code,
+  message,
+}: {
+  readonly code: string;
+  readonly message: string;
+}): string {
+  if (code !== 'PARSE_ERROR' || !message.startsWith('unknown variant `')) return message;
+  return presentMeshError('PEER_VERSION', 'That machine', null)?.message ?? message;
+}
+
+/**
  * The one sentence an error site shows for a refusal (the fixture's `line`): the title, the
  * message, then what to do. Null for a code not in the table and for a Devices-only one, where the
  * site shows the daemon's own message.

@@ -306,6 +306,7 @@ async fn given_a_peers_launch_should_disclaim_on_every_path_that_starts_a_proces
             .get(agent.as_str())
             .unwrap()
             .pid;
+        program_started(pid).await;
         assert_eq!(
             self_responsible(pid),
             peer_launched && disclaimed,
@@ -346,6 +347,33 @@ async fn given_a_peers_launch_should_disclaim_on_every_path_that_starts_a_proces
         bravo.clone(),
     );
     assert_eq!(params.launched_by, bravo);
+}
+
+/// Wait until `pid` is its own program. Between the fork and that, it is a
+/// copy of this process, which disclaims only as it becomes the program.
+async fn program_started(pid: u32) {
+    #[cfg(target_os = "macos")]
+    {
+        let program = |pid: u32| {
+            let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+            // SAFETY: writes at most `path`'s length into it.
+            let len = unsafe {
+                libc::proc_pidpath(pid as _, path.as_mut_ptr().cast(), path.len() as u32)
+            };
+            path[..len.max(0) as usize].to_vec()
+        };
+        let ours = program(std::process::id());
+        let started = async {
+            while [&ours[..], b""].contains(&&program(pid)[..]) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), started)
+            .await
+            .unwrap_or_else(|_| panic!("{pid} never became its program"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = pid;
 }
 
 /// Whether macOS holds `pid` responsible for itself (it disclaimed);

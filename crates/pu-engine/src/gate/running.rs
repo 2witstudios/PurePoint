@@ -1,8 +1,8 @@
 //! The checks this daemon is running. A check belongs to the daemon, and one
-//! that a chat's trigger runs belongs to its chat too: when either stops,
-//! everything the check started is killed.
+//! that a chat's trigger runs belongs to its chat too: when either stops, or
+//! the check itself ends, everything the check started is killed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
@@ -10,7 +10,8 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use super::{CheckRun, GateShell, end_of, gate_shell};
+use super::output::Output;
+use super::{CheckRun, GateShell, gate_shell};
 use crate::engine_state::{EngineState, ProcessIdentity};
 
 #[derive(Clone, Default)]
@@ -27,6 +28,8 @@ struct Shared {
 #[derive(Default)]
 struct Trees {
     closed: bool,
+    /// The chats that may start no check for now.
+    held: HashSet<String>,
     next: u64,
     running: HashMap<u64, Tree>,
 }
@@ -34,6 +37,9 @@ struct Trees {
 struct Tree {
     chat: Option<String>,
     pid: u32,
+    /// Tells its children from those of a process that has its ID later.
+    #[cfg(windows)]
+    created: Option<u64>,
     stopped: bool,
 }
 
@@ -74,17 +80,15 @@ impl RunningChecks {
         env: &[(String, String)],
         hook_env: &[(&str, &OsStr)],
     ) -> io::Result<RunningCheck> {
-        // A file, not a pipe: something the command leaves running can't hold
-        // it open.
-        let output = tempfile::tempfile()?;
+        let (output, writer) = Output::capture()?;
         let mut child = shell.command(command);
         child
             .current_dir(cwd)
             .env_clear()
             .envs(env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
-            .stdout(output.try_clone()?)
-            .stderr(output.try_clone()?)
+            .stdout(writer.try_clone()?)
+            .stderr(writer)
             .kill_on_drop(true);
         crate::git::clear_hook_git_env(&mut child);
         for name in [
@@ -104,10 +108,14 @@ impl RunningChecks {
         unsafe {
             child.pre_exec(|| nix::unistd::setsid().map(drop).map_err(io::Error::from));
         }
-        // Started and listed under one lock, so `close` can't miss it.
+        // Started and listed under one lock, so `close` can't miss it,
+        // nor `stop` after `hold`.
         let mut trees = self.trees();
         if trees.closed {
             return Err(io::Error::other("the daemon is stopping"));
+        }
+        if chat.is_some_and(|chat| trees.held.contains(chat)) {
+            return Err(io::Error::other("the chat's worktree is being deleted"));
         }
         let child = child.spawn()?;
         let pid = child
@@ -120,6 +128,10 @@ impl RunningChecks {
             Tree {
                 chat: chat.map(str::to_owned),
                 pid,
+                #[cfg(windows)]
+                created: child
+                    .raw_handle()
+                    .and_then(crate::pty_manager::process_creation_time),
                 stopped: false,
             },
         );
@@ -133,6 +145,19 @@ impl RunningChecks {
             child,
             output,
         })
+    }
+
+    /// Start no check for these chats until the hold is dropped.
+    pub(crate) fn hold(&self, chats: &[String]) -> Held {
+        self.trees().held.extend(chats.iter().cloned());
+        Held {
+            checks: self.clone(),
+            chats: chats.to_vec(),
+        }
+    }
+
+    pub(crate) fn is_held(&self, chat: &str) -> bool {
+        self.trees().held.contains(chat)
     }
 
     /// Kill the checks these chats' triggers are running.
@@ -167,6 +192,22 @@ impl RunningChecks {
     }
 }
 
+/// Keeps chats from starting checks until it is dropped.
+#[must_use]
+pub(crate) struct Held {
+    checks: RunningChecks,
+    chats: Vec<String>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut trees = self.checks.trees();
+        for chat in &self.chats {
+            trees.held.remove(chat);
+        }
+    }
+}
+
 /// Kill a check and everything it started. Blocks on Windows.
 fn kill_tree(pid: u32) {
     #[cfg(unix)]
@@ -178,13 +219,26 @@ fn kill_tree(pid: u32) {
     crate::pty_manager::stop_process_tree(pid);
 }
 
+/// Kill what a check that has just ended left running.
+async fn kill_left_over(tree: &Tree) {
+    // Its group keeps its ID for as long as anything is in it.
+    #[cfg(unix)]
+    kill_tree(tree.pid);
+    #[cfg(windows)]
+    if let Some(created) = tree.created {
+        let pid = tree.pid;
+        let stop = move || crate::pty_manager::stop_descendants(pid, created);
+        let _ = tokio::task::spawn_blocking(stop).await;
+    }
+}
+
 /// A check that was started. Dropping it kills everything it started.
 pub(crate) struct RunningCheck {
     // Before the child, so on a drop the tree is killed while the child still
     // holds its process ID.
     listed: Listed,
     child: tokio::process::Child,
-    output: std::fs::File,
+    output: Output,
 }
 
 impl RunningCheck {
@@ -195,6 +249,9 @@ impl RunningCheck {
             let status = tokio::time::timeout(timeout, self.child.wait()).await;
             // At once: another process can have its ID now.
             let tree = status.is_ok().then(|| checks.unlist(key)).flatten();
+            if let Some(tree) = &tree {
+                kill_left_over(tree).await;
+            }
             (status, tree)
         };
         let ((status, tree), ()) = tokio::join!(ended, self.listed.record());
@@ -207,7 +264,7 @@ impl RunningCheck {
             exit_code: status.ok().transpose()?.and_then(|status| status.code()),
             timed_out,
             stopped: tree.is_some_and(|tree| tree.stopped),
-            output: end_of(&mut self.output)?,
+            output: self.output.end().await,
         })
     }
 }

@@ -6,6 +6,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { projectNameOf } from '../model/agentsHubModels.ts';
 import type { TriggerDraft } from '../model/agentChatTriggers.ts';
+import { refusalText } from '../model/meshErrors.ts';
 import type { Request, Response, TriggerPreset } from '../protocol';
 import {
   type DaemonRequester,
@@ -120,7 +121,7 @@ export class TriggerPresetsState {
 
   private async send(request: Request): Promise<Response> {
     const response = await this.client.send(request);
-    if (response.type === 'error') throw new Error(response.message);
+    if (response.type === 'error') throw new Error(refusalText(response));
     return response;
   }
 

@@ -19,7 +19,7 @@ use crate::{config, duration, paths};
 
 mod migration;
 pub use migration::{Migration, migrate_triggers};
-pub(crate) use migration::{old_event, trigger_files};
+pub(crate) use migration::{moved, old_event, trigger_files};
 
 /// How long a check may take when it sets no `timeout`.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -70,6 +70,12 @@ pub fn list(project_root: &Path, switches: &Path) -> Result<Vec<CommitCheck>, Pu
     Ok(checks)
 }
 
+/// Whether this machine has moved the project's old Git triggers, or switched
+/// one of its checks. Until then its hooks may still be the old ones at work.
+pub fn is_migrated(project_root: &Path, switches: &Path) -> Result<bool, PuError> {
+    Ok(read_switches(switches)?.contains_key(&project_key(project_root)?))
+}
+
 /// Turn one check on or off on this machine. Only a check that can run turns
 /// on; anything turns off.
 pub fn set(
@@ -101,23 +107,38 @@ pub fn set(
             return Err(PuError::InvalidArgument(error));
         }
     }
-    let lock = std::fs::File::create(switches.with_extension("json.lock"))?;
-    fs4::FileExt::lock(&lock)?;
-    let mut all = read_switches(switches)?;
-    let project = all.entry(project_key(project_root)?).or_default();
     let switch = Switch {
         phase,
         command: command.into(),
     };
-    if enabled {
-        project.insert(switch);
-    } else {
-        project.remove(&switch);
+    change_switches(project_root, switches, |all, project| {
+        let project = all.entry(project).or_default();
+        if enabled {
+            project.insert(switch);
+        } else {
+            project.remove(&switch);
+        }
+    })
+}
+
+/// Change the switches of every project, given this one's key. Written only
+/// when that changes something.
+fn change_switches<T>(
+    project_root: &Path,
+    switches: &Path,
+    change: impl FnOnce(&mut Switches, String) -> T,
+) -> Result<T, PuError> {
+    let project = project_key(project_root)?;
+    let lock = std::fs::File::create(switches.with_extension("json.lock"))?;
+    fs4::FileExt::lock(&lock)?;
+    let mut all = read_switches(switches)?;
+    let before = all.clone();
+    let result = change(&mut all, project);
+    if all != before {
+        let json = serde_json::to_vec_pretty(&all).map_err(std::io::Error::other)?;
+        crate::private_fs::write_private_file(switches, &json)?;
     }
-    all.retain(|_, on| !on.is_empty());
-    let json = serde_json::to_vec_pretty(&all).map_err(std::io::Error::other)?;
-    crate::private_fs::write_private_file(switches, &json)?;
-    Ok(())
+    Ok(result)
 }
 
 /// The longest the phase's checks can take together.
@@ -147,7 +168,8 @@ impl Switch {
     }
 }
 
-/// The checks that are on, by project root.
+/// The checks that are on, by project root. A project with none on stays
+/// listed: this machine has already moved its old Git triggers.
 type Switches = BTreeMap<String, BTreeSet<Switch>>;
 
 fn read_switches(path: &Path) -> Result<Switches, PuError> {

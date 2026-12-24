@@ -257,7 +257,7 @@ describe('the list', () => {
     const rows = popover().getAllByRole('listitem');
     expect(rows.map((row) => row.querySelector('.trigger-row-open')?.textContent)).toEqual([
       'Checks fail4 min ago',
-      'Review or commentPaused: 10 comments in a row',
+      'Review or commentPaused: 10 pull request updates in a row',
       'Turn finishespr-loop, round 4 of 20',
     ]);
     expect(popover().getByText('PR #702')).toBeInTheDocument();

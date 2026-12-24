@@ -109,7 +109,11 @@ fn switch_off(agent: &mut AgentEntry) -> bool {
 pub fn migrate_files(dir: &Path) -> Result<Migration, PuError> {
     let mut migration = Migration::default();
     for path in crate::commit_checks::trigger_files(dir)? {
-        let Some(file) = IdleFile::parse(&std::fs::read_to_string(&path)?) else {
+        let file = match std::fs::read_to_string(&path) {
+            Ok(content) => IdleFile::parse(&content),
+            Err(error) => Some(Err(error.to_string())),
+        };
+        let Some(file) = file else {
             continue;
         };
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -121,6 +125,20 @@ pub fn migrate_files(dir: &Path) -> Result<Migration, PuError> {
         match saved {
             Ok(()) => migration.converted.push(path),
             Err(reason) => migration.left.push((path.display().to_string(), reason)),
+        }
+    }
+    Ok(migration)
+}
+
+/// [`migrate_files`] for the files every project shares. Commit and push
+/// triggers there belong to no project's checks, so they stay, and say why.
+pub fn migrate_global_files(dir: &Path) -> Result<Migration, PuError> {
+    let mut migration = migrate_files(dir)?;
+    for path in crate::commit_checks::trigger_files(dir)? {
+        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        if let Some(event) = crate::commit_checks::old_event(&content) {
+            let reason = crate::commit_checks::moved(event);
+            migration.left.push((path.display().to_string(), reason));
         }
     }
     Ok(migration)
@@ -597,6 +615,17 @@ variables: { WHAT: "src" }
             assert!(preset.error.is_some());
         }
         assert!(push.exists());
+    }
+
+    #[test]
+    fn given_a_file_that_cannot_be_read_should_still_convert_the_others() {
+        let project = Project::new(json!({}));
+        let bad = project.file("bad", "");
+        std::fs::write(&bad, b"name: \xff\n").unwrap();
+        let migration = migrate_project(project.root(), false).unwrap();
+        assert_eq!(migration.converted.len(), 1);
+        assert_eq!(migration.left.len(), 1);
+        assert_eq!(migration.left[0].0, bad.display().to_string());
     }
 
     #[test]

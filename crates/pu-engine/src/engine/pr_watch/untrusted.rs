@@ -12,12 +12,22 @@ pub(crate) const INLINE_MAX_CHARS: usize = 120;
 const LOGIN_MAX_CHARS: usize = 64;
 const URL_MAX_CHARS: usize = 500;
 
-/// Bidirectional controls, zero-width characters and the byte order mark:
-/// they can reorder or hide what the agent reads.
+/// Characters that show nothing: bidirectional controls, zero-width
+/// characters, soft hyphens, the byte order mark, variation selectors and tag
+/// characters. They can reorder or hide what the agent reads.
 fn invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
 }
 
@@ -126,6 +136,14 @@ mod tests {
     fn given_bidi_and_zero_width_characters_should_drop_them() {
         assert_eq!(inline("a\u{202E}b\u{200B}c\u{FEFF}", 10), "\"abc\"");
         assert_eq!(quote("x\u{2066}y"), "> xy");
+    }
+
+    #[test]
+    fn given_other_characters_that_show_nothing_should_drop_them() {
+        let hidden = "\u{00AD}\u{061C}\u{180E}\u{206A}\u{FE0F}\u{E0001}\u{E0041}\u{E007F}\u{E0100}";
+        assert_eq!(inline(&format!("a{hidden}b"), 10), "\"ab\"");
+        assert_eq!(quote(&format!("x{hidden}y")), "> xy");
+        assert_eq!(url(&format!("https://x.y/{hidden}")), None);
     }
 
     #[test]

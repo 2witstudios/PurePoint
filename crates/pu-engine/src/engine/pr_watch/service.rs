@@ -185,7 +185,7 @@ fn reason(pause: Pause) -> (PauseReason, Option<String>) {
     match pause {
         Pause::GithubFailures(detail) => (PauseReason::GithubFailures, Some(detail)),
         Pause::GithubUnavailable => (PauseReason::GithubUnavailable, None),
-        Pause::CommentLimit => (PauseReason::CommentLimit, None),
+        Pause::WakeLimit => (PauseReason::WakeLimit, None),
     }
 }
 
@@ -247,6 +247,10 @@ impl<R: Runner> Host for ProjectHost<'_, R> {
                 false
             }
         }
+    }
+
+    async fn last_message(&self, agent_id: &str) -> Option<String> {
+        self.engine.live_chat(agent_id)?.last_from_person().await
     }
 
     async fn pause(&self, agent_id: &str, pause: Pause) {
@@ -405,19 +409,14 @@ impl Engine {
     }
 
     /// Pause a chat's pull request triggers that are on, for `pause`'s
-    /// reason; the comment limit pauses only review triggers.
+    /// reason.
     async fn pause_pr_triggers(&self, root: &str, agent_id: &str, pause: Pause) {
         let (reason, detail) = reason(pause);
         let changed = self
             .change_triggers(root, agent_id, move |agent| {
                 let at_ms = now_ms();
                 for stored in &mut agent.triggers {
-                    let event = stored.trigger.spec.event;
-                    let applies = match reason {
-                        PauseReason::CommentLimit => event == TriggerEvent::Review,
-                        _ => event.is_pull_request(),
-                    };
-                    if applies {
+                    if stored.trigger.spec.event.is_pull_request() {
                         trigger_state::pause(stored, reason, detail.clone(), at_ms);
                     }
                 }

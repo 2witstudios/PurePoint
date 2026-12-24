@@ -518,7 +518,9 @@ final class PhoneConversation: AgentConversationControls {
     /// The daemon's answer; its refusal throws.
     private func ask(_ request: DaemonRequest) async throws -> DaemonResponse {
         let reply = try await answer(request)
-        if case let .error(code, message, _) = reply { throw AgentControlFailure(message: message, code: code) }
+        if case let .error(code, message, _) = reply {
+            throw AgentControlFailure(message: MeshErrors.refusalText(code: code, message: message), code: code)
+        }
         return reply
     }
 

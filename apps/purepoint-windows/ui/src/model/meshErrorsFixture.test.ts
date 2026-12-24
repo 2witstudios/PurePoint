@@ -8,6 +8,7 @@ import {
   type MeshErrorDetail,
   meshErrorLine,
   presentMeshError,
+  refusalText,
 } from './meshErrors.ts';
 
 const fixture = JSON.parse(fixtureText) as {
@@ -20,6 +21,24 @@ const fixture = JSON.parse(fixtureText) as {
     expect: ({ line: string | null } & Record<string, unknown>) | null;
   }[];
 };
+
+describe('a refused request', () => {
+  it('given a machine too old to know it, should say it needs a newer PurePoint', () => {
+    const message = 'unknown variant `agent_triggers_get`, expected one of `health`';
+    expect(refusalText({ code: 'PARSE_ERROR', message })).toBe(
+      'That machine needs a newer PurePoint to work with this machine.',
+    );
+  });
+
+  it('given any other refusal, should keep the words of the machine', () => {
+    expect(refusalText({ code: 'PARSE_ERROR', message: 'missing field `id`' })).toBe(
+      'missing field `id`',
+    );
+    expect(refusalText({ code: 'IO_ERROR', message: 'unknown variant `x`' })).toBe(
+      'unknown variant `x`',
+    );
+  });
+});
 
 describe('mesh errors (docs/reference/fixtures/mesh-errors)', () => {
   it('given the shared table, should hold exactly its rows', () => {

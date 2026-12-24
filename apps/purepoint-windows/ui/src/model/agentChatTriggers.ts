@@ -49,9 +49,11 @@ const PAUSE_WORDS: Readonly<Record<Exclude<PauseReason, 'limit' | 'stuck'>, stri
   turn_failed: 'the turn failed',
   check_error: "the check couldn't start",
   delivery_uncertain: 'the message may not have arrived',
-  comment_limit: '10 comments in a row',
+  comment_limit: '10 pull request updates in a row',
   github_failures: "can't read GitHub",
   github_unavailable: 'gh is missing or signed out',
+  manifest_tracked: '.pu/manifest-v2.json is in Git',
+  git_unreadable: "can't read Git",
 };
 
 export const eventTitle = (event: TriggerEvent): string => EVENT_TITLES[event];

@@ -82,7 +82,7 @@ A chat in a worktree can follow the pull request of its branch:
 |---|---|
 | `checks-failed` | A check fails on the latest commit: once per check and commit, with its name and link |
 | `checks-passed` | Every required check passed on the latest commit (every check, if none is required) |
-| `review` | Someone else reviews or comments |
+| `review` | Someone else who can write to the repository, or a bot, reviews or comments |
 | `conflict` | The pull request can no longer merge cleanly |
 | `closed` | It is merged or closed. Its triggers then stop |
 
@@ -96,13 +96,17 @@ pu trigger dismiss ag-abc12345       # don't offer it again
 
 PurePoint finds the pull request when a turn ends, then reads it through `gh` about every 2 minutes while a trigger needs it. Run `gh auth login` on the machine that owns the chat; if `gh` is missing or signed out, the chat's pull request triggers pause and say so. Events that arrive while the chat is busy go in one message when its turn ends: up to the 20 newest, with a note of how many earlier ones were left out. Text from GitHub arrives fenced and marked as written by others. A suspended chat keeps no events; when it resumes, it hears what is true then.
 
-A comment's text is quoted only when its author can write to the repository. Comments from anyone else arrive as the author and a link. To quote a review bot as well, name it in `~/.pu/agent-settings.yaml`:
+Reviews and comments wake the chat when their author can write to the repository, and their text is quoted. Bots wake it too, but arrive as the author and a link. Anyone else's are left out. If you can't write to the repository yourself, GitHub doesn't say who can, so its owners, members and collaborators wake the chat, unquoted. To quote a review bot as well, name it in `~/.pu/agent-settings.yaml`:
 
 ```yaml
 reviewBots: [coderabbitai]
 ```
 
-A pull request trigger pauses after ten comment-only wakes in a row, after eight failed reads of GitHub, or when `gh` is missing or signed out. Resume it once that's fixed.
+The chat's pull request triggers pause after its pull request has woken it ten times in a row with no message from you, after eight failed reads of GitHub, or when `gh` is missing or signed out. Resume them once that's fixed.
+
+## A project that arrives with triggers
+
+Triggers are kept in `.pu/manifest-v2.json`, which belongs to this computer. If that file is in Git, anyone who can change the repository could set a trigger, so the chat's triggers pause instead of acting. Take it out with `git rm --cached .pu/manifest-v2.json`, [ignore it](../configuration.md#sharing-the-config), and resume them. While that file, or a chat's own file in `.pu/conversations/`, is in Git, the chat isn't reopened by itself either, and messages waiting in it aren't sent when PurePoint restarts.
 
 ## Presets
 

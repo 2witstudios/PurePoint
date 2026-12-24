@@ -107,12 +107,13 @@ async fn given_a_removed_project_should_end_its_chats_checks() {
     assert_eq!(chat.lines("runs"), 1);
 }
 
-#[tokio::test]
-async fn given_a_deleted_worktree_should_end_its_chats_checks() {
+/// A chat in a worktree of its own whose check is running, and the request
+/// that deletes the worktree.
+async fn checking_in_a_worktree() -> (Chat, Started, pu_core::protocol::Request) {
     let mut chat = Chat::new().await;
     for args in [
         &["init", "-q"][..],
-        &["add", "-A"],
+        &["add", "-A", "--", ".", ":!.pu"],
         &["commit", "-qm", "first", "--allow-empty"],
     ] {
         let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
@@ -136,19 +137,62 @@ async fn given_a_deleted_worktree_should_end_its_chats_checks() {
     };
     chat.id = agent_id;
 
+    // A check starts again when its chat's session opens under it.
+    chat.until("open", |s| s.thread.native_session_id.is_some())
+        .await;
+
     // Its files go with the worktree, so it writes to the project.
     let command = SLOW.replace(">> ", &format!(">> '{}'/", chat.pr()));
     chat.add(json!([check(&command, "until_passes")])).await;
-    chat.file("runs").await;
+    within("the check to start", async {
+        while chat.lines("runs") == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     let started = chat.started();
     let delete = json!({"type": "delete_worktree", "project_root": chat.pr(),
                         "worktree_id": worktree_id});
-    let deleted = chat.request(serde_json::from_value(delete).unwrap()).await;
-    let Response::DeleteWorktreeResult { error, .. } = deleted else {
-        panic!("{deleted:?}");
-    };
-    assert_eq!(error, None);
+    (chat, started, serde_json::from_value(delete).unwrap())
+}
+
+fn assert_deleted(deleted: &Response) {
+    assert!(
+        matches!(deleted, Response::DeleteWorktreeResult { error: None, .. }),
+        "{deleted:?}"
+    );
+}
+
+#[tokio::test]
+async fn given_a_deleted_worktree_should_end_its_chats_checks() {
+    let (chat, started, delete) = checking_in_a_worktree().await;
+    assert_deleted(&chat.request(delete).await);
     started.all_ended().await;
+    chat.settle().await;
+    assert_eq!(chat.lines("runs"), 1);
+}
+
+#[tokio::test]
+async fn given_a_worktree_being_deleted_should_start_no_check_for_its_chats() {
+    let (chat, started, delete) = checking_in_a_worktree().await;
+    let (stopped, is_stopped) = tokio::sync::oneshot::channel();
+    let (go_on, waits) = tokio::sync::oneshot::channel();
+    *chat.engine.worktree_delete_probe.lock().unwrap() = Some((stopped, waits));
+    let deleting = {
+        let engine = chat.engine.clone();
+        tokio::spawn(async move { engine.handle_request(delete).await })
+    };
+    is_stopped.await.unwrap();
+    started.all_ended().await;
+
+    // An edit or an event wakes the triggers; the check is still due.
+    let session = chat.engine.live_chat(&chat.id).unwrap();
+    chat.engine.watch_chat_triggers(&session);
+    chat.settle().await;
+    assert_eq!(chat.lines("runs"), 1);
+
+    go_on.send(()).unwrap();
+    assert_deleted(&deleting.await.unwrap());
     chat.settle().await;
     assert_eq!(chat.lines("runs"), 1);
 }

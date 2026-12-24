@@ -33,6 +33,35 @@ const STOP_RETRY: Duration = Duration::from_secs(1);
 /// The most of a failed check's output its message quotes.
 const QUOTED_OUTPUT: usize = 16 * 1024;
 
+/// How a person gets triggers going again in a project whose manifest is in Git.
+const MANIFEST_TRACKED: &str = "Anyone who can change the repository could set triggers here. \
+     Run `git rm --cached .pu/manifest-v2.json`, add it to .gitignore, then resume.";
+
+/// How often, and how far apart, Git is asked about the manifest before the
+/// triggers pause.
+const GIT_TRIES: u32 = 5;
+const GIT_RETRY: Duration = Duration::from_secs(1);
+
+/// Why no trigger in the project's manifest may act: it is in Git, or Git
+/// keeps failing to say.
+async fn manifest_untrusted(root: &Path) -> Option<(PauseReason, String)> {
+    let mut tries = 1;
+    loop {
+        match crate::git::any_tracked(root, &[".pu/manifest-v2.json"]).await {
+            Ok(false) => return None,
+            Ok(true) => return Some((PauseReason::ManifestTracked, MANIFEST_TRACKED.into())),
+            Err(error) if tries == GIT_TRIES => {
+                return Some((PauseReason::GitUnreadable, error.to_string()));
+            }
+            Err(error) => {
+                tracing::warn!(root = %root.display(), %error, "Git can't say whether the manifest is in it; trying again");
+                tries += 1;
+                tokio::time::sleep(GIT_RETRY).await;
+            }
+        }
+    }
+}
+
 /// Whether the task has more to do now, or waits to be woken.
 #[derive(PartialEq)]
 enum Step {
@@ -236,6 +265,7 @@ impl Engine {
         if !self
             .live_chat(&chat.agent_id)
             .is_some_and(|live| Arc::ptr_eq(&live, chat))
+            || self.checks.is_held(&chat.agent_id)
         {
             return None;
         }
@@ -339,7 +369,21 @@ impl Engine {
         if view.waiting {
             return Step::Wait;
         }
-        match state::next(&agent) {
+        let next = state::next(&agent);
+        // A checkout can have written these triggers, as due, for a project
+        // this computer has long known. A person would have to look first.
+        if next.is_some()
+            && let Some((reason, detail)) = manifest_untrusted(Path::new(&chat.project_root)).await
+        {
+            return self
+                .record_step(chat, &agent, move |agent| {
+                    for stored in &mut agent.triggers {
+                        state::pause(stored, reason, Some(detail.clone()), now());
+                    }
+                })
+                .await;
+        }
+        match next {
             None => Step::Wait,
             Some(Next::GiveUp(at)) => {
                 self.record_step(chat, &agent, move |agent| {

@@ -142,6 +142,8 @@ nonisolated struct TriggerPause: Decodable, Equatable, Sendable {
         case commentLimit = "comment_limit"
         case githubFailures = "github_failures"
         case githubUnavailable = "github_unavailable"
+        case manifestTracked = "manifest_tracked"
+        case gitUnreadable = "git_unreadable"
     }
 
     let reason: Reason

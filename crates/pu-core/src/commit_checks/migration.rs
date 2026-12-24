@@ -1,6 +1,7 @@
 //! The commit checks that used to be `pre_commit` and `pre_push` trigger
-//! files, moved into `config.yaml` once. They arrive turned off, like any
-//! other check this machine hasn't seen.
+//! files, moved into `config.yaml` once. One that Git was running on this
+//! machine stays on; the others arrive turned off, like any other check this
+//! machine hasn't seen.
 
 use super::*;
 
@@ -11,6 +12,8 @@ pub struct Migration {
     pub converted: Vec<PathBuf>,
     /// The files left in place, each with why it can't be converted.
     pub left: Vec<(PathBuf, String)>,
+    /// How many checks are on now because Git was running them here.
+    pub turned_on: usize,
 }
 
 #[derive(Deserialize)]
@@ -52,12 +55,26 @@ struct Gate {
 
 /// Move the project's old hook triggers into its commit checks and delete
 /// their files. A file that can't be converted stays as it is.
-pub fn migrate_triggers(project_root: &Path) -> Result<Migration, PuError> {
+///
+/// `enforced` are the phases Git was running these files for on this machine.
+/// Their checks are turned on, but only the first time this machine moves the
+/// project's files: one that arrives later was never enforced here.
+///
+/// The switches are saved first, then the config, then the files go. Cut
+/// short anywhere, the next pass finds the files and finishes.
+pub fn migrate_triggers(
+    project_root: &Path,
+    switches: &Path,
+    enforced: &[CommitCheckPhase],
+) -> Result<Migration, PuError> {
     let mut migration = Migration::default();
     let mut checks = Vec::new();
     for path in trigger_files(&paths::triggers_dir(project_root))? {
-        let content = std::fs::read_to_string(&path)?;
-        match convert(&content) {
+        let converted = match std::fs::read_to_string(&path) {
+            Ok(content) => convert(&content),
+            Err(error) => Some(Err(error.to_string())),
+        };
+        match converted {
             None => {}
             Some(Ok(converted)) => {
                 checks.extend(converted);
@@ -66,6 +83,22 @@ pub fn migrate_triggers(project_root: &Path) -> Result<Migration, PuError> {
             Some(Err(reason)) => migration.left.push((path, reason)),
         }
     }
+    let was_enforced: BTreeSet<Switch> = checks
+        .iter()
+        .filter(|(phase, _)| enforced.contains(phase))
+        .map(|(phase, command)| Switch {
+            phase: *phase,
+            command: command.clone(),
+        })
+        .collect();
+    migration.turned_on = change_switches(project_root, switches, |all, project| {
+        if all.contains_key(&project) {
+            return 0;
+        }
+        let count = was_enforced.len();
+        all.insert(project, was_enforced);
+        count
+    })?;
     if checks.is_empty() {
         return Ok(migration);
     }
@@ -95,6 +128,8 @@ pub fn migrate_triggers(project_root: &Path) -> Result<Migration, PuError> {
     if new != old {
         crate::private_fs::write_file(&config_path, new.as_bytes())?;
     }
+    // On disk before the only other copy goes, whichever pass wrote it.
+    crate::private_fs::sync_dir(&paths::pu_dir(project_root))?;
     for path in &migration.converted {
         crate::fs_retry::remove_file(path)?;
     }
@@ -125,6 +160,13 @@ pub(crate) fn old_event(content: &str) -> Option<&'static str> {
     ["pre_commit", "pre_push"]
         .into_iter()
         .find(|old| *old == event)
+}
+
+/// Why a file with an old commit or push event does nothing any more.
+pub(crate) fn moved(event: &str) -> String {
+    format!(
+        "{event} is no longer a trigger: commit checks now live in each project's .pu/config.yaml"
+    )
 }
 
 /// The checks in a trigger file, or why it can't become checks. `None` for a

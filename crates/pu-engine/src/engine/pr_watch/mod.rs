@@ -77,6 +77,9 @@ pub(crate) struct Author {
     /// Has write access to the repository, or is on the owner's allowed
     /// review-bot list: only then is their text quoted.
     pub trusted: bool,
+    /// Their reviews and comments wake a chat: someone who can write to the
+    /// repository, or a bot.
+    pub wakes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -10,6 +10,7 @@ import {
   isConversationRunning,
   steeringLabel,
 } from '../model/conversation.ts';
+import { refusalText } from '../model/meshErrors.ts';
 import type {
   ActionResult,
   Attachment,
@@ -170,7 +171,7 @@ export function useAgentConversation(
           }
           setError(null);
         } else if (response.type === 'error') {
-          setError(response.message);
+          setError(refusalText(response));
         }
       } catch (failure) {
         if (isCancelled()) return;
@@ -226,7 +227,7 @@ export function useAgentConversation(
         });
         if (!isCurrentPage() || held.items[0]?.id !== before) return;
         if (response.type === 'error') {
-          setError(response.message);
+          setError(refusalText(response));
           return;
         }
         if (response.type !== 'conversation' || response.snapshot.agent_id !== agentId) return;
@@ -297,7 +298,7 @@ export function useAgentConversation(
           if (refresh !== refreshRef.current) return false;
         }
         if (response.type === 'error') {
-          setError(response.message);
+          setError(refusalText(response));
           if (
             response.code === 'INVALID_STATE' &&
             response.message ===
@@ -481,7 +482,7 @@ export function useAgentConversation(
         });
         if (refresh !== refreshRef.current) return null;
         if (response.type === 'error') {
-          if (!quiet) setError(response.message);
+          if (!quiet) setError(refusalText(response));
           return null;
         }
         const result: ActionResult | null =

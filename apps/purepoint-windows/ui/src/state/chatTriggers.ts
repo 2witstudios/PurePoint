@@ -8,6 +8,7 @@ import {
   triggerCounts,
   type TriggerDraft,
 } from '../model/agentChatTriggers.ts';
+import { refusalText } from '../model/meshErrors.ts';
 import type {
   PullRequestLink,
   Response,
@@ -74,7 +75,7 @@ async function askTriggers(
 ): Promise<TriggersReply> {
   const response = await client.send({ ...body, project_root: projectRoot, agent_id: agentId });
   if (response.type === 'agent_triggers') return response;
-  throw new Error(response.type === 'error' ? response.message : 'Unexpected reply');
+  throw new Error(response.type === 'error' ? refusalText(response) : 'Unexpected reply');
 }
 
 /** The chat's triggers, or null when there is no project to ask about. */
