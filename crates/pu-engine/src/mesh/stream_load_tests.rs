@@ -230,10 +230,15 @@ impl Stream {
         &self.line
     }
 
-    /// The next whole reply.
+    /// The next whole reply. A stream ended partway through a line has that
+    /// line cut short, and the error that ended it on the next.
     async fn reply(&mut self) -> Response {
         loop {
-            let response = serde_json::from_slice(self.line().await).unwrap();
+            let Ok(response) = serde_json::from_slice(self.line().await) else {
+                let ended = serde_json::from_slice(self.line().await).unwrap();
+                assert!(matches!(ended, Response::Error { .. }), "{ended:?}");
+                return ended;
+            };
             if let Some(response) = self.batches.take(response) {
                 return response;
             }
