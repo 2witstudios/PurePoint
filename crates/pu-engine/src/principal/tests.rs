@@ -1151,6 +1151,11 @@ fn given_a_refused_project_settings_change_should_name_projects() {
         }];
         assert_eq!(refusal(&grants), ("projects".to_string(), false), "{op}");
     }
+    // Whatever the reason: only a machine from before names the request.
+    let unreadable = peer().refusal(&change, None, ProjectScope::None);
+    assert_eq!(unreadable, ("projects".to_string(), false));
+    grants.now = i64::MAX;
+    assert_eq!(refusal(&grants), ("projects".to_string(), false));
 }
 
 /// The apps tell a real operation from one they don't know by the shared

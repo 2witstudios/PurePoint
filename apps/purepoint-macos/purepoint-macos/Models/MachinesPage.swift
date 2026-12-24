@@ -328,7 +328,8 @@ nonisolated enum MachinesPage {
 
     struct Access: Equatable, Sendable {
         var level: Level = .none
-        /// Every op some machine allows it, less those another of them implies.
+        /// Every op some machine allows it, less those another of them implies. With any this version
+        /// doesn't know, which Customize… keeps.
         var ops: Set<String> = []
         /// `everyMachine`, or the machines it may use.
         var targets: [String] = []
@@ -363,7 +364,7 @@ nonisolated enum MachinesPage {
         let preset = MeshGrants.Preset.allCases.first { MeshGrants.allowed($0.ops) == same }
         var targets: [String] = []
         for grant in kept where !targets.contains(grant.to) { targets.append(grant.to) }
-        let ops = Set(kept.flatMap(\.ops))
+        let ops = Set(kept.flatMap(\.ops)).union(live.flatMap(\.ops).filter { !MeshGrants.operations.contains($0) })
         return Access(
             level: uniform ? preset.map(Level.preset) ?? .custom : .custom,
             ops: ops.subtracting(ops.flatMap { MeshGrants.implied[$0] ?? [] }),

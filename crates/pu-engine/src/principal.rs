@@ -634,7 +634,14 @@ impl Principal {
         grants: Option<&Grants>,
         project: ProjectScope<'_>,
     ) -> (String, bool) {
-        let op = operation_name(request);
+        // What the caller lacks is `projects`, which a change of the mesh's
+        // project settings comes with. A machine from before that names the
+        // request itself, which is how a caller tells the two apart.
+        let own = operation_name(request);
+        let op = match request {
+            Request::MeshProjectSettingsUpdate { .. } => policy::OP_PROJECTS.into(),
+            _ => own.clone(),
+        };
         let (Principal::Peer(peer), Some(grants)) = (self, grants) else {
             return (op, false);
         };
@@ -660,14 +667,7 @@ impl Principal {
             return self.refusal(inner, Some(grants), project);
         }
         let denied = |op: &str| policy::denied_locally(&grants.local, cert, op, project);
-        // What the caller lacks is `projects`, which a change of the mesh's
-        // project settings comes with. A machine from before that names the
-        // request itself, which is how a caller tells the two apart.
-        if matches!(request, Request::MeshProjectSettingsUpdate { .. }) {
-            let grantable = !denied(&op) && !denied(policy::OP_PROJECTS);
-            return (policy::OP_PROJECTS.into(), grantable);
-        }
-        let grantable = is_grantable(&op) && !denied(&op);
+        let grantable = is_grantable(&op) && !denied(&op) && !denied(&own);
         (op, grantable)
     }
 }

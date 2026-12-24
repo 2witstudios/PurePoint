@@ -8,6 +8,7 @@ import type { MeshComputerRow } from './meshDeviceCatalog.ts';
 import { meshAgo, meshRowProblem, meshRowState, skipReasonWords } from './meshDeviceText.ts';
 import {
   MESH_IMPLIED,
+  MESH_OPERATIONS,
   MESH_PRESETS,
   type MeshPolicyGrant,
   type MeshPreset,
@@ -233,7 +234,10 @@ export const PRESET_NAMES: Readonly<Record<MeshPreset, string>> = {
 export interface DeviceAccess {
   /** `custom`: none of the presets, or not the same on each machine. */
   readonly level: MeshPreset | 'custom' | 'none';
-  /** Every op some machine allows it, less those another of them implies. */
+  /**
+   * Every op some machine allows it, less those another of them implies. With any this version
+   * doesn't know, which Customize… keeps.
+   */
   readonly ops: ReadonlySet<string>;
   /** `EVERY_MACHINE`, or the machines it may use. */
   readonly targets: readonly string[];
@@ -281,7 +285,8 @@ export function deviceAccess(
     ? [EVERY_MACHINE]
     : [...new Set(kept.map((grant) => grant.to))];
   const preset = PRESETS.find((name) => sameOps(allowed, meshAllowed(MESH_PRESETS[name])));
-  const ops = kept.flatMap((grant) => grant.ops);
+  const unknown = live.flatMap((grant) => grant.ops).filter((op) => !MESH_OPERATIONS.has(op));
+  const ops = [...kept.flatMap((grant) => grant.ops), ...unknown];
   const implied = new Set(ops.flatMap((op) => MESH_IMPLIED[op] ?? []));
   return {
     level: uniform ? (preset ?? 'custom') : 'custom',

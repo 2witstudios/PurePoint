@@ -35,7 +35,12 @@ struct MachinesPageFixtureTests {
             }
         }
         struct Device: Decodable {
-            struct Expect: Decodable { let level: String; let targets: [String]; let line: String }
+            struct Expect: Decodable {
+                let level: String
+                let targets: [String]
+                let line: String
+                let unknown: [String]?
+            }
             let name: String
             let member: String?
             let grants: [Grant]
@@ -105,6 +110,9 @@ struct MachinesPageFixtureTests {
             }
             #expect(level == test.expect.level, "\(test.name)")
             #expect(access.targets == test.expect.targets, "\(test.name)")
+            if let unknown = test.expect.unknown {
+                #expect(access.ops.subtracting(MeshGrants.operations) == Set(unknown), "\(test.name)")
+            }
             #expect(MachinesPage.line(access, active: test.active) == test.expect.line, "\(test.name)")
         }
     }
