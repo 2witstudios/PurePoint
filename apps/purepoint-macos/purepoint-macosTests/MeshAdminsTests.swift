@@ -29,7 +29,7 @@ struct MeshAdminsTests {
               "founding":\#(founding),"root_key":\#(rootKey)},
              "admins":[{"member_id":"m-attic","founding":true},7,
                {"member_id":"m-studio","founding":false,"added_by":"m-attic"}],
-             "policy":{"members":[
+             "policy":{"admins_added":[{"admin":{}}],"members":[
                {"id":"m-attic","kind":"computer","name":"attic","admin":true},
                {"id":"m-studio","kind":"computer","name":"studio"},
                {"id":"m-den","kind":"computer","name":"den","admin":true},
@@ -64,9 +64,9 @@ struct MeshAdminsTests {
         #"{"type":"error","code":"\#(code)","message":"The daemon's words.","detail":\#(detail)}"#
     }
 
-    private func row(_ id: String = "m-new", needsUpdate: Bool = false, via: String? = nil) -> MeshDeviceJoin.Row {
+    private func row(_ id: String = "m-new", needsUpdate: Bool = false, returningAdmin: Bool = false, via: String? = nil) -> MeshDeviceJoin.Row {
         .init(
-            memberId: id, name: "cellar", fingerprint: "f", via: via, at: 1, returningAdmin: false,
+            memberId: id, name: "cellar", fingerprint: "f", via: via, at: 1, returningAdmin: returningAdmin,
             needsUpdate: needsUpdate)
     }
 
@@ -133,8 +133,8 @@ struct MeshAdminsTests {
         #expect(den.row?.needsUpdate == true)
         #expect(app.machineItems().filter { $0.row?.admin == true }.map(\.name) == ["attic", "studio"])
 
-        // With no added admin it misses nothing.
-        app.meshRoster.admins.removeAll { !$0.founding }
+        // In a mesh that never had an added admin it misses nothing.
+        app.meshRoster.addedAdmins = false
         #expect(app.machineItems().first { $0.id == "m-den" }?.status == .init(label: "Connected", tone: .ok))
     }
 
@@ -143,7 +143,7 @@ struct MeshAdminsTests {
         #expect(try roster().approvalBlocked(row(needsUpdate: true)) == Words.joinNeedsUpdate)
         // With no added admin there is nothing it couldn't read.
         var alone = try roster()
-        alone.admins.removeAll { !$0.founding }
+        alone.addedAdmins = false
         #expect(alone.approvalBlocked(row(needsUpdate: true)) == nil)
         // An added admin that has no key yet can approve nothing.
         #expect(try roster(me: "m-studio", rootKey: false).approvalBlocked(row())
@@ -152,6 +152,108 @@ struct MeshAdminsTests {
             MeshDeviceJoin.Pending.self,
             from: Data(#"{"member_id":"m-new","name":"cellar","at":1,"expires_at":2,"via":"m-attic","needs_update":true}"#.utf8))
         #expect(MeshDeviceJoin.rows([pending], thisMember: "m-attic", names: [:]).first?.needsUpdate == true)
+    }
+
+    @Test func givenOnlyStoppedAdminsShouldStillCountThemAsAdded() throws {
+        func added(_ policy: String) throws -> Bool {
+            try #require(MeshRoster.decode(Data(
+                #"{"type":"mesh_result","mesh":{"member_id":"m-a"},"policy":{"members":[]\#(policy)}}"#.utf8))).addedAdmins
+        }
+        #expect(try !added("") && !added(#","admins_added":[],"admins_withdrawn":[]"#))
+        #expect(try added(#","admins_withdrawn":[{"by":"m-a"}]"#) && added(#","admins_added":[{"by":"m-a"}]"#))
+    }
+
+    @Test func givenAMachineToAddShouldSayWhereToApproveIt() throws {
+        #expect(try roster().approveStep == "Approve it here when it asks to join.")
+        #expect(try roster(me: "m-studio", rootKey: false).approveStep == "Approve it on attic when it asks to join.")
+        #expect(try roster(me: "m-den", rootKey: false).approveStep
+            == "Approve it on attic or studio when it asks to join.")
+    }
+
+    /// The iPad, which is no computer of the mesh and makes no admin.
+    @Test func givenTheRosterOfAnIPadShouldSayEachRoleAndWhereToMakeAnAdmin() throws {
+        let ipad = try roster(me: "d-phone", rootKey: false)
+        #expect(ipad.roleLine("m-attic") == Words.roleFounding && ipad.roleLine("m-den") == Words.roleNone)
+        #expect(ipad.roleLine("m-studio") == "Admin, added by attic")
+        #expect(ipad.makeAdminElsewhere("m-den") == "Only attic can make another machine an admin. Open this page there.")
+        #expect(ipad.makeAdminElsewhere("m-studio") == nil)
+    }
+
+    // MARK: - What the dialogs allow
+
+    @Test func givenAJoinShouldOfferAnAdminOnlyWhereItCanBeMade() {
+        func approval(
+            _ row: MeshDeviceJoin.Row, founding: Bool = true, wants: Bool = true, found: MeshRoster.InTheWay? = .init()
+        ) -> JoinApproval {
+            JoinApproval(row: row, founding: founding, wantsAdmin: wants, found: found)
+        }
+        for refused in [approval(row("d-new")), approval(row(needsUpdate: true)), approval(row(returningAdmin: true)), approval(row(), founding: false)] {
+            #expect(!refused.canChoose && !refused.admin && !refused.anyway, "\(refused)")
+            #expect(refused.canSend(busy: false), "it can still join")
+        }
+        #expect(approval(row()).admin && !approval(row()).anyway && !approval(row(), wants: false).admin)
+        #expect(!approval(row()).canSend(busy: true))
+        // Until the others answered, only without the admin.
+        #expect(!approval(row(), found: nil).canSend(busy: false))
+        #expect(approval(row(), wants: false, found: nil).canSend(busy: false))
+        let unreachable = approval(row(), found: .init(unreachable: ["den"]))
+        #expect(unreachable.admin && unreachable.anyway)
+        #expect(!approval(row(), wants: false, found: .init(unreachable: ["den"])).anyway)
+        #expect(!approval(row(), found: .init(needsUpdate: ["den"])).admin)
+    }
+
+    @Test func givenTheKeyShouldBeSentOnlyOnceAndWithThisMachineKept() {
+        var staying = StayingAdmins(admins: [
+            .init(id: "m-me", name: "This Mac", how: "", removedThere: true, isHere: true)
+        ])
+        #expect(!staying.canSend(key: "PAPER", busy: false))
+        staying.dropped = []
+        #expect(staying.canSend(key: "PAPER", busy: false))
+        #expect(!staying.canSend(key: "PAPER", busy: true) && !staying.canSend(key: " \n", busy: false))
+    }
+
+    @Test func givenAConflictOnAMachineThatIsNoAdminShouldSayItBecomesOne() {
+        #expect(RecoveryKeyUse.settle(becomesAdmin: false).text == Words.settleText)
+        #expect(RecoveryKeyUse.settle(becomesAdmin: true).text == Words.settleText + " <this> becomes an admin.")
+    }
+
+    // MARK: - Answers that say nothing
+
+    @Test(arguments: [#"{"type":"mesh_policy"#, #"{"type":"something_new"}"#])
+    func givenAnAnswerItCantReadShouldNotSayItWorked(reply: String) async throws {
+        let app = try app()
+        let page = MachinesPageModel()
+        _ = record(app, reply: reply)
+        let line = Words.answerUnread + " " + Words.maybeDone
+        #expect(await page.makeAdmin("m-den", name: "den", anyway: false, appState: app) == .line(line))
+        #expect(await app.meshStopAdmin("m-studio") == line)
+        #expect(await page.becomeAdmin(recoveryKey: "PAPER", others: .init(), use: .become, appState: app)?.line == line)
+        #expect(await app.meshRemoveAdmin("m-attic", name: "attic", recoveryKey: "PAPER", others: .init())?.line == line)
+        #expect(await app.meshApprove(row(), preset: .manage, target: "*computers", admin: true) == .refused(.line(line)))
+        #expect(page.notice == nil)
+
+        app.meshAdminSendForTesting = { _ in nil }
+        #expect(await app.meshStopAdmin("m-studio") == Words.daemonSilent + " " + Words.maybeDone)
+    }
+
+    @Test func givenAReasonItCantReadShouldStillSayItIsNoAdmin() async throws {
+        let app = try app()
+        _ = record(app, reply: #"{"type":"mesh_policy_result","admin_error":{"why":7}}"#)
+        #expect(await app.meshApprove(row(), preset: .manage, target: "*computers", admin: true)
+            == .joined(withoutAdmin: MeshRoster.joinedWithoutAdmin(name: "cellar", reason: Words.answerUnread)))
+        _ = record(app, reply: #"{"type":"mesh_policy_result","admin_error":null}"#)
+        #expect(await app.meshApprove(row(), preset: .manage, target: "*computers", admin: true) == .joined(withoutAdmin: nil))
+    }
+
+    @Test func givenTheMachineLeftMeanwhileShouldStillNameIt() async throws {
+        let app = try app()
+        app.meshRoster.members.removeAll { $0.id == "m-den" }
+        _ = record(app, reply: Self.error("RECOVERY_KEY_NEEDED"))
+        guard case .line(let line)? = await app.meshAddAdmin("m-den", name: "den", anyway: false) else {
+            Issue.record("no line")
+            return
+        }
+        #expect(line.contains("den became an admin") && !line.contains("m-den"))
     }
 
     // MARK: - Making one
@@ -180,7 +282,7 @@ struct MeshAdminsTests {
         while waiting.count < 2 { await Task.yield() }
         waiting[1].resume(returning: .init(unreachable: ["den"]))
         await second.value
-        #expect(check.needsAnyway && !check.isBlocked)
+        #expect(check.needsAnyway && !check.isBlocked && !check.canMake, "not before it could be read")
         waiting[0].resume(returning: .init(needsUpdate: ["old"]))
         await first.value
         #expect(check.found == .init(unreachable: ["den"]))
@@ -202,7 +304,7 @@ struct MeshAdminsTests {
         var answer = MeshRoster.InTheWay()
         let check = MeshAdminCheck(pause: pause) { answer }
         await check.run()
-        #expect(!pause.isOn, "nothing stands in the way")
+        #expect(!pause.isOn && check.canMake, "nothing stands in the way")
         answer.unreachable = ["den"]
         await check.run()
         #expect(pause.isOn && check.needsAnyway)
@@ -214,14 +316,15 @@ struct MeshAdminsTests {
         #expect(pause.isOn, "the last change counts")
         waiting[1].resume()
         while pause.isOn { await Task.yield() }
+        #expect(check.canMake)
     }
 
     @Test func givenMakeAdminShouldSendItAndSaySoOrWhatStandsInTheWay() async throws {
         let app = try app()
         let page = MachinesPageModel()
         let sent = record(app)
-        #expect(await page.makeAdmin("m-den", anyway: false, appState: app) == nil)
-        #expect(await page.makeAdmin("m-den", anyway: true, appState: app) == nil)
+        #expect(await page.makeAdmin("m-den", name: "den", anyway: false, appState: app) == nil)
+        #expect(await page.makeAdmin("m-den", name: "den", anyway: true, appState: app) == nil)
         #expect(sent() == [
             ["type": "mesh_add_admin", "member": "m-den"],
             ["type": "mesh_add_admin", "member": "m-den", "anyway": true],
@@ -231,10 +334,10 @@ struct MeshAdminsTests {
 
         page.select("m-den")
         _ = record(app, reply: Self.error("MACHINES_UNREACHABLE", detail: #"{"unreachable":["m-studio"]}"#))
-        #expect(await page.makeAdmin("m-den", anyway: false, appState: app)
+        #expect(await page.makeAdmin("m-den", name: "den", anyway: false, appState: app)
             == .machines(.init(unreachable: ["studio"])))
         _ = record(app, reply: Self.error("ADMIN_LIMIT"))
-        guard case .line(let line)? = await page.makeAdmin("m-den", anyway: false, appState: app) else {
+        guard case .line(let line)? = await page.makeAdmin("m-den", name: "den", anyway: false, appState: app) else {
             Issue.record("no line")
             return
         }
@@ -247,7 +350,7 @@ struct MeshAdminsTests {
         let page = MachinesPageModel()
         // Its key comes from its own session, so `anyway` doesn't help.
         _ = record(app, reply: Self.error("MACHINES_UNREACHABLE", detail: #"{"unreachable":["m-den"]}"#))
-        guard case .machines(let machines)? = await page.makeAdmin("m-den", anyway: true, appState: app) else {
+        guard case .machines(let machines)? = await page.makeAdmin("m-den", name: "den", anyway: true, appState: app) else {
             Issue.record("no machines")
             return
         }
@@ -260,7 +363,7 @@ struct MeshAdminsTests {
         let app = try app()
         let page = MachinesPageModel()
         _ = record(app, reply: #"{"type":"error","code":"OP_CONFLICT","message":"cellar joined the mesh meanwhile. Try again."}"#)
-        #expect(await page.makeAdmin("m-den", anyway: true, appState: app)
+        #expect(await page.makeAdmin("m-den", name: "den", anyway: true, appState: app)
             == .line("cellar joined the mesh meanwhile. Try again."), "it names the machine that came first")
     }
 
@@ -270,7 +373,7 @@ struct MeshAdminsTests {
         let line = "studio has newer changes to the mesh. They haven't reached this machine yet. Try again."
         let detail = #"{"member_id":"m-studio"}"#
         _ = record(app, reply: Self.error("HUB_AHEAD", detail: detail))
-        #expect(await page.makeAdmin("m-den", anyway: false, appState: app) == .line(line))
+        #expect(await page.makeAdmin("m-den", name: "den", anyway: false, appState: app) == .line(line))
         _ = record(app, reply: #"{"type":"mesh_policy_result","admin_error":{"code":"HUB_AHEAD","message":"The daemon's words","detail":\#(detail)}}"#)
         #expect(await app.meshApprove(row(), preset: .manage, target: "*computers", admin: true)
             == .joined(withoutAdmin: MeshRoster.joinedWithoutAdmin(name: row().name, reason: line)))
@@ -288,11 +391,6 @@ struct MeshAdminsTests {
             == .joined(withoutAdmin: MeshRoster.joinedWithoutAdmin(name: row().name, reason: reason)))
     }
 
-    @Test func givenTheAdminStepsReasonSaysToTryAgainShouldSayItOnce() {
-        #expect(MeshRoster.joinedWithoutAdmin(name: "cellar", reason: "den joined the mesh meanwhile. Try again.")
-            == "cellar joined, but isn't an admin yet: den joined the mesh meanwhile. Try again from its page.")
-    }
-
     @Test func givenAConflictWasSettledShouldNameWhoTheOtherSideRemovedAndIsStillHere() async throws {
         let app = try app()
         let page = MachinesPageModel()
@@ -301,7 +399,7 @@ struct MeshAdminsTests {
             message: "The recovery key settles who is an admin. \(den) Run `pu mesh recover` on one admin machine to settle it.",
             recovery: true)
         _ = record(app, reply: #"{"type":"mesh_result","mesh":null}"#)
-        #expect(await page.becomeAdmin(recoveryKey: "PAPER", others: .init(), use: .settle, appState: app) == nil)
+        #expect(await page.becomeAdmin(recoveryKey: "PAPER", others: .init(), use: .settle(becomesAdmin: false), appState: app) == nil)
         #expect(page.notice
             == "The conflict is settled. Machines that are off find out when they are back on. \(den)")
     }
@@ -310,7 +408,7 @@ struct MeshAdminsTests {
         let app = try app(me: "m-studio")
         let page = MachinesPageModel()
         _ = record(app, reply: #"{"type":"mesh_result","mesh":null}"#)
-        #expect(await page.becomeAdmin(recoveryKey: "PAPER", others: .init(), use: .makeFounding, appState: app) == nil)
+        #expect(await page.becomeAdmin(recoveryKey: "PAPER", others: .init(), use: .more, appState: app) == nil)
         #expect(page.notice
             == "This Mac can now make other machines admins. Machines that are off find out when they are back on.")
     }
@@ -352,7 +450,7 @@ struct MeshAdminsTests {
             row(), preset: .manage, target: "*computers", admin: true, anyway: false, appState: app) == nil)
         #expect(page.selected == "m-new")
         #expect(page.failure
-            == "cellar joined, but isn't an admin yet: The disk is full. Try again from its page.")
+            == "cellar joined, but isn't an admin yet: The disk is full. You can make it one on its page.")
         #expect(app.meshAdminRefreshesForTesting == 1)
     }
 
@@ -409,12 +507,13 @@ struct MeshAdminsTests {
         app.meshRoster = try roster(me: "m-studio")
         let others = app.meshRoster.adminChoices(removing: "m-attic")
         #expect(others.isEmpty)
+        let removal = record(app)
         #expect(await app.meshRemoveAdmin(
-            "m-attic", recoveryKey: "PAPER", others: StayingAdmins(admins: others).others) == nil)
+            "m-attic", name: "attic", recoveryKey: "PAPER", others: StayingAdmins(admins: others).others) == nil)
         #expect(sent() == [
-            ["type": "mesh_recover", "recovery_key": "PAPER", "keep": ["m-studio"], "drop": ["m-attic"]],
-            ["type": "mesh_revoke", "member": "m-attic", "recovery_key": "PAPER"],
+            ["type": "mesh_recover", "recovery_key": "PAPER", "keep": ["m-studio"], "drop": ["m-attic"]]
         ])
+        #expect(removal() == [["type": "mesh_revoke", "member": "m-attic", "recovery_key": "PAPER"]])
     }
 
     /// In a conflict the key settles, admins only the other side has are asked about too.

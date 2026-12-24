@@ -213,7 +213,6 @@ struct MachineConnectionMenuItems: View {
 struct MachineConnectionCard: View {
     private typealias Words = MachinesPage.Words
     let item: MachineItem
-    @Environment(AppState.self) private var appState
 
     var body: some View {
         SettingsCard(title: "Connection") {
@@ -224,11 +223,11 @@ struct MachineConnectionCard: View {
                     .padding(.horizontal, 14).padding(.bottom, 14)
             } else {
                 if item.row?.needsUpdate == true {
-                    if appState.meshRoster.hasAddedAdmins {
+                    if item.row?.missesChanges == true {
                         SettingsNotice(title: Words.text(Words.machineNeedsUpdate, name: item.name), tone: .warn)
                             .padding(.horizontal, 14).padding(.bottom, 14)
                     } else {
-                        SettingsCardSection { Text(Words.machineNeedsUpdateFirst).foregroundStyle(.secondary) }
+                        SettingsCardSection { Text(Words.machineUpdateFirst).foregroundStyle(.secondary) }
                     }
                 }
                 route

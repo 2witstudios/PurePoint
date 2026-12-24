@@ -112,7 +112,7 @@ struct MeshDeviceJoinStateTests {
         var sent: [DaemonRequest] = []
         app.meshAdminSendForTesting = { request in
             sent.append(request)
-            return Self.okLine
+            return Data(#"{"type":"mesh_policy_result"}"#.utf8)
         }
         let row = try #require(app.pendingJoins.first)
         #expect(await app.meshApprove(row, preset: .control, target: "m-studio") == .joined(withoutAdmin: nil))

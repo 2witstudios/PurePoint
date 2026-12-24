@@ -14,11 +14,11 @@ struct MachinesPageFixtureTests {
                 let rttMs: Int?
                 let lastSeen: Int64?
                 let needsUpdate: Bool?
+                let missesChanges: Bool?
             }
             struct Expect: Decodable { let line: String; let tone: String }
             let name: String
             let row: Row
-            let addedAdmins: Bool?
             let disconnected: Bool
             let expect: Expect
         }
@@ -90,12 +90,13 @@ struct MachinesPageFixtureTests {
             let row = MeshDeviceCatalog.ComputerRow(
                 id: "m-b", memberId: "m-b", name: "studio", source: .mesh, admin: false, certNotAfter: nil, state: state,
                 route: test.row.route.flatMap(MeshDeviceCatalog.Route.init), rttMs: test.row.rttMs,
-                lastSeen: test.row.lastSeen, needsUpdate: test.row.needsUpdate == true)
+                lastSeen: test.row.lastSeen, needsUpdate: test.row.needsUpdate == true,
+                missesChanges: test.row.missesChanges == true)
             let line = MachinesPage.line(
-                row, disconnected: test.disconnected, addedAdmins: test.addedAdmins == true, now: Date(timeIntervalSince1970: fixture.now))
+                row, disconnected: test.disconnected, now: Date(timeIntervalSince1970: fixture.now))
             #expect(line == test.expect.line.replacingOccurrences(of: "<this>", with: MachinesPage.thisMachine), "\(test.name)")
             #expect(
-                MachinesPage.status(row, disconnected: test.disconnected, addedAdmins: test.addedAdmins == true).tone.rawValue == test.expect.tone,
+                MachinesPage.status(row, disconnected: test.disconnected).tone.rawValue == test.expect.tone,
                 "\(test.name)")
         }
     }
@@ -177,9 +178,6 @@ struct MachinesPageFixtureTests {
             "adminConfirm": Words.adminConfirm,
             "adminText": Words.adminText,
             "adminDone": Words.adminDone,
-            "adminConfirmAdded": Words.adminConfirmAdded,
-            "adminTextAdded": Words.adminTextAdded,
-            "adminDoneAdded": Words.adminDoneAdded,
             "role": Words.role,
             "roleAdded": Words.roleAdded,
             "roleFounding": Words.roleFounding,
@@ -219,16 +217,20 @@ struct MachinesPageFixtureTests {
             "adminWaiting": Words.adminWaiting,
             "adminWaitingShort": Words.adminWaitingShort,
             "machineNeedsUpdate": Words.machineNeedsUpdate,
-            "machineNeedsUpdateFirst": Words.machineNeedsUpdateFirst,
+            "machineUpdateFirst": Words.machineUpdateFirst,
             "settleTitle": Words.settleTitle,
             "settleText": Words.settleText,
+            "settleMakesAdmin": Words.settleMakesAdmin,
             "settleConfirm": Words.settleConfirm,
             "settleDone": Words.settleDone,
-            "settleStays": Words.settleStays,
+            "stillHere": Words.stillHere,
             "recoveryWorking": Words.recoveryWorking,
             "recoverOpen": Words.recoverOpen,
             "recoverTitle": Words.recoverTitle,
-            "recoverTitleAdded": Words.recoverTitleAdded,
+            "recoverMoreTitle": Words.recoverMoreTitle,
+            "recoverMoreText": Words.recoverMoreText,
+            "recoverMoreConfirm": Words.recoverMoreConfirm,
+            "recoverMoreDone": Words.recoverMoreDone,
             "keepTitle": Words.keepTitle,
             "keepText": Words.keepText,
             "keepHere": Words.keepHere,
@@ -244,6 +246,8 @@ struct MachinesPageFixtureTests {
             "waitingCancel": Words.waitingCancel,
             "joinWorking": Words.joinWorking,
             "joinArrived": Words.joinArrived,
+            "joinApproveHere": Words.joinApproveHere,
+            "joinApproveElsewhere": Words.joinApproveElsewhere,
             "deviceAccessTitle": Words.deviceAccessTitle,
             "memberId": Words.memberID,
             "devicesEmpty": Words.devicesEmpty,
@@ -301,11 +305,14 @@ struct MachinesPageFixtureTests {
             "hubNotLinked": Words.hubNotLinked,
             "adminsText": Words.adminsText,
             "adminsHere": Words.adminsHere,
+            "recoveryKeyText": Words.recoveryKeyText,
             "recoveryKeyNote": Words.recoveryKeyNote,
             "leaveNote": Words.leaveNote,
             "daemonWaiting": Words.daemonWaiting,
             "policyNewer": Words.policyNewer,
             "daemonSilent": Words.daemonSilent,
+            "answerUnread": Words.answerUnread,
+            "maybeDone": Words.maybeDone,
             "helpView": Words.helpView,
             "helpControl": Words.helpControl,
             "helpManage": Words.helpManage,

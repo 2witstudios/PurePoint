@@ -10,6 +10,7 @@ purepoint-macos/purepoint-macos/Services/DaemonProtocol+Triggers.swift
 purepoint-macos/purepoint-macos/Services/DaemonConversationSubscription.swift
 purepoint-macos/purepoint-macos/Services/DeviceMux.swift
 purepoint-macos/purepoint-macos/Services/ConversationEventCoalescer.swift
+purepoint-macos/purepoint-macos/Models/MeshAdminList.swift
 purepoint-macos/purepoint-macos/Models/MeshErrors.swift
 purepoint-macos/purepoint-macos/Models/Conversation.swift
 purepoint-macos/purepoint-macos/Models/ManifestModel.swift

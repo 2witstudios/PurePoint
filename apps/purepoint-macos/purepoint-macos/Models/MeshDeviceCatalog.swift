@@ -161,8 +161,10 @@ nonisolated enum MeshDeviceCatalog {
         /// The candidates skipped, each with its reason.
         var tried: [TriedRoute] = []
         var error: EntryError? = nil
-        /// Too old to read added admins, so it misses the mesh's changes.
+        /// Too old to read added admins.
         var needsUpdate = false
+        /// It is, in a mesh that has or had some: it misses every change.
+        var missesChanges = false
         var offline: Bool { state?.isOffline ?? false }
     }
 
@@ -203,7 +205,8 @@ nonisolated enum MeshDeviceCatalog {
     /// Settings › Machines & devices' mesh rows (C44). `thisMember` is nil outside a mesh; `thisName` names
     /// this computer when the roster doesn't hold it.
     static func build(
-        thisMember: String?, thisName: String, roster: [RosterMember], entries: [String: Entry]
+        thisMember: String?, thisName: String, roster: [RosterMember], entries: [String: Entry],
+        addedAdmins: Bool = false
     ) -> Catalog {
         let me = thisMember.flatMap { id in roster.first { $0.id == id } }
         let name = me?.name ?? thisName
@@ -225,7 +228,8 @@ nonisolated enum MeshDeviceCatalog {
                 tried: (known?.tried ?? []).map { tried in
                     TriedRoute(candidate: tried.candidate, skipped: tried.skipped, route: tried.route.flatMap(Route.init))
                 },
-                error: known?.error, needsUpdate: entry?.needsUpdate == true))
+                error: known?.error, needsUpdate: entry?.needsUpdate == true,
+                missesChanges: addedAdmins && entry?.needsUpdate == true))
         }
         catalog.devices = roster.filter { $0.kind == "device" }.sorted(by: byName).map {
             DeviceRow(id: $0.id, memberId: $0.id, name: $0.name, admin: $0.admin, certNotAfter: $0.certNotAfter)

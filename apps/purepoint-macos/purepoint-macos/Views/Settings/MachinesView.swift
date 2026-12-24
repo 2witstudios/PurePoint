@@ -138,7 +138,7 @@ struct MachinesView: View {
     private func conflictNotice(_ conflict: MeshRoster.PolicyConflict) -> some View {
         SettingsNotice(title: "Two admins made different changes", text: conflict.message, tone: .warn) {
             if conflict.recovery {
-                Button(MachinesPage.Words.recoverOpen) { page.sheet = .becomeAdmin(appState.meshRoster.isAdmin ? .settle : .makeAdmin) }.buttonStyle(SettingsButtonStyle())
+                Button(MachinesPage.Words.recoverOpen) { page.sheet = .becomeAdmin(.settle(becomesAdmin: !appState.meshRoster.isAdmin)) }.buttonStyle(SettingsButtonStyle())
             } else if appState.meshRoster.isAdmin {
                 Text("Signing again keeps what this Mac has now. Make any missing change afterwards.")
                     .foregroundStyle(.secondary)
@@ -260,12 +260,13 @@ enum MachinesSheet: Identifiable {
     case saveRecoveryKey
     case join
     case approve(MeshDeviceJoin.Row)
-    case makeAdmin(member: String)
+    /// Named as the page was: the machine may leave while the dialog is open.
+    case makeAdmin(member: String, name: String)
     case rename(member: String)
     case customize(DeviceItem)
     case chooseMachines(DeviceItem)
     /// Removing an admin the recovery key made takes that key.
-    case removeAdmin(member: String)
+    case removeAdmin(member: String, name: String)
     /// The recovery key, used on this Mac.
     case becomeAdmin(RecoveryKeyUse)
     case connectionLog(MachineState)
@@ -276,11 +277,11 @@ enum MachinesSheet: Identifiable {
         case .saveRecoveryKey: "save-key"
         case .join: "join"
         case .approve(let row): "approve-\(row.memberId)"
-        case .makeAdmin(let member): "make-admin-\(member)"
+        case .makeAdmin(let member, _): "make-admin-\(member)"
         case .rename(let member): "rename-\(member)"
         case .customize(let device): "customize-\(device.id)"
         case .chooseMachines(let device): "machines-\(device.id)"
-        case .removeAdmin(let member): "remove-\(member)"
+        case .removeAdmin(let member, _): "remove-\(member)"
         case .becomeAdmin: "become-admin"
         case .connectionLog(let machine): "log-\(machine.id)"
         }

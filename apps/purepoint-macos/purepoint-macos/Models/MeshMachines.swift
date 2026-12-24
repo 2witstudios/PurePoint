@@ -113,6 +113,9 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     var conflict: PolicyConflict? = nil
     /// The admins in force, in roster order, with everything held beside the policy counted.
     var admins: [MeshAdmin] = []
+    /// Admins were added since the recovery key was last used, those stopped since included: a machine
+    /// too old to read that misses every change (the daemon's `names_added_admins`).
+    var addedAdmins = false
     /// This computer can make another one an admin.
     var founding = false
     /// This computer can approve joins; an added admin can't until another gives it the key.
@@ -234,7 +237,8 @@ nonisolated struct MeshRoster: Equatable, Sendable {
             unboundSockets: reply.unboundMachineSockets ?? [],
             grants: (policy?.grants ?? []).compactMap(\.value),
             deviceAccess: reply.devices?.value, meshName: mesh.name, listening: reply.listening ?? [],
-            hub: reply.hub, conflict: reply.policyConflict, admins: admins, founding: mesh.founding ?? false,
+            hub: reply.hub, conflict: reply.policyConflict, admins: admins,
+            addedAdmins: !(policy?.adminsAdded ?? []).isEmpty || !(policy?.adminsWithdrawn ?? []).isEmpty, founding: mesh.founding ?? false,
             rootKey: mesh.rootKey ?? false)
     }
 
@@ -273,6 +277,15 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         let members: [Member]?
         let revoked: [Revoked]?
         let grants: [Lossy<MeshGrants.Grant>]?
+        let adminsAdded: [Entry]?
+        let adminsWithdrawn: [Entry]?
+        /// Only counted.
+        struct Entry: Decodable {}
+        private enum CodingKeys: String, CodingKey {
+            case members, revoked, grants
+            case adminsAdded = "admins_added"
+            case adminsWithdrawn = "admins_withdrawn"
+        }
     }
 
     private struct Member: Decodable {

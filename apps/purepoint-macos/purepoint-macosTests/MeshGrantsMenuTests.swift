@@ -139,10 +139,10 @@ struct MeshGrantsMenuTests {
             if case .meshRevoke(_, nil, _) = request {
                 return Data(#"{"type":"error","code":"RECOVERY_KEY_NEEDED","message":"Revoking an admin takes the recovery key."}"#.utf8)
             }
-            return Data(#"{"type":"mesh_result","mesh":null}"#.utf8)
+            return Data(#"{"type":"mesh_policy_result"}"#.utf8)
         }
         #expect(await app.meshRemoveMember("m-admin") == .needsRecoveryKey)
-        #expect(await app.meshRemoveAdmin("m-admin", recoveryKey: "paper", others: .init()) == nil)
+        #expect(await app.meshRemoveAdmin("m-admin", name: "attic", recoveryKey: "paper", others: .init()) == nil)
         guard sent.count == 2, case .meshRevoke("m-admin", "paper", MeshKeepAndDrop()) = sent[1] else {
             Issue.record("sent \(sent)")
             return
@@ -151,7 +151,7 @@ struct MeshGrantsMenuTests {
         app.meshAdminSendForTesting = { _ in
             Data(#"{"type":"error","code":"RECOVERY_KEY_INVALID","message":"m"}"#.utf8)
         }
-        #expect(await app.meshRemoveAdmin("m-admin", recoveryKey: "wrong", others: .init())
+        #expect(await app.meshRemoveAdmin("m-admin", name: "attic", recoveryKey: "wrong", others: .init())
             == .init(line: "That isn't a recovery key. Check it for a typo."))
     }
 

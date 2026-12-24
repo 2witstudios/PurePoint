@@ -20,15 +20,22 @@ struct MachineDetail: View {
         }
     }
 
+    /// Too old to read added admins, which the connection card says.
+    private var needsUpdate: Bool { item.row?.needsUpdate == true }
+
     private var isOutdated: Bool {
-        MachinesPage.isOlder(item.row?.daemonVersion, than: Bundle.main.appVersion) || item.row?.needsUpdate == true
+        MachinesPage.isOlder(item.row?.daemonVersion, than: Bundle.main.appVersion) || needsUpdate
+    }
+
+    private var status: MachinesPage.Status {
+        item.row?.missesChanges == true && item.status.tone == .warn
+            ? MachinesPage.Status(label: "Connected", tone: .ok) : item.status
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             MachineDetailHeader(
-                name: item.name, symbol: "desktopcomputer", color: appState.machineColor(item.name), status: item.status,
-                subtitle: subtitle
+                name: item.name, symbol: "desktopcomputer", color: appState.machineColor(item.name), status: status, subtitle: subtitle
             ) {
                 actions.disabled(page.working)
                 MachineMenu { menu }.disabled(page.working)
@@ -48,7 +55,7 @@ struct MachineDetail: View {
     private var subtitle: String {
         var parts: [String] = []
         if let version = item.row?.daemonVersion {
-            parts.append("PurePoint \(version)" + (isOutdated ? " · update available" : ""))
+            parts.append("PurePoint \(version)" + (isOutdated && !needsUpdate ? " · update available" : ""))
         }
         if isOffline, let seen = item.row?.lastSeen {
             parts.append("last seen " + MeshDeviceText.ago(seen, now: Date()))
@@ -121,9 +128,10 @@ extension MachinesPageModel {
     }
 
     /// Makes `member` an admin: what stands in the way, for the dialog, or nil with the page saying so.
-    func makeAdmin(_ member: String, anyway: Bool, appState: AppState) async -> MeshRoster.AdminRefusal? {
-        let name = appState.meshRoster.name(of: member)
-        if let refusal = await appState.meshAddAdmin(member, anyway: anyway) { return refusal }
+    func makeAdmin(
+        _ member: String, name: String, anyway: Bool, appState: AppState
+    ) async -> MeshRoster.AdminRefusal? {
+        if let refusal = await appState.meshAddAdmin(member, name: name, anyway: anyway) { return refusal }
         notice = MachinesPage.Words.text(MachinesPage.Words.adminMakeDone, name: name)
         return nil
     }
@@ -173,7 +181,7 @@ extension MachinesPageModel {
             case .removed: return nil
             case .failed(let message): return message
             case .needsRecoveryKey:
-                self.sheet = .removeAdmin(member: member)
+                self.sheet = .removeAdmin(member: member, name: name)
                 return nil
             }
         }
@@ -285,10 +293,10 @@ struct ThisMachineDetail: View {
             if let me = roster.thisMember { RoleRow(member: me, note: roleNote, page: page) }
             SettingsCardRow(
                 name: "Recovery key",
-                value: Words.text(Words.recoveryKeyNote, admins: makers.isEmpty ? "an admin machine" : makers)
+                value: Words.recoveryKeyText, detail: Words.recoveryKeyNote
             ) {
                 if !roster.founding {
-                    Button(Words.recoverOpen) { page.sheet = .becomeAdmin(roster.isAdmin ? .makeFounding : .makeAdmin) }
+                    Button(Words.recoverOpen) { page.sheet = .becomeAdmin(roster.isAdmin ? .more : .become) }
                         .buttonStyle(SettingsButtonStyle()).disabled(page.working)
                         .accessibilityIdentifier("machines-recover")
                 }
@@ -343,7 +351,7 @@ private struct RoleRow: View {
         SettingsCardRow(name: Words.role, value: roster.roleLine(member), detail: note) {
             Group {
                 if roster.canMakeAdmin(member) {
-                    Button(Words.adminMake) { page.sheet = .makeAdmin(member: member) }
+                    Button(Words.adminMake) { page.sheet = .makeAdmin(member: member, name: roster.name(of: member)) }
                         .accessibilityIdentifier("machines-make-admin")
                 } else if roster.canStopAdmin(member) {
                     Button(member == roster.thisMember ? Words.adminStop : Words.adminRemove) {

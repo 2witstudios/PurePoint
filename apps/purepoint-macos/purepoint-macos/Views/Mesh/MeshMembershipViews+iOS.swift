@@ -146,9 +146,10 @@ struct MeshMembershipSections: View {
     /// How a machine is now, in words, and the colour of its dot.
     let state: (MeshComputer) -> (text: String, tone: Color)
     @State private var confirmLeave = false
+    /// Read from the policy when it changes: that checks the admins' signatures.
+    @State private var admins: [MeshAdmin] = []
 
     var body: some View {
-        let admins = membership.admins
         Section {
             ForEach(membership.computers) { computer in
                 let state = state(computer)
@@ -181,6 +182,7 @@ struct MeshMembershipSections: View {
                 Text("To make a machine an admin, open Settings › Machines & devices on \(MeshNameList.joined(makers, .or)).")
             }
         }
+        .onChange(of: membership.policyEnvelope, initial: true) { admins = membership.admins }
         Section {
             LabeledContent("Fingerprint", value: membership.fingerprint).font(.system(.body, design: .monospaced))
             LabeledContent("Policy", value: membership.policy.description)
