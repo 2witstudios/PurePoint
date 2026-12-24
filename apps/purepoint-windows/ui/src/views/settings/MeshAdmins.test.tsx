@@ -654,7 +654,7 @@ describe('approving a join', () => {
     // In full only once, in Role.
     expect(banner).not.toHaveTextContent('gets it by itself');
     expect(await thisPc()).toHaveTextContent(
-      "can't approve joins yet. It is waiting for a key from attic, and gets it by itself",
+      "can't approve joins yet. It is waiting for a key from attic, and gets it by itself.",
     );
   });
 });
