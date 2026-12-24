@@ -566,7 +566,8 @@ impl Engine {
             signer: conflict.signer,
             version: conflict.rank.version,
             recovery: conflict.recovery,
-            message: format!("{what} {fix}"),
+            // Names in it can be the other side's.
+            message: pu_core::mesh::store::printable(&format!("{what} {fix}")),
             admins: (!admins.is_empty()).then_some(admins),
         })
     }
@@ -2287,6 +2288,9 @@ impl Engine {
                 }
                 for id in &ids {
                     self.revoke_member(id).await;
+                }
+                if let Some(policy) = store.policy().map_err(mesh_error)? {
+                    self.admit_members_again(&policy);
                 }
                 policy_result(envelope, ids)?
             }

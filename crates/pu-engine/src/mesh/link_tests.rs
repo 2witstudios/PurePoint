@@ -2077,3 +2077,25 @@ async fn given_a_flood_of_long_control_lines_should_hold_no_more_than_the_budget
     drop((client, writer));
     served.abort();
 }
+
+/// A removal with the recovery key lets in again, at once, whoever the new
+/// policy lists, though it was refused here before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_removal_with_the_key_should_let_in_whom_the_policy_lists() {
+    let a = MeshComputer::create();
+    let kept = MeshComputer::join(&a, "tower");
+    let lost = MeshComputer::join(&a, "attic");
+    let cert = kept
+        .store
+        .own_member(crate::mesh::unix_now())
+        .unwrap()
+        .unwrap();
+    a.engine.mark_revoked(&kept.member_id);
+    assert!(a.engine.admit_peer(&cert).is_err());
+    let removed = remove(&a, &lost, &a).await;
+    assert!(
+        matches!(removed, Response::MeshPolicyResult { .. }),
+        "{removed:?}"
+    );
+    assert!(a.engine.admit_peer(&cert).is_ok());
+}

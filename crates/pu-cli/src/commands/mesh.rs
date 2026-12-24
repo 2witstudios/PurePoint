@@ -1197,10 +1197,20 @@ async fn use_recovery_key(
             others.insert(0, admin);
         }
     }
-    others.retain(|admin| admin.member_id != mesh.member_id && Some(&admin.member_id) != removing);
+    // This machine is asked about only when the other side removed it.
+    others.retain(|admin| {
+        (admin.member_id != mesh.member_id || admin.removed_there.is_some())
+            && Some(&admin.member_id) != removing
+    });
     let mut key = None;
     loop {
-        let (keep, drop) = settle_admins(&others, &policy, flags, crate::tty::confirm)?;
+        let (keep, drop) = settle_admins(
+            &others,
+            &policy,
+            &mesh.member_id,
+            flags,
+            crate::tty::confirm,
+        )?;
         let key = match &key {
             Some(key) => key,
             None => key.insert(crate::tty::read_secret("Enter the recovery key: ")?),
@@ -1260,6 +1270,7 @@ fn still_here(conflict: &str, policy: &pu_core::mesh::policy::Policy) -> Vec<Str
 fn settle_admins(
     others: &[pu_core::mesh::store::MeshAdmin],
     policy: &pu_core::mesh::policy::Policy,
+    me: &str,
     flags: &OtherAdmins,
     ask: impl Fn(&str) -> Result<Option<bool>, CliError>,
 ) -> Result<(Vec<String>, Vec<String>), CliError> {
@@ -1276,7 +1287,7 @@ fn settle_admins(
         match rival.and_then(|admin| admin.rival_name.as_deref()) {
             Some(name) => {
                 // Another machine's word, so nothing the terminal would obey.
-                let name: String = name.chars().filter(|c| !c.is_control()).collect();
+                let name = pu_core::mesh::store::printable(name);
                 format!("  {id}  {name}  (only in the other admin's policy)")
             }
             None => {
@@ -1285,9 +1296,17 @@ fn settle_admins(
             }
         }
     };
+    let (itself, open): (Vec<String>, Vec<String>) = open.into_iter().partition(|id| id == me);
     let (gone, open): (Vec<String>, Vec<String>) = open.into_iter().partition(removed);
     let unanswered = || {
-        let ids = gone.iter().chain(&open).cloned().collect::<Vec<_>>();
+        let ids = itself.iter().chain(&gone).chain(&open);
+        let ids = ids.cloned().collect::<Vec<_>>();
+        let staying = match itself.is_empty() {
+            true => "",
+            false => {
+                " This machine was removed on the other side: name it with --keep, or use the recovery key on another admin."
+            }
+        };
         let leaving = match gone.is_empty() {
             true => String::new(),
             false => format!(
@@ -1296,10 +1315,22 @@ fn settle_admins(
             ),
         };
         CliError::Other(format!(
-            "say who stays an admin with --keep, and who stops with --drop: {}.{leaving}",
+            "say who stays an admin with --keep, and who stops with --drop: {}.{staying}{leaving}",
             ids.join(", ")
         ))
     };
+    if !itself.is_empty() {
+        eprintln!("This machine was removed on the other side.");
+        match ask("Keep it in the mesh?")? {
+            Some(true) => keep.extend(itself.iter().cloned()),
+            Some(false) => {
+                return Err(CliError::Other(
+                    "nothing was changed: to let this machine leave, use the recovery key on another admin".into(),
+                ));
+            }
+            None => return Err(unanswered()),
+        }
+    }
     if !open.is_empty() {
         eprintln!("Still admins of this mesh afterwards:");
         open.iter().for_each(|id| eprintln!("{}", line(id)));
@@ -1583,10 +1614,20 @@ mod tests {
             keep: vec!["attic".into()],
             drop: Vec::new(),
         };
-        let settle = |answer| super::settle_admins(&others, &policy, &flags, |_| Ok(answer));
+        let settle = |answer| super::settle_admins(&others, &policy, "m-z", &flags, |_| Ok(answer));
         let asked = settle(None).unwrap_err().to_string();
         assert!(asked.contains("leave the mesh: m-a"), "{asked}");
         assert_eq!(settle(Some(true)).unwrap(), (ids(&["m-x"]), ids(&["m-a"])));
+        assert!(settle(Some(false)).is_err());
+        // It is this machine: it can only be kept.
+        let settle = |answer| super::settle_admins(&others, &policy, "m-a", &flags, |_| Ok(answer));
+        let asked = settle(None).unwrap_err().to_string();
+        assert!(asked.contains("This machine was removed"), "{asked}");
+        assert!(!asked.contains("leave the mesh"), "{asked}");
+        assert_eq!(
+            settle(Some(true)).unwrap(),
+            (ids(&["m-x", "m-a"]), ids(&[]))
+        );
         assert!(settle(Some(false)).is_err());
     }
 
@@ -1612,6 +1653,8 @@ mod tests {
         let conflict = format!("Two admins changed the mesh. {old} {attic} {gone} Run it.");
         assert_eq!(super::still_here(&conflict, &policy), [old, attic]);
         assert!(super::still_here("Two admins.", &policy).is_empty());
+        // A name is another machine's word: nothing in it reaches a terminal.
+        assert!(!stays_here("mi\u{1b}[2Jni\r\n").contains(char::is_control));
     }
 
     /// V8: approving a machine that left gives it back what it was.

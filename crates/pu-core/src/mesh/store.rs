@@ -212,7 +212,8 @@ impl RivalAdmin {
 /// A26).
 #[derive(Default)]
 struct Settling {
-    /// Every admin but this computer: those here, then the `rivals`.
+    /// Every admin but this computer: those here, then the `rivals`. This
+    /// computer too, admin or not, when another side removed it.
     asked: Vec<MeshAdmin>,
     /// The admins only another side of a conflict has.
     rivals: Vec<RivalAdmin>,
@@ -224,9 +225,16 @@ struct Settling {
 /// [`MeshStore::removed_elsewhere`]. The CLI says it again once the recovery
 /// key settled the conflict, for those it finds in that message.
 pub fn stays_here(name: &str) -> String {
+    let name = printable(name);
     format!(
         "{name} was removed on the other side but stays here. Remove it again if it shouldn't be in the mesh."
     )
+}
+
+/// `text`, which may hold another machine's words, with nothing in it that a
+/// terminal would obey.
+pub fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
 }
 
 /// Whether `revoked` is of this machine or its certificate.
@@ -259,7 +267,8 @@ fn take_out(policy: &mut Policy, entry: &RosterEntry, revoked: Revoked) {
 pub struct WithRecoveryKey<'a> {
     pub paper_key: &'a str,
     pub keep: &'a [String],
-    /// These stay in the mesh, with their access.
+    /// These stay in the mesh, with their access, except one the other side
+    /// of a conflict removed: it leaves.
     pub drop: &'a [String],
 }
 
@@ -267,20 +276,21 @@ impl MeshAdmin {
     /// The admins of a policy in force, in roster order.
     pub fn all(policy: &Policy) -> Vec<Self> {
         let admins = policy.members.iter().filter(|member| member.admin);
-        admins
-            .map(|member| {
-                let founding = policy.is_founding(&member.id);
-                let mut added = policy.admins_added.iter();
-                let addition = added.find(|a| !founding && a.admin.id == member.id);
-                Self {
-                    member_id: member.id.clone(),
-                    founding,
-                    added_by: addition.map(|a| a.by.clone()),
-                    rival_name: None,
-                    removed_there: None,
-                }
-            })
-            .collect()
+        admins.map(|member| Self::of(policy, &member.id)).collect()
+    }
+
+    /// What the member is in `policy`.
+    fn of(policy: &Policy, id: &str) -> Self {
+        let founding = policy.is_founding(id);
+        let mut added = policy.admins_added.iter();
+        let addition = added.find(|a| !founding && a.admin.id == id);
+        Self {
+            member_id: id.to_string(),
+            founding,
+            added_by: addition.map(|a| a.by.clone()),
+            rival_name: None,
+            removed_there: None,
+        }
     }
 }
 
@@ -1141,16 +1151,19 @@ impl MeshStore {
         Ok(admins)
     }
 
-    /// The names of the other members another side of such a conflict removed
-    /// and that are still in the mesh here: whoever signed that is no admin
-    /// here (V9), and the recovery key doesn't ask about them.
+    /// The names of the ordinary members another side of such a conflict
+    /// removed and that are still in the mesh here: whoever signed that is no
+    /// admin here (V9), and the recovery key doesn't ask about them. Not this
+    /// machine, which it does ask about.
     pub fn removed_elsewhere(&self) -> Result<Vec<String>, MeshError> {
         let (Some(policy), Some(conflict)) = (self.policy()?, self.conflict()?) else {
             return Ok(Vec::new());
         };
+        let me = self.own_member_id().unwrap_or_default();
         let still_here = policy.members.iter().filter(|member| {
             conflict.recovery
                 && !member.admin
+                && member.id != me
                 && !policy.is_revoked(&member.id, &member.cert_serial)
                 && removal(&conflict.removed, member).is_some()
         });
@@ -1181,6 +1194,11 @@ impl MeshStore {
                 && (removal(&ours, entry).is_some() || removal(&conflict.removed, entry).is_none());
             !gone && seen.insert(entry.id.clone())
         });
+        let own = policy.member(me).filter(|entry| {
+            !policy.is_revoked(&entry.id, &entry.cert_serial)
+                && removal(&conflict.removed, entry).is_some()
+        });
+        asked.extend(own.map(|entry| MeshAdmin::of(policy, &entry.id)));
         let mut entries: Vec<RosterEntry> = asked
             .iter()
             .filter_map(|admin| policy.member(&admin.member_id).cloned())
@@ -1292,7 +1310,7 @@ impl MeshStore {
         let revoked: Vec<Revoked> = theirs
             .revoked
             .iter()
-            .filter(|entry| trusted && !names_an_admin(&signed, entry, !recovery))
+            .filter(|entry| trusted && !names_an_admin(&in_force, entry, !recovery))
             .filter(|entry| recovery || entry.by.is_none())
             .map(Revoked::unsigned)
             .collect();
@@ -1971,8 +1989,12 @@ impl MeshStore {
             mut rivals,
             removed,
         } = self.settling(policy, &me.id)?;
-        if removing == Some(me.id.as_str()) {
-            return Err(MeshError::Policy(if others.is_empty() {
+        // Another side may have removed this machine: it stays only when that
+        // is said, and another one has to let it go.
+        let itself = others.iter().any(|admin| admin.member_id == me.id);
+        if removing == Some(me.id.as_str()) || (itself && with_key.drop.contains(&me.id)) {
+            let alone = others.iter().all(|admin| admin.member_id == me.id);
+            return Err(MeshError::Policy(if alone {
                 format!("{own_name} is the mesh's only admin: make another machine an admin first")
             } else {
                 "a machine can't remove itself with the recovery key: use the key on one that stays"
@@ -1998,7 +2020,8 @@ impl MeshStore {
             epoch: current.epoch + 1,
             ..current
         };
-        set.admins.retain(|admin| with_key.keep.contains(&admin.id));
+        set.admins
+            .retain(|admin| admin.id != me.id && with_key.keep.contains(&admin.id));
         set.admins.push(me);
         // An admin only the other side had stays what it was there, in this
         // roster too.

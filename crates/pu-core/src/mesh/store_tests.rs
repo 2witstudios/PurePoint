@@ -41,13 +41,15 @@ impl Computer {
         self.store.recover(&with_key, now())
     }
 
-    /// Every admin but this one and `removing`, a rival set's too.
+    /// Every admin but `removing`, a rival set's too, and this one only when
+    /// the other side removed it.
     fn other_admins(&self, removing: Option<&str>) -> Vec<String> {
         let mut admins = MeshAdmin::all(&self.store.policy().unwrap().unwrap());
         let rivals = self.store.rival_admins().unwrap().into_iter();
-        admins.extend(rivals.filter(|admin| admin.rival_name.is_some()));
         let me = AdminKey::of(&self.spki).id;
-        admins.retain(|a| a.member_id != me && Some(a.member_id.as_str()) != removing);
+        admins.retain(|a| a.member_id != me);
+        admins.extend(rivals.filter(|a| a.rival_name.is_some() || a.member_id == me));
+        admins.retain(|a| Some(a.member_id.as_str()) != removing);
         admins.into_iter().map(|a| a.member_id).collect()
     }
 
