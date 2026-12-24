@@ -226,7 +226,7 @@ function StayingAdmins({
           <small>{PAGE_WORDS.keepHere}</small>
         </span>
       </label>
-      {admins.map(({ id, name, how }) => (
+      {admins.map(({ id, name, how, unknownHere }) => (
         <label key={id}>
           <input
             type="checkbox"
@@ -241,7 +241,13 @@ function StayingAdmins({
           />
           <span>
             {name}
-            <small>{added.has(id) ? `${how} · ${PAGE_WORDS.keepNew}` : how}</small>
+            <small>
+              {[
+                how,
+                ...(unknownHere ? [pageWords(PAGE_WORDS.keepOther)] : []),
+                ...(added.has(id) ? [PAGE_WORDS.keepNew] : []),
+              ].join(' · ')}
+            </small>
           </span>
         </label>
       ))}

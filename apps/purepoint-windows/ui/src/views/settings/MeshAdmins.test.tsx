@@ -831,7 +831,11 @@ describe('the recovery key and who stays an admin', () => {
       const dialog = screen.getByRole('dialog');
       const group = stays(dialog);
       expect(within(group).getByRole('checkbox', { name: /^far/ })).toBeChecked();
-      fireEvent.click(within(group).getByRole('checkbox', { name: /^shed.*Added by far/ }));
+      fireEvent.click(
+        within(group).getByRole('checkbox', {
+          name: /^shed.*Added by far · this PC doesn't know it: if you untick it, it leaves the mesh$/,
+        }),
+      );
       enter(dialog);
       fireEvent.click(button(dialog, 'Settle'));
       await gone();
@@ -858,10 +862,13 @@ describe('the recovery key and who stays an admin', () => {
       fireEvent.click(button(await screen.findByTestId('machines-conflict'), /recovery key/));
       const dialog = screen.getByRole('dialog');
       expect(within(stays(dialog)).getByRole('checkbox', { name: /^studio/ })).toBeChecked();
+      expect(stays(dialog)).not.toHaveTextContent("doesn't know it");
       enter(dialog);
       fireEvent.click(button(dialog, 'Settle'));
       expect(
-        await within(dialog).findByRole('checkbox', { name: /^far.*wasn't in the list before/ }),
+        await within(dialog).findByRole('checkbox', {
+          name: /^far.* · this PC doesn't know it: .* leaves the mesh · wasn't in the list before$/,
+        }),
       ).toBeChecked();
       fireEvent.click(button(dialog, 'Settle'));
       await gone();

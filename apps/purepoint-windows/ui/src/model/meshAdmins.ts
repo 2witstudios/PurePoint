@@ -155,6 +155,8 @@ export interface AdminChoice {
   readonly name: string;
   /** Who added it, or that only the key removes it. */
   readonly how: string;
+  /** Only the other side of a conflict has it: it joins this machine's roster only when kept. */
+  readonly unknownHere: boolean;
 }
 
 /** The admins to ask about as a recovery key dialog opens, both sides' in a conflict it settles. */
@@ -169,12 +171,11 @@ export function adminChoices(
   removed: string | null,
 ): AdminChoice[] {
   // This machine's roster may lack an admin only the other side has: it goes by its name there.
-  const named = (id: string) => {
-    const rival = admins.find(({ memberId }) => memberId === id)?.rivalName;
-    return id !== roster?.thisMember && rosterName(roster, id) === null && rival != null
-      ? rival
-      : nameOf(roster, id);
-  };
+  const nameThere = (id: string) =>
+    id === roster?.thisMember || rosterName(roster, id) !== null
+      ? null
+      : (admins.find(({ memberId }) => memberId === id)?.rivalName ?? null);
+  const named = (id: string) => nameThere(id) ?? nameOf(roster, id);
   return admins
     .filter(({ memberId }) => memberId !== roster?.thisMember && memberId !== removed)
     .map(({ memberId, addedBy }) => ({
@@ -184,6 +185,7 @@ export function adminChoices(
         addedBy === null
           ? PAGE_WORDS.keepFounding
           : pageWords(PAGE_WORDS.keepAdded, { admin: named(addedBy) }),
+      unknownHere: nameThere(memberId) !== null,
     }));
 }
 
