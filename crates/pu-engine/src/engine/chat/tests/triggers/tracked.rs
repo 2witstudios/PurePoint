@@ -85,7 +85,7 @@ async fn given_git_failing_should_try_again_and_pause_only_if_it_goes_on() {
         }
         let paused = chat.paused(&id, PauseReason::GitUnreadable).await;
         let detail = paused.paused.unwrap().detail.unwrap();
-        assert!(detail.contains("not a git repository"), "{detail}");
+        assert!(detail.contains("git ls-files"), "{detail}");
         assert!(!chat.root.join("ran").exists());
 
         std::fs::remove_file(&git).unwrap();

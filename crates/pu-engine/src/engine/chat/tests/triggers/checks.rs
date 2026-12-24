@@ -136,10 +136,19 @@ async fn given_a_deleted_worktree_should_end_its_chats_checks() {
     };
     chat.id = agent_id;
 
+    // A check starts again when its chat's session opens under it.
+    chat.until("open", |s| s.thread.native_session_id.is_some())
+        .await;
+
     // Its files go with the worktree, so it writes to the project.
     let command = SLOW.replace(">> ", &format!(">> '{}'/", chat.pr()));
     chat.add(json!([check(&command, "until_passes")])).await;
-    chat.file("runs").await;
+    within("the check to start", async {
+        while chat.lines("runs") == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     let started = chat.started();
     let delete = json!({"type": "delete_worktree", "project_root": chat.pr(),
                         "worktree_id": worktree_id});
