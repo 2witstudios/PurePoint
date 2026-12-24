@@ -159,8 +159,7 @@ impl Engine {
                 continue;
             };
             let mut previews: HashMap<_, _> = chat.summary().previews.into_iter().collect();
-            let stuck = chat.stuck.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some((at_ms, words)) = stuck {
+            if let Some((at_ms, words)) = chat.stuck() {
                 let request_id = super::chat::stuck_request(at_ms);
                 previews.insert(request_id, crate::signals::preview_text(&words));
             }

@@ -504,9 +504,9 @@ impl Engine {
     }
 
     /// The chats in `root` that startup recovery restores: running ones
-    /// with held messages or a turn in flight, and ones with a trigger
-    /// that is on. Empty when the manifest cannot be read (one that still needs
-    /// migrating, for one).
+    /// with held messages or a turn in flight, and ones with a trigger that is
+    /// on or a stuck loop, which asks for the person. Empty when the manifest
+    /// cannot be read (one that still needs migrating, for one).
     pub(super) fn startup_recoveries(root: &Path) -> Vec<(String, Option<Restore>)> {
         let Ok(manifest) = pu_core::manifest::read_manifest(root) else {
             return Vec::new();
@@ -527,8 +527,10 @@ impl Engine {
                 } else {
                     None
                 };
-                (intent.is_some() || agent.triggers.iter().any(|stored| stored.trigger.is_on()))
-                    .then(|| (agent.id.clone(), intent))
+                (intent.is_some()
+                    || agent.triggers.iter().any(|stored| stored.trigger.is_on())
+                    || super::trigger_state::stuck(agent, 0).is_some())
+                .then(|| (agent.id.clone(), intent))
             })
             .collect()
     }
@@ -896,11 +898,10 @@ impl Engine {
         let summary = session.summary();
         let now = chrono::Utc::now().timestamp_millis();
         let event_id = format!("chat-{}", summary.revision);
-        let stuck = session.stuck.lock().unwrap_or_else(|e| e.into_inner());
-        let stuck = stuck.as_ref().map(|(at_ms, _)| PendingAttention {
-            request_id: stuck_request(*at_ms),
+        let stuck = session.stuck().map(|(at_ms, _)| PendingAttention {
+            request_id: stuck_request(at_ms),
             kind: AttentionKind::Question,
-            event_id: stuck_request(*at_ms),
+            event_id: stuck_request(at_ms),
             turn_id: None,
             confidence: SignalConfidence::Authoritative,
             actionability: AttentionActionability::default(),

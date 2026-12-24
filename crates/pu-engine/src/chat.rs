@@ -793,8 +793,8 @@ pub struct ChatSession {
     /// Stop was pressed, but the pause it means could not be saved yet.
     pub(crate) stop_unsaved: AtomicBool,
     /// Since when a loop of its is stuck, and why: it asks for the person like
-    /// a question does.
-    pub(crate) stuck: StdMutex<Option<(i64, String)>>,
+    /// a question does. With the revision of the triggers that said so.
+    stuck: StdMutex<(u64, Option<(i64, String)>)>,
     /// Where a chat nobody named reports what it could be called.
     pub(crate) name_hints: std::sync::OnceLock<mpsc::UnboundedSender<crate::naming::Hint>>,
     pub(crate) signal_launch_id: String,
@@ -1222,10 +1222,22 @@ impl ChatSession {
         Ok(receipt)
     }
 
-    /// Since when a loop of its is stuck, and why. True when that is news.
-    pub(crate) fn set_stuck(&self, stuck: Option<(i64, String)>) -> bool {
+    pub(crate) fn stuck(&self) -> Option<(i64, String)> {
+        let known = self.stuck.lock().unwrap_or_else(|e| e.into_inner());
+        known.1.clone()
+    }
+
+    /// What the triggers at `revision` say of [`stuck`](Self::stuck). True when
+    /// that is news. Triggers read before a change that is already known say
+    /// nothing: a loop that was removed would ask for the person for good.
+    pub(crate) fn set_stuck(&self, revision: u64, stuck: Option<(i64, String)>) -> bool {
         let mut known = self.stuck.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::replace(&mut *known, stuck.clone()) != stuck
+        if revision < known.0 {
+            return false;
+        }
+        let news = known.1 != stuck;
+        *known = (revision, stuck);
+        news
     }
 
     pub(crate) async fn trigger_view(&self) -> TriggerView {
