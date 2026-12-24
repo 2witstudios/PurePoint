@@ -44,7 +44,8 @@ impl Computer {
     /// Every admin but this one and `removing`, a rival set's too.
     fn other_admins(&self, removing: Option<&str>) -> Vec<String> {
         let mut admins = MeshAdmin::all(&self.store.policy().unwrap().unwrap());
-        admins.extend(self.store.rival_admins().unwrap());
+        let rivals = self.store.rival_admins().unwrap().into_iter();
+        admins.extend(rivals.filter(|admin| admin.rival_name.is_some()));
         let me = AdminKey::of(&self.spki).id;
         admins.retain(|a| a.member_id != me && Some(a.member_id.as_str()) != removing);
         admins.into_iter().map(|a| a.member_id).collect()

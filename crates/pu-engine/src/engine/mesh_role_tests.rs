@@ -451,3 +451,64 @@ async fn given_the_recovery_key_should_ask_who_stays_an_admin() {
     assert!(policy.member(&b.member_id).unwrap().admin);
     assert!(!policy.member(&a.member_id).unwrap().admin);
 }
+
+/// Someone on the way who refuses the protocol before any certificate was
+/// shown says nothing about the machine: it is unreachable, not too old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_version_refused_without_a_certificate_should_be_unreachable() {
+    let (a, others) = mesh(&["b", "off"]).await;
+    let [b, off] = &others[..] else { panic!() };
+    let _listening = listen(b, &[&a]).await;
+    let between = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = between.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        while let Ok((mut dialed, _)) = between.accept().await {
+            let _ = dialed.read(&mut [0u8; 4096]).await;
+            // A fatal TLS alert: no_application_protocol.
+            let _ = dialed.write_all(&[21, 3, 3, 0, 2, 2, 120]).await;
+        }
+    });
+    a.store.add_peer(&off.member_id, &address).unwrap();
+    let route = crate::mesh::monitor::ask_health(&a.engine, &off.member_id).await;
+    let error = route.err().unwrap();
+    assert_eq!(error.code, codes::PEER_VERSION, "it did say so: {error}");
+
+    let check = a.engine.check_admins(None).await.unwrap();
+    assert!(check.needs_update.is_empty(), "{:?}", check.needs_update);
+    assert_eq!(check.unreachable, std::slice::from_ref(&off.member_id));
+    let added = a.engine.handle_request(add("b", true)).await;
+    assert!(
+        matches!(added, Response::MeshPolicyResult { .. }),
+        "{added:?}"
+    );
+}
+
+/// The later word wins: a machine stopped while the others are still being
+/// asked isn't made an admin after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_stop_while_the_machines_are_asked_should_make_no_admin() {
+    let (a, others) = mesh(&["b", "slow"]).await;
+    let [b, slow] = &others[..] else { panic!() };
+    let _listening = listen(b, &[&a]).await;
+    // It takes the connection and never says a word.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = silent.local_addr().unwrap().to_string();
+    a.store.add_peer(&slow.member_id, &address).unwrap();
+    let (added, stopped) = tokio::join!(a.engine.handle_request(add("b", true)), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let stop = Request::MeshStopAdmin { member: "b".into() };
+        a.engine.handle_request(stop).await
+    });
+    assert!(
+        matches!(stopped, Response::MeshPolicyResult { .. }),
+        "{stopped:?}"
+    );
+    assert_eq!(refused(added).0, codes::OP_CONFLICT);
+    assert!(!is_admin(&a, &b.member_id));
+    let again = a.engine.handle_request(add("b", true)).await;
+    assert!(
+        matches!(again, Response::MeshPolicyResult { .. }),
+        "{again:?}"
+    );
+}

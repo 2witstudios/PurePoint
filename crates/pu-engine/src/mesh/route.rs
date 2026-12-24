@@ -187,10 +187,12 @@ pub(crate) fn classify(address: &str, error: &std::io::Error) -> PeerError {
         Some(rustls::Error::AlertReceived(rustls::AlertDescription::AccessDenied)) => PEER_IDENTITY,
         // It doesn't know this protocol: a PurePoint before v0.18.
         Some(rustls::Error::AlertReceived(rustls::AlertDescription::NoApplicationProtocol)) => {
-            return PeerError::new(
-                PEER_VERSION,
-                format!("{address}: it runs an older PurePoint; update PurePoint on that machine"),
-            );
+            let message =
+                format!("{address}: it runs an older PurePoint; update PurePoint on that machine");
+            return PeerError {
+                unproven: true,
+                ..PeerError::new(PEER_VERSION, message)
+            };
         }
         _ => PEER_UNREACHABLE,
     };
@@ -216,8 +218,9 @@ fn most_telling(errors: Vec<PeerError>, hub_tried: bool) -> PeerError {
     let rank = |error: &PeerError| match error.code.as_str() {
         PEER_IDENTITY | NOT_IN_ROSTER | REVOKED => 0,
         CERT_EXPIRED => 1,
-        PEER_VERSION => 2,
-        _ => 3,
+        PEER_VERSION if !error.unproven => 2,
+        PEER_VERSION => 3,
+        _ => 4,
     };
     let hub_down = hub_tried
         && errors
@@ -713,7 +716,7 @@ pub(crate) fn refusal(refusal: Box<pu_core::protocol::Response>) -> PeerError {
             code,
             message,
             detail: _,
-        } => PeerError { code, message },
+        } => PeerError::new(&code, message),
         other => PeerError::new(PEER_UNREACHABLE, format!("{other:?}")),
     }
 }

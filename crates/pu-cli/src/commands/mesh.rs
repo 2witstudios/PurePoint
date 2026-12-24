@@ -229,7 +229,8 @@ pub struct OtherAdmins {
     /// comma-separated). It asks about the admins named in neither list
     #[arg(long, value_delimiter = ',')]
     keep: Vec<String>,
-    /// With the recovery key: these stop being admins, and stay in the mesh
+    /// With the recovery key: these stop being admins, and stay in the mesh.
+    /// One that another admin removed meanwhile leaves the mesh
     #[arg(long, value_delimiter = ',')]
     drop: Vec<String>,
 }
@@ -616,15 +617,29 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             print_policy(&send(socket, request, json).await?, json)
         }
         MeshAction::Admin { action } => {
-            let (request, json) = match action {
-                AdminAction::Add {
-                    member,
-                    anyway,
-                    json,
-                } => (Request::MeshAddAdmin { member, anyway }, json),
-                AdminAction::Remove { member, json } => (Request::MeshStopAdmin { member }, json),
+            let (member, json) = match &action {
+                AdminAction::Add { member, json, .. } | AdminAction::Remove { member, json } => {
+                    (member, *json)
+                }
             };
-            print_policy(&send(socket, request, json).await?, json)
+            // The machine the name means now goes by its ID from here on: a
+            // rename on its way can't put another in its place.
+            let (id, name) = roster_member(socket, member, json).await?;
+            let (request, now) = match action {
+                AdminAction::Add { anyway, .. } => {
+                    let member = id.clone();
+                    (Request::MeshAddAdmin { member, anyway }, "is an admin now")
+                }
+                AdminAction::Remove { .. } => (
+                    Request::MeshStopAdmin { member: id.clone() },
+                    "isn't an admin now",
+                ),
+            };
+            let reply = send(socket, request, json).await?;
+            if !json && matches!(reply, Response::MeshPolicyResult { .. }) {
+                println!("{name} ({id}) {now}");
+            }
+            print_policy(&reply, json)
         }
         MeshAction::Refuse { member, json } => {
             let member = waiting_member(socket, member).await?;
@@ -1119,6 +1134,25 @@ fn print_policy(reply: &Response, json: bool) -> Result<(), CliError> {
     Ok(())
 }
 
+/// The ID and name of `member` (an ID or a name) in the roster here.
+async fn roster_member(
+    socket: &Path,
+    member: &str,
+    json: bool,
+) -> Result<(String, String), CliError> {
+    let Response::MeshResult {
+        policy: Some(policy),
+        ..
+    } = send(socket, Request::MeshStatus, json).await?
+    else {
+        return Err(CliError::Other("this machine is not in a mesh".into()));
+    };
+    let entry = policy
+        .resolve_member(member, "name")
+        .map_err(|error| CliError::Other(error.to_string()))?;
+    Ok((entry.id.clone(), entry.name.clone()))
+}
+
 fn print_json(reply: &Response) -> Result<(), CliError> {
     println!("{}", serde_json::to_string_pretty(reply)?);
     Ok(())
@@ -1143,6 +1177,7 @@ async fn use_recovery_key(
         mesh: Some(mesh),
         policy: Some(policy),
         admins,
+        policy_conflict,
         ..
     } = send(socket, Request::MeshStatus, json).await?
     else {
@@ -1150,16 +1185,28 @@ async fn use_recovery_key(
     };
     let removing =
         removing.and_then(|member| Some(&policy.resolve_member(member, "revoke").ok()?.id));
-    let mut others = admins.unwrap_or_default();
+    // What the other side of a conflict says of an admin is the newer word.
+    let mut others = policy_conflict
+        .and_then(|conflict| conflict.admins)
+        .unwrap_or_default();
+    for admin in admins.unwrap_or_default().into_iter().rev() {
+        if !others
+            .iter()
+            .any(|known| known.member_id == admin.member_id)
+        {
+            others.insert(0, admin);
+        }
+    }
     others.retain(|admin| admin.member_id != mesh.member_id && Some(&admin.member_id) != removing);
     let mut key = None;
     loop {
-        let (keep, drop) = settle_admins(&others, &policy, flags)?;
+        let (keep, drop) = settle_admins(&others, &policy, flags, crate::tty::confirm)?;
         let key = match &key {
             Some(key) => key,
             None => key.insert(crate::tty::read_secret("Enter the recovery key: ")?),
         };
         let request = request(key.trim().to_string(), keep, drop);
+        let before = mesh_now(socket).await;
         match client::send_request(socket, &request).await? {
             Response::Error {
                 code,
@@ -1168,12 +1215,44 @@ async fn use_recovery_key(
             } if code == CONFIRM_ADMINS
                 && detail.admins.as_ref().is_some_and(|now| *now != others) =>
             {
-                eprintln!("The admins changed meanwhile.");
+                eprintln!("The admins to decide about are these now:");
                 others = detail.admins.unwrap_or_default();
             }
-            other => return output::check_response(other, json),
+            other => {
+                let reply = output::check_response(other, json)?;
+                if let Some((_, Some(conflict))) = before {
+                    let after = mesh_now(socket).await.map(|(policy, _)| policy);
+                    still_here(&conflict, &after.unwrap_or(policy))
+                        .iter()
+                        .for_each(|line| eprintln!("{line}"));
+                }
+                return Ok(reply);
+            }
         }
     }
+}
+
+/// The policy in force here, and what is said of a conflict with it.
+async fn mesh_now(socket: &Path) -> Option<(Box<pu_core::mesh::policy::Policy>, Option<String>)> {
+    match client::send_request(socket, &Request::MeshStatus).await {
+        Ok(Response::MeshResult {
+            policy: Some(policy),
+            policy_conflict,
+            ..
+        }) => Some((policy, policy_conflict.map(|conflict| conflict.message))),
+        _ => None,
+    }
+}
+
+/// What `conflict` said of the machines the other side removed, for each one
+/// in the mesh now that the recovery key settled it: the note is gone, and
+/// now the person can act.
+fn still_here(conflict: &str, policy: &pu_core::mesh::policy::Policy) -> Vec<String> {
+    let lines = policy.members.iter().map(|member| {
+        let line = pu_core::mesh::store::stays_here(&member.name);
+        conflict.contains(&format!(". {line}")).then_some(line)
+    });
+    lines.flatten().collect()
 }
 
 /// The IDs of `others` that stay admins and that stop, as the flags say.
@@ -1182,35 +1261,72 @@ fn settle_admins(
     others: &[pu_core::mesh::store::MeshAdmin],
     policy: &pu_core::mesh::policy::Policy,
     flags: &OtherAdmins,
+    ask: impl Fn(&str) -> Result<Option<bool>, CliError>,
 ) -> Result<(Vec<String>, Vec<String>), CliError> {
-    let (mut keep, drop, open) = split_admins(others, policy, flags)?;
+    let (mut keep, mut drop, open) = split_admins(others, policy, flags)?;
     if open.is_empty() {
         return Ok((keep, drop));
     }
-    eprintln!("Still admins of this mesh afterwards:");
-    for id in &open {
+    let removed = |id: &String| {
+        let admin = others.iter().find(|admin| admin.member_id == *id);
+        admin.is_some_and(|admin| admin.removed_there.is_some())
+    };
+    let line = |id: &String| {
         let rival = others.iter().find(|admin| admin.member_id == *id);
         match rival.and_then(|admin| admin.rival_name.as_deref()) {
-            Some(name) => eprintln!("  {id}  {name}  (only in the other admin's policy)"),
+            Some(name) => {
+                // Another machine's word, so nothing the terminal would obey.
+                let name: String = name.chars().filter(|c| !c.is_control()).collect();
+                format!("  {id}  {name}  (only in the other admin's policy)")
+            }
             None => {
                 let name = policy.member(id).map_or("", |member| member.name.as_str());
-                eprintln!("  {id}  {name}{}", admin_role(Some(others), policy, id));
+                format!("  {id}  {name}{}", admin_role(Some(others), policy, id))
             }
         }
-    }
-    match crate::tty::confirm("Keep them as admins?")? {
-        Some(true) => {
-            keep.extend(open);
-            Ok((keep, drop))
+    };
+    let (gone, open): (Vec<String>, Vec<String>) = open.into_iter().partition(removed);
+    let unanswered = || {
+        let ids = gone.iter().chain(&open).cloned().collect::<Vec<_>>();
+        let leaving = match gone.is_empty() {
+            true => String::new(),
+            false => format!(
+                " Removed on the other side, so with --drop these leave the mesh: {}",
+                gone.join(", ")
+            ),
+        };
+        CliError::Other(format!(
+            "say who stays an admin with --keep, and who stops with --drop: {}.{leaving}",
+            ids.join(", ")
+        ))
+    };
+    if !open.is_empty() {
+        eprintln!("Still admins of this mesh afterwards:");
+        open.iter().for_each(|id| eprintln!("{}", line(id)));
+        match ask("Keep them as admins?")? {
+            Some(true) => keep.extend(open.iter().cloned()),
+            Some(false) => {
+                return Err(CliError::Other(
+                    "nothing was changed: name who stops being an admin with --drop".into(),
+                ));
+            }
+            None => return Err(unanswered()),
         }
-        Some(false) => Err(CliError::Other(
-            "nothing was changed: name who stops being an admin with --drop".into(),
-        )),
-        None => Err(CliError::Other(format!(
-            "say who stays an admin with --keep, and who stops with --drop: {}",
-            open.join(", ")
-        ))),
     }
+    if !gone.is_empty() {
+        eprintln!("Removed on the other side. If you don't keep them, they leave the mesh:");
+        gone.iter().for_each(|id| eprintln!("{}", line(id)));
+        match ask("Remove them from the mesh?")? {
+            Some(true) => drop.extend(gone.iter().cloned()),
+            Some(false) => {
+                return Err(CliError::Other(
+                    "nothing was changed: name one that stays an admin with --keep".into(),
+                ));
+            }
+            None => return Err(unanswered()),
+        }
+    }
+    Ok((keep, drop))
 }
 
 /// `others` by the flags: kept, dropped, and named in neither.
@@ -1390,6 +1506,7 @@ mod tests {
             founding: by.is_none(),
             added_by: by.map(str::to_string),
             rival_name: None,
+            removed_there: None,
         };
         let admins = [
             admin("m-a", None),
@@ -1426,6 +1543,7 @@ mod tests {
                 founding: true,
                 added_by: None,
                 rival_name: None,
+                removed_there: None,
             })
             .into();
         let split = |keep: &[&str], drop: &[&str]| {
@@ -1458,6 +1576,42 @@ mod tests {
         };
         let all = super::split_admins(&others, &policy, &flags).unwrap();
         assert_eq!(all, (ids(&["m-x"]), ids(&["m-a"]), ids(&[])));
+        // One the other side removed is never kept without a word: with
+        // nobody to ask, it is said that dropping it is leaving the mesh.
+        others[0].removed_there = Some(true);
+        let flags = super::OtherAdmins {
+            keep: vec!["attic".into()],
+            drop: Vec::new(),
+        };
+        let settle = |answer| super::settle_admins(&others, &policy, &flags, |_| Ok(answer));
+        let asked = settle(None).unwrap_err().to_string();
+        assert!(asked.contains("leave the mesh: m-a"), "{asked}");
+        assert_eq!(settle(Some(true)).unwrap(), (ids(&["m-x"]), ids(&["m-a"])));
+        assert!(settle(Some(false)).is_err());
+    }
+
+    /// Once the recovery key settled a conflict, the machines the other side
+    /// removed that stay are named again, and no other.
+    #[test]
+    fn given_a_settled_conflict_should_name_who_was_removed_there_and_stays() {
+        use pu_core::mesh::policy::{Policy, RosterEntry};
+        use pu_core::mesh::store::stays_here;
+        let entry = |name: &str| RosterEntry {
+            id: format!("m-{name}"),
+            kind: pu_core::mesh::root::MemberKind::Computer,
+            name: name.into(),
+            cert_serial: "00".into(),
+            admin: false,
+            cert_not_after: None,
+        };
+        let mut policy = Policy::initial("x", "home", entry("mini"), 0);
+        for name in ["old mini", "tower", "attic"] {
+            policy.members.push(entry(name));
+        }
+        let [old, attic, gone] = ["old mini", "attic", "gone"].map(stays_here);
+        let conflict = format!("Two admins changed the mesh. {old} {attic} {gone} Run it.");
+        assert_eq!(super::still_here(&conflict, &policy), [old, attic]);
+        assert!(super::still_here("Two admins.", &policy).is_empty());
     }
 
     /// V8: approving a machine that left gives it back what it was.

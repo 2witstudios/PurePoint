@@ -129,8 +129,9 @@ pub enum MeshError {
     RecoveryKeyNeeded(String),
     /// The recovery key was given without saying, for exactly these other
     /// admins, whether each stays one (plan A26). It wasn't used.
-    #[error("say for each other admin whether it stays one: {}", .0.iter().map(|a| a.member_id.as_str()).collect::<Vec<_>>().join(", "))]
-    ConfirmAdmins(Vec<super::store::MeshAdmin>),
+    /// With their names, to show.
+    #[error("Say for each other admin whether it stays one: {1}.")]
+    ConfirmAdmins(Vec<super::store::MeshAdmin>, String),
     /// Only a founding admin makes another machine an admin.
     #[error("{0}")]
     FoundingAdminNeeded(String),

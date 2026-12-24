@@ -42,6 +42,8 @@ pub(super) struct Check {
     unreachable: Vec<String>,
     /// The key each one that answered proved to hold.
     keys: BTreeMap<String, Vec<u8>>,
+    /// `Engine::mesh_admin_stops` when the machine was asked for.
+    stops: u64,
 }
 
 /// The computers in force in `policy` but `me`, in roster order.
@@ -159,6 +161,7 @@ impl Engine {
             needs_update: Vec::new(),
             unreachable: Vec::new(),
             keys: BTreeMap::new(),
+            stops: self.admin_stops(),
         };
         for (id, answer) in futures_util::future::join_all(answers).await {
             match answer {
@@ -170,7 +173,8 @@ impl Engine {
                         check.needs_update.push(id);
                     }
                 }
-                Ok(Err(error)) if error.code == codes::PEER_VERSION => {
+                // Only what the machine itself said counts.
+                Ok(Err(error)) if error.code == codes::PEER_VERSION && !error.unproven => {
                     check.needs_update.push(id);
                 }
                 _ => check.unreachable.push(id),
@@ -179,10 +183,16 @@ impl Engine {
         Ok(check)
     }
 
+    fn admin_stops(&self) -> u64 {
+        self.mesh_admin_stops
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// `MeshAddAdmin` (plan A20).
     async fn add_admin(&self, member: &str, anyway: bool) -> Result<Response, Refusal> {
         let store = self.role_store()?.clone();
-        self.catch_up_with_hub(None).await?;
+        let stops = self.admin_stops();
+        self.catch_up_to_add_admin().await?;
         let policy = self.policy_or_refuse()?;
         let entry = policy
             .resolve_member(member, "name")
@@ -198,7 +208,8 @@ impl Engine {
             return policy_result(envelope, Vec::new());
         }
         store.check_may_add_admin().map_err(mesh_error_box)?;
-        let check = self.check_admins(None).await?;
+        let mut check = self.check_admins(None).await?;
+        check.stops = stops;
         check.passed(&policy, anyway)?;
         // Its key comes from its own session: the roster names only its ID.
         let Some(key) = check.keys.get(&entry.id) else {
@@ -234,6 +245,12 @@ impl Engine {
                 .policy()
                 .map_err(mesh_error_box)?
                 .ok_or_else(|| mesh_refusal("this machine has no mesh policy"))?;
+            if self.admin_stops() != check.stops {
+                return Err(refusal(
+                    codes::OP_CONFLICT,
+                    "A machine was stopped from being an admin meanwhile. Try again.",
+                ));
+            }
             let joined: Vec<String> = others(&policy, &me)
                 .filter(|id| *id != member && !check.asked.contains(*id))
                 .map(str::to_string)
@@ -267,9 +284,11 @@ impl Engine {
             return Err(only_computers());
         }
         let store = self.role_store()?;
-        self.catch_up_with_hub(None).await?;
+        let stops = self.admin_stops();
+        self.catch_up_to_add_admin().await?;
         store.check_may_add_admin().map_err(mesh_error_box)?;
-        let check = self.check_admins(Some(member)).await?;
+        let mut check = self.check_admins(Some(member)).await?;
+        check.stops = stops;
         check.passed(&*self.policy_or_refuse()?, anyway)?;
         Ok(Some(check))
     }
@@ -288,7 +307,10 @@ impl Engine {
         if (admin || added) && !request.reads_added_admins() {
             return Err(refusal(
                 codes::JOINER_NEEDS_UPDATE,
-                format!("Update PurePoint on {}, then use a new code.", joiner.name),
+                format!(
+                    "{} didn't say that its PurePoint is new enough for this. If it is out of date, update it. Then use a new code.",
+                    joiner.name
+                ),
             ));
         }
         Ok(key)

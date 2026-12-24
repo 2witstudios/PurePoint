@@ -146,6 +146,9 @@ impl Agreed {
 pub struct PeerError {
     pub code: String,
     pub message: String,
+    /// The other side said it before its certificate was checked: anyone on
+    /// the way could have.
+    pub unproven: bool,
 }
 
 impl PeerError {
@@ -153,6 +156,7 @@ impl PeerError {
         Self {
             code: code.to_string(),
             message: message.into(),
+            unproven: false,
         }
     }
 

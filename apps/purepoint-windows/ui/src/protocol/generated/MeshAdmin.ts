@@ -19,4 +19,9 @@ export type MeshAdmin = {
    * machine's roster.
    */
   rival_name?: string;
+  /**
+   * The other side of that conflict removed it from the mesh: unless the
+   * person keeps it, it leaves.
+   */
+  removed_there?: boolean;
 };

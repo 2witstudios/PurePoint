@@ -143,6 +143,8 @@ nonisolated enum MeshErrors {
             message: "They haven't reached this machine. Try again. If <name> is lost or won't come back, turn it off "
                 + "and use the key without it: changes this machine hasn't received, such as removing a machine, are then lost.",
             offline: false, retry: .none, action: nil),
+        Row(code: "HUB_AHEAD", title: "<name> has newer changes to the mesh",
+            message: "They haven't reached this machine yet. Try again.", offline: false, retry: .none, action: nil),
     ]
 
     /// The table's row for a code (matched exactly), or nil for a code it doesn't hold.

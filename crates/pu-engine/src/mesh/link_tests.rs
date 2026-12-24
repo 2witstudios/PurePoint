@@ -1191,10 +1191,7 @@ async fn given_a_new_admin_epoch_below_the_hubs_version_should_still_reach_the_h
     assert!(version(&hub) > 1);
 
     // A says the hub holds a newer epoch than it can get: refused.
-    a.engine.mesh_link().heard(pu_core::mesh::policy::Rank {
-        admin_epoch: 9,
-        version: 1,
-    });
+    a.engine.mesh_link().heard(&claimed(9, 1));
     let recover = || Request::MeshRecover {
         recovery_key: hub.paper.clone().unwrap(),
         keep: a.other_admins(None),
@@ -1218,7 +1215,7 @@ async fn given_a_new_admin_epoch_below_the_hubs_version_should_still_reach_the_h
         hub_address,
         [0; 32],
         tokio::sync::mpsc::channel(1).0,
-        a.engine.mesh_policy_rank(),
+        a.engine.mesh_standing(),
     );
     let recovered = a.engine.handle_request(recover()).await;
     assert!(
@@ -1231,6 +1228,177 @@ async fn given_a_new_admin_epoch_below_the_hubs_version_should_still_reach_the_h
         hub.engine.mesh_policy_rank() == rank
     })
     .await;
+}
+
+/// Where a policy nobody has would stand.
+fn claimed(admin_epoch: u64, version: u64) -> pu_core::mesh::policy::Standing {
+    pu_core::mesh::policy::Standing {
+        rank: pu_core::mesh::policy::Rank {
+            admin_epoch,
+            version,
+        },
+        digest: "claimed".into(),
+    }
+}
+
+/// The hub's latest word counts, not its highest: it goes back when a
+/// founding admin's policy replaces a stopped admin's of a higher version.
+/// Making an admin meanwhile says to try again, and nothing of a key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_hub_that_goes_back_to_a_lower_policy_should_wait_for_that_one() {
+    let a = MeshComputer::create();
+    a.engine.set_mesh_self_for_test();
+    let hub = MeshComputer::join(&a, "tower");
+    a.engine.mesh_link().up(
+        &hub.member_id,
+        "127.0.0.1:9".parse().unwrap(),
+        [0; 32],
+        tokio::sync::mpsc::channel(1).0,
+        claimed(1, 900),
+    );
+    let add = || Request::MeshAddAdmin {
+        member: hub.member_id.clone(),
+        anyway: true,
+    };
+    let refused = a.engine.handle_request(add()).await;
+    assert!(
+        matches!(&refused, Response::Error { code, message, detail: Some(detail) }
+            if code == "HUB_AHEAD"
+                && message.starts_with("tower has newer changes")
+                && !message.contains("key")
+                && detail.member_id.as_ref() == Some(&hub.member_id)),
+        "{refused:?}"
+    );
+    let approve = Request::MeshApprove {
+        member: "m-new".into(),
+        preset: None,
+        ops: None,
+        to: None,
+        admin: true,
+        anyway: true,
+    };
+    let refused = a.engine.handle_request(approve).await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "HUB_AHEAD"),
+        "{refused:?}"
+    );
+
+    a.engine.mesh_link().heard(&a.engine.mesh_standing());
+    let answer = a.engine.handle_request(add()).await;
+    assert!(
+        matches!(&answer, Response::Error { code, .. } if code == "MACHINES_UNREACHABLE"),
+        "it got past the hub: {answer:?}"
+    );
+}
+
+/// The hub holds the other side of a recovery-key conflict, at a higher
+/// version: this side has heard it, so the key settles it here, and says whom
+/// the other side removed. Dropped, that machine is refused here at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_the_hub_on_the_other_side_of_a_conflict_should_settle_it_here() {
+    let a = MeshComputer::create();
+    a.engine.set_mesh_self_for_test();
+    let hub = MeshComputer::join(&a, "tower");
+    let b = MeshComputer::join(&a, "studio");
+    b.engine.set_mesh_self_for_test();
+    let plain = MeshComputer::join(&a, "attic");
+    for machine in [&hub, &b] {
+        machine.learn(&a).await;
+    }
+    let removed = remove(&hub, &a, &a).await;
+    assert!(
+        matches!(removed, Response::MeshPolicyResult { .. }),
+        "{removed:?}"
+    );
+    hub.store
+        .revoke(&plain.member_id, "lost", None, crate::mesh::unix_now())
+        .unwrap();
+    for name in ["x", "y", "z"] {
+        hub.store
+            .rename(&hub.member_id, name, crate::mesh::unix_now())
+            .unwrap();
+    }
+    hub.engine.invalidate_mesh_edge();
+    b.recover(&a);
+    b.engine.invalidate_mesh_edge();
+    b.engine
+        .learn_mesh_policy(&hub.engine.mesh_envelope().unwrap())
+        .await;
+    b.engine.mesh_link().up(
+        &hub.member_id,
+        "127.0.0.1:9".parse().unwrap(),
+        [0; 32],
+        tokio::sync::mpsc::channel(1).0,
+        hub.engine.mesh_standing(),
+    );
+    assert!(b.engine.mesh_policy_rank() < hub.engine.mesh_policy_rank());
+
+    let status = b.engine.handle_request(Request::MeshStatus).await;
+    let Response::MeshResult {
+        policy_conflict: Some(conflict),
+        ..
+    } = status
+    else {
+        panic!("{status:?}")
+    };
+    let gone = a.engine.mesh_policy().unwrap();
+    let gone = &gone.member(&a.member_id).unwrap().name;
+    assert!(
+        conflict.message.contains(&format!("removed {gone}:")),
+        "{}",
+        conflict.message
+    );
+    let stays = "attic was removed on the other side but stays here. Remove it again if it shouldn't be in the mesh.";
+    assert!(conflict.message.contains(stays), "{}", conflict.message);
+    let marked = |admins: Vec<pu_core::mesh::store::MeshAdmin>| {
+        let mut marked = admins.into_iter().filter(|a| a.removed_there == Some(true));
+        (marked.next().map(|a| a.member_id), marked.count())
+    };
+    let only_a = (Some(a.member_id.clone()), 0);
+    assert_eq!(marked(conflict.admins.unwrap()), only_a);
+
+    let recover = |keep, drop| Request::MeshRecover {
+        recovery_key: a.paper.clone().unwrap(),
+        keep,
+        drop,
+    };
+    let asked = b.engine.handle_request(recover(vec![], vec![])).await;
+    let Response::Error {
+        code,
+        message,
+        detail,
+    } = asked
+    else {
+        panic!("{asked:?}")
+    };
+    assert_eq!(code, "CONFIRM_ADMINS");
+    assert!(!message.contains("m-"), "{message}");
+    assert_eq!(marked(detail.unwrap().admins.unwrap()), only_a);
+
+    let cert = a
+        .store
+        .own_member(crate::mesh::unix_now())
+        .unwrap()
+        .unwrap();
+    assert!(b.engine.admit_peer(&cert).is_ok());
+    // What a stream it has open here asks on every frame.
+    let peer = crate::principal::PeerContext::new(cert.clone());
+    let ended = b
+        .engine
+        .revocation_fence(&crate::principal::Principal::Peer(peer));
+    assert!(!ended());
+    let settled = recover(vec![hub.member_id.clone()], vec![a.member_id.clone()]);
+    let settled = b.engine.handle_request(settled).await;
+    assert!(
+        matches!(settled, Response::MeshResult { .. }),
+        "{settled:?}"
+    );
+    let policy = b.engine.mesh_policy().unwrap();
+    assert!(policy.member(&a.member_id).is_none());
+    assert!(policy.is_founding(&hub.member_id));
+    assert!(policy.member(&plain.member_id).is_some(), "it stays");
+    assert!(b.engine.admit_peer(&cert).is_err());
+    assert!(ended(), "what it has open here ends");
 }
 
 /// A recovery-key change on a machine one version behind the hub waits for
@@ -1250,8 +1418,8 @@ async fn given_the_hubs_policy_on_its_way_should_take_it_then_use_the_recovery_k
         matches!(renamed, Response::MeshPolicyResult { .. }),
         "{renamed:?}"
     );
-    let ahead = hub.engine.mesh_policy_rank();
-    assert!(a.engine.mesh_policy_rank() < ahead);
+    let ahead = hub.engine.mesh_standing();
+    assert!(a.engine.mesh_policy_rank() < ahead.rank);
     a.engine.mesh_link().up(
         &hub.member_id,
         "127.0.0.1:9".parse().unwrap(),
@@ -1300,7 +1468,7 @@ async fn given_an_admin_in_the_hubs_policy_on_its_way_should_ask_about_it() {
         "127.0.0.1:9".parse().unwrap(),
         [0; 32],
         tokio::sync::mpsc::channel(1).0,
-        hub.engine.mesh_policy_rank(),
+        hub.engine.mesh_standing(),
     );
     let recover = |key: &str, keep| Request::MeshRecover {
         recovery_key: key.into(),
@@ -1417,10 +1585,7 @@ async fn given_the_hub_being_removed_should_not_need_the_policy_it_names() {
         "127.0.0.1:9".parse().unwrap(),
         [0; 32],
         tokio::sync::mpsc::channel(1).0,
-        pu_core::mesh::policy::Rank {
-            admin_epoch: 9,
-            version: 1,
-        },
+        claimed(9, 1),
     );
     let policy = || a.engine.mesh_policy().unwrap();
     a.store

@@ -176,6 +176,9 @@ pub struct Engine {
     /// never edit the policy at once (P1 gate A2; the store's file lock
     /// covers the CLI).
     mesh_edits: tokio::sync::Mutex<()>,
+    /// How many times a machine was stopped being an admin here: one asked
+    /// for while another is still being made an admin wins (plan A20).
+    mesh_admin_stops: std::sync::atomic::AtomicU64,
     /// Live mesh sessions, both directions (C22).
     mesh_sessions: Arc<crate::mesh::sessions::Sessions>,
     mesh_budget: pu_transport::budget::Budget,
@@ -531,6 +534,7 @@ impl Engine {
             restart: Default::default(),
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
+            mesh_admin_stops: std::sync::atomic::AtomicU64::new(0),
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
             mesh_budget: pu_transport::budget::Budget::for_machine(),
             mesh_device_sessions: Arc::new(crate::mesh::device::DeviceSessions::telling(
