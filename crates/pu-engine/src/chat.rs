@@ -9635,12 +9635,16 @@ mod windows_tests {
 
     /// A stand-in ACP agent on Node (present on Windows CI runners). On its
     /// first prompt it starts a long `ping`, writes its pid to `PID_FILE`,
-    /// and then exits, or with `STAY=1` keeps running until stopped.
+    /// and then exits, or with `STAY=1` keeps running until stopped. Beside
+    /// that file it notes when it started and each request it read.
     const NODE_AGENT: &str = r#"
+const note = (what) => require('fs').appendFileSync(process.env.PID_FILE + '.log', what + ' ');
+note('started');
 const rl = require('readline').createInterface({ input: process.stdin });
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 rl.on('line', (line) => {
   const m = JSON.parse(line);
+  note(m.method);
   if (m.method === 'initialize') out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } });
   else if (m.method === 'session/new') out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 's' } });
   else if (m.method === 'session/prompt') {
@@ -9684,6 +9688,10 @@ rl.on('line', (line) => {
         (chat, pid_file)
     }
 
+    /// How long the stand-in agent may take to its first prompt. An agent runs
+    /// below normal priority, so the other tests can hold it up for long.
+    const FIRST_PROMPT: Duration = Duration::from_secs(60);
+
     /// MESH-ISSUE.35: what a stand-in agent that stalled had got to, so a
     /// failure on a CI runner says where it stopped.
     async fn what_the_agent_did(
@@ -9693,7 +9701,7 @@ rl.on('line', (line) => {
     ) -> String {
         let snapshot = chat.snapshot().await;
         format!(
-            "after {:?}; agent pid {:?}; running {}; pid file {}; snapshot {}",
+            "after {:?}; agent pid {:?}; running {}; pid file {}; agent noted {:?}; snapshot {}",
             started.elapsed(),
             chat.pid().await,
             snapshot.is_running(),
@@ -9702,6 +9710,7 @@ rl.on('line', (line) => {
             } else {
                 "missing"
             },
+            std::fs::read_to_string(pid_file.with_extension("pid.log")).unwrap_or_default(),
             serde_json::to_string(&snapshot).unwrap_or_default(),
         )
     }
@@ -9738,7 +9747,7 @@ rl.on('line', (line) => {
         let (_, mut updates) = chat.subscribe().await;
         let started = Instant::now();
         chat.send("hello").await.unwrap();
-        if tokio::time::timeout(Duration::from_secs(20), async {
+        if tokio::time::timeout(FIRST_PROMPT, async {
             loop {
                 let update = updates.recv().await.expect("update stream open");
                 if matches!(update.event, Event::TurnEnded { .. }) {
@@ -9770,7 +9779,7 @@ rl.on('line', (line) => {
         let (chat, pid_file) = node_session(dir.path(), true);
         let started = Instant::now();
         chat.send("hello").await.unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + FIRST_PROMPT;
         while !pid_file.exists() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
