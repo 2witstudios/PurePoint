@@ -136,9 +136,25 @@ impl WorkspaceContext {
     /// On initial spawn, the launch identity may precede manifest publication.
     pub(crate) async fn refresh(&self) -> Option<String> {
         let mut context = self.clone();
+        if let Some(name) = self.current_name().await {
+            context.name = name;
+        }
+        loop {
+            let note = context.write().await?;
+            // Renamed while this was written: the other refresh may have
+            // finished first, and its name must stay.
+            match self.current_name().await {
+                Some(name) if name != context.name => context.name = name,
+                _ => return Some(note),
+            }
+        }
+    }
+
+    /// The agent's name in its manifest, once it is there.
+    async fn current_name(&self) -> Option<String> {
         let project = self.project.clone();
         let id = self.id.clone();
-        if let Ok(Some(name)) = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let manifest = pu_core::manifest::read_manifest(Path::new(&project)).ok()?;
             Some(match manifest.find_agent(&id)? {
                 pu_core::types::AgentLocation::Root(agent)
@@ -146,10 +162,8 @@ impl WorkspaceContext {
             })
         })
         .await
-        {
-            context.name = name;
-        }
-        context.write().await
+        .ok()
+        .flatten()
     }
 
     pub(crate) fn claude_args(&self, args: &[String], resume_version: Option<&str>) -> Vec<String> {

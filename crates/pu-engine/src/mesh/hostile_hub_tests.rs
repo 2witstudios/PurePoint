@@ -348,7 +348,8 @@ async fn chat_agent(computer: &MeshComputer) -> (tempfile::TempDir, String) {
     );
     std::fs::write(root.join(".pu/config.yaml"), config).unwrap();
     let spawned: Request = serde_json::from_value(serde_json::json!({
-        "type": "spawn", "project_root": pr, "prompt": "", "agent": "fake", "root": true
+        "type": "spawn", "project_root": pr, "prompt": "", "agent": "fake", "root": true,
+        "name": "Fake"
     }))
     .unwrap();
     let Response::SpawnResult { agent_id, .. } = computer.engine.handle_request(spawned).await
