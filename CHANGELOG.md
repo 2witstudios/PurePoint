@@ -82,6 +82,7 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
+- The worktree trash only ever deletes worktrees PurePoint put there, also when `worktrees.dir` names a folder that had a `.trash` of its own or is a link.
 
 ## [0.18.6] — 2026-12-23
 

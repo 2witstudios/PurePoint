@@ -455,7 +455,7 @@ impl Engine {
         let mut directory_error: Option<String> = None;
 
         let removing = crate::perf::span("worktree_remove");
-        let trashed = match move_to_trash(&layout.trash(), worktree_id, &wt_path).await {
+        let trashed = match move_to_trash(&layout, worktree_id, &wt_path).await {
             Ok(trashed) => Some(trashed),
             Err(e) => {
                 tracing::debug!(
@@ -481,7 +481,7 @@ impl Engine {
                     "git still registers the worktree ({why}), so its branch is not deleted"
                 );
             }
-            self.empty_trash_in_background(layout.trash());
+            self.empty_trash_in_background(layout);
         } else if let Err(e) = git::remove_worktree(root_path, &wt_path).await {
             tracing::warn!(worktree_id, "git worktree remove failed: {e}");
             if wt_path.exists() {
@@ -621,10 +621,10 @@ impl Engine {
 }
 
 impl Engine {
-    /// Delete everything in `trash`, off the request path.
-    fn empty_trash_in_background(&self, trash: std::path::PathBuf) {
+    /// Delete everything in the trash of `layout`, off the request path.
+    fn empty_trash_in_background(&self, layout: WorktreeLayout) {
         let lock = self.trash_lock.clone();
-        tokio::task::spawn_blocking(move || empty_trash(&lock, &trash));
+        tokio::task::spawn_blocking(move || empty_trash(&lock, &layout));
     }
 
     /// Finish deleting the worktrees in every registered project's trash: a
@@ -635,7 +635,7 @@ impl Engine {
         tokio::task::spawn_blocking(move || {
             for project in projects {
                 if let Ok(layout) = WorktreeLayout::for_project(Path::new(&project)) {
-                    empty_trash(&lock, &layout.trash());
+                    empty_trash(&lock, &layout);
                 }
             }
         })
@@ -752,30 +752,35 @@ impl Engine {
 /// another one on another socket.
 const ORPHAN_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Move a worktree directory into `trash`, the one beside it (same volume,
-/// so a rename), under a unique name. The trash ignores itself in git. Fails
-/// (and the caller deletes in place) when the directory is missing or the
+/// Move a worktree directory into the trash beside it (same volume, so a
+/// rename), under a unique name. The trash ignores itself in git. Fails (and
+/// the caller deletes in place) when the directory is missing, the trash is a
+/// link, the name would not be one [`is_trashed_worktree`] knows, or the
 /// rename is refused, e.g. a file in it is held open on Windows.
 async fn move_to_trash(
-    trash: &Path,
+    layout: &WorktreeLayout,
     worktree_id: &str,
     worktree: &Path,
 ) -> std::io::Result<std::path::PathBuf> {
-    let trash = trash.to_path_buf();
-    let target = trash.join(format!(
-        "{worktree_id}-{}",
-        chrono::Utc::now().timestamp_millis()
-    ));
+    let layout = layout.clone();
+    let name = format!("{worktree_id}-{}", chrono::Utc::now().timestamp_millis());
+    if !is_trashed_worktree(&name) {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
     let worktree = worktree.to_path_buf();
     tokio::task::spawn_blocking(move || {
         if !worktree.is_dir() {
             return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
         }
-        std::fs::create_dir_all(&trash)?;
-        let ignore = trash.join(".gitignore");
-        if !ignore.exists() {
-            std::fs::write(&ignore, "*\n")?;
+        std::fs::create_dir_all(layout.trash())?;
+        let trash = layout.real_trash()?;
+        // `create_new` never writes through a link.
+        match std::fs::File::create_new(trash.join(".gitignore")) {
+            Ok(mut ignore) => std::io::Write::write_all(&mut ignore, b"*\n")?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
         }
+        let target = trash.join(name);
         std::fs::rename(&worktree, &target)?;
         Ok(target)
     })
@@ -839,15 +844,35 @@ fn unregister_worktree(repo: &Path, trashed: &Path, original: &Path) -> Result<(
         .map_err(|e| format!("cannot remove {}: {e}", admin.display()))
 }
 
-/// Delete every entry in `trash` but its `.gitignore`, one caller at a time.
-/// An entry that cannot be deleted now stays for the next sweep.
-fn empty_trash(lock: &std::sync::Mutex<()>, trash: &Path) {
+/// Whether [`move_to_trash`] gave a trash entry this name:
+/// `<worktree id>-<milliseconds>`.
+fn is_trashed_worktree(name: &str) -> bool {
+    name.rsplit_once('-').is_some_and(|(id, millis)| {
+        id.strip_prefix("wt-").is_some_and(|id| !id.is_empty())
+            && millis.len() == 13
+            && millis.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// Delete the worktrees in the trash of `layout`, one caller at a time. One
+/// that cannot be deleted now stays for the next sweep. Anything else is left
+/// alone: the folder may have had a `.trash` of its own. So is a trash that is
+/// a link, and what it points at.
+fn empty_trash(lock: &std::sync::Mutex<()>, layout: &WorktreeLayout) {
     let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let trash = match layout.real_trash() {
+        Ok(trash) => trash,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            tracing::warn!("worktree trash not emptied: {e}");
+            return;
+        }
+    };
     let Ok(entries) = std::fs::read_dir(trash) else {
         return;
     };
     for entry in entries.flatten() {
-        if entry.file_name() == ".gitignore" {
+        if !entry.file_name().to_str().is_some_and(is_trashed_worktree) {
             continue;
         }
         let path = entry.path();
@@ -1674,6 +1699,135 @@ mod tests {
 
         assert!(!leftover.exists());
         assert!(trash_entries(root_path).is_empty());
+    }
+
+    /// A directory link: on Windows a junction, which needs no privilege.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    /// A folder with a file and a folder in it, and the project's trash as a
+    /// link to it.
+    fn link_the_trash(root: &Path, temp: &Path) -> std::path::PathBuf {
+        let target = temp.join("target-of-the-link");
+        std::fs::create_dir_all(target.join("folder")).unwrap();
+        std::fs::write(target.join("file"), b"kept").unwrap();
+        std::fs::write(target.join("folder/file"), b"kept").unwrap();
+        let layout = WorktreeLayout::for_project(root).unwrap();
+        layout.ensure_home().unwrap();
+        link_dir(&target, &layout.trash());
+        target
+    }
+
+    fn assert_untouched(target: &Path) {
+        assert_eq!(std::fs::read_dir(target).unwrap().count(), 2);
+        assert_eq!(std::fs::read(target.join("file")).unwrap(), b"kept");
+        assert_eq!(std::fs::read(target.join("folder/file")).unwrap(), b"kept");
+    }
+
+    #[tokio::test]
+    async fn given_the_trash_is_a_link_a_restart_should_leave_what_it_points_at() {
+        let (engine, root, _worktree_id, temp) = worktree_fixture().await;
+        let target = link_the_trash(Path::new(&root), temp.path());
+
+        engine.sweep_worktree_trash().await;
+
+        assert_untouched(&target);
+    }
+
+    #[tokio::test]
+    async fn given_the_trash_is_a_link_should_delete_the_worktree_in_place() {
+        let (engine, root, worktree_id, temp) = worktree_fixture().await;
+        let root_path = Path::new(&root);
+        let wt_path = pu_core::worktree_layout::new_worktree_path(root_path, &worktree_id).unwrap();
+        write_build_tree(&wt_path.join("target"), 50);
+        let target = link_the_trash(root_path, temp.path());
+
+        let result = engine
+            .handle_request(remove_local(&root, &worktree_id))
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Response::DeleteWorktreeResult {
+                    directory_removed: true,
+                    branch_deleted: true,
+                    error: None,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        assert!(!wt_path.exists());
+        // Whatever still runs in the background has had its turn.
+        engine.sweep_worktree_trash().await;
+        assert_untouched(&target);
+    }
+
+    /// `worktrees.dir` can name a folder that already had a `.trash`.
+    #[tokio::test]
+    async fn given_a_folder_with_a_trash_of_its_own_should_delete_only_worktrees_from_it() {
+        let (engine, root, _worktree_id, _temp) = worktree_fixture().await;
+        let layout = WorktreeLayout::for_project(Path::new(&root)).unwrap();
+        layout.ensure_home().unwrap();
+        let trash = layout.trash();
+        let own = [
+            "note.md",
+            "notes",
+            "wt-notes",
+            "wt-notes-2026",
+            "-1700000000000",
+            "wt--1700000000000",
+            "2026-1700000000000",
+            "wt-old-170000000000x",
+        ];
+        for name in own {
+            std::fs::create_dir_all(trash.join(name)).unwrap();
+            std::fs::write(trash.join(name).join("file"), b"kept").unwrap();
+        }
+        let leftover = trash.join("wt-old-1700000000000");
+        write_build_tree(&leftover.join("target"), 50);
+
+        engine.sweep_worktree_trash().await;
+
+        assert!(!leftover.exists());
+        for name in own {
+            assert!(trash.join(name).join("file").is_file(), "{name}");
+        }
+    }
+
+    /// A link to an ordinary folder, on another disk say, is a fine place
+    /// for worktrees.
+    #[tokio::test]
+    async fn given_a_linked_worktree_folder_should_still_empty_its_trash() {
+        let (engine, root, _worktree_id, temp) = worktree_fixture().await;
+        let root_path = Path::new(&root);
+        let (real, link) = (temp.path().join("real-trees"), temp.path().join("trees"));
+        std::fs::create_dir(&real).unwrap();
+        link_dir(&real, &link);
+        std::fs::write(
+            pu_core::paths::config_path(root_path),
+            format!("worktrees:\n  dir: {:?}\n", link.to_str().unwrap()),
+        )
+        .unwrap();
+        let leftover = real.join(".trash/wt-old-1700000000000");
+        write_build_tree(&leftover.join("target"), 50);
+
+        engine.sweep_worktree_trash().await;
+
+        assert!(!leftover.exists());
     }
 
     #[tokio::test]

@@ -141,6 +141,19 @@ impl WorktreeLayout {
     pub fn trash(&self) -> PathBuf {
         self.home.join(TRASH)
     }
+
+    /// [`Self::trash`] resolved, when it really is a folder directly in the
+    /// home. A link is refused: only what is in the home may be deleted.
+    pub fn real_trash(&self) -> io::Result<PathBuf> {
+        let trash = self.home.canonical()?.join(TRASH);
+        if !std::fs::symlink_metadata(&trash)?.is_dir() || trash.canonical()? != trash {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a folder of its own", trash.display()),
+            ));
+        }
+        Ok(trash)
+    }
 }
 
 /// `~/.pu/worktrees`, the folder that holds every project's default home.
@@ -244,7 +257,7 @@ fn configured_dir(project_root: &Path) -> io::Result<Option<String>> {
 /// `worktrees.dir` as a path: `~/` is the home folder, a relative path is
 /// relative to the project root. Refuses a folder whose children are not all
 /// worktrees: `/`, the home folder, PurePoint's own folders, the project
-/// root and its ancestors.
+/// root and its ancestors, under any name and through any link.
 fn resolve_configured(project_root: &Path, user_home: &Path, dir: &str) -> io::Result<PathBuf> {
     let path = if dir == "~" {
         user_home.to_path_buf()
@@ -257,11 +270,15 @@ fn resolve_configured(project_root: &Path, user_home: &Path, dir: &str) -> io::R
     };
     let path = lexical(&path);
     let root = lexical(project_root);
+    let real = resolve_links(&path);
+    let is = |folder: &Path| same_path(&path, folder) || same_path(&real, resolve_links(folder));
     let refused = path.parent().is_none()
-        || same_path(&path, user_home)
-        || same_path(&path, user_home.join(".pu"))
-        || same_path(&path, user_home.join(".pu").join("worktrees"))
-        || root.ancestors().any(|ancestor| same_path(ancestor, &path));
+        || real.parent().is_none()
+        || is(user_home)
+        || is(&user_home.join(".pu"))
+        || is(&user_home.join(".pu").join("worktrees"))
+        || root.ancestors().any(is)
+        || resolve_links(&root).ancestors().any(is);
     if refused {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -272,6 +289,17 @@ fn resolve_configured(project_root: &Path, user_home: &Path, dir: &str) -> io::R
         ));
     }
     Ok(path)
+}
+
+/// `path` with every link in the part of it that exists resolved.
+fn resolve_links(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|existing| {
+            let mut real = existing.canonical().ok()?;
+            real.extend(path.strip_prefix(existing).ok()?);
+            Some(real)
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// `path` with `.` and `..` resolved without touching the disk.
@@ -396,6 +424,38 @@ mod tests {
             &parent,
             &root,
         ] {
+            configure(&env.root, dir);
+            assert!(
+                WorktreeLayout::for_project(&env.root).is_err(),
+                "{dir} must be refused"
+            );
+        }
+    }
+
+    /// A directory link: on Windows a junction, which needs no privilege.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        junction::create(target, link).unwrap();
+    }
+
+    #[test]
+    fn given_worktrees_dir_that_leads_to_a_refused_folder_through_a_link_should_refuse_it() {
+        let env = env();
+        std::fs::create_dir_all(env.home.join(".pu")).unwrap();
+        let above_home = env.home.parent().unwrap();
+        for (name, target, dir) in [
+            ("to-home", env.home.as_path(), "to-home"),
+            ("to-pu", &env.home.join(".pu"), "to-pu"),
+            // The folder itself doesn't exist yet.
+            ("to-pu-2", &env.home.join(".pu"), "to-pu-2/worktrees"),
+            ("to-root", &env.root, "to-root"),
+            ("to-parent", env.root.parent().unwrap(), "to-parent"),
+            // The link is further up.
+            ("above-home", above_home, "above-home/home"),
+        ] {
+            link_dir(target, &env.root.join(name));
             configure(&env.root, dir);
             assert!(
                 WorktreeLayout::for_project(&env.root).is_err(),
