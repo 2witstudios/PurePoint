@@ -128,9 +128,23 @@ fn p99(sorted: &[Duration]) -> Duration {
     sorted[(sorted.len() * 99).div_ceil(100) - 1]
 }
 
-/// The slowest few, for a failure message.
-fn slowest(sorted: &[Duration]) -> &[Duration] {
-    &sorted[sorted.len().saturating_sub(5)..]
+/// C15's limit on what an attach may add to a `status`'s p99.
+const ATTACH_DELAY: Duration = Duration::from_millis(50);
+
+/// Whether `shared` is slower than `control` by more than C15 allows.
+fn delayed(shared: &[Duration], control: &[Duration]) -> bool {
+    p99(shared) > p99(control) + ATTACH_DELAY
+}
+
+/// One side's samples, for a failure message.
+fn describe(sorted: &[Duration]) -> String {
+    let slow = sorted.iter().filter(|took| **took > ATTACH_DELAY).count();
+    format!(
+        "p99 {:?}, {slow} of {} over {ATTACH_DELAY:?}, slowest {:?}",
+        p99(sorted),
+        sorted.len(),
+        &sorted[sorted.len().saturating_sub(5)..]
+    )
 }
 
 /// Two requests at once on one session, one an attach to an agent writing
@@ -142,6 +156,11 @@ fn slowest(sorted: &[Duration]) -> &[Duration] {
 /// only sharing the session with the attach is counted as the attach's.
 /// A baseline taken before the attach missed the stream's own work, and a
 /// full suite's load changed between the two windows.
+///
+/// The p99 of 200 calls is the third slowest, and a busy computer can pause
+/// for 100 ms three times on one side by chance (MESH-ISSUE.33). So a miss is
+/// measured on to 1000 pairs, and all of them are judged: a few pauses no
+/// longer decide it, a delay the attach causes still does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session() {
     let a = MeshComputer::create();
@@ -189,7 +208,17 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
     tokio::time::sleep(Duration::from_millis(500)).await;
     let before = streamed.load(std::sync::atomic::Ordering::Relaxed);
 
-    let (attached, baseline) = paired_status_samples(&session, &control, &root).await;
+    let (mut attached, mut baseline) = paired_status_samples(&session, &control, &root).await;
+    if delayed(&attached, &baseline) {
+        for _ in 1..5 {
+            let (more_attached, more_baseline) =
+                paired_status_samples(&session, &control, &root).await;
+            attached.extend(more_attached);
+            baseline.extend(more_baseline);
+        }
+        attached.sort();
+        baseline.sort();
+    }
     let during = streamed.load(std::sync::atomic::Ordering::Relaxed) - before;
     drop(write);
     attach.abort();
@@ -202,12 +231,10 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
         .await;
 
     assert!(
-        p99(&attached) <= p99(&baseline) + Duration::from_millis(50),
-        "status p99 {:?} beside the attach, {:?} on another session (slowest {:?} and {:?})",
-        p99(&attached),
-        p99(&baseline),
-        slowest(&attached),
-        slowest(&baseline)
+        !delayed(&attached, &baseline),
+        "status beside the attach: {}; on another session: {}",
+        describe(&attached),
+        describe(&baseline)
     );
     assert!(
         during > 64 * 1024,
