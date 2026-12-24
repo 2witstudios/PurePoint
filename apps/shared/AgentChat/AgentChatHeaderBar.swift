@@ -204,7 +204,8 @@ struct AgentChatHeaderBar: View {
 }
 
 /// The context line's drawing: a 2-point track, the fill, and a red mark where the agent
-/// compacts. Its tap target is taller than the line.
+/// compacts. It fills the header's last 2 points, so nothing shows between them; only the mark
+/// hangs below. Its tap target is taller than the line.
 struct AgentChatContextLineView: View {
     let line: AgentChatContextLine
     @State private var pulse = false
@@ -225,7 +226,6 @@ struct AgentChatContextLineView: View {
             }
         }
         .frame(height: 10)
-        .offset(y: 4)
         .contentShape(Rectangle())
         .onAppear { if line.tone == .compacting { startPulse() } }
         .onChange(of: line.tone == .compacting) { _, compacting in

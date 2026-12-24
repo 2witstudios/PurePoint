@@ -2168,8 +2168,8 @@ final class AgentChatComposerChipsNarrowLayoutTests: XCTestCase {
     }
 }
 
-/// The context line hangs over the header's bottom edge, on top of the transcript: a user bubble
-/// scrolled up against the header must not hide it.
+/// The context line is the header's bottom edge: no transcript shows above it, and a user bubble
+/// scrolled up against the header must not hide its mark, which hangs below.
 @MainActor
 final class AgentChatContextLineLayeringTests: XCTestCase {
     private static let width = 200
@@ -2210,12 +2210,23 @@ final class AgentChatContextLineLayeringTests: XCTestCase {
             let at = ((Self.headerHeight + y) * Self.width + x) * 4
             return bytes[at] > 200 && bytes[at + 1] < 60 && bytes[at + 2] > 200
         }
-        XCTAssertTrue(isTranscript(x: 50, belowHeader: 12), "the transcript is drawn under the header")
-        XCTAssertFalse(isTranscript(x: 50, belowHeader: 2), "the fill (55% of the width)")
-        XCTAssertFalse(isTranscript(x: 190, belowHeader: 2), "the track past the fill")
-        // The mark is at 83.5% of the width and hangs below the track.
-        XCTAssertFalse(isTranscript(x: 166, belowHeader: 5), "the compaction mark")
-        XCTAssertTrue(isTranscript(x: 50, belowHeader: 5), "only the mark hangs below the track")
+        for x in [50, 190] {  // under the fill (55% of the width) and the track past it
+            for y in -Self.headerHeight..<0 {
+                XCTAssertFalse(isTranscript(x: x, belowHeader: y), "transcript above the line, at \(x), \(y)")
+            }
+            XCTAssertTrue(isTranscript(x: x, belowHeader: 0), "the transcript starts right under the line")
+        }
+        func isHeader(x: Int, belowHeader y: Int) -> Bool {
+            let at = ((Self.headerHeight + y) * Self.width + x) * 4
+            return bytes[at..<at + 3].allSatisfy { $0 < 5 }
+        }
+        XCTAssertTrue(isHeader(x: 50, belowHeader: -3), "the line is 2 points tall")
+        for y in [-2, -1] {
+            XCTAssertFalse(isHeader(x: 50, belowHeader: y), "the fill")
+            XCTAssertFalse(isHeader(x: 190, belowHeader: y), "the track past the fill")
+        }
+        // The mark is at 83.5% of the width and hangs below the line.
+        XCTAssertFalse(isTranscript(x: 166, belowHeader: 1), "the compaction mark")
     }
 }
 #endif
