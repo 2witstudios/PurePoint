@@ -95,7 +95,7 @@ relaunch. If recovery already ran, you're done.
 - **A refused move of a project says which machine refused it and what is missing**, instead of the daemon's internal message.
 - **A phone or tablet with Full access is shown as such.** Older access that adds nothing, and permissions this version no longer has, made it read "Custom access".
 - Access given with an older version is signed again as today's even if the first try fails.
-- **Settings › Machines & devices says what your machine already has**: beside "Make this Mac an admin…", that it has full access, and what an admin can do besides.
+- **Settings › Machines & devices says what your machine already has**: beside "Make this Mac an admin…", that it has full access, and what an admin can do besides. It also says where the recovery key was shown, and that a mesh's key stops working once its only machine leaves it. Before making a mesh, it offers to join the one you already have.
 - The worktree trash only ever deletes worktrees PurePoint put there, also when `worktrees.dir` names a folder that had a `.trash` of its own or is a link.
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
 - A machine that joins a mesh with no hub and no discovery always keeps the address of the machine that invited it. It used to show as joined a moment before it kept that address, and a crash or failed write in that moment left it unable to reach any member.
@@ -124,6 +124,10 @@ relaunch. If recovery already ran, you're done.
 - **Chat messages no longer show above the context bar** under the header as you scroll.
 - **New Tab on the iPhone and iPad opens again** instead of saying "Not allowed on" your machine, and lists your saved agents. Saved prompts and a review's branches and commits also load again. Update PurePoint on each machine the phone or tablet uses: there is nothing to grant again.
 - **`pu spawn --template` works on another machine** in your mesh without an extra grant.
+- **The recovery key makes a machine an admin the first time.** On a machine that had missed even one change to the mesh, the right key was refused. A machine that was removed from the mesh while it was off accepted the key, but no other machine did; now it says that it was removed. When the hub has newer changes that don't arrive, it says so and what to do, and a machine being removed has no say.
+- **A wrong recovery key says so where you entered it**, on the Mac and Windows: whether it isn't a recovery key or belongs to another mesh. The dialog stays open until the key is accepted, then the page says that the machine is an admin.
+- **Enter sends the recovery key on Windows.** It did nothing before.
+- **A change that is refused in Settings › Machines & devices says so in view** on the Mac and iPad. The message was at the top of the page, out of sight when you had scrolled down to the button.
 - **Access given to a device on v0.16 shows as View, Control or Full access again** in Settings › Machines & devices, instead of a list of operations.
 
 ## [0.18.5] — 2026-12-23

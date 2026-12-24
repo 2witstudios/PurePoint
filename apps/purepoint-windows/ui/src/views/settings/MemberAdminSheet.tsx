@@ -2,7 +2,7 @@
 // Machines & devices, and a machine's row in the sidebar. This PC's daemon signs both, so the
 // member itself can be offline. Removing an admin takes the recovery key, which is asked for once
 // the daemon says so.
-import type { MeshFollower } from '../../services/meshStream.ts';
+import type { MeshAdminRequest, MeshFollower } from '../../services/meshStream.ts';
 import { MESH_ADMIN_TEXTS, RECOVERY_KEY_NEEDED, meshAdminText } from '../../model/meshGrants.ts';
 import { refusalMessage } from '../../model/meshMachines.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
@@ -28,7 +28,7 @@ export function MemberAdminSheet({
   mesh: MeshFollower;
   /** Show another step, or close (null). */
   onShow: (sheet: MemberSheet | null) => void;
-  /** The daemon refused to remove it. A refused rename shows in its own dialog. */
+  /** The daemon refused to remove it. A refused rename or recovery key shows in its own dialog. */
   onFailure: (message: string) => void;
   /** A removal was sent, then answered. */
   onBusy?: (busy: boolean) => void;
@@ -37,23 +37,21 @@ export function MemberAdminSheet({
   const close = () => {
     onShow(null);
   };
-  const remove = async (recoveryKey?: string) => {
+  const remove = async () => {
     close();
     onBusy?.(true);
-    const refusal = await mesh.adminRequests([
-      {
-        type: 'mesh_revoke',
-        member: id,
-        ...(recoveryKey === undefined ? {} : { recovery_key: recoveryKey }),
-      },
-    ]);
+    const refusal = await mesh.adminRequests([{ type: 'mesh_revoke', member: id }]);
     onBusy?.(false);
     if (refusal === null) return;
-    if (refusal.code === RECOVERY_KEY_NEEDED && recoveryKey === undefined) {
-      onShow({ kind: 'removeAdmin', id, name });
-    } else {
-      onFailure(refusalMessage(refusal, name, mesh.roster));
-    }
+    if (refusal.code === RECOVERY_KEY_NEEDED) onShow({ kind: 'removeAdmin', id, name });
+    else onFailure(refusalMessage(refusal, name, mesh.roster));
+  };
+  /** Sends what a dialog asked for: why it was refused, shown there, or null with it closed. */
+  const send = async (request: MeshAdminRequest) => {
+    const refusal = await mesh.adminRequests([request]);
+    if (refusal !== null) return refusalMessage(refusal, name, mesh.roster);
+    close();
+    return null;
   };
   switch (sheet.kind) {
     case 'rename':
@@ -62,14 +60,7 @@ export function MemberAdminSheet({
           name={name}
           member={id}
           roster={mesh.roster?.members ?? []}
-          onRename={async (next) => {
-            const refusal = await mesh.adminRequests([
-              { type: 'mesh_rename', member: id, name: next },
-            ]);
-            if (refusal !== null) return refusalMessage(refusal, name, mesh.roster);
-            close();
-            return null;
-          }}
+          onRename={(next) => send({ type: 'mesh_rename', member: id, name: next })}
           onCancel={close}
         />
       );
@@ -91,7 +82,9 @@ export function MemberAdminSheet({
           title={meshAdminText(MESH_ADMIN_TEXTS.recoveryTitle, name)}
           message={meshAdminText(MESH_ADMIN_TEXTS.recoveryMessage, name)}
           confirm={MESH_ADMIN_TEXTS.recoveryConfirm}
-          onSubmit={(recoveryKey) => void remove(recoveryKey)}
+          onSubmit={(recoveryKey) =>
+            send({ type: 'mesh_revoke', member: id, recovery_key: recoveryKey })
+          }
           onCancel={close}
         />
       );

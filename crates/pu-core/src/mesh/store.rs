@@ -1481,6 +1481,14 @@ impl MeshStore {
         set.sign(recovery)
     }
 
+    /// Whether `paper_key` is this mesh's recovery key: nothing is changed.
+    pub fn check_recovery_key(&self, paper_key: &str) -> Result<(), MeshError> {
+        let pinned = self
+            .pinned_root()?
+            .ok_or_else(|| MeshError::Key("this machine is not in a mesh".into()))?;
+        MeshRoot::recover(paper_key, &pinned).map(drop)
+    }
+
     /// `pu mesh recover`: the root and the recovery key from the paper key,
     /// checked against the pin. This computer keeps the root key (to issue
     /// certificates) and joins the admin set, in a new epoch; the recovery

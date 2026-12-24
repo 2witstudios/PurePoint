@@ -30,6 +30,15 @@ nonisolated enum MachinesPage {
         static let hubStopConfirm = "Stop Being the Hub"
         static let adminOpen = "Make <here> an admin…"
         static let adminConfirm = "Make Admin"
+        static let adminText =
+            "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. <this> can then add, rename and remove machines and devices, and change access."
+        static let adminDone = "<this> is now an admin. Machines that are off find out when they are back on."
+        static let settleTitle = "Settle with the recovery key"
+        static let settleText =
+            "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now, admins included."
+        static let settleConfirm = "Settle"
+        static let settleDone = "The mesh keeps what <here> has. Machines that are off find out when they are back on."
+        static let recoveryWorking = "Checking…"
         static let waitingTitle = "Waiting for an admin to approve <here>"
         static let waitingCancel = "Cancel Request"
         static let joinWorking = "Contacting the other machine…"
@@ -49,6 +58,8 @@ nonisolated enum MachinesPage {
             "It is the mesh's hub. Machines and phones that meet through it lose touch until another machine is the hub."
         static let leaveOnlyAdmin =
             "It is the mesh's only admin. Without the recovery key, nobody can approve, change or remove anything in the mesh after this."
+        static let leaveAlone =
+            "No other machine is in it, so the mesh ends here and its recovery key no longer works. Your phones stop reaching <here>. Its own agents and projects stay."
         static let leaveConfirm = "Leave"
         static let accessKept = "<name> still has <access> on <where>."
         static let accessMaybeKept = "<name> may still have <access> on <where>."
@@ -78,9 +89,12 @@ nonisolated enum MachinesPage {
         static let firstDeviceText = "Install the PurePoint app there, then scan the code <here> shows."
         static let firstJoinTitle = "Join a mesh"
         static let firstJoinText = "PurePoint already runs on your other machines? Paste a code from one of them."
+        static let createElsewhere = "If PurePoint is already set up on another machine, join that one instead."
         static let joinSheetText =
             "On a machine already in the mesh, open Settings › Machines & devices, choose Add a machine and copy its code. Paste it here."
         static let joinSheetAccess = "Once <here> is approved, it can use every machine in the mesh, and they can use it."
+        static let joinSheetOldKey =
+            "If you made a mesh on <here> alone before, its recovery key no longer works. The mesh you join has its own."
         static let waitingText =
             "On an admin machine, open Settings › Machines & devices and approve <here>. Check that it shows the same characters."
         static let waitingKeeps =
@@ -103,7 +117,7 @@ nonisolated enum MachinesPage {
         static let adminsText = "Admins approve what joins, and change or remove it."
         static let adminsHere =
             "<this> already has full access. An admin can also add and remove devices, and change access."
-        static let recoveryKeyText = "The key you saved when you made the mesh"
+        static let recoveryKeyText = "Shown once, on the machine where the mesh was made"
         static let recoveryKeyNote =
             "It makes any machine in the mesh an admin, and removing an admin takes it. PurePoint doesn't keep it, so it can't be shown again."
         static let leaveNote = "<this> and the others stop reaching each other."
@@ -133,9 +147,10 @@ nonisolated enum MachinesPage {
             ([hubMakeText] + (hub == nil ? [] : [hubMakeReplaces])).map { text($0, hub: hub ?? "") }.joined(separator: " ")
         }
 
-        /// What leaving does here: more when it is the hub, or the only admin.
-        static func leave(isHub: Bool, isOnlyAdmin: Bool) -> String {
-            ([leaveText] + (isHub ? [leaveHub] : []) + (isOnlyAdmin ? [leaveOnlyAdmin] : []))
+        /// What leaving does here: more when it is the hub, or the only admin; alone, the mesh ends.
+        static func leave(isHub: Bool, isOnlyAdmin: Bool, isAlone: Bool) -> String {
+            if isAlone { return text(leaveAlone) }
+            return ([leaveText] + (isHub ? [leaveHub] : []) + (isOnlyAdmin ? [leaveOnlyAdmin] : []))
                 .map { text($0) }.joined(separator: "\n\n")
         }
     }

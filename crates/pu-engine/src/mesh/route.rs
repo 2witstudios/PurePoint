@@ -35,7 +35,7 @@ use super::peer::{Hello, Outbound, PeerError};
 use super::sessions::{Caps, Direction, RouteKind};
 use crate::engine::Engine;
 use crate::engine_state::codes::{
-    CERT_EXPIRED, NOT_IN_ROSTER, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION,
+    CERT_EXPIRED, NOT_IN_ROSTER, PEER_IDENTITY, PEER_UNREACHABLE, PEER_VERSION, REVOKED,
 };
 use pu_core::protocol::TriedRoute;
 
@@ -200,7 +200,7 @@ pub(crate) fn classify(address: &str, error: &std::io::Error) -> PeerError {
 /// Why a failed candidate was skipped, as `MeshMemberState.tried` says it
 /// (C44).
 pub(crate) fn skip_reason(error: &PeerError) -> &'static str {
-    use crate::engine_state::codes::{NOT_IN_MESH, REVOKED};
+    use crate::engine_state::codes::NOT_IN_MESH;
     match error.code.as_str() {
         PEER_IDENTITY => "identity",
         REVOKED | NOT_IN_MESH | CERT_EXPIRED | "not_granted" => "rule",
@@ -211,10 +211,10 @@ pub(crate) fn skip_reason(error: &PeerError) -> &'static str {
 }
 
 /// The error a dial reports when every candidate failed: the most telling
-/// one (an identity or expiry beats an unreachable address).
+/// one (an identity, removal or expiry beats an unreachable address).
 fn most_telling(errors: Vec<PeerError>, hub_tried: bool) -> PeerError {
     let rank = |error: &PeerError| match error.code.as_str() {
-        PEER_IDENTITY | NOT_IN_ROSTER => 0,
+        PEER_IDENTITY | NOT_IN_ROSTER | REVOKED => 0,
         CERT_EXPIRED => 1,
         PEER_VERSION => 2,
         _ => 3,

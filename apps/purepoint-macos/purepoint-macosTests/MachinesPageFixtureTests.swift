@@ -173,6 +173,13 @@ struct MachinesPageFixtureTests {
             "hubStopConfirm": Words.hubStopConfirm,
             "adminOpen": Words.adminOpen,
             "adminConfirm": Words.adminConfirm,
+            "adminText": Words.adminText,
+            "adminDone": Words.adminDone,
+            "settleTitle": Words.settleTitle,
+            "settleText": Words.settleText,
+            "settleConfirm": Words.settleConfirm,
+            "settleDone": Words.settleDone,
+            "recoveryWorking": Words.recoveryWorking,
             "waitingTitle": Words.waitingTitle,
             "waitingCancel": Words.waitingCancel,
             "joinWorking": Words.joinWorking,
@@ -189,6 +196,7 @@ struct MachinesPageFixtureTests {
             "leaveText": Words.leaveText,
             "leaveHub": Words.leaveHub,
             "leaveOnlyAdmin": Words.leaveOnlyAdmin,
+            "leaveAlone": Words.leaveAlone,
             "leaveConfirm": Words.leaveConfirm,
             "accessKept": Words.accessKept,
             "accessMaybeKept": Words.accessMaybeKept,
@@ -214,8 +222,10 @@ struct MachinesPageFixtureTests {
             "firstDeviceText": Words.firstDeviceText,
             "firstJoinTitle": Words.firstJoinTitle,
             "firstJoinText": Words.firstJoinText,
+            "createElsewhere": Words.createElsewhere,
             "joinSheetText": Words.joinSheetText,
             "joinSheetAccess": Words.joinSheetAccess,
+            "joinSheetOldKey": Words.joinSheetOldKey,
             "waitingText": Words.waitingText,
             "waitingKeeps": Words.waitingKeeps,
             "joinRefusedTitle": Words.joinRefusedTitle,
@@ -273,10 +283,12 @@ struct MachinesPageFixtureTests {
         #expect(MachinesPage.policy(9, mine: 8) == "Version 9 · newer than \(here)'s")
         #expect(!Words.makeHub(replacing: nil).contains("replaces"))
         #expect(Words.makeHub(replacing: "studio").hasSuffix(" It replaces studio."))
-        #expect(Words.leave(isHub: false, isOnlyAdmin: false) == Words.text(Words.leaveText))
-        #expect(Words.leave(isHub: false, isOnlyAdmin: false).hasPrefix(MachinesPage.thisMachine + " stops"))
-        #expect(Words.leave(isHub: true, isOnlyAdmin: true)
+        #expect(Words.leave(isHub: false, isOnlyAdmin: false, isAlone: false) == Words.text(Words.leaveText))
+        #expect(Words.leave(isHub: false, isOnlyAdmin: false, isAlone: false).hasPrefix(MachinesPage.thisMachine + " stops"))
+        #expect(Words.leave(isHub: true, isOnlyAdmin: true, isAlone: false)
             == [Words.text(Words.leaveText), Words.leaveHub, Words.leaveOnlyAdmin].joined(separator: "\n\n"))
+        // With no other machine, the mesh ends, whatever else this one is.
+        #expect(Words.leave(isHub: true, isOnlyAdmin: true, isAlone: true) == Words.text(Words.leaveAlone))
     }
 
     @Test func givenVersionsAddressesAndPastedCodesShouldReadThemLikeWindows() throws {

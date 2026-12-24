@@ -245,10 +245,10 @@ describe('the list', () => {
       expect(within(notice).queryByRole('button', { name: 'Sign again' })).toBeNull();
       fireEvent.click(within(notice).getByRole('button', { name: 'Use the recovery key…' }));
       const dialog = screen.getByRole('dialog');
-      fireEvent.change(within(dialog).getByLabelText('Recovery key'), {
-        target: { value: 'paper' },
-      });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Settle' }));
+      expect(within(dialog).getByRole('button', { name: 'Settle' })).toBeDisabled();
+      const field = within(dialog).getByLabelText('Recovery key');
+      fireEvent.change(field, { target: { value: 'paper' } });
+      fireEvent.keyDown(field, { key: 'Enter' });
       await waitFor(() => {
         expect(sent(mesh)).toEqual([{ type: 'mesh_recover', recovery_key: 'paper' }]);
       });
@@ -370,7 +370,9 @@ describe('a machine', () => {
       Promise.resolve(
         (request.type === 'mesh_revoke' && request.recovery_key == null
           ? { type: 'error', code: 'RECOVERY_KEY_NEEDED', message: 'needs the recovery key' }
-          : { type: 'ok' }) as Response,
+          : request.type === 'mesh_revoke' && request.recovery_key !== 'paper'
+            ? { type: 'error', code: 'RECOVERY_KEY_INVALID', message: 'no' }
+            : { type: 'ok' }) as Response,
       ),
     );
     renderPage({ mesh: mesh.follower });
@@ -382,15 +384,21 @@ describe('a machine', () => {
       name: 'Enter the recovery key to remove studio',
     });
     fireEvent.change(within(paper).getByLabelText('Recovery key'), {
-      target: { value: ' paper ' },
+      target: { value: 'papre' },
     });
     fireEvent.click(within(paper).getByRole('button', { name: 'Remove' }));
+    // Wrong: said there, with the dialog still open for another.
+    expect(await within(paper).findByRole('alert')).toHaveTextContent("That isn't a recovery key");
+    const field = within(paper).getByLabelText('Recovery key');
+    fireEvent.change(field, { target: { value: ' paper ' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
     await waitFor(() => {
-      expect(sent(mesh).at(-1)).toEqual({
-        type: 'mesh_revoke',
-        member: 'm-studio',
-        recovery_key: 'paper',
-      });
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(sent(mesh).at(-1)).toEqual({
+      type: 'mesh_revoke',
+      member: 'm-studio',
+      recovery_key: 'paper',
     });
   });
 
@@ -840,18 +848,106 @@ describe('this PC', () => {
     }
   });
 
-  it('given it is not an admin, should become one with the recovery key', async () => {
-    const mesh = meshFollower(rosterReply({ admin: false }));
-    renderPage({ mesh: mesh.follower });
-    const detail = await screen.findByTestId('machines-this-pc');
-    expect(within(detail).queryByRole('button', { name: 'Rename…' })).toBeNull();
-    fireEvent.click(within(detail).getByRole('button', { name: 'Make this PC an admin…' }));
-    const dialog = screen.getByRole('dialog', { name: 'Make this PC an admin' });
-    fireEvent.change(within(dialog).getByLabelText('Recovery key'), { target: { value: 'paper' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Make Admin' }));
-    await waitFor(() => {
+  describe('given it is not an admin, the recovery key', () => {
+    /** Enters a key in the dialog; the daemon answers each `mesh_recover` with the next of `replies`. */
+    async function enterKey(...replies: Promise<Response>[]) {
+      let admin = false;
+      const mesh = meshFollower(rosterReply({ admin }), async () => {
+        const reply = await (replies.shift() as Promise<Response>);
+        admin = reply.type !== 'error';
+        return reply;
+      });
+      mesh.status.mockImplementation(() => Promise.resolve(rosterReply({ admin })));
+      renderPage({ mesh: mesh.follower });
+      const detail = await screen.findByTestId('machines-this-pc');
+      expect(within(detail).queryByRole('button', { name: 'Rename…' })).toBeNull();
+      fireEvent.click(within(detail).getByRole('button', { name: 'Make this PC an admin…' }));
+      const dialog = screen.getByRole('dialog', { name: 'Make this PC an admin' });
+      fireEvent.change(within(dialog).getByLabelText('Recovery key'), {
+        target: { value: 'paper' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Make Admin' }));
+      return { mesh, dialog, detail };
+    }
+    const reply = (response: object) => Promise.resolve(response as Response);
+
+    it('should keep the dialog until the answer, then say it is an admin', async () => {
+      let answer: (response: Response) => void = () => undefined;
+      const { mesh, dialog, detail } = await enterKey(
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+      );
       expect(sent(mesh)).toEqual([{ type: 'mesh_recover', recovery_key: 'paper' }]);
+      expect(dialog).toBeVisible();
+      expect(within(dialog).getByRole('button', { name: 'Checking…' })).toBeDisabled();
+      act(() => {
+        answer({ type: 'mesh_result', mesh: null });
+      });
+      expect(
+        await screen.findByText(
+          'This PC is now an admin. Machines that are off find out when they are back on.',
+        ),
+      ).toBeVisible();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(within(detail).queryByRole('button', { name: 'Make this PC an admin…' })).toBeNull();
     });
+
+    it('given Enter, should send it once, and keep the field while waiting', async () => {
+      const mesh = meshFollower(rosterReply({ admin: false }), () => new Promise(() => undefined));
+      renderPage({ mesh: mesh.follower });
+      const detail = await screen.findByTestId('machines-this-pc');
+      fireEvent.click(within(detail).getByRole('button', { name: 'Make this PC an admin…' }));
+      const field = screen.getByLabelText('Recovery key');
+      fireEvent.keyDown(field, { key: 'Enter' });
+      expect(sent(mesh)).toEqual([]);
+      fireEvent.change(field, { target: { value: 'paper' } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      expect(sent(mesh)).toEqual([{ type: 'mesh_recover', recovery_key: 'paper' }]);
+      // Disabled, it would lose the focus, and Escape would then close Settings with the answer.
+      expect(field).toBeEnabled();
+      expect(field).toHaveAttribute('readonly');
+    });
+
+    it.each([
+      ['RECOVERY_KEY_INVALID', "That isn't a recovery key. Check it for a typo."],
+      ['RECOVERY_KEY_OTHER_MESH', "That is another mesh's recovery key."],
+    ])('given %s, should say so in the dialog, and take another', async (code, words) => {
+      const { mesh, dialog } = await enterKey(
+        reply({ type: 'error', code, message: 'no' }),
+        reply({ type: 'mesh_result', mesh: null }),
+      );
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(words);
+      expect(screen.queryByTestId('machines-error')).toBeNull();
+      fireEvent.change(within(dialog).getByLabelText('Recovery key'), {
+        target: { value: 'right' },
+      });
+      expect(within(dialog).queryByRole('alert')).toBeNull();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Make Admin' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull();
+      });
+      expect(sent(mesh).at(-1)).toEqual({ type: 'mesh_recover', recovery_key: 'right' });
+    });
+  });
+
+  it('should say where the recovery key was shown, not who has it', async () => {
+    renderPage({ mesh: meshFollower(rosterReply({ admin: false })).follower });
+    const detail = await screen.findByTestId('machines-this-pc');
+    expect(detail).toHaveTextContent('Shown once, on the machine where the mesh was made');
+    expect(detail).not.toHaveTextContent('you saved');
+  });
+
+  it('given Leave… with no other machine, should say the mesh and its recovery key end', async () => {
+    const alone = MEMBERS.filter(({ id }) => id !== 'm-studio' && id !== 'm-attic');
+    renderPage({ mesh: meshFollower(rosterReply({ members: alone })).follower });
+    const detail = await screen.findByTestId('machines-this-pc');
+    fireEvent.click(within(detail).getByRole('button', { name: 'Leave…' }));
+    const asked = screen.getByRole('alertdialog', { name: 'Leave the mesh on this PC?' });
+    expect(asked).toHaveTextContent('its recovery key no longer works');
+    expect(asked).not.toHaveTextContent('only admin');
+    expect(asked).not.toHaveTextContent('Coming back');
   });
 });
 
@@ -1136,6 +1232,22 @@ describe('first run', () => {
     });
     expect(await screen.findByTestId('machines-invite-code')).toHaveTextContent('CODE');
     expect(screen.queryByTestId('machines-first-run')).toBeNull();
+  });
+
+  it('given a mesh to make, should offer to join the one another machine has', async () => {
+    const mesh = meshFollower(NO_MESH);
+    await renderFirstRun(mesh);
+    fireEvent.click(await screen.findByRole('button', { name: /^Add a phone or tablet/ }));
+    const create = screen.getByTestId('machines-create');
+    expect(create).toHaveTextContent(
+      'If PurePoint is already set up on another machine, join that one instead.',
+    );
+    fireEvent.click(within(create).getByRole('button', { name: 'Join a mesh' }));
+    expect(screen.queryByTestId('machines-create')).toBeNull();
+    expect(screen.getByTestId('machines-join')).toHaveTextContent(
+      'its recovery key no longer works',
+    );
+    expect(sent(mesh)).toEqual([]);
   });
 
   it('given Join a mesh, should take the pasted command and wait for an admin', async () => {

@@ -353,10 +353,13 @@ export function RecoveryKeySheet({
 export function CreateMeshSheet({
   create,
   onCreated,
+  onJoin,
   onCancel,
 }: {
   create: () => Promise<DaemonRefusal | null>;
   onCreated: () => void;
+  /** Join the mesh another machine already has, instead of making one. */
+  onJoin: () => void;
   onCancel: () => void;
 }) {
   const [creating, setCreating] = useState(false);
@@ -371,6 +374,10 @@ export function CreateMeshSheet({
         PurePoint first makes your mesh: a private network of your own machines, phones and tablets.
         This PC becomes its admin, and approves everything that joins.
       </p>
+      <p className="sidebar-confirm-message">{PAGE_WORDS.createElsewhere}</p>
+      <button type="button" className="settings-button" disabled={creating} onClick={onJoin}>
+        {PAGE_WORDS.firstJoinTitle}
+      </button>
       {failure !== null && (
         <p className="settings-error" role="alert">
           {failure}
@@ -410,6 +417,7 @@ export function JoinMeshSheet({
     <Dialog title="Join a mesh" testId="machines-join" onCancel={joining ? null : onDone}>
       <p className="sidebar-confirm-message">{PAGE_WORDS.joinSheetText}</p>
       <p className="sidebar-confirm-message">{pageWords(PAGE_WORDS.joinSheetAccess)}</p>
+      <p className="sidebar-confirm-message">{pageWords(PAGE_WORDS.joinSheetOldKey)}</p>
       <textarea
         className="settings-text-field settings-code-field"
         rows={4}

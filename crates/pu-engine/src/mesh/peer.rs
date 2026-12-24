@@ -230,10 +230,10 @@ impl Default for InboundLimits {
 }
 
 /// Answer a machine whose certificate is good but which this machine's
-/// roster doesn't list (V9) with `closing` in place of a hello, so its
-/// person sees why. Nothing else is exchanged with it, and it has
+/// roster doesn't list (V9), or lists as removed, with `closing` in place
+/// of a hello, so its person sees why. Nothing else is exchanged with it, and it has
 /// `deadline` for the whole of it, charged to `budget`'s unproven part.
-pub(crate) async fn refuse_unlisted<S>(
+pub(crate) async fn turn_away<S>(
     tls: S,
     budget: pu_transport::budget::Member,
     closing: Closing,
@@ -242,7 +242,7 @@ pub(crate) async fn refuse_unlisted<S>(
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
     let (read, write) = tokio::io::split(tls);
-    let (accept, control) = super::only_channel("not in this machine's roster".into());
+    let (accept, control) = super::only_channel("not a member here".into());
     let serve = mux::serve(read, write, accept, ServerConfig::new(budget));
     let answer = async move {
         let Some(MuxStream { reader, mut writer }) = control.await else {

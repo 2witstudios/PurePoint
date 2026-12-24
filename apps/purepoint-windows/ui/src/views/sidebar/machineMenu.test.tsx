@@ -127,8 +127,9 @@ describe('a machine row’s Rename… and Remove from mesh…', () => {
     const paper = await screen.findByRole('dialog', {
       name: 'Enter the recovery key to remove studio',
     });
-    fireEvent.change(within(paper).getByLabelText('Recovery key'), { target: { value: 'paper' } });
-    fireEvent.click(within(paper).getByRole('button', { name: 'Remove' }));
+    const field = within(paper).getByLabelText('Recovery key');
+    fireEvent.change(field, { target: { value: 'paper' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
     await waitFor(() => {
       expect(mesh.request).toHaveBeenLastCalledWith({
         type: 'mesh_revoke',

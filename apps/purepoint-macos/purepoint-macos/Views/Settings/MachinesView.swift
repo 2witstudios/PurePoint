@@ -23,10 +23,15 @@ struct MachinesView: View {
                     if inMesh { addButtons }
                 }
                 if inMesh {
+                    // Over both panes: inside one, it would be scrolled out of sight of what was clicked.
+                    if let failure = page.failure { failureNotice(failure).modifier(OverPanes()) }
+                    if let notice = page.notice {
+                        SettingsNotice(title: notice, tone: .ok).accessibilityIdentifier("machines-notice")
+                            .modifier(OverPanes())
+                    }
                     MachinesSplit {
                         list(machines: machines, devices: devices)
                     } detail: {
-                        if let failure = page.failure { failureNotice(failure) }
                         detail(machines: machines, devices: devices)
                     }
                 } else {
@@ -133,7 +138,7 @@ struct MachinesView: View {
     private func conflictNotice(_ conflict: MeshRoster.PolicyConflict) -> some View {
         SettingsNotice(title: "Two admins made different changes", text: conflict.message, tone: .warn) {
             if conflict.recovery {
-                Button("Use the recovery key…") { page.sheet = .becomeAdmin }.buttonStyle(SettingsButtonStyle())
+                Button("Use the recovery key…") { page.sheet = .becomeAdmin(settle: appState.meshRoster.isAdmin) }.buttonStyle(SettingsButtonStyle())
             } else if appState.meshRoster.isAdmin {
                 Text("Signing again keeps what this Mac has now. Make any missing change afterwards.")
                     .foregroundStyle(.secondary)
@@ -175,6 +180,8 @@ final class MachinesPageModel {
     var confirming: MachinesConfirmation?
     /// Why the last action failed, until dismissed or another one runs.
     var failure: String?
+    /// What the last action did, where the page doesn't show it by itself; until the next one.
+    var notice: String?
     private(set) var working = false
     /// Says why an action failed where there is no page to show `failure` on (the sidebar).
     @ObservationIgnored private let report: ((String) -> Void)?
@@ -186,6 +193,7 @@ final class MachinesPageModel {
     func select(_ id: String) {
         selected = id
         failure = nil
+        notice = nil
     }
 
     /// Asks for `recoveryKey` to be saved, unless another dialog is open: then again once it closes.
@@ -198,6 +206,7 @@ final class MachinesPageModel {
         guard !working else { return }
         working = true
         failure = nil
+        notice = nil
         Task {
             let failure = await action()
             if let failure, let report { report(failure) } else { self.failure = failure }
@@ -256,7 +265,8 @@ enum MachinesSheet: Identifiable {
     case chooseMachines(DeviceItem)
     /// Removing an admin takes the recovery key.
     case removeAdmin(member: String)
-    case becomeAdmin
+    /// The recovery key: to make this Mac an admin, or (`settle`) on one, to end a conflict.
+    case becomeAdmin(settle: Bool)
     case connectionLog(MachineState)
 
     var id: String {
