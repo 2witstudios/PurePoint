@@ -98,9 +98,7 @@ export class DaemonFixture {
   get env(): NodeJS.ProcessEnv {
     // Drop inherited PurePoint overrides so nothing points back at the real install.
     const env: NodeJS.ProcessEnv = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key]) => !/^(PU_|PATH$)/i.test(key) || /^PU_E2E_/i.test(key),
-      ),
+      Object.entries(process.env).filter(([key]) => !/^PU_/i.test(key) || /^PU_E2E_/i.test(key)),
     );
     return {
       ...env,
@@ -110,8 +108,9 @@ export class DaemonFixture {
       PU_INSTALLER_SANDBOX: '1',
       // Keep WebView2's profile (localStorage included) out of %LOCALAPPDATA%.
       WEBVIEW2_USER_DATA_FOLDER: join(this.root, 'webview2'),
-      // `gh` is the stand-in ui/e2e/run.mjs staged.
-      PATH: [workspace.ghDir, process.env.PATH].join(delimiter),
+      // Debug builds only: the pull request watch finds `gh` here first, the stand-in
+      // ui/e2e/run.mjs staged.
+      PU_PR_WATCH_PATH: [workspace.ghDir, process.env.PATH].join(delimiter),
       NODE_OPTIONS: `--require "${workspace.fakeGh.replaceAll('\\', '/')}"`,
       GIT_CONFIG_NOSYSTEM: '1',
       GIT_AUTHOR_NAME: 'PurePoint E2E',
