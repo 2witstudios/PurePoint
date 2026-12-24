@@ -17,7 +17,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 |---|---|
 | AgentStatus.swift | 3-state enum (Streaming, Waiting, Broken) — normalizes legacy values, derives nsColor/isAlive from `normalized` |
 | AgentVariant.swift | Struct with Kind enum (.agent, .terminal, .worktree) — static properties for built-in variants (Claude, Codex, etc.) with icon/subtitle |
-| AgentsHubModels.swift | SavedPrompt, AgentDefinition, SwarmDefinition — what the Agents & skills page holds besides skills and presets |
+| Definitions.swift | SavedPrompt, AgentDefinition, SwarmDefinition — what the Agents & skills page holds besides skills and presets |
 | LibraryList.swift | The Agents & skills page's list: sections, groups, rows and Find (pure) |
 | ChatMessage.swift | ChatMessage, ContentBlock, ToolUseStatus, PulseEvent, PulseSummary |
 | CommandPaletteItem.swift | Enum: .builtIn(AgentVariant), .agentDef(AgentDefinition), .swarm(SwarmDefinition), .files, .file(PaletteFileEntry) — palette items with displayName/icon |
@@ -38,9 +38,9 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | File | Purpose |
 |---|---|
 | AgentConfigState.swift | Per-agent configuration loading, launch args management via daemon |
-| AgentsHubState.swift | Saved prompts, agents and swarms: load, save, delete, start |
+| DefinitionsState.swift | Saved prompts, agents and swarms: load, save, delete, start |
 | LibraryState.swift | The Agents & skills page: its lists, selected item and unsaved edits |
-| LibraryDraft.swift | One edited prompt, agent, swarm or preset, and its text |
+| DefinitionSession.swift | One edited prompt, agent, swarm or preset, and its text |
 | AppState.swift | @Observable @MainActor — multi-project container with projects array, pendingSelectAgentId/pendingSelectWorkspaceId/pendingSelectWorktreeId, activeProjectRoot, sidebar selection, daemon error |
 | PointGuardCleanup.swift | Deletes, at launch, what Point Guard saved on this device before it was removed |
 | AgentConversation.swift | One chat agent's conversation (`ConversationSnapshot` subscription, draft, send, interrupt, answers) |

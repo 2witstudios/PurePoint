@@ -1,6 +1,6 @@
 // The saved prompts, agents, swarms and trigger presets of a set of projects, merged into one list
 // of each, and the requests that read, save, delete and start them. The Mac's counterpart is
-// State/AgentsHubState.swift.
+// State/DefinitionsState.swift.
 //
 // Shape (DEC-14): the lists live in a Zustand store (`store`) the views subscribe to; requests go
 // through a `DaemonRequester`. Each list loads and fails on its own, and so does each project in

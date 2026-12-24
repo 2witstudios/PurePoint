@@ -75,11 +75,11 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/AgentSignalSnapshot.swift` | 85 | `ui/src/model/agentSignalSnapshot.ts` (`AgentModel.signalPresentation` is `agentSignalPresentation` in `ui/src/model/workspaceModel.ts`) | WIN-7.7 | ported | — |
 | `Models/AgentStatus.swift` | 48 | `ui/src/model/agentStatus.ts` | WIN-6.0 | ported | — |
 | `Models/AgentVariant.swift` | 73 | `ui/src/model/agentVariant.ts` | WIN-6.6 | ported | — |
-| `Models/AgentsHubModels.swift` | 161 | `ui/src/model/library.ts` | WIN-8.7 | ported | — |
 | `Models/ChatMessage.swift` | 56 | `ui/src/model/content.ts` | WIN-8.16 | ported | — |
 | `Models/CommandPaletteItem.swift` | 229 | `ui/src/model/commandPalette.ts` | WIN-6.6 | ported | — |
 | `Models/ContentBlockSplitter.swift` | 81 | `ui/src/model/content.ts` | WIN-8.16 | ported | — |
 | `Models/Conversation.swift` | 47 | `src-tauri/src/conversations/model.rs` | WIN-8.12 | ported | — |
+| `Models/Definitions.swift` | 161 | `ui/src/model/library.ts` | WIN-8.7 | ported | — |
 | `Models/DiffModel.swift` | 180 | `ui/src/model/diff.ts` (review data types are `ui/src/services/git.ts`, decoded in Rust by WIN-8.1) | WIN-6.0 | ported | — |
 | `Models/EditorTab.swift` | 142 | `ui/src/model/editorTab.ts` (`EditorTab`, `editorLanguageIcon`), `ui/src/model/editorLanguage.ts` (`detect`) | WIN-8.5 | ported | — |
 | `Models/FileNode.swift` | 38 | `ui/src/model/fileNode.ts` (immutable nodes, rebuilt each refresh; path helpers) | WIN-8.4 | ported | — |
@@ -195,20 +195,20 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/AgentIndex.swift` | 51 | — | — | excluded | SwiftUI Observation granularity for panes (PERF-NAV-1); the Windows UI has its own state store and render scoping |
 | `State/AgentConversation+Composer.swift` | 57 | `ui/src/views/chat/AgentChatComposer.tsx`, `ui/src/views/chat/AgentChatView.tsx` | WIN-8.16 | ported | — |
 | `State/AgentConversation.swift` | 227 | `ui/src/state/agentConversation.ts`, `ui/src/model/agentChatSession.ts` | WIN-8.16 | ported | — |
-| `State/AgentsHubState.swift` | 255 | `ui/src/state/definitionsState.ts` | WIN-8.7 | ported | — |
 | `State/AppState+LibraryScope+iOS.swift` | 130 | — | — | excluded | `+iOS` file (iPad build only) |
 | `State/AppState+Machines.swift` | 89 | `ui/src/views/settings/MachinesView.tsx` | WIN-9.5 | ported | V5: the rows of the list, read from the roster, the mesh stream and the live sessions |
 | `State/AppState+Mesh.swift` | 470 | `ui/src/services/meshStream.ts` (`MeshFollower`), `ui/src/state/machineState.ts` (`TauriMachineDirectory`) | WIN-9.5 | ported | MESH-APP (C41, C44): the roster read at start, on each snapshot and on an event for an unlisted member; mesh machines merged into the machines list |
 | `State/AppState.swift` | 1728 | `ui/src/state/appState.ts` | WIN-6.0 | ported | — |
 | `State/BrowserSession.swift` | 460 | `ui/src/state/browserSession.ts`, `src-tauri/src/browser/session.rs` | WIN-7.4 | ported | Reconnection and stream ownership apply to the existing Windows remote browser client. |
 | `State/CommandPaletteOpenCoordinator.swift` | 18 | `ui/src/state/commandPaletteOpenCoordinator.ts` | WIN-6.6 | ported | — |
+| `State/DefinitionSession.swift` | 326 | `ui/src/model/library.ts`, `ui/src/state/definitionSession.ts` | WIN-8.7 | ported | — |
+| `State/DefinitionsState.swift` | 255 | `ui/src/state/definitionsState.ts` | WIN-8.7 | ported | — |
 | `State/DiffState.swift` | 281 | `ui/src/state/diffState.ts` | WIN-6.0 | ported | — |
 | `State/EditorState.swift` | 309 | `ui/src/state/editorState.ts` (every save conditional, local too; `OpenEditors` is the registry's file tab sessions) | WIN-8.5 | ported | — |
 | `State/FileTabStore.swift` | 62 | `ui/src/state/workspaceRegistry.ts` | WIN-6.2 | ported | — |
 | `State/FileTreeState.swift` | 208 | `ui/src/state/fileTreeState.ts`, `ui/src/services/fileHost.ts` (local: `src-tauri/src/files/tree.rs` `fs_list_dir` with `git check-ignore`; remote: daemon `fs_list`; remote watching is a 5 s poll while active) | WIN-8.4 | ported | — |
 | `State/KeyBindingState.swift` | 138 | `ui/src/state/keyBindingStore.ts` | WIN-6.7 | ported | — |
 | `State/LRUCache.swift` | 42 | — | — | excluded | macOS-only switch-latency cache (PERF-NAV-3/4). The Windows UI has no per-root Files or review cache yet; a port would be a separate Windows task. |
-| `State/LibraryDraft.swift` | 321 | `ui/src/model/library.ts`, `ui/src/state/definitionSession.ts` | WIN-8.7 | ported | — |
 | `State/LibraryState.swift` | 427 | `ui/src/state/libraryState.ts`, `ui/src/state/skillFiles.ts` | WIN-8.7 | ported | — |
 | `State/MachineConnectionLog.swift` | 77 | `ui/src/model/machineConnectionPolicy.ts`, `ui/src/state/machineState.ts` | WIN-8.14 | ported | — |
 | `State/MachineHomeState.swift` | 20 | `ui/src/state/machineHome.ts` | WIN-8.14 | ported | Home discovery and Git project registration |
@@ -368,13 +368,13 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `AgentConversationReceiveTests.swift` | all | — | — | excluded | Tests one `@Observable` snapshot publish per batch (chat-lag Fix 2). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
 | `AgentIndexTests.swift` | all | — | — | excluded | Tests `State/AgentIndex.swift`, which is excluded (SwiftUI Observation only) |
 | `AgentSignalBadgeTests.swift` | all | — | — | ios-only | Badge-count rules re-expressed as new vitest cases in WIN-7.7 (`ui/src/model/agentSignalPolicy.test.ts`, `ui/src/services/agentSignalNotifications.test.ts`) |
-| `AgentsHubModelsTests.swift` | all | `ui/src/model/library.test.ts` | WIN-8.7 | ported | — |
-| `AgentsHubStateTests.swift` | all | `ui/src/state/definitionsState.test.ts` | WIN-8.7 | ported | — |
 | `AppLifecycleTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` (`AppActivityTests`), though WIN-6.0 lists it; nothing to port |
 | `AppPerfTests.swift` | all | — | — | excluded | Tests macOS-only perf instrumentation (`AppPerf`, PERF-MEASURE-2); Windows has its own perf marks. |
 | `ConversationBatchApplyTests.swift` | all | — | — | excluded | Tests batched `apply(events:)` with delta-run joining against sequential apply (chat-lag Fix 2). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
 | `ConversationEventCoalescerTests.swift` | all | — | — | excluded | Tests `ConversationEventCoalescer` (excluded). Not a parity gap: Windows polls `conversation_poll`, whose replies are already batches, so it renders once per batch without a coalescer. |
 | `ConversationItemIndexTests.swift` | all | — | — | excluded | Tests the snapshot item id index (chat-lag Fix 3). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
+| `DefinitionsStateTests.swift` | all | `ui/src/state/definitionsState.test.ts` | WIN-8.7 | ported | — |
+| `DefinitionsTests.swift` | all | `ui/src/model/library.test.ts` | WIN-8.7 | ported | — |
 | `LaunchSnapshotTests.swift` | all | — | — | excluded | Tests `Services/LaunchSnapshot.swift` (PERF-LAUNCH-1, macOS-only launch perf path) |
 | `LibraryDaemon.swift` | all | `ui/src/state/library.fixtures.ts` | WIN-8.7 | ported | — |
 | `LibraryListTests.swift` | all | `ui/src/model/library.test.ts`, `ui/src/views/library/LibraryPageView.test.tsx` | WIN-8.7 | ported | — |

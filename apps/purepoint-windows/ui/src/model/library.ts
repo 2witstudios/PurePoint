@@ -1,6 +1,6 @@
 // What the Agents & skills page holds besides skills: saved prompts, agent definitions, swarm
 // definitions and trigger presets, one shape each, and the requests that read, save and delete
-// them. Pure. The Mac's counterpart is Models/AgentsHubModels.swift.
+// them. Pure. The Mac's counterpart is Models/Definitions.swift.
 //
 // Each project lists its own items and those of every project ("global"). An item is known by the
 // project it belongs to and its name, so two projects can each have a `review`.
