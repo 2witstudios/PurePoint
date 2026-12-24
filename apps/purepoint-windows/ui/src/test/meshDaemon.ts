@@ -58,6 +58,18 @@ export interface RosterOptions {
   readonly grants?: readonly MeshPolicyGrant[];
   readonly status?: object;
   readonly members?: readonly object[];
+  /** The other admins, as `mesh_status` lists them. */
+  readonly admins?: readonly WireAdmin[];
+  /** Who added this PC; without it, an admin here is a founding one. */
+  readonly addedBy?: string;
+  /** Whether this PC can approve joins. */
+  readonly rootKey?: boolean;
+}
+
+export interface WireAdmin {
+  readonly member_id: string;
+  readonly founding: boolean;
+  readonly added_by?: string;
 }
 
 export const MEMBERS = [
@@ -72,6 +84,9 @@ export function rosterReply({
   grants = [],
   status = {},
   members = MEMBERS,
+  admins = [],
+  addedBy,
+  rootKey = admin,
 }: RosterOptions = {}): Response {
   return {
     type: 'mesh_result',
@@ -83,10 +98,22 @@ export function rosterReply({
       policy_version: 4,
       cert_expires_at: 1,
       root_fingerprint: 'aa',
-      founding: true,
-      root_key: true,
+      founding: admin && addedBy === undefined,
+      root_key: rootKey,
       added_admins: false,
     },
+    admins: [
+      ...(admin
+        ? [
+            {
+              member_id: 'm-this',
+              founding: addedBy === undefined,
+              ...(addedBy === undefined ? {} : { added_by: addedBy }),
+            },
+          ]
+        : []),
+      ...admins,
+    ],
     policy: {
       mesh_id: 'x',
       name: 'Home',

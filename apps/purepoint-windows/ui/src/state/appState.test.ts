@@ -24,6 +24,7 @@ const { WorkspaceRegistry } = await import('./workspaceRegistry');
 const { ManualScheduler, MemoryWorkspacePersistence } =
   await import('./workspaceRegistry.fixtures');
 const { makeAgentModel } = await import('../model/workspaceModel');
+type MeshAdminRequest = import('../services/meshStream.ts').MeshAdminRequest;
 type Request = import('../protocol').Request;
 type Response = import('../protocol').Response;
 type ProjectState = import('./projectState').ProjectState;
@@ -69,7 +70,7 @@ function setup(answer: (request: Request) => Response = () => ({ type: 'ok' })) 
   const started: string[] = [];
   const storage = memoryStorage();
   // The hub-side project settings (MESH-PROJ.6) go to the local daemon through the mesh follower.
-  const meshSent: Request[] = [];
+  const meshSent: MeshAdminRequest[] = [];
   const mesh = new MeshFollower({
     status: () => Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'not in a mesh' }),
     request: (request) => {

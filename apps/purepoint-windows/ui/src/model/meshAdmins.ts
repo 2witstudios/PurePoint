@@ -1,0 +1,176 @@
+// Who is an admin of the mesh, and what a screen needs to make one, stop one, or say who stays one
+// when the recovery key is used. A founding admin was made by the recovery key (or made the mesh):
+// it can make others, and only the key ends its role. Any admin can stop an added one. Pure.
+
+import { PAGE_WORDS, pageWords } from './machinesPage.ts';
+import {
+  type DaemonRefusal,
+  type MeshRoster,
+  meshDetail,
+  refusalMessage,
+  rosterName,
+} from './meshMachines.ts';
+import { type MeshAdminEntry, adminsFrom, idsFrom, nameList } from './meshAdminList.ts';
+
+/** A member's roster name, else its ID: an admin's maker may have left the mesh since. */
+function nameOf(roster: MeshRoster | null, id: string): string {
+  return id === roster?.thisMember ? pageWords('<here>') : (rosterName(roster, id) ?? id);
+}
+
+/** `member`'s role, when it is an admin. */
+export function adminEntry(roster: MeshRoster | null, member: string): MeshAdminEntry | undefined {
+  return roster?.admins.find((admin) => admin.memberId === member);
+}
+
+/** The machines that can make an admin: "attic or studio"; empty when none is known. */
+export function foundingNames(roster: MeshRoster | null): string {
+  return nameList(
+    (roster?.admins ?? [])
+      .filter((admin) => admin.founding)
+      .map((admin) => nameOf(roster, admin.memberId)),
+    'or',
+  );
+}
+
+/** Every admin but this machine: who can give it the key it waits for. */
+export function otherAdminNames(roster: MeshRoster): string {
+  return nameList(
+    roster.admins
+      .filter((admin) => admin.memberId !== roster.thisMember)
+      .map((admin) => nameOf(roster, admin.memberId)),
+    'or',
+  );
+}
+
+/** The role line on a machine's page. */
+export function roleLine(roster: MeshRoster, member: string): string {
+  const entry = adminEntry(roster, member);
+  if (entry === undefined) return PAGE_WORDS.roleNone;
+  if (entry.founding || entry.addedBy === null) return PAGE_WORDS.roleFounding;
+  return pageWords(PAGE_WORDS.roleAdded, { admin: nameOf(roster, entry.addedBy) });
+}
+
+/** This PC's page: every admin, and who added it. */
+export function adminLine(roster: MeshRoster): string {
+  return roster.admins
+    .map(({ memberId, addedBy }) => {
+      const name = memberId === roster.thisMember ? pageWords('<this>') : nameOf(roster, memberId);
+      return addedBy === null
+        ? name
+        : pageWords(PAGE_WORDS.adminListAdded, { name, admin: nameOf(roster, addedBy) });
+    })
+    .join(', ');
+}
+
+/** Whether a machine or phone too old to read added admins can't be let in. */
+export function hasAddedAdmins(roster: MeshRoster | null): boolean {
+  return roster?.admins.some((admin) => !admin.founding) ?? false;
+}
+
+// MARK: - Checking the other machines
+
+/** The machines that stand in the way of a new admin, by name. */
+export interface MachinesInTheWay {
+  /** Too old: nothing gets past them but an update. */
+  readonly needsUpdate: readonly string[];
+  /** No answer: the person may go ahead anyway. */
+  readonly unreachable: readonly string[];
+}
+
+/** Names the machines in a `mesh_admin_check_result`, or in a refusal's `detail`. */
+export function machinesInTheWay(value: unknown, roster: MeshRoster | null): MachinesInTheWay {
+  const { needs_update, unreachable } = (value ?? {}) as Record<string, unknown>;
+  const names = (ids: unknown) => idsFrom(ids).map((id) => nameOf(roster, id));
+  return { needsUpdate: names(needs_update), unreachable: names(unreachable) };
+}
+
+/** Why an admin wasn't made: the machines to list, or a line to show. */
+export type AdminRefusal =
+  | { readonly machines: MachinesInTheWay }
+  | { readonly line: string; readonly machines?: undefined };
+
+export function adminRefusal(
+  refusal: DaemonRefusal,
+  name: string | null,
+  roster: MeshRoster | null,
+): AdminRefusal {
+  if (refusal.code === 'MACHINES_NEED_UPDATE' || refusal.code === 'MACHINES_UNREACHABLE') {
+    const machines = machinesInTheWay(refusal.detail, roster);
+    if (machines.needsUpdate.length + machines.unreachable.length > 0) return { machines };
+  }
+  return { line: refusalMessage(refusal, name, roster) };
+}
+
+/** The join went through and the admin step didn't. */
+export function joinedWithoutAdmin(
+  refusal: DaemonRefusal,
+  name: string,
+  roster: MeshRoster | null,
+): string {
+  const line = refusalMessage(refusal, name, roster);
+  return pageWords(PAGE_WORDS.adminApproveFailed, {
+    name,
+    reason: /[.!?]$/.test(line) ? line : `${line}.`,
+  });
+}
+
+// MARK: - The recovery key
+
+/** An admin the person may keep or drop as the recovery key is used. */
+export interface AdminChoice {
+  readonly id: string;
+  readonly name: string;
+  /** Who added it, or that only the key removes it. */
+  readonly how: string;
+}
+
+/** Every admin the key's use must name: all but this machine and the one it removes. */
+export function adminChoices(
+  admins: readonly MeshAdminEntry[],
+  roster: MeshRoster | null,
+  removed: string | null,
+): AdminChoice[] {
+  return admins
+    .filter(({ memberId }) => memberId !== roster?.thisMember && memberId !== removed)
+    .map(({ memberId, addedBy }) => ({
+      id: memberId,
+      name: nameOf(roster, memberId),
+      how:
+        addedBy === null
+          ? PAGE_WORDS.keepFounding
+          : pageWords(PAGE_WORDS.keepAdded, { admin: nameOf(roster, addedBy) }),
+    }));
+}
+
+/** A refused recovery key: what to say, and the admins to ask about again on `CONFIRM_ADMINS`. */
+export interface RecoveryRefusal {
+  readonly line: string;
+  readonly admins?: readonly AdminChoice[];
+}
+
+export function recoveryRefusal(
+  refusal: DaemonRefusal,
+  name: string,
+  roster: MeshRoster | null,
+  removed: string | null,
+): RecoveryRefusal {
+  const line = refusalMessage(refusal, name, roster);
+  if (refusal.code !== 'CONFIRM_ADMINS') return { line };
+  const listed = adminsFrom(meshDetail(refusal.detail)?.admins);
+  return { line, admins: adminChoices(listed, roster, removed) };
+}
+
+/** What the recovery key's request says of the other admins; nothing when there is none. */
+export interface KeepAndDrop {
+  readonly keep?: string[];
+  readonly drop?: string[];
+}
+
+export function keepAndDrop(
+  admins: readonly AdminChoice[],
+  dropped: ReadonlySet<string>,
+): KeepAndDrop {
+  if (admins.length === 0) return {};
+  const ids = admins.map(({ id }) => id);
+  return { keep: ids.filter((id) => !dropped.has(id)), drop: ids.filter((id) => dropped.has(id)) };
+}

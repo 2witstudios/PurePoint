@@ -1324,3 +1324,38 @@
   margin: 0;
   font-size: 11px;
 }
+
+/* The check for machines that would miss a new admin, in the dialog and the approval sheet. */
+.machines-check {
+  margin: 0;
+  color: var(--secondary-text);
+  font-size: 12px;
+}
+
+/* Takes no room of its own while it says nothing (the dialog's gap). */
+.machines-check:empty {
+  margin-top: -12px;
+}
+
+.machines-check-found .sidebar-confirm-message {
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.machines-staying {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: none;
+}
+
+.machines-staying legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.machines-pending small.machines-pending-blocked {
+  margin-top: 6px;
+  color: inherit;
+}

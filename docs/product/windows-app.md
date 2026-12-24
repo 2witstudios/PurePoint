@@ -216,6 +216,13 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 ### Remote machines
 
 - REQ-WINAPP-053: Given the mesh roster, should show every other machine in it, each reached at its virtual machine socket, and a machine leaving the roster should go with its cached checkouts. Settings › Machines & devices is the list of machines; there is no other registry. A machine's row in the sidebar has Rename… and Remove from mesh… too (this PC's only Rename…), offline or not, disabled with the reason when this PC is not an admin; they are the dialogs of Settings. A selection on a machine that left the mesh is dropped. Settings is a dialog over the dimmed workspace, which stays mounted and out of reach under it: 1100 × 760, at most the window less 24 on each side. Escape, a click outside and its close button close it; nothing does while a new mesh's recovery key is unsaved.
+- REQ-WINAPP-094: Given Settings › Machines & devices, should let a founding admin (one the recovery key made, or that made the mesh) make another machine an admin, from its page or as it is approved, without that key:
+  - every machine's page shows its role and who added it, from `mesh_status`'s `admins`; the list marks each admin;
+  - Make Admin… and the approval sheet's box (machines only, off by default) ask `mesh_admin_check` first. A machine that is too old is named and stops it; one that can't be reached is named and passed over only with the button that says "Anyway";
+  - Stop Being an Admin… is there on any admin, for an added admin, itself included;
+  - a machine that can't add an admin says which can, an admin still waiting for the root key says so instead of offering Approve…, and a machine that misses changes until it is updated says so, with Update… where allowed;
+  - the recovery key dialogs list every machine that stays an admin, send the choice, and ask again when the list changed (`CONFIRM_ADMINS`), keeping the key typed;
+  - each refusal shows in the dialog that asked, which stays open, in the words of the shared error table.
 - REQ-WINAPP-054: Given a machine that cannot be reached, should show why in the words of the shared mesh error table (`docs/reference/fixtures/mesh-errors`), and tell this PC's own daemon being stopped apart from the other machine being offline. It should never start a daemon on another machine (MACH-003).
 - REQ-WINAPP-055: Given `pu --machine <name>` on Windows, should reach the machine through the local daemon, as on Unix.
 - REQ-WINAPP-088: Given the sidebar, should show the project-first tree of desktop-app APP-020 (MESH-PROJ.2, MESH-TREE.1, MESH-TREE.2) with Mac parity:

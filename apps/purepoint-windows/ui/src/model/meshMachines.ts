@@ -4,9 +4,11 @@
 // Pure: the roster comes from the local daemon's `mesh_status`.
 
 import type { MeshPolicyConflict, Response } from '../protocol';
+import type { MeshStatusAdminsWire } from '../services/meshAdminWire.ts';
 import type { Machine } from './machine.ts';
 import type { MeshRosterMember, MeshStreamMessage } from './meshDeviceCatalog.ts';
 import { type MeshDeviceAccessState, deviceAccessFrom } from './meshDeviceJoin.ts';
+import { type MeshAdminEntry, adminsFrom } from './meshAdminList.ts';
 import { type MeshErrorDetail, meshErrorLine } from './meshErrors.ts';
 import { recordMeshRefusal } from './meshRefusals.ts';
 import type { MeshPolicyGrant } from './meshGrants.ts';
@@ -39,6 +41,12 @@ export interface MeshRoster {
   readonly hub: MeshHubState | null;
   /** Another admin's policy that conflicts with the one in force here (V9); null when none does. */
   readonly conflict: MeshPolicyConflict | null;
+  /** The admins in force, in roster order, with everything held beside the policy counted. */
+  readonly admins: readonly MeshAdminEntry[];
+  /** This computer can make another one an admin. */
+  readonly founding: boolean;
+  /** This computer can approve joins; an added admin can't until another gives it the key. */
+  readonly rootKey: boolean;
 }
 
 /** The mesh's hub, as this computer sees it. */
@@ -56,6 +64,10 @@ export interface MeshHubState {
 export function meshRosterFrom(response: Response): MeshRoster | null {
   if (response.type !== 'mesh_result' || response.mesh == null) return null;
   const policy = response.policy ?? null;
+  const wire = response as MeshStatusAdminsWire;
+  const admins = adminsFrom(wire.admins);
+  // Not the policy's own marks: a role ended beside the policy is still marked there.
+  const adminIds = new Set(admins.map(({ memberId }) => memberId));
   return {
     thisMember: response.mesh.member_id,
     policyVersion: policy?.version ?? response.mesh.policy_version,
@@ -69,7 +81,7 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
       id: member.id,
       kind: member.kind,
       name: member.name,
-      admin: member.admin,
+      admin: adminIds.has(member.id),
       ...(member.cert_not_after === undefined ? {} : { cert_not_after: member.cert_not_after }),
     })),
     revoked: new Set(
@@ -87,6 +99,9 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
             linked: response.hub.linked,
           },
     conflict: response.policy_conflict ?? null,
+    admins,
+    founding: wire.mesh?.founding === true,
+    rootKey: wire.mesh?.root_key === true,
   };
 }
 
@@ -198,7 +213,7 @@ export function meshRefusalMessage(
 ): string | null {
   const detail = meshDetail(error.detail);
   const name = rosterName(roster, detail?.member_id) ?? computerName;
-  const line = meshErrorLine(error.code, name, detail);
+  const line = meshErrorLine(error.code, name, detail, (id) => rosterName(roster, id) ?? id);
   if (line !== null && detail !== null) {
     recordMeshRefusal({ line, code: error.code, detail: error.detail });
   }

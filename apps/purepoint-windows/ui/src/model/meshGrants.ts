@@ -426,7 +426,7 @@ export const MESH_ADMIN_TEXTS = {
   removeConfirm: 'Remove',
   recoveryTitle: 'Enter the recovery key to remove <name>',
   recoveryMessage:
-    "<name> is an admin. Removing an admin takes the mesh's recovery key, shown once when the mesh was created. PurePoint doesn't keep it.",
+    "<name> can only be removed with the mesh's recovery key, shown once when the mesh was made. PurePoint doesn't keep it.",
   recoveryField: 'Recovery key',
   recoveryConfirm: 'Remove',
   restart: 'Restart PurePoint…',

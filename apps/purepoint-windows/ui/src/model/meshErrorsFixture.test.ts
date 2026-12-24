@@ -18,6 +18,7 @@ const fixture = JSON.parse(fixtureText) as {
     code: string;
     computerName: string | null;
     detail: MeshErrorDetail | null;
+    names?: Record<string, string>;
     expect: ({ line: string | null } & Record<string, unknown>) | null;
   }[];
 };
@@ -51,12 +52,13 @@ describe('mesh errors (docs/reference/fixtures/mesh-errors)', () => {
 
   for (const fixtureCase of fixture.cases) {
     it(fixtureCase.name, () => {
-      const { code, computerName, detail } = fixtureCase;
+      const { code, computerName, detail, names = {} } = fixtureCase;
+      const nameOf = (id: string) => names[id] ?? id;
       const { line = null, ...shown } = fixtureCase.expect ?? {};
-      expect(presentMeshError(code, computerName, detail)).toEqual(
+      expect(presentMeshError(code, computerName, detail, nameOf)).toEqual(
         fixtureCase.expect === null ? null : shown,
       );
-      expect(meshErrorLine(code, computerName, detail)).toBe(line);
+      expect(meshErrorLine(code, computerName, detail, nameOf)).toBe(line);
     });
   }
 });

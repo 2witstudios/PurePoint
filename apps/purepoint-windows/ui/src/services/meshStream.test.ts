@@ -561,7 +561,10 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
 
   it('given Approve, should send the preset on its target and read the roster again', async () => {
     const { subject, request, status } = withJoins();
-    expect(await subject.approve('d-aaaaaaaa', 'control', 'm-studio')).toBeNull();
+    expect(await subject.approve('d-aaaaaaaa', 'control', 'm-studio')).toEqual({
+      refusal: null,
+      adminRefusal: null,
+    });
     expect(request.mock.calls.map(([sent]) => sent)).toEqual([
       { type: 'mesh_approve', member: 'd-aaaaaaaa', preset: 'control', to: 'm-studio' },
     ]);

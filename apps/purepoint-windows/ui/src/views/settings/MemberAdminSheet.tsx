@@ -1,9 +1,10 @@
 // Rename… and Remove from mesh… for a member of the mesh, wherever they are chosen: Settings ›
 // Machines & devices, and a machine's row in the sidebar. This PC's daemon signs both, so the
-// member itself can be offline. Removing an admin takes the recovery key, which is asked for once
-// the daemon says so.
+// member itself can be offline. Removing an admin the recovery key made takes that key, which is
+// asked for once the daemon says so; any other goes without it.
 import type { MeshAdminRequest, MeshFollower } from '../../services/meshStream.ts';
 import { MESH_ADMIN_TEXTS, RECOVERY_KEY_NEEDED, meshAdminText } from '../../model/meshGrants.ts';
+import { adminChoices, recoveryRefusal } from '../../model/meshAdmins.ts';
 import { refusalMessage } from '../../model/meshMachines.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
 import { MeshRenameDialog, RecoveryKeyDialog } from './MeshDialogs.tsx';
@@ -82,9 +83,15 @@ export function MemberAdminSheet({
           title={meshAdminText(MESH_ADMIN_TEXTS.recoveryTitle, name)}
           message={meshAdminText(MESH_ADMIN_TEXTS.recoveryMessage, name)}
           confirm={MESH_ADMIN_TEXTS.recoveryConfirm}
-          onSubmit={(recoveryKey) =>
-            send({ type: 'mesh_revoke', member: id, recovery_key: recoveryKey })
-          }
+          admins={adminChoices(mesh.roster?.admins ?? [], mesh.roster, id)}
+          onSubmit={async (recoveryKey, others) => {
+            const refusal = await mesh.adminRequests([
+              { type: 'mesh_revoke', member: id, recovery_key: recoveryKey, ...others },
+            ]);
+            if (refusal !== null) return recoveryRefusal(refusal, name, mesh.roster, id);
+            close();
+            return null;
+          }}
           onCancel={close}
         />
       );

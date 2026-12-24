@@ -33,6 +33,9 @@ function roster(thisMember: string, names: Record<string, string>): MeshRoster {
     listening: [],
     hub: null,
     conflict: null,
+    admins: [],
+    founding: false,
+    rootKey: false,
   };
 }
 
