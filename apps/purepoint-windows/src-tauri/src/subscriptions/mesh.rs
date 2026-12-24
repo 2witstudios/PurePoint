@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn given_raw_frames_should_read_snapshots_and_flat_events() {
-        let snapshot = br#"{"type":"snapshot","members":[{"member_id":"m-a","state":"ok","since":1}],"pending":[],"device_sessions":[{"session":"7","member_id":"d-a","since":1,"address":"10.0.0.2:1","via_hub":true}],"project_settings":{"version":0,"order":[],"projects":{}}}"#;
+        let snapshot = br#"{"type":"snapshot","members":[{"member_id":"m-a","state":"ok","since":1}],"pending":[],"device_sessions":[{"session":"7","member_id":"d-a","since":1,"address":"10.0.0.2:1","via_hub":true}],"admins":[],"founding":false,"root_key":false,"added_admins":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#;
         let Line::Frame(MeshFrame::Snapshot {
             members,
             device_sessions,
@@ -133,15 +133,16 @@ mod tests {
         assert_eq!(entry.state, None);
     }
 
-    /// The daemon always sends a snapshot's pending joins, device sessions and project settings
-    /// (rulings 31 and 33, MESH-PROJ.6): a snapshot without one is not a frame, and never reaches
+    /// The daemon always sends a snapshot's pending joins, device sessions, admins and project
+    /// settings (rulings 31 and 33, MESH-ISSUE.23, MESH-PROJ.6): a snapshot without one is not a frame, and never reaches
     /// the UI.
     #[test]
     fn given_a_snapshot_missing_a_field_should_not_read_it_as_a_frame() {
         for line in [
-            br#"{"type":"snapshot","members":[],"device_sessions":[],"project_settings":{"version":0,"order":[],"projects":{}}}"#.as_slice(),
-            br#"{"type":"snapshot","members":[],"pending":[],"project_settings":{"version":0,"order":[],"projects":{}}}"#,
-            br#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[]}"#,
+            br#"{"type":"snapshot","members":[],"device_sessions":[],"admins":[],"founding":false,"root_key":false,"added_admins":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#.as_slice(),
+            br#"{"type":"snapshot","members":[],"pending":[],"admins":[],"founding":false,"root_key":false,"added_admins":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#,
+            br#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"admins":[],"founding":false,"root_key":false,"added_admins":false}"#,
+            br#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"project_settings":{"version":0,"order":[],"projects":{}}}"#,
             br#"{"type":"device_sessions","sessions":[{"session":"7","member_id":"d-a","since":1,"address":"","via_hub":"hub"}]}"#,
         ] {
             assert_eq!(read_line(line), Line::Other, "{}", String::from_utf8_lossy(line));

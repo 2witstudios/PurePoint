@@ -102,6 +102,9 @@ pub enum Control {
         name: String,
         at: i64,
         expires_at: i64,
+        /// Its PurePoint can't read added admins (plan A25).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        needs_update: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         via: Option<String>,
     },
@@ -177,9 +180,10 @@ struct LinkInner {
     presence: Vec<PresenceEntry>,
     key: Option<SpliceKey>,
     sender: Option<mpsc::Sender<Control>>,
-    /// The newest rank the hub has said it holds (its hello, then each
-    /// `policy_available`).
-    hub_rank: Rank,
+    /// The policy the hub last said it holds (its hello, then each
+    /// `policy_available`). It can stand lower than one before: a founding
+    /// admin's replaces a stopped admin's of a higher version.
+    hub_policy: Standing,
 }
 
 impl LinkState {
@@ -225,7 +229,7 @@ impl LinkState {
         address: SocketAddr,
         key: SpliceKey,
         sender: mpsc::Sender<Control>,
-        hub_rank: Rank,
+        hub_policy: Standing,
     ) {
         *self.lock() = LinkInner {
             hub: Some(hub.to_string()),
@@ -234,21 +238,20 @@ impl LinkState {
             presence: Vec::new(),
             key: Some(key),
             sender: Some(sender),
-            hub_rank,
+            hub_policy,
         };
     }
 
     /// The hub, and where its policy stands as far as the link has said,
-    /// while a link is up: a recovery-key change waits until this computer holds at
-    /// least that (MESH-ISSUE.23).
-    pub fn hub_rank(&self) -> Option<(String, Rank)> {
+    /// while a link is up: a recovery-key change, or making an admin, waits
+    /// until this computer has heard of it (MESH-ISSUE.23).
+    pub fn hub_policy(&self) -> Option<(String, Standing)> {
         let inner = self.lock();
-        Some((inner.hub.clone()?, inner.hub_rank))
+        Some((inner.hub.clone()?, inner.hub_policy.clone()))
     }
 
-    fn heard(&self, rank: Rank) {
-        let mut inner = self.lock();
-        inner.hub_rank = inner.hub_rank.max(rank);
+    pub(crate) fn heard(&self, policy: &Standing) {
+        self.lock().hub_policy = policy.clone();
     }
 
     /// Whether `splice` is new: `false` for one already dialled back for.
@@ -654,7 +657,7 @@ async fn serve_member(
     let (tx, mut rx) = mpsc::channel::<Control>(64);
     engine
         .mesh_link()
-        .up(&hub.member_id, address, key, tx, hub_policy.rank);
+        .up(&hub.member_id, address, key, tx, hub_policy.clone());
     engine.mesh_spread().note(&hub.member_id, &hub_policy);
     tracing::info!(hub = %hub.member_id, "linked to the mesh hub");
     // Joins held here reach admins linked now (ruling 23), once the link
@@ -809,7 +812,7 @@ pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Op
             None
         }
         Control::PolicyAvailable { policy } => {
-            engine.mesh_link().heard(policy.rank);
+            engine.mesh_link().heard(&policy);
             if let Some((hub, _)) = engine.mesh_link().linked() {
                 engine.mesh_spread().note(&hub, &policy);
             }
@@ -828,9 +831,10 @@ pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Op
             name,
             at,
             expires_at,
+            needs_update,
             via: Some(via),
         } => {
-            engine.join_announced(&member_id, &name, at, expires_at, &via);
+            engine.join_announced(&member_id, &name, at, expires_at, &via, needs_update);
             None
         }
         Control::JoinPending { via: None, .. }
@@ -1341,12 +1345,13 @@ async fn serve_hub_control(
                     // A join this member holds (ruling 23): to every linked
                     // admin, and to the hub itself when it is one. The
                     // holder is the link's member, never the line's word.
-                    Control::JoinPending { member_id, name, at, expires_at, .. } => {
+                    Control::JoinPending { member_id, name, at, expires_at, needs_update, .. } => {
                         let relayed = Control::JoinPending {
                             member_id: member_id.clone(),
                             name: name.clone(),
                             at,
                             expires_at,
+                            needs_update,
                             via: Some(member.clone()),
                         };
                         if let Some(policy) = engine.mesh_policy() {
@@ -1358,7 +1363,7 @@ async fn serve_hub_control(
                                 .collect();
                             links.send_to(&admins, &relayed);
                         }
-                        engine.join_announced(&member_id, &name, at, expires_at, &member);
+                        engine.join_announced(&member_id, &name, at, expires_at, &member, needs_update);
                         None
                     }
                     _ => None,

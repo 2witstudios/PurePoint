@@ -18,11 +18,11 @@ use std::sync::{Arc, RwLock};
 
 use pu_core::mesh::policy::{Envelope, Policy, Revoked};
 use pu_core::mesh::root::{MemberCert, MeshError};
-use pu_core::mesh::store::MeshStore;
+use pu_core::mesh::store::{MeshStore, WithRecoveryKey};
 use pu_core::protocol::{ErrorDetail, Request, Response};
 
 use super::Engine;
-use crate::engine_state::codes::{RECOVERY_KEY_BEHIND, REVOKED};
+use crate::engine_state::codes::{self, RECOVERY_KEY_BEHIND, REVOKED};
 use crate::principal::{Grants, Principal, ResolvedProject, peer_key};
 
 /// A refusal: the error reply, boxed (a `Response` is large).
@@ -56,24 +56,35 @@ fn about_member(code: &str, message: String, member: String) -> Box<Response> {
         message,
         detail: None,
     };
-    Box::new(error.with_detail(pu_core::protocol::ErrorDetail {
+    Box::new(error.with_detail(ErrorDetail {
         member_id: Some(member),
         ..Default::default()
     }))
 }
 
 pub(super) fn mesh_error(error: MeshError) -> Response {
-    use crate::engine_state::codes;
-    let code = match error {
+    let code = match &error {
         MeshError::RecoveryKeyNeeded(_) => codes::RECOVERY_KEY_NEEDED,
+        MeshError::FoundingAdminNeeded(_) => codes::FOUNDING_ADMIN_NEEDED,
+        MeshError::AdminLimit(_) => codes::ADMIN_LIMIT,
+        MeshError::NoRootKey(_) => codes::NO_ROOT_KEY,
+        MeshError::TooLarge(_) => codes::POLICY_TOO_LARGE,
         MeshError::Recovery(_) => codes::RECOVERY_KEY_INVALID,
         MeshError::RecoveryOtherMesh => codes::RECOVERY_KEY_OTHER_MESH,
+        MeshError::ConfirmAdmins(..) => codes::CONFIRM_ADMINS,
         _ => "MESH",
     };
-    Response::Error {
+    let refused = Response::Error {
         code: code.into(),
         message: error.to_string(),
         detail: None,
+    };
+    match error {
+        MeshError::ConfirmAdmins(admins, _) => refused.with_detail(ErrorDetail {
+            admins: Some(admins),
+            ..Default::default()
+        }),
+        _ => refused,
     }
 }
 
@@ -157,6 +168,9 @@ impl Engine {
         // Once per start, never per write (MESH-ISSUE.46).
         if let Err(error) = store.secure_dir() {
             tracing::warn!(%error, "the mesh directory cannot be made private");
+        }
+        if let Err(error) = store.hear_rivals_again() {
+            tracing::warn!(%error, "a mesh policy conflict can't be asked about again");
         }
         match store.policy() {
             Ok(Some(policy)) => {
@@ -364,28 +378,12 @@ impl Engine {
     /// hub is the machine being `removed`: it has no say in that. Without a
     /// link (no hub, or it is down: the case recovery is for) go ahead.
     async fn catch_up_with_hub(&self, removed: Option<&str>) -> Result<(), Box<Response>> {
-        let Some((hub, rank)) = self.mesh_link().hub_rank() else {
+        let Some((hub, name)) = self.hub_still_ahead().await else {
             return Ok(());
         };
-        if self.mesh_policy_rank() >= rank {
-            return Ok(());
-        }
-        let _ = self.mesh_link().send(crate::mesh::link::Control::PolicyGet);
-        let deadline = tokio::time::Instant::now() + CATCH_UP;
-        while tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            if self.mesh_policy_rank() >= rank {
-                return Ok(());
-            }
-        }
         if removed == Some(hub.as_str()) {
             return Ok(());
         }
-        let policy = self.mesh_policy();
-        let name = policy
-            .as_ref()
-            .and_then(|policy| policy.member(&hub))
-            .map_or(hub.as_str(), |member| member.name.as_str());
         let message = format!(
             "{name} has newer changes to the mesh that haven't reached this machine: \
              try again. If {name} is lost or won't come back, turn it off and use \
@@ -393,6 +391,41 @@ impl Engine {
              removing a machine, are then lost."
         );
         Err(about_member(RECOVERY_KEY_BEHIND, message, hub))
+    }
+
+    /// The same before this machine makes another an admin, which takes no
+    /// key: nothing to do but try again.
+    pub(super) async fn catch_up_to_add_admin(&self) -> Result<(), Box<Response>> {
+        let Some((hub, name)) = self.hub_still_ahead().await else {
+            return Ok(());
+        };
+        let message = format!(
+            "{name} has newer changes to the mesh that haven't reached this machine yet. Try again."
+        );
+        Err(about_member(codes::HUB_AHEAD, message, hub))
+    }
+
+    /// The hub and its name, when it holds a newer policy that doesn't arrive
+    /// in time. One noted here as a conflict has arrived: it never replaces
+    /// the one in force.
+    async fn hub_still_ahead(&self) -> Option<(String, String)> {
+        let ahead = || {
+            let (hub, theirs) = self.mesh_link().hub_policy()?;
+            let newer = self.mesh_policy_rank() < theirs.rank;
+            (newer && !self.is_noted_conflict(&theirs.digest)).then_some(hub)
+        };
+        ahead()?;
+        let _ = self.mesh_link().send(crate::mesh::link::Control::PolicyGet);
+        let deadline = tokio::time::Instant::now() + CATCH_UP;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            ahead()?;
+        }
+        let hub = ahead()?;
+        let policy = self.mesh_policy();
+        let member = policy.as_ref().and_then(|policy| policy.member(&hub));
+        let name = member.map_or_else(|| hub.clone(), |member| member.name.clone());
+        Some((hub, name))
     }
 
     /// Before a recovery-key change: refuse when this machine was removed
@@ -406,7 +439,7 @@ impl Engine {
         let (Some(engine), Some(policy)) = (self.mesh_arc(), self.mesh_policy()) else {
             return Ok(());
         };
-        if let Some((hub, _)) = self.mesh_link().hub_rank()
+        if let Some((hub, _)) = self.mesh_link().hub_policy()
             && removed != Some(hub.as_str())
         {
             return Ok(());
@@ -490,8 +523,32 @@ impl Engine {
         let signer = policy
             .member(&conflict.signer)
             .map_or(conflict.signer.as_str(), |member| member.name.as_str());
+        let admins = self.mesh.get()?.rival_admins().ok().unwrap_or_default();
+        let removed: Vec<&str> = admins
+            .iter()
+            .filter(|admin| admin.removed_there.is_some())
+            .map(|admin| {
+                let here = policy.member(&admin.member_id).map(|m| m.name.as_str());
+                here.or(admin.rival_name.as_deref())
+                    .unwrap_or(admin.member_id.as_str())
+            })
+            .collect();
+        let mut removals = if !removed.is_empty() {
+            format!(
+                "The other side removed {}: that takes effect only when the recovery key settles this.",
+                removed.join(", ")
+            )
+        } else if conflict.recovery {
+            "The recovery key settles who is an admin.".to_string()
+        } else {
+            "The machines either one removed are refused here.".to_string()
+        };
+        let others = self.mesh.get()?.removed_elsewhere().unwrap_or_default();
+        for name in &others {
+            removals += &format!(" {}", pu_core::mesh::store::stays_here(name));
+        }
         let what = format!(
-            "{signer} signed a mesh policy (version {}) that conflicts with the one in force here (version {}): two admins changed the mesh at the same time. The machines either one removed are refused here.",
+            "{signer} signed a mesh policy (version {}) that conflicts with the one in force here (version {}): two admins changed the mesh at the same time. {removals}",
             conflict.rank.version, policy.version
         );
         let fix = if conflict.recovery {
@@ -509,7 +566,9 @@ impl Engine {
             signer: conflict.signer,
             version: conflict.rank.version,
             recovery: conflict.recovery,
-            message: format!("{what} {fix}"),
+            // Names in it can be the other side's.
+            message: pu_core::mesh::store::printable(&format!("{what} {fix}")),
+            admins: (!admins.is_empty()).then_some(admins),
         })
     }
 
@@ -921,7 +980,7 @@ impl Engine {
                     code,
                     message,
                     detail: _,
-                } => crate::mesh::peer::PeerError { code, message },
+                } => crate::mesh::peer::PeerError::new(&code, message),
                 other => crate::mesh::peer::PeerError::new("MESH", format!("{other:?}")),
             })?;
         // A live session needs no candidates, so no DNS (ruling f,
@@ -1010,6 +1069,8 @@ impl Engine {
         self.mesh_joining_changed();
         // And the project settings it serves (MESH-PROJ.6).
         self.project_settings_told();
+        // And the admins (plan A24).
+        self.mesh_admins_changed();
         self.mesh_monitor.subscribe(self)
     }
 
@@ -1375,6 +1436,7 @@ impl Engine {
         tokio::spawn(crate::mesh::spread::run(Arc::downgrade(self)));
         tokio::spawn(crate::mesh::enroll::upkeep(Arc::downgrade(self)));
         tokio::spawn(super::mirror::upkeep(Arc::downgrade(self)));
+        tokio::spawn(super::mesh_role::run(Arc::downgrade(self)));
         // A hub that stops being the hub hands its links the new policy,
         // then closes them (ruling 11).
         let engine = Arc::downgrade(self);
@@ -1580,9 +1642,9 @@ impl Engine {
                 op: Some(op.to_string()),
                 member_id: me,
                 project_id: project,
-                grant_hint: None,
                 whose: whose.map(str::to_string),
                 grantable: (!crate::principal::is_grantable(op)).then_some(false),
+                ..ErrorDetail::default()
             };
         if let Err(refusal) = self.refuse_revoked(principal) {
             return refusal.with_detail(detail(me(), None, None));
@@ -1658,7 +1720,10 @@ impl Engine {
         request: &Request,
     ) -> Result<(), Refusal> {
         let Principal::Peer(peer) = principal else {
-            return Ok(());
+            let none = pu_core::mesh::policy::ProjectScope::None;
+            return principal
+                .authorize(request, None, none)
+                .map_err(|denied| Box::new(denied.into_response()));
         };
         // What a refusal names (C43): the operation, this computer, and the
         // project when the channel resolved one and the caller may see it
@@ -1691,9 +1756,9 @@ impl Engine {
                 op: Some(op),
                 member_id: me,
                 project_id,
-                grant_hint: None,
                 whose: whose.map(str::to_string),
                 grantable,
+                ..ErrorDetail::default()
             }
         };
         let detail = |grants: Option<&Grants>, me, whose: Option<&str>, refused| {
@@ -1979,7 +2044,7 @@ impl Engine {
         );
         let response = match self.mesh_request(request).await {
             Ok(response) => response,
-            Err(refusal) => *refusal,
+            Err(refusal) => self.with_admins(*refusal),
         };
         // A create, join, sign, grant, revoke, leave or apply may have
         // changed what a session presents, and who may still get pushes.
@@ -1998,7 +2063,7 @@ impl Engine {
 
     async fn mesh_request(&self, request: Request) -> Result<Response, Refusal> {
         let store = self.mesh_store()?.clone();
-        if let Request::MeshRecover { recovery_key }
+        if let Request::MeshRecover { recovery_key, .. }
         | Request::MeshRevoke {
             recovery_key: Some(recovery_key),
             ..
@@ -2051,6 +2116,7 @@ impl Engine {
                     devices: None,
                     joining: None,
                     policy_conflict: None,
+                    admins: None,
                 }
             }
             Request::MeshStatus => {
@@ -2058,10 +2124,12 @@ impl Engine {
                     Ok(key) => summary(&store, key.as_ref())?,
                     Err(_) => None,
                 };
+                let policy = store.policy().map_err(mesh_error)?;
                 Response::MeshResult {
                     mesh,
                     recovery_key: None,
-                    policy: store.policy().map_err(mesh_error)?.map(Box::new),
+                    admins: policy.as_ref().map(pu_core::mesh::store::MeshAdmin::all),
+                    policy: policy.map(Box::new),
                     sessions: Some(self.mesh_session_list()),
                     listening: Some(self.mesh_listening()),
                     hub: self.mesh_hub_status(),
@@ -2142,6 +2210,7 @@ impl Engine {
                     devices: None,
                     joining: None,
                     policy_conflict: None,
+                    admins: None,
                 }
             }
             Request::MeshRename { member, name } => {
@@ -2194,24 +2263,62 @@ impl Engine {
                 member,
                 reason,
                 recovery_key,
+                keep,
+                drop,
             } => {
+                let with_key = recovery_key.as_deref().map(|paper_key| WithRecoveryKey {
+                    paper_key,
+                    keep: &keep,
+                    drop: &drop,
+                });
+                let before = store.policy().map_err(mesh_error)?;
                 let (envelope, revoked) = store
                     .revoke(
                         &member,
                         reason.as_deref().unwrap_or("revoked"),
-                        recovery_key.as_deref(),
+                        with_key.as_ref(),
                         now,
                     )
                     .map_err(mesh_error)?;
-                let ids: Vec<String> = revoked.id.iter().cloned().collect();
+                let mut ids: Vec<String> = revoked.id.iter().cloned().collect();
+                for id in self.taken_out(&store, before.as_ref()) {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
                 for id in &ids {
                     self.revoke_member(id).await;
                 }
+                if let Some(policy) = store.policy().map_err(mesh_error)? {
+                    self.admit_members_again(&policy);
+                }
                 policy_result(envelope, ids)?
             }
-            Request::MeshRecover { recovery_key } => {
+            Request::MeshStopAdmin { member } => {
+                self.mesh_admin_stops
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let envelope = store.stop_admin(&member, now).map_err(mesh_error)?;
+                policy_result(envelope, Vec::new())?
+            }
+            Request::MeshRecover {
+                recovery_key,
+                keep,
+                drop,
+            } => {
                 let key = self.member_key()?;
-                store.recover(&recovery_key, now).map_err(mesh_error)?;
+                let with_key = WithRecoveryKey {
+                    paper_key: &recovery_key,
+                    keep: &keep,
+                    drop: &drop,
+                };
+                let before = store.policy().map_err(mesh_error)?;
+                store.recover(&with_key, now).map_err(mesh_error)?;
+                for id in self.taken_out(&store, before.as_ref()) {
+                    self.revoke_member(&id).await;
+                }
+                if let Some(policy) = store.policy().map_err(mesh_error)? {
+                    self.admit_members_again(&policy);
+                }
                 Response::MeshResult {
                     mesh: summary(&store, key.as_ref())?,
                     recovery_key: None,
@@ -2223,6 +2330,7 @@ impl Engine {
                     devices: None,
                     joining: None,
                     policy_conflict: None,
+                    admins: None,
                 }
             }
             // The CLI reads the mesh store only through these, so it never
@@ -2349,6 +2457,18 @@ impl Engine {
         }
     }
 
+    /// The members `before` the change just signed that it removed: the
+    /// recovery key takes out who the other side of a conflict did, too.
+    fn taken_out(&self, store: &MeshStore, before: Option<&Policy>) -> Vec<String> {
+        let (Some(before), Ok(Some(now))) = (before, store.policy()) else {
+            return Vec::new();
+        };
+        let gone = before.members.iter().filter(|member| {
+            now.member(&member.id).is_none() && now.is_revoked(&member.id, &member.cert_serial)
+        });
+        gone.map(|member| member.id.clone()).collect()
+    }
+
     /// C20, for one member: refuse it from now on, close its sessions, fence
     /// its accepted operations, and take its agents to controller `none`.
     async fn revoke_member(&self, member_id: &str) {
@@ -2454,6 +2574,7 @@ pub(super) fn policy_result(envelope: Envelope, revoked: Vec<String>) -> Result<
         envelope,
         version,
         revoked,
+        admin_error: None,
     })
 }
 

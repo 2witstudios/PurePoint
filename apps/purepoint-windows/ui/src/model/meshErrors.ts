@@ -183,6 +183,14 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     retry: 'none',
     action: null,
   },
+  {
+    code: 'HUB_AHEAD',
+    title: '<name> has newer changes to the mesh',
+    message: "They haven't reached this machine yet. Try again.",
+    offline: false,
+    retry: 'none',
+    action: null,
+  },
 ];
 
 const BY_CODE = new Map(MESH_ERRORS.map((row) => [row.code, row]));

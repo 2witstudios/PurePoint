@@ -70,8 +70,7 @@ fn outcome(holder: &MeshComputer, member: &str) -> Option<PendingOutcome> {
 /// `c` is an admin too, from `a`'s paper key (a new admin epoch), in the
 /// policy `b` holds.
 async fn second_admin(a: &MeshComputer, b: &MeshComputer, c: &MeshComputer) {
-    let paper = a.paper.as_deref().unwrap();
-    let envelope = c.store.recover(paper, crate::mesh::unix_now()).unwrap();
+    let envelope = c.recover(a);
     c.engine.invalidate_mesh_edge();
     b.engine.apply_mesh_policy(&envelope).await.unwrap();
 }
@@ -137,6 +136,8 @@ async fn given_a_device_should_neither_get_mesh_join_nor_announce() {
             preset: None,
             ops: Some(vec!["status".into(), "mesh_join".into()]),
             to: None,
+            admin: false,
+            anyway: false,
         })
         .await;
     assert_ne!(code(&approved), "", "{approved:?}");
@@ -159,6 +160,7 @@ async fn given_a_device_should_neither_get_mesh_join_nor_announce() {
                         name: "x".into(),
                         at: now(),
                         expires_at: now() + 60,
+                        needs_update: false,
                     },
                 )
                 .await
@@ -224,6 +226,7 @@ async fn given_an_announcement_should_be_kept_on_an_admin_only() {
         name: "phone".into(),
         at: now(),
         expires_at: now() + 600,
+        needs_update: false,
     };
     ok(&ask(&a, &b, announce()).await);
     assert_ne!(code(&ask(&b, &a, announce()).await), "");
@@ -375,7 +378,7 @@ async fn given_a_join_decided_elsewhere_should_leave_the_pending_list() {
     let member = request.request.member_id.clone();
     assert!(
         a.engine
-            .join_announced(&member, "phone", now(), now() + 600, &b.member_id)
+            .join_announced(&member, "phone", now(), now() + 600, &b.member_id, false)
     );
     let listed = |response: Response| match response {
         Response::MeshPendingResult { pending } => pending.len(),
@@ -399,6 +402,8 @@ async fn given_a_join_decided_elsewhere_should_leave_the_pending_list() {
             preset: None,
             ops: None,
             to: None,
+            admin: false,
+            anyway: false,
         })
         .await;
     assert_ne!(code(&approved), "", "{approved:?}");
@@ -427,6 +432,8 @@ async fn given_a_machine_should_refuse_a_limit_and_give_it_full_use() {
             preset: preset.map(str::to_string),
             ops: ops.map(|op| vec![op.to_string()]),
             to: to.map(str::to_string),
+            admin: false,
+            anyway: false,
         };
     let before = a.store.policy().unwrap().unwrap().version;
     for limit in [
@@ -511,6 +518,8 @@ async fn given_two_approvals_of_one_join_should_sign_it_once() {
                     preset: None,
                     ops: None,
                     to: None,
+                    admin: false,
+                    anyway: false,
                 })
                 .await
         })
@@ -539,6 +548,8 @@ async fn given_an_admin_to_revoke_should_take_the_paper_key() {
         member: c.member_id.clone(),
         reason: Some("lost".into()),
         recovery_key,
+        keep: Vec::new(),
+        drop: Vec::new(),
     };
     let refused = a.engine.handle_request(revoke(None)).await;
     assert_eq!(

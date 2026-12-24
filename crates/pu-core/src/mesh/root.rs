@@ -127,6 +127,20 @@ pub enum MeshError {
     /// The change needs the paper recovery key, and none was given.
     #[error("{0}")]
     RecoveryKeyNeeded(String),
+    /// The recovery key was given without saying, for exactly these other
+    /// admins, whether each stays one (plan A26). It wasn't used.
+    /// With their names, to show.
+    #[error("Say for each other admin whether it stays one: {1}.")]
+    ConfirmAdmins(Vec<super::store::MeshAdmin>, String),
+    /// Only a founding admin makes another machine an admin.
+    #[error("{0}")]
+    FoundingAdminNeeded(String),
+    /// As many admins were made as an admin set allows.
+    #[error("{0}")]
+    AdminLimit(String),
+    /// This admin still waits for the root key from another one.
+    #[error("{0}")]
+    NoRootKey(String),
     #[error("join request: {0}")]
     Request(String),
     #[error("policy: {0}")]
@@ -188,6 +202,33 @@ pub fn fingerprint(cert_der: &[u8]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect::<Vec<_>>()
         .join(":")
+}
+
+/// The root key on its way from one admin's daemon to another's (plan A7),
+/// PKCS#8 DER in base64. Nothing that prints a message prints it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RootKey(String);
+
+impl RootKey {
+    pub(super) fn of(pkcs8: &[u8]) -> Self {
+        use base64::Engine as _;
+        Self(base64::engine::general_purpose::STANDARD.encode(pkcs8))
+    }
+
+    pub(super) fn pkcs8(&self) -> Result<Vec<u8>, MeshError> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(&self.0)
+            .map_err(|_| MeshError::Key("the root key is not base64".into()))
+    }
+}
+
+impl std::fmt::Debug for RootKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RootKey(…)")
+    }
 }
 
 /// The mesh root: its key and its self-signed CA certificate.

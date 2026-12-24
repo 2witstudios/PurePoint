@@ -78,7 +78,7 @@ fn signed(by: &Computer, policy: &Policy) -> Envelope {
 }
 
 /// Whether `at` gives `peer` everything, as it does an admin.
-fn trusts(at: &Computer, peer: &Computer) -> bool {
+pub(super) fn trusts(at: &Computer, peer: &Computer) -> bool {
     let cert = peer.store.own_member(now()).unwrap().unwrap();
     let local = LocalRestrictions::default();
     let me = at.id();
@@ -140,7 +140,7 @@ fn given_a_removal_by_a_founding_admins_certificate_should_leave_it_in() {
             machines[2].hear(&hostile);
             machines[3].hear(&rival);
             let recovered = machines[0].copy();
-            recovered.store.recover(&paper, now()).unwrap();
+            recovered.recover(&paper).unwrap();
             assert!(trusts(&recovered, &recovered));
             let machines = [&machines[0], &machines[2], &machines[3]];
             still_in_charge(&machines, &all[1]);
@@ -152,7 +152,7 @@ fn given_a_removal_by_a_founding_admins_certificate_should_leave_it_in() {
 #[test]
 fn given_two_founding_admins_neither_should_remove_the_other_without_the_key() {
     let (all, paper) = fleet(3);
-    let two = all[1].store.recover(&paper, now()).unwrap();
+    let two = all[1].recover(&paper).unwrap();
     all[0].store.apply(&two).unwrap();
     all[2].store.apply(&two).unwrap();
     let serial = serial_of(&all[1], &all[0].id());
@@ -338,10 +338,10 @@ fn given_a_policy_it_would_refuse_should_not_write_it() {
     assert_eq!(all[0].envelope(), before);
 }
 
-/// `count` removals by `by` of machines nobody knows.
+/// `count` removals by `by` of machines nobody knows, by the longest IDs.
 fn junk(by: &Computer, via: Option<&str>, from: usize, count: usize) -> Vec<Revoked> {
     let entries = (from..from + count).map(|n| {
-        let entry = Revoked::new(Some(format!("m-{n:016}")), None, now(), &"x".repeat(256));
+        let entry = Revoked::new(Some(format!("m-{n:062}")), None, now(), &"x".repeat(256));
         removal(by, via, entry)
     });
     entries.collect()
@@ -471,7 +471,7 @@ fn given_one_admins_many_removals_should_leave_anothers_room() {
     for machine in [honest, last] {
         assert!(!trusts(machine, hostile));
         assert_eq!(made_by(&machine.policy(), honest), 64);
-        assert!(machine.policy().is_revoked("m-0000000000000127", "-"));
+        assert!(machine.policy().is_revoked(&format!("m-{:062}", 127), "-"));
     }
     for gone in [&all[4], &all[5]] {
         let (removed, _) = honest.store.revoke(&gone.id(), "out", None, now()).unwrap();
@@ -595,7 +595,7 @@ fn given_the_recovery_key_should_shut_a_founding_admin_out() {
     let (all, paper) = fleet(4);
     add(&all[0], &all[1], &all);
     let (first, second, last) = (&all[0], &all[2], &all[3]);
-    let two = second.store.recover(&paper, now()).unwrap();
+    let two = second.recover(&paper).unwrap();
     for machine in [first, &all[1], last] {
         machine.store.apply(&two).unwrap();
     }
@@ -605,10 +605,7 @@ fn given_the_recovery_key_should_shut_a_founding_admin_out() {
     }
     assert!(trusts(last, first));
 
-    let (removed, _) = second
-        .store
-        .revoke(&first.id(), "out", Some(&paper), now())
-        .unwrap();
+    let (removed, _) = second.revoke_with_key(&first.id(), &paper).unwrap();
     let own = first.store.own_member(now()).unwrap().unwrap();
     for machine in [&all[1], last] {
         machine.store.apply(&removed).unwrap();
@@ -744,7 +741,7 @@ fn given_a_removed_admin_should_stay_out_when_its_remover_is_stopped() {
 #[test]
 fn given_two_founding_admins_policies_a_removal_in_either_should_count() {
     let (all, paper) = fleet(4);
-    let two = all[1].store.recover(&paper, now()).unwrap();
+    let two = all[1].recover(&paper).unwrap();
     for n in [0, 2, 3] {
         all[n].store.apply(&two).unwrap();
     }
@@ -805,4 +802,61 @@ fn given_a_machine_away_while_there_was_an_added_admin_should_take_the_next_poli
     for gone in [&all[1], &all[3]] {
         assert!(!trusts(&all[2], gone));
     }
+}
+
+/// A machine that carries a removal hands on another admin's signed word for
+/// it all the same: a machine that heard neither takes it from there.
+#[test]
+fn given_a_carried_removal_should_still_hand_on_another_admins_proof() {
+    let (all, paper) = fleet(6);
+    let two = all[1].recover(&paper).unwrap();
+    for n in [0, 2, 3, 4, 5] {
+        all[n].store.apply(&two).unwrap();
+    }
+    add(&all[0], &all[2], &all);
+    let [first, second, gone, honest, carrier, last] = &all[..] else {
+        unreachable!()
+    };
+    // The other founding admin adds one more, which the first doesn't hear.
+    let rival = second.store.add_admin(&honest.spki, now()).unwrap();
+    for machine in [honest, carrier, last] {
+        machine.store.apply(&rival).unwrap();
+    }
+    let (proof, _) = honest.store.revoke(&gone.id(), "out", None, now()).unwrap();
+    for _ in 0..3 {
+        let ahead = second.sign_again();
+        carrier.store.apply(&ahead).unwrap();
+        last.store.apply(&ahead).unwrap();
+    }
+    let (removed, _) = first.store.revoke(&gone.id(), "out", None, now()).unwrap();
+    carrier.hear(&removed);
+    assert!(!trusts(carrier, gone));
+    carrier.hear(&proof);
+    assert!(trusts(last, gone), "it heard neither");
+    last.hear(&carrier.envelope());
+    assert!(!trusts(last, gone));
+    assert!(!last.admins().contains(&gone.id()));
+    assert!(!carrier.admins().contains(&gone.id()));
+}
+
+/// An admin kept with the recovery key is one in the first policy of the new
+/// epoch, so a removal only some machines had heard of ends with the old one.
+#[test]
+fn given_an_admin_kept_with_the_recovery_key_should_be_one_everywhere_at_once() {
+    let (all, paper) = fleet(5);
+    for n in [1, 2] {
+        add(&all[0], &all[n], &all);
+    }
+    let (kept, by, recovering, last) = (&all[1], &all[2], &all[3], &all[4]);
+    let (removed, _) = by.store.revoke(&kept.id(), "out", None, now()).unwrap();
+    last.store.apply(&removed).unwrap();
+    assert!(!trusts(last, kept));
+    let first = recovering.recover(&paper).unwrap();
+    assert_eq!(first.policy["version"], 1);
+    for machine in [kept, last] {
+        machine.store.apply(&first).unwrap();
+        assert!(trusts(machine, kept));
+        assert!(machine.admins().contains(&kept.id()));
+    }
+    last.store.apply(&kept.sign_again()).unwrap();
 }

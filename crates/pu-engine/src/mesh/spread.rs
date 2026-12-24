@@ -417,7 +417,7 @@ pub(crate) async fn converse<W: AsyncWrite + Unpin>(
 
 /// How long until the next try: 1 s, doubling to [`LONGEST_WAIT`], with
 /// equal jitter.
-fn backoff(attempt: u32) -> Duration {
+pub(crate) fn backoff(attempt: u32) -> Duration {
     let half = (1u64 << attempt.min(10)).min(LONGEST_WAIT) * 500;
     Duration::from_millis(half + rand::random_range(0..=half))
 }

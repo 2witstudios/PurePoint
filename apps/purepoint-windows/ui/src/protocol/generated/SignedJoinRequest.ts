@@ -13,4 +13,10 @@ export type SignedJoinRequest = {
    * `request.se_spki_der_b64` is.
    */
   se_sig?: string;
+  /**
+   * What the joiner's PurePoint can do ([`super::admins::FEATURE`]). Left
+   * out by an older one. Not signed: it says nothing about who joins, and
+   * a machine that passes the request on without it only gets it refused.
+   */
+  features?: Array<string>;
 };

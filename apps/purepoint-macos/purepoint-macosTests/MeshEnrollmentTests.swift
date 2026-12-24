@@ -243,7 +243,8 @@ final class MeshJoinRequestTests: XCTestCase {
         XCTAssertEqual(request.memberID, F.device)
         XCTAssertEqual(request.identitySPKI, request.certificateSPKI)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: request.json) as? [String: Any])
-        XCTAssertEqual(Set(object.keys), ["request", "sig"])
+        XCTAssertEqual(Set(object.keys), ["request", "sig", "features"])
+        XCTAssertEqual(object["features"] as? [String], ["admins_added"])
         let body = try XCTUnwrap(object["request"] as? [String: Any])
         let spki = request.certificateSPKI.base64EncodedString()
         // JCS: members sorted, integers as written, no whitespace (pu-core's MeshJoinRequest::sign).

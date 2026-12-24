@@ -684,6 +684,12 @@ impl Mesh {
     /// The recovery key makes `new` the only founding admin, and `new`
     /// revokes the one before.
     fn replace_founder(&mut self, new: usize) -> Envelope {
+        self.new_set(new);
+        self.next(new)
+    }
+
+    /// [`Self::replace_founder`], its first policy not signed yet.
+    fn new_set(&mut self, new: usize) {
         let old = self.admins.unverified().unwrap();
         let set = AdminSet {
             epoch: old.epoch + 1,
@@ -694,7 +700,6 @@ impl Mesh {
         self.founders = Founders::of(&self.admins).unwrap();
         self.policy.set_admins(&set);
         self.revoke(0);
-        self.next(new)
     }
 
     /// `count` revocations by `by` of machines nobody knows.
@@ -905,6 +910,42 @@ const STORIES: &[(&str, Story)] = &[
         let replaced = m.replace_founder(2);
         vec![(first, true), (replaced, true), (own, false)]
     }),
+    (
+        "one removed before the recovery key, and an admin of its first policy",
+        |m| {
+            let unaware = m.policy.clone();
+            m.revoke(4);
+            let first = m.next(0);
+            m.policy = unaware;
+            m.new_set(2);
+            m.add(2, 4);
+            let fresh = m.next(2);
+            let signed = m.next(4);
+            vec![(first, true), (fresh, true), (signed, true)]
+        },
+    ),
+    (
+        "one removed before the recovery key, and an admin only later",
+        |m| {
+            let unaware = m.policy.clone();
+            m.revoke(4);
+            let first = m.next(0);
+            m.policy = unaware;
+            let fresh = m.replace_founder(2);
+            m.add(2, 4);
+            let added = m.next(2);
+            let refused = m.aside(|m| m.next(4));
+            m.policy.version += 1;
+            let later = m.next(2);
+            vec![
+                (first, true),
+                (fresh, true),
+                (added, true),
+                (refused, false),
+                (later, true),
+            ]
+        },
+    ),
     ("more removals than one admin may list", |m| {
         m.add(0, 1);
         let first = m.next(0);
@@ -966,45 +1007,64 @@ const STORIES: &[(&str, Story)] = &[
     }),
 ];
 
-/// What a machine holds, admins and removed, as `store.rs` reads it.
-fn in_force_of(mesh: &Mesh, held: &Envelope) -> [BTreeSet<String>; 3] {
-    let mut policy = held
-        .verify(mesh.root.cert_der(), mesh.root.mesh_id())
-        .unwrap();
-    let founders = Founders::of(&held.admins).unwrap();
-    founders.in_force(&mut policy, &held.beside);
-    let gone = policy.revoked.iter().filter_map(|r| r.id.clone());
-    let serials = policy.revoked.iter().filter_map(|r| r.cert_serial.clone());
-    [admins_of(&policy), gone.collect(), serials.collect()]
+/// What a machine holds: a policy, and the revocations carried past the last
+/// new admin set, as `store.rs` keeps them.
+struct Held {
+    envelope: Envelope,
+    carried: Vec<Revoked>,
+}
+
+impl Held {
+    fn policy(&self, root: &[u8], mesh_id: &str) -> Policy {
+        let mut policy = self.envelope.verify(root, mesh_id).unwrap();
+        let founders = Founders::of(&self.envelope.admins).unwrap();
+        founders.in_force(&mut policy, &self.envelope.beside);
+        let carried = self.carried.iter();
+        let news = carried.filter(|entry| !lists_revocation(&policy.revoked, entry));
+        let news: Vec<Revoked> = news.cloned().collect();
+        policy.revoked.extend(news);
+        founders.end_revoked(&mut policy);
+        policy
+    }
+
+    fn take(&mut self, root: &[u8], mesh_id: &str, next: &Envelope) -> Result<(), MeshError> {
+        let before = self.policy(root, mesh_id);
+        let (envelope, policy) = take(root, mesh_id, &self.envelope, &self.carried, next)?;
+        self.carried = carried_past(&before, &self.carried, &policy);
+        self.envelope = envelope;
+        Ok(())
+    }
 }
 
 /// Each step of a story, checked: the envelope, whether it was taken, and
 /// what is in force after it.
 fn told(what: &str, mesh: &Mesh, steps: Vec<(Envelope, bool)>) -> Vec<Value> {
     let (root, id) = (mesh.root.cert_der(), mesh.root.mesh_id());
-    let mut steps = steps.into_iter();
-    let (mut held, _) = steps.next().unwrap();
+    let mut held: Option<Held> = None;
     let mut told = Vec::new();
-    let mut tell = |envelope: &Envelope, taken: bool, held: &Envelope| {
-        let [admins, removed, certificates] = in_force_of(mesh, held);
-        let founders = held.admins.unverified().unwrap().admins;
-        for founder in founders {
+    for (n, (envelope, expected)) in steps.into_iter().enumerate() {
+        let taken = match &mut held {
+            Some(held) => held.take(root, id, &envelope),
+            None => Ok(()),
+        };
+        assert_eq!(taken.is_ok(), expected, "{what}, step {n}: {taken:?}");
+        let held = held.get_or_insert_with(|| Held {
+            envelope: envelope.clone(),
+            carried: Vec::new(),
+        });
+        let policy = held.policy(root, id);
+        let admins = admins_of(&policy);
+        let revoked = policy.revoked.iter();
+        let removed: BTreeSet<String> = revoked.clone().filter_map(|r| r.id.clone()).collect();
+        let certificates: BTreeSet<String> =
+            revoked.filter_map(|r| r.cert_serial.clone()).collect();
+        for founder in held.envelope.admins.unverified().unwrap().admins {
             assert!(admins.contains(&founder.id) && !removed.contains(&founder.id));
         }
         told.push(json!({
-            "envelope": envelope, "taken": taken, "admins": admins, "removed": removed,
+            "envelope": envelope, "taken": expected, "admins": admins, "removed": removed,
             "removed_certificates": certificates,
         }));
-    };
-    let first = held.clone();
-    tell(&first, true, &held);
-    for (n, (envelope, expected)) in steps.enumerate() {
-        let taken = take(root, id, &held, &[], &envelope);
-        assert_eq!(taken.is_ok(), expected, "{what}, step {}: {taken:?}", n + 1);
-        if let Ok((next, _)) = taken {
-            held = next;
-        }
-        tell(&envelope, expected, &held);
     }
     told
 }
@@ -1024,16 +1084,21 @@ fn given_one_policy_after_another_should_take_each_as_the_story_says() {
         let root = base64::engine::general_purpose::STANDARD
             .decode(story["root_cert_der_b64"].as_str().unwrap())
             .unwrap();
-        let mut held: Option<Envelope> = None;
+        let mesh_id = story["mesh_id"].as_str().unwrap();
+        let mut held: Option<Held> = None;
         for step in story["steps"].as_array().unwrap() {
             let next: Envelope = serde_json::from_value(step["envelope"].clone()).unwrap();
-            let taken = match &held {
-                Some(held) => take(&root, story["mesh_id"].as_str().unwrap(), held, &[], &next)
-                    .map(|(taken, _)| taken),
-                None => Ok(next),
+            let taken = match &mut held {
+                Some(held) => held.take(&root, mesh_id, &next).is_ok(),
+                None => true,
             };
-            assert_eq!(json!(taken.is_ok()), step["taken"], "{what}");
-            held = taken.ok().or(held);
+            assert_eq!(json!(taken), step["taken"], "{what}");
+            let held = held.get_or_insert_with(|| Held {
+                envelope: next,
+                carried: Vec::new(),
+            });
+            let admins = admins_of(&held.policy(&root, mesh_id));
+            assert_eq!(json!(admins), step["admins"], "{what}");
         }
     }
 }

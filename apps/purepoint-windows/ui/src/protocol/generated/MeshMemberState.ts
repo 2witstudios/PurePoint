@@ -45,4 +45,9 @@ export type MeshMemberState = {
    */
   tried?: Array<TriedRoute>;
   error?: MeshMemberError;
+  /**
+   * It last spoke with a version that can't read added admins, so it
+   * needs an update (plan A25).
+   */
+  needs_update?: boolean;
 };

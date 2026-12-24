@@ -366,6 +366,8 @@ async fn given_a_policy_dropping_a_revocation_on_a_refusal_should_refuse_it() {
                 member: y.member_id.clone(),
                 reason: None,
                 recovery_key: None,
+                keep: Vec::new(),
+                drop: Vec::new(),
             })
             .await;
         let Response::MeshPolicyResult { envelope, .. } = revoked else {
@@ -435,6 +437,8 @@ async fn given_a_revoked_member_should_get_no_exchange() {
             member: m.member_id.clone(),
             reason: None,
             recovery_key: None,
+            keep: Vec::new(),
+            drop: Vec::new(),
         })
         .await;
     let Response::MeshPolicyResult { envelope, .. } = revoked else {
@@ -591,6 +595,7 @@ async fn given_join_pending_lines_on_a_refusal_should_still_take_the_policy() {
             name: "phone".into(),
             at: crate::mesh::unix_now(),
             expires_at: crate::mesh::unix_now() + 600,
+            needs_update: false,
             via: None,
         })
         .await;

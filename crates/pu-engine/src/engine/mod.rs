@@ -25,6 +25,7 @@ mod machine_stats;
 mod mesh;
 mod mesh_admin;
 mod mesh_devices;
+mod mesh_role;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 pub(crate) use mesh::computer_name;
@@ -175,6 +176,9 @@ pub struct Engine {
     /// never edit the policy at once (P1 gate A2; the store's file lock
     /// covers the CLI).
     mesh_edits: tokio::sync::Mutex<()>,
+    /// How many times a machine was stopped being an admin here: one asked
+    /// for while another is still being made an admin wins (plan A20).
+    mesh_admin_stops: std::sync::atomic::AtomicU64,
     /// Live mesh sessions, both directions (C22).
     mesh_sessions: Arc<crate::mesh::sessions::Sessions>,
     mesh_budget: pu_transport::budget::Budget,
@@ -530,6 +534,7 @@ impl Engine {
             restart: Default::default(),
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
+            mesh_admin_stops: std::sync::atomic::AtomicU64::new(0),
             mesh_sessions: crate::mesh::sessions::Sessions::new(),
             mesh_budget: pu_transport::budget::Budget::for_machine(),
             mesh_device_sessions: Arc::new(crate::mesh::device::DeviceSessions::telling(
@@ -1233,6 +1238,7 @@ impl Engine {
             | Request::MeshUngrant { .. }
             | Request::MeshRevoke { .. }
             | Request::MeshRename { .. }
+            | Request::MeshStopAdmin { .. }
             | Request::MeshRecover { .. }
             | Request::MeshPolicyGet
             | Request::MeshPeerAdd { .. }
@@ -1247,6 +1253,9 @@ impl Engine {
             | Request::DaemonUpdate { .. }
             | Request::Wake { .. }) => self.handle_mesh_admin(principal, request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
+            request @ (Request::MeshAddAdmin { .. }
+            | Request::MeshAdminCheck
+            | Request::MeshRootKeyGet) => self.handle_mesh_role(principal, request).await,
             request @ (Request::MeshInvite { .. }
             | Request::MeshPending
             | Request::MeshApprove { .. }

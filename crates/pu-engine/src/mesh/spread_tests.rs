@@ -254,9 +254,7 @@ async fn given_two_machines_on_the_higher_fork_should_tell_both_what_the_lower_o
     );
     let x = MeshComputer::join(&low, "x");
     high.learn(&low).await;
-    high.store
-        .recover(low.paper.as_deref().unwrap(), unix_now())
-        .unwrap();
+    high.recover(&low);
     high.engine.invalidate_mesh_edge();
     low.learn(&high).await;
     low.engine
@@ -264,6 +262,8 @@ async fn given_two_machines_on_the_higher_fork_should_tell_both_what_the_lower_o
             member: x.member_id.clone(),
             reason: Some("lost".into()),
             recovery_key: None,
+            keep: Vec::new(),
+            drop: Vec::new(),
         })
         .await;
     rename(&high, &high, "one").await;
@@ -305,9 +305,7 @@ async fn given_a_conflict_should_show_on_both_and_end_with_the_next_signature() 
     let b = MeshComputer::join(&a, "b");
     let (x, y) = (MeshComputer::join(&a, "x"), MeshComputer::join(&a, "y"));
     b.learn(&a).await;
-    b.store
-        .recover(a.paper.as_deref().unwrap(), unix_now())
-        .unwrap();
+    b.recover(&a);
     b.engine.invalidate_mesh_edge();
     a.learn(&b).await;
     for (admin, gone) in [(&a, &x), (&b, &y)] {
@@ -317,6 +315,8 @@ async fn given_a_conflict_should_show_on_both_and_end_with_the_next_signature() 
                 member: gone.member_id.clone(),
                 reason: Some("lost".into()),
                 recovery_key: None,
+                keep: Vec::new(),
+                drop: Vec::new(),
             })
             .await;
         assert!(
@@ -370,9 +370,7 @@ async fn given_grants_signed_at_start_over_a_missed_revocation_should_keep_the_r
         let b = MeshComputer::join(&a, "b");
         let x = MeshComputer::join(&a, "x");
         b.learn(&a).await;
-        b.store
-            .recover(a.paper.as_deref().unwrap(), unix_now())
-            .unwrap();
+        b.recover(&a);
         b.engine.invalidate_mesh_edge();
         a.learn(&b).await;
         b.engine
@@ -380,6 +378,8 @@ async fn given_grants_signed_at_start_over_a_missed_revocation_should_keep_the_r
                 member: x.member_id.clone(),
                 reason: Some("lost".into()),
                 recovery_key: None,
+                keep: Vec::new(),
+                drop: Vec::new(),
             })
             .await;
         let signed = a.engine.mesh_policy().unwrap();
@@ -529,9 +529,7 @@ async fn two_admins_with_a_v017_grant() -> (MeshComputer, MeshComputer, MeshComp
     let b = MeshComputer::join(&a, "b");
     let x = MeshComputer::join(&a, "x");
     b.learn(&a).await;
-    b.store
-        .recover(a.paper.as_deref().unwrap(), unix_now())
-        .unwrap();
+    b.recover(&a);
     b.engine.invalidate_mesh_edge();
     a.learn(&b).await;
     grant_v017_view(&a).await;

@@ -1078,6 +1078,8 @@ async fn given_a_member_revoked_or_gone_should_drop_the_push_devices_it_register
             member: phone.peer_member_id().unwrap().into(),
             reason: None,
             recovery_key: None,
+            keep: Vec::new(),
+            drop: Vec::new(),
         })
         .await;
     assert!(
@@ -1454,19 +1456,87 @@ async fn given_the_recovery_key_should_refuse_a_founding_admins_valid_certificat
     let b = MeshComputer::join(&a, "b");
     let m = MeshComputer::join(&a, "m");
     let at = crate::mesh::unix_now();
-    let paper = a.paper.clone().unwrap();
-    let recovered = b.store.recover(&paper, at).unwrap();
+    let recovered = b.recover(&a);
     m.engine.apply_mesh_policy(&recovered).await.unwrap();
     let cert = a.store.own_member(at).unwrap().unwrap();
     assert!(m.engine.admit_peer(&cert).is_ok());
 
+    let with_key = pu_core::mesh::store::WithRecoveryKey {
+        paper_key: a.paper.as_deref().unwrap(),
+        keep: &[],
+        drop: &[],
+    };
     let (removed, _) = b
         .store
-        .revoke(&a.member_id, "lost", Some(&paper), at)
+        .revoke(&a.member_id, "lost", Some(&with_key), at)
         .unwrap();
     m.engine.apply_mesh_policy(&removed).await.unwrap();
     let trust = m.engine.mesh_identity().unwrap().trust;
     let own = a.engine.mesh_identity().unwrap();
     assert!(trust.verify(&own.me.cert_der, at).is_ok(), "still valid");
     assert!(m.engine.admit_peer(&cert).is_err());
+}
+
+/// Plan A22 and A24: the status says who is an admin and how; an added one
+/// can be stopped by request and stays in the mesh; a founding one takes the
+/// recovery key.
+#[tokio::test]
+async fn given_an_added_admin_should_say_who_added_it_and_stop_it() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let key = b.engine.machine_identity().unwrap().unwrap();
+    let added = a
+        .store
+        .add_admin(key.public_key_spki(), crate::mesh::unix_now())
+        .unwrap();
+    b.engine.apply_mesh_policy(&added).await.unwrap();
+    let stop = |member: &str| Request::MeshStopAdmin {
+        member: member.into(),
+    };
+    let status = |of: &MeshComputer| {
+        let engine = of.engine.clone();
+        async move {
+            match engine.handle_request(Request::MeshStatus).await {
+                Response::MeshResult {
+                    mesh: Some(mesh),
+                    admins: Some(admins),
+                    ..
+                } => (mesh, admins),
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+
+    let (mesh, admins) = status(&b).await;
+    assert!(mesh.admin && !mesh.founding && !mesh.root_key);
+    let of = |id: &str| admins.iter().find(|admin| admin.member_id == id).unwrap();
+    assert!(of(&a.member_id).founding && of(&a.member_id).added_by.is_none());
+    assert!(!of(&b.member_id).founding);
+    assert_eq!(of(&b.member_id).added_by.as_ref(), Some(&a.member_id));
+    let (mesh, _) = status(&a).await;
+    assert!(mesh.admin && mesh.founding && mesh.root_key);
+
+    let reply = b.engine.handle_request(stop(&a.member_id)).await;
+    let Response::Error { code, .. } = &reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(code, crate::engine_state::codes::RECOVERY_KEY_NEEDED);
+
+    let reply = a.engine.handle_request(stop("b")).await;
+    let Response::MeshPolicyResult { version, .. } = reply else {
+        panic!("{reply:?}")
+    };
+    let (_, admins) = status(&a).await;
+    assert_eq!(admins.len(), 1);
+    let policy = a.engine.mesh_policy().unwrap();
+    assert!(
+        policy.member(&b.member_id).is_some(),
+        "it stays in the mesh"
+    );
+    let again = a.engine.handle_request(stop("b")).await;
+    assert!(
+        matches!(again, Response::MeshPolicyResult { version: same, .. } if same == version),
+        "{again:?}"
+    );
 }

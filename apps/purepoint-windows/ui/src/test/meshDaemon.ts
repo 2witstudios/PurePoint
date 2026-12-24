@@ -83,6 +83,9 @@ export function rosterReply({
       policy_version: 4,
       cert_expires_at: 1,
       root_fingerprint: 'aa',
+      founding: true,
+      root_key: true,
+      added_admins: false,
     },
     policy: {
       mesh_id: 'x',

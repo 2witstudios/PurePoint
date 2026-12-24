@@ -385,6 +385,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::MeshAdminResult { .. }
         | Response::MeshEffectiveGrantsResult { .. }
         | Response::MeshPolicyResult { .. }
+        | Response::MeshAdminCheckResult { .. }
+        | Response::MeshRootKeyResult { .. }
         | Response::MeshPeersResult { .. }
         | Response::MeshInviteResult { .. }
         | Response::MeshJoinResult { .. }

@@ -85,12 +85,32 @@ pub mod codes {
     pub const UPDATE_UNSUPPORTED: &str = "UPDATE_UNSUPPORTED";
     /// Removing an admin takes the paper recovery key (MESH-ISSUE.23).
     pub const RECOVERY_KEY_NEEDED: &str = "RECOVERY_KEY_NEEDED";
+    // Making a machine an admin (plan A27).
+    /// Only a founding admin adds one.
+    pub const FOUNDING_ADMIN_NEEDED: &str = "FOUNDING_ADMIN_NEEDED";
+    /// Machines too old to read added admins.
+    pub const MACHINES_NEED_UPDATE: &str = "MACHINES_NEED_UPDATE";
+    /// Machines that didn't say in time whether they can.
+    pub const MACHINES_UNREACHABLE: &str = "MACHINES_UNREACHABLE";
+    /// The joining machine or device is too old for this mesh.
+    pub const JOINER_NEEDS_UPDATE: &str = "JOINER_NEEDS_UPDATE";
+    /// The recovery key was given without saying, for exactly the other
+    /// admins, whether each stays one (plan A26).
+    pub const CONFIRM_ADMINS: &str = "CONFIRM_ADMINS";
+    /// This admin still waits for the root key.
+    pub const NO_ROOT_KEY: &str = "NO_ROOT_KEY";
+    /// As many admins were added as may be.
+    pub const ADMIN_LIMIT: &str = "ADMIN_LIMIT";
+    /// A founding admin has to sign the next policy.
+    pub const POLICY_TOO_LARGE: &str = "POLICY_TOO_LARGE";
     /// What was given is no recovery key: a typo, most likely.
     pub const RECOVERY_KEY_INVALID: &str = "RECOVERY_KEY_INVALID";
     /// A recovery key, but another mesh's.
     pub const RECOVERY_KEY_OTHER_MESH: &str = "RECOVERY_KEY_OTHER_MESH";
     /// The hub has newer changes to the mesh, which haven't arrived here.
     pub const RECOVERY_KEY_BEHIND: &str = "RECOVERY_KEY_BEHIND";
+    /// The same, for making a machine an admin: no recovery key is involved.
+    pub const HUB_AHEAD: &str = "HUB_AHEAD";
     /// The wake packets could not be sent from this computer (C51).
     pub const WAKE_FAILED: &str = "WAKE_FAILED";
 }

@@ -31,4 +31,8 @@ export type PendingMember = {
    * what it was, an admin included.
    */
   returning?: PendingReturn;
+  /**
+   * Its PurePoint can't read added admins (plan A25).
+   */
+  needs_update?: boolean;
 };

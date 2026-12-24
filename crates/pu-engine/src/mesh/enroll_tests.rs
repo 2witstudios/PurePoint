@@ -152,8 +152,9 @@ async fn given_a_redial_should_match_only_the_request_it_holds() {
     assert_eq!(reason(&a, None, &request), None);
     // The same request with its keys in another order is the same request.
     let reordered: serde_json::Value = serde_json::from_str(&format!(
-        r#"{{"sig":{},"request":{}}}"#,
+        r#"{{"sig":{},"features":{},"request":{}}}"#,
         serde_json::to_string(&request.sig).unwrap(),
+        serde_json::to_string(&request.features).unwrap(),
         serde_json::to_string(&request.request).unwrap()
     ))
     .unwrap();
@@ -259,6 +260,8 @@ async fn given_an_approval_should_answer_the_waiting_device_and_drop_the_entry()
             preset: None,
             ops: None,
             to: None,
+            admin: false,
+            anyway: false,
         })
         .await;
     assert!(
@@ -319,6 +322,8 @@ async fn given_an_unconfirmed_approval_should_answer_the_redial_again() {
             preset: None,
             ops: None,
             to: None,
+            admin: false,
+            anyway: false,
         })
         .await;
     assert!(
@@ -441,24 +446,24 @@ fn given_announcements_should_keep_sixteen_per_holder() {
     let until = now() + 600;
     let at = now();
     for n in 0..ANNOUNCED_PER_HOLDER {
-        assert!(enrolment.announce(&format!("d-{n}"), "p", at, until, "m-b", None, 64));
+        assert!(enrolment.announce(&format!("d-{n}"), "p", at, until, "m-b", None, false, 64));
     }
-    assert!(!enrolment.announce("d-new", "p", at, until, "m-b", None, 64));
+    assert!(!enrolment.announce("d-new", "p", at, until, "m-b", None, false, 64));
     assert!(
-        enrolment.announce("d-0", "p", at, until, "m-b", None, 64),
+        enrolment.announce("d-0", "p", at, until, "m-b", None, false, 64),
         "an announced join again"
     );
     assert!(
-        !enrolment.announce("d-0", "p", at, until, "m-c", None, 64),
+        !enrolment.announce("d-0", "p", at, until, "m-c", None, false, 64),
         "another computer never takes over a kept join's holder"
     );
     assert_eq!(enrolment.holder("d-0", now()).as_deref(), Some("m-b"));
     assert!(
-        enrolment.announce("d-new", "p", at, until, "m-c", None, 64),
+        enrolment.announce("d-new", "p", at, until, "m-c", None, false, 64),
         "another holder"
     );
     assert_eq!(enrolment.holder("d-new", now()).as_deref(), Some("m-c"));
-    enrolment.announce("d-old", "p", at, now() - 1, "m-c", None, 64);
+    enrolment.announce("d-old", "p", at, now() - 1, "m-c", None, false, 64);
     assert_eq!(enrolment.holder("d-old", now()), None, "expired");
     enrolment.forget("d-new");
     assert_eq!(enrolment.holder("d-new", now()), None);
@@ -471,18 +476,27 @@ async fn given_a_non_admin_should_keep_no_announced_join() {
     let b = MeshComputer::join(&a, "b");
     let until = now() + 600;
     let at = now();
-    assert!(!b.engine.join_announced("d-x", "p", at, until, &a.member_id));
-    assert!(a.engine.join_announced("d-x", "p", at, until, &b.member_id));
     assert!(
-        !a.engine.join_announced("d-y", "p", at, until, &a.member_id),
+        !b.engine
+            .join_announced("d-x", "p", at, until, &a.member_id, false)
+    );
+    assert!(
+        a.engine
+            .join_announced("d-x", "p", at, until, &b.member_id, false)
+    );
+    assert!(
+        !a.engine
+            .join_announced("d-y", "p", at, until, &a.member_id, false),
         "never its own"
     );
     assert!(
-        a.engine.join_announced("m-z", "p", at, until, &b.member_id),
+        a.engine
+            .join_announced("m-z", "p", at, until, &b.member_id, false),
         "a machine's join too (V8)"
     );
     assert!(
-        !a.engine.join_announced("x-z", "p", at, until, &b.member_id),
+        !a.engine
+            .join_announced("x-z", "p", at, until, &b.member_id, false),
         "no member ID"
     );
 }
@@ -501,21 +515,21 @@ async fn given_a_hostile_hub_should_keep_announcements_bounded_and_holders_fixed
         let via = format!("m-forged{n}");
         assert!(
             !a.engine
-                .join_announced(&format!("d-x{n}"), "p", at, far, &via)
+                .join_announced(&format!("d-x{n}"), "p", at, far, &via, false)
         );
     }
     assert!(
         !a.engine
-            .join_announced("d-../../x", "p", at, far, &b.member_id)
+            .join_announced("d-../../x", "p", at, far, &b.member_id, false)
     );
     assert!(
         !a.engine
-            .join_announced("d-ok", "local", at, far, &b.member_id)
+            .join_announced("d-ok", "local", at, far, &b.member_id, false)
     );
 
     assert!(
         a.engine
-            .join_announced("d-real", "phone", at, far, &b.member_id)
+            .join_announced("d-real", "phone", at, far, &b.member_id, false)
     );
     let kept = a.engine.mesh_enrolment().announced(now());
     assert!(
@@ -524,7 +538,7 @@ async fn given_a_hostile_hub_should_keep_announcements_bounded_and_holders_fixed
     );
     assert!(
         !a.engine
-            .join_announced("d-real", "phone", at, far, &c.member_id)
+            .join_announced("d-real", "phone", at, far, &c.member_id, false)
     );
     assert_eq!(
         a.engine.mesh_enrolment().holder("d-real", now()).as_deref(),
@@ -540,7 +554,7 @@ async fn given_a_hostile_hub_should_keep_announcements_bounded_and_holders_fixed
             &c.member_id
         };
         if a.engine
-            .join_announced(&format!("d-y{n}"), "p", at, far, via)
+            .join_announced(&format!("d-y{n}"), "p", at, far, via, false)
         {
             kept += 1;
         }
@@ -565,6 +579,7 @@ async fn given_a_b2_request_should_hold_it_and_an_extreme_clock_should_refuse_it
     request.se_spki_der_b64 = Some(b64.encode(se.public_key_spki()));
     let bytes = pu_core::mesh::jcs::canonicalize(&serde_json::to_value(&request).unwrap()).unwrap();
     let b2 = SignedJoinRequest {
+        features: Vec::new(),
         sig: b64.encode(tls.sign(&bytes).unwrap()),
         se_sig: Some(b64.encode(se.sign(&bytes).unwrap())),
         request,
@@ -829,6 +844,7 @@ fn given_announcements_from_many_holders_should_keep_at_most_the_total() {
                 at + 600,
                 &format!("m-{n}"),
                 None,
+                false,
                 20,
             )
         })
@@ -854,7 +870,8 @@ async fn heard(subscription: &mut crate::mesh::monitor::Subscription) -> Vec<Str
             MeshFrame::Event(_)
             | MeshFrame::DeviceSessions { .. }
             | MeshFrame::ProjectSettings { .. }
-            | MeshFrame::Joining { .. } => {}
+            | MeshFrame::Joining { .. }
+            | MeshFrame::Admins(_) => {}
         }
     }
 }
@@ -880,10 +897,14 @@ async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
     // Announced by the computer holding it.
     let other = device(&TestKey::generate());
     let announced = other.request.member_id.clone();
-    assert!(
-        a.engine
-            .join_announced(&announced, "tablet", now(), now() + 600, &b.member_id)
-    );
+    assert!(a.engine.join_announced(
+        &announced,
+        "tablet",
+        now(),
+        now() + 600,
+        &b.member_id,
+        false
+    ));
     let mut both = vec![held.clone(), announced.clone()];
     both.sort();
     assert_eq!(heard(&mut subscription).await, both);
@@ -908,6 +929,8 @@ async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
             preset: None,
             ops: None,
             to: None,
+            admin: false,
+            anyway: false,
         })
         .await;
     assert!(
@@ -920,7 +943,7 @@ async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
     // get a moment to live, however long the steps above took.
     assert!(
         a.engine
-            .join_announced(&announced, "tablet", now(), now() + 2, &b.member_id)
+            .join_announced(&announced, "tablet", now(), now() + 2, &b.member_id, false)
     );
     tokio::spawn(upkeep(Arc::downgrade(&a.engine)));
     while !heard(&mut subscription).await.is_empty() {}

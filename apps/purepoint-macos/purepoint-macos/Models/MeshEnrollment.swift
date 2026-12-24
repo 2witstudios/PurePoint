@@ -120,7 +120,10 @@ private nonisolated enum MeshJoinRequestBuilder {
         if let enclave {
             json += Data(",\"se_sig\":\(MeshJSON.quoted(try enclave.sign(canonical).base64EncodedString()))".utf8)
         }
-        json += Data(",\"sig\":\(MeshJSON.quoted(try tls.sign(canonical).base64EncodedString()))}".utf8)
+        json += Data(",\"sig\":\(MeshJSON.quoted(try tls.sign(canonical).base64EncodedString()))".utf8)
+        // Beside the signatures (pu-core's `SignedJoinRequest.features`): this app reads policies
+        // that name added admins. Without it a mesh that has any refuses the join.
+        json += Data(",\"features\":[\"admins_added\"]}".utf8)
         return MeshSignedJoinRequest(memberID: memberID, certificateSPKI: spki, identitySPKI: identity, json: json)
     }
 }
@@ -587,9 +590,12 @@ nonisolated struct MeshAdminRules {
         var added: [Addition] = []
         var withdrawn: [Withdrawal] = []
         var revoked: [Removal] = []
+        /// Machines whose revocation is carried here from an earlier admin set: it ends their roles, and
+        /// proves nothing to others.
+        var carried: Set<String> = []
         var additions: [Addition] { added + withdrawn.map(\.addition) }
         var ended: Ended {
-            Ended(withdrawn: Set(withdrawn.map(\.addition.hash)), revoked: Set(revoked.compactMap(\.id)))
+            Ended(withdrawn: Set(withdrawn.map(\.addition.hash)), revoked: carried.union(revoked.compactMap(\.id)))
         }
     }
 
@@ -728,10 +734,10 @@ nonisolated struct MeshAdminRules {
 
     /// What is in force after a device holding `held` hears `incoming` (`Founders::merge`): founding
     /// admins' removals first, then those held whose maker no founding admin stopped, then new ones
-    /// whose maker is an admin here.
+    /// whose maker is an admin here. What `held` carries ends roles from the start.
     func merge(_ held: Entries, _ incoming: Entries) -> (pool: Pool, taken: Entries) {
         let pool = pool(held.additions + incoming.additions)
-        var taken = Entries()
+        var taken = Entries(carried: held.carried)
         collect(pool, &taken, held) { $0 == nil }
         collect(pool, &taken, incoming) { $0 == nil }
         let founding = counting(pool, taken.ended)
@@ -790,8 +796,9 @@ nonisolated struct MeshAdminRules {
         let ended = taken.ended
         // Those that count, those the removals here are made by, and those only an added admin's
         // removal ended: whoever signs that removal again has to know it ended a role.
+        let removed = Set(taken.revoked.compactMap(\.id)).subtracting(gone)
         let wanted = counting(pool, ended).filter { pool[$0].map { roster.contains($0.admin) } ?? false }
-            .union(pool.filter { ended.revoked.contains($0.value.admin) && !gone.contains($0.value.admin) }.keys)
+            .union(pool.filter { removed.contains($0.value.admin) }.keys)
             .union(withdrawn.compactMap(\.via)).union(revoked.compactMap(\.via))
         let listed = Set(base.added.map(\.hash))
         let added = pool.keys.sorted().filter { wanted.contains($0) && !ended.withdrawn.contains($0) && !listed.contains($0) }

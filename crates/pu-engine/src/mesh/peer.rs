@@ -36,8 +36,9 @@ use crate::principal::{PeerContext, Principal};
 /// The peer protocol versions this build speaks.
 pub const VERSIONS: &[u32] = &[2];
 /// What this build offers in the hello (C22): operation requests and
-/// terminal streams. `policy_push` is P4.
-pub const FEATURES: &[&str] = &["ops", "attach"];
+/// terminal streams, and that it reads policies with added admins (plan
+/// A8). `policy_push` is P4.
+pub const FEATURES: &[&str] = &["ops", "attach", pu_core::mesh::admins::FEATURE];
 /// The longest hello read.
 const CONTROL_LINE_LIMIT: u64 = 64 * 1024;
 /// How long a closing session waits for the peer to take its notice.
@@ -59,14 +60,28 @@ impl Hello {
     /// (comma-separated) in place of [`VERSIONS`], so C27 can prove a
     /// version mismatch fails closed; a release build never does.
     pub fn ours(identity: &super::Identity) -> Self {
+        let offered = FEATURES.iter().map(|f| f.to_string());
+        #[cfg(test)]
+        let offered = offered.filter(|f| {
+            f != pu_core::mesh::admins::FEATURE || !is_older_for_test(&identity.me.member_id)
+        });
         Self {
             versions: versions(),
-            features: FEATURES.iter().map(|f| f.to_string()).collect(),
+            features: offered.collect(),
             member_id: identity.me.member_id.clone(),
             mesh_id: identity.trust.mesh_id.clone(),
             policy: identity.policy.clone(),
         }
     }
+}
+
+/// The members whose hello is a v0.18 one's, in tests.
+#[cfg(test)]
+pub(crate) static OLDER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn is_older_for_test(member_id: &str) -> bool {
+    OLDER.lock().unwrap().iter().any(|older| older == member_id)
 }
 
 fn versions() -> Vec<u32> {
@@ -117,11 +132,23 @@ pub struct Agreed {
     pub features: Vec<String>,
 }
 
+impl Agreed {
+    /// Whether the peer reads policies with added admins (plan A8).
+    pub fn reads_added_admins(&self) -> bool {
+        self.features
+            .iter()
+            .any(|f| f == pu_core::mesh::admins::FEATURE)
+    }
+}
+
 /// A session failure, as the `Error` code and message a caller sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerError {
     pub code: String,
     pub message: String,
+    /// The other side said it before its certificate was checked: anyone on
+    /// the way could have.
+    pub unproven: bool,
 }
 
 impl PeerError {
@@ -129,6 +156,7 @@ impl PeerError {
         Self {
             code: code.to_string(),
             message: message.into(),
+            unproven: false,
         }
     }
 

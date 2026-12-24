@@ -231,6 +231,8 @@ struct Announced {
     /// The certificate the roster had for this member when the join was
     /// first announced (a machine coming back): another one means decided.
     serial: Option<String>,
+    /// Its PurePoint can't read added admins (plan A25).
+    needs_update: bool,
 }
 
 /// The engine's enrolment state.
@@ -460,6 +462,7 @@ impl Enrolment {
         expires_at: i64,
         via: &str,
         serial: Option<&str>,
+        needs_update: bool,
         total: usize,
     ) -> bool {
         let mut announced = lock(&self.announced);
@@ -491,6 +494,7 @@ impl Enrolment {
                 expires_at,
                 via: via.to_string(),
                 serial,
+                needs_update,
             },
         );
         true
@@ -528,6 +532,7 @@ impl Enrolment {
                 expires_at: entry.expires_at,
                 via: entry.via.clone(),
                 returning: None,
+                needs_update: entry.needs_update.then_some(true),
             })
             .collect()
     }
@@ -616,7 +621,15 @@ pub fn listed(entry: &PendingJoin) -> PendingMember {
         expires_at: entry.expires_at,
         via: entry.via.clone(),
         returning: None,
+        needs_update: needs_update(entry).then_some(true),
     }
+}
+
+/// Whether the joiner's PurePoint can't read added admins (plan A25).
+fn needs_update(entry: &PendingJoin) -> bool {
+    entry
+        .request()
+        .is_ok_and(|request| !request.reads_added_admins())
 }
 
 /// A request's canonical bytes (RFC 8785), what a redial is matched by.
@@ -979,6 +992,7 @@ pub(crate) fn announce(engine: &Arc<Engine>, entry: &PendingJoin) {
         name: entry.name.clone(),
         at: entry.at,
         expires_at: entry.expires_at,
+        needs_update: needs_update(entry),
         via: None,
     });
     let Some(policy) = engine.mesh_policy() else {
@@ -998,6 +1012,7 @@ pub(crate) fn announce(engine: &Arc<Engine>, entry: &PendingJoin) {
             name: entry.name.clone(),
             at: entry.at,
             expires_at: entry.expires_at,
+            needs_update: needs_update(entry),
         };
         tokio::spawn(async move {
             if let Err(error) = call(&engine, &admin, &request).await {

@@ -286,9 +286,17 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
+/// The recovery key used on `daemon`, every other admin staying one.
 async fn recover(daemon: &Daemon, key: &str) -> Value {
+    let status = daemon.ok(json!({"type": "mesh_status"})).await;
+    let me = &status["mesh"]["member_id"];
+    let admins = status["admins"].as_array().unwrap().iter();
+    let keep: Vec<&Value> = admins
+        .map(|a| &a["member_id"])
+        .filter(|id| *id != me)
+        .collect();
     daemon
-        .send(json!({"type": "mesh_recover", "recovery_key": key}))
+        .send(json!({"type": "mesh_recover", "recovery_key": key, "keep": keep}))
         .await
 }
 

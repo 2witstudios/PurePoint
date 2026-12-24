@@ -151,9 +151,11 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
                 !MeshAdminRules.lists(own.revoked, entry) && !admins.contains { $0.id == entry.id || $0.serial == entry.serial }
             }
         } else {
-            guard MeshAdminRules(envelope: policyEnvelope)?.setHash == rules.setHash, let ours = try? rules.held(held),
+            guard MeshAdminRules(envelope: policyEnvelope)?.setHash == rules.setHash, var ours = try? rules.held(held),
                   let heldPolicy = held["policy"] as? [String: Any], let listed = try? rules.entries(of: heldPolicy).revoked
             else { return .failure(.policy("its admin set differs from the one this device holds")) }
+            let carriedHere = carried.compactMap { try? MeshAdminRules.Removal(object($0)) }
+            ours.carried = Set(carriedHere.compactMap(\.id))
             merged = rules.merge(ours, theirs)
             // The policy in which a machine ends its own role is the last it signs.
             let leftBefore = ours.withdrawn.contains { $0.by == signer && $0.addition.admin == signer }
@@ -174,8 +176,7 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
             guard reached || rank.version - policy.version <= MeshPolicyRank.maxVersionStep else {
                 return .failure(.policy("its version jumps too far"))
             }
-            carrying = carried.compactMap { try? MeshAdminRules.Removal(object($0)) }
-                .filter { !MeshAdminRules.lists(own.revoked, $0) }
+            carrying = carriedHere.filter { !MeshAdminRules.lists(own.revoked, $0) }
         }
         guard let beside = try? rules.beyond(merged.pool, merged.taken, policy: next) else {
             return .failure(.policy("malformed envelope"))

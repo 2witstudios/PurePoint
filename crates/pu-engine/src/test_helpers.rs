@@ -425,6 +425,25 @@ impl MeshComputer {
         self.engine.apply_mesh_policy(&envelope).await.unwrap();
     }
 
+    /// Every admin but this computer and `removing`.
+    pub(crate) fn other_admins(&self, removing: Option<&str>) -> Vec<String> {
+        let mut admins =
+            pu_core::mesh::store::MeshAdmin::all(&self.store.policy().unwrap().unwrap());
+        admins.retain(|a| a.member_id != self.member_id && Some(a.member_id.as_str()) != removing);
+        admins.into_iter().map(|a| a.member_id).collect()
+    }
+
+    /// Become a founding admin with `creator`'s recovery key, every other
+    /// admin staying one.
+    pub(crate) fn recover(&self, creator: &MeshComputer) -> pu_core::mesh::policy::Envelope {
+        let with_key = pu_core::mesh::store::WithRecoveryKey {
+            paper_key: creator.paper.as_deref().unwrap(),
+            keep: &self.other_admins(None),
+            drop: &[],
+        };
+        self.store.recover(&with_key, unix_now()).unwrap()
+    }
+
     /// Sign and apply this admin's next policy as v0.17 did: `edit`'s
     /// change alone, with v0.17's preset grants carried over as they are.
     pub(crate) async fn sign_as_v017(

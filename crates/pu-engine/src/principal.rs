@@ -208,6 +208,9 @@ pub enum RequestClass {
     /// Project, worktree and agent operations. Allowlisted for a peer, which
     /// may call one when the signed policy grants it.
     Operation,
+    /// Between the daemons of two admin computers (plan A7): no client, no
+    /// device, no relayed call and no grant.
+    Daemon,
 }
 
 /// The error code a principal gets for a request it may not call.
@@ -217,7 +220,8 @@ macro_rules! request_classes {
     (
         admin: [$($admin:ident),* $(,)?],
         operation: [$($op:ident),* $(,)?],
-        explicit_grant: [$($explicit:ident),* $(,)?] $(,)?
+        explicit_grant: [$($explicit:ident),* $(,)?],
+        daemon: [$($daemon:ident),* $(,)?] $(,)?
     ) => {
         /// The class of a request. Exhaustive: no wildcard arm.
         pub fn classify(request: &Request) -> RequestClass {
@@ -225,6 +229,7 @@ macro_rules! request_classes {
                 $(Request::$admin { .. })|* => RequestClass::Admin,
                 $(Request::$op { .. })|* => RequestClass::Operation,
                 $(Request::$explicit { .. })|* => RequestClass::Operation,
+                $(Request::$daemon { .. })|* => RequestClass::Daemon,
             }
         }
 
@@ -239,6 +244,7 @@ macro_rules! request_classes {
                 $(Request::$admin { .. } => stringify!($admin),)*
                 $(Request::$op { .. } => stringify!($op),)*
                 $(Request::$explicit { .. } => stringify!($explicit),)*
+                $(Request::$daemon { .. } => stringify!($daemon),)*
             }
         }
 
@@ -246,6 +252,8 @@ macro_rules! request_classes {
         pub const ADMIN_REQUESTS: &[&str] = &[$(stringify!($admin)),*];
         /// The variant names a non-local principal may call: the peer allowlist.
         pub const PEER_OPERATIONS: &[&str] = &[$(stringify!($op),)* $(stringify!($explicit)),*];
+        /// The variant names only another admin's daemon may call.
+        pub const DAEMON_REQUESTS: &[&str] = &[$(stringify!($daemon)),*];
         /// The peer operations that change disk or the registry on the
         /// target (C8): recorded so a policy author knows which grants are
         /// mutations. No grant covers them but one naming each.
@@ -363,6 +371,9 @@ request_classes! {
         MeshUngrant,
         MeshRevoke,
         MeshRename,
+        MeshStopAdmin,
+        MeshAddAdmin,
+        MeshAdminCheck,
         MeshRecover,
         MeshPolicyGet,
         // Explicit peer addresses and relayed calls (C23, P2).
@@ -582,6 +593,10 @@ request_classes! {
         DaemonUpdate,
         Wake,
     ],
+    // From one admin's daemon to another's (plan A7).
+    daemon: [
+        MeshRootKeyGet,
+    ],
 }
 
 impl Principal {
@@ -596,11 +611,18 @@ impl Principal {
         grants: Option<&Grants>,
         project: ProjectScope<'_>,
     ) -> Result<(), Denied> {
-        if !self.is_peer() {
-            return Ok(());
-        }
-        if classify(request) != RequestClass::Operation || is_browser_sign_in(request) {
+        let class = classify(request);
+        let Principal::Peer(peer) = self else {
+            return match class {
+                RequestClass::Daemon => Err(Denied::NotGranted),
+                _ => Ok(()),
+            };
+        };
+        if class == RequestClass::Admin || is_browser_sign_in(request) {
             return Err(Denied::NotGranted);
+        }
+        if class == RequestClass::Daemon {
+            return peer.authorize_daemon(grants.ok_or(Denied::PolicyUnavailable)?);
         }
         // Only [`Self::authorize_needs`] allows one, even to an admin.
         if SKILL_CHANGES.contains(&variant_name(request)) {
@@ -716,6 +738,34 @@ impl Need {
             grant: op,
             project,
         }
+    }
+}
+
+impl PeerContext {
+    /// Whether the caller is the daemon of a computer that is an admin in the
+    /// policy in force here (plan A7). No grant, and no local deny, counts.
+    fn authorize_daemon(&self, grants: &Grants) -> Result<(), Denied> {
+        let cert = &self.cert;
+        let policy = &grants.policy;
+        if cert.mesh_id != policy.mesh_id
+            || self.relay.is_some()
+            || cert.kind != pu_core::mesh::root::MemberKind::Computer
+        {
+            return Err(Denied::NotGranted);
+        }
+        if grants.now >= cert.expires_at {
+            return Err(Denied::CertExpired);
+        }
+        if policy.is_revoked(&cert.member_id, &cert.serial) {
+            return Err(Denied::Revoked);
+        }
+        let admin = policy
+            .member(&cert.member_id)
+            .is_some_and(|entry| entry.admin);
+        if !admin || !policy.lists(&cert.member_id, &cert.serial) {
+            return Err(Denied::NotGranted);
+        }
+        Ok(())
     }
 }
 
