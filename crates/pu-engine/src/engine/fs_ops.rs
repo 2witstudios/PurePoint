@@ -1307,16 +1307,18 @@ fn fs_delete(path: &str, roots: &FsRoots) -> Response {
 
 /// A relative path made only of plain names (no `..`, no root).
 fn is_plain_relative(path: &str) -> bool {
-    !path.starts_with('/') && has_plain_segments(path)
+    has_plain_segments(path, cfg!(windows))
 }
 
-/// Every `/`-separated segment is a real name: no empty segment (so no
-/// trailing `/`, which makes git follow a final symlink), `.` or `..`.
-/// Judged on the raw text, since `Path` silently drops a trailing `/` or `/.`.
-fn has_plain_segments(path: &str) -> bool {
-    !path.is_empty()
+/// Every segment is a real name: no empty segment (so no root, and no trailing
+/// `/`, which makes git follow a final symlink), `.` or `..`. On Windows `\`
+/// separates too, and a drive is refused. Judged on the raw text, since `Path`
+/// silently drops a trailing `/` or `/.`.
+fn has_plain_segments(path: &str, windows: bool) -> bool {
+    let drive = matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    !(windows && drive)
         && path
-            .split('/')
+            .split(|c| c == '/' || (windows && c == '\\'))
             .all(|s| !s.is_empty() && s != "." && s != "..")
 }
 
@@ -1401,7 +1403,7 @@ fn check_git_args(args: &[String]) -> Result<(), String> {
     let after_separator = separator.map_or(&rest[rest.len()..], |s| &rest[s + 1..]);
     let operands = operands_before.into_iter().chain(after_separator);
     for arg in operands {
-        if arg != "/dev/null" && (arg.starts_with('/') || !has_plain_segments(arg)) {
+        if arg != "/dev/null" && !is_plain_relative(arg) {
             return Err(format!("git path {arg:?} is outside the repository"));
         }
     }
