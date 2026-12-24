@@ -32,7 +32,7 @@ impl Chat {
     }
 
     /// Turn a trigger off, remove it, or make it `other`.
-    async fn let_go(&self, id: &str, how: &str, other: &Value) {
+    async fn edit(&self, id: &str, how: &str, other: &Value) {
         match how {
             "off" => self.set(id, TriggerSwitch::Off).await,
             "removed" => self.remove(id).await,
@@ -129,11 +129,24 @@ async fn given_the_check_that_holds_let_go_should_run_the_ones_below_after_the_n
         let (chat, ids) = Chat::at_its_limit().await;
         chat.say("one").await;
         assert_eq!(chat.all().await, [FAILED, "one"]);
-        chat.let_go(&ids[0], how, other).await;
+        chat.edit(&ids[0], how, other).await;
         assert_eq!(chat.all().await, [FAILED, "one"], "{how} {other}");
         chat.say("two").await;
         chat.heard(&[FAILED, "one", "two", "push"]).await;
     }
+}
+
+/// The usual repair: the pause outlives the edit, and so does what waits.
+#[tokio::test]
+async fn given_the_command_of_the_check_that_holds_mended_should_send_the_message_on_resume() {
+    let (chat, ids) = Chat::at_its_limit().await;
+    chat.say("one").await;
+    let mended = limited(check("true", "until_passes"), 1);
+    chat.edit(&ids[0], "changed", &mended).await;
+    assert!(chat.holds(&ids[0]).await);
+    assert_eq!(chat.all().await, [FAILED, "one"]);
+    chat.set(&ids[0], TriggerSwitch::Resume).await;
+    chat.heard(&[FAILED, "one", "push"]).await;
 }
 
 #[tokio::test]
@@ -147,7 +160,7 @@ async fn given_a_check_still_trying_let_go_should_not_send_what_is_below_either(
         chat.touch("release");
         chat.reaches(&ids[0], |t| t.round == 1).await;
         chat.acknowledged().await;
-        chat.let_go(&ids[0], how, &check("true", "once")).await;
+        chat.edit(&ids[0], how, &check("true", "once")).await;
         chat.touch("release");
         assert_eq!(chat.all().await.len(), 2, "{how}");
         chat.say("two").await;
