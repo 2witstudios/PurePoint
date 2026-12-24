@@ -360,7 +360,7 @@ final class LibraryState {
             section.groups = !skills.hasLoaded ? [] : skills.groups.map(skillGroup)
             return section
         case .prompts:
-            section.error = definitions.errors[.prompts]
+            section.error = failure(kind, definitions.errors[.prompts])
             section.groups = [
                 .init(
                     id: kind.id,
@@ -371,7 +371,7 @@ final class LibraryState {
                     })
             ]
         case .agents:
-            section.error = definitions.errors[.agents]
+            section.error = failure(kind, definitions.errors[.agents])
             section.groups = [
                 .init(
                     id: kind.id,
@@ -380,7 +380,7 @@ final class LibraryState {
                     })
             ]
         case .swarms:
-            section.error = definitions.errors[.swarms]
+            section.error = failure(kind, definitions.errors[.swarms])
             section.groups = [
                 .init(
                     id: kind.id,
@@ -389,7 +389,7 @@ final class LibraryState {
                     })
             ]
         case .presets:
-            section.error = triggers.error
+            section.error = failure(kind, triggers.error)
             section.groups = [
                 .init(
                     id: kind.id,
@@ -402,6 +402,11 @@ final class LibraryState {
         }
         section.groups.removeAll(where: \.rows.isEmpty)
         return section
+    }
+
+    /// What a section says when its list can't be read. Skills words its own.
+    private func failure(_ kind: LibraryKind, _ reason: String?) -> String? {
+        reason.map { "Could not load \(kind.title.lowercased()): \($0)" }
     }
 
     private func skillGroup(_ group: SkillGroup) -> LibraryGroup {

@@ -189,9 +189,18 @@ struct LibraryStateTests {
         try await open(tidy, in: library).editor?.updateContent(content: "Mine")
         daemon.refuse("list_templates", "not now")
         await library.load(projectRoots: roots)
-        #expect(library.section(.prompts).error == "not now")
+        #expect(library.section(.prompts).error == "Could not load prompts: not now")
         #expect(library.section(.agents).error == nil, "each section fails on its own")
         #expect(library.hasUnsavedEdits(tidy))
+    }
+
+    @Test func givenAListThatFailsShouldNameItInItsSection() async {
+        for type in ["list_agent_defs", "list_swarm_defs", "list_trigger_presets"] { daemon.refuse(type, "not now") }
+        let library = library()
+        await library.load(projectRoots: roots)
+        #expect(library.section(.agents).error == "Could not load agents: not now")
+        #expect(library.section(.swarms).error == "Could not load swarms: not now")
+        #expect(library.section(.presets).error == "Could not load trigger presets: not now")
     }
 
     // MARK: - An agent's prompt
