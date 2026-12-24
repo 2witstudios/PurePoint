@@ -685,7 +685,11 @@ fn copy(source: &str, dir: &Path, found_at: Option<&str>) -> SkillCopy {
 /// in a built-in conflict, [`SKILL_BUILTIN`] puts PurePoint's in place. The
 /// copies not chosen are deleted (a link loses only the link).
 pub fn resolve_conflict(home: &SkillHome, id: &str, keep: &str) -> io::Result<()> {
-    if id.is_empty() || id.starts_with('.') || id.contains(['/', '\\']) {
+    if id.is_empty()
+        || id.starts_with('.')
+        || id.contains(['/', '\\'])
+        || (cfg!(windows) && crate::validation::has_windows_meaning(id))
+    {
         return Err(no_conflict(id));
     }
     if let Some(builtin) = builtin::builtin(id)
