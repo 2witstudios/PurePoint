@@ -672,6 +672,71 @@ async fn given_opencode_should_title_without_tools_and_forget_the_session() {
     f.engine.stop_all_chats(Duration::from_secs(5)).await;
 }
 
+/// Copilot keeps its sessions in the person's GitHub account unless told not
+/// to. A chat's sessions are theirs to keep there. One too old for the flag
+/// gives no title.
+#[tokio::test]
+async fn given_copilot_should_keep_only_its_title_session_out_of_the_account() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let too_old = r#"case "$*" in *--sync-session*) exit 1 ;; esac"#;
+    for (refusal, wanted) in [
+        ("", ("Login redirect loop".to_owned(), None)),
+        (too_old, ("Fix the login".to_owned(), Some(Naming::Draft))),
+    ] {
+        let f = Fixture::new().await;
+        let program = f._tmp.path().join("copilot");
+        let log = f._tmp.path().join("runs");
+        let script = KNOWN_ACP.replacen(
+            "while",
+            &format!(
+                "echo \"$(pwd) $*\" >> \"{}\"\n{refusal}\nwhile",
+                log.display()
+            ),
+            1,
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            Path::new(&f.root).join(".pu/config.yaml"),
+            format!(
+                "agents:\n  copilot:\n    name: copilot\n    command: {}\n    mode: chat\n",
+                program.display()
+            ),
+        )
+        .unwrap();
+
+        let id = f
+            .spawn(json!({"agent": "copilot", "prompt": "Fix the login"}))
+            .await;
+        f.settle(&id).await;
+        let mut runs = String::new();
+        for _ in 0..4_500 {
+            runs = std::fs::read_to_string(&log).unwrap();
+            if runs.contains("pu-title-") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Long enough for a second try.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        f.becomes(&id, &wanted.0, wanted.1).await;
+
+        runs = std::fs::read_to_string(&log).unwrap_or(runs);
+        let (titles, chats): (Vec<_>, Vec<_>) =
+            runs.lines().partition(|run| run.contains("pu-title-"));
+        assert_eq!(titles.len(), 1, "{runs}");
+        assert!(titles[0].contains("--acp"), "{runs}");
+        assert!(titles[0].ends_with(" --sync-session=off"), "{runs}");
+        assert!(!chats.is_empty(), "{runs}");
+        assert!(
+            chats.iter().all(|run| !run.contains("--sync-session")),
+            "{runs}"
+        );
+        f.engine.stop_all_chats(Duration::from_secs(5)).await;
+    }
+}
+
 /// Every agent the kit knows, so that one added there cannot be left out: a
 /// new driver does not compile here, and a new agent has to pass.
 #[tokio::test]

@@ -194,6 +194,11 @@ impl Session {
         let mut args = launch.args.clone();
         args.extend(driver.launch_args());
         args.extend(quiet_args(launch.kind).iter().map(ToString::to_string));
+        if launch.known_agent.as_deref() == Some("copilot") {
+            // Its sessions go to the person's GitHub account otherwise, and it
+            // cannot delete one. A version without the flag gives no title.
+            args.push("--sync-session=off".into());
+        }
         let mut launch = launch.clone();
         let env = &mut launch.env;
         env.retain(|(key, _)| !IDENTITY.contains(&key.as_str()));
