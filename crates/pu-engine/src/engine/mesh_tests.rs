@@ -1442,7 +1442,7 @@ async fn given_a_changed_roster_entry_should_still_let_a_founding_admin_in() {
     // Revoked by its certificate, as an entry held from before might be.
     let revoked = Revoked::new(None, Some("00".repeat(16)), at, "held");
     let policy = m.store.policy().unwrap().unwrap();
-    assert!(super::revoked_members(&[revoked], &[&policy]).is_empty());
+    assert!(super::revoked_members(&[revoked], Some(&policy), None).is_empty());
 }
 
 /// Only the recovery key shuts a founding admin out, and it does, though its

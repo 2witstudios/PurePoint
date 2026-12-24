@@ -159,7 +159,9 @@ impl Engine {
             tracing::warn!(%error, "the mesh directory cannot be made private");
         }
         match store.policy() {
-            Ok(Some(policy)) => self.refuse_members(&revoked_members(&policy.revoked, &[&policy])),
+            Ok(Some(policy)) => {
+                self.refuse_members(&revoked_members(&policy.revoked, Some(&policy), None))
+            }
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "the mesh policy does not verify"),
         }
@@ -199,7 +201,7 @@ impl Engine {
         let Some(Ok(Some(policy))) = self.mesh.get().map(MeshStore::policy) else {
             return;
         };
-        for id in revoked_members(&policy.revoked, &[&policy]) {
+        for id in revoked_members(&policy.revoked, Some(&policy), None) {
             self.revoke_member(&id).await;
         }
         self.prune_mesh_push();
@@ -629,7 +631,7 @@ impl Engine {
                 now(),
             )?;
             if let Ok(Some(policy)) = store.policy() {
-                self.refuse_members(&revoked_members(&policy.revoked, &[&policy]));
+                self.refuse_members(&revoked_members(&policy.revoked, Some(&policy), None));
             }
             self.refresh_mesh_edge();
         }
@@ -2290,8 +2292,7 @@ impl Engine {
         // A join the new policy lists or revokes leaves the list (ruling 31).
         self.mesh_pending_changed();
         let after = store.policy().ok().flatten();
-        let rosters: Vec<&Policy> = before.iter().chain(after.iter()).collect();
-        let ids = revoked_members(&applied.newly_revoked, &rosters);
+        let ids = revoked_members(&applied.newly_revoked, after.as_ref(), before.as_ref());
         for id in &ids {
             self.revoke_member(id).await;
         }
@@ -2319,19 +2320,19 @@ impl Engine {
         let Ok(store) = self.mesh_store() else {
             return Learned::Nothing;
         };
-        let roster = store.policy().ok().flatten();
+        let before = store.policy().ok().flatten();
         match store.note_conflict(envelope) {
             Ok(Some(revoked)) => {
                 if self.mesh_policy_conflict().is_some() {
                     tracing::warn!(signer = %envelope.signer, "another admin's mesh policy conflicts with this one: sign again on one admin machine");
                 }
                 self.invalidate_mesh_edge();
-                let rosters: Vec<&Policy> = roster.iter().collect();
-                for id in revoked_members(&revoked, &rosters) {
+                let after = store.policy().ok().flatten();
+                for id in revoked_members(&revoked, after.as_ref(), before.as_ref()) {
                     self.revoke_member(&id).await;
                 }
-                if let Ok(Some(policy)) = store.policy() {
-                    self.admit_members_again(&policy);
+                if let Some(policy) = &after {
+                    self.admit_members_again(policy);
                 }
                 self.mesh_pending_changed();
                 self.prune_mesh_push();
@@ -2410,23 +2411,28 @@ impl Engine {
 }
 
 /// The member IDs `revoked` names: its ID, or else the member holding its
-/// certificate serial in one of `rosters` (P1 gate N2). A serial no roster
-/// knows names no member here; matching a peer's own certificate serial per
-/// request comes with MESH-ISSUE.24.
-fn revoked_members(revoked: &[Revoked], rosters: &[&Policy]) -> Vec<String> {
+/// certificate serial in the policy in force `now` or the one `before` it
+/// (P1 gate N2). A serial neither knows names no member here; matching a
+/// peer's own certificate serial per request comes with MESH-ISSUE.24.
+fn revoked_members(
+    revoked: &[Revoked],
+    now: Option<&Policy>,
+    before: Option<&Policy>,
+) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for entry in revoked {
         let id = entry.id.clone().or_else(|| {
             let serial = entry.cert_serial.as_deref()?;
+            let rosters = before.into_iter().chain(now);
             rosters
-                .iter()
                 .flat_map(|policy| &policy.members)
                 .find(|member| member.cert_serial == serial)
                 .map(|member| member.id.clone())
         });
         match id {
-            // A founding admin's isn't its to lose.
-            Some(id) if rosters.iter().any(|policy| policy.is_founding(&id)) => {}
+            // A founding admin now is never revoked; one that was is, with
+            // the recovery key.
+            Some(id) if now.is_some_and(|policy| policy.is_founding(&id)) => {}
             Some(id) if !ids.contains(&id) => ids.push(id),
             Some(_) => {}
             None => tracing::warn!(
