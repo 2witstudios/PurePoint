@@ -27,6 +27,7 @@ mod placement;
 pub use machine_identity::MachineIdentityState;
 pub(crate) use mesh::computer_name;
 mod point_guard_removal;
+mod pr_watch;
 mod project_settings;
 mod projects_push;
 mod pty_operations;
