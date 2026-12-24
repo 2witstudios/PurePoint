@@ -60,9 +60,11 @@ pub(super) fn reads_as_terminal(agent_type: &str, has_command: bool) -> bool {
 
 impl Engine {
     pub(super) fn finished_output_path(project_root: &Path, agent_id: &str) -> PathBuf {
-        pu_core::paths::pu_dir(project_root)
-            .join("terminal-output")
-            .join(format!("{agent_id}.json"))
+        Self::finished_output_dir(project_root).join(format!("{agent_id}.json"))
+    }
+
+    pub(super) fn finished_output_dir(project_root: &Path) -> PathBuf {
+        pu_core::paths::pu_dir(project_root).join("terminal-output")
     }
 
     /// Once `handle`'s process ends by itself, keep what its terminal shows

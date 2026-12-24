@@ -71,8 +71,8 @@ impl Engine {
     }
 }
 
-/// Adding a project writes to its own folders only: through a link it would
-/// change another project.
+/// Adding a project, and running agents in it, writes to its own folders only:
+/// through a link it would change another project.
 fn refuse_folders_elsewhere(root: &Path) -> Result<(), PuError> {
     let project = root.canonical()?;
     let pu = paths::pu_dir(&project);
@@ -80,6 +80,7 @@ fn refuse_folders_elsewhere(root: &Path) -> Result<(), PuError> {
         Engine::chats_dir(&project),
         paths::triggers_dir(&project),
         pu.join("agent-context"),
+        Engine::finished_output_dir(&project),
     ];
     for folder in std::iter::once(pu).chain(written) {
         let in_place = match folder.canonical() {

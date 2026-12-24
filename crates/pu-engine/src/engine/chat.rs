@@ -5587,6 +5587,7 @@ done
         if folder != ".pu" {
             std::fs::copy(&files[0], super::paths::manifest_path(&added)).unwrap();
         }
+        std::fs::create_dir_all(other.join(folder)).unwrap();
         link_folder(&other.join(folder), &link);
         let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
         let refused = engine
@@ -5615,6 +5616,13 @@ done
     #[tokio::test]
     async fn given_a_chats_folder_that_is_another_projects_should_not_add_the_project() {
         let folder = Path::new(".pu").join("conversations");
+        assert_linked_folder_refused(&folder.to_string_lossy(), false).await;
+        assert_linked_folder_refused(&folder.to_string_lossy(), true).await;
+    }
+
+    #[tokio::test]
+    async fn given_an_output_folder_that_is_another_projects_should_not_add_the_project() {
+        let folder = Path::new(".pu").join("terminal-output");
         assert_linked_folder_refused(&folder.to_string_lossy(), false).await;
         assert_linked_folder_refused(&folder.to_string_lossy(), true).await;
     }
