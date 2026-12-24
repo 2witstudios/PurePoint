@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use pu_core::conversation::{
     ActionResult, ConversationAction, Item, ItemBody, ItemStatus, NoticeLevel, PermissionAction,
-    Snapshot,
+    SessionOrigin, Snapshot,
 };
 use pu_core::opencode_server::RedoStep;
 use pu_core::protocol::{Request as Ipc, Response};
@@ -1269,4 +1269,56 @@ async fn given_a_chat_reopened_within_the_release_grace_should_be_followed_and_h
         .expect("a slot");
     assert_eq!(slot.users, 1, "{slots:?}");
     drop(second);
+}
+
+/// A stored chat being viewed runs nothing the project chose. OpenCode's
+/// server then starts with the chat itself.
+#[tokio::test]
+async fn given_a_stored_chat_should_start_the_server_only_if_the_project_did_not_choose_the_program()
+ {
+    for project_program in [false, true] {
+        // given: a stored chat that has a session
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (_, _, responder) = server();
+        let stub = stub(responder).await;
+        let route = OpencodeRoute::with_launch(fake_launch(tmp.path(), stub.port, "127.0.0.1"));
+        let mut launch = crate::chat::fake_launch(tmp.path(), crate::chat::FAKE_ACP_TURNS);
+        launch.project_program = project_program;
+        launch.origin = Some(SessionOrigin::Open {
+            session_id: "ses_turns".into(),
+        });
+        let session =
+            ChatSession::new("ag-viewed", "/project", launch, None, None, Arc::new(|| {}));
+        assert!(session.native_session_id().await.is_some());
+
+        // when: it is opened to be read
+        route.attach(ActionContext {
+            agent_id: "ag-viewed".into(),
+            agent_type: "opencode".into(),
+            project_root: "/project".into(),
+            cwd: tmp.path().to_string_lossy().into_owned(),
+            native_session_id: session.native_session_id().await,
+            session: Arc::clone(&session),
+        });
+
+        // then
+        let ran = tmp.path().join("args");
+        let starts = async || {
+            for _ in 0..200 {
+                if ran.exists() {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        };
+        if project_program {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(!ran.exists(), "viewing the chat ran the project's program");
+            session.send("hello").await.unwrap();
+        }
+        assert!(starts().await, "project_program: {project_program}");
+        session.stop().await;
+        route.sidecars().shutdown_all().await;
+    }
 }

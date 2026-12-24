@@ -959,6 +959,13 @@ fn companion_row(
     }
 }
 
+/// Whether following a chat may start OpenCode's server. A program the project
+/// chose is not run because someone looks at a stored chat: it waits until the
+/// chat itself runs.
+async fn may_start(session: &ChatSession) -> bool {
+    !session.launch().project_program || session.has_live_process().await
+}
+
 /// Runs until the chat is gone.
 async fn follow(
     sidecars: &Sidecars,
@@ -976,12 +983,13 @@ async fn follow(
     let mut events: Option<tokio::sync::mpsc::Receiver<ServerEvent>> = None;
     let mut sidecar: Option<Arc<Sidecar>> = None;
     loop {
-        // (Re)bind once the session has an ID and the server is up.
+        // (Re)bind once the session has an ID, its program may run and the
+        // server is up.
         if sidecar.is_none() {
             let Some(strong) = session.upgrade() else {
                 return;
             };
-            if strong.native_session_id().await.is_some() {
+            if strong.native_session_id().await.is_some() && may_start(&strong).await {
                 match sidecars.get(Path::new(cwd), &launch).await {
                     Ok(started) => {
                         events = Some(started.subscribe());
