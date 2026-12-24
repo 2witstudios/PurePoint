@@ -101,16 +101,7 @@ pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
             stored.trigger.round = 0;
             stored.due = is_loop(stored);
         }
-        TriggerSwitch::Off => {
-            forget_message(stored);
-            stored.trigger.enabled = false;
-            stored.trigger.paused = None;
-            stored.trigger.round = 0;
-            // Switched off by a person, it has nothing to say.
-            stored.trigger.last = None;
-            clear_waiting(stored);
-            stored.due = false;
-        }
+        TriggerSwitch::Off => stored.switch_off(),
         TriggerSwitch::Resume => {
             let Some(pause) = stored.trigger.paused.take() else {
                 return;

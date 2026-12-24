@@ -60,4 +60,4 @@ Checks run in the worktree, with your login environment.
 
 ## From older versions
 
-`pre_commit` and `pre_push` files in `.pu/triggers/` become commit checks, turned off, when the daemon starts, and the files are deleted. Retries are dropped. A file that can't become checks stays where it is: one that sends a message, expects an exit code other than 0, or has a mistake in it. So does any in `~/.pu/triggers/`, because commit checks belong to a project.
+`pre_commit` and `pre_push` files in `.pu/triggers/` become commit checks, turned off, when the daemon starts, and the files are deleted. Retries are dropped. A file that can't become checks stays where it is: one that sends a message, expects an exit code other than 0, or has a mistake in it. So does any in `~/.pu/triggers/`, because commit checks belong to a project. Those files are listed with the trigger presets as invalid, with the reason.

@@ -41,7 +41,7 @@ The types are in `pu-core/src/types/trigger.rs`. In the engine, `trigger_state.r
 
 ! [TRIG-008] Adding a preset or a saved prompt copies it, with its variables filled in. Later edits don't change chats that have it.
 
-! [TRIG-009] Status and inventory carry only a summary (how many are on, how many paused, a revision). Messages and commands leave the daemon only in the answer to a request about that chat's triggers.
+! [TRIG-009] Status and inventory carry only a summary (how many are on, how many paused, a revision). Messages and commands leave the daemon only in the answer to a request about that chat's triggers. A project added, initialized or cloned on a computer that didn't have it starts with every trigger switched off: whoever wrote its manifest must not get a command run or a message sent until a person switches one on.
 
 ! [TRIG-010] Another machine may change a chat's triggers with the grant that lets it send that chat messages. A trigger that runs a command also needs `spawn` in that project, which already allows running one. Saving and deleting presets is local only.
 

@@ -23,6 +23,8 @@ pu trigger add ag-abc12345 --on turn-finished --prompt goal-loop --var GOAL="shi
 
 A saved prompt is copied when you add it. Editing it later doesn't change the trigger.
 
+When you add or clone a project on a computer, any triggers it brings along start switched off. Switch on the ones you want.
+
 ## How often
 
 | `--repeat` | What it does |

@@ -1995,9 +1995,16 @@ impl Engine {
         {
             return Self::inventory_error("GIT_INIT_FAILED", error.to_string());
         }
-        self.migrate_triggers(root).await;
+        let added = !self.is_registered(root).await;
+        let migrated = self.migrate_triggers(root, added).await;
         let response = self.handle_init(root).await;
         if matches!(response, Response::InitResult { .. }) {
+            match migrated {
+                Ok(()) => {}
+                // Its triggers may still be on.
+                Err(error) if added => return Self::error_response(&error),
+                Err(error) => tracing::warn!(root, %error, "could not convert triggers"),
+            }
             if let Err(error) = self.register_project(root, explicit).await {
                 return error;
             }

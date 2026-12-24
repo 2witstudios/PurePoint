@@ -1003,22 +1003,27 @@ fn check_regular_file(path: &Path, meta: &std::fs::Metadata) -> Result<(), Respo
 }
 
 /// Daemon definitions under `<project>/.pu/` that make it run agents or commands
-/// (agents, triggers, swarms, templates). Writing them is as strong
+/// (agents, chats, triggers, swarms, templates, the manifest). Writing them is as strong
 /// as `Spawn`, so fs writes and deletes leave them to the CLI; the app only
 /// writes layout files there.
 fn is_executable_pu_config(path: &Path) -> bool {
-    const DIRS: [&str; 4] = ["agents", "triggers", "swarms", "templates"];
+    // `conversations` holds what each chat is started with.
+    const DIRS: [&str; 5] = ["agents", "conversations", "triggers", "swarms", "templates"];
     let parts: Vec<_> = path
         .components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect();
-    // Both set the command each agent type runs; `config.yaml` also sets the
-    // one that prepares each new worktree.
     parts.windows(2).any(|w| {
-        w[0] == ".pu"
-            && (DIRS.iter().any(|d| w[1].eq_ignore_ascii_case(d))
-                || w[1].eq_ignore_ascii_case("config.yaml")
-                || w[1].eq_ignore_ascii_case("config.local.yaml"))
+        let name = w[1].to_ascii_lowercase();
+        w[0].eq_ignore_ascii_case(".pu")
+            && (DIRS.contains(&name.as_str())
+                // Both set the command each agent type runs; `config.yaml`
+                // also sets the one that prepares each new worktree.
+                || name == "config.yaml"
+                || name == "config.local.yaml"
+                // It holds the commands chat triggers run. Every version of
+                // it, its lock, backup and half-written copies.
+                || name.starts_with("manifest"))
     })
 }
 

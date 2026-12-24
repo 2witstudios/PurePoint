@@ -255,7 +255,7 @@ async fn daemon_run() {
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();
 
-    // Refresh managed Git hooks and evaluate idle triggers
+    // Refresh managed Git hooks, convert old trigger files and let chats' triggers run
     server
         .engine()
         .start_project_upkeep(paths::global_pu_dir().ok());
