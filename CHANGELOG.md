@@ -81,7 +81,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
-- On the Mac, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
+- On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
 
 ## [0.18.6] — 2026-12-23
 
