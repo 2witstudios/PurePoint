@@ -121,6 +121,14 @@ struct SwarmDefinition: Identifiable, Equatable {
         worktreeCount * roster.reduce(0) { $0 + $1.quantity }
     }
 
+    /// The same swarm with the rows of `shown` in their places, so a field being typed in stays the same
+    /// field when what is saved is read again.
+    func keepingRows(of shown: SwarmDefinition) -> SwarmDefinition {
+        var kept = self
+        for (index, row) in zip(roster.indices, shown.roster) { kept.roster[index].id = row.id }
+        return kept
+    }
+
     init(from info: SwarmDefInfo) {
         self.name = info.name
         self.worktreeCount = info.worktreeCount
@@ -144,7 +152,7 @@ struct SwarmDefinition: Identifiable, Equatable {
 }
 
 struct SwarmRosterItem: Identifiable, Equatable {
-    let id = UUID()
+    fileprivate(set) var id = UUID()
     var agentDef: String
     var role: String
     var quantity: Int

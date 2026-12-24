@@ -49,6 +49,8 @@ final class SkillsState {
     let host: any ProjectHost
     /// By `sessionKey`, then by path.
     private var editors: [String: [String: EditorState]] = [:]
+    /// Skills the daemon no longer lists, kept while they have unsaved edits.
+    @ObservationIgnored private var gone: Set<SkillInfo.ID> = []
     @ObservationIgnored private var watcher: (any HostDirectoryWatcher)?
     /// The latest load: an older reply must not replace what a later one listed.
     @ObservationIgnored private var loadGeneration = 0
@@ -139,6 +141,20 @@ final class SkillsState {
         editors[Self.sessionKey(skill)]?.values.contains(where: \.hasUnsavedChanges) == true
     }
 
+    /// The skill's files beside its `SKILL.md`, with any that went while it had unsaved edits.
+    func otherFiles(of skill: SkillInfo) -> [String] {
+        let listed = files[skill.id] ?? []
+        let unsaved = (editors[Self.sessionKey(skill)] ?? [:])
+            .filter { path, editor in path != skill.path && editor.hasUnsavedChanges }
+            .map { Self.relativePath($0.key, in: skill) }.filter { !listed.contains($0) }
+        guard !unsaved.isEmpty else { return listed }
+        return (listed + unsaved).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private func close(_ skill: SkillInfo) {
+        editors.removeValue(forKey: Self.sessionKey(skill))?.values.forEach { $0.stopWatching() }
+    }
+
     /// Opens a file of the skill, read-only in PurePoint's own.
     @discardableResult
     func open(_ skill: SkillInfo, path: String) -> EditorState {
@@ -205,7 +221,9 @@ final class SkillsState {
                     loadedConflicts.append(conflict)
                 }
             } catch {
-                loaded += skills.filter { root == nil ? $0.scope != .project : $0.projectRoot == root }
+                loaded += skills.filter {
+                    !gone.contains($0.id) && (root == nil ? $0.scope != .project : $0.projectRoot == root)
+                }
                 loadedConflicts += conflicts.filter { $0.projectRoot == root }
                 // A project the daemon has not opened yet lists nothing of its own.
                 let isRefusal = (error as? AgentControlFailure)?.code == Self.refusal
@@ -245,9 +263,12 @@ final class SkillsState {
     }
 
     private func apply(skills loaded: [SkillInfo], conflicts loadedConflicts: [SkillConflict]) {
-        skills = loaded
+        let listed = Set(loaded.map(\.id))
+        let kept = skills.filter { !listed.contains($0.id) && hasUnsavedEdits($0) }
+        gone = Set(kept.map(\.id))
+        skills = loaded + kept
         conflicts = loadedConflicts
-        let keys = Set(loaded.map(Self.sessionKey))
+        let keys = Set(skills.map(Self.sessionKey))
         for (key, opened) in editors where !keys.contains(key) {
             for editor in opened.values { editor.stopWatching() }
             editors[key] = nil
@@ -277,8 +298,15 @@ final class SkillsState {
             projectRoots: projectRoots)
     }
 
+    /// Its unsaved edits go with it.
     func delete(_ skill: SkillInfo, projectRoots: [String]) async {
-        await perform(.skillDelete(name: skill.name, projectRoot: skill.projectRoot), projectRoots: projectRoots)
+        guard !gone.contains(skill.id) else {
+            close(skill)
+            return await load(projectRoots: projectRoots)
+        }
+        await perform(
+            .skillDelete(name: skill.name, projectRoot: skill.projectRoot), projectRoots: projectRoots,
+            done: { self.close(skill) })
     }
 
     /// Bring in skills from a folder: one skill's, or a folder of them.
@@ -293,7 +321,9 @@ final class SkillsState {
 
     /// Send one change, then reload. Answers the skill it made, if it made one.
     @discardableResult
-    private func perform(_ request: DaemonRequest, projectRoots: [String]) async -> SkillInfo? {
+    private func perform(
+        _ request: DaemonRequest, projectRoots: [String], done: () -> Void = {}
+    ) async -> SkillInfo? {
         (error, hasLoadError) = (nil, false)
         var made: SkillInfo?
         do {
@@ -307,6 +337,7 @@ final class SkillsState {
             case let response:
                 throw Self.failure(response)
             }
+            done()
         } catch {
             self.error = error.localizedDescription
         }

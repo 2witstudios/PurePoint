@@ -203,6 +203,82 @@ struct LibraryStateTests {
         #expect(library.section(.presets).error == "Could not load trigger presets: not now")
     }
 
+    /// Its project closed, or someone else deleted it.
+    @Test func givenUnsavedEditsShouldKeepAnItemThatLeavesTheListUntilTheyAreSaved() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "Tidy it.")
+        daemon.prompt("other", root: "/p/app", body: "Other")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(tidy, in: library)
+        draft.editor?.updateContent(content: "Mine")
+        daemon.put("template", "tidy", root: "/p/app", nil)
+        daemon.put("template", "other", root: "/p/app", nil)
+        await library.load(projectRoots: roots)
+        #expect(library.section(.prompts).rows.map(\.title) == ["tidy"], "only the one with edits stays")
+        #expect(library.selection == tidy && library.hasUnsavedEdits(tidy))
+        #expect(library.drafts[tidy] === draft && draft.editor?.currentFile?.content == "Mine")
+
+        await draft.save()
+        #expect(draft.editor?.saveConflict == true, "it is gone, so a save asks first")
+        #expect(daemon.fields("template", "tidy", root: "/p/app") == nil)
+        await draft.save(overwriting: true)
+        await library.load(projectRoots: roots)
+        #expect(daemon.fields("template", "tidy", root: "/p/app")?["body"] as? String == "Mine")
+        #expect(library.section(.prompts).rows.map(\.title) == ["tidy"] && !library.hasUnsavedEdits(tidy))
+    }
+
+    @Test func givenAGoneItemWithUnsavedEditsDeleteShouldDropThem() async throws {
+        daemon.swarm("team", root: "/p/app")
+        let id = LibraryItemID.swarm("/p/app:team")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(id, in: library)
+        guard case .swarm(var def) = draft.item else { return }
+        def.worktreeCount = 5
+        draft.item = .swarm(def)
+        await library.load(projectRoots: [])
+        #expect(library.section(.swarms).rows.map(\.id) == [id], "its project closed")
+        try await library.delete(id, projectRoots: [])
+        #expect(library.section(.swarms).rows.isEmpty && library.drafts[id] == nil)
+        #expect(daemon.requests("delete_swarm_def").isEmpty, "the list no longer has it to delete")
+    }
+
+    // MARK: - Rows being typed in
+
+    /// SwiftUI drops the focus of a field whose row gets another identity.
+    @Test func givenASwarmChangedElsewhereShouldKeepItsRows() async throws {
+        let entry = { (agent: String, role: String) -> [String: Any] in
+            ["agent_def": agent, "role": role, "quantity": 1]
+        }
+        daemon.swarm("team", root: "/p/app", roster: [entry("a", ""), entry("b", "")])
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(.swarm("/p/app:team"), in: library)
+        guard case .swarm(let before) = draft.item else { return }
+        daemon.swarm("team", root: "/p/app", roster: [entry("a", ""), entry("b", "tests"), entry("c", "")])
+        await library.load(projectRoots: roots)
+        guard case .swarm(let after) = draft.item else { return }
+        #expect(after.roster.map(\.role) == ["", "tests", ""])
+        #expect(after.roster.prefix(2).map(\.id) == before.roster.map(\.id))
+        #expect(Set(after.roster.map(\.id)).count == 3)
+    }
+
+    @Test func givenASavedPresetShouldKeepItsRowsAndHaveNothingUnsaved() async throws {
+        let library = library()
+        await library.load(projectRoots: roots)
+        let item = try #require(LibraryState.new(.presets, name: "ship", reach: .init(root: "/p/app")))
+        try await library.create(item, projectRoots: roots)
+        let draft = try await open(item.id, in: library)
+        let rows = try #require(draft.preset?.items.map(\.id))
+        draft.preset?.description = " Tidy up "
+        #expect(draft.isDirty)
+        await draft.save()
+        #expect(draft.error == nil)
+        #expect(!draft.isDirty, "a save trims what was typed")
+        #expect(draft.preset?.description == "Tidy up")
+        #expect(draft.preset?.items.map(\.id) == rows)
+    }
+
     // MARK: - An agent's prompt
 
     @Test func givenASavedPromptShouldShowItReadOnlyInPlaceOfTheAgentsOwn() async throws {
@@ -280,6 +356,41 @@ struct LibraryStateTests {
         let own = try #require(LibraryState.new(.prompts, name: "tidy", reach: .init(root: "/p/app")))
         try await library.create(own, projectRoots: roots)
         #expect(library.selection == tidy)
+    }
+
+    /// For every kind, whoever the new one is for: another app's item of that name stays as it is.
+    @Test(arguments: [LibraryKind.prompts, .agents, .swarms, .presets], [false, true])
+    func givenANameThatDiffersOnlyInCaseShouldNotReplaceThatItem(kind: LibraryKind, isGlobal: Bool) async throws {
+        let library = library()
+        await library.load(projectRoots: roots)
+        let reach = LibraryState.Reach(root: "/p/app", isGlobal: isGlobal)
+        let saved = try #require(LibraryState.new(kind, name: "review", reach: .init(root: "/p/app")))
+        try await self.library().create(saved, projectRoots: roots)
+        let saves = { self.daemon.saves }
+        #expect(saves() == 1)
+        let copy = try #require(LibraryState.new(kind, name: "Review", reach: reach))
+        await #expect(throws: (any Error).self, "made since the list loaded") {
+            try await library.create(copy, projectRoots: roots)
+        }
+        await library.load(projectRoots: roots)
+        #expect(library.isTaken("REVIEW", kind: kind, reach: reach))
+        await #expect(throws: (any Error).self) {
+            try await library.duplicate(saved.id, name: "Review", reach: reach, projectRoots: roots)
+        }
+        #expect(saves() == 1, "nothing was written")
+    }
+
+    @Test func givenAnotherProjectThatCannotBeReadShouldStillCreateInThisOne() async throws {
+        let both = ["/p/app", "/p/other"]
+        daemon.refuse("list_templates", root: "/p/other", "not now")
+        let library = library()
+        await library.load(projectRoots: both)
+        let own = try #require(LibraryState.new(.prompts, name: "tidy", reach: .init(root: "/p/app")))
+        try await library.create(own, projectRoots: both)
+        #expect(library.selection == tidy)
+        // One for every project may share its name with none, so every list has to answer.
+        let shared = try #require(LibraryState.new(.prompts, name: "x", reach: .init(root: "/p/app", isGlobal: true)))
+        await #expect(throws: (any Error).self) { try await library.create(shared, projectRoots: both) }
     }
 
     @Test func aDuplicatesNameShouldBeFree() {

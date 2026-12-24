@@ -23,8 +23,13 @@ nonisolated final class LibraryDaemon: @unchecked Sendable {
         lock.withLock { received.filter { $0["type"] as? String == type } }
     }
 
-    /// Answers `type` with an error until `message` is nil.
-    func refuse(_ type: String, _ message: String?) { lock.withLock { refusals[type] = message } }
+    /// How many items were saved, of any kind.
+    var saves: Int { lock.withLock { received.count { ($0["type"] as? String)?.hasPrefix("save_") == true } } }
+
+    /// Answers `type` with an error until `message` is nil, for one project when `root` names it.
+    func refuse(_ type: String, root: String? = nil, _ message: String?) {
+        lock.withLock { refusals[type + (root.map { " \($0)" } ?? "")] = message }
+    }
 
     /// Saves as another app would. Nil removes the item.
     func put(_ kind: String, _ name: String, root: String?, _ fields: [String: Any]?) {
@@ -64,7 +69,9 @@ nonisolated final class LibraryDaemon: @unchecked Sendable {
             received.append(request)
             let type = request["type"] as? String ?? ""
             let (root, name) = (request["project_root"] as? String ?? "", request["name"] as? String ?? "")
-            if let message = refusals[type] { return ["type": "error", "code": "REFUSED", "message": message] }
+            if let message = refusals["\(type) \(root)"] ?? refusals[type] {
+                return ["type": "error", "code": "REFUSED", "message": message]
+            }
             let owner = request["scope"] as? String == "global" ? nil : root
             for (kind, words) in Self.kinds {
                 let items = stored[kind] ?? [:]

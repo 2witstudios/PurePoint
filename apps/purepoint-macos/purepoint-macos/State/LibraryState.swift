@@ -47,7 +47,7 @@ final class LibraryState {
         await reconcile(kind)
     }
 
-    /// Drafts keep their edits while their item is listed. An item that is gone takes its draft with it.
+    /// Lets go of the drafts without edits, and of those whose item is gone. Edits keep theirs listed.
     private func reconcile(_ kind: LibraryKind) async {
         for (id, draft) in drafts where id.kind == kind && (item(id) == nil || (id != selection && !draft.isDirty)) {
             draft.close()
@@ -119,13 +119,34 @@ final class LibraryState {
 
     // MARK: - Items
 
-    func item(_ id: LibraryItemID) -> LibraryItem? {
+    /// An item, also one that went from the list while it had unsaved edits: it stays until they are
+    /// saved or it is deleted.
+    func item(_ id: LibraryItemID) -> LibraryItem? { listed(id) ?? drafts[id].flatMap { $0.isDirty ? $0.saved : nil } }
+
+    private func listed(_ id: LibraryItemID) -> LibraryItem? {
         switch id {
         case .skill, .skillFile: nil
         case .prompt(let id): definitions.prompts.first { $0.id == id }.map(LibraryItem.prompt)
         case .agent(let id): definitions.agents.first { $0.id == id }.map(LibraryItem.agent)
         case .swarm(let id): definitions.swarms.first { $0.id == id }.map(LibraryItem.swarm)
         case .preset(let id): triggers.presets.first { $0.id == id }.map(LibraryItem.preset)
+        }
+    }
+
+    /// A section's items by name, with those only their unsaved edits keep.
+    private func items(_ kind: LibraryKind) -> [LibraryItem] {
+        let listed: [LibraryItem] =
+            switch kind {
+            case .skills: []
+            case .prompts: definitions.prompts.map(LibraryItem.prompt)
+            case .agents: definitions.agents.map(LibraryItem.agent)
+            case .swarms: definitions.swarms.map(LibraryItem.swarm)
+            case .presets: triggers.presets.map(LibraryItem.preset)
+            }
+        let kept = drafts.filter { id, draft in id.kind == kind && self.listed(id) == nil && draft.isDirty }
+        guard !kept.isEmpty else { return listed }
+        return (listed + kept.values.map(\.saved)).sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
 
@@ -140,7 +161,7 @@ final class LibraryState {
     func skillFile(_ id: LibraryItemID) -> (skill: SkillInfo, path: String)? {
         guard let skill = skill(id) else { return nil }
         guard case .skillFile(_, let path) = id else { return (skill, skill.path) }
-        return skills.files[skill.id]?.contains(path) == true ? (skill, "\(skill.dir)/\(path)") : nil
+        return skills.otherFiles(of: skill).contains(path) ? (skill, "\(skill.dir)/\(path)") : nil
     }
 
     /// The selected skill, whose files are listed under it.
@@ -300,12 +321,12 @@ final class LibraryState {
             await reconcile(.skills)
             return
         }
-        guard let item = item(id) else { return }
-        switch item {
-        case .prompt(let prompt): try await definitions.delete(prompt)
-        case .agent(let def): try await definitions.delete(def)
-        case .swarm(let def): try await definitions.delete(def)
-        case .preset(let saved): try await triggers.delete(saved)
+        switch listed(id) {
+        case .prompt(let prompt)?: try await definitions.delete(prompt)
+        case .agent(let def)?: try await definitions.delete(def)
+        case .swarm(let def)?: try await definitions.delete(def)
+        case .preset(let saved)?: try await triggers.delete(saved)
+        case nil: break  // Only its unsaved edits are left.
         }
         // Dropped with its item, even when the list can't be read again.
         drafts[id]?.close()
@@ -359,49 +380,25 @@ final class LibraryState {
             section.error = skills.loadFailed ? skills.error : nil
             section.groups = !skills.hasLoaded ? [] : skills.groups.map(skillGroup)
             return section
-        case .prompts:
-            section.error = failure(kind, definitions.errors[.prompts])
-            section.groups = [
-                .init(
-                    id: kind.id,
-                    rows: definitions.prompts.map {
-                        .init(
-                            id: .prompt($0.id), title: $0.name, description: $0.description,
-                            note: $0.projectName ?? "Global")
-                    })
-            ]
-        case .agents:
-            section.error = failure(kind, definitions.errors[.agents])
-            section.groups = [
-                .init(
-                    id: kind.id,
-                    rows: definitions.agents.map {
-                        .init(id: .agent($0.id), title: $0.name, note: $0.projectName ?? "Global")
-                    })
-            ]
-        case .swarms:
-            section.error = failure(kind, definitions.errors[.swarms])
-            section.groups = [
-                .init(
-                    id: kind.id,
-                    rows: definitions.swarms.map {
-                        .init(id: .swarm($0.id), title: $0.name, note: $0.projectName ?? "Global")
-                    })
-            ]
-        case .presets:
-            section.error = failure(kind, triggers.error)
-            section.groups = [
-                .init(
-                    id: kind.id,
-                    rows: triggers.presets.map {
-                        .init(
-                            id: .preset($0.id), title: $0.preset.name, description: $0.preset.description,
-                            note: $0.projectName ?? "Global", isInvalid: $0.preset.error != nil)
-                    })
-            ]
+        case .prompts: section.error = failure(kind, definitions.errors[.prompts])
+        case .agents: section.error = failure(kind, definitions.errors[.agents])
+        case .swarms: section.error = failure(kind, definitions.errors[.swarms])
+        case .presets: section.error = failure(kind, triggers.error)
         }
-        section.groups.removeAll(where: \.rows.isEmpty)
+        let rows = items(kind).map(row)
+        section.groups = rows.isEmpty ? [] : [.init(id: kind.id, rows: rows)]
         return section
+    }
+
+    private func row(_ item: LibraryItem) -> LibraryRow {
+        var row = LibraryRow(id: item.id, title: item.name, note: item.projectName ?? "Global")
+        switch item {
+        case .prompt(let prompt): row.description = prompt.description
+        case .preset(let saved):
+            (row.description, row.isInvalid) = (saved.preset.description, saved.preset.error != nil)
+        case .agent, .swarm: break
+        }
+        return row
     }
 
     /// What a section says when its list can't be read. Skills words its own.
@@ -416,7 +413,7 @@ final class LibraryState {
                 note: skill.readOnly ? "built in" : "")
             guard openSkill?.id == skill.id else { return [row] }
             return [row]
-                + (skills.files[skill.id] ?? []).map { .init(id: .skillFile(skill.id, path: $0), title: $0) }
+                + skills.otherFiles(of: skill).map { .init(id: .skillFile(skill.id, path: $0), title: $0) }
         }
         switch group.kind {
         case .builtin: return .init(id: group.id, title: group.title, note: "updates with the app", rows: rows)

@@ -209,6 +209,47 @@ struct SkillsStateTests {
         #expect(!library.hasUnsavedEdits(.skill(review.id)))
     }
 
+    /// Someone else deleted the skill, or its project closed.
+    @Test func testASkillWithUnsavedEditsStaysListedOnceItIsGone() async throws {
+        let daemon = FakeSkillsDaemon()
+        daemon.user = ["aidd", "review"].map { Self.skillJSON($0, scope: "user", readOnly: false) }
+        let state = SkillsState(client: daemon.client)
+        await state.load(projectRoots: [])
+        let library = LibraryState(
+            definitions: DefinitionsState(client: daemon.client), triggers: TriggerSettingsState(client: daemon.client),
+            skills: state)
+        let aidd = try #require(state.skills.first { $0.name == "aidd" })
+        let path = "\(aidd.dir)/notes.md"
+        let editor = state.open(aidd, path: path)
+        editor.currentFile = EditorTab(
+            id: path, name: "notes.md", content: "edited", isDirty: true, lastModified: nil, isBinary: false,
+            language: .markdown)
+        let notes = LibraryItemID.skillFile(aidd.id, path: "notes.md")
+        library.select(notes)
+        daemon.user = []
+        await library.load(.skills, projectRoots: [])
+        #expect(state.skills.map(\.name).sorted() == ["aidd", "pu"], "the one without edits went")
+        #expect(library.selection == notes && library.hasUnsavedEdits(notes))
+        #expect(state.editor(for: aidd, path: path) === editor)
+
+        try await library.delete(.skill(aidd.id), projectRoots: [])
+        #expect(state.skills.map(\.name) == ["pu"] && state.editor(for: aidd, path: path) == nil)
+        #expect(!daemon.requests.contains { $0.hasPrefix("skill_delete") }, "the daemon no longer has it")
+    }
+
+    @Test func testDeletingASkillDropsItsUnsavedEdits() async throws {
+        let daemon = FakeSkillsDaemon()
+        daemon.user = [Self.skillJSON("aidd", scope: "user", readOnly: false)]
+        let state = SkillsState(client: daemon.client)
+        await state.load(projectRoots: [])
+        let aidd = try #require(state.skills.first { $0.name == "aidd" })
+        state.open(aidd, path: aidd.path).currentFile = EditorTab(
+            id: aidd.path, name: "SKILL.md", content: "edited", isDirty: true, lastModified: nil, isBinary: false,
+            language: .markdown)
+        await state.delete(aidd, projectRoots: [])
+        #expect(state.skills.map(\.name) == ["pu"])
+    }
+
     @Test func testFirstRunCardWaitsForALoadThatFindsNone() async {
         let daemon = FakeSkillsDaemon()
         let state = SkillsState(client: daemon.client)

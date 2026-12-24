@@ -156,8 +156,7 @@ final class DefinitionSession: Identifiable {
 
     private var hasEditedFields: Bool {
         guard let preset, case .preset(let saved) = saved else { return item != saved }
-        let before = TriggerPresetEditor(saved.preset)
-        return preset.description != before.description || preset.items.map(\.editor) != before.items.map(\.editor)
+        return !preset.hasSameValues(as: TriggerPresetEditor(saved.preset))
     }
 
     /// Its text can be changed here: always a prompt's, and an agent's unless it runs a saved prompt.
@@ -240,8 +239,20 @@ final class DefinitionSession: Identifiable {
             item.text = fresh.text
             return
         }
-        item = fresh
-        if case .preset(let saved) = fresh { preset = TriggerPresetEditor(saved.preset) }
+        show(fresh)
+    }
+
+    /// Shows what is saved in place of the fields. Rows keep their identity, and with it the field being
+    /// typed in its focus.
+    private func show(_ stored: LibraryItem) {
+        if case (.swarm(let def), .swarm(let shown)) = (stored, item) {
+            item = .swarm(def.keepingRows(of: shown))
+        } else {
+            item = stored
+        }
+        if case .preset(let saved) = stored, let shown = preset {
+            preset = TriggerPresetEditor(saved.preset).keepingRows(of: shown)
+        }
     }
 
     /// Drops the edits and shows what is saved.
@@ -293,7 +304,7 @@ final class DefinitionSession: Identifiable {
         isSaving = true
         defer { isSaving = false }
         if let expected, try await store.read()?.stamp ?? 0 != expected { throw HostError.conflict(saved.name) }
-        let edited = item
+        let (edited, editedPreset) = (item, preset)
         var next = item
         if let text { next.text = text }
         if let preset, case .preset(var saved) = next {
@@ -307,9 +318,8 @@ final class DefinitionSession: Identifiable {
         let stored = try await store.read() ?? next
         saved = stored
         // What was edited while it was being saved is still unsaved.
-        if item == edited {
-            // Equal values keep a roster's rows, and with them the field being typed in.
-            if item != stored { item = stored }
+        if item == edited, preset.map({ now in editedPreset.map(now.hasSameValues) ?? false }) ?? true {
+            show(stored)
         } else {
             item.text = stored.text
         }

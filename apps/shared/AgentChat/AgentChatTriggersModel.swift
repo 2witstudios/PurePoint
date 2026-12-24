@@ -370,7 +370,7 @@ nonisolated extension TriggerSpec {
 /// A preset being written in Settings: its triggers in the order they run.
 nonisolated struct TriggerPresetEditor: Sendable {
     struct Item: Identifiable, Sendable {
-        let id = UUID()
+        fileprivate(set) var id = UUID()
         var editor: TriggerEditor
     }
 
@@ -389,6 +389,19 @@ nonisolated struct TriggerPresetEditor: Sendable {
         description = preset.description
         scope = preset.scope
         items = preset.triggers.map { Item(editor: TriggerEditor($0)) }
+    }
+
+    /// The same preset with the rows of `shown` in their places, so a field being typed in stays the
+    /// same field when what is saved is read again.
+    func keepingRows(of shown: TriggerPresetEditor) -> TriggerPresetEditor {
+        var kept = self
+        for (index, row) in zip(items.indices, shown.items) { kept.items[index].id = row.id }
+        return kept
+    }
+
+    /// Whether both say the same.
+    func hasSameValues(as other: TriggerPresetEditor) -> Bool {
+        description == other.description && items.map(\.editor) == other.items.map(\.editor)
     }
 
     mutating func add(_ event: TriggerEvent) { items.append(Item(editor: TriggerEditor(event: event))) }

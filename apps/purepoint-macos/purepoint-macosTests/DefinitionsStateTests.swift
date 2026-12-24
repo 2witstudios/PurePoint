@@ -48,16 +48,16 @@ struct DefinitionsStateTests {
         #expect(DefinitionsState.launch(prompt) == .init(agent: "claude", prompt: "Go"))
     }
 
-    @Test func aSwarmStartedOnlyInPartShouldSayWhatFailed() {
+    @Test func aSwarmStartedOnlyInPartShouldSayWhatFailedAndWhichStarted() {
         let answer = DaemonClient.parse(
             Data(
-                #"{"type":"run_swarm_partial","spawned_agents":["ag-1"],"error_code":"SPAWN","error_message":"no claude"}"#
+                #"{"type":"run_swarm_partial","spawned_agents":["ag-1","ag-2"],"error_code":"SPAWN","error_message":"no claude"}"#
                     .utf8))
         guard case .error(let code, let message, _) = answer else {
             Issue.record("expected an error, got \(answer)")
             return
         }
         #expect(code == "SPAWN")
-        #expect(message.contains("no claude"))
+        #expect(message == "no claude. Started ag-1, ag-2")
     }
 }
