@@ -297,11 +297,10 @@ impl Engine {
         };
         let mut file = WatchFile::load(root).await;
         let before = serde_json::to_value(&file).ok();
-        for (worktree, branch, chats) in self.to_look(&manifest, &mut file, turns).await {
-            self.look(
-                root, &worktree, &branch, &chats, scheduler, runner, &mut file,
-            )
-            .await;
+        for look in to_look(&manifest, &file, turns).await {
+            if self.look(root, &look, scheduler, runner, &mut file).await {
+                file.looked.extend(look.turns);
+            }
         }
         self.close_answered_offers(root, &manifest).await;
         let Ok(manifest) = self.read_manifest_async(root).await else {
@@ -323,66 +322,33 @@ impl Engine {
         }
     }
 
-    /// The worktrees to look in now: a chat there with no open pull request
-    /// of its branch ended a turn not looked at yet.
-    async fn to_look(
-        &self,
-        manifest: &Manifest,
-        file: &mut WatchFile,
-        turns: &impl Turns,
-    ) -> Vec<(String, String, Vec<String>)> {
-        let mut looks = Vec::new();
-        for wt in manifest.worktrees.values() {
-            let unlinked: Vec<&AgentEntry> = wt
-                .agents
-                .values()
-                .filter(|agent| agent.mode.is_chat() && !linked(agent, &wt.branch))
-                .collect();
-            let mut fresh = false;
-            for agent in &unlinked {
-                let Some(turn) = turns.ended(&agent.id).await else {
-                    continue;
-                };
-                if file.looked.get(&agent.id) != Some(&turn) {
-                    file.looked.insert(agent.id.clone(), turn);
-                    fresh = true;
-                }
-            }
-            if fresh {
-                let ids = unlinked.iter().map(|agent| agent.id.clone()).collect();
-                looks.push((wt.path.clone(), wt.branch.clone(), ids));
-            }
-        }
-        looks
-    }
-
-    /// Find the branch's open pull request and link it to `chats`.
-    #[allow(clippy::too_many_arguments)]
+    /// Find the branch's open pull request and link it to the chats. Whether
+    /// the look counts: one that failed or was rate limited is tried again on
+    /// the next tick; gh missing or signed out waits for another turn.
     async fn look(
         &self,
         root: &str,
-        worktree: &str,
-        branch: &str,
-        chats: &[String],
+        look: &Look,
         scheduler: &mut Scheduler,
         runner: &impl Runner,
         file: &mut WatchFile,
-    ) {
-        let found = match gh::find(runner, Path::new(worktree), branch).await {
+    ) -> bool {
+        let found = match gh::find(runner, Path::new(&look.worktree), &look.branch).await {
             Ok(Some(found)) => found,
-            Ok(None) => return,
+            Ok(None) | Err(GhError::Missing | GhError::SignedOut) => return true,
             Err(error) => {
-                tracing::debug!(worktree, ?error, "no pull request look");
-                return;
+                tracing::debug!(worktree = look.worktree, ?error, "pull request look failed");
+                return false;
             }
         };
         let key = watch_key(&found.pr);
         if let Some(kept) = scheduler.link(&found.pr, file.watches.remove(&key)) {
             file.watches.insert(key, kept);
         }
-        for id in chats {
-            self.link_chat(root, id, branch, &found).await;
+        for id in &look.chats {
+            self.link_chat(root, id, &look.branch, &found).await;
         }
+        true
     }
 
     async fn link_chat(&self, root: &str, agent_id: &str, branch: &str, found: &Found) {
@@ -465,6 +431,46 @@ impl Engine {
             tracing::warn!(agent = agent_id, %error, "pull request link could not be saved");
         }
     }
+}
+
+/// A worktree to look in.
+struct Look {
+    worktree: String,
+    branch: String,
+    /// Its chats without an open pull request of the branch.
+    chats: Vec<String>,
+    /// The ended turns not looked at yet, recorded once the look counts.
+    turns: Vec<(String, String)>,
+}
+
+/// The worktrees to look in now: a chat there with no open pull request of
+/// its branch ended a turn not looked at yet.
+async fn to_look(manifest: &Manifest, file: &WatchFile, turns: &impl Turns) -> Vec<Look> {
+    let mut looks = Vec::new();
+    for wt in manifest.worktrees.values() {
+        let mut look = Look {
+            worktree: wt.path.clone(),
+            branch: wt.branch.clone(),
+            chats: Vec::new(),
+            turns: Vec::new(),
+        };
+        for agent in wt.agents.values() {
+            if !agent.mode.is_chat() || linked(agent, &wt.branch) {
+                continue;
+            }
+            look.chats.push(agent.id.clone());
+            let Some(turn) = turns.ended(&agent.id).await else {
+                continue;
+            };
+            if file.looked.get(&agent.id) != Some(&turn) {
+                look.turns.push((agent.id.clone(), turn));
+            }
+        }
+        if !look.turns.is_empty() {
+            looks.push(look);
+        }
+    }
+    looks
 }
 
 /// The owner's allowed review bots, from `~/.pu/agent-settings.yaml`.

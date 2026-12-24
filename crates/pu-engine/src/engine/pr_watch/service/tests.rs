@@ -12,6 +12,7 @@ use tempfile::TempDir;
 /// says. Counts finds and reads; nothing reaches GitHub.
 struct FakeGh {
     pull: Mutex<io::Result<Output>>,
+    find: Mutex<Option<io::Result<Output>>>,
     finds: Mutex<u32>,
     reads: Mutex<u32>,
 }
@@ -43,9 +44,15 @@ impl FakeGh {
     fn new(pull: Value) -> Self {
         Self {
             pull: Mutex::new(answer(pull)),
+            find: Mutex::new(None),
             finds: Mutex::new(0),
             reads: Mutex::new(0),
         }
+    }
+
+    /// Answer the next finds with `output` instead of the pull request.
+    fn fail_finds(&self, output: Option<io::Result<Output>>) {
+        *self.find.lock().unwrap() = output;
     }
 
     fn answer(&self, pull: io::Result<Output>) {
@@ -68,6 +75,9 @@ impl Runner for FakeGh {
             _ if args[0] == "repo" => answer(json!({"nameWithOwner": "o/r"})),
             _ if has("head=") => {
                 *self.finds.lock().unwrap() += 1;
+                if let Some(output) = &*self.find.lock().unwrap() {
+                    return copy(output);
+                }
                 let nodes = if has("head=feature") {
                     json!([{"number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix it",
                             "headRepository": {"nameWithOwner": "o/r"}}])
@@ -444,4 +454,45 @@ async fn given_a_suspended_chat_should_not_be_read_for() {
     .unwrap();
     p.round().await;
     assert_eq!(p.gh.counts(), (1, 0), "linked, but nobody wants reads");
+}
+
+fn failed(stderr: &str) -> io::Result<Output> {
+    Ok(Output {
+        code: Some(1),
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+    })
+}
+
+#[tokio::test]
+async fn given_a_look_that_fails_should_look_again_on_the_next_tick() {
+    let mut p = Project::new().await;
+    p.turns.end("a", "turn-1");
+    for flaky in [
+        failed("HTTP 502: Bad Gateway"),
+        failed("HTTP 403: API rate limit exceeded"),
+    ] {
+        p.gh.fail_finds(Some(flaky));
+        p.round().await;
+    }
+    assert_eq!(p.list("a").await.pull_request, None);
+    p.gh.fail_finds(None);
+    p.round().await;
+    assert_eq!(p.gh.counts().0, 3);
+    assert!(p.list("a").await.offer_pr_events, "the offer isn't lost");
+}
+
+#[tokio::test]
+async fn given_gh_signed_out_when_looking_should_wait_for_another_turn() {
+    let mut p = Project::new().await;
+    p.turns.end("a", "turn-1");
+    p.gh.fail_finds(Some(signed_out()));
+    p.round().await;
+    p.gh.fail_finds(None);
+    p.round().await;
+    assert_eq!(p.gh.counts().0, 1);
+    p.turns.end("a", "turn-2");
+    p.round().await;
+    assert_eq!(p.gh.counts().0, 2);
+    assert!(p.list("a").await.pull_request.is_some());
 }
