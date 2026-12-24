@@ -1896,6 +1896,20 @@ impl ChatSession {
             })
     }
 
+    /// The model of the session open in the agent's process, or `None` while
+    /// none is: a saved session's ID says nothing about this process.
+    pub(crate) async fn open_model(&self) -> Option<Option<String>> {
+        let inner = self.inner.lock().await;
+        let process = inner.process.as_ref()?;
+        // One that only lists sessions is ready without opening any.
+        if process.start == Start::List || !*process.initialized.borrow() {
+            return None;
+        }
+        let snapshot = inner.conversation.snapshot();
+        snapshot.thread.native_session_id.as_ref()?;
+        Some(snapshot.session.current_model.clone())
+    }
+
     /// Hand a queued message to the agent now (CONV-028): into the running
     /// turn where the agent takes it, as the next turn where there is none.
     pub async fn steer(self: &Arc<Self>, queued_id: &str) -> Result<(), ChatError> {
@@ -4139,7 +4153,7 @@ impl ChatSession {
                     if let Event::SessionInfo { session } = &event
                         && let Some(title) = &session.title
                     {
-                        self.hint_name(crate::naming::Hint::Title(title.clone()));
+                        self.hint_name(crate::naming::Hint::SessionTitle(title.clone()));
                     }
                     ended |= matches!(event, Event::TurnEnded { .. });
                     for delivery in Self::correlate_delivery(inner, &event) {
@@ -4384,7 +4398,7 @@ impl ChatSession {
                             self.discard_empty_session(&mut inner, generation)
                         };
                         if let Some(id) = discard {
-                            wait_for_delete(&mut stdout, &mut line, id).await;
+                            wait_for_delete(&mut stdout, &mut line, id, EMPTY_SESSION_DELETE_TIMEOUT).await;
                         }
                     }
                     break;
@@ -4453,7 +4467,7 @@ impl ChatSession {
                         // being written to this one as it dies.
                         let discard = self.discard_empty_session(&mut inner, generation);
                         if let Some(id) = discard
-                            && wait_for_delete(&mut stdout, &mut line, id).await
+                            && wait_for_delete(&mut stdout, &mut line, id, EMPTY_SESSION_DELETE_TIMEOUT).await
                         {
                             let mut thread = inner.conversation.snapshot().thread.clone();
                             thread.native_session_id = None;
@@ -4655,8 +4669,9 @@ pub(crate) async fn wait_for_delete(
     stdout: &mut BufReader<AgentStdout>,
     line: &mut IncomingLine,
     id: serde_json::Value,
+    within: Duration,
 ) -> bool {
-    tokio::time::timeout(EMPTY_SESSION_DELETE_TIMEOUT, async {
+    tokio::time::timeout(within, async {
         while read_line(stdout, line).await {
             if let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&line.bytes)
                 && frame["id"] == id

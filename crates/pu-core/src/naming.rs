@@ -101,6 +101,22 @@ pub fn title(title: &str) -> Option<String> {
     shorten(line.strip_suffix('.').unwrap_or(&line))
 }
 
+/// Whether `title` only repeats how `message` opens: what some agents call a
+/// session until it has a title, if they ever give it one.
+pub fn repeats(title: &str, message: &str) -> bool {
+    /// Nobody cuts a message shorter than this inside a word without a mark.
+    const SHORTEST_CUT: usize = 20;
+    let plain = |text: &str| {
+        let text = text.trim().trim_end_matches(['…', '.']).to_lowercase();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let marked = title.trim().ends_with(['…', '.']);
+    let title = plain(title);
+    plain(message).strip_prefix(&title).is_some_and(|rest| {
+        marked || !rest.starts_with(char::is_alphanumeric) || title.chars().count() >= SHORTEST_CUT
+    })
+}
+
 /// What an agent asked for a title replied, as a name. `None` when it
 /// answered or failed instead.
 pub fn reply_title(reply: &str) -> Option<String> {
@@ -207,6 +223,32 @@ impl AgentEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_title_that_repeats_the_message_should_say_so() {
+        for (title, message, expected) in [
+            ("Fix the login", "Fix the login", true),
+            (
+                "Fix the login page and…",
+                "Fix the login\npage and the logout",
+                true,
+            ),
+            ("fix the login...", "Fix the login page", true),
+            ("hey", "hey", true),
+            ("Login redirect loop", "Fix the login", false),
+            ("Fix the login redirect loop", "Fix the login", false),
+            // Cut short with nothing to say so, as Kimi does.
+            (
+                "Fix the login page and the log",
+                "Fix the login page and the logout",
+                true,
+            ),
+            ("Go", "Google OAuth login is broken", false),
+            ("Go", "Go: the build is broken", true),
+        ] {
+            assert_eq!(repeats(title, message), expected, "{title:?} {message:?}");
+        }
+    }
 
     #[test]
     fn given_an_agent_type_should_say_what_people_call_it() {

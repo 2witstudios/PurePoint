@@ -116,7 +116,9 @@ impl Fixture {
 
     async fn becomes(&self, agent_id: &str, name: &str, naming: Option<Naming>) {
         let wanted = (name.to_owned(), naming);
-        for _ in 0..500 {
+        // Every test here shares the title sessions that may run at once, and
+        // one test keeps its own for as long as a title may take.
+        for _ in 0..4_500 {
             if self.named(agent_id) == wanted {
                 return;
             }
@@ -453,6 +455,222 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+/// Kimi, Copilot and Vibe call a session by its first message until it has a
+/// title, or for good.
+#[tokio::test]
+async fn given_a_session_called_by_its_message_should_still_take_a_title() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let echo = r#"echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_known","update":{"sessionUpdate":"session_info_update","title":"Fix the login"}}}'; text=ok"#;
+    let script = KNOWN_ACP.replace("*) text=ok ;;", &format!("*) {echo} ;;"));
+    assert!(script.contains(echo));
+    for agent in ["kimi", "copilot"] {
+        let f = Fixture::new().await;
+        let program = f._tmp.path().join(agent);
+        std::fs::write(&program, &script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            Path::new(&f.root).join(".pu/config.yaml"),
+            format!(
+                "agents:\n  {agent}:\n    name: {agent}\n    command: {}\n    mode: chat\n",
+                program.display()
+            ),
+        )
+        .unwrap();
+
+        let id = f
+            .spawn(json!({"agent": agent, "prompt": "Fix the login"}))
+            .await;
+
+        f.becomes(&id, "Login redirect loop", None).await;
+        f.engine.stop_all_chats(Duration::from_secs(5)).await;
+    }
+}
+
+/// Vibe's own title comes after the message it first calls the session by.
+#[tokio::test]
+async fn given_an_echoed_title_then_a_real_one_should_take_the_real_one() {
+    let f = Fixture::new().await;
+    let real = r#"echo '{"jsonrpc":"2.0","method":"session/update""#;
+    let echo = r#"echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_titles","update":{"sessionUpdate":"session_info_update","title":"This one is titled"}}}'"#;
+    let script = TITLING.replacen(real, &format!("{echo}\n        {real}"), 1);
+    assert!(script.contains(echo));
+    std::fs::write(f._tmp.path().join("agent.sh"), script).unwrap();
+
+    let id = f.spawn(json!({"prompt": "This one is titled"})).await;
+
+    f.becomes(&id, "Login redirect loop", None).await;
+    f.engine.stop_all_chats(Duration::from_secs(5)).await;
+}
+
+/// Claude is asked for one title, and may answer with how the message opens.
+/// No better one follows, so it is the name.
+#[tokio::test]
+async fn given_claude_titles_a_chat_by_how_its_message_opens_should_take_it() {
+    let f = Fixture::new().await;
+    let script = r#"
+case "$*" in *--help*) echo stream-json; exit ;; esac
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"generate_session_title"'*) reply='{"title":"Fix the login page"}' ;;
+    *'"control_request"'*) reply='{}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"ses_claude"}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"ses_claude"}'
+      continue ;;
+    *) continue ;;
+  esac
+  echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":$reply}}"
+done
+"#;
+    let agent = f._tmp.path().join("agent.sh");
+    std::fs::write(&agent, script).unwrap();
+    std::fs::write(
+        Path::new(&f.root).join(".pu/config.yaml"),
+        format!(
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: claude\n    mode: chat\n",
+            agent.display()
+        ),
+    )
+    .unwrap();
+
+    let message = "Fix the login page and also check why the logout hangs";
+    let id = f.spawn(json!({"prompt": message})).await;
+    f.settle(&id).await;
+    let chat = f.engine.chat(&id).await.unwrap();
+    for _ in 0..500 {
+        if chat.snapshot().await.session.title.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        chat.snapshot().await.session.title.as_deref(),
+        Some("Fix the login page")
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    assert_eq!(f.named(&id), ("Fix the login page".into(), None));
+    f.engine.stop_all_chats(Duration::from_secs(5)).await;
+}
+
+/// An agent that asks for a sign-in, and notes each folder it is started in.
+fn signed_out(log: &Path) -> String {
+    format!(
+        r#"pwd >> "{}"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{\"loadSession\":true}}}}}}" ;;
+    *) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32000,\"message\":\"Authentication required\"}}}}" ;;
+  esac
+done
+"#,
+        log.display()
+    )
+}
+
+/// Signing in may open a browser. The chat says why; a hidden session cannot.
+#[tokio::test]
+async fn given_a_signed_out_agent_should_start_no_title_session() {
+    let f = Fixture::new().await;
+    let log = f._tmp.path().join("folders");
+    std::fs::write(f._tmp.path().join("agent.sh"), signed_out(&log)).unwrap();
+
+    let id = f.spawn(json!({"prompt": "Fix the login"})).await;
+    f.settle(&id).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    assert_eq!(f.named(&id), ("Fix the login".into(), Some(Naming::Draft)));
+    let folders = std::fs::read_to_string(log).unwrap();
+    assert!(!folders.is_empty());
+    assert!(!folders.contains("pu-title-"), "{folders}");
+}
+
+/// The session it had before a restart does not say it can open one now.
+#[tokio::test]
+async fn given_an_agent_signed_out_since_a_restart_should_start_no_title_session() {
+    let f = Fixture::new().await;
+    // A greeting asks for no title, so none is under way at the restart.
+    let id = f.spawn(json!({"prompt": "hey"})).await;
+    f.settle(&id).await;
+    f.engine.stop_all_chats(Duration::from_secs(5)).await;
+    let log = f._tmp.path().join("folders");
+    std::fs::write(f._tmp.path().join("agent.sh"), signed_out(&log)).unwrap();
+
+    let next = Engine::new();
+    next.handle_request(Request::Init {
+        project_root: f.root.clone(),
+    })
+    .await;
+    let chat = next.chat(&id).await.unwrap();
+    assert!(chat.snapshot().await.thread.native_session_id.is_some());
+    let _ = chat.send("Fix the login").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    assert_eq!(f.named(&id), ("Fix the login".into(), Some(Naming::Draft)));
+    let folders = std::fs::read_to_string(log).unwrap();
+    assert!(!folders.is_empty());
+    assert!(!folders.contains("pu-title-"), "{folders}");
+    next.stop_all_chats(Duration::from_secs(5)).await;
+}
+
+/// It asks before no tool, and lists every session it had. The daemon's own
+/// launch of it says less about which agent it is than one the kit adds.
+#[tokio::test]
+async fn given_opencode_should_title_without_tools_and_forget_the_session() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new().await;
+    let program = f._tmp.path().join("opencode");
+    let log = f._tmp.path().join("runs");
+    let script = KNOWN_ACP.replacen(
+        "while",
+        &format!(
+            "echo \"$(pwd) $OPENCODE_PERMISSION $*\" >> \"{}\"\nwhile",
+            log.display()
+        ),
+        1,
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        Path::new(&f.root).join(".pu/config.yaml"),
+        format!(
+            "agents:\n  opencode:\n    name: opencode\n    command: {}\n    mode: chat\n",
+            program.display()
+        ),
+    )
+    .unwrap();
+
+    let id = f
+        .spawn(json!({"agent": "opencode", "prompt": "Fix the login"}))
+        .await;
+    f.becomes(&id, "Login redirect loop", None).await;
+
+    let mut titled = Vec::new();
+    for _ in 0..500 {
+        let runs = std::fs::read_to_string(&log).unwrap();
+        titled = runs
+            .lines()
+            .filter(|run| run.contains("pu-title-"))
+            .map(str::to_owned)
+            .collect();
+        if titled.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(titled.len(), 2, "{titled:?}");
+    assert!(titled[0].contains(r#" {"*":"deny"} acp"#), "{titled:?}");
+    assert!(
+        titled[1].ends_with("session delete ses_known"),
+        "{titled:?}"
+    );
+    f.engine.stop_all_chats(Duration::from_secs(5)).await;
+}
 
 /// Every agent the kit knows, so that one added there cannot be left out: a
 /// new driver does not compile here, and a new agent has to pass.
