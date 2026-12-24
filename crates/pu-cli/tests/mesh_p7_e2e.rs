@@ -439,14 +439,9 @@ async fn given_machine_and_its_project_root_should_spawn_there() {
         "{branch:?}"
     );
 
-    // Its template, read on alpha, needs the grant that names it.
+    // Its template, read on alpha: full use covers it, with no grant that
+    // names `get_template`.
     let template = spawn(&["--template", "there", "--root"]);
-    let refused = b.pu(&args(&template)).await;
-    assert!(
-        !refused.ok && refused.stderr.contains("not_granted"),
-        "{refused:?}"
-    );
-    grant_in(&w, &["get_template"], Value::Null).await;
     let templated = b.pu(&args(&template)).await;
     assert!(templated.ok, "{templated:?}");
 
