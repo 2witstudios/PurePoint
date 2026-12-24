@@ -185,4 +185,32 @@ mod tests {
         assert!(new.contains("on: turn_finished"), "{new}");
         assert!(new.contains("/simplify"), "{new}");
     }
+
+    #[tokio::test]
+    async fn given_old_leftovers_of_a_killed_write_should_remove_them_at_startup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let folders = [
+            project.join(".pu"),
+            project.join(".pu/triggers"),
+            tmp.path().join("triggers"),
+        ];
+        let name = "config.yaml.tmp.0b0e7a4c-7f0c-4e57-9d0c-3a1f6c1d2e3f";
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for folder in &folders {
+            std::fs::create_dir_all(folder).unwrap();
+            let file = std::fs::File::create(folder.join(name)).unwrap();
+            file.set_modified(old).unwrap();
+        }
+        let registry = tmp.path().join("projects.json");
+        let known = serde_json::json!({"registered": [project], "removed": []});
+        std::fs::write(&registry, known.to_string()).unwrap();
+        let engine = crate::engine::Engine::with_project_registry(registry).unwrap();
+
+        engine.migrate_all_triggers(Some(tmp.path())).await;
+
+        for folder in &folders {
+            assert!(!folder.join(name).exists(), "{}", folder.display());
+        }
+    }
 }

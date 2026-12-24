@@ -35,6 +35,7 @@ pub(super) fn pause(
         reason,
         detail,
         at_ms,
+        holds: false,
     });
 }
 
@@ -435,6 +436,104 @@ mod tests {
         assert!(occurred(&mut agent, &review("r0")));
         assert_eq!(agent.triggers[0].left_out, 3);
         assert_eq!(keys(&agent.triggers[0]).first(), Some(&"r3"));
+    }
+
+    /// A chat with a check at its limit, then a message, both on `turn_finished`.
+    fn held() -> AgentEntry {
+        let mut agent = chat_with("turn_finished");
+        let check = json!({"event": "turn_finished", "repeat": "until_passes",
+                           "action": {"kind": "run", "command": "false"}});
+        add(&mut agent, serde_json::from_value(check).unwrap(), false);
+        agent.triggers.swap(0, 1);
+        pause(&mut agent.triggers[0], PauseReason::Limit, None, 1);
+        agent
+    }
+
+    fn turn(agent: &mut AgentEntry, key: &str) {
+        let finished = TriggerOccurrence {
+            event: TriggerEvent::TurnFinished,
+            key: key.into(),
+            facts: String::new(),
+        };
+        assert!(occurred(agent, &finished));
+    }
+
+    #[test]
+    fn given_the_list_reordered_should_hold_what_is_below_now() {
+        let mut agent = held();
+        turn(&mut agent, "t1");
+        assert_eq!(next(&agent), None);
+        agent.triggers.swap(0, 1);
+        assert_eq!(next(&agent), Some(Next::Send(vec![0])));
+        agent.triggers.swap(0, 1);
+        assert_eq!(next(&agent), None);
+    }
+
+    #[test]
+    fn given_every_pause_should_hold_unless_the_person_made_it() {
+        for (reason, holds) in [
+            (PauseReason::Limit, true),
+            (PauseReason::Stuck, true),
+            (PauseReason::TurnFailed, true),
+            (PauseReason::CheckError, true),
+            (PauseReason::DeliveryUncertain, true),
+            (PauseReason::CutShort, true),
+            (PauseReason::ManifestTracked, true),
+            (PauseReason::GitUnreadable, true),
+            (PauseReason::Stopped, false),
+        ] {
+            let mut agent = held();
+            agent.triggers[0].trigger.paused.as_mut().unwrap().reason = reason;
+            turn(&mut agent, "t1");
+            let below = (!holds).then(|| Next::Send(vec![1]));
+            assert_eq!(next(&agent), below, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn given_pull_request_triggers_should_neither_hold_nor_be_held() {
+        let mut agent = held();
+        agent.triggers.extend(chat_with("review").triggers);
+        turn(&mut agent, "t1");
+        assert!(occurred(&mut agent, &review("r1")));
+        assert_eq!(next(&agent), Some(Next::Send(vec![2])));
+
+        let mut agent = chat_with("review");
+        agent.triggers.extend(chat_with("turn_finished").triggers);
+        pause(&mut agent.triggers[0], PauseReason::GithubFailures, None, 1);
+        turn(&mut agent, "t1");
+        assert_eq!(next(&agent), Some(Next::Send(vec![1])));
+    }
+
+    #[test]
+    fn given_a_failed_turn_below_a_hold_should_keep_what_is_held() {
+        let mut agent = held();
+        turn(&mut agent, "t1");
+        turn_failed(&mut agent, "t2", None, 1);
+        assert_eq!(next(&agent), None);
+        switch(&mut agent.triggers[0], TriggerSwitch::Off);
+        assert_eq!(next(&agent), Some(Next::Send(vec![1])));
+    }
+
+    #[test]
+    fn given_stop_with_a_hold_should_end_what_was_held_and_say_so_once() {
+        let mut agent = held();
+        turn(&mut agent, "t1");
+        assert!(stopped(&mut agent, 1));
+        assert!(!stopped(&mut agent, 1));
+        assert!(agent.triggers[0].due);
+        switch(&mut agent.triggers[0], TriggerSwitch::Off);
+        assert_eq!(next(&agent), None);
+    }
+
+    #[test]
+    fn given_stop_as_a_message_is_handed_over_should_not_wait_for_how_its_turn_ends() {
+        let mut agent = chat_with("turn_finished");
+        turn(&mut agent, "t1");
+        sending(&mut agent, 0);
+        assert!(stopped(&mut agent, 1));
+        handed_over(&mut agent, "trigger:1", true, 1);
+        assert_eq!(agent.triggers[0].sent, None);
     }
 
     fn sending(agent: &mut AgentEntry, events: usize) {

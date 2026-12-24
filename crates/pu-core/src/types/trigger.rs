@@ -148,8 +148,10 @@ pub enum InvalidTrigger {
     UntilDone,
     #[error("limit only applies to until_passes and until_done")]
     LimitWithoutLoop,
-    #[error("limit must be from 1 to {MAX_ROUNDS}")]
+    #[error("limit must be {MAX_ROUNDS} at most")]
     LimitOutOfRange,
+    #[error("until_done needs a limit of 1 or more")]
+    NoRounds,
     #[error("the message is empty")]
     EmptyMessage,
     #[error("a trigger can't send /new, /clear or /resume")]
@@ -285,6 +287,9 @@ pub enum PauseReason {
     TurnFailed,
     CheckError,
     DeliveryUncertain,
+    /// The daemon ended, or the chat was suspended, while the agent worked on
+    /// the message.
+    CutShort,
     /// The name it has in manifests is from when only comments counted.
     #[serde(rename = "comment_limit")]
     WakeLimit,
@@ -305,6 +310,10 @@ pub struct TriggerPause {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub detail: Option<String>,
     pub at_ms: i64,
+    /// Triggers below wait for it. Worked out for each answer, never stored.
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub holds: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,6 +394,7 @@ impl Trigger {
             PauseReason::TurnFailed => "the turn failed",
             PauseReason::CheckError => "the check couldn't start",
             PauseReason::DeliveryUncertain => "the message may not have arrived",
+            PauseReason::CutShort => "its turn was cut short",
             PauseReason::WakeLimit => "10 pull request updates in a row",
             PauseReason::GithubFailures => "can't read GitHub",
             PauseReason::GithubUnavailable => "gh is missing or signed out",
@@ -695,11 +705,14 @@ mod tests {
         assert_eq!(case(turn, send(), "until_passes", None), Err(UntilPasses));
         assert_eq!(case(turn, run(), "until_done", None), Err(UntilDone));
         assert_eq!(case(turn, run(), "every", Some(3)), Err(LimitWithoutLoop));
-        for limit in [0, 101] {
-            assert_eq!(
-                case(turn, run(), "until_passes", Some(limit)),
-                Err(LimitOutOfRange)
-            );
+        // One check and no message.
+        assert_eq!(case(turn, run(), "until_passes", Some(0)), Ok(()));
+        for (action, repeat, limit, error) in [
+            (run(), "until_passes", 101, LimitOutOfRange),
+            (send(), "until_done", 101, LimitOutOfRange),
+            (send(), "until_done", 0, NoRounds),
+        ] {
+            assert_eq!(case(turn, action, repeat, Some(limit)), Err(error));
         }
         let blank = json!({"text": " "});
         for (action, error) in [

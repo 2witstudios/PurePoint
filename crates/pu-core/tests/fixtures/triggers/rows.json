@@ -735,5 +735,106 @@
     "title": "Review or comment",
     "status": "Paused: can't read Git",
     "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-cut-short",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "once"
+      },
+      "enabled": true,
+      "round": 0,
+      "paused": {
+        "reason": "cut_short",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Paused: its turn was cut short",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-one-check",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "run",
+          "command": "cargo test"
+        },
+        "repeat": "until_passes",
+        "limit": 0
+      },
+      "enabled": true,
+      "round": 0,
+      "paused": {
+        "reason": "limit",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Paused: the check failed",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-holds",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "run",
+          "command": "cargo test"
+        },
+        "repeat": "until_passes"
+      },
+      "enabled": true,
+      "round": 3,
+      "paused": {
+        "reason": "limit",
+        "at_ms": 1766499940000,
+        "holds": true
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Paused: 3 rounds reached · those below wait for it",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-stuck-holds",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on.",
+            "prompt": "pr-loop"
+          }
+        },
+        "repeat": "until_done"
+      },
+      "enabled": true,
+      "round": 2,
+      "paused": {
+        "reason": "stuck",
+        "at_ms": 1766499940000,
+        "detail": "needs the API key",
+        "holds": true
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Stuck: needs the API key · those below wait for it",
+    "paused": true
   }
 ]

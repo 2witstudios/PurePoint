@@ -15,6 +15,7 @@ use crate::engine_state::ProcessIdentity;
 use crate::push::events::Kind;
 
 mod checks;
+mod holds;
 mod tracked;
 
 /// Answers any number of prompts. `HOLD` waits for the file `release`, `BOOM`
@@ -622,13 +623,13 @@ async fn given_a_restart_while_its_message_is_with_the_agent_should_not_send_it_
         .count();
     assert_eq!(sent, 1);
     assert_eq!(chat.lines("prompts"), 2);
-    assert!(!chat.trigger(id).await.enabled);
+    chat.paused(id, PauseReason::CutShort).await;
     chat.touch("release");
 }
 
 /// What the daemon that kept one trigger per agent left mid-message.
 #[tokio::test]
-async fn given_an_old_trigger_with_its_message_in_flight_should_go_on_without_resending() {
+async fn given_an_old_trigger_with_its_message_in_flight_should_pause_it_and_hold_the_check() {
     let mut chat = Chat::new().await;
     let id = &chat.add(json!([send("HOLD", "once")])).await[0];
     chat.say("start").await;
@@ -672,11 +673,14 @@ async fn given_an_old_trigger_with_its_message_in_flight_should_go_on_without_re
 
     let list = chat.list().await.triggers;
     assert_eq!(list.len(), 2);
+    chat.paused(&list[0].id, PauseReason::CutShort).await;
+    chat.settle().await;
+    assert_eq!((chat.lines("prompts"), chat.lines("runs")), (2, 0));
+    chat.touch("release");
+    chat.set(&list[0].id, TriggerSwitch::Resume).await;
     let passed = chat.reaches(&list[1].id, |t| !t.enabled).await;
     assert_eq!(passed.last.unwrap().outcome, TriggerOutcome::Passed);
-    chat.settle().await;
-    assert_eq!((chat.lines("prompts"), chat.lines("runs")), (2, 1));
-    chat.touch("release");
+    assert_eq!((chat.lines("prompts"), chat.lines("runs")), (3, 1));
 }
 
 #[tokio::test]
@@ -765,7 +769,7 @@ async fn given_edits_while_a_loop_sends_should_never_call_a_message_lost() {
 }
 
 #[tokio::test]
-async fn given_a_once_message_that_failed_should_stay_on_and_resume_for_the_next_event() {
+async fn given_a_once_message_that_failed_should_stay_on_and_be_sent_when_it_is_resumed() {
     let mut chat = Chat::new().await;
     let ids = chat
         .add(json!([
@@ -785,6 +789,7 @@ async fn given_a_once_message_that_failed_should_stay_on_and_resume_for_the_next
             reason: PauseReason::CheckError,
             detail: None,
             at_ms: 1,
+            holds: false,
         });
     })
     .await;
@@ -795,11 +800,10 @@ async fn given_a_once_message_that_failed_should_stay_on_and_resume_for_the_next
     assert!(!off.enabled && off.paused.is_none(), "{off:?}");
     chat.paused(&ids[2], PauseReason::CheckError).await;
 
-    chat.set(&ids[0], TriggerSwitch::Resume).await;
     chat.settle().await;
     assert_eq!(chat.lines("prompts"), 0);
-    chat.say("start").await;
-    chat.heard(&["start", "tidy"]).await;
+    chat.set(&ids[0], TriggerSwitch::Resume).await;
+    chat.heard(&["tidy"]).await;
 }
 
 #[tokio::test]

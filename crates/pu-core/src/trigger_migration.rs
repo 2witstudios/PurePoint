@@ -489,6 +489,28 @@ variables: { WHAT: "src" }
     }
 
     #[test]
+    fn given_no_retries_written_out_should_check_once_and_left_out_should_use_the_default() {
+        for (retries, limit) in [
+            ("", None),
+            ("max_retries: 0", Some(0)),
+            ("max_retries: 1", Some(1)),
+            ("max_retries: 500", Some(100)),
+        ] {
+            let project = Project::new(at(0, 0, Value::Null));
+            project.file(
+                "ship",
+                &format!(
+                    "name: ship\non: agent_idle\nsequence:\n  - gate: {{ run: x }}\n    {retries}\n"
+                ),
+            );
+            let limits = project.migrated().remove(0).trigger.spec.limit;
+            let preset = trigger_preset::find(project.root(), "ship").unwrap();
+            assert_eq!((limits, preset.error), (limit, None), "{retries}");
+            assert_eq!(preset.triggers[0].limit, limit, "{retries}");
+        }
+    }
+
+    #[test]
     fn given_a_sequence_part_way_should_drop_its_finished_steps_and_go_on() {
         let interrupted = json!({"phase": "gate", "owner": "old"});
         let triggers = Project::new(at(1, 2, interrupted)).migrated();
@@ -599,9 +621,18 @@ variables: { WHAT: "src" }
         let project = Project::new(json!({}));
         let push = "name: push\non: pre_push\nsequence:\n  - gate: { run: x }\n";
         let push = project.file("push", push);
-        for (name, step) in [
-            ("spawn", "spawn: { agent: x }"),
-            ("empty", "max_retries: 1"),
+        for (name, step, reason) in [
+            ("spawn", "spawn: { agent: x }", "unknown field `spawn`"),
+            (
+                "empty",
+                "max_retries: 1",
+                "step 1: it has no check or message",
+            ),
+            (
+                "slash",
+                "inject: /clear",
+                "step 1: a trigger can't send /new",
+            ),
         ] {
             let content = format!("name: {name}\non: agent_idle\nsequence:\n  - {step}\n");
             let path = project.file(name, &content);
@@ -612,7 +643,12 @@ variables: { WHAT: "src" }
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
             let preset = trigger_preset::find(project.root(), name).unwrap();
-            assert!(preset.error.is_some());
+            let error = preset.error.unwrap();
+            assert!(error.contains(reason), "{error}");
+            let logged = left
+                .iter()
+                .find(|(file, _)| file.ends_with(&format!("{name}.yaml")));
+            assert_eq!(logged.unwrap().1, error);
         }
         assert!(push.exists());
     }
