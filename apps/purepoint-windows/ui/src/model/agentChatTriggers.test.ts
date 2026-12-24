@@ -7,6 +7,7 @@ import {
   presetLine,
   promptOptions,
   promptVariables,
+  subscriptionDrafts,
   repeatChoices,
   triggerCounts,
   triggerDraft,
@@ -55,16 +56,34 @@ describe('the header count', () => {
 });
 
 describe('Add', () => {
-  it('should leave pull request events out until they are switched on', () => {
-    expect(eventGroups(702)).toEqual([{ title: 'This chat', events: ['turn_finished'] }]);
+  it('should list pull request events before and after a pull request exists', () => {
+    expect(eventGroups(null)).toEqual([
+      { title: 'This chat', events: ['turn_finished'] },
+      {
+        title: 'Pull request',
+        events: ['checks_failed', 'checks_passed', 'review', 'conflict', 'closed'],
+      },
+    ]);
+    expect(eventGroups(702)[1]?.title).toBe('Pull request #702');
   });
 
-  it('given the switch, should list them before and after a pull request exists', () => {
-    expect(eventGroups(null, true)[1]).toEqual({
-      title: 'Pull request',
-      events: ['checks_failed', 'checks_passed', 'review', 'conflict', 'closed'],
-    });
-    expect(eventGroups(702, true)[1]?.title).toBe('Pull request #702');
+  it('should subscribe to failed checks, reviews and conflicts the chat does not have', () => {
+    expect(subscriptionDrafts([])).toEqual(
+      [
+        ['checks_failed', 'Fix the failing checks, then push.'],
+        ['review', 'Address the new feedback, then push.'],
+        ['conflict', 'Merge the base branch and resolve the conflicts.'],
+      ].map(([event, text]) => ({
+        event,
+        action: { kind: 'send', message: { text } },
+        repeat: 'every',
+      })),
+    );
+    const review = trigger({ event: 'review', repeat: 'every' });
+    expect(subscriptionDrafts([review]).map((draft) => draft.event)).toEqual([
+      'checks_failed',
+      'conflict',
+    ]);
   });
 });
 

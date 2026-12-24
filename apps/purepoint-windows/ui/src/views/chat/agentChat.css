@@ -1621,6 +1621,46 @@ button.agent-chat-tool-line:focus-visible {
   max-width: var(--pp-agent-chat-content-width);
 }
 
+.agent-chat-pr-offer {
+  container-type: inline-size;
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--ac-border);
+  border-radius: 12px;
+  background: var(--ac-raised);
+  font-size: 13px;
+}
+
+.agent-chat-pr-offer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-chat-pr-offer-row > span {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A narrow bar has room for the number alone. */
+@container (max-width: 340px) {
+  .agent-chat-pr-offer-opened {
+    display: none;
+  }
+}
+
+.agent-chat-pr-offer-dismiss {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ac-text-2);
+}
+
 .agent-chat-composer-stack {
   position: relative;
   display: flex;

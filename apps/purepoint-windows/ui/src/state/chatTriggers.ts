@@ -1,5 +1,6 @@
 // One chat's triggers (docs/product/triggers.md). The header counts them from the agent's status;
-// the list is read when the popover opens and again whenever the status reports a newer revision.
+// the list is read when the popover opens or the status offers a pull request's events, and again
+// whenever the status reports a newer revision.
 // The daemon that owns the chat answers every change with the whole list, so nothing is guessed.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -33,13 +34,16 @@ export type TriggerChange =
       readonly trigger_id: string;
       readonly state: TriggerSwitch;
     }
-  | { readonly type: 'agent_trigger_remove'; readonly trigger_id: string };
+  | { readonly type: 'agent_trigger_remove'; readonly trigger_id: string }
+  | { readonly type: 'agent_pr_offer_dismiss' };
 
 export interface ChatTriggers {
   readonly counts: TriggerCounts;
   /** Null until the list is read. */
   readonly triggers: readonly Trigger[] | null;
   readonly pullRequest: PullRequestLink | null;
+  /** The pull request whose events the chat is offered, until the person answers. */
+  readonly offer: PullRequestLink | null;
   readonly prompts: readonly TemplateInfo[];
   readonly presets: readonly TriggerPreset[];
   /** Why the last request failed. */
@@ -110,7 +114,10 @@ export function useChatTriggers(
   }, []);
 
   const revision = summary?.revision ?? 0;
-  const stale = open && (reply === null || reply.revision < revision);
+  const offered = summary?.offer_pr_events ?? false;
+  const stale =
+    (open || offered) &&
+    (reply === null || reply.revision < revision || (offered && !reply.offer_pr_events));
   useEffect(() => {
     if (!stale || scope === null) return;
     askTriggers(scope, { type: 'agent_triggers_get' }).then(accept, refuse);
@@ -149,6 +156,7 @@ export function useChatTriggers(
         : (summary ?? NO_COUNTS),
     triggers: reply?.triggers ?? null,
     pullRequest: reply?.pull_request ?? null,
+    offer: offered && reply?.offer_pr_events ? reply.pull_request : null,
     ...library,
     error,
     busy,

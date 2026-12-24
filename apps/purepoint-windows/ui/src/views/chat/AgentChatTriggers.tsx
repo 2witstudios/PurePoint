@@ -7,6 +7,7 @@ import {
   eventGroups,
   eventTitle,
   newTriggerForm,
+  subscriptionDrafts,
   triggerDraft,
   triggerForm,
   type TriggerForm,
@@ -125,6 +126,7 @@ function TriggersPanel({
   const now = useNow(true);
   const [view, setView] = useState<View>({ kind: 'list' });
   const { panel, focusNext } = useFocusMove();
+  const subscription = subscriptionDrafts(triggers ?? []);
 
   const show = (next: View, focus: string = FIRST_CONTROL) => {
     state.dismissError();
@@ -237,6 +239,21 @@ function TriggersPanel({
             <section key={group.title} className="trigger-group" aria-label={group.title}>
               <h3>{group.title}</h3>
               <div className="trigger-options">
+                {group.events.includes('review') && subscription.length > 0 && (
+                  <button
+                    type="button"
+                    className="trigger-option"
+                    onClick={() => {
+                      void apply(
+                        { type: 'agent_trigger_add', triggers: subscription },
+                        'Subscribed to PR events',
+                        ADD_BUTTON,
+                      );
+                    }}
+                  >
+                    Subscribe to PR events
+                  </button>
+                )}
                 {group.events.map((event) => (
                   <button
                     key={event}

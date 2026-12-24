@@ -125,17 +125,14 @@ export function PresetCreationSheet({ state }: { state: TriggerPresetsState }) {
                 </button>
               )}
             </div>
-            {EVENTS.length > 1 && (
-              <Select
-                label={`When ${String(index + 1)}`}
-                value={form.event}
-                options={EVENTS.map((event) => ({ value: event, title: eventTitle(event) }))}
-                onChange={(event) => {
-                  setForm(key, newTriggerForm(event as TriggerEvent));
-                }}
-              />
-            )}
-            {EVENTS.length === 1 && <span>{eventTitle(form.event)}</span>}
+            <Select
+              label={`When ${String(index + 1)}`}
+              value={form.event}
+              options={EVENTS.map((event) => ({ value: event, title: eventTitle(event) }))}
+              onChange={(event) => {
+                setForm(key, newTriggerForm(event as TriggerEvent));
+              }}
+            />
             <TriggerFields
               form={form}
               prompts={prompts}
