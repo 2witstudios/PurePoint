@@ -29,31 +29,25 @@ struct LibraryListTests {
         #expect(section.finding(" ") == section)
     }
 
-    #if os(macOS)
-        @Test func findShouldKeepASkillsFilesWithTheirSkill() {
-            let skills = LibrarySection(
-                kind: .skills,
-                groups: [
-                    LibraryGroup(
-                        id: "user", title: "Yours",
-                        rows: [
-                            LibraryRow(id: .skill("/s/a"), title: "alpha"),
-                            LibraryRow(id: .skillFile("/s/a", path: "references/beta.md"), title: "references/beta.md"),
-                            LibraryRow(id: .skill("/s/b"), title: "beta"),
-                        ])
-                ])
-            #expect(skills.finding("alpha")?.rows.map(\.title) == ["alpha", "references/beta.md"])
-            #expect(skills.finding("beta")?.rows.map(\.title) == ["beta"])
-        }
+    @Test func findShouldKeepASkillsFilesWithTheirSkill() {
+        let skills = LibrarySection(
+            kind: .skills,
+            groups: [
+                LibraryGroup(
+                    id: "user", title: "Yours",
+                    rows: [
+                        LibraryRow(id: .skill("/s/a"), title: "alpha"),
+                        LibraryRow(id: .skillFile("/s/a", path: "references/beta.md"), title: "references/beta.md"),
+                        LibraryRow(id: .skill("/s/b"), title: "beta"),
+                    ])
+            ])
+        #expect(skills.finding("alpha")?.rows.map(\.title) == ["alpha", "references/beta.md"])
+        #expect(skills.finding("beta")?.rows.map(\.title) == ["beta"])
+    }
 
-        @Test func theSectionsShouldBeInTheirOrder() {
-            #expect(LibraryKind.allCases.map(\.title) == ["Skills", "Prompts", "Agents", "Swarms", "Trigger presets"])
-        }
-    #else
-        @Test func theIPadShouldHaveNoSkills() {
-            #expect(LibraryKind.allCases.map(\.title) == ["Prompts", "Agents", "Swarms", "Trigger presets"])
-        }
-    #endif
+    @Test func theSectionsShouldBeInTheirOrder() {
+        #expect(LibraryKind.allCases.map(\.title) == ["Skills", "Prompts", "Agents", "Swarms", "Trigger presets"])
+    }
 
     @Test func aNarrowPageShouldShrinkTheListFirstThenStopAt220() {
         #expect(LibraryLayout.columnWidth(in: 1200) == 300)

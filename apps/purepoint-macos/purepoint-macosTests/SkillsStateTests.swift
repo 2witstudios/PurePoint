@@ -1,4 +1,3 @@
-#if os(macOS)
 import Foundation
 import Testing
 @testable import PurePoint
@@ -135,11 +134,62 @@ struct SkillsStateTests {
         #expect(!state.showingConflicts)
     }
 
+    // MARK: - Another machine's skills (iPad, C9)
+
+    /// One too old for this refuses with the request's own name, relays without a detail, or doesn't know
+    /// the request; a current one names the access that is missing.
+    @Test(arguments: [
+        #"{"type":"error","code":"not_granted","message":"no","detail":{"op":"skills_list"}}"#,
+        #"{"type":"error","code":"not_granted","message":"no"}"#,
+        #"{"type":"error","code":"PARSE_ERROR","message":"unknown variant `skills_list`"}"#,
+    ])
+    func testAMachineTooOldForThisSaysToUpdateIt(answer: String) async {
+        let daemon = FakeSkillsDaemon()
+        daemon.answers["skills_list"] = answer
+        let state = SkillsState(client: daemon.client)
+        await state.load(projectRoots: ["/p/alpha"])
+        #expect(state.loadFailed && state.hasLoaded)
+        #expect(state.error == "Update PurePoint on this machine to work with its skills.")
+        #expect(!state.showsFirstRun)
+    }
+
+    @Test func testMissingAccessIsNamedAndTheProjectsSkillsStillShow() async {
+        let daemon = FakeSkillsDaemon()
+        daemon.answers["skills_list"] =
+            #"{"type":"error","code":"not_granted","message":"no","detail":{"op":"spawn"}}"#
+        daemon.answers["skills_list /p/alpha"] =
+            #"{"type":"skill_list","skills":[{"name":"handoff","description":"","scope":"project","dir":"/p/alpha/.agents/skills/handoff","path":"/p/alpha/.agents/skills/handoff/SKILL.md","read_only":false,"project_root":"/p/alpha"}],"conflicts":[]}"#
+        let state = SkillsState(client: daemon.client)
+        await state.load(projectRoots: ["/p/alpha"])
+        #expect(state.skills.map(\.name) == ["handoff"])
+        #expect(state.error?.contains("spawn") == true)
+    }
+
+    @Test func testARefusedChangeNamesTheAccessThatIsMissing() async throws {
+        let daemon = FakeSkillsDaemon()
+        daemon.answers["skill_create"] =
+            #"{"type":"error","code":"not_granted","message":"no","detail":{"op":"machine_home"}}"#
+        let state = SkillsState(client: daemon.client)
+        let made = await state.create(name: "x", description: "", projectRoot: nil, projectRoots: [])
+        #expect(made == nil)
+        #expect(state.error?.contains("machine_home") == true)
+    }
+
+    @Test func testFilesOpenThroughTheSkillsOwnHost() async throws {
+        let daemon = FakeSkillsDaemon()
+        daemon.user = [Self.skillJSON("aidd", scope: "user", readOnly: false)]
+        let state = SkillsState(client: daemon.client, host: UnavailableProjectHost())
+        await state.load(projectRoots: [])
+        let skill = try #require(state.skills.first { $0.name == "aidd" })
+        #expect(state.open(skill, path: skill.path).host.identity == "unavailable")
+    }
+
     /// Its files are listed only while it is open, so its own row speaks for them after that.
     @Test func testAClosedSkillShowsTheUnsavedEditsOfItsOtherFiles() async throws {
         let daemon = FakeSkillsDaemon()
         daemon.user = [
-            Self.skillJSON("aidd", scope: "user", readOnly: false), Self.skillJSON("review", scope: "user", readOnly: false),
+            Self.skillJSON("aidd", scope: "user", readOnly: false),
+            Self.skillJSON("review", scope: "user", readOnly: false),
         ]
         let state = SkillsState(client: daemon.client)
         await state.load(projectRoots: [])
@@ -227,6 +277,7 @@ private nonisolated final class FakeSkillsDaemon: @unchecked Sendable {
     private var _conflicts: [String] = []
     private var _requests: [String] = []
     private var _failing = false
+    private var _answers: [String: String] = [:]
 
     var user: [String] {
         get { lock.withLock { _user } }
@@ -235,6 +286,11 @@ private nonisolated final class FakeSkillsDaemon: @unchecked Sendable {
     var conflicts: [String] {
         get { lock.withLock { _conflicts } }
         set { lock.withLock { _conflicts = newValue } }
+    }
+    /// Given instead, by request, or by request and project ("skills_list /p/app").
+    var answers: [String: String] {
+        get { lock.withLock { _answers } }
+        set { lock.withLock { _answers = newValue } }
     }
     var failing: Bool {
         get { lock.withLock { _failing } }
@@ -255,6 +311,8 @@ private nonisolated final class FakeSkillsDaemon: @unchecked Sendable {
             let type = request["type"] as? String ?? ""
             let name = (request["name"] as? String) ?? (request["id"] as? String) ?? ""
             _requests.append([type, name, request["keep"] as? String].compactMap { $0 }.joined(separator: ":"))
+            if let root = request["project_root"] as? String, let given = _answers["\(type) \(root)"] { return given }
+            if let given = _answers[type] { return given }
             switch type {
             case "skills_list":
                 if _failing { return #"{"type":"error","code":"DOWN","message":"daemon down"}"# }
@@ -313,4 +371,3 @@ private nonisolated final class ScriptedStream: DaemonByteStream, @unchecked Sen
 
     func close() {}
 }
-#endif

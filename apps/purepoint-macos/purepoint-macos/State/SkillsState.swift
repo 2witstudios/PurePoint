@@ -1,4 +1,3 @@
-#if os(macOS)
 import Foundation
 import Observation
 
@@ -36,6 +35,8 @@ final class SkillsState {
     /// The last load failed: what the person has is unknown, so no first-run card.
     var loadFailed = false
     var error: String?
+    /// `error` is the last load's, which a load that works takes away.
+    @ObservationIgnored private var hasLoadError = false
     /// What the last import brought in, shown until dismissed.
     var notice: String?
 
@@ -44,14 +45,18 @@ final class SkillsState {
     private(set) var files: [String: [String]] = [:]
 
     @ObservationIgnored private let client: DaemonClient
+    /// Where the skills' files are: this Mac, or the machine whose daemon `client` reaches.
+    let host: any ProjectHost
     /// By `sessionKey`, then by path.
     private var editors: [String: [String: EditorState]] = [:]
     @ObservationIgnored private var watcher: (any HostDirectoryWatcher)?
     /// The latest load: an older reply must not replace what a later one listed.
     @ObservationIgnored private var loadGeneration = 0
 
-    init(client: DaemonClient = DaemonEndpoint.local.makeClient()) {
-        self.client = client
+    init(
+        client: DaemonClient = DaemonEndpoint.local.makeClient(), host: any ProjectHost = LocalProjectHost.shared
+    ) {
+        (self.client, self.host) = (client, host)
     }
 
     var groups: [SkillGroup] { Self.groups(skills) }
@@ -139,6 +144,7 @@ final class SkillsState {
     func open(_ skill: SkillInfo, path: String) -> EditorState {
         if let editor = editor(for: skill, path: path) { return editor }
         let editor = EditorState()
+        editor.host = host
         editor.readOnlyRoot = skill.readOnly ? skill.dir : nil
         editor.openFile(path: path, name: Self.relativePath(path, in: skill))
         editors[Self.sessionKey(skill), default: [:]][path] = editor
@@ -156,7 +162,7 @@ final class SkillsState {
         guard let skill else { return }
         let folders = await listFiles(of: skill)
         guard !Task.isCancelled else { return }
-        let watcher = LocalProjectHost.shared.makeWatcher { [weak self] in
+        let watcher = host.makeWatcher { [weak self] in
             Task { @MainActor in await self?.listFiles(of: skill) }
         }
         for folder in [skill.dir] + folders { watcher.watchDirectory(path: folder) }
@@ -166,8 +172,9 @@ final class SkillsState {
     /// Answers the folders in the skill's own.
     @discardableResult
     private func listFiles(of skill: SkillInfo) async -> [String] {
+        let host = host
         let entries = await HostIO.value {
-            (try? LocalProjectHost.shared.listRecursive(root: skill.dir, limit: 2000).entries) ?? []
+            (try? host.listRecursive(root: skill.dir, limit: 2000).entries) ?? []
         }
         // The listing resolves links in the folder's own path, so its paths are taken relative to that.
         let root = URL(fileURLWithPath: skill.dir, isDirectory: true).standardizedFileURL.path
@@ -181,43 +188,60 @@ final class SkillsState {
 
     // MARK: - Loading
 
-    /// The person's skills and PurePoint's, plus each project's.
+    /// The person's skills and PurePoint's, plus each project's. What can't be read keeps what it listed
+    /// before: someone with access to one project still gets that project's.
     func load(projectRoots: [String]) async {
         loadGeneration += 1
         let generation = loadGeneration
-        do {
-            var loaded: [SkillInfo] = []
-            var loadedConflicts: [SkillConflict] = []
-            let roots: [String?] = [nil] + projectRoots.map { $0 }
-            for root in roots {
-                let response = try await client.send(.skillsList(projectRoot: root))
-                switch response {
-                case .skillList(let skills, let conflicts):
-                    // Every listing repeats PurePoint's and the person's: take them once.
-                    loaded += root == nil ? skills : skills.filter { $0.scope == .project }
-                    for conflict in conflicts where !loadedConflicts.contains(where: { $0.id == conflict.id }) {
-                        loadedConflicts.append(conflict)
-                    }
-                case .error(_, let message, _):
-                    // A project the daemon has not opened yet lists nothing of its own.
-                    if let root {
-                        loaded += skills.filter { $0.scope == .project && $0.projectRoot == root }
-                    } else {
-                        throw SkillsError(message: message)
-                    }
-                default:
-                    break
+        var loaded: [SkillInfo] = []
+        var loadedConflicts: [SkillConflict] = []
+        var failure: String?
+        for root in [nil] + projectRoots.map(Optional.some) {
+            do {
+                let listed = try await list(root: root)
+                // Every listing repeats PurePoint's and the person's: take them once.
+                loaded += root == nil ? listed.skills : listed.skills.filter { $0.scope == .project }
+                for conflict in listed.conflicts where !loadedConflicts.contains(where: { $0.id == conflict.id }) {
+                    loadedConflicts.append(conflict)
+                }
+            } catch {
+                loaded += skills.filter { root == nil ? $0.scope != .project : $0.projectRoot == root }
+                loadedConflicts += conflicts.filter { $0.projectRoot == root }
+                // A project the daemon has not opened yet lists nothing of its own.
+                let isRefusal = (error as? AgentControlFailure)?.code == Self.refusal
+                if failure == nil, root == nil || isRefusal {
+                    let words = error.localizedDescription
+                    failure = words == Self.updateMachine ? words : "Could not load skills: \(words)"
                 }
             }
-            guard generation == loadGeneration else { return }
-            apply(skills: loaded, conflicts: loadedConflicts)
-            loadFailed = false
-        } catch {
-            guard generation == loadGeneration else { return }
-            self.error = "Could not load skills: \(error.localizedDescription)"
-            loadFailed = true
         }
+        guard generation == loadGeneration else { return }
+        apply(skills: loaded, conflicts: loadedConflicts)
+        loadFailed = failure != nil
+        if let failure { error = failure } else if hasLoadError { error = nil }
+        hasLoadError = failure != nil
         hasLoaded = true
+    }
+
+    private func list(root: String?) async throws -> (skills: [SkillInfo], conflicts: [SkillConflict]) {
+        let response = try await client.send(.skillsList(projectRoot: root))
+        guard case .skillList(let skills, let conflicts) = response else { throw Self.failure(response) }
+        return (skills, conflicts)
+    }
+
+    /// The daemon's code when the mesh refuses a request.
+    private static let refusal = "not_granted"
+    private static let updateMachine = "Update PurePoint on this machine to work with its skills."
+
+    /// Why the daemon didn't do it. It names the access that is missing; a machine from before it shared
+    /// its skills names the request instead, or nothing, or doesn't know the request at all.
+    private static func failure(_ response: DaemonResponse) -> AgentControlFailure {
+        guard case .error(let code, let message, let detail) = response else {
+            return AgentControlFailure(message: "Unexpected reply from the daemon")
+        }
+        let isTooOld = code == "PARSE_ERROR" || code == refusal && detail?.op?.hasPrefix("skill") != false
+        guard isTooOld else { return AgentControlFailure(message: message, code: code) }
+        return AgentControlFailure(message: updateMachine)
     }
 
     private func apply(skills loaded: [SkillInfo], conflicts loadedConflicts: [SkillConflict]) {
@@ -237,7 +261,8 @@ final class SkillsState {
     /// nil when `error` says why not.
     @discardableResult
     func create(name: String, description: String, projectRoot: String?, projectRoots: [String]) async -> SkillInfo? {
-        await perform(.skillCreate(name: name, description: description, projectRoot: projectRoot),
+        await perform(
+            .skillCreate(name: name, description: description, projectRoot: projectRoot),
             projectRoots: projectRoots)
     }
 
@@ -269,7 +294,7 @@ final class SkillsState {
     /// Send one change, then reload. Answers the skill it made, if it made one.
     @discardableResult
     private func perform(_ request: DaemonRequest, projectRoots: [String]) async -> SkillInfo? {
-        error = nil
+        (error, hasLoadError) = (nil, false)
         var made: SkillInfo?
         do {
             switch try await client.send(request) {
@@ -279,10 +304,8 @@ final class SkillsState {
                 notice = Self.importNotice(imported: imported, skipped: skipped, failed: failed)
             case .ok:
                 break
-            case .error(_, let message, _):
-                error = message
-            default:
-                error = "Unexpected reply from the daemon"
+            case let response:
+                throw Self.failure(response)
             }
         } catch {
             self.error = error.localizedDescription
@@ -308,9 +331,3 @@ final class SkillsState {
         return parts.joined(separator: " ")
     }
 }
-
-private struct SkillsError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-}
-#endif

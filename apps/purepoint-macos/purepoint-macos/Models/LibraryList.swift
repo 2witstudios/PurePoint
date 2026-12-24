@@ -4,19 +4,13 @@ import Foundation
 
 /// The page's sections, in order.
 nonisolated enum LibraryKind: String, CaseIterable, Identifiable, Sendable {
-    #if os(macOS)
-        // The iPad can't load a machine's skills.
-        case skills
-    #endif
-    case prompts, agents, swarms, presets
+    case skills, prompts, agents, swarms, presets
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        #if os(macOS)
-            case .skills: "Skills"
-        #endif
+        case .skills: "Skills"
         case .prompts: "Prompts"
         case .agents: "Agents"
         case .swarms: "Swarms"
@@ -27,9 +21,7 @@ nonisolated enum LibraryKind: String, CaseIterable, Identifiable, Sendable {
     /// One of them, as the New menu and a new one's sheet name it.
     var singular: String {
         switch self {
-        #if os(macOS)
-            case .skills: "Skill"
-        #endif
+        case .skills: "Skill"
         case .prompts: "Prompt"
         case .agents: "Agent"
         case .swarms: "Swarm"
@@ -40,12 +32,10 @@ nonisolated enum LibraryKind: String, CaseIterable, Identifiable, Sendable {
 
 /// Names one row for as long as its item exists.
 nonisolated enum LibraryItemID: Hashable, Sendable {
-    #if os(macOS)
-        /// A skill's folder: its `SKILL.md`.
-        case skill(String)
-        /// Another file of a skill, by its path in the folder.
-        case skillFile(String, path: String)
-    #endif
+    /// A skill's folder: its `SKILL.md`.
+    case skill(String)
+    /// Another file of a skill, by its path in the folder.
+    case skillFile(String, path: String)
     case prompt(String)
     case agent(String)
     case swarm(String)
@@ -53,9 +43,7 @@ nonisolated enum LibraryItemID: Hashable, Sendable {
 
     var kind: LibraryKind {
         switch self {
-        #if os(macOS)
-            case .skill, .skillFile: .skills
-        #endif
+        case .skill, .skillFile: .skills
         case .prompt: .prompts
         case .agent: .agents
         case .swarm: .swarms
@@ -75,9 +63,7 @@ nonisolated struct LibraryRow: Identifiable, Equatable {
 
     /// A skill's other file, under it.
     var isFile: Bool {
-        #if os(macOS)
-            if case .skillFile = id { return true }
-        #endif
+        if case .skillFile = id { return true }
         return false
     }
 

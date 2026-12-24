@@ -114,7 +114,7 @@ final class LibraryDraft: Identifiable {
         /// A saved prompt by name, as the item's project resolves it.
         var prompt: (String) async throws -> SavedPrompt? = { _ in nil }
         /// The host its files are on.
-        var hostIdentity = LocalProjectHost.shared.identity
+        let hostIdentity: String
     }
 
     /// What was saved when it was read last: what a save compares with.

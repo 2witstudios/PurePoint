@@ -8,9 +8,7 @@ import Observation
 final class LibraryState {
     let hub: AgentsHubState
     let triggers: TriggerSettingsState
-    #if os(macOS)
-        let skills: SkillsState
-    #endif
+    let skills: SkillsState
 
     private(set) var selection: LibraryItemID?
     var query = ""
@@ -21,20 +19,12 @@ final class LibraryState {
 
     /// Items opened, by ID: the one shown, and the ones with unsaved edits.
     private(set) var drafts: [LibraryItemID: LibraryDraft] = [:]
-    @ObservationIgnored private let hostIdentity: String
     /// The section whose first item is selected once it has loaded.
     @ObservationIgnored private var selecting: LibraryKind?
 
-    #if os(macOS)
-        init(hub: AgentsHubState, triggers: TriggerSettingsState, skills: SkillsState) {
-            (self.hub, self.triggers, self.skills) = (hub, triggers, skills)
-            hostIdentity = LocalProjectHost.shared.identity
-        }
-    #else
-        init(hub: AgentsHubState, triggers: TriggerSettingsState, hostIdentity: String) {
-            (self.hub, self.triggers, self.hostIdentity) = (hub, triggers, hostIdentity)
-        }
-    #endif
+    init(hub: AgentsHubState, triggers: TriggerSettingsState, skills: SkillsState) {
+        (self.hub, self.triggers, self.skills) = (hub, triggers, skills)
+    }
 
     // MARK: - Loading
 
@@ -48,9 +38,7 @@ final class LibraryState {
 
     func load(_ kind: LibraryKind, projectRoots: [String]) async {
         switch kind {
-        #if os(macOS)
-            case .skills: await skills.load(projectRoots: projectRoots)
-        #endif
+        case .skills: await skills.load(projectRoots: projectRoots)
         case .prompts: await hub.loadTemplates(projectRoots: projectRoots)
         case .agents: await hub.loadAgentDefs(projectRoots: projectRoots)
         case .swarms: await hub.loadSwarmDefs(projectRoots: projectRoots)
@@ -103,37 +91,29 @@ final class LibraryState {
     /// The person's first item, then any.
     private func selectDefault() {
         guard selecting == nil else { return }
-        #if os(macOS)
-            if let own = skills.groups.flatMap(\.skills).first(where: { !$0.readOnly }) {
-                return select(.skill(own.id))
-            }
-        #endif
+        if let own = skills.groups.flatMap(\.skills).first(where: { !$0.readOnly }) {
+            return select(.skill(own.id))
+        }
         if let first = LibraryKind.allCases.lazy.compactMap({ self.rows($0).first }).first { select(first.id) }
     }
 
     private func open(_ id: LibraryItemID) {
-        #if os(macOS)
-            if let (skill, path) = skillFile(id) {
-                if skills.editor(for: skill, path: path) == nil { skills.open(skill, path: path) }
-                return
-            }
-        #endif
+        if let (skill, path) = skillFile(id) {
+            if skills.editor(for: skill, path: path) == nil { skills.open(skill, path: path) }
+            return
+        }
         guard drafts[id] == nil, let item = item(id) else { return }
         drafts[id] = LibraryDraft(item, store: store(for: item))
     }
 
     private func exists(_ id: LibraryItemID) -> Bool {
-        #if os(macOS)
-            if id.kind == .skills { return skillFile(id) != nil }
-        #endif
+        if id.kind == .skills { return skillFile(id) != nil }
         return item(id) != nil
     }
 
     /// What is selected when `id` is gone: a file's skill; otherwise nothing.
     private func owner(of id: LibraryItemID) -> LibraryItemID? {
-        #if os(macOS)
-            if case .skillFile(let skill, _) = id { return .skill(skill) }
-        #endif
+        if case .skillFile(let skill, _) = id { return .skill(skill) }
         return nil
     }
 
@@ -141,9 +121,7 @@ final class LibraryState {
 
     func item(_ id: LibraryItemID) -> LibraryItem? {
         switch id {
-        #if os(macOS)
-            case .skill, .skillFile: nil
-        #endif
+        case .skill, .skillFile: nil
         case .prompt(let id): hub.prompts.first { $0.id == id }.map(LibraryItem.prompt)
         case .agent(let id): hub.agents.first { $0.id == id }.map(LibraryItem.agent)
         case .swarm(let id): hub.swarms.first { $0.id == id }.map(LibraryItem.swarm)
@@ -151,42 +129,39 @@ final class LibraryState {
         }
     }
 
-    #if os(macOS)
-        func skill(_ id: LibraryItemID) -> SkillInfo? {
-            switch id {
-            case .skill(let id), .skillFile(let id, _): skills.skills.first { $0.id == id }
-            default: nil
-            }
+    func skill(_ id: LibraryItemID) -> SkillInfo? {
+        switch id {
+        case .skill(let id), .skillFile(let id, _): skills.skills.first { $0.id == id }
+        default: nil
         }
+    }
 
-        /// The skill and the full path of the file a row stands for; nil once either is gone.
-        func skillFile(_ id: LibraryItemID) -> (skill: SkillInfo, path: String)? {
-            guard let skill = skill(id) else { return nil }
-            guard case .skillFile(_, let path) = id else { return (skill, skill.path) }
-            return skills.files[skill.id]?.contains(path) == true ? (skill, "\(skill.dir)/\(path)") : nil
-        }
+    /// The skill and the full path of the file a row stands for; nil once either is gone.
+    func skillFile(_ id: LibraryItemID) -> (skill: SkillInfo, path: String)? {
+        guard let skill = skill(id) else { return nil }
+        guard case .skillFile(_, let path) = id else { return (skill, skill.path) }
+        return skills.files[skill.id]?.contains(path) == true ? (skill, "\(skill.dir)/\(path)") : nil
+    }
 
-        /// The selected skill, whose files are listed under it.
-        var openSkill: SkillInfo? { selection.flatMap(skill) }
+    /// The selected skill, whose files are listed under it.
+    var openSkill: SkillInfo? { selection.flatMap(skill) }
 
-        /// Follows the open skill's folder. A file that goes while it is shown gives way to its skill.
-        func filesChanged() {
-            if let selection, case .skillFile = selection, !exists(selection) { select(owner(of: selection)) }
-        }
-    #endif
+    /// Follows the open skill's folder. A file that goes while it is shown gives way to its skill.
+    func filesChanged() {
+        if let selection, case .skillFile = selection, !exists(selection) { select(owner(of: selection)) }
+    }
 
     func hasUnsavedEdits(_ id: LibraryItemID) -> Bool {
-        #if os(macOS)
-            if let (skill, path) = skillFile(id) {
-                // A skill's other files are listed only while it is open; closed, its row speaks for them.
-                if case .skill = id, openSkill?.id != skill.id { return skills.hasUnsavedEdits(skill) }
-                return skills.editor(for: skill, path: path)?.hasUnsavedChanges == true
-            }
-        #endif
+        if let (skill, path) = skillFile(id) {
+            // A skill's other files are listed only while it is open; closed, its row speaks for them.
+            if case .skill = id, openSkill?.id != skill.id { return skills.hasUnsavedEdits(skill) }
+            return skills.editor(for: skill, path: path)?.hasUnsavedChanges == true
+        }
         return drafts[id]?.isDirty == true
     }
 
     private func store(for item: LibraryItem) -> LibraryDraft.Store {
+        let hostIdentity = skills.host.identity
         let (hub, triggers) = (hub, triggers)
         switch item {
         case .prompt(let prompt):
@@ -198,9 +173,12 @@ final class LibraryState {
                 read: { try await hub.stored(def).map(LibraryItem.agent) }, write: write,
                 prompt: { await hub.template(root: def.root ?? "", name: $0) }, hostIdentity: hostIdentity)
         case .swarm(let def):
-            return .init(read: { try await hub.stored(def).map(LibraryItem.swarm) }, write: write)
+            return .init(
+                read: { try await hub.stored(def).map(LibraryItem.swarm) }, write: write, hostIdentity: hostIdentity)
         case .preset(let saved):
-            return .init(read: { try await triggers.stored(saved).map(LibraryItem.preset) }, write: write)
+            return .init(
+                read: { try await triggers.stored(saved).map(LibraryItem.preset) }, write: write,
+                hostIdentity: hostIdentity)
         }
     }
 
@@ -225,9 +203,7 @@ final class LibraryState {
     func isTaken(_ name: String, kind: LibraryKind, reach: Reach) -> Bool {
         let root = reach.isGlobal ? nil : reach.root
         switch kind {
-        #if os(macOS)
-            case .skills: return skills.skills.contains { $0.name == name && $0.projectRoot == root }
-        #endif
+        case .skills: return skills.skills.contains { $0.name == name && $0.projectRoot == root }
         case .prompts: return hub.prompts.contains { $0.name == name && $0.projectRoot == root }
         case .agents: return hub.agents.contains { $0.name == name && $0.projectRoot == root }
         case .swarms: return hub.swarms.contains { $0.name == name && $0.projectRoot == root }
@@ -253,9 +229,7 @@ final class LibraryState {
     static func new(_ kind: LibraryKind, name: String, reach: Reach) -> LibraryItem? {
         let scope = reach.isGlobal ? "global" : "local"
         switch kind {
-        #if os(macOS)
-            case .skills: return nil
-        #endif
+        case .skills: return nil
         case .prompts:
             let prompt = SavedPrompt(name: name, description: "", agent: "", body: "", source: scope, variables: [])
             return LibraryItem.prompt(prompt).placed(name: name, reach: reach)
@@ -288,13 +262,11 @@ final class LibraryState {
     }
 
     func delete(_ id: LibraryItemID, projectRoots: [String]) async throws {
-        #if os(macOS)
-            if let skill = skill(id) {
-                await skills.delete(skill, projectRoots: projectRoots)
-                await reconcile(.skills)
-                return
-            }
-        #endif
+        if let skill = skill(id) {
+            await skills.delete(skill, projectRoots: projectRoots)
+            await reconcile(.skills)
+            return
+        }
         guard let item = item(id) else { return }
         switch item {
         case .prompt(let prompt): try await hub.delete(prompt)
@@ -334,9 +306,7 @@ final class LibraryState {
 
     func isLoaded(_ kind: LibraryKind) -> Bool {
         switch kind {
-        #if os(macOS)
-            case .skills: skills.hasLoaded
-        #endif
+        case .skills: skills.hasLoaded
         case .prompts: hub.loaded.contains(.prompts)
         case .agents: hub.loaded.contains(.agents)
         case .swarms: hub.loaded.contains(.swarms)
@@ -352,12 +322,10 @@ final class LibraryState {
     func section(_ kind: LibraryKind) -> LibrarySection {
         var section = LibrarySection(kind: kind, isLoaded: isLoaded(kind), groups: [])
         switch kind {
-        #if os(macOS)
-            case .skills:
-                section.error = skills.loadFailed ? skills.error : nil
-                section.groups = !skills.hasLoaded ? [] : skills.groups.map(skillGroup)
-                return section
-        #endif
+        case .skills:
+            section.error = skills.loadFailed ? skills.error : nil
+            section.groups = !skills.hasLoaded ? [] : skills.groups.map(skillGroup)
+            return section
         case .prompts:
             section.error = hub.errors[.prompts]
             section.groups = [
@@ -401,23 +369,21 @@ final class LibraryState {
         return section
     }
 
-    #if os(macOS)
-        private func skillGroup(_ group: SkillGroup) -> LibraryGroup {
-            let rows = group.skills.flatMap { skill -> [LibraryRow] in
-                let row = LibraryRow(
-                    id: .skill(skill.id), title: skill.name, description: skill.description,
-                    note: skill.readOnly ? "built in" : "")
-                guard openSkill?.id == skill.id else { return [row] }
-                return [row]
-                    + (skills.files[skill.id] ?? []).map { .init(id: .skillFile(skill.id, path: $0), title: $0) }
-            }
-            switch group.kind {
-            case .builtin: return .init(id: group.id, title: group.title, note: "updates with the app", rows: rows)
-            case .user: return .init(id: group.id, title: group.title, isFirstRun: skills.showsFirstRun, rows: rows)
-            case .project: return .init(id: group.id, title: "Project · \(group.title)", rows: rows)
-            }
+    private func skillGroup(_ group: SkillGroup) -> LibraryGroup {
+        let rows = group.skills.flatMap { skill -> [LibraryRow] in
+            let row = LibraryRow(
+                id: .skill(skill.id), title: skill.name, description: skill.description,
+                note: skill.readOnly ? "built in" : "")
+            guard openSkill?.id == skill.id else { return [row] }
+            return [row]
+                + (skills.files[skill.id] ?? []).map { .init(id: .skillFile(skill.id, path: $0), title: $0) }
         }
-    #endif
+        switch group.kind {
+        case .builtin: return .init(id: group.id, title: group.title, note: "updates with the app", rows: rows)
+        case .user: return .init(id: group.id, title: group.title, isFirstRun: skills.showsFirstRun, rows: rows)
+        case .project: return .init(id: group.id, title: "Project · \(group.title)", rows: rows)
+        }
+    }
 }
 
 extension LibraryItem {

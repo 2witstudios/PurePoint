@@ -35,21 +35,15 @@ struct LibraryDetail: View {
 
     @ViewBuilder
     private func content(_ id: LibraryItemID) -> some View {
-        #if os(macOS)
-            if let (skill, path) = library.skillFile(id) {
-                skillContent(id, skill: skill, path: path)
-            } else if let draft = library.drafts[id] {
-                itemContent(draft)
-            }
-        #else
-            if let draft = library.drafts[id] { itemContent(draft) }
-        #endif
+        if let (skill, path) = library.skillFile(id) {
+            skillContent(id, skill: skill, path: path)
+        } else if let draft = library.drafts[id] {
+            itemContent(draft)
+        }
     }
 
     private func name(_ id: LibraryItemID) -> String {
-        #if os(macOS)
-            if let skill = library.skill(id) { return skill.name }
-        #endif
+        if let skill = library.skill(id) { return skill.name }
         return library.item(id)?.name ?? ""
     }
 
@@ -106,54 +100,59 @@ struct LibraryDetail: View {
 
     // MARK: - Skills
 
-    #if os(macOS)
-        private func skillContent(_ id: LibraryItemID, skill: SkillInfo, path: String) -> some View {
-            let editor = library.skills.editor(for: skill, path: path)
-            let save = {
-                try await editor?.saveFile()
-                // Its name and description are in the file.
-                await library.load(.skills, projectRoots: projectRoots)
-            }
-            return VStack(spacing: 0) {
-                header(skill.name, reach: Self.reach(of: skill)) { narrow in
-                    if editor?.hasUnsavedChanges == true {
-                        saveButton(enabled: true) {
-                            Task {
-                                do { try await save(); failure = nil } catch {
-                                    failure = "Save failed: \(error.localizedDescription)"
-                                }
+    private func skillContent(_ id: LibraryItemID, skill: SkillInfo, path: String) -> some View {
+        let editor = library.skills.editor(for: skill, path: path)
+        let save = {
+            try await editor?.saveFile()
+            // Its name and description are in the file.
+            await library.load(.skills, projectRoots: projectRoots)
+        }
+        return VStack(spacing: 0) {
+            header(skill.name, reach: Self.reach(of: skill)) { narrow in
+                if editor?.hasUnsavedChanges == true {
+                    saveButton(enabled: true) {
+                        Task {
+                            do { try await save(); failure = nil } catch {
+                                failure = "Save failed: \(error.localizedDescription)"
                             }
                         }
                     }
-                    if skill.readOnly {
-                        Button("Duplicate to edit") { onDuplicate(.skill(skill.id)) }
-                    } else {
-                        copyAndDelete(.skill(skill.id), narrow: narrow)
-                    }
                 }
-                failureBanner(failure) { failure = nil }
-                if let editor {
-                    text(editor, save: save) { other in
-                        // A link in a skill's text opens another of its files.
-                        let target = LibraryItemID.skillFile(skill.id, path: SkillsState.relativePath(other, in: skill))
-                        if other == skill.path {
-                            library.select(.skill(skill.id))
-                        } else if library.skillFile(target) != nil {
-                            library.select(target)
-                        } else {
-                            editor.openError = "\((other as NSString).lastPathComponent) is not a file of this skill."
-                        }
+                if skill.readOnly {
+                    Button("Duplicate to edit") { onDuplicate(.skill(skill.id)) }
+                } else {
+                    copyAndDelete(.skill(skill.id), narrow: narrow)
+                }
+            }
+            failureBanner(failure) { failure = nil }
+            if let editor {
+                text(editor, save: save) { other in
+                    // A link in a skill's text opens another of its files.
+                    let target = LibraryItemID.skillFile(skill.id, path: SkillsState.relativePath(other, in: skill))
+                    if other == skill.path {
+                        library.select(.skill(skill.id))
+                    } else if library.skillFile(target) != nil {
+                        library.select(target)
+                    } else {
+                        editor.openError = "\((other as NSString).lastPathComponent) is not a file of this skill."
                     }
                 }
             }
         }
+    }
 
-        private static func reach(of skill: SkillInfo) -> String {
-            if skill.readOnly { return "Built into PurePoint, updates with the app" }
-            return skill.projectRoot.map { "Agents in \(SkillsState.projectName($0)) can use it" }
-                ?? "Every agent on this computer can use it"
-        }
+    #if os(macOS)
+        private static let computer = "this computer"
+    #else
+        /// The one named at the top of the list.
+        private static let computer = "this machine"
     #endif
+
+    private static func reach(of skill: SkillInfo) -> String {
+        if skill.readOnly { return "Built into PurePoint, updates with the app" }
+        return skill.projectRoot.map { "Agents in \(SkillsState.projectName($0)) can use it" }
+            ?? "Every agent on \(computer) can use it"
+    }
 
     // MARK: - Prompts, agents, swarms and presets
 
@@ -344,13 +343,11 @@ struct LibraryDetail: View {
     }
 
     private func deleteText(_ id: LibraryItemID) -> String? {
-        #if os(macOS)
-            if let skill = library.skill(id) {
-                return skill.scope == .project
-                    ? "Its folder is removed from the project's .agents/skills. Commit the change to share it."
-                    : "Its folder is removed from ~/.agents/skills, and no agent gets it any more."
-            }
-        #endif
+        if let skill = library.skill(id) {
+            return skill.scope == .project
+                ? "Its folder is removed from the project's .agents/skills. Commit the change to share it."
+                : "Its folder is removed from ~/.agents/skills, and no agent gets it any more."
+        }
         return id.kind == .presets ? "Chats that already added it keep their triggers." : nil
     }
 

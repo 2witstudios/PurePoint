@@ -40,11 +40,7 @@ struct LibrarySheet: View {
         .init(root: project.isEmpty ? saveRoot : project, isGlobal: project.isEmpty)
     }
 
-    #if os(macOS)
-        private var isSkill: Bool { kind == .skills }
-    #else
-        private let isSkill = false
-    #endif
+    private var isSkill: Bool { kind == .skills }
 
     /// The project one for every project is saved through.
     private var saveRoot: String {
@@ -103,9 +99,7 @@ struct LibrarySheet: View {
     private var action: String { if case .new = purpose { "Create" } else { "Duplicate" } }
 
     private func original(_ id: LibraryItemID) -> (name: String, projectRoot: String?) {
-        #if os(macOS)
-            if let skill = library.skill(id) { return (skill.name, skill.projectRoot) }
-        #endif
+        if let skill = library.skill(id) { return (skill.name, skill.projectRoot) }
         let item = library.item(id)
         return (item?.name ?? "", item?.projectRoot)
     }
@@ -136,9 +130,7 @@ struct LibrarySheet: View {
     }
 
     private func store() async throws {
-        #if os(macOS)
-            if isSkill { return try await storeSkill() }
-        #endif
+        if isSkill { return try await storeSkill() }
         switch purpose {
         case .new(let kind):
             guard let item = LibraryState.new(kind, name: trimmedName, reach: reach) else { return }
@@ -148,24 +140,22 @@ struct LibrarySheet: View {
         }
     }
 
-    #if os(macOS)
-        private func storeSkill() async throws {
-            let skills = library.skills
-            let root = project.isEmpty ? nil : project
-            let made: SkillInfo?
-            if case .duplicate(let id) = purpose, let source = library.skill(id) {
-                made = await skills.duplicate(
-                    source, newName: trimmedName, projectRoot: root, projectRoots: projectRoots)
-            } else {
-                made = await skills.create(
-                    name: trimmedName, description: description, projectRoot: root, projectRoots: projectRoots)
-            }
-            guard let made else {
-                let reason = skills.error
-                skills.error = nil
-                throw AgentControlFailure(message: reason ?? "The skill was not saved.")
-            }
-            library.select(.skill(made.id))
+    private func storeSkill() async throws {
+        let skills = library.skills
+        let root = project.isEmpty ? nil : project
+        let made: SkillInfo?
+        if case .duplicate(let id) = purpose, let source = library.skill(id) {
+            made = await skills.duplicate(
+                source, newName: trimmedName, projectRoot: root, projectRoots: projectRoots)
+        } else {
+            made = await skills.create(
+                name: trimmedName, description: description, projectRoot: root, projectRoots: projectRoots)
         }
-    #endif
+        guard let made else {
+            let reason = skills.error
+            skills.error = nil
+            throw AgentControlFailure(message: reason ?? "The skill was not saved.")
+        }
+        library.select(.skill(made.id))
+    }
 }

@@ -22,6 +22,8 @@ struct LibraryPageView: View {
                     .frame(width: max(LibraryLayout.detailMinimum, geometry.size.width - column - 1))
             }
         }
+        // Another machine's page is another page, with its own rows of the same names.
+        .id(ObjectIdentifier(library))
         .clipped()
         .padding(.top, titlebarClearance.height)
         .background(Color(nsColor: .windowBackgroundColor))

@@ -2,6 +2,8 @@ import SwiftUI
 
 #if os(macOS)
     import AppKit
+#else
+    import UIKit
 #endif
 
 /// The page's list: its title, the New menu, Find, and every section in one scroll.
@@ -35,14 +37,12 @@ struct LibraryColumn: View {
             list
         }
         .background(Color(nsColor: Theme.sidebarBackground))
-        #if os(macOS)
-            .task(id: library.openSkill) { await library.skills.followFiles(of: library.openSkill) }
-            .onChange(of: library.skills.files) { library.filesChanged() }
-            .sheet(isPresented: Bindable(library.skills).showingConflicts) {
-                SkillConflictsSheet(state: library.skills, projectRoots: projectRoots)
+        .task(id: library.openSkill) { await library.skills.followFiles(of: library.openSkill) }
+        .onChange(of: library.skills.files) { library.filesChanged() }
+        .sheet(isPresented: Bindable(library.skills).showingConflicts) {
+            SkillConflictsSheet(state: library.skills, projectRoots: projectRoots)
                 .presentedControlDefaults()
-            }
-        #endif
+        }
     }
 
     private var header: some View {
@@ -54,7 +54,7 @@ struct LibraryColumn: View {
                 ForEach(LibraryKind.allCases) { kind in
                     Button(kind.singular) { onNew(kind) }
                         // Everything but a person's own skill is saved through a project.
-                        .disabled(projectRoots.isEmpty && kind != LibraryKind.allCases.first)
+                        .disabled(projectRoots.isEmpty && kind != .skills)
                 }
                 #if os(macOS)
                     Divider()
@@ -118,9 +118,7 @@ struct LibraryColumn: View {
 
     @ViewBuilder
     private func content(_ section: LibrarySection) -> some View {
-        #if os(macOS)
-            if section.kind == .skills, library.query.isEmpty { skillNotices }
-        #endif
+        if section.kind == .skills, library.query.isEmpty { skillNotices }
         if let error = section.error {
             Label(error, systemImage: "exclamationmark.triangle")
                 .font(.system(size: 11))
@@ -136,13 +134,11 @@ struct LibraryColumn: View {
         }
         ForEach(section.groups) { group in
             if let title = group.title { groupHeading(title, note: group.note) }
-            #if os(macOS)
-                if group.isFirstRun {
-                    firstRun
-                } else if group.rows.isEmpty, section.error == nil {
-                    note("None yet")
-                }
-            #endif
+            if group.isFirstRun {
+                firstRun
+            } else if group.rows.isEmpty, section.error == nil {
+                note("None yet")
+            }
             ForEach(group.rows) { row in
                 LibraryRowView(row: row, library: library)
             }
@@ -170,75 +166,77 @@ struct LibraryColumn: View {
 
     // MARK: - Skills
 
-    #if os(macOS)
-        @ViewBuilder
-        private var skillNotices: some View {
-            let skills = library.skills
-            if !skills.conflicts.isEmpty {
-                let count = skills.conflicts.count
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(
-                        true)
-                    Text(count == 1 ? "1 skill had different copies" : "\(count) skills had different copies")
-                        .font(.system(size: 12))
-                    Spacer(minLength: 0)
-                    Button("Choose") { skills.showingConflicts = true }.controlSize(.small)
-                }
-                .padding(8)
-                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-                .modifier(LibraryNote())
-            }
-            if let notice = skills.notice {
-                dismissible(notice, color: .secondary) { skills.notice = nil }
-            }
-            // A sheet shows its own error, and a failed load is the section's.
-            if let error = skills.error, !skills.loadFailed, !skills.showingConflicts {
-                dismissible(error, color: Color(nsColor: Theme.sidebarErrorText)) { skills.error = nil }
-            }
-        }
-
-        private func dismissible(_ text: String, color: Color, dismiss: @escaping () -> Void) -> some View {
-            HStack(alignment: .top, spacing: 8) {
-                Text(text).font(.system(size: 11)).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder
+    private var skillNotices: some View {
+        let skills = library.skills
+        if !skills.conflicts.isEmpty {
+            let count = skills.conflicts.count
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(
+                    true)
+                Text(count == 1 ? "1 skill had different copies" : "\(count) skills had different copies")
+                    .font(.system(size: 12))
                 Spacer(minLength: 0)
-                Button(action: dismiss) { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless).help("Dismiss").accessibilityLabel("Dismiss")
+                Button("Choose") { skills.showingConflicts = true }.controlSize(.small)
             }
+            .padding(8)
+            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
             .modifier(LibraryNote())
         }
+        if let notice = skills.notice {
+            dismissible(notice, color: .secondary) { skills.notice = nil }
+        }
+        // A sheet shows its own error, and a failed load is the section's.
+        if let error = skills.error, !skills.loadFailed, !skills.showingConflicts {
+            dismissible(error, color: Color(nsColor: Theme.sidebarErrorText)) { skills.error = nil }
+        }
+    }
 
-        /// The person has no skill of their own yet.
-        private var firstRun: some View {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("No skills yet").font(.system(size: 13, weight: .semibold))
-                Text(
-                    "Skills teach agents how you work. Write one once and every agent can use it, whichever harness it runs in."
-                )
-                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                suggestion("Write a skill", detail: "Start from a blank SKILL.md") { onNew(.skills) }
+    private func dismissible(_ text: String, color: Color, dismiss: @escaping () -> Void) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(text).font(.system(size: 11)).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(action: dismiss) { Image(systemName: "xmark") }
+                .buttonStyle(.borderless).help("Dismiss").accessibilityLabel("Dismiss")
+        }
+        .modifier(LibraryNote())
+    }
+
+    /// The person has no skill of their own yet.
+    private var firstRun: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("No skills yet").font(.system(size: 13, weight: .semibold))
+            Text(
+                "Skills teach agents how you work. Write one once and every agent can use it, whichever harness it runs in."
+            )
+            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            suggestion("Write a skill", detail: "Start from a blank SKILL.md") { onNew(.skills) }
+            #if os(macOS)
                 suggestion(
                     "Bring in existing skills", detail: "From Claude, Codex or OpenCode folders",
                     action: chooseImportFolder)
-            }
-            .padding(.vertical, 4)
-            .modifier(LibraryNote())
+            #endif
         }
+        .padding(.vertical, 4)
+        .modifier(LibraryNote())
+    }
 
-        private func suggestion(_ title: String, detail: String, action: @escaping () -> Void) -> some View {
-            Button(action: action) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 12, weight: .medium))
-                    Text(detail).font(.system(size: 10.5)).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(nsColor: Theme.cardBackground), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(0.1)))
-                .contentShape(Rectangle())
+    private func suggestion(_ title: String, detail: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 12, weight: .medium))
+                Text(detail).font(.system(size: 10.5)).foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: Theme.cardBackground), in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(0.1)))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+    }
 
+    #if os(macOS)
         /// A skill's folder, or a folder of skills such as `~/.claude/skills`.
         private func chooseImportFolder() {
             let panel = NSOpenPanel()
@@ -288,29 +286,31 @@ private struct LibraryRowView: View {
         .listRowSeparator(.hidden)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        #if os(macOS)
-            .contextMenu { fileActions }
-        #endif
+        .contextMenu { fileActions }
     }
 
-    #if os(macOS)
-        /// What the file tree offers for a file.
-        @ViewBuilder
-        private var fileActions: some View {
-            if case .skillFile(_, let relative) = row.id, let path = library.skillFile(row.id)?.path {
+    /// What the file tree offers for a file.
+    @ViewBuilder
+    private var fileActions: some View {
+        if case .skillFile(_, let relative) = row.id, let path = library.skillFile(row.id)?.path {
+            #if os(macOS)
                 Button("Reveal in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                 }
-                Button("Copy Path") { copy(path) }
-                Button("Copy Relative Path") { copy(relative) }
-            }
+            #endif
+            Button("Copy Path") { copy(path) }
+            Button("Copy Relative Path") { copy(relative) }
         }
+    }
 
-        private func copy(_ text: String) {
+    private func copy(_ text: String) {
+        #if os(macOS)
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
-        }
-    #endif
+        #else
+            UIPasteboard.general.string = text
+        #endif
+    }
 }
 
 /// On its own, so typing redraws one mark and not the list.

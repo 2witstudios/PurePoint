@@ -10,11 +10,7 @@ struct LibraryStateTests {
 
     private func library() -> LibraryState {
         let (hub, triggers) = (AgentsHubState(client: daemon.client), TriggerSettingsState(client: daemon.client))
-        #if os(macOS)
-            return LibraryState(hub: hub, triggers: triggers, skills: SkillsState(client: daemon.client))
-        #else
-            return LibraryState(hub: hub, triggers: triggers, hostIdentity: "test")
-        #endif
+        return LibraryState(hub: hub, triggers: triggers, skills: SkillsState(client: daemon.client))
     }
 
     private func until(_ what: Comment, _ done: () -> Bool) async throws {

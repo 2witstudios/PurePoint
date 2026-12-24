@@ -57,9 +57,13 @@ final class LibraryStates {
         hub = AgentsHubState(client: client)
         agentConfig = AgentConfigState(ensureDaemon: {}, sendRequest: { try await client.send($0) })
         triggers = TriggerSettingsState(client: client)
-        library = LibraryState(
-            hub: hub, triggers: triggers,
-            hostIdentity: endpoint?.machineId.map { DaemonProjectHost(client: client, machineId: $0).identity } ?? "none")
+        let host: any ProjectHost =
+            if let machineId = endpoint?.machineId {
+                DaemonProjectHost(client: client, machineId: machineId)
+            } else {
+                UnavailableProjectHost()
+            }
+        library = LibraryState(hub: hub, triggers: triggers, skills: SkillsState(client: client, host: host))
     }
 }
 
