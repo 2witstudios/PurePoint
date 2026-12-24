@@ -480,13 +480,14 @@ const Section = memo(function Section({
     case 'user': {
       const { item } = section;
       const sender = senderLabel(item.sender, context.meshMemberNames);
+      const byTrigger = item.sender?.source === 'trigger';
       const delivery = context.deliveriesByMessage?.[item.id];
       const deliveryStatus = deliveryLabel(delivery);
       const images =
         item.attachments?.flatMap((attachment, index) =>
           ATTACHMENT_IMAGE_TYPES.has(attachment.mime) ? [{ attachment, index }] : [],
         ) ?? [];
-      return (
+      const row = (
         <div className="agent-chat-user-row">
           {context.userActions?.(item)}
           <div
@@ -495,7 +496,7 @@ const Section = memo(function Section({
             role="group"
             aria-label={sender ?? 'You'}
           >
-            {sender && <small className="agent-chat-delivery-label">{sender}</small>}
+            {sender && !byTrigger && <small className="agent-chat-delivery-label">{sender}</small>}
             {deliveryStatus && (
               <small className="agent-chat-delivery-label" title={delivery?.error}>
                 {deliveryStatus}
@@ -516,6 +517,16 @@ const Section = memo(function Section({
             )}
             {item.text !== '' && <span>{item.text}</span>}
           </div>
+        </div>
+      );
+      if (!byTrigger) return row;
+      return (
+        <div className="agent-chat-triggered">
+          <small className="agent-chat-trigger-label">
+            <ChatIcon name="bolt" size={11} />
+            {sender}
+          </small>
+          {row}
         </div>
       );
     }

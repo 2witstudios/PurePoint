@@ -28,7 +28,7 @@ import {
   type AgentsHubState,
 } from '../../state/agentsHubState.ts';
 import { skillsStateFor } from '../../state/skillsState.ts';
-import { triggersStateFor } from '../../state/triggersState.ts';
+import { triggerPresetsStateFor } from '../../state/triggerPresetsState.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { QuietScroll } from '../scrollbar/QuietScroll.tsx';
 import { useAppState } from '../shell/appContext.ts';
@@ -63,7 +63,7 @@ interface HubContext {
 export function AgentsHubView({ tab }: { tab: AgentsHubTab }) {
   const app = useAppState();
   const hub = agentsHubStateFor(app);
-  const triggers = triggersStateFor(app);
+  const presets = triggerPresetsStateFor(app);
   const skills = skillsStateFor(app);
   const projectCount = useStore(app.store, (s) => s.projects.length);
   const isLoading = useStore(hub.store, (s) => s.isLoading);
@@ -86,9 +86,9 @@ export function AgentsHubView({ tab }: { tab: AgentsHubTab }) {
     void skills.load(roots);
     void (async () => {
       await hub.loadAll(roots);
-      await triggers.loadTriggers(roots);
+      await presets.load(roots);
     })();
-  }, [hub, triggers, skills, rootsKey, projectCount]);
+  }, [hub, presets, skills, rootsKey, projectCount]);
 
   let content: ReactNode;
   switch (tab) {
@@ -105,7 +105,7 @@ export function AgentsHubView({ tab }: { tab: AgentsHubTab }) {
       content = <SwarmsContent context={context} />;
       break;
     case 'triggers':
-      content = <TriggersTab state={triggers} projectRoots={projectRoots} />;
+      content = <TriggersTab state={presets} projectRoots={projectRoots} />;
       break;
   }
 
