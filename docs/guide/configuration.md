@@ -207,6 +207,6 @@ Values never go in this file, and never travel between machines. Set them once o
 
 ## Scope
 
-Configuration is project-level (`.pu/config.yaml`, with your own agent settings in `.pu/config.local.yaml`), apart from the machine settings in `~/.pu/agent-settings.yaml` (launch args for all projects, agent status tracking). For other cross-project defaults, use global definitions (templates, agent defs, swarms, triggers in `~/.pu/`).
+Configuration is project-level (`.pu/config.yaml`, with your own agent settings in `.pu/config.local.yaml`), apart from the machine settings in `~/.pu/agent-settings.yaml` (launch args for all projects, agent status tracking, and `reviewBots`, the review bots whose comments [pull request triggers](workflows/triggers.md#pull-request-events) may quote). For other cross-project defaults, use global definitions (templates, agent defs, swarms, triggers in `~/.pu/`).
 
 See [Concepts: Scope](concepts.md#scope) for how local and global definitions interact.

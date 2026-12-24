@@ -9,19 +9,19 @@ A chat reacts to events by itself: its turn ends, a check fails, a review arrive
 ## Conceptual Model
 
 - **Trigger** = one event, one action and how often. A chat has an ordered list of them.
-- **Event** = `turn_finished`, or a change to the chat's pull request: `checks_failed`, `checks_passed`, `review`, `conflict`, `closed`. Only `turn_finished` happens so far; adding a trigger on another event is refused with `EVENT_UNAVAILABLE`.
+- **Event** = `turn_finished`, or a change to the chat's pull request: `checks_failed`, `checks_passed`, `review`, `conflict`, `closed`. A trigger on a pull request event can be added before the chat has a pull request, and starts working when it does.
 - **Action** = *send* a message, or *run* a command (a check) and send its output if it fails.
 - **Repeat** = `once`, `every`, or a **loop**: `until_passes` (a check) or `until_done` (a message). A loop's **round** is one message it sent.
 - **Pass** = one run through the turn-finished triggers, from the top of the list.
 - **Preset** = a saved list of triggers, one YAML file in `.pu/triggers/` or `~/.pu/triggers/`.
 
 ```
-source (a turn's end) ──occurrence──► the chat's list ──► executor, while the chat is idle
+source (a turn's end, the pull request watch) ──occurrence──► the chat's list ──► executor, while the chat is idle
                                                             ├─ send ──► next turn ──► receipt
                                                             └─ run  ──► passed, or its output is sent
 ```
 
-The types are in `pu-core/src/types/trigger.rs`. In the engine, `trigger_state.rs` decides what each thing that happens does to the list, and `trigger_executor.rs` reads the chat, sends and runs.
+The types are in `pu-core/src/types/trigger.rs`. In the engine, `trigger_state.rs` decides what each thing that happens does to the list, and `trigger_executor.rs` reads the chat, sends and runs. `pr_watch/` is the pull request source: it never touches the list except through `publish_trigger_event` and `trigger_state::pause`.
 
 ## Decisions
 
@@ -60,7 +60,28 @@ Each has a reason the apps and `pu trigger list` show, and can be resumed.
 | `check_error` | The check couldn't start |
 | `delivery_uncertain` | The message may not have arrived |
 
-`comment_limit`, `github_failures` and `github_unavailable` are for pull request events.
+| `comment_limit` | Ten wakes in a row brought only comments (review triggers) |
+| `github_failures` | Eight reads of the pull request in a row failed (every pull request trigger) |
+| `github_unavailable` | `gh` is missing or signed out (every pull request trigger) |
+
+## Pull request events
+
+The chat's **pull request** is the open one whose head is its worktree branch, in the repository that branch is pushed to (a fork or the base), so a same-named branch elsewhere is never taken for it. Several chats in a worktree share it, and only those with a trigger wake.
+
+```
+turn ends, branch unlinked ──gh──► link + offer on each chat in the worktree
+every ~2 min, while wanted ──gh──► one reading ──evaluate──► occurrences ──► each following chat
+```
+
+! [TRIG-012] The daemon that owns the chat reads GitHub through the signed-in `gh`, with no stored token and no webhooks. It looks for a new pull request when a turn ends in a worktree whose branch has none linked, at most once per turn. A look that fails or is rate limited is tried again on the next tick. It reads a linked pull request about every 2 minutes, once however many chats follow it, and only while a chat that isn't suspended has a pull request trigger on or an open offer. Rate limits double the wait, up to 30 minutes, and never count as failures.
+
+! [TRIG-013] Each event has a stable key, and a key reaches a trigger once: `checks_failed:<check>:<head sha>`, `checks_passed:<head sha>`, `review:<id>`, `conflict:<head sha>`, `closed:<number>`. A check is the newest run of each workflow job or status context. A cancelled run is neither a failure nor a pass. Checks pass when every required check passed (every check, if none is required), on two readings in a row with the same complete list. Only reviews and comments by someone other than the chat's own GitHub account, created after the watch began, are events.
+
+! [TRIG-014] What the watch has seen, and which chats it told, is kept in `.pu/pr-watches.json`, so a restart repeats nothing. A chat that starts following, or is resumed, gets the pull request's current state once (failed checks, conflict, checks passed, closed) instead of what it missed. A watch is deleted once no chat links its pull request. After a merge or close the pull request is not read again; a reopened one is watched afresh when it is linked again.
+
+! [TRIG-015] Comment text is untrusted. It is quoted only when its author has write access to the repository or is one of the owner's `reviewBots` (`~/.pu/agent-settings.yaml`); otherwise the message gives the author and the link. Quoted text has every line marked `> `, is cut at 1,500 characters and 40 lines, and loses invisible characters. Check names, titles and paths are one escaped, quoted line. Logins keep only login characters. A message never contains raw logs.
+
+! [TRIG-016] When a chat's branch gains a pull request, the chat is offered "Subscribe to PR events" once, unless it already follows it. Accepting adds `checks_failed`, `review` and `conflict`, each `every`, with the words in `pr_event_subscription()`. Dismissing, or following the pull request at all, closes the offer for that pull request. Nothing is added without the person.
 
 ## Requirements
 
@@ -77,3 +98,10 @@ Each has a reason the apps and `pu trigger list` show, and can be resumed.
 - REQ-TRIG-011: Given a peer without `spawn`, should refuse to add, change or resume a trigger that runs a command.
 - REQ-TRIG-012: Given an old `agent_idle` file, should turn it into a preset with one trigger per step, two for a step with both a check and a message. Given one it can't convert, should leave it in place, listed as invalid.
 - REQ-TRIG-013: Given an agent part way through an old sequence, should drop its finished steps and keep the receipt of a message in flight.
+- REQ-TRIG-014: Given a chat whose worktree branch has an open pull request, should link it after a turn ends and show it in the triggers list (TRIG-2.1).
+- REQ-TRIG-015: Given a newly failed check, should wake the chat once per check and head commit, with its name and link but no logs (TRIG-2.2).
+- REQ-TRIG-016: Given a review or comment from someone else, should wake the chat, quoting only trusted authors (TRIG-2.3).
+- REQ-TRIG-017: Given checks passed, a conflict, a merge or a close, should fire the matching trigger, and stop reading after a merge or close (TRIG-2.4).
+- REQ-TRIG-018: Given a daemon restart, should not repeat events already delivered (TRIG-2.5).
+- REQ-TRIG-019: Given ten comment-only wakes in a row, eight failed reads, or `gh` missing or signed out, should pause with that reason (TRIG-2.6).
+- REQ-TRIG-020: Given a chat whose branch gains a pull request, should offer "Subscribe to PR events" once, and add failed checks, reviews and conflicts only when the person accepts (TRIG-2.7).

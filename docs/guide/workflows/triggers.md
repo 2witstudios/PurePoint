@@ -19,7 +19,7 @@ pu trigger add ag-abc12345 --on turn-finished --run "cargo test" --repeat until-
 pu trigger add ag-abc12345 --on turn-finished --prompt goal-loop --var GOAL="ship the login page" --repeat until-done
 ```
 
-`--on` also accepts pull request events (`checks-failed`, `checks-passed`, `review`, `conflict`, `closed`), but the daemon refuses them for now with `EVENT_UNAVAILABLE`.
+`--on` also takes the [pull request events](#pull-request-events).
 
 A saved prompt is copied when you add it. Editing it later doesn't change the trigger.
 
@@ -71,6 +71,36 @@ pu trigger remove ag-abc12345 tr-1a2b3c4d
 A trigger also pauses when its check can't start, or when PurePoint can't tell whether its message arrived. PurePoint doesn't send that message again: look at the chat, then resume.
 
 Triggers survive a daemon restart. A suspended chat keeps its triggers and carries on when you resume it.
+
+## Pull request events
+
+A chat in a worktree can follow the pull request of its branch:
+
+| `--on` | Fires when |
+|---|---|
+| `checks-failed` | A check fails on the latest commit: once per check and commit, with its name and link |
+| `checks-passed` | Every required check passed on the latest commit (every check, if none is required) |
+| `review` | Someone else reviews or comments |
+| `conflict` | The pull request can no longer merge cleanly |
+| `closed` | It is merged or closed. Its triggers then stop |
+
+When a chat opens a pull request, it offers **Subscribe to PR events** once, above the composer. That adds Checks fail, Review or comment and Merge conflict, each every time. Nothing is added unless you accept. From a terminal:
+
+```sh
+pu trigger list ag-abc12345          # the pull request heads the list
+pu trigger subscribe ag-abc12345     # accept the offer
+pu trigger dismiss ag-abc12345       # don't offer it again
+```
+
+PurePoint finds the pull request when a turn ends, then reads it through `gh` about every 2 minutes while a trigger needs it. Run `gh auth login` on the machine that owns the chat. Events that arrive while the chat is busy go in one message when its turn ends.
+
+A comment's text is quoted only when its author can write to the repository. Comments from anyone else arrive as the author and a link. To quote a review bot as well, name it in `~/.pu/agent-settings.yaml`:
+
+```yaml
+reviewBots: [coderabbitai]
+```
+
+A pull request trigger pauses after ten comment-only wakes in a row, after eight failed reads of GitHub, or when `gh` is missing or signed out. Resume it once that's fixed.
 
 ## Presets
 
