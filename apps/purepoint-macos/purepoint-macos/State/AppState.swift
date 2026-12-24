@@ -142,6 +142,7 @@ final class AppState {
     #if os(iOS)
     /// The iPad's mesh membership and its `pu-device/3` session (C45, C46).
     @ObservationIgnored lazy var deviceMesh = TabletMesh()
+    @ObservationIgnored lazy var meshProjectOrder = hubProjectOrder()
     #endif
     /// Each workspace root's Files/Changes panel, so a switch shows it from cache (PERF-NAV-3).
     @ObservationIgnored let workspaceFiles = WorkspaceFilesCache()
@@ -665,9 +666,13 @@ final class AppState {
     /// Move a whole project, every checkout with it, to `index` among the projects. The order
     /// is the hub-side one (MESH-PROJ.6), so every client of the mesh shows it.
     func moveProjectGroup(_ groupId: String, to index: Int) {
-        guard let next = ProjectGroupOrder.moving(groupId, to: index, in: projectGroups, saved: projectSettings.order)
-        else { return }
+        let saved = projectSettings.order
+        guard let next = ProjectGroupOrder.moving(groupId, to: index, in: projectGroups, saved: saved) else { return }
         updateProjectSettings(.order(next))
+        #if os(iOS)
+        let shown = projectGroups.map(\.id), place = shown.firstIndex(of: groupId).map { $0 + 1 } ?? shown.count
+        meshProjectOrder.move(groupId, before: shown.indices.contains(place) ? shown[place] : nil, from: saved)
+        #endif
     }
 
     /// Move a whole project to just before another (nil: to the end), as a drop places it.

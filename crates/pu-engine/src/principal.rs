@@ -267,7 +267,8 @@ pub fn operation_name(request: &Request) -> String {
         | Request::AddProject { .. }
         | Request::ReopenProject { .. }
         | Request::MigrateWorktrees { .. }
-        | Request::ReorderProjects { .. } => return OP_PROJECTS.into(),
+        | Request::ReorderProjects { .. }
+        | Request::RemoveProject { .. } => return OP_PROJECTS.into(),
         Request::OpenMachineHome
         | Request::SpawnMachineHome { .. }
         | Request::SpawnShell { .. } => return OP_MACHINE_HOME.into(),
@@ -304,6 +305,7 @@ const GROUPED: &[&str] = &[
     "ReopenProject",
     "MigrateWorktrees",
     "ReorderProjects",
+    "RemoveProject",
     "OpenMachineHome",
     "SpawnMachineHome",
     "SpawnShell",
@@ -401,10 +403,6 @@ request_classes! {
         // A client's change to the hub-side project settings (MESH-PROJ.6):
         // local only; its daemon forwards it to the hub.
         ProjectSettingsUpdate,
-        // Removing a project is destructive and no remote flow needs it
-        // (Rev 2.8 ruling 2): local only. Adding and ordering projects is
-        // the `projects` grant (C42).
-        RemoveProject,
         // Configuration: machine-level and project agent settings.
         GetGlobalAgentSettings,
         UpdateGlobalAgentSettings,
@@ -532,10 +530,10 @@ request_classes! {
         // The hub's project mirror (MESH-MIRROR): a location fetching an
         // exact commit. Granted per project, like `fs_read`.
         MirrorFetch,
-        // The hub-side project settings between roster computers
-        // (MESH-PROJ.6): reading and the hub's push are baseline ops, a
-        // change comes with `projects` on the hub; the handler takes them
-        // from a computer only, and a push from the hub only.
+        // The hub-side project settings (MESH-PROJ.6): between roster
+        // computers reading and the hub's push are baseline ops. A change,
+        // and a device's read, come with `projects` on the hub; the handler
+        // takes only an order from a device, and a push from the hub only.
         MeshProjectSettingsGet,
         MeshProjectSettingsUpdate,
         MeshProjectSettingsPush,
@@ -561,6 +559,9 @@ request_classes! {
         // reopening it there needs first, so the same grant.
         MigrateWorktrees,
         ReorderProjects,
+        // Forgetting a project, whose files stay. Stopping its agents takes
+        // `suspend` and `kill` as well, which the engine asks for.
+        RemoveProject,
         // `machine_home`: a shell with the owner's authority, outside any
         // project (Manage, never Control).
         OpenMachineHome,
@@ -730,11 +731,15 @@ impl Principal {
         project: ProjectScope<'_>,
     ) -> (String, bool) {
         // What the caller lacks is `projects`, which a change of the mesh's
-        // project settings comes with. A machine from before that names the
-        // request itself, which is how a caller tells the two apart.
+        // project settings, and a device's read of them, come with. A machine
+        // from before that names the request itself, which is how a caller
+        // tells the two apart.
         let own = operation_name(request);
         let op = match request {
             Request::MeshProjectSettingsUpdate { .. } => policy::OP_PROJECTS.into(),
+            Request::MeshProjectSettingsGet if self.device_member_id().is_some() => {
+                policy::OP_PROJECTS.into()
+            }
             _ => own.clone(),
         };
         let (Principal::Peer(peer), Some(grants)) = (self, grants) else {

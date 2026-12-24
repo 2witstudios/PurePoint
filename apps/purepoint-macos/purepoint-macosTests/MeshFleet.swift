@@ -41,6 +41,7 @@ nonisolated final class MeshFleet: @unchecked Sendable {
     private var silent: Set<String> = []
     private var agents: [String: [String]] = [:]
     private var snapshot = ""
+    private var projectOrder: [String]?
 
     /// Dialling `member` fails so, until nil.
     func refuse(_ member: String, _ failure: MeshDeviceDialer.Failure?) { lock.withLock { refusals[member] = failure } }
@@ -54,6 +55,12 @@ nonisolated final class MeshFleet: @unchecked Sendable {
     func run(_ ids: String..., on member: String) { lock.withLock { agents[member] = ids } }
     /// What a chat's subscription answers.
     func chat(_ json: String) { lock.withLock { snapshot = json } }
+
+    /// The hub's project order, and whether `studio`, the hub, lets this iPad have it (nil doesn't).
+    var order: [String]? {
+        get { lock.withLock { projectOrder } }
+        set { lock.withLock { projectOrder = newValue } }
+    }
 
     var dials: [String] { lock.withLock { dialled } }
     func requests(_ kind: String, to member: String) -> [Frame] {
@@ -120,6 +127,12 @@ nonisolated final class MeshFleet: @unchecked Sendable {
                      "screen_aware": true, "phase": "input_ready"]
                 },
             ])
+        case "mesh_project_settings_get", "mesh_project_settings_update":
+            guard member == Self.studio, order != nil else {
+                return channel.reply(["type": "error", "code": "not_granted", "message": "", "detail": ["op": "projects", "member_id": member] as Frame])
+            }
+            if let change = request["change"] as? Frame { order = change["order"] as? [String] }
+            channel.reply(["type": "project_settings_result", "settings": ["version": 1, "order": order ?? [], "projects": Frame()] as Frame])
         case "push_register", "push_unregister": channel.reply(["type": "ok"])
         case "conversation_subscribe":
             lock.withLock { subscribers.append(channel) }
@@ -139,7 +152,7 @@ nonisolated final class MeshFleet: @unchecked Sendable {
         let serial = X509(der: F.deviceCert)?.serialHex ?? ""
         return try F.envelope(policy: [
             "mesh_id": F.meshId, "version": version, "admin_epoch": 1, "name": "home",
-            "hub_addresses": ["hub.example.net:7443"], "revoked": revoked.map { ["id": $0] },
+            "hub": studio, "hub_addresses": ["hub.example.net:7443"], "revoked": revoked.map { ["id": $0] },
             "members": [
                 ["id": studio, "kind": "computer", "name": "studio", "cert_serial": "0a", "admin": true],
                 ["id": laptop, "kind": "computer", "name": "laptop", "cert_serial": "0b"],

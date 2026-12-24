@@ -92,6 +92,8 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - **A machine with Full access can put the mesh's projects in order.** Only an admin could, so a move on another machine was refused. Update the hub first: until then, the other machines say that it needs a newer PurePoint.
+- **"Remove from <machine>…" works.** The Mac, Windows, iPhone and iPad offered it for a project on another machine, and it was always refused. It needs Full access there, asks first as before, and keeps the folder, its worktrees and `.pu/`. Update that machine first.
+- **An iPad with Full access puts the mesh's projects in order.** A move was lost when the app quit. It now shows and changes the order the hub keeps, as your machines do. Update the hub first.
 - **A refused move of a project says which machine refused it and what is missing**, instead of the daemon's internal message.
 - **A phone or tablet with Full access is shown as such.** Older access that adds nothing, and permissions this version no longer has, made it read "Custom access".
 - Access given with an older version is signed again as today's even if the first try fails.

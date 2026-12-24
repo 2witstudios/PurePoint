@@ -30,6 +30,8 @@ extension AppState {
         deviceMesh.onRoster = { [weak self] in self?.applyMembership() }
         deviceMesh.onGrants = { [weak self] in
             for state in self?.machines ?? [] { state.meshPolicyApplied() }
+            // Said as each session opens too.
+            self?.meshProjectOrder.read()
         }
         AppActivity.shared.onSuspend = { [weak self] in self?.deviceMesh.setForeground(false) }
         deviceMesh.start()
@@ -48,11 +50,24 @@ extension AppState {
                 },
                 revoked: [])
         } ?? .none
+        defer { meshProjectOrder.follow(membership?.hub) }
         let first = !meshRosterLoaded
         meshRosterLoaded = true
         guard first || roster != meshRoster else { return }
         meshRoster = roster
         reloadMachines()
+    }
+
+    /// The mesh's project order, asked of the hub over this iPad's session.
+    func hubProjectOrder() -> MeshProjectOrder {
+        let order = MeshProjectOrder { request, hub in
+            let client = DaemonEndpoint.machine(MeshMachines.uuid(memberId: hub)).makeClient()
+            return try await ReplyDeadline.within(MeshMachineConnection.probeTimeout) { try await client.send(request) }
+        }
+        order.groups = { [weak self] in ProjectGrouping.groups(self?.projectCheckouts ?? [], order: $0) }
+        order.show = { [weak self] in self?.projectSettings.order = $0 }
+        order.refuse = { [weak self] in self?.showError($0) }
+        return order
     }
     #endif
 
@@ -400,7 +415,7 @@ extension AppState {
         // An app not following a daemon (a test) sends only where it was told to.
         guard followsLocalDaemon || meshAdminSendForTesting != nil else { return }
         #if os(iOS)
-        // A mesh lets no phone or tablet change these: the change stays on this iPad.
+        // This iPad has no daemon to ask. A move goes to the hub (`MeshProjectOrder`); the rest stays here.
         if meshAdminSendForTesting == nil { return }
         #endif
         Task {

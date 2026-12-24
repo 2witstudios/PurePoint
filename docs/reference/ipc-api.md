@@ -170,6 +170,8 @@ Add a project: create `.pu/manifest.json` if needed and register the root. This 
 
 Forget a project on this daemon, for every client. Its files and `.pu/` are kept (suspending agents only updates the manifest), so a later `init` brings it back with its worktrees and agents. Live agents refuse the removal with `PROJECT_HAS_LIVE_AGENTS` unless `suspend_agents` is true (default false), which suspends them so they can be resumed once the project is added again. An unregistered root answers `removed: false`.
 
+A mesh member needs `projects` on the machine, and `suspend` and `kill` as well to stop live agents. Without those two, `suspend_agents` removes only a project where none runs, and is refused (`not_granted`) otherwise. An unregistered root answers a member `PROJECT_NOT_REGISTERED`.
+
 **Request**: `{"type": "remove_project", "project_root": "/path/to/project", "suspend_agents": true}`
 
 **Response**: `{"type": "project_removed", "project_root": "/path/to/project", "removed": true, "suspended": ["ag-abc"], "killed": []}`

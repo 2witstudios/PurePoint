@@ -1172,6 +1172,41 @@ async fn manage_bravo(w: &World) {
     policy_reaches_bravo(w).await;
 }
 
+/// `pu projects remove` on another machine, with the Full access a new mesh
+/// gives: it refuses over live agents, then suspends them when told to, and
+/// the folder stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_full_access_should_remove_a_project_from_another_machine() {
+    let w = world().await;
+    let b_address = w.b.listening().await;
+    w.a.send(json!({"type": "mesh_peer_add", "member": w.b_id, "address": b_address}))
+        .await;
+    let spawned =
+        w.b.send(
+            json!({"type": "spawn", "project_root": w.b_root, "agent": "terminal",
+            "prompt": "", "root": true, "command": "sleep 300"}),
+        )
+        .await;
+    let agent = spawned["agent_id"].as_str().unwrap().to_owned();
+    let remove = |extra: &[&str]| {
+        let mut args = vec!["--machine", "bravo", "projects", "remove", &w.b_root];
+        args.extend(extra);
+        args.push("--json");
+        args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let asked = w.a.pu(&args(&remove(&[]))).await;
+    let said = format!("{}{}", asked.stdout, asked.stderr);
+    assert!(said.contains("PROJECT_HAS_LIVE_AGENTS"), "{asked:?}");
+    let removed = w.a.pu(&args(&remove(&["--suspend-agents"]))).await;
+    assert!(removed.ok, "{removed:?}\nbravo's log:\n{}", w.b.log());
+    assert!(removed.stdout.contains(&agent), "{removed:?}");
+    let left =
+        w.b.send(json!({"type": "inventory", "kind": "projects"}))
+            .await;
+    assert!(!left.to_string().contains(&w.b_root), "{left}");
+    assert!(pu_core::paths::manifest_path(Path::new(&w.b_root)).is_file());
+}
+
 /// MESH-RUN.1: `--at` a machine that has never had the project clones it
 /// there, then starts at this machine's exact commit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

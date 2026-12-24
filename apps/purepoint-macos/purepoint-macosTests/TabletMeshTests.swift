@@ -314,6 +314,26 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         try await until("the laptop to go") { app.machines.map(\.machine.name) == ["studio"] }
     }
 
+    // MARK: The project order
+
+    func testGivenAMoveTheHubShouldKeepItAndTheNextLaunchShowIt() async throws {
+        for member in [MeshFleet.studio, MeshFleet.laptop] { fleet.run("ag-\(member)", on: member) }
+        fleet.order = ["p-elsewhere"]
+        let app = try await app()
+        try await until("the hub's order") { app.projectSettings.order == ["p-elsewhere"] }
+        try await until("both projects") { app.projectGroups.count == 2 }
+        let shown = app.projectGroups.map(\.id)
+        app.moveProjectGroup(shown[1], before: shown[0])
+        XCTAssertEqual(app.projectGroups.map(\.id), [shown[1], shown[0]])
+        try await until("the hub to have it") { fleet.order == ["p-elsewhere", shown[1], shown[0]] }
+
+        fleet.order = nil
+        app.moveProjectGroup(shown[0], before: shown[1])
+        try await until("the refusal") { app.toast != nil }
+        XCTAssertEqual(app.projectGroups.map(\.id), [shown[1], shown[0]], "put back")
+        XCTAssertEqual(app.toast?.text.contains("projects needs a grant from an admin"), true)
+    }
+
     // MARK: Push
 
     private let config = PushConfig(relay: URL(string: "https://relay.test")!, topic: "t", environment: "sandbox", keychainGroup: nil)

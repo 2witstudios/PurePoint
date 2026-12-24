@@ -158,7 +158,7 @@
     "wake"
   ],
   "implied": {
-    "projects": ["mesh_project_settings_update"],
+    "projects": ["mesh_project_settings_get", "mesh_project_settings_update"],
     "spawn": ["get_config", "list_agent_defs", "skills_list", "skill_read"],
     "conversation_get": ["agent_triggers_get"],
     "conversation_submit": [

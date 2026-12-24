@@ -11,9 +11,12 @@
 //!   which forwards it to the hub (`MeshProjectSettingsUpdate`) and caches
 //!   the answer. A hub that can't be reached refuses the change: nothing is
 //!   kept locally to merge later.
-//! - The hub takes a change from a computer that holds `projects` there (an
+//! - The hub takes a change from a member that holds `projects` there (an
 //!   admin holds everything). A hub from before that takes one from an
 //!   admin only; the client is told it needs an update (`PEER_VERSION`).
+//! - A phone or tablet keeps no copy and gets no push: with `projects` it
+//!   reads the hub's document and sends the hub the order. An order replaces
+//!   the whole one, so it reads first. Last locations stay the computers'.
 //! - The hub pushes every change to each roster computer
 //!   (`MeshProjectSettingsPush`); a computer also reads the hub's document
 //!   (`MeshProjectSettingsGet`) when its mesh state changes and on the
@@ -256,15 +259,7 @@ impl Engine {
         principal: &Principal,
         request: Request,
     ) -> Response {
-        let caller = match principal {
-            Principal::Peer(peer) if peer.cert.kind == MemberKind::Computer => {
-                Some(peer.member_id().to_owned())
-            }
-            Principal::Peer(_) => {
-                return refused("INVALID_ARGUMENT", "asked by a machine only");
-            }
-            _ => None,
-        };
+        let caller = principal.peer_member_id();
         let answer = |settings| Response::ProjectSettingsResult { settings };
         match request {
             Request::ProjectSettingsUpdate { change } => {
@@ -294,8 +289,14 @@ impl Engine {
             Request::MeshProjectSettingsGet | Request::MeshProjectSettingsUpdate { .. }
                 if caller.is_none() =>
             {
-                refused("INVALID_ARGUMENT", "asked by a machine only")
+                refused("INVALID_ARGUMENT", "asked by a mesh member only")
             }
+            Request::MeshProjectSettingsUpdate {
+                change: ProjectSettingsChange::LastLocation { .. },
+            } if principal.device_member_id().is_some() => refused(
+                "INVALID_ARGUMENT",
+                "a phone or tablet changes the project order only",
+            ),
             Request::MeshProjectSettingsGet => {
                 if !self.is_mesh_hub() {
                     return refused("MESH", "this machine is not the hub");
@@ -313,11 +314,15 @@ impl Engine {
                 let Some(caller) = caller else {
                     return refused("INVALID_ARGUMENT", "pushed by the hub only");
                 };
-                if self.mesh_policy().and_then(|policy| policy.hub.clone()) != Some(caller.clone())
+                if self
+                    .mesh_policy()
+                    .and_then(|policy| policy.hub.clone())
+                    .as_deref()
+                    != Some(caller)
                 {
                     return refused("INVALID_ARGUMENT", "pushed by the hub only");
                 }
-                self.project_settings_take(settings, &caller);
+                self.project_settings_take(settings, caller);
                 Response::Ok
             }
             _ => refused("INTERNAL", "not a project settings request"),

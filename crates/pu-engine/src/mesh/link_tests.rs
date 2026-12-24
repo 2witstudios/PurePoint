@@ -1420,27 +1420,96 @@ async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
             .admin
     );
 
-    // A phone or tablet may not, whatever it was granted.
-    let phone = crate::principal::Principal::Peer(crate::principal::PeerContext::new(
-        pu_core::mesh::root::MemberCert {
-            member_id: "d-phone".into(),
-            kind: pu_core::mesh::root::MemberKind::Device,
-            mesh_id: hub.engine.mesh_policy().unwrap().mesh_id.clone(),
-            serial: "01".into(),
-            spki: Vec::new(),
-            se_spki: None,
-            expires_at: i64::MAX,
-        },
-    ));
-    let change = ProjectSettingsChange::Order {
-        order: order.clone(),
+    // A phone or tablet with `projects` on the hub reads and changes the
+    // order; where new worktrees go stays the computers' to set, and only
+    // the hub pushes. Without the grant it does neither.
+    let device = |id: &str| {
+        crate::principal::Principal::Peer(crate::principal::PeerContext::new(
+            pu_core::mesh::root::MemberCert {
+                member_id: id.into(),
+                kind: pu_core::mesh::root::MemberKind::Device,
+                mesh_id: hub.engine.mesh_policy().unwrap().mesh_id.clone(),
+                serial: format!("01{id}"),
+                spki: Vec::new(),
+                se_spki: None,
+                expires_at: i64::MAX,
+            },
+        ))
     };
-    let asked = hub
-        .engine
-        .handle_project_settings(&phone, Request::MeshProjectSettingsUpdate { change })
-        .await;
-    assert!(matches!(asked, Response::Error { .. }), "{asked:?}");
+    hub.sign_as_v017(|policy| {
+        for (id, op) in [("d-tablet", "projects"), ("d-phone", "status")] {
+            policy.members.push(pu_core::mesh::policy::RosterEntry {
+                id: id.into(),
+                kind: pu_core::mesh::root::MemberKind::Device,
+                cert_serial: format!("01{id}"),
+                admin: false,
+                ..policy.members[0].clone()
+            });
+            policy.grants.push(pu_core::mesh::policy::Grant {
+                from: id.into(),
+                to: pu_core::mesh::policy::ALL_COMPUTERS.into(),
+                ops: vec![op.into()],
+                projects: None,
+                expires_at: None,
+            });
+        }
+    })
+    .await;
+    let from_device = vec!["p1".to_string(), "p2".to_string()];
+    let change = Request::MeshProjectSettingsUpdate {
+        change: ProjectSettingsChange::Order {
+            order: from_device.clone(),
+        },
+    };
+    for request in [Request::MeshProjectSettingsGet, change.clone()] {
+        let asked = hub
+            .engine
+            .handle_request_as(&device("d-phone"), request)
+            .await;
+        assert!(
+            matches!(&asked, Response::Error { code, .. } if code == crate::principal::NOT_GRANTED),
+            "{asked:?}"
+        );
+    }
+    for request in [
+        Request::MeshProjectSettingsUpdate {
+            change: ProjectSettingsChange::LastLocation {
+                project_id: "p1".into(),
+                location: Some(a.member_id.clone()),
+            },
+        },
+        Request::MeshProjectSettingsPush {
+            settings: Default::default(),
+        },
+    ] {
+        let asked = hub
+            .engine
+            .handle_request_as(&device("d-tablet"), request)
+            .await;
+        assert!(matches!(asked, Response::Error { .. }), "{asked:?}");
+    }
     assert_eq!(hub.engine.project_settings().version, 0);
+    let mut documents = Vec::new();
+    for request in [change, Request::MeshProjectSettingsGet] {
+        let asked = hub
+            .engine
+            .handle_request_as(&device("d-tablet"), request)
+            .await;
+        let Response::ProjectSettingsResult { settings } = asked else {
+            panic!("{asked:?}")
+        };
+        assert_eq!(settings.order, from_device);
+        assert_eq!(settings.source.as_deref(), Some(hub.member_id.as_str()));
+        documents.push(settings);
+    }
+    // Every computer hears it from the hub, as a computer's change.
+    for computer in [&a, &b] {
+        until("the push", || {
+            computer.engine.project_settings() == documents[0]
+        })
+        .await;
+    }
+    let before = documents[0].version;
 
     let answer = a
         .engine
@@ -1454,7 +1523,7 @@ async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
         panic!("{answer:?}")
     };
     assert_eq!(settings.order, order);
-    assert_eq!(settings.version, 1);
+    assert_eq!(settings.version, before + 1);
     assert_eq!(settings.source.as_deref(), Some(hub.member_id.as_str()));
     assert_eq!(hub.engine.project_settings(), settings);
     assert_eq!(a.engine.project_settings(), settings);
@@ -1466,7 +1535,9 @@ async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
             .await
             .unwrap()
             .unwrap();
-        if let pu_core::protocol::MeshFrame::ProjectSettings { settings } = frame {
+        if let pu_core::protocol::MeshFrame::ProjectSettings { settings } = frame
+            && settings.version > before
+        {
             break settings;
         }
     };
@@ -1501,13 +1572,13 @@ async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
         })
         .await;
     until("A hears the push", || {
-        a.engine.project_settings().version == 2
+        a.engine.project_settings().version == before + 2
     })
     .await;
     a.engine.set_project_settings_for_test(settings);
     a.engine.project_settings_sync().await;
     assert_eq!(a.engine.project_settings(), hub.engine.project_settings());
-    assert_eq!(a.engine.project_settings().version, 2);
+    assert_eq!(a.engine.project_settings().version, before + 2);
 }
 
 /// MESH-LOAD review: an admin that was off while the hub's admin revoked a

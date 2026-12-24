@@ -81,6 +81,9 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
         }
     }
 
+    /// The computer the signed policy names the mesh's hub, which keeps the project order.
+    var hub: String? { signedPolicy["hub"] as? String }
+
     /// The hub addresses the signed policy names (C33), then the invite's, without repeats.
     var hubAddresses: [String] {
         var seen = Set<String>()
