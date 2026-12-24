@@ -11,6 +11,7 @@ with tempfile.TemporaryDirectory(prefix="workspace-files-sidebar-checks-") as fo
     executable = Path(folder) / "checks"
     subprocess.run([
         "xcrun", "swiftc", "-parse-as-library", "-strict-concurrency=complete", "-warnings-as-errors", "-swift-version", "5",
+        str(app.parent / "shared/AgentChat/AgentChatTheme.swift"),
         str(source / "Theme/PurePointTheme.swift"),
         str(source / "Theme/Theme.swift"),
         str(source / "Views/ErrorViews.swift"),
