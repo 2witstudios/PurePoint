@@ -180,6 +180,54 @@ describe('making a machine an admin from its page', () => {
     },
   );
 
+  it("given the new admin itself can't be reached, should offer no way past, and check again", async () => {
+    const { mesh, dialog } = await openDialog({
+      mesh_admin_check: [{ ...NONE, unreachable: ['m-attic', 'm-studio'] }, NONE],
+    });
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert).toHaveTextContent(
+      "studio can't be reached. It has to be on and connected to become an admin.",
+    );
+    expect(alert).toHaveTextContent("attic can't be reached. If PurePoint there is out of date");
+    expect(button(dialog, 'Make Admin')).toBeDisabled();
+    noButton(dialog, 'Make Admin Anyway');
+    fireEvent.click(button(dialog, 'Check Again'));
+    await waitFor(() => {
+      expect(button(dialog, 'Make Admin')).toBeEnabled();
+    });
+    expect(mesh.sent()).toEqual([]);
+  });
+
+  it('given the new admin stops answering after the check, should no longer offer to go ahead', async () => {
+    const { dialog } = await openDialog({
+      mesh_admin_check: { ...NONE, unreachable: ['m-attic'] },
+      mesh_add_admin: refused('MACHINES_UNREACHABLE', { unreachable: ['m-studio'] }),
+    });
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Make Admin Anyway' }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        "studio can't be reached. It has to be on and connected to become an admin.",
+      );
+    });
+    expect(button(dialog, 'Make Admin')).toBeDisabled();
+    noButton(dialog, 'Make Admin Anyway');
+    expect(button(dialog, 'Check Again')).toBeEnabled();
+  });
+
+  it('given another change came first, should say so and let the person try again', async () => {
+    const { mesh, dialog } = await openDialog({ mesh_add_admin: [refused('OP_CONFLICT'), DONE] });
+    await waitFor(() => {
+      expect(button(dialog, 'Make Admin')).toBeEnabled();
+    });
+    fireEvent.click(button(dialog, 'Make Admin'));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      /^Another change to the mesh came first\.$/,
+    );
+    fireEvent.click(button(dialog, 'Make Admin'));
+    await gone();
+    expect(mesh.sent()).toHaveLength(2);
+  });
+
   it.each([
     [
       'FOUNDING_ADMIN_NEEDED',
@@ -479,6 +527,34 @@ describe('approving a join', () => {
     );
     await gone();
     expect(mesh.sent()).toHaveLength(2);
+  });
+
+  it.each([
+    ['OP_CONFLICT', 'Another change to the mesh came first.'],
+    // It names no machines, so the daemon's words say more than the table's.
+    ['MACHINES_UNREACHABLE', 'daemon says why.'],
+    ['MACHINES_NEED_UPDATE', 'daemon says why.'],
+  ])('given it joined but %s stopped the admin step, should say why', async (code, reason) => {
+    const { sheet } = await openSheet(SERVER, {
+      replies: { mesh_approve: { ...DONE, admin_error: { code, message: 'daemon says why' } } },
+    });
+    fireEvent.click(box(sheet));
+    await waitFor(() => {
+      expect(button(sheet, 'Approve')).toBeEnabled();
+    });
+    fireEvent.click(button(sheet, 'Approve'));
+    await gone();
+    expect(screen.getByTestId('machines-error')).toHaveTextContent(
+      `server joined, but isn't an admin yet: ${reason} Try again from its page.`,
+    );
+  });
+
+  it('given the approval itself is refused for a conflict, should keep the daemon’s words', async () => {
+    const { sheet } = await openSheet(SERVER, {
+      replies: { mesh_approve: refused('OP_CONFLICT') },
+    });
+    fireEvent.click(button(sheet, 'Approve'));
+    expect(await within(sheet).findByText('daemon says OP_CONFLICT')).toBeVisible();
   });
 
   it('given it joined but was not made an admin, should say so and open its page', async () => {
