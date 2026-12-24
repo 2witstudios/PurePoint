@@ -183,7 +183,7 @@ export function Dialog({
 }
 
 /** How long a button stays off once what it does changed: longer than a double click. */
-const SETTLE_MS = 700;
+const SETTLE_MS = 1000;
 
 /**
  * False for a moment after `meaning` changes, so that a press meant for what a button did before

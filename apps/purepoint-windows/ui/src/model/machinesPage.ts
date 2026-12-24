@@ -387,8 +387,7 @@ export const PAGE_WORDS = {
   adminApproveElsewhere: 'To make it an admin too, open its page on <admins> once it has joined.',
   adminApproveUpdate: 'To make it an admin, first update PurePoint on it, then use a new code.',
   adminApproveAnyway: 'Approve and Make Admin Anyway',
-  adminApproveFailed:
-    "<name> joined, but isn't an admin yet: <reason> You can make it one on its page.",
+  adminApproveFailed: "<name> joined, but isn't an admin yet: <reason> Try again from its page.",
   approveWorking: 'Approving…',
   joinNeedsUpdate: 'It runs an older PurePoint. Update PurePoint on it, then use a new code.',
   adminWaiting:
@@ -396,22 +395,22 @@ export const PAGE_WORDS = {
   adminWaitingShort: 'Approve it on <admins>. <this> is still waiting for its key.',
   machineNeedsUpdate:
     '<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it.',
-  machineUpdateFirst: 'Needs an update before you can add an admin.',
+  machineNeedsUpdateFirst: 'Needs an update before you can add an admin.',
   settleTitle: 'Settle with the recovery key',
   settleText:
     "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now.",
   settleConfirm: 'Settle',
   settleDone: 'The conflict is settled. Machines that are off find out when they are back on.',
-  stillHere:
+  settleStays:
     "<name> was removed on the other side but stays here. Remove it again if it shouldn't be in the mesh.",
   recoveryWorking: 'Checking…',
   recoverOpen: 'Use the recovery key…',
   recoverTitle: 'Make <here> an admin with the recovery key',
-  recoverMoreTitle: 'Let <here> make other admins',
-  recoverMoreText:
-    "<this> is an admin already. With the mesh's recovery key it can also make other machines admins, and then only the key can remove it. You need this only when you can't use <admins>. The key was shown once, on the machine where the mesh was made.",
-  recoverMoreConfirm: 'Use Key',
-  recoverMoreDone:
+  recoverTitleAdded: 'Use the recovery key on <here>',
+  adminTextAdded:
+    "<this> is already an admin. With the mesh's recovery key it can also make other machines admins, and only the key can remove it. The key was shown once, on the machine where the mesh was made.",
+  adminConfirmAdded: 'Use the Key',
+  adminDoneAdded:
     '<this> can now make other machines admins. Machines that are off find out when they are back on.',
   keepTitle: 'Who stays an admin',
   keepText: 'Untick a machine to stop it being an admin. It stays in the mesh.',
@@ -509,9 +508,8 @@ export const PAGE_WORDS = {
   adminsText: 'Admins approve what joins, and change or remove it.',
   adminsHere:
     '<this> already has full access. An admin can also add and remove devices, and change access.',
-  recoveryKeyText: 'Only needed if <admins> is lost or stolen.',
   recoveryKeyNote:
-    'If you lose the key and every machine that can make admins, nobody can make a new one.',
+    'Only needed if <admins> is lost or stolen. Keep it safe: if it is lost too, the mesh may never get another admin.',
   leaveNote: '<this> and the others stop reaching each other.',
   daemonWaiting: "Waiting for PurePoint's daemon on <here>…",
   policyNewer: "Version <version> · newer than <here>'s",

@@ -589,16 +589,18 @@ describe('approving a join', () => {
     // The daemon's sentence names the machines; the table's says "every machine".
     ['MACHINES_UNREACHABLE', 'daemon says why.', { unreachable: ['m-attic'] }],
     ['MACHINES_NEED_UPDATE', 'daemon says why.', { needs_update: ['m-attic'] }],
+    // The sentence says that itself, and more exactly.
+    ['OP_CONFLICT', 'daemon says why.', undefined, 'daemon says why. Try again.'],
     [
       'FOUNDING_ADMIN_NEEDED',
       "This machine can't make an admin. Only attic can. Open the page of the new admin there.",
       { admins: [founding('m-attic')] },
     ],
   ])('given it joined but %s stopped the admin step, should say why', async (...step) => {
-    const [code, reason, detail] = step;
+    const [code, reason, detail, message = 'daemon says why'] = step;
     const { sheet } = await openSheet(SERVER, {
       replies: {
-        mesh_approve: { ...DONE, admin_error: { code, message: 'daemon says why', detail } },
+        mesh_approve: { ...DONE, admin_error: { code, message, detail } },
       },
     });
     fireEvent.click(box(sheet));
@@ -608,7 +610,7 @@ describe('approving a join', () => {
     fireEvent.click(button(sheet, 'Approve'));
     await gone();
     expect(screen.getByTestId('machines-error')).toHaveTextContent(
-      `server joined, but isn't an admin yet: ${reason} You can make it one on its page.`,
+      `server joined, but isn't an admin yet: ${reason} Try again from its page.`,
     );
   });
 
@@ -707,7 +709,7 @@ describe('approving a join', () => {
     fireEvent.click(button(screen.getByRole('dialog'), 'Approve'));
     await gone();
     expect(screen.getByTestId('machines-error')).toHaveTextContent(
-      /^server joined, but isn't an admin yet: The mesh can't take another admin now\..* You can make it one on its page\./,
+      /^server joined, but isn't an admin yet: The mesh can't take another admin now\..* Try again from its page\./,
     );
     expect(button(screen.getByTestId('machines-detail-m-server'), 'Make Admin…')).toBeEnabled();
     expect(mesh.sent()).toHaveLength(1);
@@ -968,10 +970,10 @@ describe('the recovery key and who stays an admin', () => {
   it('given an added admin here, should say what the key adds, not that it becomes an admin', async () => {
     const mesh = daemon({ addedBy: 'm-attic', admins: [founding('m-attic')] });
     fireEvent.click(button(await thisPc(), 'Use the recovery key…'));
-    const dialog = screen.getByRole('dialog', { name: 'Let this PC make other admins' });
-    expect(dialog).toHaveAccessibleDescription(/^This PC is an admin already\./);
+    const dialog = screen.getByRole('dialog', { name: 'Use the recovery key on this PC' });
+    expect(dialog).toHaveAccessibleDescription(/^This PC is already an admin\./);
     enter(dialog);
-    fireEvent.click(button(dialog, 'Use Key'));
+    fireEvent.click(button(dialog, 'Use the Key'));
     expect(await screen.findByText(/^This PC can now make other machines admins\./)).toBeVisible();
     expect(mesh.sent().at(-1)).toMatchObject({ type: 'mesh_recover', keep: ['m-attic'] });
   });
@@ -1192,7 +1194,7 @@ describe('the recovery key and who stays an admin', () => {
     daemon();
     const here = await thisPc();
     expect(here).toHaveTextContent(
-      'Only needed if this PC is lost or stolen.If you lose the key and every machine that can make admins, nobody can make a new one.',
+      'Only needed if this PC is lost or stolen. Keep it safe: if it is lost too, the mesh may never get another admin.',
     );
     noButton(here, 'Use the recovery key…');
   });

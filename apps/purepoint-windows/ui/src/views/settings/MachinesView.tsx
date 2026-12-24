@@ -130,10 +130,10 @@ const RECOVERY_WORDS = {
     done: PAGE_WORDS.adminDone,
   },
   more: {
-    title: PAGE_WORDS.recoverMoreTitle,
-    text: PAGE_WORDS.recoverMoreText,
-    confirm: PAGE_WORDS.recoverMoreConfirm,
-    done: PAGE_WORDS.recoverMoreDone,
+    title: PAGE_WORDS.recoverTitleAdded,
+    text: PAGE_WORDS.adminTextAdded,
+    confirm: PAGE_WORDS.adminConfirmAdded,
+    done: PAGE_WORDS.adminDoneAdded,
   },
   settle: {
     title: PAGE_WORDS.settleTitle,

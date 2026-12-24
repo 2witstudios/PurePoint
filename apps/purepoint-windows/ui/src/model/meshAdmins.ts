@@ -125,6 +125,8 @@ export function joinedWithoutAdmin(
   let line = refusalMessage(refusal, name, roster);
   // The table's row would say "every machine"; the daemon's sentence names the ones it means.
   if (MACHINE_CODES.includes(refusal.code)) line = refusal.message;
+  // The sentence ends by saying so itself.
+  line = line.replace(/ Try again\.$/, '');
   return pageWords(PAGE_WORDS.adminApproveFailed, {
     name,
     reason: /[.!?]$/.test(line) ? line : `${line}.`,
@@ -140,7 +142,7 @@ export function stillHere(
 ): string[] {
   if (conflict?.recovery !== true) return [];
   return (roster?.members ?? [])
-    .map(({ name }) => pageWords(PAGE_WORDS.stillHere, { name: name.replace(/\p{Cc}/gu, '') }))
+    .map(({ name }) => pageWords(PAGE_WORDS.settleStays, { name: name.replace(/\p{Cc}/gu, '') }))
     .filter((line) => conflict.message.includes(line));
 }
 

@@ -384,7 +384,7 @@ export function MachineDetail({
             >
               {row.missesChanges === true
                 ? pageWords(PAGE_WORDS.machineNeedsUpdate, { name: row.name })
-                : PAGE_WORDS.machineUpdateFirst}
+                : PAGE_WORDS.machineNeedsUpdateFirst}
             </div>
           )}
           {!disconnected && row.state === 'ok' && (
@@ -724,7 +724,6 @@ export function ThisPcDetail({
           />
           <Fact
             label="Recovery key"
-            note={PAGE_WORDS.recoveryKeyNote}
             action={
               roster.founding ? undefined : (
                 <button type="button" className="settings-button" onClick={onRecover}>
@@ -733,7 +732,7 @@ export function ThisPcDetail({
               )
             }
           >
-            {pageWords(PAGE_WORDS.recoveryKeyText, { admins: makers || 'an admin machine' })}
+            {pageWords(PAGE_WORDS.recoveryKeyNote, { admins: makers || 'an admin machine' })}
           </Fact>
           <Fact
             label="Leave mesh"

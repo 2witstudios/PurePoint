@@ -38,6 +38,8 @@ const fixture = JSON.parse(fixtureText) as {
   machines: {
     name: string;
     row: Pick<MeshComputerRow, 'state' | 'route' | 'rttMs' | 'lastSeen'>;
+    /** With `needsUpdate`: whether the mesh has added admins. */
+    addedAdmins?: boolean;
     disconnected: boolean;
     expect: { line: string; tone: string };
   }[];
@@ -76,29 +78,33 @@ const policyGrant = ({ preset, ops = [], ...grant }: FixtureGrant): MeshPolicyGr
 });
 
 describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
-  it.each(fixture.machines)('a machine: $name', ({ row: fields, disconnected, expect: want }) => {
-    const row: MeshComputerRow = {
-      id: 'm-b',
-      memberId: 'm-b',
-      name: 'studio',
-      source: 'mesh',
-      admin: false,
-      certNotAfter: null,
-      checking: fields.state === null,
-      address: null,
-      since: null,
-      daemonVersion: null,
-      policyVersion: null,
-      tried: [],
-      error: null,
-      offline: !['ok', 'self', 'not_listed', 'not_granted', 'error', null].includes(fields.state),
-      ...fields,
-    };
-    expect(machineLine(row, disconnected, fixture.now)).toBe(
-      want.line.replace('<this>', 'This PC'),
-    );
-    expect(machineStatus(row, disconnected).tone).toBe(want.tone);
-  });
+  it.each(fixture.machines)(
+    'a machine: $name',
+    ({ row: fields, addedAdmins, disconnected, expect: want }) => {
+      const row: MeshComputerRow = {
+        id: 'm-b',
+        memberId: 'm-b',
+        name: 'studio',
+        source: 'mesh',
+        admin: false,
+        certNotAfter: null,
+        checking: fields.state === null,
+        address: null,
+        since: null,
+        daemonVersion: null,
+        policyVersion: null,
+        tried: [],
+        error: null,
+        offline: !['ok', 'self', 'not_listed', 'not_granted', 'error', null].includes(fields.state),
+        ...fields,
+        ...(addedAdmins === true ? { missesChanges: true as const } : {}),
+      };
+      expect(machineLine(row, disconnected, fixture.now)).toBe(
+        want.line.replace('<this>', 'This PC'),
+      );
+      expect(machineStatus(row, disconnected).tone).toBe(want.tone);
+    },
+  );
 
   it.each(fixture.devices)(
     'a phone: $name',
