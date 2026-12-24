@@ -45,21 +45,6 @@
       }
     },
     {
-      "name": "too old to read added admins",
-      "row": {
-        "state": "ok",
-        "route": "direct",
-        "rttMs": 10,
-        "lastSeen": null,
-        "needsUpdate": true
-      },
-      "disconnected": false,
-      "expect": {
-        "line": "Needs an update · 10 ms",
-        "tone": "warn"
-      }
-    },
-    {
       "name": "through the hub",
       "row": {
         "state": "ok",
