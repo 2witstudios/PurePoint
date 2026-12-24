@@ -239,6 +239,18 @@ struct MeshAdminsTests {
             == .line("Another change to the mesh came first."))
     }
 
+    @Test func givenTheHubHasNewerChangesShouldNameTheHubAndLeaveItToTryAgain() async throws {
+        let app = try app()
+        let page = MachinesPageModel()
+        let line = "studio has newer changes to the mesh. They haven't reached this machine yet. Try again."
+        let detail = #"{"member_id":"m-studio"}"#
+        _ = record(app, reply: Self.error("HUB_AHEAD", detail: detail))
+        #expect(await page.makeAdmin("m-den", anyway: false, appState: app) == .line(line))
+        _ = record(app, reply: #"{"type":"mesh_policy_result","admin_error":{"code":"HUB_AHEAD","message":"The daemon's words","detail":\#(detail)}}"#)
+        #expect(await app.meshApprove(row(), preset: .manage, target: "*computers", admin: true)
+            == .joined(withoutAdmin: MeshRoster.joinedWithoutAdmin(name: row().name, reason: line)))
+    }
+
     @Test(arguments: [
         ("OP_CONFLICT", "Another change to the mesh came first."),
         // No detail names the machines, so the daemon's words say more than the table's.
