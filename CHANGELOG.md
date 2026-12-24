@@ -80,8 +80,17 @@ relaunch. If recovery already ran, you're done.
 - **Trigger files are now presets**: lists of triggers to add to a chat with `pu trigger add --preset` or `pu spawn --trigger`. The daemon converts your old `agent_idle` files, and chats part way through one, when it starts. A file it can't convert stays where it is, and `pu trigger preset list` says why.
 - **`pu trigger assign` and `pu spawn --no-trigger` are gone**, and `pu trigger list` now lists a chat's triggers. Use `pu trigger preset list` for the files.
 
+## [0.18.6] — 2026-12-23
+
+### Changed
+
+- **iPhone: a quieter home screen.** Long-press a machine, project, worktree or agent and choose **New…** to start something there; the + on every row is gone. An agent's state is now one icon: **?** for a question, **!** for a permission, a spinner while working and a check when finished. This needs the next iPhone app build.
+
 ### Fixed
 
+- **The cursor in a terminal no longer jumps to the top left corner**, where what you typed first appeared over the text there. It could happen whenever a terminal was opened, resized or reconnected.
+- **A browser pane's page is no longer squashed** to part of the pane. It could happen when any other browser tab closed, including one an agent had open in the background.
+- **Chat messages no longer show above the context bar** under the header as you scroll.
 - **New Tab on the iPhone and iPad opens again** instead of saying "Not allowed on" your machine, and lists your saved agents. Saved prompts and a review's branches and commits also load again. Update PurePoint on each machine the phone or tablet uses: there is nothing to grant again.
 - **`pu spawn --template` works on another machine** in your mesh without an extra grant.
 - **Access given to a device on v0.16 shows as View, Control or Full access again** in Settings › Machines & devices, instead of a list of operations.

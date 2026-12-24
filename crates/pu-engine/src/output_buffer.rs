@@ -284,14 +284,23 @@ impl OutputBuffer {
             data.extend(b"\r\n");
         }
         screen.set_scrollback(0);
-        data.extend(screen.state_formatted());
-        data.extend(screen.continuation_formatted());
+        // The screen in use is drawn last: xterm, SwiftTerm and xterm.js carry the
+        // cursor across a switch, so only what follows it puts the cursor in place.
+        let drawn = |screen: &vt100::Screen| {
+            [screen.state_formatted(), screen.continuation_formatted()].concat()
+        };
+        let primary = drawn(copy.screen());
         copy.process(b"\x1b[?47h");
-        data.extend(b"\x1b[?47h");
-        data.extend(copy.screen().state_formatted());
-        data.extend(copy.screen().continuation_formatted());
-        if !alternate {
+        let alternate_screen = drawn(copy.screen());
+        if alternate {
+            data.extend(primary);
+            data.extend(b"\x1b[?47h");
+            data.extend(alternate_screen);
+        } else {
+            data.extend(b"\x1b[?47h");
+            data.extend(alternate_screen);
             data.extend(b"\x1b[?47l");
+            data.extend(primary);
         }
         data.extend(inner.terminal.screen_pending_formatted());
         if data.len() > most && !history.is_empty() {
@@ -605,6 +614,28 @@ mod tests {
             }
         }
         task.join().unwrap();
+    }
+
+    // xterm, SwiftTerm and xterm.js carry the cursor from one screen to the other, which
+    // vt100 doesn't: a shell's cursor went to the top left corner on every redraw.
+    #[test]
+    fn given_a_terminal_that_shares_its_cursor_between_screens_should_leave_it_in_place() {
+        const TO_PRIMARY: &[u8] = b"\x1b[?47l";
+        let buf = OutputBuffer::new();
+        buf.resize_terminal(6, 20);
+        buf.write(b"$ ls\r\none two\r\n$ fff");
+        let (snapshot, _) = buf.attach_snapshot();
+        let switched = snapshot
+            .windows(TO_PRIMARY.len())
+            .rposition(|bytes| bytes == TO_PRIMARY)
+            .unwrap()
+            + TO_PRIMARY.len();
+        let mut shown = vt100::Parser::new(6, 20, 0);
+        shown.process(&snapshot[..switched]);
+        shown.process(b"\x1b[H"); // where the other screen's cursor is
+        shown.process(&snapshot[switched..]);
+        assert_eq!(shown.screen().cursor_position(), (2, 5));
+        assert_eq!(shown.screen().contents(), "$ ls\none two\n$ fff");
     }
 
     #[test]
