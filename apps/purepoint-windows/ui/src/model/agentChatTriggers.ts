@@ -93,7 +93,7 @@ function pauseText({ reason, detail }: TriggerPause, limit: number): string {
 function statusText({ spec, enabled, round, last, paused }: Trigger, now: number): string | null {
   const { action, repeat } = spec;
   const limit = spec.limit ?? DEFAULT_LIMITS[loopFor(action.kind)];
-  const command = action.kind === 'run' ? action.command.split(/\s+/, 2).join(' ') : null;
+  const command = action.kind === 'run' ? action.command.trim().split(/\s+/, 2).join(' ') : null;
   if (paused != null) return pauseText(paused, limit);
   if (enabled && isLoop(repeat) && round > 0) {
     const name = action.kind === 'send' ? action.message.prompt : command;
