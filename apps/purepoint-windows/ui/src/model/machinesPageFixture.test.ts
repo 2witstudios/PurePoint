@@ -61,6 +61,7 @@ const fixture = JSON.parse(fixtureText) as {
   joinCodes: { pasted: string; code: string }[];
   stays: {
     name: string;
+    here: string;
     members: Record<string, string>;
     admins: WireAdmin[];
     rivals: WireAdmin[];
@@ -136,7 +137,7 @@ describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
 
   it.each(fixture.stays)(
     'who stays an admin: $name',
-    ({ members, admins, rivals, expect: want }) => {
+    ({ here, members, admins, rivals, expect: want }) => {
       const roster = meshRosterFrom(
         rosterReply({
           admins,
@@ -152,6 +153,7 @@ describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
           },
         }),
       );
+      expect(roster?.thisMember).toBe(here);
       const choices = adminChoices(adminsForKey(roster), roster, null);
       const dropped = droppedUnasked(choices);
       expect(
