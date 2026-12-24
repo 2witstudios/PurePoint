@@ -285,7 +285,8 @@ pub fn save(
     })
     .map_err(std::io::Error::other)?;
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(format!("{name}.yaml")), yaml)
+    crate::config::write_atomically(&dir.join(format!("{name}.yaml")), &yaml)
+        .map_err(std::io::Error::other)
 }
 
 /// Delete a preset's file. False when there is none.

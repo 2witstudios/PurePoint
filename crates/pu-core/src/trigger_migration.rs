@@ -1,0 +1,536 @@
+//! Triggers from before chats had lists of them: an `agent_idle` file held a
+//! sequence of steps, and an agent's manifest entry said how far through it
+//! was. Agents first, then files: an agent's steps are read from its file.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::error::PuError;
+use crate::types::{
+    AgentMode, MessageDraft, StoredTrigger, Trigger, TriggerAction, TriggerDraft, TriggerEvent,
+    TriggerMessage, TriggerOutcome, TriggerRepeat, TriggerResult, TriggerSpec,
+};
+use crate::{manifest, paths, trigger_preset};
+
+/// What one pass did.
+#[derive(Debug, Default)]
+pub struct Migration {
+    /// The files that are presets now.
+    pub converted: Vec<PathBuf>,
+    /// What could not be converted, a file or an agent, each with why.
+    pub left: Vec<(String, String)>,
+}
+
+/// Convert a project's agents, then its own files.
+pub fn migrate_project(project_root: &Path) -> Result<Migration, PuError> {
+    let mut left = Vec::new();
+    manifest::rewrite_agents(project_root, |agent| {
+        convert_agent(project_root, agent, &mut left)
+    })?;
+    let mut migration = migrate_files(&paths::triggers_dir(project_root))?;
+    migration.left.append(&mut left);
+    Ok(migration)
+}
+
+/// Turn the `agent_idle` files in `dir` into presets. One that can't be
+/// converted stays as it is, and is listed as an invalid preset.
+pub fn migrate_files(dir: &Path) -> Result<Migration, PuError> {
+    let mut migration = Migration::default();
+    for path in crate::commit_checks::trigger_files(dir)? {
+        let Some(file) = IdleFile::parse(&std::fs::read_to_string(&path)?) else {
+            continue;
+        };
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let saved = file.and_then(|file| {
+            let steps = file.steps()?.into_iter().flatten().map(draft).collect();
+            let description = file.description.unwrap_or_default();
+            trigger_preset::save(dir, &name, &description, steps).map_err(|e| e.to_string())
+        });
+        match saved {
+            Ok(()) => migration.converted.push(path),
+            Err(reason) => migration.left.push((path.display().to_string(), reason)),
+        }
+    }
+    Ok(migration)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdleFile {
+    name: String,
+    description: Option<String>,
+    #[serde(rename = "on")]
+    _on: String,
+    sequence: Vec<Step>,
+    #[serde(default)]
+    variables: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Step {
+    inject: Option<String>,
+    gate: Option<Gate>,
+    #[serde(default)]
+    max_retries: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Gate {
+    run: String,
+    expect_exit: Option<i32>,
+}
+
+impl IdleFile {
+    /// The file, or why it is not a usable one. `None` when it is not an
+    /// `agent_idle` file at all.
+    fn parse(content: &str) -> Option<Result<Self, String>> {
+        let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(content).ok()?;
+        (value.get("on")?.as_str()? == "agent_idle")
+            .then(|| serde_yaml_ng::from_value(value).map_err(|error| error.to_string()))
+    }
+
+    /// The triggers each step becomes: its check, then its message.
+    fn steps(&self) -> Result<Vec<Vec<TriggerSpec>>, String> {
+        let steps = self.sequence.iter().enumerate();
+        steps
+            .map(|(index, step)| {
+                let specs = self.specs(step);
+                if specs.is_empty() {
+                    return Err(format!("step {}: it has no check or message", index + 1));
+                }
+                for spec in &specs {
+                    spec.validate()
+                        .map_err(|error| format!("step {}: {error}", index + 1))?;
+                }
+                Ok(specs)
+            })
+            .collect()
+    }
+
+    fn specs(&self, step: &Step) -> Vec<TriggerSpec> {
+        let check = step.gate.as_ref().map(|gate| TriggerSpec {
+            event: TriggerEvent::TurnFinished,
+            action: TriggerAction::Run {
+                command: self.fill(&gate.run),
+                expect_exit: gate.expect_exit,
+                timeout_secs: None,
+                on_fail: None,
+            },
+            repeat: TriggerRepeat::UntilPasses,
+            limit: (step.max_retries > 0).then(|| step.max_retries.min(100)),
+        });
+        let message = step.inject.as_ref().map(|text| TriggerSpec {
+            event: TriggerEvent::TurnFinished,
+            action: TriggerAction::Send {
+                message: TriggerMessage {
+                    text: self.fill(text),
+                    prompt: None,
+                },
+            },
+            repeat: TriggerRepeat::Once,
+            limit: None,
+        });
+        check.into_iter().chain(message).collect()
+    }
+
+    fn fill(&self, text: &str) -> String {
+        self.variables
+            .iter()
+            .fold(text.to_owned(), |text, (key, value)| {
+                text.replace(&format!("{{{{{key}}}}}"), value)
+            })
+    }
+}
+
+fn draft(spec: TriggerSpec) -> TriggerDraft {
+    let Ok(draft) = spec.try_map(|TriggerMessage { text, prompt }| {
+        Ok::<_, std::convert::Infallible>(MessageDraft::Text { text, prompt })
+    });
+    draft
+}
+
+/// The fields an agent's manifest entry had for its one trigger.
+const OLD_FIELDS: [&str; 7] = [
+    "triggerName",
+    "triggerState",
+    "triggerSeqIndex",
+    "triggerTotal",
+    "triggerCheckpoint",
+    "gateAttempts",
+    "noTrigger",
+];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OldAgent {
+    #[serde(default)]
+    mode: AgentMode,
+    #[serde(default)]
+    no_trigger: bool,
+    trigger_name: Option<String>,
+    trigger_state: Option<String>,
+    #[serde(default)]
+    trigger_seq_index: usize,
+    #[serde(default)]
+    gate_attempts: u32,
+    trigger_checkpoint: Option<Checkpoint>,
+}
+
+/// How far the current step was. `advance` means its check, if any, passed.
+#[derive(Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+enum Checkpoint {
+    Gate,
+    Ready { advance: bool },
+    Injection { request_id: String, advance: bool },
+    Unsupported,
+}
+
+/// Replace an entry's old fields with the triggers it has left to run. False
+/// when it has no old fields.
+fn convert_agent(project_root: &Path, agent: &mut Value, left: &mut Vec<(String, String)>) -> bool {
+    let Some(fields) = agent.as_object() else {
+        return false;
+    };
+    if !OLD_FIELDS.iter().any(|field| fields.contains_key(*field)) {
+        return false;
+    }
+    let triggers = OldAgent::deserialize(&*agent)
+        .map_err(|error| error.to_string())
+        .and_then(|old| remaining(project_root, old));
+    let fields = agent.as_object_mut().expect("checked above");
+    fields.retain(|field, _| !OLD_FIELDS.contains(&field.as_str()));
+    match triggers {
+        Ok(triggers) if triggers.is_empty() => {}
+        Ok(triggers) => {
+            fields.insert("triggers".into(), json!(triggers));
+            fields.insert("triggerRevision".into(), json!(1));
+        }
+        Err(reason) => {
+            let id = fields.get("id").and_then(Value::as_str).unwrap_or_default();
+            left.push((id.to_owned(), reason));
+        }
+    }
+    true
+}
+
+/// The triggers for the steps an agent had not finished.
+fn remaining(project_root: &Path, old: OldAgent) -> Result<Vec<StoredTrigger>, String> {
+    let running = matches!(old.trigger_state.as_deref(), Some("active" | "gating"));
+    let Some(name) = old.trigger_name.filter(|_| running && !old.no_trigger) else {
+        return Ok(Vec::new());
+    };
+    if !old.mode.is_chat() {
+        return Err(format!("its trigger '{name}' only works in a chat now"));
+    }
+    let mut steps = find(project_root, &name)?.steps()?.into_iter();
+    let started = old.trigger_seq_index > 0 || old.trigger_checkpoint.is_some();
+    let stored = |spec| StoredTrigger {
+        due: started,
+        ..Trigger::new(spec).into()
+    };
+    let Some(current) = steps.nth(old.trigger_seq_index) else {
+        return Ok(Vec::new());
+    };
+    let mut current: Vec<StoredTrigger> = current.into_iter().map(stored).collect();
+    let checks = current[0].trigger.spec.repeat.is_loop();
+    if checks {
+        current[0].trigger.round = old.gate_attempts;
+    }
+    match old.trigger_checkpoint {
+        Some(Checkpoint::Ready { advance: true }) if checks => {
+            current.remove(0);
+        }
+        // Its check runs again, and counts its failure again.
+        Some(Checkpoint::Ready { advance: false }) if checks => {
+            current[0].trigger.round = old.gate_attempts.saturating_sub(1);
+        }
+        Some(Checkpoint::Injection {
+            request_id,
+            advance,
+        }) => {
+            if advance && checks {
+                current.remove(0);
+            }
+            if let Some(sent) = current.first_mut() {
+                sent.sent = Some(request_id);
+                sent.due = !advance;
+                sent.trigger.enabled = !advance;
+                sent.trigger.last = Some(TriggerResult {
+                    at_ms: chrono::Utc::now().timestamp_millis(),
+                    outcome: if advance {
+                        TriggerOutcome::Sent
+                    } else {
+                        TriggerOutcome::Failed
+                    },
+                });
+            }
+        }
+        _ => {}
+    }
+    current.extend(steps.flatten().map(stored));
+    Ok(current)
+}
+
+/// The `agent_idle` file that names itself `name`, the project's own first.
+fn find(project_root: &Path, name: &str) -> Result<IdleFile, String> {
+    let dirs = [
+        Some(paths::triggers_dir(project_root)),
+        paths::global_triggers_dir().ok(),
+    ];
+    dirs.into_iter()
+        .flatten()
+        .filter_map(|dir| crate::commit_checks::trigger_files(&dir).ok())
+        .flatten()
+        .filter_map(|path| IdleFile::parse(&std::fs::read_to_string(path).ok()?)?.ok())
+        .find(|file| file.name == name)
+        .ok_or_else(|| format!("its trigger '{name}' has no usable file"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{AgentEntry, Manifest};
+    use tempfile::TempDir;
+
+    const SHIP: &str = r#"
+name: ship
+description: Tidy, prove, push
+on: agent_idle
+sequence:
+  - inject: "Tidy {{WHAT}}"
+  - gate: { run: "test {{WHAT}}", expect_exit: 2 }
+    inject: "Push it"
+    max_retries: 4
+  - gate: { run: "./last" }
+variables: { WHAT: "src" }
+"#;
+
+    struct Project(TempDir);
+
+    impl Project {
+        /// A project with `SHIP` and one chat with these old fields.
+        fn new(old: Value) -> Self {
+            let project = Self(TempDir::new().unwrap());
+            paths::set_home_override(Some(project.root().join("home")));
+            project.file("ship", SHIP);
+            let mut agent = json!({
+                "id": "ag-1", "name": "one", "agentType": "claude", "status": "streaming",
+                "startedAt": "2026-01-01T00:00:00Z", "mode": "chat",
+            });
+            let old = old.as_object().unwrap().clone();
+            agent.as_object_mut().unwrap().extend(old);
+            let mut manifest =
+                serde_json::to_value(Manifest::new(project.root().display().to_string())).unwrap();
+            manifest["agents"] = json!({"ag-1": agent});
+            std::fs::write(
+                paths::manifest_path(project.root()),
+                serde_json::to_string(&manifest).unwrap(),
+            )
+            .unwrap();
+            project
+        }
+
+        fn root(&self) -> &Path {
+            self.0.path()
+        }
+
+        fn file(&self, name: &str, content: &str) -> PathBuf {
+            let dir = paths::triggers_dir(self.root());
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("{name}.yaml"));
+            std::fs::write(&path, content).unwrap();
+            path
+        }
+
+        fn agent(&self) -> AgentEntry {
+            manifest::read_manifest(self.root()).unwrap().agents["ag-1"].clone()
+        }
+
+        fn migrated(&self) -> Vec<StoredTrigger> {
+            let migration = migrate_project(self.root()).unwrap();
+            assert!(migration.left.is_empty(), "{:?}", migration.left);
+            self.agent().triggers
+        }
+    }
+
+    fn at(step: u32, attempts: u32, checkpoint: Value) -> Value {
+        json!({
+            "triggerName": "ship", "triggerState": "active", "triggerTotal": 3,
+            "triggerSeqIndex": step, "gateAttempts": attempts, "triggerCheckpoint": checkpoint,
+        })
+    }
+
+    fn work(stored: &StoredTrigger) -> &str {
+        match &stored.trigger.spec.action {
+            TriggerAction::Send { message } => &message.text,
+            TriggerAction::Run { command, .. } => command,
+        }
+    }
+
+    fn works(triggers: &[StoredTrigger]) -> Vec<&str> {
+        triggers.iter().map(work).collect()
+    }
+
+    #[test]
+    fn given_an_unstarted_sequence_should_become_triggers_for_the_next_turn() {
+        let triggers = Project::new(at(0, 0, Value::Null)).migrated();
+        assert_eq!(
+            works(&triggers),
+            ["Tidy src", "test src", "Push it", "./last"]
+        );
+        assert!(triggers.iter().all(|t| t.trigger.is_on() && !t.due));
+        let check = &triggers[1].trigger.spec;
+        assert_eq!(check.limit, Some(4));
+        assert!(matches!(
+            check.action,
+            TriggerAction::Run {
+                expect_exit: Some(2),
+                ..
+            }
+        ));
+        assert_eq!(triggers[3].trigger.spec.limit, None);
+    }
+
+    #[test]
+    fn given_a_sequence_part_way_should_drop_its_finished_steps_and_go_on() {
+        let interrupted = json!({"phase": "gate", "owner": "old"});
+        let triggers = Project::new(at(1, 2, interrupted)).migrated();
+        assert_eq!(works(&triggers), ["test src", "Push it", "./last"]);
+        assert!(triggers.iter().all(|t| t.due));
+        assert_eq!(triggers[0].trigger.round, 2);
+    }
+
+    #[test]
+    fn given_a_message_in_flight_should_keep_its_receipt_and_not_be_due() {
+        let sent = json!({"phase": "injection", "request_id": "trigger:1", "advance": true});
+        let triggers = Project::new(at(1, 0, sent)).migrated();
+        assert_eq!(works(&triggers), ["Push it", "./last"]);
+        assert_eq!(triggers[0].sent.as_deref(), Some("trigger:1"));
+        assert!(!triggers[0].due && !triggers[0].trigger.enabled);
+        assert!(triggers[1].due && triggers[1].sent.is_none());
+    }
+
+    #[test]
+    fn given_a_failed_check_in_flight_should_keep_its_receipt_and_its_loop() {
+        let sent = json!({"phase": "injection", "request_id": "trigger:1", "advance": false});
+        let triggers = Project::new(at(1, 3, sent)).migrated();
+        assert_eq!(works(&triggers), ["test src", "Push it", "./last"]);
+        assert_eq!(triggers[0].sent.as_deref(), Some("trigger:1"));
+        assert_eq!(triggers[0].trigger.round, 3);
+        assert!(triggers[0].due && triggers[0].trigger.is_on());
+        assert!(triggers[1].sent.is_none());
+    }
+
+    #[test]
+    fn given_a_checked_step_not_yet_sent_should_send_it_or_check_again() {
+        let ready = |advance: bool| json!({"phase": "ready", "identity": {}, "text": "x", "advance": advance});
+        let passed = Project::new(at(1, 0, ready(true))).migrated();
+        assert_eq!(works(&passed), ["Push it", "./last"]);
+        assert!(passed[0].due);
+        let failed = Project::new(at(1, 1, ready(false))).migrated();
+        assert_eq!(works(&failed), ["test src", "Push it", "./last"]);
+        assert_eq!(failed[0].trigger.round, 0);
+    }
+
+    #[test]
+    fn given_a_chat_in_a_worktree_should_convert_it_too() {
+        let project = Project::new(at(1, 0, Value::Null));
+        let path = paths::manifest_path(project.root());
+        let mut manifest: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let agents = manifest["agents"].take();
+        manifest["agents"] = json!({});
+        manifest["worktreesById"] = json!({"wt-1": {
+            "id": "wt-1", "parentWorktreeId": null, "name": "one", "path": "/one", "branch": "pu/one", "baseBranch": "main",
+            "status": "active", "agents": agents, "createdAt": "2026-01-01T00:00:00Z",
+        }});
+        std::fs::write(&path, manifest.to_string()).unwrap();
+
+        migrate_project(project.root()).unwrap();
+
+        let manifest = manifest::read_manifest(project.root()).unwrap();
+        let agent = &manifest.worktrees["wt-1"].agents["ag-1"];
+        assert_eq!(works(&agent.triggers), ["test src", "Push it", "./last"]);
+    }
+
+    #[test]
+    fn given_a_finished_or_switched_off_trigger_should_only_drop_the_old_fields() {
+        for old in [
+            json!({"triggerName": "ship", "triggerState": "completed", "triggerSeqIndex": 3}),
+            json!({"triggerName": "ship", "triggerState": "unsupported"}),
+            json!({"triggerName": "ship", "triggerState": "active", "noTrigger": true}),
+            json!({"noTrigger": true}),
+            at(3, 0, Value::Null),
+        ] {
+            let project = Project::new(old);
+            assert_eq!(project.migrated(), []);
+            let manifest = std::fs::read_to_string(paths::manifest_path(project.root())).unwrap();
+            assert!(!OLD_FIELDS.iter().any(|field| manifest.contains(field)));
+        }
+    }
+
+    #[test]
+    fn given_a_trigger_that_cannot_go_on_should_say_which_agent_had_it() {
+        let mut gone = at(0, 0, Value::Null);
+        gone["triggerName"] = json!("gone");
+        let mut terminal = at(0, 0, Value::Null);
+        terminal["mode"] = json!("terminal");
+        for old in [gone, terminal] {
+            let project = Project::new(old);
+            let left = migrate_project(project.root()).unwrap().left;
+            assert_eq!(left.len(), 1);
+            assert_eq!(left[0].0, "ag-1");
+            assert_eq!(project.agent().triggers, []);
+        }
+    }
+
+    #[test]
+    fn given_an_idle_file_should_become_a_preset_once() {
+        let project = Project::new(json!({}));
+        let converted = migrate_project(project.root()).unwrap().converted;
+        assert_eq!(converted.len(), 1);
+        let preset = trigger_preset::find(project.root(), "ship").unwrap();
+        assert_eq!(preset.error, None);
+        assert_eq!(preset.description, "Tidy, prove, push");
+        assert_eq!(preset.triggers.len(), 4);
+        let again = migrate_project(project.root()).unwrap();
+        assert!(again.converted.is_empty() && again.left.is_empty());
+    }
+
+    #[test]
+    fn given_a_file_that_cannot_be_converted_should_leave_it_listed_as_invalid() {
+        let project = Project::new(json!({}));
+        let push = "name: push\non: pre_push\nsequence:\n  - gate: { run: x }\n";
+        let push = project.file("push", push);
+        for (name, step) in [
+            ("spawn", "spawn: { agent: x }"),
+            ("empty", "max_retries: 1"),
+        ] {
+            let content = format!("name: {name}\non: agent_idle\nsequence:\n  - {step}\n");
+            let path = project.file(name, &content);
+            let left = migrate_project(project.root()).unwrap().left;
+            assert!(
+                left.iter()
+                    .any(|(file, _)| *file == path.display().to_string())
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+            let preset = trigger_preset::find(project.root(), name).unwrap();
+            assert!(preset.error.is_some());
+        }
+        assert!(push.exists());
+    }
+
+    #[test]
+    fn given_a_project_without_a_manifest_should_still_convert_its_files() {
+        let project = Project::new(json!({}));
+        std::fs::remove_file(paths::manifest_path(project.root())).unwrap();
+        let migration = migrate_project(project.root()).unwrap();
+        assert_eq!(migration.converted.len(), 1);
+    }
+}
