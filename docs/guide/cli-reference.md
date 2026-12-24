@@ -607,7 +607,7 @@ pu --machine studio attach ag-xxx
 
 - Your own daemon carries the request to that machine, and that machine decides whether the mesh policy allows it.
 - It never starts a daemon on the other machine.
-- Project commands need `--project` with the project's path on that machine; your current directory is not used. `spawn` and `swarm run` start a new worktree at the commit that machine's checkout is at. To start `spawn` from another commit, pass `--base` with a full commit ID. `spawn --template` uses that machine's template and needs a `get_template` grant there. Agent commands find the agent by ID on that machine.
+- Project commands need `--project` with the project's path on that machine; your current directory is not used. `spawn` and `swarm run` start a new worktree at the commit that machine's checkout is at. To start `spawn` from another commit, pass `--base` with a full commit ID. `spawn --template` uses that machine's template and needs a `get_template` or `conversation_submit` grant there (Control and Manage include it). Agent commands find the agent by ID on that machine.
 - Commands that work with files on this machine, such as `init`, `gate` and `mesh`, cannot be used with `--machine`.
 
 See [Reliable machine connections](reliable-machine-connections.md) if a machine keeps going offline.

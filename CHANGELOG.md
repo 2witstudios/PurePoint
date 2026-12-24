@@ -71,6 +71,12 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **New Tab on the iPhone and iPad opens again** instead of saying "Not allowed on" your machine, and lists your saved agents. Saved prompts and a review's branches and commits also load again. Update PurePoint on each machine the phone or tablet uses: there is nothing to grant again.
+- **`pu spawn --template` works on another machine** in your mesh without an extra grant.
+- **Access given to a device on v0.16 shows as View, Control or Full access again** in Settings › Machines & devices, instead of a list of operations.
+
 ## [0.18.5] — 2026-12-23
 
 This release is about using every machine you own: an agent can run a build or a test suite on another machine in your mesh as easily as here.

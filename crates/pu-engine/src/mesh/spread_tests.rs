@@ -677,6 +677,68 @@ async fn given_no_other_machine_should_sign_v017_grants_at_once() {
     }
 }
 
+/// A mesh made with v0.16 and used since: Manage as it was signed then, 69
+/// operations, written out. An admin's daemon signs it as today's by itself,
+/// and keeps every grant that isn't a whole preset, one operation short
+/// included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_v016_manage_grant_should_sign_it_at_start_and_keep_narrowed_ones() {
+    use pu_core::mesh::policy::{ALL_COMPUTERS, ALL_DEVICES, Grant, presets};
+    let v016_manage = "status read logs health inventory resolve_agent agent_health \
+        subscribe_projects subscribe_status subscribe_workspace subscribe_fs attach \
+        conversation_get conversation_poll conversation_subscribe conversation_attachment_read \
+        diff pulse fs_list fs_stat fs_read channel_read browser_attach point_guard \
+        input resize claim_size spawn mirror_fetch kill suspend resume rename \
+        conversation_send conversation_submit conversation_submit_steered conversation_steer \
+        conversation_steer_tracked conversation_delivery conversation_unqueue \
+        conversation_interrupt conversation_respond conversation_retry conversation_compact \
+        conversation_set_model conversation_set_mode conversation_set_effort \
+        conversation_set_setting conversation_action channel_send channel_edit channel_react \
+        browser projects machine_home push_register fs_write fs_delete git_exec \
+        suggest_clone_dir clone_project cancel_clone publish_project create_worktree \
+        nested_worktree delete_worktree delete_worktree_local attach_file mirror_push";
+    let old: Vec<String> = v016_manage.split_whitespace().map(String::from).collect();
+    assert_eq!(old.len(), 69);
+    let today = presets::ops("manage").unwrap();
+    let grant = |from: &str, ops: &[String]| Grant {
+        from: from.into(),
+        to: ALL_COMPUTERS.into(),
+        ops: ops.to_vec(),
+        projects: None,
+        expires_at: None,
+    };
+    let without = |ops: &[String], op: &str| -> Vec<String> {
+        ops.iter().filter(|held| *held != op).cloned().collect()
+    };
+    let kept = [
+        grant("d-tablet", &without(&old, "git_exec")),
+        grant("d-tablet", &without(&today, "machine_home")),
+        grant("d-tablet", &today),
+        grant(
+            ALL_DEVICES,
+            &["get_config".into(), "list_agent_defs".into()],
+        ),
+    ];
+    let a = MeshComputer::create();
+    a.sign_as_v017(|policy| {
+        policy.grants = vec![grant(ALL_DEVICES, &old), grant(ALL_COMPUTERS, &old)];
+        policy.grants.extend(kept.clone());
+    })
+    .await;
+    let before = a.engine.mesh_policy().unwrap();
+
+    tokio::spawn(run(Arc::downgrade(&a.engine)));
+    until("it signs", || {
+        a.engine.mesh_policy().unwrap().version > before.version
+    })
+    .await;
+    let policy = a.engine.mesh_policy().unwrap();
+    assert_eq!(policy.version, before.version + 1);
+    let mut expected = vec![grant(ALL_DEVICES, &today), grant(ALL_COMPUTERS, &today)];
+    expected.extend(kept);
+    assert_eq!(policy.grants, expected);
+}
+
 /// A machine as stale as this admin answers while the other admin, which
 /// removed a grant, is away: nothing is signed until that admin is back, so
 /// there is no conflict and the grant stays removed.

@@ -652,6 +652,10 @@ fn given_any_policy_should_show_exactly_what_authorize_allows() {
         "spawn",
         "kill",
         "fs_write",
+        "get_config",
+        "list_agent_defs",
+        "conversation_submit",
+        "list_templates",
         OP_PROJECTS,
         OP_MACHINE_HOME,
     ];
@@ -1128,4 +1132,103 @@ fn given_no_v017_preset_grant_should_sign_nothing() {
     let today = presets::ops("view").unwrap();
     assert_eq!(upgrade_v017_grants(&[grant_of(today, None)]), None);
     assert_eq!(upgrade_v017_grants(&[]), None);
+}
+
+/// v0.16's preset, as its `ops` signed it: v0.17's, plus the project
+/// channel's operations (never group ops, so scoped grants held them too).
+fn v016(name: &str, scoped: bool) -> Vec<String> {
+    let mut ops = v017(name, scoped);
+    ops.push("channel_read".into());
+    if name != "view" {
+        ops.extend(["channel_send", "channel_edit", "channel_react"].map(String::from));
+    }
+    ops
+}
+
+/// A mesh made with v0.16 still holds its presets (Manage was 69
+/// operations), which are neither v0.17's nor today's.
+#[test]
+fn given_v016_preset_grants_should_sign_them_as_todays_presets() {
+    assert_eq!(v016("manage", false).len(), 69);
+    let scope = Some(vec!["p-1".to_string()]);
+    for name in ["view", "control", "manage"] {
+        let today = presets::ops(name).unwrap();
+        let scoped: Vec<String> = today
+            .iter()
+            .filter(|op| !GROUP_OPS.contains(&op.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(
+            upgrade_v017_grants(&[
+                grant_of(v016(name, false), None),
+                grant_of(v016(name, true), scope.clone()),
+            ]),
+            Some(vec![grant_of(today, None), grant_of(scoped, scope.clone())]),
+            "{name}"
+        );
+    }
+}
+
+/// An old preset an admin took any one operation from is their choice, and
+/// so is today's: neither is signed as a preset again.
+#[test]
+fn given_a_narrowed_preset_grant_should_keep_it() {
+    for full in [
+        v016("manage", false),
+        v017("manage", false),
+        presets::ops("manage").unwrap(),
+    ] {
+        for removed in &full {
+            let narrowed: Vec<String> = full.iter().filter(|op| *op != removed).cloned().collect();
+            assert_eq!(
+                upgrade_v017_grants(&[grant_of(narrowed, None)]),
+                None,
+                "without {removed}"
+            );
+        }
+    }
+}
+
+/// What starting an agent, prompting one and running its actions read first
+/// comes with the grant to do it, in the same projects, and goes with it.
+#[test]
+fn given_a_granted_action_should_allow_the_reads_it_needs_and_no_others() {
+    let phone = peer("d-phone", MemberKind::Device, "03");
+    let ask = |ops: &[&str], projects: Option<&[&str]>, deny: Option<&str>, op: &str, scope| {
+        let mut policy = policy();
+        policy.grants = vec![grant("d-phone", "m-two", ops, projects)];
+        let local = LocalRestrictions {
+            deny: deny
+                .map(|op| Deny {
+                    ops: Some(vec![op.into()]),
+                    ..Deny::default()
+                })
+                .into_iter()
+                .collect(),
+        };
+        authorize(&policy, &local, &phone, "m-two", op, scope, 10) == Decision::Allowed
+    };
+    let one = ProjectScope::Id("p-one");
+    for (action, reads) in [
+        ("spawn", ["get_config", "list_agent_defs"].as_slice()),
+        ("conversation_submit", &["list_templates", "get_template"]),
+        ("conversation_action", &["conversation_review_sources"]),
+    ] {
+        for read in reads {
+            assert!(ask(&[action], None, None, read, one), "{action}: {read}");
+            assert!(ask(&[action], Some(&["p-one"]), None, read, one), "{read}");
+            let two = ProjectScope::Id("p-two");
+            assert!(!ask(&[action], Some(&["p-one"]), None, read, two), "{read}");
+            // This machine's own denies hold, of the read or of the action.
+            assert!(!ask(&[action], None, Some(read), read, one), "{read}");
+            assert!(!ask(&[action], None, Some(action), read, one), "{read}");
+            // Nothing else brings it, and it brings nothing.
+            let view = presets::ops("view").unwrap();
+            let view: Vec<&str> = view.iter().map(String::as_str).collect();
+            assert!(!ask(&view, None, None, read, one), "{read}");
+            assert!(!ask(&[read], None, None, action, one), "{read}");
+        }
+        // Reading only: never saving a definition or a setting.
+        assert!(!ask(&[action], None, None, "update_agent_config", one));
+    }
 }

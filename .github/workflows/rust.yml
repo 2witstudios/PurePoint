@@ -20,6 +20,9 @@ on:
       - "docs/reference/fixtures/**"
       # pu-core compiles in the address rule's table.
       - "apps/purepoint-mobile/address-rule/**"
+      # pu-engine checks that a mesh grant covers every request the phone sends.
+      - "apps/shared/AgentControl/**"
+      - "apps/purepoint-mobile/PurePoint/**"
   pull_request:
     paths: *rust-paths
 

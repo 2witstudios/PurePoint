@@ -1464,17 +1464,24 @@ async fn given_a_project_scoped_grant_should_cover_only_that_project() {
         .clone()
         .unwrap();
 
-    let mesh = crate::test_helpers::TestMesh::new();
-    mesh.install(&engine);
-    let peer = mesh.peer("peer", &[]);
-    mesh.grant(&peer, &["list_templates"], Some(vec![project_id]));
-    let list = |root: String| Request::ListTemplates { project_root: root };
+    let list = |root: &str| Request::ListTemplates {
+        project_root: root.into(),
+    };
     let granted = |response: &Response| !matches!(response, Response::Error { code, .. } if code == crate::principal::NOT_GRANTED);
-    let on_scoped = engine.handle_request_as(&peer, list(scoped)).await;
-    assert!(granted(&on_scoped), "{on_scoped:?}");
-    let on_other = engine.handle_request_as(&peer, list(other)).await;
-    assert!(!granted(&on_other), "{on_other:?}");
     let unregistered = tmp.path().join("nowhere").to_string_lossy().into_owned();
-    let on_unregistered = engine.handle_request_as(&peer, list(unregistered)).await;
-    assert!(!granted(&on_unregistered), "{on_unregistered:?}");
+    // The operation's own grant, and that of an action that needs it.
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    mesh.install(&engine);
+    for op in ["list_templates", "conversation_submit"] {
+        let peer = mesh.peer(op, &[]);
+        let before = engine.handle_request_as(&peer, list(&scoped)).await;
+        assert!(!granted(&before), "{op}: {before:?}");
+        mesh.grant(&peer, &[op], Some(vec![project_id.clone()]));
+        let on_scoped = engine.handle_request_as(&peer, list(&scoped)).await;
+        assert!(granted(&on_scoped), "{op}: {on_scoped:?}");
+        let on_other = engine.handle_request_as(&peer, list(&other)).await;
+        assert!(!granted(&on_other), "{op}: {on_other:?}");
+        let on_unregistered = engine.handle_request_as(&peer, list(&unregistered)).await;
+        assert!(!granted(&on_unregistered), "{op}: {on_unregistered:?}");
+    }
 }
