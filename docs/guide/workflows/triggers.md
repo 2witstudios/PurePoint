@@ -92,7 +92,7 @@ pu trigger subscribe ag-abc12345     # accept the offer
 pu trigger dismiss ag-abc12345       # don't offer it again
 ```
 
-PurePoint finds the pull request when a turn ends, then reads it through `gh` about every 2 minutes while a trigger needs it. Run `gh auth login` on the machine that owns the chat. Events that arrive while the chat is busy go in one message when its turn ends.
+PurePoint finds the pull request when a turn ends, then reads it through `gh` about every 2 minutes while a trigger needs it. Run `gh auth login` on the machine that owns the chat. Events that arrive while the chat is busy go in one message when its turn ends: up to the 20 newest, with a note of how many earlier ones were left out. Text from GitHub arrives fenced and marked as written by others. A suspended chat keeps no events; when it resumes, it hears what is true then.
 
 A comment's text is quoted only when its author can write to the repository. Comments from anyone else arrive as the author and a link. To quote a review bot as well, name it in `~/.pu/agent-settings.yaml`:
 

@@ -126,7 +126,8 @@ pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
 /// Something happened: each trigger on that event takes it, once. A finished
 /// turn starts a new pass from the top of the list. A suspended chat keeps
 /// nothing (C3.4): false, and whoever told it gives it the state on resume.
-/// Past [`MAX_WAITING`] events not yet being sent, a trigger only counts them.
+/// A trigger keeps the newest [`MAX_WAITING`] events not yet being sent, and
+/// counts the older ones it drops.
 pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) -> bool {
     if agent.suspended {
         return false;
@@ -148,10 +149,12 @@ pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) -
             if stored.taken.len() > REMEMBERED {
                 stored.taken.remove(0);
             }
+            stored.waiting.push(occurrence.clone());
+            // Those a message is being handed over with stay, in front.
             let sending = stored.sending.as_ref().map_or(0, |send| send.events);
-            if stored.waiting.len() - sending.min(stored.waiting.len()) < MAX_WAITING {
-                stored.waiting.push(occurrence.clone());
-            } else {
+            let sending = sending.min(stored.waiting.len());
+            if stored.waiting.len() - sending > MAX_WAITING {
+                stored.waiting.remove(sending);
                 stored.left_out += 1;
             }
         }
@@ -249,7 +252,8 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
         stored
             .waiting
             .drain(..send.events.min(stored.waiting.len()));
-        stored.left_out -= send.left_out.min(stored.left_out);
+        // The message said how many were left out.
+        stored.left_out = 0;
         if is_loop(stored) {
             stored.trigger.round += 1;
         }
@@ -369,43 +373,64 @@ mod tests {
     }
 
     #[test]
-    fn given_more_than_twenty_waiting_events_should_keep_the_first_twenty_and_count_the_rest() {
+    fn given_more_than_twenty_waiting_events_should_keep_the_newest_twenty_and_count_the_rest() {
         let mut agent = chat_with("review");
         for n in 0..MAX_WAITING + 3 {
             assert!(occurred(&mut agent, &review(format!("r{n}"))));
         }
         let stored = &agent.triggers[0];
         assert_eq!(stored.waiting.len(), MAX_WAITING);
-        assert_eq!(keys(stored).last(), Some(&"r19"));
+        assert_eq!(keys(stored).first(), Some(&"r3"));
+        assert_eq!(keys(stored).last(), Some(&"r22"));
         assert_eq!(stored.left_out, 3);
-        // A left-out event is still taken: it never comes back.
-        assert!(occurred(&mut agent, &review("r21")));
+        // A dropped event is still taken: it never comes back.
+        assert!(occurred(&mut agent, &review("r0")));
         assert_eq!(agent.triggers[0].left_out, 3);
+        assert_eq!(keys(&agent.triggers[0]).first(), Some(&"r3"));
+    }
+
+    fn sending(agent: &mut AgentEntry, events: usize) {
+        agent.triggers[0].sending = Some(pu_core::types::TriggerSend {
+            request_id: "trigger:1".into(),
+            outcome: TriggerOutcome::Sent,
+            events,
+        });
     }
 
     #[test]
-    fn given_a_message_with_its_left_out_count_handed_over_should_keep_only_later_events() {
+    fn given_a_message_handed_over_should_keep_the_later_events_and_reset_the_count() {
         let mut agent = chat_with("review");
         for n in 0..MAX_WAITING + 2 {
             occurred(&mut agent, &review(format!("r{n}")));
         }
-        agent.triggers[0].sending = Some(pu_core::types::TriggerSend {
-            request_id: "trigger:1".into(),
-            outcome: TriggerOutcome::Sent,
-            events: MAX_WAITING,
-            left_out: 2,
-        });
-        // While it is handed over, the twenty being sent don't count.
+        sending(&mut agent, MAX_WAITING);
+        // While it is handed over, the twenty in it stay and don't count.
         for n in 0..MAX_WAITING + 1 {
             occurred(&mut agent, &review(format!("late{n}")));
         }
-        assert_eq!(agent.triggers[0].waiting.len(), MAX_WAITING * 2);
-        assert_eq!(agent.triggers[0].left_out, 3);
+        let stored = &agent.triggers[0];
+        assert_eq!(stored.waiting.len(), MAX_WAITING * 2);
+        assert_eq!(keys(stored).first(), Some(&"r2"));
+        assert_eq!(keys(stored)[MAX_WAITING], "late1");
+        assert_eq!(stored.left_out, 3);
         handed_over(&mut agent, "trigger:1", true, 1);
         let stored = &agent.triggers[0];
-        assert_eq!(keys(stored).first(), Some(&"late0"));
+        assert_eq!(keys(stored).first(), Some(&"late1"));
         assert_eq!(stored.waiting.len(), MAX_WAITING);
-        assert_eq!(stored.left_out, 1);
+        assert_eq!(stored.left_out, 0);
+    }
+
+    #[test]
+    fn given_a_message_the_chat_never_got_should_keep_the_count() {
+        let mut agent = chat_with("review");
+        for n in 0..MAX_WAITING + 2 {
+            occurred(&mut agent, &review(format!("r{n}")));
+        }
+        sending(&mut agent, MAX_WAITING);
+        handed_over(&mut agent, "trigger:1", false, 1);
+        let stored = &agent.triggers[0];
+        assert_eq!(stored.left_out, 2);
+        assert_eq!(stored.waiting.len(), MAX_WAITING);
     }
 
     #[test]
@@ -431,7 +456,6 @@ mod tests {
                 request_id: "trigger:1".into(),
                 outcome: TriggerOutcome::Sent,
                 events: 1,
-                left_out: 0,
             });
             stored.waiting = ["first", "second"]
                 .map(|key| TriggerOccurrence {

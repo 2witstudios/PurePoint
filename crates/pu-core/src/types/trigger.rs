@@ -412,12 +412,10 @@ pub struct TriggerSend {
     pub outcome: TriggerOutcome,
     /// How many of the waiting events, oldest first, it tells the agent about.
     pub events: usize,
-    /// How many left-out events it says were left out.
-    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_zero")]
-    pub left_out: usize,
 }
 
-/// The most occurrences a trigger keeps waiting for one message (C3.4).
+/// The most occurrences a trigger keeps waiting for one message (C3.4), so
+/// the manifest stays small.
 pub const MAX_WAITING: usize = 20;
 
 /// A trigger with what only the daemon needs to run it.
@@ -435,12 +433,12 @@ pub struct StoredTrigger {
     /// The request ID of its message whose turn has not ended yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<String>,
-    /// Occurrences to act on once the chat is idle, at most
-    /// [`MAX_WAITING`] besides those a message is being handed over with.
+    /// Occurrences to act on once the chat is idle: the newest
+    /// [`MAX_WAITING`], besides those a message is being handed over with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<TriggerOccurrence>,
-    /// Occurrences that came while `waiting` was full: the next message says
-    /// how many, but not what they were.
+    /// Older occurrences dropped to keep `waiting` within [`MAX_WAITING`]:
+    /// the next message says how many, until it is handed over.
     #[serde(default, skip_serializing_if = "crate::serde_defaults::is_zero")]
     pub left_out: usize,
     /// Keys of the occurrences it has taken, oldest first.
