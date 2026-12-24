@@ -100,6 +100,45 @@ fn mesh() -> (Computer, Computer, String) {
 }
 
 #[test]
+fn given_a_join_that_finishes_while_status_is_read_should_not_look_cancelled() {
+    let admin = computer();
+    let (summary, _) = admin.store.create("admin", Some("home"), now()).unwrap();
+    let member = computer();
+    let request = member.request("laptop");
+    let code = crate::mesh::join_code::JoinCode {
+        root_sha256: [7; 32],
+        token: crate::mesh::invite::new_token(),
+        expires_at: now() + 900,
+        computer: summary.member_id.clone(),
+        endpoints: vec!["192.168.1.20:47950".into()],
+        hub: Vec::new(),
+    };
+    let joining = Joining::new(&code, request.clone(), now()).unwrap();
+    member.store.joining_start(&joining).unwrap();
+    let (bundle, _) = admin
+        .store
+        .approve_member(&request, Vec::new(), now())
+        .unwrap();
+    let membership = || member.store.summary(&member.spki);
+
+    // The membership is read just before the join stores it.
+    let (mesh, waiting) = member
+        .store
+        .membership_or_joining(|| {
+            let before = membership()?;
+            member.store.join(&bundle, &member.spki, None, now())?;
+            Ok(before)
+        })
+        .unwrap();
+    assert!(mesh.is_none());
+    assert_eq!(waiting, Some(joining), "it still waits, as far as was read");
+
+    let (mesh, waiting) = member.store.membership_or_joining(membership).unwrap();
+    assert_eq!(mesh.unwrap().mesh_id, summary.mesh_id);
+    assert_eq!(waiting, None);
+}
+
+#[test]
 fn given_create_and_an_offline_join_should_pin_the_root_and_share_the_policy() {
     let (admin, member, _) = mesh();
     let policy = member.store.policy().unwrap().unwrap();

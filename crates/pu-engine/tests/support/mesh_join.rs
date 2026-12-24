@@ -19,8 +19,13 @@ pub async fn ask(socket: &Path, request: Value) -> Value {
         .await
         .unwrap();
     let mut reply = String::new();
-    BufReader::new(reader).read_line(&mut reply).await.unwrap();
-    serde_json::from_str(&reply).unwrap()
+    let read = BufReader::new(reader).read_line(&mut reply).await;
+    serde_json::from_str(&reply).unwrap_or_else(|error| {
+        panic!(
+            "{request} to {} was answered {reply:?} ({read:?}): {error}",
+            socket.display()
+        )
+    })
 }
 
 /// `ask` until `ready` takes the answer, which is returned.
