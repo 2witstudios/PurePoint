@@ -1275,3 +1275,15 @@ fn given_a_name_of_the_other_side_the_question_should_hold_only_its_text() {
         "{asked:?}"
     );
 }
+
+/// The apps say it themselves once the recovery key settled a conflict, and
+/// find the machines to say it of by the same sentence in its message.
+#[test]
+fn given_a_machine_that_stays_the_apps_should_say_what_the_conflict_said() {
+    let page: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docs/reference/fixtures/machines-page/page.json"
+    ))
+    .unwrap();
+    let words = page["words"]["settleStays"].as_str().unwrap();
+    assert_eq!(words.replace("<name>", "attic"), stays_here("attic"));
+}
