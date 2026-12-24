@@ -2811,3 +2811,29 @@ fn given_skill_links_should_open_only_skill_folders_outside_home_and_its_dot_dir
     assert_eq!(roots.writable, [skills.canonical().unwrap(), checkout]);
     assert_eq!(roots.all, roots.writable);
 }
+
+#[test]
+fn given_a_git_path_should_judge_it_by_the_platforms_separators() {
+    for path in ["src/a.rs", "HEAD", "HEAD:src/a.rs", ":2:a.rs", "a..b"] {
+        assert!(has_plain_segments(path, false), "{path}");
+        assert!(has_plain_segments(path, true), "{path}");
+    }
+    for path in ["", "/a", "a/", "../a", "a/../b", "./a"] {
+        assert!(!has_plain_segments(path, false), "{path:?}");
+        assert!(!has_plain_segments(path, true), "{path:?}");
+    }
+    assert!(has_plain_segments("src\\a.rs", true));
+    for path in [
+        "\\a",
+        "..\\a",
+        "src\\..\\..\\a",
+        "a\\",
+        "C:\\a",
+        "c:/a",
+        "C:a",
+    ] {
+        assert!(!has_plain_segments(path, true), "{path}");
+    }
+    // Elsewhere a backslash is part of a name.
+    assert!(has_plain_segments("odd\\name", false));
+}
