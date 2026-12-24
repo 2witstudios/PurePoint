@@ -5,13 +5,17 @@
 //! asked ([`crate::title_session`]).
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
-use pu_core::conversation::{DriverKind, ItemBody};
+use pu_core::conversation::{DriverKind, ItemBody, TurnStatus};
 use pu_core::types::{AgentEntry, Naming};
 use tokio::sync::mpsc;
 
 use crate::chat::ChatSession;
+
+/// How long a chat's own session may take to open before no title is asked for.
+const OPENS_WITHIN: Duration = Duration::from_secs(120);
 
 /// Something a chat could be called.
 #[derive(Debug)]
@@ -101,9 +105,8 @@ fn ask_title(chat: &Arc<ChatSession>, message: String) -> Option<tokio::task::Jo
     let launch = chat.launch().clone();
     let chat = Arc::downgrade(chat);
     Some(tokio::spawn(async move {
-        let model = match chat.upgrade() {
-            Some(chat) => chat.snapshot().await.session.current_model.clone(),
-            None => return,
+        let Some(model) = opened(&chat).await else {
+            return;
         };
         if let Some(title) = crate::title_session::ask(&launch, model, &message).await
             && let Some(chat) = chat.upgrade()
@@ -111,6 +114,31 @@ fn ask_title(chat: &Arc<ChatSession>, message: String) -> Option<tokio::task::Jo
             chat.hint_name(Hint::Title(title));
         }
     }))
+}
+
+/// The chat's model once its own session is open, or `None` if it does not
+/// open. A signed-out agent may open a browser to sign in: the chat's own
+/// session does that where the person can see why, a hidden one must not.
+async fn opened(chat: &Weak<ChatSession>) -> Option<Option<String>> {
+    tokio::time::timeout(OPENS_WITHIN, async {
+        loop {
+            let snapshot = chat.upgrade()?.snapshot().await;
+            if snapshot.thread.native_session_id.is_some() {
+                return Some(snapshot.session.current_model.clone());
+            }
+            if snapshot
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.status == TurnStatus::Failed)
+            {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 pub(crate) struct Applied {

@@ -484,6 +484,35 @@ async fn given_a_session_called_by_its_message_should_still_take_a_title() {
     f.engine.stop_all_chats(Duration::from_secs(5)).await;
 }
 
+/// Signing in may open a browser. The chat says why; a hidden session cannot.
+#[tokio::test]
+async fn given_a_signed_out_agent_should_start_no_title_session() {
+    let f = Fixture::new().await;
+    let log = f._tmp.path().join("folders");
+    let script = format!(
+        r#"pwd >> "{}"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1}}}}" ;;
+    *) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32000,\"message\":\"Authentication required\"}}}}" ;;
+  esac
+done
+"#,
+        log.display()
+    );
+    std::fs::write(f._tmp.path().join("agent.sh"), script).unwrap();
+
+    let id = f.spawn(json!({"prompt": "Fix the login"})).await;
+    f.settle(&id).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    assert_eq!(f.named(&id), ("Fix the login".into(), Some(Naming::Draft)));
+    let folders = std::fs::read_to_string(log).unwrap();
+    assert!(!folders.is_empty());
+    assert!(!folders.contains("pu-title-"), "{folders}");
+}
+
 /// Every agent the kit knows, so that one added there cannot be left out: a
 /// new driver does not compile here, and a new agent has to pass.
 #[tokio::test]
