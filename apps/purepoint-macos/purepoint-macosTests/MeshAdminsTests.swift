@@ -159,6 +159,9 @@ struct MeshAdminsTests {
             let line = Data(#"{"type":"mesh_result","mesh":{"member_id":"m-a","added_admins":\#(added)},"admins":[]}"#.utf8)
             #expect(MeshRoster.decode(line)?.addedAdmins == added)
         }
+        // A daemon that doesn't say so has none.
+        let silent = Data(#"{"type":"mesh_result","mesh":{"member_id":"m-a"},"admins":[{"member_id":"m-b","added_by":"m-a"}]}"#.utf8)
+        #expect(MeshRoster.decode(silent)?.addedAdmins == false)
     }
 
     @Test func givenAMachineToAddShouldSayWhereToApproveIt() throws {
