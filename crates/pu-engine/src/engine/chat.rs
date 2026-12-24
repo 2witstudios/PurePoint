@@ -2536,6 +2536,8 @@ mod tests {
         }
     }
 
+    /// Named: an agent without a name also starts a title session, whose
+    /// launch and messages these tests would take for the chat's.
     fn fake_chat_launch(pr: &str, agent: &str, prompt: &str, mode: Option<AgentMode>) -> Request {
         Request::Spawn {
             prefer_chat: Default::default(),
@@ -2543,7 +2545,7 @@ mod tests {
             project_root: pr.into(),
             prompt: prompt.into(),
             agent: agent.into(),
-            name: None,
+            name: Some("Fake".into()),
             base: None,
             root: true,
             worktree: None,
@@ -4226,17 +4228,7 @@ while IFS= read -r line; do
   esac
 done
 "#).unwrap();
-        // Named, or its first message would rename it while it launches.
-        let mut launch = fake_chat_launch(&pr, "fake", "First human message", None);
-        if let Request::Spawn { name, .. } = &mut launch {
-            *name = Some("First".into());
-        }
-        let Response::SpawnResult {
-            agent_id: agent, ..
-        } = engine.handle_request(launch).await
-        else {
-            panic!("expected SpawnResult");
-        };
+        let agent = spawned(&engine, &pr, "First human message").await;
         let other = spawned(&engine, &pr, "").await;
         let done = until(&engine, &agent, finished).await;
         assert!(done.turn.as_ref().is_some_and(|turn| turn.acknowledged));
@@ -5127,6 +5119,9 @@ done
             format!("touch '{}'; exec sleep 300\n", marker.display()),
         )
         .unwrap();
+        // Read before the clock starts: a login shell takes seconds on a busy
+        // computer, and is not what this times.
+        engine.agent_env().await;
 
         let manifest_path = pu_core::paths::manifest_path(Path::new(&root));
         let manifest_lock = std::fs::OpenOptions::new()
@@ -5220,6 +5215,9 @@ done
             format!("echo $$ > '{}'; exec sleep 300\n", pid_path.display()),
         )
         .unwrap();
+        // Read before the clock starts: a login shell takes seconds on a busy
+        // computer, and is not what this times.
+        engine.agent_env().await;
         let agent_id = tokio::time::timeout(Duration::from_secs(5), spawned(&engine, &project, ""))
             .await
             .expect("a slow agent does not block blank spawn");
@@ -5799,7 +5797,7 @@ esac
                 project_root: pr.clone(),
                 prompt: "list the files".into(),
                 agent: "fake".into(),
-                name: None,
+                name: Some("Fake".into()),
                 base: None,
                 root: true,
                 worktree: None,

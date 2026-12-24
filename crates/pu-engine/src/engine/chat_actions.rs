@@ -567,7 +567,8 @@ mod tests {
                 project_root: pr.into(),
                 prompt: String::new(),
                 agent: "fake".into(),
-                name: None,
+                // Named, so that no title session starts beside the chat.
+                name: Some("Fake".into()),
                 base: None,
                 root: true,
                 worktree: None,

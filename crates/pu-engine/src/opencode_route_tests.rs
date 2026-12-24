@@ -182,7 +182,8 @@ pub(super) async fn world_served(
             project_root: pr.clone(),
             prompt: String::new(),
             agent: "opencode".into(),
-            name: None,
+            // Named, so that no title session starts beside the chat.
+            name: Some("Fake".into()),
             base: None,
             root: true,
             worktree: None,

@@ -76,7 +76,7 @@ async fn given_a_chat_agent_should_drive_its_controls_from_the_cli() {
     let (status, spawned) = cli(
         &socket,
         &root,
-        &["spawn", "--root", "--agent", "test-agent"],
+        &["spawn", "--root", "--name", "Fake", "--agent", "test-agent"],
     )
     .await;
     assert_eq!(status, 0, "{spawned:?}");

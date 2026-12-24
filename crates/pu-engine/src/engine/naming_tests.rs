@@ -591,3 +591,55 @@ sleep 30
     f.becomes(&id, "Login redirect loop", None).await;
     f.engine.kill_agents(&[id]).await;
 }
+
+/// What goes wrong in a title session is its own: the chat shows no sign of
+/// it, and none of its use.
+#[tokio::test]
+async fn given_a_title_session_that_fails_or_answers_should_leave_no_trace_on_the_chat() {
+    let f = Fixture::new().await;
+    let script = f._tmp.path().join("agent.sh");
+    let signed_out = r#"{\"code\":-32000,\"message\":\"Authentication required\"}"#;
+    let limit = r#"{\"code\":-32603,\"message\":\"You have hit your usage limit\"}"#;
+    let no_titles = r#"{\"code\":-32603,\"message\":\"no titles\"}"#;
+    assert!(TITLING.contains(no_titles));
+    let titles = KNOWN_ACP.replace(
+        r#"{\"stopReason\":\"end_turn\"}"#,
+        r#"{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":$([ "$text" = ok ] && echo 1 || echo 777),\"outputTokens\":1,\"totalTokens\":2}}"#,
+    );
+    for (case, agent) in [
+        ("signed out", TITLING.replace(no_titles, signed_out)),
+        ("over its limit", TITLING.replace(no_titles, limit)),
+        ("titled", titles),
+    ] {
+        std::fs::write(&script, agent).unwrap();
+        let id = f.spawn(json!({"prompt": "Fix the login"})).await;
+        if case == "titled" {
+            f.becomes(&id, "Login redirect loop", None).await;
+        } else {
+            f.becomes(&id, "Fix the login", Some(Naming::Draft)).await;
+        }
+        f.settle(&id).await;
+        // Long enough for a title session that fails to have done so.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        let chat = f.engine.chat(&id).await.unwrap().snapshot().await;
+        let turn = chat.turn.as_ref().unwrap();
+        assert_eq!(
+            turn.status,
+            pu_core::conversation::TurnStatus::Completed,
+            "{case}"
+        );
+        assert_eq!(turn.error, None, "{case}");
+        assert_eq!(chat.items.len(), 2, "{case}: {:?}", chat.items);
+        let said = serde_json::to_string(&chat).unwrap();
+        for trace in [
+            "<message>",
+            "Authentication",
+            "usage limit",
+            "777",
+            "sign in",
+        ] {
+            assert!(!said.contains(trace), "{case}: {trace} in {said}");
+        }
+    }
+}
