@@ -107,13 +107,16 @@ struct MachineDetail: View {
 }
 
 extension MachinesPageModel {
-    /// Gives the daemon the recovery key, to make this Mac an admin or (`settle`) to end a conflict:
-    /// why it was refused, for the dialog, or nil with the page saying what it did.
+    /// Gives the daemon the recovery key, for `use`:
+    /// why it was refused, for the dialog, or nil with the page saying what it did, and who the other
+    /// side of a conflict removed that is still here.
     func becomeAdmin(
-        recoveryKey: String, others: MeshKeepAndDrop, settle: Bool, appState: AppState
+        recoveryKey: String, others: MeshKeepAndDrop, use: RecoveryKeyUse, appState: AppState
     ) async -> MeshRoster.RecoveryRefusal? {
+        let conflict = appState.meshRoster.conflict
         if let refusal = await appState.meshBecomeAdmin(recoveryKey: recoveryKey, others: others) { return refusal }
-        notice = MachinesPage.Words.text(settle ? MachinesPage.Words.settleDone : MachinesPage.Words.adminDone)
+        notice = ([MachinesPage.Words.text(use.done)] + appState.meshRoster.stillHere(after: conflict))
+            .joined(separator: " ")
         return nil
     }
 
@@ -281,11 +284,11 @@ struct ThisMachineDetail: View {
                 name: "Admins", value: roster.admins.isEmpty ? "None" : roster.adminLine, detail: adminsNote)
             if let me = roster.thisMember { RoleRow(member: me, note: roleNote, page: page) }
             SettingsCardRow(
-                name: "Recovery key", value: Words.recoveryKeyText,
-                detail: makers.isEmpty ? nil : Words.text(Words.recoveryKeyNote, admins: makers)
+                name: "Recovery key",
+                value: Words.text(Words.recoveryKeyNote, admins: makers.isEmpty ? "an admin machine" : makers)
             ) {
                 if !roster.founding {
-                    Button(Words.recoverOpen) { page.sheet = .becomeAdmin(settle: false) }
+                    Button(Words.recoverOpen) { page.sheet = .becomeAdmin(roster.isAdmin ? .makeFounding : .makeAdmin) }
                         .buttonStyle(SettingsButtonStyle()).disabled(page.working)
                         .accessibilityIdentifier("machines-recover")
                 }

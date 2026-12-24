@@ -211,7 +211,9 @@ struct MachineConnectionMenuItems: View {
 
 /// How a machine is reached, or why it isn't and what to do; every address tried is folded away.
 struct MachineConnectionCard: View {
+    private typealias Words = MachinesPage.Words
     let item: MachineItem
+    @Environment(AppState.self) private var appState
 
     var body: some View {
         SettingsCard(title: "Connection") {
@@ -222,9 +224,12 @@ struct MachineConnectionCard: View {
                     .padding(.horizontal, 14).padding(.bottom, 14)
             } else {
                 if item.row?.needsUpdate == true {
-                    SettingsNotice(
-                        title: MachinesPage.Words.text(MachinesPage.Words.machineNeedsUpdate, name: item.name), tone: .warn)
-                        .padding(.horizontal, 14).padding(.bottom, 14)
+                    if appState.meshRoster.hasAddedAdmins {
+                        SettingsNotice(title: Words.text(Words.machineNeedsUpdate, name: item.name), tone: .warn)
+                            .padding(.horizontal, 14).padding(.bottom, 14)
+                    } else {
+                        SettingsCardSection { Text(Words.machineNeedsUpdateFirst).foregroundStyle(.secondary) }
+                    }
                 }
                 route
             }

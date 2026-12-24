@@ -32,9 +32,14 @@ nonisolated enum MachinesPage {
         static let adminText =
             "You need this only when you can't use <admins>. Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. <this> can then approve, change and remove machines and devices, and make other machines admins."
         static let adminDone = "<this> is now an admin. Machines that are off find out when they are back on."
+        static let adminConfirmAdded = "Use the Key"
+        static let adminTextAdded =
+            "<this> is already an admin. With the mesh's recovery key it can also make other machines admins, and only the key can remove it. The key was shown once, on the machine where the mesh was made."
+        static let adminDoneAdded =
+            "<this> can now make other machines admins. Machines that are off find out when they are back on."
         static let role = "Role"
         static let roleAdded = "Admin, added by <admin>"
-        static let roleFounding = "Admin, can only be removed with the recovery key, even if it's lost or stolen"
+        static let roleFounding = "Admin, can only be removed with the recovery key"
         static let roleNone = "Not an admin"
         static let adminBadge = "Admin"
         static let adminListAdded = "<name> (added by <admin>)"
@@ -46,7 +51,6 @@ nonisolated enum MachinesPage {
         static let adminChecking = "Checking your other machines…"
         static let adminNeedsUpdate = "Update PurePoint on <names> first."
         static let adminNotThere = "<names> can't be reached. It has to be on and connected to become an admin."
-        static let adminOvertaken = "Another change to the mesh came first."
         static let adminUnreachable =
             "<names> can't be reached. If PurePoint there is out of date, it will miss later changes, including removals, until you update it."
         static let adminCheckAgain = "Check Again"
@@ -77,14 +81,18 @@ nonisolated enum MachinesPage {
         static let adminWaitingShort = "Approve it on <admins>. <this> is still waiting for its key."
         static let machineNeedsUpdate =
             "<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it."
+        static let machineNeedsUpdateFirst = "Needs an update before you can add an admin."
         static let settleTitle = "Settle with the recovery key"
         static let settleText =
             "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now."
         static let settleConfirm = "Settle"
-        static let settleDone = "The mesh keeps what <here> has. Machines that are off find out when they are back on."
+        static let settleDone = "The conflict is settled. Machines that are off find out when they are back on."
+        static let settleStays =
+            "<name> was removed on the other side but stays here. Remove it again if it shouldn't be in the mesh."
         static let recoveryWorking = "Checking…"
         static let recoverOpen = "Use the recovery key…"
         static let recoverTitle = "Make <here> an admin with the recovery key"
+        static let recoverTitleAdded = "Use the recovery key on <here>"
         static let keepTitle = "Who stays an admin"
         static let keepText = "Untick a machine to stop it being an admin. It stays in the mesh."
         static let keepHere = "You enter the key here"
@@ -176,8 +184,8 @@ nonisolated enum MachinesPage {
         static let adminsText = "Admins approve what joins, and change or remove it."
         static let adminsHere =
             "<this> already has full access. An admin can also add and remove devices, and change access."
-        static let recoveryKeyText = "Shown once, on the machine where the mesh was made."
-        static let recoveryKeyNote = "Only needed if <admins> is lost or stolen."
+        static let recoveryKeyNote =
+            "Only needed if <admins> is lost or stolen. Keep it safe: if it is lost too, the mesh may never get another admin."
         static let leaveNote = "<this> and the others stop reaching each other."
         static let daemonWaiting = "Waiting for PurePoint's daemon on <here>…"
         static let policyNewer = "Version <version> · newer than <here>'s"
@@ -226,13 +234,14 @@ nonisolated enum MachinesPage {
     }
 
     /// A machine's status in a word or two; `disconnected` when the person disconnected it here.
-    static func status(_ row: MeshDeviceCatalog.ComputerRow, disconnected: Bool) -> Status {
+    /// `addedAdmins`: the mesh has some, so one too old to read them misses changes.
+    static func status(_ row: MeshDeviceCatalog.ComputerRow, disconnected: Bool, addedAdmins: Bool) -> Status {
         if disconnected { return Status(label: "Disconnected", tone: .off) }
         return switch row.state {
         case nil: Status(label: "Checking…", tone: .off)
         case .current?: Status(label: thisMachine, tone: .ok)
         case .ok?:
-            row.needsUpdate ? Status(label: "Needs an update", tone: .warn) : Status(label: "Connected", tone: .ok)
+            row.needsUpdate && addedAdmins ? Status(label: "Needs an update", tone: .warn) : Status(label: "Connected", tone: .ok)
         case .unreachable?, .timeout?: Status(label: "Can't reach", tone: .error)
         case .notListed?: Status(label: "Getting ready", tone: .warn)
         case .notGranted?: Status(label: "Not allowed", tone: .warn)
@@ -245,8 +254,10 @@ nonisolated enum MachinesPage {
     }
 
     /// The list's line under a machine's name: "Connected · 10 ms", "Can't reach · last seen 5 h ago".
-    static func line(_ row: MeshDeviceCatalog.ComputerRow, disconnected: Bool, now: Date) -> String {
-        let label = status(row, disconnected: disconnected).label
+    static func line(
+        _ row: MeshDeviceCatalog.ComputerRow, disconnected: Bool, addedAdmins: Bool, now: Date
+    ) -> String {
+        let label = status(row, disconnected: disconnected, addedAdmins: addedAdmins).label
         if disconnected { return label }
         if row.state == .ok {
             if row.route == .hub { return label + " · through the hub" }
@@ -594,7 +605,7 @@ nonisolated extension MachinesPage {
         case .offline(_, title: MeshMachineConnection.noSession, _):
             Status(label: MeshMachineConnection.noSession, tone: .error)
         case .offline(let detail, _, let code):
-            status(row(machine, refusal: code, message: detail), disconnected: false)
+            status(row(machine, refusal: code, message: detail), disconnected: false, addedAdmins: false)
         }
     }
 

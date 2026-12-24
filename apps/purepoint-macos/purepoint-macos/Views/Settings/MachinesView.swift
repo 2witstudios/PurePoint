@@ -138,7 +138,7 @@ struct MachinesView: View {
     private func conflictNotice(_ conflict: MeshRoster.PolicyConflict) -> some View {
         SettingsNotice(title: "Two admins made different changes", text: conflict.message, tone: .warn) {
             if conflict.recovery {
-                Button(MachinesPage.Words.recoverOpen) { page.sheet = .becomeAdmin(settle: appState.meshRoster.isAdmin) }.buttonStyle(SettingsButtonStyle())
+                Button(MachinesPage.Words.recoverOpen) { page.sheet = .becomeAdmin(appState.meshRoster.isAdmin ? .settle : .makeAdmin) }.buttonStyle(SettingsButtonStyle())
             } else if appState.meshRoster.isAdmin {
                 Text("Signing again keeps what this Mac has now. Make any missing change afterwards.")
                     .foregroundStyle(.secondary)
@@ -266,8 +266,8 @@ enum MachinesSheet: Identifiable {
     case chooseMachines(DeviceItem)
     /// Removing an admin the recovery key made takes that key.
     case removeAdmin(member: String)
-    /// The recovery key: to make this Mac an admin, or (`settle`) on one, to end a conflict.
-    case becomeAdmin(settle: Bool)
+    /// The recovery key, used on this Mac.
+    case becomeAdmin(RecoveryKeyUse)
     case connectionLog(MachineState)
 
     var id: String {

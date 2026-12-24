@@ -132,6 +132,10 @@ struct MeshAdminsTests {
         #expect(den.status == .init(label: "Needs an update", tone: .warn))
         #expect(den.row?.needsUpdate == true)
         #expect(app.machineItems().filter { $0.row?.admin == true }.map(\.name) == ["attic", "studio"])
+
+        // With no added admin it misses nothing.
+        app.meshRoster.admins.removeAll { !$0.founding }
+        #expect(app.machineItems().first { $0.id == "m-den" }?.status == .init(label: "Connected", tone: .ok))
     }
 
     @Test func givenAJoinThatCantBeApprovedHereShouldSayWhy() throws {
@@ -191,6 +195,27 @@ struct MeshAdminsTests {
         #expect(check.isBlocked && !check.needsAnyway)
     }
 
+    /// The button then does something else, or confirms another list, than the person last read.
+    @Test func givenAnAnswerThatChangesTheButtonShouldHoldItBackForAMoment() async {
+        var waiting: [CheckedContinuation<Void, Never>] = []
+        let pause = ConfirmPause { await withCheckedContinuation { waiting.append($0) } }
+        var answer = MeshRoster.InTheWay()
+        let check = MeshAdminCheck(pause: pause) { answer }
+        await check.run()
+        #expect(!pause.isOn, "nothing stands in the way")
+        answer.unreachable = ["den"]
+        await check.run()
+        #expect(pause.isOn && check.needsAnyway)
+        while waiting.isEmpty { await Task.yield() }
+        check.show(.init(unreachable: ["den", "studio"]))
+        while waiting.count < 2 { await Task.yield() }
+        waiting[0].resume()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(pause.isOn, "the last change counts")
+        waiting[1].resume()
+        while pause.isOn { await Task.yield() }
+    }
+
     @Test func givenMakeAdminShouldSendItAndSaySoOrWhatStandsInTheWay() async throws {
         let app = try app()
         let page = MachinesPageModel()
@@ -234,9 +259,9 @@ struct MeshAdminsTests {
     @Test func givenAnotherChangeCameFirstShouldSaySoAndLeaveItToTryAgain() async throws {
         let app = try app()
         let page = MachinesPageModel()
-        _ = record(app, reply: Self.error("OP_CONFLICT"))
-        #expect(await page.makeAdmin("m-den", anyway: false, appState: app)
-            == .line("Another change to the mesh came first."))
+        _ = record(app, reply: #"{"type":"error","code":"OP_CONFLICT","message":"cellar joined the mesh meanwhile. Try again."}"#)
+        #expect(await page.makeAdmin("m-den", anyway: true, appState: app)
+            == .line("cellar joined the mesh meanwhile. Try again."), "it names the machine that came first")
     }
 
     @Test func givenTheHubHasNewerChangesShouldNameTheHubAndLeaveItToTryAgain() async throws {
@@ -252,7 +277,7 @@ struct MeshAdminsTests {
     }
 
     @Test(arguments: [
-        ("OP_CONFLICT", "Another change to the mesh came first."),
+        ("OP_CONFLICT", "The daemon's words."),
         // No detail names the machines, so the daemon's words say more than the table's.
         ("MACHINES_UNREACHABLE", "The daemon's words."), ("MACHINES_NEED_UPDATE", "The daemon's words."),
     ])
@@ -261,6 +286,33 @@ struct MeshAdminsTests {
         _ = record(app, reply: #"{"type":"mesh_policy_result","admin_error":{"code":"\#(code)","message":"The daemon's words"}}"#)
         #expect(await app.meshApprove(row(), preset: .manage, target: "*computers", admin: true)
             == .joined(withoutAdmin: MeshRoster.joinedWithoutAdmin(name: row().name, reason: reason)))
+    }
+
+    @Test func givenTheAdminStepsReasonSaysToTryAgainShouldSayItOnce() {
+        #expect(MeshRoster.joinedWithoutAdmin(name: "cellar", reason: "den joined the mesh meanwhile. Try again.")
+            == "cellar joined, but isn't an admin yet: den joined the mesh meanwhile. Try again from its page.")
+    }
+
+    @Test func givenAConflictWasSettledShouldNameWhoTheOtherSideRemovedAndIsStillHere() async throws {
+        let app = try app()
+        let page = MachinesPageModel()
+        let den = "den was removed on the other side but stays here. Remove it again if it shouldn't be in the mesh."
+        app.meshRoster.conflict = .init(
+            message: "The recovery key settles who is an admin. \(den) Run `pu mesh recover` on one admin machine to settle it.",
+            recovery: true)
+        _ = record(app, reply: #"{"type":"mesh_result","mesh":null}"#)
+        #expect(await page.becomeAdmin(recoveryKey: "PAPER", others: .init(), use: .settle, appState: app) == nil)
+        #expect(page.notice
+            == "The conflict is settled. Machines that are off find out when they are back on. \(den)")
+    }
+
+    @Test func givenAnAddedAdminUsesTheKeyShouldSayWhatItCanDoNow() async throws {
+        let app = try app(me: "m-studio")
+        let page = MachinesPageModel()
+        _ = record(app, reply: #"{"type":"mesh_result","mesh":null}"#)
+        #expect(await page.becomeAdmin(recoveryKey: "PAPER", others: .init(), use: .makeFounding, appState: app) == nil)
+        #expect(page.notice
+            == "This Mac can now make other machines admins. Machines that are off find out when they are back on.")
     }
 
     @Test func givenTheAdminStepsRefusalNamesMachinesShouldNameThem() async throws {

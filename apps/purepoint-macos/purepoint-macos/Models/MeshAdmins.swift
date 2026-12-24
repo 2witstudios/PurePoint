@@ -27,6 +27,9 @@ nonisolated extension MeshRoster {
         MeshNameList.joined(admins.filter { $0.memberId != thisMember }.map { named($0.memberId) }, .or)
     }
 
+    /// The mesh has admins another admin made, whose policies a machine too old can't read.
+    var hasAddedAdmins: Bool { admins.contains { !$0.founding } }
+
     /// The role line on a machine's page.
     func roleLine(_ member: String) -> String {
         guard let entry = adminEntry(member) else { return Words.roleNone }
@@ -46,7 +49,7 @@ nonisolated extension MeshRoster {
     func approvalBlocked(_ row: MeshDeviceJoin.Row) -> String? {
         if !rootKey { return Words.text(Words.adminWaitingShort, admins: otherAdminNames) }
         // One too old to read added admins can't be let in where there are any.
-        return row.needsUpdate && admins.contains { !$0.founding } ? Words.joinNeedsUpdate : nil
+        return row.needsUpdate && hasAddedAdmins ? Words.joinNeedsUpdate : nil
     }
 
     /// Whether this machine may make `member` an admin.
@@ -96,15 +99,13 @@ nonisolated extension MeshRoster {
     func addAdminRefusal(
         code: String, message: String, detail: MeshErrors.Detail?, member: String
     ) -> AdminRefusal {
-        if code == "OP_CONFLICT" { return .line(Words.adminOvertaken) }
-        return adminRefusal(code: code, message: message, detail: detail, about: name(of: member), newAdmin: member)
+        adminRefusal(code: code, message: message, detail: detail, about: name(of: member), newAdmin: member)
     }
 
     /// Why a machine that joined wasn't made an admin too. The daemon's own words name the machines in
     /// the way.
     func joinedWithoutAdmin(name: String, code: String, message: String, detail: MeshErrors.Detail?) -> String {
-        let reason = code == "OP_CONFLICT" ? Words.adminOvertaken
-            : Self.machineCodes.contains(code) ? message
+        let reason = Self.machineCodes.contains(code) ? message
             : refusalLine(code: code, message: message, detail: detail, about: name)
         return Self.joinedWithoutAdmin(name: name, reason: reason)
     }
@@ -129,6 +130,9 @@ nonisolated extension MeshRoster {
 
     /// The join went through and the admin step didn't, because of `reason`.
     static func joinedWithoutAdmin(name: String, reason: String) -> String {
+        // The sentence ends by saying so itself.
+        let again = " Try again."
+        let reason = reason.hasSuffix(again) ? String(reason.dropLast(again.count)) : reason
         let ends = reason.last.map { ".!?".contains($0) } ?? false
         return Words.text(Words.adminApproveFailed, name: name, reason: ends ? reason : reason + ".")
     }
@@ -194,6 +198,14 @@ nonisolated extension MeshRoster {
         }
     }
 
+    /// What to say of each machine the other side of `conflict` removed that is still in the mesh here,
+    /// once the key settled it: only the conflict's own message named them.
+    func stillHere(after conflict: PolicyConflict?) -> [String] {
+        guard let conflict else { return [] }
+        return current.map { Words.text(Words.settleStays, name: $0.name) }
+            .filter { conflict.message.contains(". " + $0) }
+    }
+
     /// A refused recovery key: what to say, and the admins to ask about again on `CONFIRM_ADMINS`.
     struct RecoveryRefusal: Equatable, Sendable {
         let line: String
@@ -218,6 +230,46 @@ nonisolated extension MeshKeepAndDrop {
         }
         let ids = admins.map(\.id)
         self.init(keep: ids.filter { !dropped.contains($0) }, drop: ids.filter(dropped.contains))
+    }
+}
+
+/// What the recovery key is used for on this machine.
+nonisolated enum RecoveryKeyUse: Sendable {
+    /// It becomes an admin.
+    case makeAdmin
+    /// Another admin added it: it becomes one that can add others.
+    case makeFounding
+    /// It ends a conflict.
+    case settle
+
+    typealias Words = MachinesPage.Words
+    var title: String {
+        switch self {
+        case .makeAdmin: Words.recoverTitle
+        case .makeFounding: Words.recoverTitleAdded
+        case .settle: Words.settleTitle
+        }
+    }
+    var text: String {
+        switch self {
+        case .makeAdmin: Words.adminText
+        case .makeFounding: Words.adminTextAdded
+        case .settle: Words.settleText
+        }
+    }
+    var confirm: String {
+        switch self {
+        case .makeAdmin: Words.adminConfirm
+        case .makeFounding: Words.adminConfirmAdded
+        case .settle: Words.settleConfirm
+        }
+    }
+    var done: String {
+        switch self {
+        case .makeAdmin: Words.adminDone
+        case .makeFounding: Words.adminDoneAdded
+        case .settle: Words.settleDone
+        }
     }
 }
 
@@ -261,6 +313,8 @@ nonisolated struct StayingAdmins: Equatable, Sendable {
 @MainActor @Observable final class MeshAdminCheck {
     /// Nil while they are asked.
     private(set) var found: MeshRoster.InTheWay?
+    /// Holds the button back when an answer changes what it does.
+    let pause: ConfirmPause
     /// One is too old, or the new admin itself doesn't answer: it can't be made one yet.
     var isBlocked: Bool { found.map { !$0.needsUpdate.isEmpty || $0.newAdmin != nil } ?? false }
     /// Only ones that can't be reached are left: the person may go ahead anyway.
@@ -268,19 +322,47 @@ nonisolated struct StayingAdmins: Equatable, Sendable {
     @ObservationIgnored private var latest = 0
     @ObservationIgnored private let ask: () async -> MeshRoster.InTheWay
 
-    init(_ ask: @escaping () async -> MeshRoster.InTheWay) { self.ask = ask }
+    init(pause: ConfirmPause? = nil, _ ask: @escaping () async -> MeshRoster.InTheWay) {
+        self.pause = pause ?? ConfirmPause()
+        self.ask = ask
+    }
 
     func run() async {
         latest += 1
         let question = latest
         found = nil
         let answer = await ask()
-        if question == latest { found = answer }
+        if question == latest { settle(answer) }
     }
 
     /// What a refusal named, which is newer than any answer.
     func show(_ machines: MeshRoster.InTheWay) {
         latest += 1
+        settle(machines)
+    }
+
+    private func settle(_ machines: MeshRoster.InTheWay) {
+        if !machines.isEmpty { pause.start() }
         found = machines
+    }
+}
+
+/// Holds a dialog's button back for a moment when what it does, or the list it confirms, has just
+/// changed: a second click of a double click would confirm what nobody read.
+@MainActor @Observable final class ConfirmPause {
+    private(set) var isOn = false
+    @ObservationIgnored private var latest = 0
+    @ObservationIgnored private let wait: () async -> Void
+
+    init(_ wait: @escaping () async -> Void = { try? await Task.sleep(for: .seconds(1)) }) { self.wait = wait }
+
+    func start() {
+        latest += 1
+        let pause = latest
+        isOn = true
+        Task {
+            await wait()
+            if pause == latest { isOn = false }
+        }
     }
 }

@@ -46,15 +46,13 @@ struct MachinesSheetView: View {
                 confirm: MeshGrants.Text.recoveryConfirm, isDestructive: true,
                 admins: appState.meshRoster.adminChoices(removing: member)
             ) { await appState.meshRemoveAdmin(member, recoveryKey: $0, others: $1) }
-        case .becomeAdmin(let settle):
+        case .becomeAdmin(let use):
             let makers = appState.meshRoster.foundingNames
             RecoveryKeySheet(
-                title: Words.text(settle ? Words.settleTitle : Words.recoverTitle),
-                message: Words.text(
-                    settle ? Words.settleText : Words.adminText, admins: makers.isEmpty ? "an admin machine" : makers),
-                confirm: settle ? Words.settleConfirm : Words.adminConfirm,
-                admins: appState.meshRoster.adminChoices(removing: nil)
-            ) { await page.becomeAdmin(recoveryKey: $0, others: $1, settle: settle, appState: appState) }
+                title: Words.text(use.title),
+                message: Words.text(use.text, admins: makers.isEmpty ? "an admin machine" : makers),
+                confirm: use.confirm, admins: appState.meshRoster.adminChoices(removing: nil)
+            ) { await page.becomeAdmin(recoveryKey: $0, others: $1, use: use, appState: appState) }
         case .connectionLog(let machine):
             MachineConnectionLogView(machine: machine) { dismiss() }
         }
@@ -96,6 +94,12 @@ private extension Text {
     func sheetText() -> some View {
         foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
+}
+
+/// Runs `action`, except for a key held down: it would confirm again whatever its first press led to.
+@MainActor private func unlessHeld(_ action: () -> Void) {
+    if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+    action()
 }
 
 private extension Set {
@@ -412,8 +416,9 @@ private struct ApproveSheet: View {
             SheetFailure(message: failure)
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
-            Button(confirm, action: approve).keyboardShortcut(.defaultAction)
-                .buttonStyle(SettingsButtonStyle(kind: .primary)).disabled(sending || (admin && check.found == nil))
+            Button(confirm) { unlessHeld(approve) }.keyboardShortcut(.defaultAction)
+                .buttonStyle(SettingsButtonStyle(kind: .primary))
+                .disabled(sending || check.pause.isOn || (admin && check.found == nil))
         }
         .interactiveDismissDisabled(sending)
         .task { if canChoose { await check.run() } }
@@ -454,7 +459,10 @@ private struct ApproveSheet: View {
             switch refusal {
             case nil: dismiss()
             case .machines(let machines)?: check.show(machines)
-            case .line(let line)?: failure = line
+            case .line(let line)?:
+                failure = line
+                // The machines may have changed, and going ahead anyway was meant for those listed.
+                if canChoose { await check.run() }
             }
         }
     }
@@ -533,9 +541,9 @@ private struct MakeAdminSheet: View {
             SheetFailure(message: failure)
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
-            Button(confirm, action: make).keyboardShortcut(.defaultAction)
+            Button(confirm) { unlessHeld(make) }.keyboardShortcut(.defaultAction)
                 .buttonStyle(SettingsButtonStyle(kind: .primary))
-                .disabled(sending || check.found == nil || check.isBlocked)
+                .disabled(sending || check.pause.isOn || check.found == nil || check.isBlocked)
         }
         .interactiveDismissDisabled(sending)
         .task { await check.run() }
@@ -550,7 +558,10 @@ private struct MakeAdminSheet: View {
             switch refusal {
             case nil: dismiss()
             case .machines(let machines)?: check.show(machines)
-            case .line(let line)?: failure = line
+            case .line(let line)?:
+                failure = line
+                // The machines may have changed, and going ahead anyway was meant for those listed.
+                await check.run()
             }
         }
     }
@@ -771,6 +782,8 @@ private struct RecoveryKeySheet: View {
     @State private var key = ""
     /// The other admins as the person sees them, which is what is sent.
     @State private var staying: StayingAdmins
+    /// The list just changed.
+    @State private var pause = ConfirmPause()
     @State private var sending = false
     @State private var failure: String?
 
@@ -799,9 +812,10 @@ private struct RecoveryKeySheet: View {
             SheetFailure(message: failure)
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
-            Button(sending ? MachinesPage.Words.recoveryWorking : confirm, action: send).keyboardShortcut(.defaultAction)
+            Button(sending ? MachinesPage.Words.recoveryWorking : confirm) { unlessHeld(send) }
+                .keyboardShortcut(.defaultAction)
                 .buttonStyle(SettingsButtonStyle(kind: isDestructive ? .destructive : .primary))
-                .disabled(sending || trimmed.isEmpty || !staying.canUseKey)
+                .disabled(sending || pause.isOn || trimmed.isEmpty || !staying.canUseKey)
         }
         .interactiveDismissDisabled(sending)
     }
@@ -811,10 +825,13 @@ private struct RecoveryKeySheet: View {
         failure = nil
         Task {
             let refusal = await submit(trimmed, staying.others)
-            sending = false
+            defer { sending = false }
             guard let refusal else { return dismiss() }
             failure = refusal.line
-            if let now = refusal.admins { staying.relist(now) }
+            if let now = refusal.admins {
+                pause.start()
+                staying.relist(now)
+            }
         }
     }
 }

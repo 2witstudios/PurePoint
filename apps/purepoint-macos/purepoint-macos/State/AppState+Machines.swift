@@ -36,18 +36,20 @@ extension AppState {
     /// The page's machines.
     func machineItems(now: Date = Date()) -> [MachineItem] {
         #if os(macOS)
+        let addedAdmins = meshRoster.hasAddedAdmins
         return meshCatalog.computers.map { row in
             if row.source == .this {
                 return MachineItem(
-                    id: row.id, name: row.name, isThis: true, status: MachinesPage.status(row, disconnected: false),
+                    id: row.id, name: row.name, isThis: true,
+                    status: MachinesPage.status(row, disconnected: false, addedAdmins: addedAdmins),
                     line: MachinesPage.thisMachine + (meshRoster.hub?.isHub == true ? " · hub" : ""), row: row)
             }
             let machine = machines.first { $0.machine.meshMemberId == row.id }
             let disconnected = machine.map { MachineState.isUserDisconnected($0.id) } ?? false
             return MachineItem(
                 id: row.id, name: row.name, isThis: false,
-                status: MachinesPage.status(row, disconnected: disconnected),
-                line: MachinesPage.line(row, disconnected: disconnected, now: now),
+                status: MachinesPage.status(row, disconnected: disconnected, addedAdmins: addedAdmins),
+                line: MachinesPage.line(row, disconnected: disconnected, addedAdmins: addedAdmins, now: now),
                 help: disconnected ? nil : MachinesPage.help(row), row: row, machine: machine)
         }
         #else
