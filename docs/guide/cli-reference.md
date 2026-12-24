@@ -33,7 +33,7 @@
 | [`pu workspace`](#workspace-pane-tab) | See your workspace in the app |
 | [`pu pane`](#workspace-pane-tab) / [`pu tab`](#workspace-pane-tab) | Arrange panes and tabs in your workspace |
 | [`pu browser`](#browser) | Drive the project's tabs in the machine's browser |
-| [`pu trigger`](#trigger) | Manage event-driven triggers |
+| [`pu trigger`](#trigger) | Make a chat react when its turn ends |
 | [`pu gate`](#gate) | List, switch and run commit checks |
 | [`pu push`](#push) | List, test and remove the devices this machine sends push notifications to |
 | [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat, and warn about JS lockfiles above the project |
@@ -116,8 +116,7 @@ pu spawn [prompt] [options]
 | `--no-auto` | Launch the bare agent command, ignoring configured launch args (project and machine); `--agent-args` still apply |
 | `--agent-args <args>` | Extra flags passed to the agent CLI |
 | `--plan` | Launch in the agent’s plan/architect mode |
-| `--no-trigger` | Disable event triggers for this agent |
-| `--trigger <name>` | Bind an idle trigger to this agent (conflicts with `--no-trigger`) |
+| `--trigger <preset>` | Add a [trigger preset](workflows/triggers.md#presets) to the new chat |
 | `--at <machine>` | Where to run: `local`, or a machine in the mesh (its name or ID) (conflicts with `--machine`) |
 | `--op-id <id>` | Repeat an earlier `--at` or `--machine` spawn by its operation ID: its answer comes back and nothing launches twice |
 | `--no-publish` | With `--at <machine>`: don't put a base commit no remote branch contains into the hub's mirror first |
@@ -557,33 +556,41 @@ The browser is Chrome, Chromium, Edge or Brave on the daemon's machine; set `PU_
 
 ## trigger
 
-Manage event-driven triggers.
+Make a chat react when its turn ends. How they work is in [Triggers](workflows/triggers.md).
 
 ```sh
-pu trigger list [--project <root>] [--json]
-pu trigger show <name> [--project <root>] [--json]
-pu trigger create <name> --on <event> [--inject <text>] [--gate <cmd>] [--scope local|global] [--json]
-pu trigger delete <name> [--scope local|global] [--json]
+pu trigger list [<agent>] [--json]
+pu trigger add <agent> --on <event> (--send <text> | --prompt <name> | --run <command>) [options] [--json]
+pu trigger add <agent> --preset <name> [--json]
+pu trigger pause|resume|remove <agent> <trigger> [--json]
+pu trigger done [--json]
+pu trigger stuck "<reason>" [--json]
 ```
 
-`list` is machine-wide by default (globals once, locals per project);
-`--scope global` on `create`/`delete` needs no project; `show` resolves global
-triggers from any directory.
+`list` shows your own chat's triggers when an agent runs it without one. An agent runs `done` and `stuck` about the loop running in its own chat (`PU_AGENT_ID`).
 
-| Flag | Description |
+| Flag of `add` | Description |
 |---|---|
-| `--on <event>` | Event: agent_idle |
-| `--inject <text>` | Text to inject (repeatable, creates sequence steps) |
-| `--gate <cmd>` | Gate command (repeatable, creates gate-only steps) |
-| `--description <text>` | Trigger description |
+| `--on <event>` | `turn-finished`. The pull request events (`checks-failed`, `checks-passed`, `review`, `conflict`, `closed`) are refused for now |
+| `--send <text>` | Send this text |
+| `--prompt <name>` | Send a saved prompt, copied now. Fill it in with `--var KEY=VALUE` (repeatable) |
+| `--run <command>` | Run a command; its output is sent if it fails |
+| `--on-fail-prompt <name>` | With `--run`: a saved prompt to send above the output |
+| `--timeout <time>` | With `--run`: `90s`, `15m` or `1h` (default 10 minutes) |
+| `--repeat <how>` | `once` (default), `every`, `until-passes` (with `--run`) or `until-done` (with a message) |
+| `--limit <n>` | The most rounds of a loop, 1 to 100 (default 3 for `until-passes`, 20 for `until-done`) |
+| `--preset <name>` | Add a preset's triggers instead |
 
-### trigger assign
-
-Assign a trigger to an idle agent.
+### trigger preset
 
 ```sh
-pu trigger assign <agent_id> <trigger_name> [--json]
+pu trigger preset list [--json]
+pu trigger preset show <name> [--json]
+pu trigger preset create <name> --on <event> … [--description <text>] [--scope local|global] [--json]
+pu trigger preset delete <name> [--scope local|global] [--json]
 ```
+
+`create` takes the flags of `add` and saves one trigger; edit the file to add more. `list` includes files with a mistake, and says what it is.
 
 ## gate
 

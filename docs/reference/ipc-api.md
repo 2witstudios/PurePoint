@@ -58,7 +58,7 @@ An `error` may come in place of the closing reply; the batches before it are the
 | `OPENING_ENDED` | Over the mesh: a terminal or chat this device was opening lost its memory to another it opened, because the device had not read it for 2 s (or nothing of it had moved for 15 s) while its other unread replies used up its budget ([MACH-013](../product/machines.md)). The channel closes after it. Open it again. |
 | `AGENT_NOT_FOUND` | Agent ID does not exist |
 | `WORKTREE_NOT_FOUND` | Worktree ID does not exist |
-| `NOT_FOUND` | Template, agent def, swarm def, or trigger not found |
+| `NOT_FOUND` | Template, agent def, swarm def, trigger preset or trigger not found |
 | `NOT_INITIALIZED` | Project not initialized (run `pu init`) |
 | `ALREADY_INITIALIZED` | Project already initialized |
 | `PROJECT_HAS_LIVE_AGENTS` | `remove_project` without `suspend_agents` while the project has live agents |
@@ -90,7 +90,7 @@ The query is one daemon operation, independent of client cwd:
 
 Inventory returns `type: inventory`, observation time, optional project scope (null means global), `complete`, whole-scope `summary`, project summaries/availability/errors, and requested flat agent or worktree records. Running counts refer to daemon-owned live processes, with separate `running_ai_agents` and `running_terminals`; suspended, broken and unknown are separate. State filters apply to records, not summary counts. Unknown means persisted running state with no owned live session. Unreadable projects yield partial responses, while known live sessions remain visible. Standalone shells have null project ownership.
 
-ResolveAgent returns `type: agent_resolved`, agent_id, project_root and worktree_id. Legacy Status (with agent_id), Kill (single agent), Suspend (single agent), Resume, Rename and AssignTrigger accept an empty project_root for daemon ownership resolution. Explicit roots constrain ownership. Bulk requests require a root. Duplicate durable IDs return AMBIGUOUS_AGENT; a live session owned by another project returns AGENT_OWNERSHIP_CONFLICT; an incomplete durable inventory returns INVENTORY_INCOMPLETE when a known live owner cannot resolve the ID. Standalone shells support status/logs/input/attach/kill and reject resumable project operations with UNSUPPORTED_AGENT_OPERATION.
+ResolveAgent returns `type: agent_resolved`, agent_id, project_root and worktree_id. Legacy Status (with agent_id), Kill (single agent), Suspend (single agent), Resume, and Rename accept an empty project_root for daemon ownership resolution. Explicit roots constrain ownership. Bulk requests require a root. Duplicate durable IDs return AMBIGUOUS_AGENT; a live session owned by another project returns AGENT_OWNERSHIP_CONFLICT; an incomplete durable inventory returns INVENTORY_INCOMPLETE when a known live owner cannot resolve the ID. Standalone shells support status/logs/input/attach/kill and reject resumable project operations with UNSUPPORTED_AGENT_OPERATION.
 
 Production registry: `<socket>.projects.json`, loaded on startup and atomically updated by `init` (add) and `remove_project` (remove) — nothing else adds a project, so a removed project stays removed even while other clients still use it. A registered root whose folder still exists but has no `.pu/manifest.json` (removed by an older client) is dropped in the background when the daemon starts (inventory itself never changes the registry); a root whose folder is missing stays, reported unavailable, since it may be on an unmounted volume. `/`, `$HOME` and ancestors of `$HOME` are never registered, even when `~/.pu/manifest.json` makes `$HOME` look initialized; such entries left by older daemons are removed when the registry loads. Requests naming such a root fail with `project_root_not_allowed`, except `status`, `subscribe_status`, `read` and `kill`, which stay available so agents an older version recorded there can be seen and stopped. Roots are canonical, registration survives restart, and startup does not resume agents. Health returns registered roots and counts only session handles without observed exits.
 
@@ -297,13 +297,12 @@ Spawn a new agent, optionally in a new worktree.
   "no_auto": false,
   "extra_args": null,
   "plan_mode": false,
-  "no_trigger": false,
   "trigger": null,
   "placement": {"workspace": "ws-ag-abc", "surface": 2}
 }
 ```
 
-`agent` (optional) is an agent type; left out or blank, the project's `defaultAgent` starts. `no_auto: true` launches the agent's bare command, ignoring project and machine-level launch args; `extra_args` still apply. The `trigger` field optionally binds a trigger by name to the spawned agent. `placement` (optional) names the app tab the agent was spawned for; the daemon only records it on the agent's manifest entry and status report, so every app showing the project puts the agent in that tab rather than giving it a workspace of its own.
+`agent` (optional) is an agent type; left out or blank, the project's `defaultAgent` starts. `no_auto: true` launches the agent's bare command, ignoring project and machine-level launch args; `extra_args` still apply. `trigger` optionally names a trigger preset to add to the new chat. `placement` (optional) names the app tab the agent was spawned for; the daemon only records it on the agent's manifest entry and status report, so every app showing the project puts the agent in that tab rather than giving it a workspace of its own.
 
 **Response**:
 ```json
@@ -727,15 +726,60 @@ Local-only success always reports `remote_deleted: false`. Failure to remove the
 
 `run_swarm` responds with `run_swarm_result` (all agents spawned) or `run_swarm_partial` (some agents spawned, includes `error_code` and `error_message`).
 
-## Trigger CRUD
+## Triggers
+
+Requests about one chat's triggers. Each also takes `project_root` and `agent_id`, and answers `agent_triggers`.
+
+| Operation | Request type | Key fields |
+|---|---|---|
+| List | `agent_triggers_get` | |
+| Add | `agent_trigger_add` | `triggers` (drafts) |
+| Add a preset's | `agent_trigger_add_preset` | `name` |
+| Change | `agent_trigger_update` | `trigger_id`, `trigger` (a draft) |
+| Switch | `agent_trigger_set` | `trigger_id`, `state` (`on`, `off` or `resume`) |
+| Remove | `agent_trigger_remove` | `trigger_id` |
+| Report on a loop | `agent_trigger_report` | `trigger_id?` (default: the running one), `report` (`done` or `stuck`), `reason?` |
+| Stop offering pull request events | `agent_pr_offer_dismiss` | |
+
+`agent_triggers` is `{agent_id, revision, pull_request, offer_pr_events, triggers}`, in the order they run. `pull_request` is `null` and `offer_pr_events` is `false` until there are pull request events. A trigger is:
+
+```json
+{
+  "id": "tr-1a2b3c4d",
+  "spec": {
+    "event": "turn_finished",
+    "action": {"kind": "run", "command": "cargo test", "timeout_secs": 900, "on_fail": {"text": "Fix the tests.", "prompt": "fix"}},
+    "repeat": "until_passes",
+    "limit": 5
+  },
+  "enabled": true,
+  "round": 2,
+  "last": {"at_ms": 1766500000000, "outcome": "failed"}
+}
+```
+
+- `event`: `turn_finished`, `checks_failed`, `checks_passed`, `review`, `conflict`, `closed`.
+- `action`: `{kind: "send", message}` or `{kind: "run", command, expect_exit?, timeout_secs?, on_fail?}`.
+- `repeat`: `once`, `every`, `until_passes`, `until_done`.
+- `outcome`: `sent`, `passed`, `failed`, `done`.
+- `paused`: `{reason, detail?, at_ms}`, left out when it isn't paused. The reasons are in [triggers.md](../product/triggers.md#pauses).
+
+A **draft** is a `spec` whose messages are `{text, prompt?}`, or `{prompt, variables?}` for the daemon to copy from a saved prompt.
+
+Errors: `INVALID_TRIGGER` (settings that don't go together), `EVENT_UNAVAILABLE` (an event that doesn't happen yet), `NOT_FOUND`, `INVALID_STATE` (a report with no loop running, or `done` for an `until_passes` loop).
+
+`status` reports each chat's `triggers`, and a worktree's agents their `triggerSummary`: `{on, paused, revision, offer_pr_events}`. Fetch the list when `revision` changes.
+
+### Trigger presets
 
 | Operation | Request type | Response type | Key fields |
 |---|---|---|---|
-| List | `list_triggers` | `trigger_list` | `project_root` |
-| Get | `get_trigger` | `trigger_detail` | `project_root`, `name` |
-| Save | `save_trigger` | `ok` | `project_root`, `name`, `description`, `on`, `sequence`, `variables`, `scope` |
-| Delete | `delete_trigger` | `ok` | `project_root`, `name`, `scope` |
-| Assign | `assign_trigger` | `assign_trigger_result` | `project_root`, `agent_id`, `trigger_name` |
+| List | `list_trigger_presets` | `trigger_presets` | `project_root` |
+| Get | `get_trigger_preset` | `trigger_preset` | `project_root`, `name` |
+| Save | `save_trigger_preset` | `ok` | `project_root`, `name`, `description`, `triggers` (drafts), `scope` |
+| Delete | `delete_trigger_preset` | `ok` | `project_root`, `name`, `scope` |
+
+A preset is `{name, description, scope, triggers, error}`. One whose file can't be used has no triggers and says why in `error`.
 
 ## Commit checks
 
@@ -747,8 +791,6 @@ Local-only success always reports `remote_deleted: false`. Failure to remove the
 | Run for a Git hook | `evaluate_hook_gate` | `gate_result` | `project_root`, `worktree_path`, `git_dir`, `input` |
 
 `commit_checks` is `{hooks, checks}`. `hooks` is `installed`, `custom_hooks_path` or `not_installed`, which is normal while no check is on. A check is `{phase, command, timeout_secs, enabled, error?}` with `phase` `before_commit` or `before_push`. `error` says why the check can't run, and its `command` is empty when the config names none. Turning on a check that is missing or invalid answers `INVALID_ARGUMENT`. Each check runs for at most its `timeout_secs`; there is no limit for all of them together.
-
-`assign_trigger` binds a trigger to an agent. Response includes `sequence_len` (number of actions in trigger).
 
 ## Daemon lifecycle
 

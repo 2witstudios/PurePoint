@@ -143,7 +143,7 @@ just build-app
 | `pu workspace` | See your workspace in the app: panes, tabs, who opened them |
 | `pu pane split\|close\|focus`, `pu tab open\|select\|move\|close` | Arrange your workspace |
 | `pu browser show <url>` | Show a page to the person beside your chat |
-| `pu trigger list\|show\|create\|delete` | Manage event-driven triggers |
+| `pu trigger list\|add\|pause\|resume\|remove` | Make a chat react when its turn ends |
 | `pu gate` | List, switch and run commit checks |
 
 ### Spawn options
@@ -170,7 +170,7 @@ Run `pu --help` for full usage.
 | [Concepts](https://purepoint.dev/docs/guide/concepts) | Mental model: worktrees, agents, swarms, scope |
 | [Templates & Definitions](https://purepoint.dev/docs/guide/workflows/templates-and-definitions) | Prompts, agent defs, swarm defs |
 | [Commit checks](https://purepoint.dev/docs/guide/workflows/commit-checks) | Commands that must pass before a commit or push |
-| [Triggers](https://purepoint.dev/docs/guide/workflows/triggers) | Idle triggers, gates, git hooks |
+| [Triggers](https://purepoint.dev/docs/guide/workflows/triggers) | Messages, checks and loops when a turn ends |
 | [Linux Server](https://purepoint.dev/docs/guide/linux-server) | Run the daemon on a headless Linux server |
 | [Reliable Machine Connections](docs/guide/reliable-machine-connections.md) | Stable addresses, the mesh port, hubs and sleep settings |
 | [Windows](docs/guide/windows.md) | Install, daemon autostart, agents and troubleshooting on Windows |

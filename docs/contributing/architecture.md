@@ -53,7 +53,8 @@ Pure data types, serialization, and file I/O. No async runtime.
 | `template.rs` | Prompt template parsing, rendering, CRUD |
 | `agent_def.rs` | Agent definition YAML format, CRUD |
 | `swarm_def.rs` | Swarm composition format, CRUD |
-| `trigger_def.rs` | Trigger definitions, event types, gate defs |
+| `trigger_preset.rs` | Trigger preset files |
+| `trigger_migration.rs` | Converts the trigger formats of older versions, once |
 | `id.rs` | ID generation (wt-/ag- prefixed, UUID sessions) |
 | `validation.rs` | Resource name validation (path traversal protection) |
 | `serde_defaults.rs` | Default value helpers for serde deserialization |
@@ -76,7 +77,7 @@ Async daemon. Depends on pu-core + tokio + nix + tracing + libc + indexmap.
 | `gate.rs` | Runs checks: a command with a time limit that stops its whole process tree, and the commit checks of a Git hook |
 | `daemon_lifecycle.rs` | PID file management, cleanup |
 
-**`engine/` submodules:** `agent_lifecycle.rs`, `definitions/` (CRUD handlers for templates, agents, swarms, triggers), `helpers.rs`, `pty_operations.rs`, `session_repair.rs`, `spawn.rs`, `status.rs`, `subscriptions.rs`, `trigger_executor.rs`, `worktree_ops.rs`
+**`engine/` submodules:** `agent_lifecycle.rs`, `definitions/` (CRUD handlers for templates, agents, swarms, triggers), `helpers.rs`, `pty_operations.rs`, `session_repair.rs`, `spawn.rs`, `status.rs`, `subscriptions.rs`, `triggers.rs` (requests), `trigger_state.rs` (rules), `trigger_executor.rs`, `worktree_ops.rs`
 
 ### pu-cli
 
@@ -117,7 +118,7 @@ Agents have exactly 3 states: `streaming`, `waiting`, `broken`. Computed from PT
 
 ### Local/global scope
 
-Templates, agent defs, swarm defs, and triggers all follow the same pattern: `.pu/{type}/` (local) and `~/.pu/{type}/` (global). Local shadows global. See [Concepts: Scope](../guide/concepts.md#scope).
+Templates, agent defs, swarm defs, and trigger presets all follow the same pattern: `.pu/{type}/` (local) and `~/.pu/{type}/` (global). Local shadows global. See [Concepts: Scope](../guide/concepts.md#scope).
 
 ### Engine state
 
@@ -149,8 +150,8 @@ The `Engine` struct holds all runtime state:
 
 ### Trigger flow
 
-1. Event fires (agent_idle detected, git hook calls `pu gate`)
-2. Engine loads matching trigger defs
-3. For each action: evaluate gate (if present), inject text (if present)
-4. Gate retries on failure, sequence stops on final failure
-5. Trigger state tracked in agent's manifest entry
+1. A chat's turn ends, and its triggers on that event become due (`trigger_state.rs`)
+2. While the chat is idle, its task takes one step: send the next message, or run the next check (`trigger_executor.rs`)
+3. The request ID is saved before a message is sent; its receipt settles the step
+4. A failed check's output is sent back, up to the loop's limit
+5. Triggers and their state are in the agent's manifest entry

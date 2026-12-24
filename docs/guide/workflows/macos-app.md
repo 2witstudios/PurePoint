@@ -82,7 +82,7 @@ Open it in **Settings → Agents** (`Ctrl+2`). Beside the launch settings below,
 - **Prompts**: Create, edit, and browse prompt templates
 - **Agents**: Named agent defs with type, template, and tags
 - **Swarms**: Multi-agent compositions with roster and execution config
-- **Triggers**: Actions that run on agent and git events
+- **Triggers**: Trigger presets, and each project's commit checks
 
 ## Settings
 
@@ -101,13 +101,7 @@ Access via the settings panel:
 
 ## Triggers
 
-Automate workflows based on events:
-
-- **Agent Idle**: Run actions when an agent becomes idle
-- **Pre-Commit**: Gate commits with validation scripts
-- **Pre-Push**: Run checks before pushing
-
-Each trigger can inject prompts, run shell commands with exit code gates, and use variables. Configure via the daemon IPC or CLI.
+**Triggers** in a chat's header lists what that chat does by itself when its turn finishes, and why one is paused. Add, edit, pause or remove them there. See [Triggers](triggers.md).
 
 ## Keyboard shortcuts
 

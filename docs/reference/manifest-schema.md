@@ -81,12 +81,9 @@ A retry can finish from the backup after an interrupted conversion.
 | `suspendedAt` | datetime | no | When suspended |
 | `command` | string | no | Shell command used to spawn |
 | `planMode` | bool | no | Whether spawned in plan/architect mode |
-| `triggerName` | string | no | Bound trigger definition name |
-| `triggerSeqIndex` | number | no | Current position in trigger sequence |
-| `triggerState` | TriggerState | no | Trigger execution state |
-| `triggerTotal` | number | no | Total actions in trigger sequence |
-| `gateAttempts` | number | no | Gate retry count |
-| `noTrigger` | bool | no | Skip auto-triggers for this agent |
+| `triggers` | StoredTrigger[] | no | A chat's triggers, in the order they run |
+| `triggerRevision` | number | no | Goes up with every change to `triggers` |
+| `triggerTurn` | string | no | The last turn its triggers took into account; empty before the first |
 
 ### AgentStatus
 
@@ -96,14 +93,16 @@ A retry can finish from the backup after an interrupted conversion.
 | `waiting` | Alive but idle, or suspended |
 | `broken` | Process exited |
 
-### TriggerState
+### StoredTrigger
 
-| Value | Description |
-|---|---|
-| `active` | Trigger sequence in progress |
-| `gating` | Evaluating a gate command |
-| `completed` | All actions executed successfully |
-| `failed` | Sequence stopped due to failure |
+A trigger as in the [IPC reference](ipc-api.md#triggers), and what only the daemon needs to run it:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `due` | bool | no | Its turn has come in the current pass |
+| `sent` | string | no | Request ID of its message whose turn has not ended. Saved before sending |
+| `waiting` | object[] | no | Events to act on once the chat is idle |
+| `taken` | string[] | no | Keys of the events it has taken, so none reaches it twice |
 
 ## Persistence
 
@@ -113,7 +112,7 @@ A retry can finish from the backup after an interrupted conversion.
 
 ## Backward Compatibility
 
-- **Trigger recovery**: Live status reports an unsupported trigger as `failed` with the optional `trigger_unsupported` flag. The manifest uses the optional `triggerCheckpoint` marker to preserve the same reason. It stores an active trigger with a saved gate result or pending injection as `gating` with the checkpoint. A daemon that reads the checkpoint restores the exact state. Older daemons read the fallback states and cannot advance those steps. If an older daemon rewrites the manifest, it may discard the checkpoint. An upgraded daemon then treats the step as failed or as an interrupted gate.
+- **Old trigger fields** (`triggerName`, `triggerState`, `triggerSeqIndex`, `triggerTotal`, `triggerCheckpoint`, `gateAttempts`, `noTrigger`): converted to `triggers` once, before the daemon first writes the manifest
 - **`suspended` field**: Inferred as `true` when `suspendedAt` is present (supports manifests created before the `suspended` field was added)
 - **Old status values**: Automatically mapped to new values during deserialization:
   - `spawning`, `running` → `streaming`

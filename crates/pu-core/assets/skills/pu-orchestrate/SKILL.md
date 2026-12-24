@@ -107,7 +107,7 @@ Before considering an agent's work done:
 1. Verify EACH acceptance criterion from the spec/plan
 2. Run the verification commands specified in the spec (tests, type checks, etc.)
 3. If anything is incomplete, send the agent back with the specific gaps
-4. Use triggers and gates to automate verification where possible
+4. Use triggers and commit checks to automate verification where possible
 
 ## Goals, Lanes and Batch Gates
 
@@ -129,7 +129,7 @@ Spawn one at a time, verify completion, pass context to next. Each agent gets th
 Spawn a swarm, monitor all, merge in dependency order. Use `pu watch` to track progress across all agents simultaneously.
 
 ### Review tasks
-Spawn reviewers on completed worktree branches. Reviewers read the diff, check against specs, and report back. Reviewers don't run tests, builds, type checks or linters: the implementer runs them, and where CI runs them reviewers read its results (`gh pr checks`) instead of re-running them. Trigger gates (below) are run by the daemon, not the reviewer.
+Spawn reviewers on completed worktree branches. Reviewers read the diff, check against specs, and report back. Reviewers don't run tests, builds, type checks or linters: the implementer runs them, and where CI runs them reviewers read its results (`gh pr checks`) instead of re-running them. Trigger checks (below) are run by the daemon, not the reviewer.
 
 Review at the risk gate and the batch gate, not on every child change (see Goals, Lanes and Batch Gates).
 
@@ -152,25 +152,23 @@ In a mesh, place heavy or long work on the best machine before you spawn it. A m
 | **Templates** | Repeated patterns — reviews, test runs, deploy checks |
 | **Agent defs** | Role-based agents — reviewer, builder, tester |
 | **Swarms** | Coordinated multi-agent plays — parallel implementation across modules |
-| **Triggers** | Automated quality enforcement — test gates, lint gates, review injection |
+| **Triggers** | A chat that checks and continues its own work — tests until they pass, review after each turn |
 
 ## Quality Enforcement
 
-Commands every commit or push must pass go in `commitChecks` in `.pu/config.yaml`; the person turns them on (`pu gate list`). Set up triggers for an agent's own follow-up work:
+Commands every commit or push must pass go in `commitChecks` in `.pu/config.yaml`; the person turns them on (`pu gate list`). Use triggers for an agent's own follow-up work. They need an agent that runs as a chat:
 
 ```bash
-# Post-work review flow
-pu trigger create review-flow --on agent_idle --inject "/simplify" --inject "/review"
+# Test after each turn until it passes, sending failures back
+pu trigger add <agent-id> --on turn-finished --run "cargo test" --repeat until-passes
+
+# Or save a list of triggers as a preset, and give it to a new chat
+pu spawn "implement the auth module" --name auth --chat --trigger review-flow
 ```
 
-Assign triggers to agents at spawn:
-```bash
-pu spawn "implement the auth module" --name auth --trigger quality --trigger review-flow
-```
+`pu trigger list <agent-id>` shows each trigger's round, last result and why it is paused.
 
-Monitor trigger progress: check `trigger_seq_index` in `pu status --json` to see which step each agent is on.
-
-Use ralph loops for iterative refinement tasks — polish, test coverage improvement, audit fixes.
+For iterative work — polish, test coverage, audit fixes — use a loop: `--repeat until-passes` when a command can prove the work, `--repeat until-done` with a saved prompt otherwise.
 
 ## Reading the Court — Spec-Driven Planning
 
