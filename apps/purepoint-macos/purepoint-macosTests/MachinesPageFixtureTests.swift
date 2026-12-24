@@ -72,11 +72,12 @@ struct MachinesPageFixtureTests {
         let words: [String: String]
     }
 
+    private static let url = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("docs/reference/fixtures/machines-page/page.json")
+
     private func fixture() throws -> Fixture {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("docs/reference/fixtures/machines-page/page.json")
-        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: Self.url))
     }
 
     @Test func givenAMachineShouldSayHowItIsInAFewWordsLikeWindows() throws {
@@ -229,6 +230,7 @@ struct MachinesPageFixtureTests {
             "keepAdded": Words.keepAdded,
             "keepNew": Words.keepNew,
             "keepOther": Words.keepOther,
+            "keepRemovedThere": Words.keepRemovedThere,
             "recoveryKeyTitle": Words.recoveryKeyTitle,
             "recoveryKeyWhy": Words.recoveryKeyWhy,
             "waitingTitle": Words.waitingTitle,
@@ -303,6 +305,36 @@ struct MachinesPageFixtureTests {
             "helpManage": Words.helpManage,
         ]
         #expect(mine == (try fixture().words))
+    }
+
+    @Test func givenTheRecoveryKeyShouldListWhoStaysAnAdminLikeWindows() throws {
+        let page = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: Self.url)) as? [String: Any])
+        let cases = try #require(page["stays"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for item in cases {
+            let members = try #require(item["members"] as? [String: String])
+            let reply: [String: Any] = [
+                "type": "mesh_result", "mesh": ["member_id": "m-me", "policy_version": 1],
+                "admins": item["admins"] ?? [],
+                "policy": ["members": members.map { ["id": $0.key, "name": $0.value, "kind": "computer"] }],
+                "policy_conflict": ["message": "", "recovery": true, "admins": item["rivals"] ?? []],
+            ]
+            let roster = try #require(MeshRoster.decode(JSONSerialization.data(withJSONObject: reply)))
+            let staying = StayingAdmins(admins: roster.adminChoices(removing: nil))
+            let rows: [NSDictionary] = staying.admins.map {
+                [
+                    "id": $0.id, "name": $0.name, "ticked": !staying.dropped.contains($0.id),
+                    "note": $0.note(isNew: false), "warning": $0.warning ?? NSNull(),
+                ] as NSDictionary
+            }
+            let expect = try #require(item["expect"] as? [[String: Any]])
+            let expected: [NSDictionary] = expect.map { row in
+                var row = row
+                row["note"] = MachinesPage.Words.text(row["note"] as? String ?? "")
+                return row as NSDictionary
+            }
+            #expect(rows == expected, "\(item["name"] ?? "")")
+        }
     }
 
     @Test func givenAFailedChangeShouldSayWhatItStillHasLikeWindows() {

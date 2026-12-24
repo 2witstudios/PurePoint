@@ -139,14 +139,33 @@ nonisolated extension MeshRoster {
     struct AdminChoice: Equatable, Sendable, Identifiable {
         let id: String
         let name: String
-        /// Who added it, or that only the key removes it; and that it leaves the mesh when dropped, if so.
+        /// Who added it, or that only the key removes it, and that this machine doesn't know it, if so.
         let how: String
+        /// The other side of a conflict removed it, so keeping it is the person's own choice.
+        var removedThere = false
+
+        /// The line under its name.
+        func note(isNew: Bool) -> String {
+            isNew ? how + " · " + Words.keepNew : how
+        }
+
+        /// What happens to one the other side removed.
+        var warning: String? { removedThere ? Words.text(Words.keepRemovedThere, name: name) : nil }
     }
 
     /// The admins the key's use must name: all but this machine and the one it removes, with those only
     /// the other side of a conflict has.
     func adminChoices(removing removed: String?) -> [AdminChoice] {
-        adminChoices(admins + (conflict?.admins ?? []), removing: removed)
+        // One this side has too comes with both, and only the conflict's entry says it was removed there.
+        var all = admins
+        for other in conflict?.admins ?? [] {
+            if let index = all.firstIndex(where: { $0.memberId == other.memberId }) {
+                all[index].removedThere = other.removedThere
+            } else {
+                all.append(other)
+            }
+        }
+        return adminChoices(all, removing: removed)
     }
 
     private func adminChoices(_ admins: [MeshAdmin], removing removed: String?) -> [AdminChoice] {
@@ -156,10 +175,12 @@ nonisolated extension MeshRoster {
         }
         func shown(_ member: String) -> String { rival(member) ?? named(member) }
         return admins.filter { $0.memberId != thisMember && $0.memberId != removed }.map { admin in
-            let how = admin.addedBy.map { Words.text(Words.keepAdded, admin: shown($0)) } ?? Words.keepFounding
-            // It joins this roster only when it is kept.
-            let leaves = rival(admin.memberId) == nil ? "" : " · " + Words.text(Words.keepOther)
-            return AdminChoice(id: admin.memberId, name: shown(admin.memberId), how: how + leaves)
+            let role = admin.addedBy.map { Words.text(Words.keepAdded, admin: shown($0)) } ?? Words.keepFounding
+            // It joins this roster only when it is kept; the warning says so of one removed there.
+            let unknown = rival(admin.memberId) != nil && !admin.removedThere
+            return AdminChoice(
+                id: admin.memberId, name: shown(admin.memberId),
+                how: unknown ? role + " · " + Words.text(Words.keepOther) : role, removedThere: admin.removedThere)
         }
     }
 
@@ -194,11 +215,19 @@ nonisolated extension MeshKeepAndDrop {
 nonisolated struct StayingAdmins: Equatable, Sendable {
     /// All but this machine, which stays one, and the one the key removes.
     private(set) var admins: [MeshRoster.AdminChoice]
-    var dropped: Set<String> = []
+    var dropped: Set<String>
     /// Those that weren't in the list before.
     private(set) var added: Set<String> = []
 
-    init(admins: [MeshRoster.AdminChoice]) { self.admins = admins }
+    init(admins: [MeshRoster.AdminChoice]) {
+        self.admins = admins
+        dropped = Self.removedThere(admins)
+    }
+
+    /// Never kept unasked.
+    private static func removedThere(_ admins: [MeshRoster.AdminChoice]) -> Set<String> {
+        Set(admins.filter(\.removedThere).map(\.id))
+    }
 
     var others: MeshKeepAndDrop { MeshKeepAndDrop(admins, dropped: dropped) }
 
@@ -206,6 +235,7 @@ nonisolated struct StayingAdmins: Equatable, Sendable {
     mutating func relist(_ now: [MeshRoster.AdminChoice]) {
         let before = Set(admins.map(\.id))
         added = Set(now.map(\.id)).subtracting(before)
+        dropped.formUnion(Self.removedThere(now).subtracting(Self.removedThere(admins)))
         admins = now
     }
 }

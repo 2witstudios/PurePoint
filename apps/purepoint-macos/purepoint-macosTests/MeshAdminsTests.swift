@@ -383,6 +383,41 @@ struct MeshAdminsTests {
         #expect(roster.adminChoices(removing: "m-attic").map(\.name) == ["studio", "loft"])
     }
 
+    /// Keeping one that the other side removed is only ever the person's own choice.
+    @Test func givenAnAdminTheOtherSideRemovedShouldSaySoAndNotKeepItUnasked() async throws {
+        let removed = " was removed on the other side. If you don't keep it, it leaves the mesh."
+        var status = try #require(
+            JSONSerialization.jsonObject(with: Self.status(me: "m-den")) as? [String: Any])
+        status["policy_conflict"] = [
+            "message": "Two sides.", "recovery": true,
+            "admins": [
+                // An admin on this side too: listed once.
+                ["member_id": "m-studio", "added_by": "m-attic", "removed_there": true],
+                ["member_id": "m-loft", "founding": true, "rival_name": "loft", "removed_there": true],
+            ],
+        ] as [String: Any]
+        let app = try app(me: "m-den")
+        app.meshRoster = try #require(MeshRoster.decode(JSONSerialization.data(withJSONObject: status)))
+        let choices = app.meshRoster.adminChoices(removing: nil)
+        #expect(choices.map(\.id) == ["m-attic", "m-studio", "m-loft"])
+        #expect(choices.map(\.warning) == [nil, "studio" + removed, "loft" + removed])
+        #expect(choices.map { $0.note(isNew: false) } == [Words.keepFounding, "Added by attic", Words.keepFounding])
+        #expect(choices[1].note(isNew: true) == "Added by attic · wasn't in the list before")
+        var staying = StayingAdmins(admins: choices)
+        #expect(staying.others == .init(keep: ["m-attic"], drop: ["m-studio", "m-loft"]))
+
+        // Asked again: what the person ticked stays; one only now known to be removed is unticked.
+        staying.dropped = ["m-studio"]
+        _ = record(app, reply: Self.error("CONFIRM_ADMINS", detail: #"""
+            {"admins":[{"member_id":"m-attic","founding":true,"removed_there":true},
+             {"member_id":"m-studio","added_by":"m-attic","removed_there":true},
+             {"member_id":"m-loft","founding":true,"rival_name":"loft","removed_there":true}]}
+            """#))
+        let refusal = try #require(await app.meshBecomeAdmin(recoveryKey: "PAPER", others: staying.others))
+        staying.relist(try #require(refusal.admins))
+        #expect(staying.others == .init(keep: ["m-loft"], drop: ["m-attic", "m-studio"]))
+    }
+
     @Test func givenTheAdminsChangedMeanwhileShouldListThemAgainAndMarkTheNewOne() async throws {
         let app = try app(me: "m-den")
         var staying = StayingAdmins(admins: [.init(id: "m-attic", name: "attic", how: Words.keepFounding)])

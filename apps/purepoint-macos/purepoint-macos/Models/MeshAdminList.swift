@@ -13,19 +13,26 @@ nonisolated struct MeshAdmin: Decodable, Equatable, Sendable {
     /// Its name on the other side of a conflict the recovery key settles, when it is an admin only
     /// there: this machine's roster may not have it.
     var rivalName: String?
+    /// The other side of that conflict removed it from the mesh.
+    var removedThere = false
 
     private enum CodingKeys: String, CodingKey {
         case founding
         case memberId = "member_id"
         case addedBy = "added_by"
         case rivalName = "rival_name"
+        case removedThere = "removed_there"
     }
 
-    init(memberId: String, founding: Bool = false, addedBy: String? = nil, rivalName: String? = nil) {
+    init(
+        memberId: String, founding: Bool = false, addedBy: String? = nil, rivalName: String? = nil,
+        removedThere: Bool = false
+    ) {
         self.memberId = memberId
         self.founding = founding
         self.addedBy = addedBy
         self.rivalName = rivalName
+        self.removedThere = removedThere
     }
 
     init(from decoder: Decoder) throws {
@@ -34,7 +41,8 @@ nonisolated struct MeshAdmin: Decodable, Equatable, Sendable {
             memberId: try c.decode(String.self, forKey: .memberId),
             founding: (try? c.decode(Bool.self, forKey: .founding)) ?? false,
             addedBy: try? c.decode(String.self, forKey: .addedBy),
-            rivalName: try? c.decode(String.self, forKey: .rivalName))
+            rivalName: try? c.decode(String.self, forKey: .rivalName),
+            removedThere: (try? c.decode(Bool.self, forKey: .removedThere)) ?? false)
     }
 }
 

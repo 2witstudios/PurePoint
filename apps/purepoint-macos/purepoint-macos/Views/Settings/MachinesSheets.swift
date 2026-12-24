@@ -833,7 +833,7 @@ private struct StayingAdminsList: View {
             row(MachinesPage.thisMachine, Words.keepHere, isOn: .constant(true)).disabled(true)
             ForEach(staying.admins) { admin in
                 row(
-                    admin.name, staying.added.contains(admin.id) ? admin.how + " · " + Words.keepNew : admin.how,
+                    admin.name, admin.note(isNew: staying.added.contains(admin.id)), warning: admin.warning,
                     isOn: Binding(
                         get: { !staying.dropped.contains(admin.id) }, set: { staying.dropped.set(admin.id, !$0) }))
             }
@@ -842,11 +842,12 @@ private struct StayingAdminsList: View {
         .accessibilityIdentifier("machines-staying-admins")
     }
 
-    private func row(_ name: String, _ how: String, isOn: Binding<Bool>) -> some View {
+    private func row(_ name: String, _ note: String, warning: String? = nil, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
-                Text(how).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
+                if let warning { Text(warning).font(.system(size: 11)) }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
