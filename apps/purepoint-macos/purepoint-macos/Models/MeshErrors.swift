@@ -180,7 +180,8 @@ nonisolated enum MeshErrors {
             message: "It is waiting for a key from another admin. Until it has it, approve on <admins>.",
             offline: false, retry: .none, action: nil, unnamed: "another admin machine"),
         Row(code: "ADMIN_LIMIT", title: "The mesh can't take another admin now",
-            message: "64 were made since the recovery key was last used. Remove one that is no longer needed from the mesh, or use the recovery key.",
+            message: "Machines were made admins 64 times since the recovery key was last used. "
+                + "To make room, remove one of them from the mesh; ending its admin role isn't enough. Using the recovery key also starts the count again.",
             offline: false, retry: .none, action: nil),
         Row(code: "POLICY_TOO_LARGE", title: "This machine can't sign that change",
             message: "The mesh has too many entries for it. Make the change on <admins>.",
