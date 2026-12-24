@@ -229,7 +229,7 @@ impl<R: Runner> Host for ProjectHost<'_, R> {
                         PauseReason::CommentLimit => event == TriggerEvent::Review,
                         _ => event.is_pull_request(),
                     };
-                    if applies && stored.trigger.is_on() {
+                    if applies {
                         trigger_state::pause(stored, reason, detail.clone(), at_ms);
                     }
                 }
