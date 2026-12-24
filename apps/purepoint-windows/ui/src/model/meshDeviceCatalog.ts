@@ -4,6 +4,7 @@
 // docs/reference/fixtures/mesh-devices/devices.json.
 
 import type { MeshFrame, MeshMemberState } from '../protocol';
+import type { NeedsUpdateWire } from '../services/meshAdminWire.ts';
 
 /**
  * C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). `error` is any
@@ -71,7 +72,7 @@ export interface MeshRosterMember {
 }
 
 /** One SubscribeMesh entry (C44, ruling 8): `state` is null until its first probe ("Checking…"). */
-export type MeshMemberEntry = MeshMemberState;
+export type MeshMemberEntry = MeshMemberState & NeedsUpdateWire;
 
 /**
  * One `SubscribeMesh` frame, as the backend re-emits it: it reads each line into pu-core's
@@ -113,6 +114,8 @@ export interface MeshComputerRow {
   readonly tried: readonly MeshTriedRoute[];
   readonly error: { readonly code: string; readonly message: string } | null;
   readonly offline: boolean;
+  /** It last spoke with a version that can't read added admins, so it misses the mesh's changes. */
+  readonly needsUpdate?: true;
 }
 
 export interface MeshDeviceRow {
@@ -219,6 +222,7 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       })),
       error: known?.error ?? null,
       offline: isOffline(state),
+      ...(entry?.needs_update === true ? { needsUpdate: true as const } : {}),
     });
   }
   // Phones and tablets are roster devices only (C47: no LANP phones).

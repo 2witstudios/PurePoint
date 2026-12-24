@@ -75,6 +75,8 @@ relaunch. If recovery already ran, you're done.
 
 - **A chat can act by itself when its turn finishes.** Add triggers to it from its header or with `pu trigger add`: send a message, or run a check and send its output back if it fails, once, every time, or in a loop until the check passes or the agent says it is done. A loop always has a limit, and pauses with a reason when it reaches it, when the agent is stuck, or when you press Stop. This replaces the Ralph Loop plugin. See [Triggers](docs/guide/workflows/triggers.md).
 - **`pu mode <agent> [mode]` changes a chat agent's mode**, its permission mode among them, on this machine or another with `--machine`. An agent that asks before every command can be moved on in one step instead of a `pu approve` per prompt. Without a mode it lists the ones the agent offers.
+- **Make another machine an admin from the one that made the mesh**, on Windows: choose **Make Admin…** on its page in Settings › Machines & devices, or tick the box as you approve it. It takes no recovery key, and any admin can undo it with **Stop Being an Admin…**. Update every machine, iPhone and iPad first: an older one misses every later change to the mesh. PurePoint names the machines that are out of date or can't be reached.
+- **Settings › Machines & devices shows who is an admin and who added them**, on Windows. Using the recovery key now lists every machine that stays an admin, and lets you leave any out.
 
 ### Changed
 

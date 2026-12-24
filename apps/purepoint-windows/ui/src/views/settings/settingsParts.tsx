@@ -1,6 +1,6 @@
 // The pieces Settings › Machines & devices is built from: a titled card with label and value rows,
 // a disclosure, a Copy button, and the dialog frame its sheets share.
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useId, useState } from 'react';
 
 export function Card({
   title,
@@ -100,19 +100,38 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
   );
 }
 
-/** A small modal: its title, its body and its buttons. Escape and a click outside cancel it. */
+const FOCUSABLE =
+  'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)';
+
+/**
+ * A small modal: its title, its body and its buttons. Escape and a click outside cancel it. Tab
+ * stays inside, and closing it gives the focus back to what opened it.
+ */
 export function Dialog({
   title,
+  description,
   testId,
   onCancel,
   children,
 }: {
   title: string;
+  /** Its first paragraph, which a screen reader says with the title. */
+  description?: string;
   testId: string;
   /** Null when it can only be finished (the recovery key is on screen). */
   onCancel: (() => void) | null;
   children: ReactNode;
 }) {
+  const describedBy = useId();
+  const [opener] = useState(() => document.activeElement);
+  useEffect(
+    () => () => {
+      // Unless something else took it, such as the dialog that follows this one.
+      if (document.activeElement !== document.body && document.activeElement !== null) return;
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    },
+    [opener],
+  );
   return (
     <div
       className="sidebar-confirm-backdrop"
@@ -125,20 +144,38 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        aria-describedby={description === undefined ? undefined : describedBy}
         data-testid={testId}
         tabIndex={-1}
         ref={(dialog) => {
-          // A field with autoFocus keeps it; else the dialog takes it, so Escape reaches it.
-          if (dialog !== null && !dialog.contains(document.activeElement)) dialog.focus();
+          // A field with autoFocus keeps it; else the dialog takes it, so Escape reaches it. So it
+          // does from a button that just went or was turned off.
+          const focused = document.activeElement;
+          if (dialog === null) return;
+          if (!dialog.contains(focused) || focused?.matches(':disabled') === true) dialog.focus();
         }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             event.stopPropagation();
             onCancel?.();
           }
+          if (event.key !== 'Tab') return;
+          const stops = [...event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)];
+          const leaving = event.shiftKey ? stops[0] : stops.at(-1);
+          const atEdge =
+            document.activeElement === leaving ||
+            (event.shiftKey && document.activeElement === event.currentTarget);
+          if (stops.length > 0 && !atEdge) return;
+          event.preventDefault();
+          (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
         }}
       >
         <h2 className="sidebar-confirm-title">{title}</h2>
+        {description !== undefined && (
+          <p id={describedBy} className="sidebar-confirm-message">
+            {description}
+          </p>
+        )}
         {children}
       </div>
     </div>
@@ -149,11 +186,17 @@ export function Dialog({
 export function DialogButtons({
   confirm,
   disabled = false,
+  busy = false,
   onConfirm,
   onCancel,
 }: {
   confirm: string;
   disabled?: boolean;
+  /**
+   * Its answer is awaited: a second press does nothing. Unlike `disabled` it keeps the focus, so
+   * Escape still reaches the dialog and not Settings under it.
+   */
+  busy?: boolean;
   onConfirm: () => void;
   onCancel: (() => void) | null;
 }) {
@@ -164,7 +207,15 @@ export function DialogButtons({
           Cancel
         </button>
       )}
-      <button type="button" data-default="true" disabled={disabled} onClick={onConfirm}>
+      <button
+        type="button"
+        data-default="true"
+        disabled={disabled && !busy}
+        aria-disabled={busy || undefined}
+        onClick={() => {
+          if (!busy) onConfirm();
+        }}
+      >
         {confirm}
       </button>
     </div>

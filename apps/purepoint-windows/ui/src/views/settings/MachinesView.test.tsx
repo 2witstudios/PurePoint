@@ -165,7 +165,7 @@ describe('the list', () => {
       }),
     );
     expect(screen.getAllByTestId(/^machines-row-/).map((item) => item.textContent)).toEqual([
-      'laptopThis PCYou',
+      'laptopThis PCAdminYou',
       'atticChecking…',
       'studioConnected · 12 ms',
       'phoneCan control · active now',
@@ -861,8 +861,10 @@ describe('this PC', () => {
       renderPage({ mesh: mesh.follower });
       const detail = await screen.findByTestId('machines-this-pc');
       expect(within(detail).queryByRole('button', { name: 'Rename…' })).toBeNull();
-      fireEvent.click(within(detail).getByRole('button', { name: 'Make this PC an admin…' }));
-      const dialog = screen.getByRole('dialog', { name: 'Make this PC an admin' });
+      fireEvent.click(within(detail).getByRole('button', { name: 'Use the recovery key…' }));
+      const dialog = screen.getByRole('dialog', {
+        name: 'Make this PC an admin with the recovery key',
+      });
       fireEvent.change(within(dialog).getByLabelText('Recovery key'), {
         target: { value: 'paper' },
       });
@@ -880,7 +882,10 @@ describe('this PC', () => {
       );
       expect(sent(mesh)).toEqual([{ type: 'mesh_recover', recovery_key: 'paper' }]);
       expect(dialog).toBeVisible();
-      expect(within(dialog).getByRole('button', { name: 'Checking…' })).toBeDisabled();
+      expect(within(dialog).getByRole('button', { name: 'Checking…' })).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      );
       act(() => {
         answer({ type: 'mesh_result', mesh: null });
       });
@@ -890,14 +895,14 @@ describe('this PC', () => {
         ),
       ).toBeVisible();
       expect(screen.queryByRole('dialog')).toBeNull();
-      expect(within(detail).queryByRole('button', { name: 'Make this PC an admin…' })).toBeNull();
+      expect(within(detail).queryByRole('button', { name: 'Use the recovery key…' })).toBeNull();
     });
 
     it('given Enter, should send it once, and keep the field while waiting', async () => {
       const mesh = meshFollower(rosterReply({ admin: false }), () => new Promise(() => undefined));
       renderPage({ mesh: mesh.follower });
       const detail = await screen.findByTestId('machines-this-pc');
-      fireEvent.click(within(detail).getByRole('button', { name: 'Make this PC an admin…' }));
+      fireEvent.click(within(detail).getByRole('button', { name: 'Use the recovery key…' }));
       const field = screen.getByLabelText('Recovery key');
       fireEvent.keyDown(field, { key: 'Enter' });
       expect(sent(mesh)).toEqual([]);
@@ -1162,7 +1167,8 @@ describe('adding and approving (C46, V8)', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Approve… iPad' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Approve' }));
-    const error = await screen.findByTestId('machines-error');
+    // Nobody joined: said in the sheet, which stays open to try again.
+    const error = await within(screen.getByRole('dialog')).findByRole('alert');
     expect(error).toHaveTextContent("Can't reach studio");
     expect(error).not.toHaveTextContent('iPad');
   });

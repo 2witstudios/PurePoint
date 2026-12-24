@@ -1,5 +1,5 @@
 {
-  "about": "What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8.1: rulings 7 and 8; Rev 2.8.2 ruling 12; Rev 2.8.3 rulings 13 and 14). Loaded by the macOS/iPad Swift tests (MeshErrorsFixtureTests) and the Windows vitest (meshErrorsFixture.test.ts); the iPhone tests load it in the mobile lane. `codes` is the table: each Error code (C25, C26, C20, C37) with its short title, one-line message, whether the computer's row turns offline, how it is retried (`none`; `reconnect`: MACH-016's reconnect backoff; `backoff`: retried by itself; `policy_apply`: not until a new policy applies) and the action offered (null: none). In titles and messages `<name>` is the computer's roster name, else the detail's member_id, else \"the other computer\"; `<op>` is the detail's op, else \"This action\". `not_granted` is `grantable`: with a non-empty detail.grant_hint (filled only when this computer is an admin, ruling 7) its action is Grant…, which copies the hint and opens the grant sheet; without one it is Ask an admin. `CERT_EXPIRED` takes its message from `messageWhose` by detail.whose (`self` or `peer`); any other or no `whose` keeps the generic message. `PEER_IDENTITY` is logged as a security event. `NOT_THE_HUB` is `devicesOnly`: shown only in Devices. `MESH_GRANT_NOT_FOUND` (Rev 2.8.4 ruling 19) answers a `MeshUngrant` whose `exact` grant is no longer in the policy; it is `devicesOnly`, and Devices refreshes its grants. `RECOVERY_KEY_INVALID` and `RECOVERY_KEY_OTHER_MESH` answer a recovery key, in the dialog that took it. `NOT_IN_MESH` removes every mesh row. `cases` are presentations: a code, the computer's name and the wire `Error.detail` (null when the daemon sent none) to what the client shows, or null for a code not in the table. Codes match exactly. On `not_granted`, `detail.grantable: false` means no grant can allow it on that computer (ruling 14): the message is `messageUngrantable`, with no grant hint (even one sent) and no Ask an admin; absent or true keeps the hint or Ask an admin. Each presentation's `line` is the one sentence an error site shows: the title, \". \", the message, then for Grant… \" An admin can run: \" and the hint, for any other action \" \" and its label and \".\", for none nothing; null for a `devicesOnly` code, where the site shows the daemon's own message. The computer's name at an error site is the roster name of `detail.member_id`, else the computer the request was sent to. `probe` is the health probe's table (below).",
+  "about": "What a client shows when the mesh refuses it (C43, plan §9 P5 block, Rev 2.8.1: rulings 7 and 8; Rev 2.8.2 ruling 12; Rev 2.8.3 rulings 13 and 14). Loaded by the macOS/iPad Swift tests (MeshErrorsFixtureTests) and the Windows vitest (meshErrorsFixture.test.ts); the iPhone tests load it in the mobile lane. `codes` is the table: each Error code (C25, C26, C20, C37) with its short title, one-line message, whether the computer's row turns offline, how it is retried (`none`; `reconnect`: MACH-016's reconnect backoff; `backoff`: retried by itself; `policy_apply`: not until a new policy applies) and the action offered (null: none). In titles and messages `<name>` is the computer's roster name, else the detail's member_id, else \"the other computer\"; `<op>` is the detail's op, else \"This action\". `not_granted` is `grantable`: with a non-empty detail.grant_hint (filled only when this computer is an admin, ruling 7) its action is Grant…, which copies the hint and opens the grant sheet; without one it is Ask an admin. `CERT_EXPIRED` takes its message from `messageWhose` by detail.whose (`self` or `peer`); any other or no `whose` keeps the generic message. `PEER_IDENTITY` is logged as a security event. `NOT_THE_HUB` is `devicesOnly`: shown only in Devices. `MESH_GRANT_NOT_FOUND` (Rev 2.8.4 ruling 19) answers a `MeshUngrant` whose `exact` grant is no longer in the policy; it is `devicesOnly`, and Devices refreshes its grants. `RECOVERY_KEY_INVALID` and `RECOVERY_KEY_OTHER_MESH` answer a recovery key, in the dialog that took it. `NOT_IN_MESH` removes every mesh row. `cases` are presentations: a code, the computer's name and the wire `Error.detail` (null when the daemon sent none) to what the client shows, or null for a code not in the table. Codes match exactly. On `not_granted`, `detail.grantable: false` means no grant can allow it on that computer (ruling 14): the message is `messageUngrantable`, with no grant hint (even one sent) and no Ask an admin; absent or true keeps the hint or Ask an admin. Each presentation's `line` is the one sentence an error site shows: the title, \". \", the message, then for Grant… \" An admin can run: \" and the hint, for any other action \" \" and its label and \".\", for none nothing; null for a `devicesOnly` code, where the site shows the daemon's own message. The computer's name at an error site is the roster name of `detail.member_id`, else the computer the request was sent to. `probe` is the health probe's table (below). Admin codes: `<admins>` is `detail.admins` (each `member_id`) joined by `, ` and ` or `; `<needs_update>` and `<unreachable>` are `detail.needs_update` and `detail.unreachable` joined by `, ` and ` and `. Each is its roster name (a case's `names`), else the ID; with none, the row's `unnamed` stands in. A dialog that lists these machines itself shows its own words instead.",
   "codes": [
     {
       "code": "not_granted",
@@ -136,6 +136,83 @@
       "code": "RECOVERY_KEY_BEHIND",
       "title": "<name> has newer changes to the mesh",
       "message": "They haven't reached this machine. Try again. If <name> is lost or won't come back, turn it off and use the key without it: changes this machine hasn't received, such as removing a machine, are then lost.",
+      "offline": false,
+      "retry": "none",
+      "action": null
+    },
+    {
+      "code": "RECOVERY_KEY_NEEDED",
+      "title": "That takes the recovery key",
+      "message": "<name> became an admin with it, so only the key can end that.",
+      "offline": false,
+      "retry": "none",
+      "action": null
+    },
+    {
+      "code": "FOUNDING_ADMIN_NEEDED",
+      "title": "This machine can't make an admin",
+      "message": "Only <admins> can. Open the page of the new admin there.",
+      "offline": false,
+      "retry": "none",
+      "action": null,
+      "unnamed": "the machine that made the mesh"
+    },
+    {
+      "code": "MACHINES_NEED_UPDATE",
+      "title": "Some machines run an older PurePoint",
+      "message": "Update PurePoint on <needs_update> first.",
+      "offline": false,
+      "retry": "none",
+      "action": null,
+      "unnamed": "every machine"
+    },
+    {
+      "code": "MACHINES_UNREACHABLE",
+      "title": "Can't reach <unreachable>",
+      "message": "If PurePoint there is out of date, it will miss later changes, including removals, until you update it.",
+      "offline": false,
+      "retry": "none",
+      "action": null,
+      "unnamed": "every machine"
+    },
+    {
+      "code": "JOINER_NEEDS_UPDATE",
+      "title": "It runs an older PurePoint",
+      "message": "Update PurePoint on it, then use a new code.",
+      "offline": false,
+      "retry": "none",
+      "action": null
+    },
+    {
+      "code": "NO_ROOT_KEY",
+      "title": "This machine can't approve joins yet",
+      "message": "It is waiting for a key from another admin. Until it has it, approve on <admins>.",
+      "offline": false,
+      "retry": "none",
+      "action": null,
+      "unnamed": "another admin machine"
+    },
+    {
+      "code": "ADMIN_LIMIT",
+      "title": "The mesh can't take another admin now",
+      "message": "64 were made since the recovery key was last used. Remove one that is no longer needed from the mesh, or use the recovery key.",
+      "offline": false,
+      "retry": "none",
+      "action": null
+    },
+    {
+      "code": "POLICY_TOO_LARGE",
+      "title": "This machine can't sign that change",
+      "message": "The mesh has too many entries for it. Make the change on <admins>.",
+      "offline": false,
+      "retry": "none",
+      "action": null,
+      "unnamed": "the machine that made the mesh"
+    },
+    {
+      "code": "CONFIRM_ADMINS",
+      "title": "The admins have changed",
+      "message": "Check who stays an admin, then try again.",
       "offline": false,
       "retry": "none",
       "action": null
@@ -599,6 +676,242 @@
       "computerName": "Studio",
       "detail": null,
       "expect": null
+    },
+    {
+      "name": "an admin that needs the recovery key",
+      "code": "RECOVERY_KEY_NEEDED",
+      "computerName": "studio",
+      "names": {
+        "m-attic": "attic",
+        "m-den": "den",
+        "m-studio": "studio"
+      },
+      "detail": null,
+      "expect": {
+        "title": "That takes the recovery key",
+        "message": "studio became an admin with it, so only the key can end that.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "That takes the recovery key. studio became an admin with it, so only the key can end that."
+      }
+    },
+    {
+      "name": "only a founding admin makes one: named",
+      "code": "FOUNDING_ADMIN_NEEDED",
+      "computerName": "studio",
+      "names": {
+        "m-attic": "attic",
+        "m-den": "den",
+        "m-studio": "studio"
+      },
+      "detail": {
+        "admins": [
+          {
+            "member_id": "m-attic",
+            "founding": true
+          },
+          {
+            "member_id": "m-den",
+            "founding": true
+          }
+        ]
+      },
+      "expect": {
+        "title": "This machine can't make an admin",
+        "message": "Only attic or den can. Open the page of the new admin there.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "This machine can't make an admin. Only attic or den can. Open the page of the new admin there."
+      }
+    },
+    {
+      "name": "only a founding admin makes one: no detail",
+      "code": "FOUNDING_ADMIN_NEEDED",
+      "computerName": "studio",
+      "names": {
+        "m-attic": "attic",
+        "m-den": "den",
+        "m-studio": "studio"
+      },
+      "detail": null,
+      "expect": {
+        "title": "This machine can't make an admin",
+        "message": "Only the machine that made the mesh can. Open the page of the new admin there.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "This machine can't make an admin. Only the machine that made the mesh can. Open the page of the new admin there."
+      }
+    },
+    {
+      "name": "machines to update first",
+      "code": "MACHINES_NEED_UPDATE",
+      "computerName": "studio",
+      "names": {
+        "m-attic": "attic",
+        "m-den": "den",
+        "m-studio": "studio"
+      },
+      "detail": {
+        "needs_update": [
+          "m-attic",
+          "m-den",
+          "m-studio"
+        ],
+        "unreachable": [
+          "m-gone"
+        ]
+      },
+      "expect": {
+        "title": "Some machines run an older PurePoint",
+        "message": "Update PurePoint on attic, den and studio first.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "Some machines run an older PurePoint. Update PurePoint on attic, den and studio first."
+      }
+    },
+    {
+      "name": "machines that do not answer",
+      "code": "MACHINES_UNREACHABLE",
+      "computerName": "studio",
+      "names": {
+        "m-attic": "attic",
+        "m-den": "den",
+        "m-studio": "studio"
+      },
+      "detail": {
+        "unreachable": [
+          "m-attic",
+          "m-gone"
+        ]
+      },
+      "expect": {
+        "title": "Can't reach attic and m-gone",
+        "message": "If PurePoint there is out of date, it will miss later changes, including removals, until you update it.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "Can't reach attic and m-gone. If PurePoint there is out of date, it will miss later changes, including removals, until you update it."
+      }
+    },
+    {
+      "name": "the one joining is too old",
+      "code": "JOINER_NEEDS_UPDATE",
+      "computerName": "studio",
+      "names": {
+        "m-attic": "attic",
+        "m-den": "den",
+        "m-studio": "studio"
+      },
+      "detail": null,
+      "expect": {
+        "title": "It runs an older PurePoint",
+        "message": "Update PurePoint on it, then use a new code.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "It runs an older PurePoint. Update PurePoint on it, then use a new code."
+      }
+    },
+    {
+      "name": "an admin waiting for the key",
+      "code": "NO_ROOT_KEY",
+      "computerName": "studio",
+      "names": {
+        "m-attic": "attic",
+        "m-den": "den",
+        "m-studio": "studio"
+      },
+      "detail": {
+        "admins": [
+          {
+            "member_id": "m-attic",
+            "founding": true
+          }
+        ]
+      },
+      "expect": {
+        "title": "This machine can't approve joins yet",
+        "message": "It is waiting for a key from another admin. Until it has it, approve on attic.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "This machine can't approve joins yet. It is waiting for a key from another admin. Until it has it, approve on attic."
+      }
+    },
+    {
+      "name": "too many admins made",
+      "code": "ADMIN_LIMIT",
+      "computerName": "studio",
+      "names": {
+        "m-attic": "attic",
+        "m-den": "den",
+        "m-studio": "studio"
+      },
+      "detail": null,
+      "expect": {
+        "title": "The mesh can't take another admin now",
+        "message": "64 were made since the recovery key was last used. Remove one that is no longer needed from the mesh, or use the recovery key.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "The mesh can't take another admin now. 64 were made since the recovery key was last used. Remove one that is no longer needed from the mesh, or use the recovery key."
+      }
+    },
+    {
+      "name": "a policy too large for this admin",
+      "code": "POLICY_TOO_LARGE",
+      "computerName": "studio",
+      "names": {
+        "m-attic": "attic",
+        "m-den": "den",
+        "m-studio": "studio"
+      },
+      "detail": {
+        "admins": [
+          {
+            "member_id": "m-attic",
+            "founding": true
+          }
+        ]
+      },
+      "expect": {
+        "title": "This machine can't sign that change",
+        "message": "The mesh has too many entries for it. Make the change on attic.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "This machine can't sign that change. The mesh has too many entries for it. Make the change on attic."
+      }
+    },
+    {
+      "name": "the admins changed meanwhile",
+      "code": "CONFIRM_ADMINS",
+      "computerName": "studio",
+      "names": {
+        "m-attic": "attic",
+        "m-den": "den",
+        "m-studio": "studio"
+      },
+      "detail": {
+        "admins": [
+          {
+            "member_id": "m-attic",
+            "founding": true
+          }
+        ]
+      },
+      "expect": {
+        "title": "The admins have changed",
+        "message": "Check who stays an admin, then try again.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "The admins have changed. Check who stays an admin, then try again."
+      }
     }
   ],
   "probe": {

@@ -51,6 +51,15 @@ pu status --mesh          # each machine, reached direct or through the hub, wit
 
 If the hub goes away, every machine keeps running its agents and keeps any direct connections. They link again on their own when the hub comes back.
 
+## Make another machine an admin
+
+Have two admin machines, so that losing one doesn't leave you unable to manage the mesh. On the machine that made the mesh, open Settings › Machines & devices, choose the other machine, then **Make Admin…**. When a new machine asks to join, you can also tick **Also make <name> an admin** as you approve it. You don't need the recovery key for either.
+
+- **Update PurePoint everywhere first.** An older machine, phone or tablet misses every later change to the mesh, including removals, until it is updated. PurePoint names the machines that are out of date, and those it can't reach.
+- **What the new admin can do:** approve, change and remove machines and devices. It can't make another admin.
+- **To undo it,** choose **Stop Being an Admin…** on its page, on any admin. It stays in the mesh.
+- **The recovery key** is needed to remove the machine that made the mesh, or one that became an admin with the key. When you use it, PurePoint lists every machine that stays an admin, and you can untick any of them.
+
 ## Restart, update or wake a machine
 
 From an admin, look after any machine in the mesh without logging into it:

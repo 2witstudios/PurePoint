@@ -1,14 +1,21 @@
 // Settings › Machines & devices' dialogs for a member: Rename… (MESH-NAME), the recovery key (removing
 // an admin, MESH-ISSUE.23, or becoming one), and a phone's or tablet's access: Customize… for the
 // exact operations and Change… for the machines it may use. A machine has neither (V5.1).
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { MESH_ADMIN_TEXTS, meshAdminText } from '../../model/meshGrants.ts';
 import { meshNameProblem } from '../../model/meshName.ts';
+import {
+  type AdminChoice,
+  type KeepAndDrop,
+  type RecoveryRefusal,
+  keepAndDrop,
+} from '../../model/meshAdmins.ts';
 import {
   type DeviceAccess,
   EVERY_MACHINE,
   PAGE_WORDS,
   customizeGroups,
+  pageWords,
 } from '../../model/machinesPage.ts';
 import { Dialog, DialogButtons } from './settingsParts.tsx';
 
@@ -97,23 +104,31 @@ export function MeshRenameDialog({
 
 /**
  * The mesh's recovery key, typed in once: to remove an admin, or to make this PC one. It stays open
- * until the daemon answers; a refusal shows under the field, for another key.
+ * until the daemon answers; a refusal shows under the field, for another key. It lists every
+ * machine that stays an admin, and the person can untick any but this PC. When the admins changed
+ * meanwhile, the key wasn't used: it lists them again, with the key still typed in.
  */
 export function RecoveryKeyDialog({
   title,
   message,
   confirm,
+  admins: listed,
   onSubmit,
   onCancel,
 }: {
   title: string;
   message: string;
   confirm: string;
-  /** Sends the key: the daemon's refusal as a line, or null once it is done and this can close. */
-  onSubmit: (recoveryKey: string) => Promise<string | null>;
+  /** The other admins, as this opens: what the person saw is what is sent. */
+  admins: readonly AdminChoice[];
+  /** Sends the key: why it was refused, or null once it is done and this can close. */
+  onSubmit: (recoveryKey: string, others: KeepAndDrop) => Promise<RecoveryRefusal | null>;
   onCancel: () => void;
 }) {
   const [key, setKey] = useState('');
+  const [admins, setAdmins] = useState(listed);
+  const [dropped, setDropped] = useState<ReadonlySet<string>>(new Set());
+  const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const trimmed = key.trim();
@@ -121,14 +136,23 @@ export function RecoveryKeyDialog({
     if (sending || trimmed === '') return;
     setSending(true);
     setRefusal(null);
-    void onSubmit(trimmed).then((refused) => {
+    void onSubmit(trimmed, keepAndDrop(admins, dropped)).then((refused) => {
       setSending(false);
-      setRefusal(refused);
+      setRefusal(refused?.line ?? null);
+      const now = refused?.admins;
+      if (now === undefined) return;
+      const before = new Set(admins.map(({ id }) => id));
+      setAdded(new Set(now.map(({ id }) => id).filter((id) => !before.has(id))));
+      setAdmins(now);
     });
   };
   return (
-    <Dialog title={title} testId="machines-recovery-field" onCancel={sending ? null : onCancel}>
-      <p className="sidebar-confirm-message">{message}</p>
+    <Dialog
+      title={title}
+      description={message}
+      testId="machines-recovery-field"
+      onCancel={sending ? null : onCancel}
+    >
       <input
         className="settings-text-field"
         type="password"
@@ -148,6 +172,15 @@ export function RecoveryKeyDialog({
           if (event.key === 'Enter') submit();
         }}
       />
+      {admins.length > 0 && (
+        <StayingAdmins
+          admins={admins}
+          dropped={dropped}
+          added={added}
+          busy={sending}
+          onChange={setDropped}
+        />
+      )}
       {refusal !== null && (
         <p className="settings-error" role="alert">
           {refusal}
@@ -155,11 +188,64 @@ export function RecoveryKeyDialog({
       )}
       <DialogButtons
         confirm={sending ? PAGE_WORDS.recoveryWorking : confirm}
-        disabled={sending || trimmed === ''}
+        busy={sending}
+        disabled={trimmed === ''}
         onConfirm={submit}
         onCancel={sending ? null : onCancel}
       />
     </Dialog>
+  );
+}
+
+/** Every machine that is still an admin once the key is used, this PC first. */
+function StayingAdmins({
+  admins,
+  dropped,
+  added,
+  busy,
+  onChange,
+}: {
+  admins: readonly AdminChoice[];
+  dropped: ReadonlySet<string>;
+  /** Not in the list the person saw before. */
+  added: ReadonlySet<string>;
+  busy: boolean;
+  onChange: (dropped: ReadonlySet<string>) => void;
+}) {
+  const help = useId();
+  return (
+    <fieldset className="machines-choices machines-staying" aria-describedby={help}>
+      <legend>{PAGE_WORDS.keepTitle}</legend>
+      <p id={help} className="settings-caption">
+        {PAGE_WORDS.keepText}
+      </p>
+      <label>
+        <input type="checkbox" checked disabled />
+        <span>
+          {pageWords('<this>')}
+          <small>{PAGE_WORDS.keepHere}</small>
+        </span>
+      </label>
+      {admins.map(({ id, name, how }) => (
+        <label key={id}>
+          <input
+            type="checkbox"
+            checked={!dropped.has(id)}
+            disabled={busy}
+            onChange={(event) => {
+              const next = new Set(dropped);
+              if (event.target.checked) next.delete(id);
+              else next.add(id);
+              onChange(next);
+            }}
+          />
+          <span>
+            {name}
+            <small>{added.has(id) ? `${how} · ${PAGE_WORDS.keepNew}` : how}</small>
+          </span>
+        </label>
+      ))}
+    </fieldset>
   );
 }
 

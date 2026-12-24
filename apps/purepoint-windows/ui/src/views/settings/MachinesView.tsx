@@ -38,6 +38,16 @@ import {
   pendingRows,
 } from '../../model/meshDeviceJoin.ts';
 import { presentMeshError } from '../../model/meshErrors.ts';
+import {
+  adminChoices,
+  adminEntry,
+  adminRefusal,
+  foundingNames,
+  hasAddedAdmins,
+  joinedWithoutAdmin,
+  otherAdminNames,
+  recoveryRefusal,
+} from '../../model/meshAdmins.ts';
 import { localMachineName } from '../../model/meshName.ts';
 import {
   type StatusTone,
@@ -65,6 +75,7 @@ import type { SfSymbolName } from '../../theme/icons.ts';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { ConnectionLogDialog } from '../sidebar/ConnectionLogDialog.tsx';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
+import { MakeAdminDialog } from './AdminDialogs.tsx';
 import { DeviceDetail, MachineDetail, ThisPcDetail } from './MachineDetail.tsx';
 import { CustomizeDialog, MachineTargetsDialog, RecoveryKeyDialog } from './MeshDialogs.tsx';
 import { MemberAdminSheet, type MemberSheet } from './MemberAdminSheet.tsx';
@@ -87,6 +98,7 @@ type Sheet =
   | { readonly kind: 'approve'; readonly row: PendingRow }
   | { readonly kind: 'refuse'; readonly row: PendingRow }
   | MemberSheet
+  | { readonly kind: 'makeAdmin'; readonly id: string; readonly name: string }
   /** The recovery key: to make this PC an admin, or (`settle`) on one, to end a conflict. */
   | { readonly kind: 'becomeAdmin'; readonly settle: boolean }
   | { readonly kind: 'customize'; readonly row: MeshDeviceRow }
@@ -100,6 +112,8 @@ type Sheet =
       readonly requests: readonly MeshAdminRequest[];
       /** Who a refusal is about. */
       readonly name: string;
+      /** What to say once it is done. */
+      readonly done?: string;
     };
 
 export function MachinesView({
@@ -127,6 +141,7 @@ export function MachinesView({
   const [busy, setBusy] = useState(false);
   // Stable, so the sheet asks for one invite when it opens (and again only on New code).
   const invite = useCallback((kind: InviteKind) => mesh.invite(kind), [mesh]);
+  const askAdmin = useCallback(() => mesh.adminCheck(), [mesh]);
 
   // The app follows the mesh for its lifetime (idempotent). A policy conflict comes only with the
   // roster, so opening the page reads it again.
@@ -217,6 +232,13 @@ export function MachinesView({
             : `${row.name} wants to join`
         }
         admin={admin}
+        blocked={
+          admin && roster?.rootKey === false
+            ? pageWords(PAGE_WORDS.adminWaiting, { admins: otherAdminNames(roster) })
+            : row.needsUpdate && hasAddedAdmins(roster)
+              ? PAGE_WORDS.joinNeedsUpdate
+              : null
+        }
         onApprove={() => {
           open({ kind: 'approve', row });
         }}
@@ -264,11 +286,21 @@ export function MachinesView({
           <MeshApproveSheet
             row={sheet.row}
             targets={machineTargets}
-            onApprove={(preset, target) => {
+            askAdmin={roster?.founding === true ? askAdmin : null}
+            adminElsewhere={foundingNames(roster)}
+            onApprove={async (preset, target, choice) => {
+              const { memberId, name, via } = sheet.row;
+              const answer = await mesh.approve(memberId, preset, target, choice);
+              // A refusal names the machine holding the join, never the one joining.
+              if (answer.refusal !== null) {
+                return adminRefusal(answer.refusal, via ?? thisName, mesh.roster);
+              }
               close();
-              void mesh.approve(sheet.row.memberId, preset, target).then((refusal) => {
-                decided(refusal, sheet.row);
-              });
+              if (answer.adminRefusal !== null) {
+                setFailure(joinedWithoutAdmin(answer.adminRefusal, name, mesh.roster));
+                setSelected(memberId);
+              }
+              return null;
             }}
             onCancel={close}
           />
@@ -306,22 +338,41 @@ export function MachinesView({
             onBusy={setBusy}
           />
         );
+      case 'makeAdmin':
+        return (
+          <MakeAdminDialog
+            name={sheet.name}
+            hasDevices={(roster?.members ?? []).some(
+              ({ id, kind }) => kind === 'device' && !roster?.revoked.has(id),
+            )}
+            ask={askAdmin}
+            onMake={async (anyway) => {
+              const refusal = await mesh.adminRequests([
+                { type: 'mesh_add_admin', member: sheet.id, ...(anyway ? { anyway } : {}) },
+              ]);
+              if (refusal !== null) return adminRefusal(refusal, sheet.name, mesh.roster);
+              close();
+              setNotice(pageWords(PAGE_WORDS.adminMakeDone, { name: sheet.name }));
+              return null;
+            }}
+            onCancel={close}
+          />
+        );
       case 'becomeAdmin':
         return (
           <RecoveryKeyDialog
-            title={
-              sheet.settle
-                ? PAGE_WORDS.settleTitle
-                : pageWords(PAGE_WORDS.adminOpen).replace('…', '')
-            }
-            message={pageWords(sheet.settle ? PAGE_WORDS.settleText : PAGE_WORDS.adminText)}
+            title={pageWords(sheet.settle ? PAGE_WORDS.settleTitle : PAGE_WORDS.recoverTitle)}
+            message={pageWords(sheet.settle ? PAGE_WORDS.settleText : PAGE_WORDS.adminText, {
+              admins: foundingNames(roster) || 'an admin machine',
+            })}
             confirm={sheet.settle ? PAGE_WORDS.settleConfirm : PAGE_WORDS.adminConfirm}
-            onSubmit={async (recoveryKey) => {
+            admins={adminChoices(roster?.admins ?? [], roster, null)}
+            onSubmit={async (recoveryKey, others) => {
               const done = pageWords(sheet.settle ? PAGE_WORDS.settleDone : PAGE_WORDS.adminDone);
               const refusal = await mesh.adminRequests([
-                { type: 'mesh_recover', recovery_key: recoveryKey },
+                { type: 'mesh_recover', recovery_key: recoveryKey, ...others },
               ]);
-              if (refusal !== null) return refusalMessage(refusal, thisName, mesh.roster);
+              if (refusal !== null) return recoveryRefusal(refusal, thisName, mesh.roster, null);
               close();
               setNotice(done);
               return null;
@@ -385,7 +436,7 @@ export function MachinesView({
             confirmation={sheet.confirmation}
             onConfirm={() => {
               close();
-              void run(sheet.requests, sheet.name);
+              void run(sheet.requests, sheet.name, sheet.done);
             }}
             onCancel={close}
           />
@@ -435,7 +486,7 @@ export function MachinesView({
                 open({ kind: 'becomeAdmin', settle: admin });
               }}
             >
-              Use the recovery key…
+              {PAGE_WORDS.recoverOpen}
             </button>
           ) : (
             admin && (
@@ -522,8 +573,28 @@ export function MachinesView({
     confirmation: SidebarConfirmation,
     requests: readonly MeshAdminRequest[],
     name: string,
+    done?: string,
   ) => {
-    open({ kind: 'confirm', confirmation, requests, name });
+    open({
+      kind: 'confirm',
+      confirmation,
+      requests,
+      name,
+      ...(done === undefined ? {} : { done }),
+    });
+  };
+  /** Stop Being an Admin…, for this PC or another; `name` as it stands inside a sentence. */
+  const stopAdmin = (member: string, name: string, doneName = name) => {
+    confirm(
+      {
+        title: pageWords(PAGE_WORDS.adminStopTitle, { name }),
+        message: pageWords(PAGE_WORDS.adminStopText, { admins: foundingNames(roster) }),
+        confirmTitle: PAGE_WORDS.adminStopConfirm,
+      },
+      [{ type: 'mesh_stop_admin', member }],
+      doneName,
+      pageWords(PAGE_WORDS.adminStopDone, { name: doneName }),
+    );
   };
   const [thisPc, ...others] = catalog.computers;
   const device = catalog.devices.find((row) => row.id === selected);
@@ -586,6 +657,18 @@ export function MachinesView({
                 open({ kind: 'remove', id: row.id, name: row.name });
               }
             : undefined,
+          makeAdmin:
+            roster.founding && !row.admin
+              ? () => {
+                  open({ kind: 'makeAdmin', id: row.id, name: row.name });
+                }
+              : undefined,
+          stopAdmin:
+            admin && adminEntry(roster, row.id)?.founding === false
+              ? () => {
+                  stopAdmin(row.id, row.name);
+                }
+              : undefined,
           showLog: (shown) => {
             open({ kind: 'log', machine: shown });
           },
@@ -658,8 +741,11 @@ export function MachinesView({
           thisName,
         );
       }}
-      onBecomeAdmin={() => {
-        open({ kind: 'becomeAdmin', settle: admin });
+      onRecover={() => {
+        open({ kind: 'becomeAdmin', settle: false });
+      }}
+      onStopAdmin={() => {
+        stopAdmin(roster.thisMember, pageWords('<here>'), pageWords('<this>'));
       }}
       onLeave={() => {
         const others = roster.members.filter(
@@ -725,6 +811,7 @@ export function MachinesView({
                 name={thisPc.name}
                 line={roster.hub?.isHub === true ? 'This PC · hub' : 'This PC'}
                 you
+                admin={thisPc.admin}
                 selected={device === undefined && machine === undefined}
                 onSelect={setSelected}
               />
@@ -737,6 +824,7 @@ export function MachinesView({
                 tone={machineStatus(row, isDisconnected(row)).tone}
                 name={row.name}
                 line={machineLine(row, isDisconnected(row), nowSeconds)}
+                admin={row.admin}
                 selected={row === machine}
                 onSelect={setSelected}
               />
@@ -809,6 +897,7 @@ function ListRow({
   name,
   line,
   you = false,
+  admin = false,
   selected,
   onSelect,
 }: {
@@ -818,6 +907,7 @@ function ListRow({
   name: string;
   line: string;
   you?: boolean;
+  admin?: boolean;
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
@@ -839,6 +929,7 @@ function ListRow({
         <span className="machines-row-name">{name}</span>
         <small>{line}</small>
       </span>
+      {admin && <span className="machines-you">{PAGE_WORDS.adminBadge}</span>}
       {you && <span className="machines-you">You</span>}
     </button>
   );
@@ -848,6 +939,7 @@ function ListRow({
 function PendingBanner({
   row,
   admin,
+  blocked,
   onApprove,
   onRefuse,
   title,
@@ -855,6 +947,8 @@ function PendingBanner({
   row: PendingRow;
   title: string;
   admin: boolean;
+  /** Why it can't be approved here now; it can still be refused. */
+  blocked: string | null;
   onApprove: () => void;
   onRefuse: () => void;
 }) {
@@ -876,16 +970,19 @@ function PendingBanner({
           .filter((part) => part !== null)
           .join(' · ')}
       </small>
+      {admin && blocked !== null && <small className="machines-pending-blocked">{blocked}</small>}
       {admin ? (
         <div className="settings-row">
-          <button
-            type="button"
-            className="settings-button settings-button-primary"
-            aria-label={`${MESH_DEVICE_JOIN_TEXTS.approve} ${row.name}`}
-            onClick={onApprove}
-          >
-            {MESH_DEVICE_JOIN_TEXTS.approve}
-          </button>
+          {blocked === null && (
+            <button
+              type="button"
+              className="settings-button settings-button-primary"
+              aria-label={`${MESH_DEVICE_JOIN_TEXTS.approve} ${row.name}`}
+              onClick={onApprove}
+            >
+              {MESH_DEVICE_JOIN_TEXTS.approve}
+            </button>
+          )}
           <button
             type="button"
             className="settings-button"

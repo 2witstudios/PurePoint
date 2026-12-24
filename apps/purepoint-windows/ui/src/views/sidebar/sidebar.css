@@ -635,7 +635,8 @@
   margin-right: auto;
 }
 
-.sidebar-confirm-buttons button:disabled {
+.sidebar-confirm-buttons button:disabled,
+.sidebar-confirm-buttons button[aria-disabled='true'] {
   opacity: 0.5;
 }
 
