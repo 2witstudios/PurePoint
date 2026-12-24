@@ -316,10 +316,8 @@ pub fn skill_dir(home: &SkillHome, name: &str, project_root: Option<&Path>) -> P
 /// Whether `name` can be the name of a skill's folder: one plain file name
 /// (on Windows without a drive, a stream or a device), not a hidden one.
 fn is_entry_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('.')
-        && !name.contains(['/', '\\'])
-        && !(cfg!(windows) && crate::validation::has_windows_meaning(name))
+    let special = cfg!(windows) && crate::validation::has_windows_meaning(name);
+    !special && !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
 }
 
 /// The skill `name`, with its `SKILL.md` and the other files in its folder.

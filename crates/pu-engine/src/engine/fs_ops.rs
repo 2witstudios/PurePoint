@@ -652,7 +652,9 @@ fn resolve_existing_prefix_with(
 /// Whether `name` names a file and nothing more: on Windows not a stream of
 /// one (`a:b`) or a device.
 fn is_plain_name(name: &std::ffi::OsStr) -> bool {
-    !(cfg!(windows) && pu_core::validation::has_windows_meaning(&name.to_string_lossy()))
+    let special =
+        cfg!(windows) && pu_core::validation::has_windows_meaning(&name.to_string_lossy());
+    !special
 }
 
 /// A symlink, or on Windows any reparse point (a junction, a mount point).
