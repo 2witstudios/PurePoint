@@ -572,7 +572,7 @@ triggers from any directory.
 
 | Flag | Description |
 |---|---|
-| `--on <event>` | Event: agent_idle, pre_commit, pre_push |
+| `--on <event>` | Event: agent_idle |
 | `--inject <text>` | Text to inject (repeatable, creates sequence steps) |
 | `--gate <cmd>` | Gate command (repeatable, creates gate-only steps) |
 | `--description <text>` | Trigger description |

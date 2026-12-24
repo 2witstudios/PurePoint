@@ -7,8 +7,6 @@ Triggers are event-driven automations. When an event fires, a sequence of action
 | Event | When it fires |
 |---|---|
 | `agent_idle` | The live root session reports current, authoritative idle state with no pending approval or question. In chat, the root turn must have completed. |
-| `pre_commit` | Git pre-commit hook runs in an agent's worktree |
-| `pre_push` | Git pre-push hook runs in an agent's worktree |
 
 ## Actions
 
@@ -27,12 +25,6 @@ pu trigger create post-task \
   --inject "/simplify" \
   --inject "/review" \
   --inject "/commit-push-pr"
-
-# Quality gate: block commits unless tests pass
-pu trigger create quality-gate \
-  --on pre_commit \
-  --gate "cargo test" \
-  --gate "cargo clippy -- -D warnings"
 ```
 
 ## Trigger def format
@@ -87,21 +79,9 @@ pu trigger delete post-task --scope local
 pu trigger assign <agent-id> <trigger-name>  # bind trigger to existing agent
 ```
 
-## Git hook integration
+## Commands before a commit or push
 
-PurePoint installs managed hooks in Git's default hook directory and preserves user-managed hooks. Linked worktrees share that directory. The daemon checks the project and exact worktree before using its trigger definitions.
-
-- **Pre-commit** gates receive a private copy of the index selected by Git, including the temporary index for `git commit -a` or a path-limited commit. Git commands in the gate use that copy through `GIT_INDEX_FILE`. The hook rejects a result if the selected index changed during evaluation.
-- **Pre-push** gates can read Git's original ref and object-ID tuples from `PU_GIT_PUSH_UPDATES_FILE`. The file covers additions, updates and deletions. `PU_GIT_REMOTE_NAME` is available when the hook received a configured remote name. PurePoint does not forward the remote URL. Use the supplied object IDs when a gate needs to inspect what Git will push.
-
-Git gate results belong to the specific hook invocation. Both Git phases run independently of agent state. Hooks run gates and use their exit status to allow or refuse Git's operation. A local-only branch deletion does not invoke pre-push.
-
-Manual evaluation remains available. It uses the current directory and the selected project's definitions without a Git-supplied snapshot.
-
-```sh
-pu gate pre-commit
-pu gate pre-push
-```
+Those are [commit checks](commit-checks.md), set for the project and not for one agent.
 
 ## Variable substitution
 

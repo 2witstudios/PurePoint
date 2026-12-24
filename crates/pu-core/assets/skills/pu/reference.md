@@ -165,7 +165,7 @@ pu diff --json                     # machine-readable
 
 Triggers fire actions when events occur. Each trigger has an ordered sequence of inject/gate actions.
 
-`agent_idle` runs on a chat’s turn completion or after terminal output goes idle. Chat injections are conversation messages. Git hooks run the `pre_commit` and `pre_push` events.
+`agent_idle` runs on a chat’s turn completion or after terminal output goes idle. Chat injections are conversation messages.
 
 ```bash
 # Inject commands when agent finishes work
