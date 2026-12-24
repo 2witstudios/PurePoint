@@ -57,8 +57,8 @@ Have two admin machines, so that losing one doesn't leave you unable to manage t
 
 - **Update PurePoint everywhere first.** An older machine, phone or tablet misses every later change to the mesh, including removals, until it is updated. PurePoint names the machines that are out of date, and those it can't reach.
 - **What the new admin can do:** approve, change and remove machines and devices. It can't make another admin.
-- **To undo it,** choose **Stop Being an Admin…** on its page, on any admin. It stays in the mesh.
-- **The recovery key** is needed to remove the machine that made the mesh, or one that became an admin with the key. When you use it, PurePoint lists every machine that stays an admin, and you can untick any of them.
+- **To undo it,** choose **Remove as Admin…** on its page, on any admin, or **Stop Being an Admin…** on its own. It stays in the mesh.
+- **The recovery key** is needed to remove the machine that made the mesh, or one that became an admin with the key. When you use it, PurePoint lists every machine that stays an admin, and you can untick any of them. A lost key can't be replaced. If you also lose every machine the key made an admin, the other admins keep working, but only a new mesh can have another one.
 
 ## Restart, update or wake a machine
 

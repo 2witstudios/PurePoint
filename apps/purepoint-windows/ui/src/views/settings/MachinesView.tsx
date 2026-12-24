@@ -234,7 +234,7 @@ export function MachinesView({
         admin={admin}
         blocked={
           admin && roster?.rootKey === false
-            ? pageWords(PAGE_WORDS.adminWaiting, { admins: otherAdminNames(roster) })
+            ? pageWords(PAGE_WORDS.adminWaitingShort, { admins: otherAdminNames(roster) })
             : row.needsUpdate && hasAddedAdmins(roster)
               ? PAGE_WORDS.joinNeedsUpdate
               : null
@@ -583,17 +583,18 @@ export function MachinesView({
       ...(done === undefined ? {} : { done }),
     });
   };
-  /** Stop Being an Admin…, for this PC or another; `name` as it stands inside a sentence. */
-  const stopAdmin = (member: string, name: string, doneName = name) => {
+  /** Remove as Admin… on another machine's page, Stop Being an Admin… on this PC's. */
+  const stopAdmin = (member: string, name: string) => {
+    const here = member === roster.thisMember;
     confirm(
       {
-        title: pageWords(PAGE_WORDS.adminStopTitle, { name }),
+        title: pageWords(here ? PAGE_WORDS.adminStopTitle : PAGE_WORDS.adminRemoveTitle, { name }),
         message: pageWords(PAGE_WORDS.adminStopText, { admins: foundingNames(roster) }),
-        confirmTitle: PAGE_WORDS.adminStopConfirm,
+        confirmTitle: here ? PAGE_WORDS.adminStopConfirm : PAGE_WORDS.adminRemoveConfirm,
       },
       [{ type: 'mesh_stop_admin', member }],
-      doneName,
-      pageWords(PAGE_WORDS.adminStopDone, { name: doneName }),
+      name,
+      pageWords(PAGE_WORDS.adminStopDone, { name }),
     );
   };
   const [thisPc, ...others] = catalog.computers;
@@ -745,7 +746,7 @@ export function MachinesView({
         open({ kind: 'becomeAdmin', settle: false });
       }}
       onStopAdmin={() => {
-        stopAdmin(roster.thisMember, pageWords('<here>'), pageWords('<this>'));
+        stopAdmin(roster.thisMember, pageWords('<this>'));
       }}
       onLeave={() => {
         const others = roster.members.filter(

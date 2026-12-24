@@ -284,7 +284,7 @@ describe('who may make or stop one', () => {
     noButton(attic, /Admin…$/);
     const studio = await openDetail('m-studio');
     expect(studio).toHaveTextContent('Admin, added by attic');
-    expect(button(studio, 'Stop Being an Admin…')).toBeEnabled();
+    expect(button(studio, 'Remove as Admin…')).toBeEnabled();
   });
 
   it('given no admin here, should offer neither, and send the person to one that can', async () => {
@@ -332,13 +332,13 @@ describe('who may make or stop one', () => {
 describe('stopping an admin', () => {
   it('should ask, stop it, and say it stays in the mesh', async () => {
     const mesh = daemon({ admins: [added('m-studio', 'm-this')] }, { mesh_stop_admin: DONE });
-    fireEvent.click(button(await openDetail('m-studio'), 'Stop Being an Admin…'));
-    const asked = screen.getByRole('alertdialog', { name: 'Stop studio being an admin?' });
+    fireEvent.click(button(await openDetail('m-studio'), 'Remove as Admin…'));
+    const asked = screen.getByRole('alertdialog', { name: 'Remove studio as an admin?' });
     expect(asked).toHaveAccessibleDescription(
       /It stays in the mesh and keeps its access.* It can be made an admin again on this PC\./,
     );
     expect(mesh.sent()).toEqual([]);
-    fireEvent.click(button(asked, 'Stop Being an Admin'));
+    fireEvent.click(button(asked, 'Remove as Admin'));
     expect(
       await screen.findByText('studio is no longer an admin. It is still in the mesh.'),
     ).toBeVisible();
@@ -361,8 +361,8 @@ describe('stopping an admin', () => {
       { admins: [added('m-studio', 'm-this')] },
       { mesh_stop_admin: refused('RECOVERY_KEY_NEEDED') },
     );
-    fireEvent.click(button(await openDetail('m-studio'), 'Stop Being an Admin…'));
-    fireEvent.click(button(screen.getByRole('alertdialog'), 'Stop Being an Admin'));
+    fireEvent.click(button(await openDetail('m-studio'), 'Remove as Admin…'));
+    fireEvent.click(button(screen.getByRole('alertdialog'), 'Remove as Admin'));
     expect(await screen.findByTestId('machines-error')).toHaveTextContent(
       'That takes the recovery key. studio became an admin with it, so only the key can end that.',
     );
@@ -572,11 +572,14 @@ describe('approving a join', () => {
     const { banner } = await withJoin(SERVER, {
       options: { addedBy: 'm-attic', admins: [founding('m-attic')], rootKey: false },
     });
-    const words = "can't approve joins yet. It is waiting for a key from attic";
-    expect(banner).toHaveTextContent(words);
+    expect(banner).toHaveTextContent('Approve it on attic. This PC is still waiting for its key.');
     noButton(banner, /^Approve…/);
     expect(button(banner, /^Refuse…/)).toBeEnabled();
-    expect(await thisPc()).toHaveTextContent(words);
+    // In full only once, in Role.
+    expect(banner).not.toHaveTextContent('gets it by itself');
+    expect(await thisPc()).toHaveTextContent(
+      "can't approve joins yet. It is waiting for a key from attic, and gets it by itself",
+    );
   });
 });
 
@@ -735,7 +738,9 @@ describe('the recovery key and who stays an admin', () => {
   it('given a founding admin here, should say what the key is for and offer no use of it', async () => {
     daemon();
     const here = await thisPc();
-    expect(here).toHaveTextContent('You need it to remove this PC, for example after a theft');
+    expect(here).toHaveTextContent(
+      'Shown once, on the machine where the mesh was made.Only needed if this PC is lost or stolen.',
+    );
     noButton(here, 'Use the recovery key…');
   });
 });

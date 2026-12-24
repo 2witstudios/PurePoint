@@ -218,7 +218,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 - REQ-WINAPP-094: Given Settings › Machines & devices, should let a founding admin (one the recovery key made, or that made the mesh) make another machine an admin, from its page or as it is approved, without that key:
   - every machine's page shows its role and who added it, from `mesh_status`'s `admins`; the list marks each admin;
   - Make Admin… and the approval sheet's box (machines only, off by default) ask `mesh_admin_check` first. A machine that is too old is named and stops it; one that can't be reached is named and passed over only with the button that says "Anyway";
-  - Stop Being an Admin… is there on any admin, for an added admin, itself included;
+  - Remove as Admin… is there on any admin, on an added admin's page; on its own page it reads Stop Being an Admin…;
   - a machine that can't add an admin says which can, an admin still waiting for the root key says so instead of offering Approve…, and a machine that misses changes until it is updated says so, with Update… where allowed;
   - the recovery key dialogs list every machine that stays an admin, send the choice, and ask again when the list changed (`CONFIRM_ADMINS`), keeping the key typed;
   - each refusal shows in the dialog that asked, which stays open, in the words of the shared error table.
