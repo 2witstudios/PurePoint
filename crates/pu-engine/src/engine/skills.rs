@@ -197,9 +197,9 @@ impl Engine {
             return false;
         };
         let path = path.to_string();
-        let follow_leaf = !matches!(request, Request::FsDelete { .. });
+        let removes = matches!(request, Request::FsDelete { .. });
         tokio::task::spawn_blocking(move || {
-            super::fs_ops::in_persons_skills(&path, &home.agents, follow_leaf)
+            super::fs_ops::in_persons_skills(&path, &home.agents, removes)
         })
         .await
         // Unanswered is the stricter answer: it takes `machine_home`.

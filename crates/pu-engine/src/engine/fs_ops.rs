@@ -250,10 +250,14 @@ fn add_skill_roots(roots: &mut FsRoots, skills: &Path, home: Option<&Path>) {
 }
 
 /// Whether a write or delete at `path` would change one of PurePoint's
-/// built-in skills, which only an update of the app changes.
-fn in_builtin_skill(path: &str, builtins: &[PathBuf]) -> bool {
-    resolve_existing_prefix(Path::new(path))
-        .is_ok_and(|resolved| builtins.iter().any(|dir| is_inside(&resolved, dir)))
+/// built-in skills, which only an update of the app changes: `path` is in one
+/// or holds one.
+fn touches_builtin_skill(path: &str, builtins: &[PathBuf]) -> bool {
+    resolve_existing_prefix(Path::new(path)).is_ok_and(|resolved| {
+        builtins
+            .iter()
+            .any(|dir| is_inside(&resolved, dir) || is_inside(dir, &resolved))
+    })
 }
 
 /// Whether `path` is `dir` or inside it, both resolved: by its spelling, or
@@ -263,16 +267,23 @@ fn is_inside(path: &Path, dir: &Path) -> bool {
         || file_id(dir).is_some_and(|id| path.ancestors().any(|at| file_id(at) == Some(id)))
 }
 
-/// Whether `path` is in the person's skills folder `skills`, wherever that
-/// folder is and whether or not a project contains it.
-pub(crate) fn in_persons_skills(path: &str, skills: &Path, follow_leaf: bool) -> bool {
-    let (Some(path), Ok(skills)) = (
-        resolve_addressed(path, follow_leaf),
+/// Whether a request at `path` is about the person's skills folder `skills`,
+/// wherever that folder is and whether or not a project contains it: `path`
+/// is in it, or `removes` it (it, a folder that holds it, or its link).
+pub(crate) fn in_persons_skills(path: &str, skills: &Path, removes: bool) -> bool {
+    let (Some(path), Ok(real)) = (
+        resolve_addressed(path, !removes),
         resolve_existing_prefix(skills),
     ) else {
         return false;
     };
-    is_inside(&path, &skills)
+    let link = || {
+        let link = resolve_existing_prefix(skills.parent()?).ok()?;
+        Some(link.join(skills.file_name()?))
+    };
+    is_inside(&path, &real)
+        || removes
+            && (is_inside(&real, &path) || link().is_some_and(|link| is_inside(&link, &path)))
 }
 
 /// Where the person's skills folder `skills` (`~/.agents/skills`) is for
@@ -582,7 +593,7 @@ fn resolve_confined(path: &str, roots: &[PathBuf], follow_leaf: bool) -> Result<
         resolve_existing_prefix(input)?
     } else {
         let name = match input.components().next_back() {
-            Some(Component::Normal(name)) => name.to_owned(),
+            Some(Component::Normal(name)) if is_plain_name(name) => name.to_owned(),
             _ => return Err(not_allowed(input)),
         };
         let parent = input.parent().ok_or_else(|| not_allowed(input))?;
@@ -617,7 +628,7 @@ fn resolve_existing_prefix_with(
         let mut resolved = canonical;
         for (i, component) in tail.components().enumerate() {
             match component {
-                Component::Normal(name) => resolved.push(name),
+                Component::Normal(name) if is_plain_name(name) => resolved.push(name),
                 Component::CurDir => {}
                 _ => return Err(not_allowed(input)),
             }
@@ -636,6 +647,12 @@ fn resolve_existing_prefix_with(
         return Ok(resolved);
     }
     Err(not_allowed(input))
+}
+
+/// Whether `name` names a file and nothing more: on Windows not a stream of
+/// one (`a:b`) or a device.
+fn is_plain_name(name: &std::ffi::OsStr) -> bool {
+    !(cfg!(windows) && pu_core::validation::has_windows_meaning(&name.to_string_lossy()))
 }
 
 /// A symlink, or on Windows any reparse point (a junction, a mount point).
@@ -2065,7 +2082,7 @@ impl Engine {
         }
         blocking(move || match request {
             Request::FsWrite { ref path, .. } | Request::FsDelete { ref path }
-                if in_builtin_skill(path, &builtins) =>
+                if touches_builtin_skill(path, &builtins) =>
             {
                 fs_error(
                     "read_only",

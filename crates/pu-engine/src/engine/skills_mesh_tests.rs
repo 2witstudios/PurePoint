@@ -687,7 +687,7 @@ async fn given_a_member_should_never_change_a_builtin() {
     );
     // The folder that holds them.
     let folder = json!({"type": "fs_delete", "path": show(&bench.home.agents)});
-    assert_eq!(bench.error(&tablet, folder).await, "path_not_allowed");
+    assert_eq!(bench.error(&tablet, folder).await, "read_only");
     assert_eq!(std::fs::read(pu.join("SKILL.md")).unwrap(), before);
     assert!(!pu.join("new.md").exists());
 }
@@ -943,6 +943,40 @@ mod links {
         // The project's own files are still its own.
         let beside = json!({"type": "fs_write", "path": show(agents.join("a")), "data_base64": ""});
         assert_eq!(bench.refusal(&writer, &request(beside)).await, None);
+    }
+
+    /// Deleting what holds the person's folder, or the link that stands for
+    /// it, deletes their skills: a project around it doesn't make that its own.
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_project_holding_the_persons_folder_should_not_delete_it_as_its_own() {
+        let bench = Bench::new().await;
+        let skills = &bench.home.agents;
+        let agents = skills.parent().unwrap().to_path_buf();
+        let kept = bench.one.join("dots/kept");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::rename(skills, &kept).unwrap();
+        symlink(&kept, skills).unwrap();
+        git_project(&agents);
+        let init = bench
+            .engine
+            .handle_request(Request::Init {
+                project_root: show(&agents),
+            })
+            .await;
+        assert!(matches!(init, Response::InitResult { .. }), "{init:?}");
+        let writer = bench.tablet("writer", &["fs_write", "fs_delete"]);
+        let admin = bench.tablet("admin", &others(""));
+        for path in [skills.clone(), kept.clone(), bench.one.join("dots")] {
+            let delete = json!({"type": "fs_delete", "path": show(&path)});
+            assert_eq!(
+                bench.refusal(&writer, &request(delete.clone())).await,
+                Some((NOT_GRANTED.into(), "machine_home".into(), true)),
+                "{path:?}"
+            );
+            // It holds the built-ins, which no member deletes.
+            assert_eq!(bench.error(&admin, delete).await, "read_only", "{path:?}");
+        }
+        assert!(skills.join("pu/SKILL.md").is_file());
     }
 
     /// The person may keep the folder elsewhere through a link, but a member
