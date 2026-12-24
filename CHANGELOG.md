@@ -2,10 +2,13 @@
 
 All notable changes to PurePoint are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Upgrading from v0.18.6
+
+- **Agents, prompts, swarms, skills and trigger presets are no longer in Settings.** They have a page of their own: click the book beside the Settings gear, or use the same shortcut as before (⌃2, or Alt+Shift+2 on Windows). Commit checks are now their own section of Settings.
+
 ## Upgrading from v0.18.1
 
 - **Your agent settings for a project move once**, from `.pu/config.yaml` to `.pu/config.local.yaml` beside it, so you can share `config.yaml` in git. This happens the first time the daemon opens the project, unless git already tracks its `config.yaml`. Nothing changes in how your agents start.
-- **Agents, prompts, swarms, skills and trigger presets are no longer in Settings.** They have a page of their own: click the book beside the Settings gear, or use the same shortcut as before (⌃2, or Alt+Shift+2 on Windows). Commit checks are now their own section of Settings.
 - **Update your machines together** to use what's new here across them: a machine still on v0.18.1 doesn't run a project's `setup`, and shows no operating system.
 
 ## Upgrading from v0.18.0
