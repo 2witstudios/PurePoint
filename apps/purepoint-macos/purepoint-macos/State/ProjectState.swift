@@ -635,7 +635,7 @@ final class ProjectState: Identifiable {
     // MARK: - Agent Operations
 
     func createAgent(
-        agent: String, prompt: String, name: String? = nil, isWorktree: Bool = false, selection: SidebarSelection?,
+        agent: String, prompt: String, isWorktree: Bool = false, selection: SidebarSelection?,
         command: String? = nil, fetch: WorktreeFetch? = nil
     ) {
         let root = projectRoot
@@ -645,10 +645,10 @@ final class ProjectState: Identifiable {
             worktreeIdForWorkspace: { self.registry?.workspace(id: $0)?.container.worktreeId }
         )
         let fetch = fetch ?? (isWorktree && target.parentWorktreeId == nil && !isMachineHome
-            ? defaultWorktreeFetch(kind: .agent(agent: agent, prompt: prompt, name: name, command: command)) : nil)
+            ? defaultWorktreeFetch(kind: .agent(agent: agent, prompt: prompt, command: command)) : nil)
 
         let container: WorkspaceContainer = target.worktree.map { .worktree($0) } ?? .projectRoot
-        let title = OptimisticAgents.placeholderTitle(name: name, agent: agent)
+        let title = OptimisticAgents.placeholderTitle(agent: agent)
 
         // The placeholder row and tab go in now, on the main actor, before anything awaits: the
         // click shows in the sidebar on the next frame (PERF-AG-1). The agent fills this same
@@ -656,7 +656,7 @@ final class ProjectState: Identifiable {
         guard let registry, let placement = registry.addReservedWorkspace(projectRoot: projectId, container: container)
         else {
             sendUnplacedSpawn(
-                agent: agent, prompt: prompt, name: name, target: target, command: command, fetch: fetch)
+                agent: agent, prompt: prompt, target: target, command: command, fetch: fetch)
             return
         }
         beginSpawn(placement, title: title, container: container)
@@ -667,7 +667,7 @@ final class ProjectState: Identifiable {
 
         let spawn = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : root, prompt: prompt, agent: agent,
-            name: name, root: target.root, worktree: target.worktree,
+            root: target.root, worktree: target.worktree,
             command: command, placement: placement, mode: AgentChatPreference.spawnMode(),
             fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false,
             baseCommit: fetch?.baseCommit)
@@ -691,11 +691,11 @@ final class ProjectState: Identifiable {
     /// A spawn with no placeholder, for a project whose layout could not be loaded: the agent
     /// shows once the manifest lists it.
     private func sendUnplacedSpawn(
-        agent: String, prompt: String, name: String?, target: SpawnTarget, command: String?, fetch: WorktreeFetch?
+        agent: String, prompt: String, target: SpawnTarget, command: String?, fetch: WorktreeFetch?
     ) {
         let spawn = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
-            name: name, root: target.root, worktree: target.worktree,
+            root: target.root, worktree: target.worktree,
             command: command, mode: AgentChatPreference.spawnMode(),
             fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false,
             baseCommit: fetch?.baseCommit)
@@ -729,8 +729,7 @@ final class ProjectState: Identifiable {
     /// surfaces as a workspace of its own. The request also names the tab, which the daemon
     /// records on the agent, so any other Mac showing this project places it there too.
     func spawnAgentForSurface(
-        agent: String, prompt: String, workspaceId: String, surfaceId: Int,
-        name: String? = nil, command: String? = nil
+        agent: String, prompt: String, workspaceId: String, surfaceId: Int, command: String? = nil
     ) {
         guard let registry, let workspace = registry.workspace(id: workspaceId) else { return }
         let root = projectId
@@ -739,11 +738,11 @@ final class ProjectState: Identifiable {
         registry.reserveSurface(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
         let placement = SpawnPlacement(workspace: workspaceId, surface: surfaceId)
         beginSpawn(
-            placement, title: OptimisticAgents.placeholderTitle(name: name, agent: agent),
+            placement, title: OptimisticAgents.placeholderTitle(agent: agent),
             container: workspace.container)
         let request = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
-            name: name, root: spawnWorktree == nil, worktree: spawnWorktree, command: command,
+            root: spawnWorktree == nil, worktree: spawnWorktree, command: command,
             placement: placement,
             mode: AgentChatPreference.spawnMode()
         )
@@ -978,14 +977,14 @@ final class ProjectState: Identifiable {
         _ result: CommandPaletteResult, selection: SidebarSelection?, parentWorktreeId: String?, hub: AgentsHubState
     ) {
         switch result {
-        case .spawnBuiltIn(let variant, let prompt, let name):
+        case .spawnBuiltIn(let variant, let prompt):
             createAgent(
-                agent: variant.id, prompt: prompt ?? "", name: name, isWorktree: variant.createsWorktree,
+                agent: variant.id, prompt: prompt ?? "", isWorktree: variant.createsWorktree,
                 selection: selection)
-        case .spawnAgentDef(let def, let prompt, let name):
+        case .spawnAgentDef(let def, let prompt):
             createAgent(
                 agent: def.agentType, prompt: prompt ?? def.inlinePrompt ?? "",
-                name: name, selection: selection, command: def.command)
+                selection: selection, command: def.command)
         case .runSwarm(let def):
             let root = projectRoot
             if isRemote {

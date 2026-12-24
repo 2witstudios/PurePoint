@@ -51,10 +51,7 @@ export interface CommandPaletteRequest {
 // MARK: Preferences
 
 /** Swift `settingsState`'s palette preferences: the Settings store (state/settingsState.ts). */
-export function palettePreferences(): Pick<
-  SettingsFields,
-  'usePointGuardNames' | 'commandPaletteOrder'
-> {
+export function palettePreferences(): Pick<SettingsFields, 'commandPaletteOrder'> {
   return settingsStore.getState();
 }
 
@@ -184,7 +181,6 @@ export function showMachinePalette(app: AppState, machineId: string): void {
           { kind: 'addProject' },
         ],
         scopeLabel: info.available ? `${name} / Home · ${info.cwd}` : `${name} / Home unavailable`,
-        usePointGuardNames: palettePreferences().usePointGuardNames,
         onSelect: (result) => {
           if (result.kind === 'addProject') {
             if (machine !== undefined) {
@@ -238,7 +234,6 @@ function showForProject(
     const location = app.spawnLocationChoice(project.projectId);
     showPalette({
       items: projectItems(app, hub, includeWorktree, includeSwarms, destination),
-      usePointGuardNames: palettePreferences().usePointGuardNames,
       location,
       onSelect: (result, locationId) => {
         // On the computer the Location chose (MESH-FOUNDATION): here with the selection, else at
@@ -337,7 +332,6 @@ export function fillSurface(
         prompt: result.prompt ?? '',
         workspaceId,
         surfaceId,
-        name: result.name,
       });
       break;
     case 'spawnAgentDef':
@@ -346,7 +340,6 @@ export function fillSurface(
         prompt: result.prompt ?? result.def.inline_prompt ?? '',
         workspaceId,
         surfaceId,
-        name: result.name,
         command: result.def.command ?? null,
       });
       break;
@@ -384,7 +377,6 @@ export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceI
         files,
         preferredOrder: palettePreferences().commandPaletteOrder,
       }),
-      usePointGuardNames: palettePreferences().usePointGuardNames,
       onSelect: (result) => {
         fillSurface(app, workspaceId, surfaceId, result);
       },

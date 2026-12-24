@@ -13,21 +13,19 @@ It hosts the real workspace files sidebar and window chrome in a titled test win
 synthetic files. It checks AppKit hit-testing at each header button in every mode, the
 compact mode menu, and that long trees and diffs scroll beneath the pinned header.
 
-## Command palette naming
+## Command palette and agent names
 
-```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer python3 apps/purepoint-macos/verification/check-command-palette-naming.py
-```
+The app's unit tests cover this (`CommandPaletteNamingTests`, `CommandPaletteOrderTests`,
+`CommandPalettePanelIOSTests`, `OptimisticSpawnTests`, `SidebarOutlineViewControllerTests`): every
+individual launch goes from the list straight to its prompt, Escape keeps the draft, inline prompt
+definitions launch at once, worktrees still ask for a name, and an agent's new name reaches its row
+and tab, also when it arrives during an inline rename.
 
-The isolated temporary package tests the production AppKit palette controller, settings,
-agent definitions and palette ordering without running app build phases or a daemon.
-Checks cover preference defaults/persistence, all individual launch types, blank names,
-name-before-prompt transitions, draft preservation, backward navigation/cancellation,
-inline prompt definitions and unchanged automatic naming, worktree and file/swarm flows.
-The package uses the app's MainActor isolation and approachable concurrency settings.
-Full target compilation and visual/keyboard acceptance remain owner-run in Xcode:
-turn off Settings → General → Name agents automatically, launch via Cmd+N, pane tabs/splits
-and the sidebar's New Terminal action, then verify names and Escape navigation.
+Visual and keyboard acceptance is owner-run in Xcode: press Cmd+N, choose Claude and press Enter with
+no prompt. The row appears at once as "New Claude" and nothing asks for a name. Send a message and
+watch the row and its tab change to the message's opening words, then to a title. Do the same from a
+pane tab, a split and the sidebar's New Terminal, and check that Settings → General has no naming
+setting. Rename an agent, send another message, and check that the chosen name stays.
 
 ## Performance signposts and the real-use perf log (PERF-MEASURE-2)
 

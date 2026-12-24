@@ -69,7 +69,6 @@ function projectItems(): CommandPaletteItem[] {
 function setup(
   options: {
     items?: CommandPaletteItem[];
-    usePointGuardNames?: boolean;
     initialItem?: CommandPaletteItem | null;
   } = {},
 ) {
@@ -78,7 +77,6 @@ function setup(
   render(
     <CommandPalettePanel
       items={options.items ?? projectItems()}
-      usePointGuardNames={options.usePointGuardNames ?? true}
       initialItem={options.initialItem ?? null}
       onSelect={onSelect}
       onDismiss={onDismiss}
@@ -219,7 +217,6 @@ describe('CommandPalettePanel keyboard', () => {
       kind: 'spawnBuiltIn',
       variant: TERMINAL,
       prompt: 'ls -la',
-      name: null,
     });
   });
 
@@ -231,7 +228,6 @@ describe('CommandPalettePanel keyboard', () => {
       kind: 'spawnBuiltIn',
       variant: CLAUDE,
       prompt: null,
-      name: null,
     });
   });
 
@@ -257,7 +253,6 @@ describe('CommandPalettePanel keyboard', () => {
       kind: 'spawnAgentDef',
       def: quick,
       prompt: null,
-      name: null,
     });
   });
 
@@ -290,7 +285,7 @@ describe('CommandPalettePanel keyboard', () => {
       includeFiles: true,
       includeBrowser: true,
     });
-    const { onSelect } = setup({ items, usePointGuardNames: false });
+    const { onSelect } = setup({ items });
     expect(rowNames()).toEqual(['Files', 'Browser']);
     expect(
       screen.getAllByTestId('palette-row')[1]?.querySelector('[data-symbol="globe"]'),
@@ -347,36 +342,24 @@ describe('CommandPalettePanel keyboard', () => {
 });
 
 describe('CommandPalettePanel naming', () => {
-  it('asks for a name first when new agents are not named automatically', () => {
-    const { onSelect } = setup({ usePointGuardNames: false });
+  it('goes from an agent straight to its prompt, and back to the list, keeping the draft', () => {
+    const { onSelect } = setup();
     key(search(), 'Enter');
-    expect(screen.getByTestId('command-palette')).toHaveAttribute('data-phase', 'naming');
-    expect(screen.getByTestId('palette-item-header')).toHaveTextContent('Name Claude');
-    const name = screen.getByRole('textbox', { name: 'Name' });
-    expect(name).toHaveFocus();
-    expect(name).toHaveAttribute('placeholder', 'e.g., Fix authentication');
-    expect(screen.getByTestId('palette-name-note')).toHaveTextContent('Enter to continue');
-    key(name, 'Enter');
-    expect(screen.getByTestId('palette-name-note')).toHaveTextContent('Enter a name to continue');
-    fireEvent.change(name, { target: { value: ' Fix auth ' } });
-    expect(screen.getByTestId('palette-name-note')).toHaveTextContent('Enter to continue');
-    key(name, 'Enter');
     expect(screen.getByTestId('command-palette')).toHaveAttribute('data-phase', 'prompt');
+    expect(screen.getByTestId('palette-item-header')).toHaveTextContent('Claude');
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull();
     const prompt = screen.getByRole('textbox', { name: 'Prompt' });
     expect(prompt).toHaveFocus();
-    // Escape returns to the name, keeping the draft.
+    fireEvent.change(prompt, { target: { value: 'go' } });
     key(prompt, 'Escape');
-    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('Fix auth');
-    key(screen.getByRole('textbox', { name: 'Name' }), 'Enter');
-    fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), {
-      target: { value: 'go' },
-    });
+    expect(search()).toHaveFocus();
+    key(search(), 'Enter');
+    expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveValue('go');
     key(screen.getByRole('textbox', { name: 'Prompt' }), 'Enter');
-    expect(onSelect).toHaveBeenCalledWith({
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({
       kind: 'spawnBuiltIn',
       variant: CLAUDE,
       prompt: 'go',
-      name: 'Fix auth',
     });
   });
 
@@ -460,17 +443,13 @@ describe('CommandPalettePanel naming', () => {
     expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveFocus();
   });
 
-  it('a named definition with an inline prompt spawns once named', () => {
-    const { onSelect } = setup({ items: [agentDefItem(quick)], usePointGuardNames: false });
+  it('a definition with an inline prompt spawns at once', () => {
+    const { onSelect } = setup({ items: [agentDefItem(quick)] });
     key(search(), 'Enter');
-    const name = screen.getByRole('textbox', { name: 'Name' });
-    fireEvent.change(name, { target: { value: 'fixer' } });
-    key(name, 'Enter');
-    expect(onSelect).toHaveBeenCalledWith({
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({
       kind: 'spawnAgentDef',
       def: quick,
       prompt: null,
-      name: 'fixer',
     });
   });
 });
@@ -659,14 +638,14 @@ describe('CommandPaletteHost', () => {
     render(<CommandPaletteHost />);
     expect(screen.queryByTestId('command-palette')).toBeNull();
     act(() => {
-      showPalette({ items: [builtInItem(WORKTREE)], usePointGuardNames: true, onSelect });
+      showPalette({ items: [builtInItem(WORKTREE)], onSelect });
     });
     expect(screen.getByTestId('command-palette')).toBeInTheDocument();
     fireEvent.pointerDown(screen.getByTestId('palette-backdrop'));
     expect(screen.queryByTestId('command-palette')).toBeNull();
 
     act(() => {
-      showPalette({ items: [builtInItem(WORKTREE)], usePointGuardNames: true, onSelect });
+      showPalette({ items: [builtInItem(WORKTREE)], onSelect });
     });
     key(search(), 'Enter');
     key(screen.getByRole('textbox', { name: 'Name' }), 'Enter');
@@ -705,7 +684,7 @@ describe('CommandPaletteHost', () => {
     };
     render(<CommandPaletteHost />);
     act(() => {
-      showPalette({ items: [builtInItem(WORKTREE)], usePointGuardNames: true, location, onSelect });
+      showPalette({ items: [builtInItem(WORKTREE)], location, onSelect });
     });
     key(search(), 'Enter');
     const menu = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Location' });
@@ -727,7 +706,7 @@ describe('CommandPaletteHost', () => {
 
   it('a second open request toggles a shown palette closed without loading', async () => {
     const load = vi.fn(() => {
-      showPalette({ items: [builtInItem(CLAUDE)], usePointGuardNames: true, onSelect: vi.fn() });
+      showPalette({ items: [builtInItem(CLAUDE)], onSelect: vi.fn() });
     });
     await act(async () => {
       await requestPaletteOpen(load);

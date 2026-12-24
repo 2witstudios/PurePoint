@@ -743,7 +743,6 @@ export class ProjectState {
   createAgent(options: {
     agent: string;
     prompt: string;
-    name?: string | null;
     isWorktree?: boolean;
     selection: SidebarSelection | null;
     command?: string | null;
@@ -761,7 +760,7 @@ export class ProjectState {
       project_root: this.projectRoot,
       prompt: options.prompt,
       agent: options.agent,
-      name: options.name ?? null,
+      name: null,
       root: target.root,
       worktree: target.worktree,
       command: options.command ?? null,
@@ -847,7 +846,6 @@ export class ProjectState {
     prompt: string;
     workspaceId: string;
     surfaceId: number;
-    name?: string | null;
     command?: string | null;
   }): void {
     const registry = this.registry;
@@ -863,7 +861,7 @@ export class ProjectState {
       project_root: this.projectRoot,
       prompt: options.prompt,
       agent: options.agent,
-      name: options.name ?? null,
+      name: null,
       root: spawnWorktree === null,
       worktree: spawnWorktree,
       command: options.command ?? null,
@@ -1058,7 +1056,6 @@ export class ProjectState {
         this.createAgent({
           agent: result.variant.id,
           prompt: result.prompt ?? '',
-          name: result.name,
           isWorktree: createsWorktree(result.variant),
           selection,
         });
@@ -1067,7 +1064,6 @@ export class ProjectState {
         this.createAgent({
           agent: result.def.agent_type,
           prompt: result.prompt ?? result.def.inline_prompt ?? '',
-          name: result.name,
           selection,
           command: result.def.command ?? null,
         });

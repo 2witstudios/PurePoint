@@ -165,13 +165,13 @@ struct PaneCellView: View {
     ) {
         guard let project = appState.projectState(forWorkspace: workspaceId, registry: registry) else { return }
         switch result {
-        case .spawnBuiltIn(let variant, let prompt, let name):
+        case .spawnBuiltIn(let variant, let prompt):
             project.spawnAgentForSurface(
-                agent: variant.id, prompt: prompt ?? "", workspaceId: workspaceId, surfaceId: surfaceId, name: name)
-        case .spawnAgentDef(let def, let prompt, let name):
+                agent: variant.id, prompt: prompt ?? "", workspaceId: workspaceId, surfaceId: surfaceId)
+        case .spawnAgentDef(let def, let prompt):
             project.spawnAgentForSurface(
                 agent: def.agentType, prompt: prompt ?? def.inlinePrompt ?? "",
-                workspaceId: workspaceId, surfaceId: surfaceId, name: name, command: def.command)
+                workspaceId: workspaceId, surfaceId: surfaceId, command: def.command)
         case .runSwarm, .createWorktree, .addProject:
             break
         case .openFilePane(let path):
@@ -314,9 +314,7 @@ private struct EmptyTabView: View {
     private func showPalette(
         items: [CommandPaletteItem], window: NSWindow?, state: AppState, reg: WorkspaceRegistry, wsId: String, sid: Int
     ) {
-        CommandPalettePanel.show(
-            relativeTo: window, items: items, usePointGuardNames: settingsState.usePointGuardNames
-        ) { result in
+        CommandPalettePanel.show(relativeTo: window, items: items) { result in
             PaneCellView.fillSurface(result, workspaceId: wsId, surfaceId: sid, appState: state, registry: reg)
         }
     }

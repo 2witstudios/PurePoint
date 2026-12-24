@@ -10,10 +10,9 @@
 // - hotkeys → `useKeyBindingStore` (state/keyBindingStore.ts), edited by the Hotkeys pane;
 // - agent notifications → the `PP_signal_<kind>Notifications` keys that
 //   services/agentSignalNotifications.ts reads on every alert, so a change applies to the next one.
-// The rest (restore projects, launch at login, agent auto-naming, palette order, grid gap) live in
-// this store under the Mac's `PP_` keys. The command palette reads `usePointGuardNames` and
-// `commandPaletteOrder` from here (`PP_usePointGuardNames`, `PP_commandPaletteOrder`, the keys
-// state/commandPalettePreferences.ts uses too).
+// The rest (restore projects, launch at login, palette order, grid gap) live in this store under
+// the Mac's `PP_` keys. The command palette reads `commandPaletteOrder` from here
+// (`PP_commandPaletteOrder`, the key state/commandPalettePreferences.ts uses too).
 //
 // Differences from Swift:
 // - The Mac stores `restoreProjectsOnLaunch`, `launchAtLogin` and `gridGap` without anything
@@ -27,10 +26,7 @@ import { signalNotificationsEnabled } from '../services/agentSignalNotifications
 import { type ThemePreference, useThemeStore } from '../theme/themeStore.ts';
 import { terminalFontStore } from '../views/terminal/terminalFontStore.ts';
 import { browserStorage } from './storage.ts';
-import {
-  COMMAND_PALETTE_ORDER_KEY,
-  USE_POINT_GUARD_NAMES_KEY,
-} from './commandPalettePreferences.ts';
+import { COMMAND_PALETTE_ORDER_KEY } from './commandPalettePreferences.ts';
 
 /** Swift `AppAppearance`, in its `allCases` order. */
 export const APP_APPEARANCES: readonly { value: ThemePreference; label: string }[] = [
@@ -64,7 +60,6 @@ export const GRID_GAP_SLIDER = { min: 0, max: 8 } as const;
 export interface SettingsFields {
   readonly restoreProjectsOnLaunch: boolean;
   readonly launchAtLogin: boolean;
-  readonly usePointGuardNames: boolean;
   readonly commandPaletteOrder: readonly string[];
   readonly signalNotifications: Readonly<Record<SignalKind, boolean>>;
   readonly gridGap: number;
@@ -73,7 +68,6 @@ export interface SettingsFields {
 export interface SettingsActions {
   setRestoreProjectsOnLaunch: (value: boolean) => void;
   setLaunchAtLogin: (value: boolean) => void;
-  setUsePointGuardNames: (value: boolean) => void;
   setCommandPaletteOrder: (order: readonly string[]) => void;
   /** Swap visible neighbours while retaining preferences for entries unavailable here. */
   moveCommandPaletteItem: (
@@ -136,7 +130,6 @@ export function loadSettings(storage: PreferenceStorage | null): SettingsFields 
   return {
     restoreProjectsOnLaunch: readBool(storage, RESTORE_PROJECTS_KEY, true),
     launchAtLogin: readBool(storage, LAUNCH_AT_LOGIN_KEY, false),
-    usePointGuardNames: readBool(storage, USE_POINT_GUARD_NAMES_KEY, true),
     commandPaletteOrder: readOrder(read(storage, COMMAND_PALETTE_ORDER_KEY)),
     signalNotifications: Object.fromEntries(
       SIGNAL_KINDS.map((kind) => [kind, signalNotificationsEnabled(storage, kind)]),
@@ -174,10 +167,6 @@ export function createSettingsStore(options: SettingsStoreOptions = {}) {
     setLaunchAtLogin(value) {
       write(storage, LAUNCH_AT_LOGIN_KEY, String(value));
       set({ launchAtLogin: value });
-    },
-    setUsePointGuardNames(value) {
-      write(storage, USE_POINT_GUARD_NAMES_KEY, String(value));
-      set({ usePointGuardNames: value });
     },
     setCommandPaletteOrder(order) {
       const next = [...order];

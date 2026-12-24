@@ -1,13 +1,6 @@
 // Item properties of Models/CommandPaletteItem.swift (WIN-6.6) not covered by the Swift suites.
 import { describe, expect, it } from 'vitest';
-import {
-  CHILD_WORKTREE,
-  CLAUDE,
-  TERMINAL,
-  WORKTREE,
-  addedAgentVariant,
-  allVariants,
-} from './agentVariant';
+import { CHILD_WORKTREE, CLAUDE, WORKTREE, addedAgentVariant, allVariants } from './agentVariant';
 import {
   FILES_ITEM,
   agentDefItem,
@@ -15,7 +8,6 @@ import {
   categoryLabel,
   displayName,
   fileItem,
-  isIndividualLaunch,
   isQueryOnly,
   itemIcon,
   itemId,
@@ -80,17 +72,14 @@ describe('CommandPaletteItem', () => {
     );
   });
 
-  it('worktree shows only the name field and is not an individual launch', () => {
+  it('worktree shows only the name field', () => {
     const worktree = builtInItem(WORKTREE);
     expect([showsNameField(worktree), showsPromptField(worktree)]).toEqual([true, false]);
-    expect(isIndividualLaunch(worktree)).toBe(false);
-    expect(isIndividualLaunch(builtInItem(TERMINAL))).toBe(true);
   });
 
   it('a child worktree takes a name the same way', () => {
     const child = builtInItem(CHILD_WORKTREE);
     expect([showsNameField(child), showsPromptField(child)]).toEqual([true, false]);
-    expect(isIndividualLaunch(child)).toBe(false);
     expect([skipsPromptPhase(child), categoryLabel(child)]).toEqual([false, null]);
   });
 

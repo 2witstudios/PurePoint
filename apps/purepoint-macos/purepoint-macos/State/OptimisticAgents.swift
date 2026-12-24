@@ -35,10 +35,12 @@ nonisolated struct OptimisticAgents: Equatable, Sendable {
         var isSlow = false
     }
 
-    /// What a spawn's placeholder row and tab are called until the agent arrives.
-    static func placeholderTitle(name: String?, agent: String) -> String {
-        if let name, !name.isEmpty { return name }
-        return agent.isEmpty ? "Agent" : agent
+    /// What a spawn's placeholder row and tab are called until the agent arrives: the daemon's own
+    /// placeholder name for it, so the row does not change when it does.
+    static func placeholderTitle(agent: String) -> String {
+        if agent == "terminal" { return "Terminal" }
+        if agent.isEmpty { return "New Agent" }
+        return "New \(KnownAgent.all[agent]?.name ?? agent)"
     }
 
     /// How long an unanswered spawn waits before its placeholder says it is still starting.

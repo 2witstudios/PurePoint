@@ -29,13 +29,11 @@ export type CommandPaletteResult =
       readonly kind: 'spawnBuiltIn';
       readonly variant: AgentVariant;
       readonly prompt: string | null;
-      readonly name: string | null;
     }
   | {
       readonly kind: 'spawnAgentDef';
       readonly def: AgentDefInfo;
       readonly prompt: string | null;
-      readonly name: string | null;
     }
   | { readonly kind: 'runSwarm'; readonly def: SwarmDefInfo }
   /**
@@ -234,17 +232,6 @@ export function skipsPromptPhase(item: CommandPaletteItem): boolean {
       return item.def.inline_prompt !== null;
     default:
       return true;
-  }
-}
-
-export function isIndividualLaunch(item: CommandPaletteItem): boolean {
-  switch (item.kind) {
-    case 'builtIn':
-      return !createsWorktree(item.variant);
-    case 'agentDef':
-      return true;
-    default:
-      return false;
   }
 }
 

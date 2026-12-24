@@ -71,6 +71,18 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Changed
+
+- **Starting an agent never asks for a name**, on the Mac, iPad and Windows. Choose an agent, type a prompt or leave it empty, and press Enter. New worktrees still ask for theirs.
+
+### Removed
+
+- The **Name agents automatically** setting. The app deletes its saved value at the next start.
+
+### Fixed
+
+- On the Mac, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
+
 ## [0.18.6] — 2026-12-23
 
 ### Changed

@@ -1100,9 +1100,9 @@ final class AppState {
         switch model.kind {
         case .worktree(let name):
             checkout.createWorktree(name: name, fetch: fetch)
-        case .agent(let agent, let prompt, let name, let command):
+        case .agent(let agent, let prompt, let command):
             checkout.createAgent(
-                agent: agent, prompt: prompt, name: name, isWorktree: true, selection: nil, command: command,
+                agent: agent, prompt: prompt, isWorktree: true, selection: nil, command: command,
                 fetch: fetch)
         }
     }

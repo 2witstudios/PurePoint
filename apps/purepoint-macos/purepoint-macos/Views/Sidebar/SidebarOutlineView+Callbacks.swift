@@ -62,8 +62,7 @@ extension SidebarOutlineView {
 
                 let location = appState.spawnLocationChoice(for: project)
                 CommandPalettePanel.show(
-                    relativeTo: window, items: items, usePointGuardNames: settingsState.usePointGuardNames,
-                    location: location
+                    relativeTo: window, items: items, location: location
                 ) { result in
                     appState.handlePaletteResult(
                         result, from: project, at: location, selection: sel,

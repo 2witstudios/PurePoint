@@ -8,7 +8,6 @@ import {
   type CommandPaletteItem,
   buildItems,
   displayName,
-  isIndividualLaunch,
   itemId,
   showsNameField,
   showsPromptField,
@@ -125,11 +124,7 @@ describe('CommandPaletteOrderTests', () => {
       'Create under pu/integration',
     ]);
     for (const item of [worktree, child]) {
-      expect([showsNameField(item), showsPromptField(item), isIndividualLaunch(item)]).toEqual([
-        true,
-        false,
-        false,
-      ]);
+      expect([showsNameField(item), showsPromptField(item)]).toEqual([true, false]);
     }
     expect(names(palette).slice(-2)).toEqual(['Worktree', 'Child Worktree']);
     const terminal = palette.find((item) => displayName(item) === 'Terminal');

@@ -340,16 +340,17 @@ private func pending(_ token: SpawnPlacement = tab, title: String = "claude") ->
 
 @Suite struct OptimisticPlaceholderTitleTests {
 
-    @Test func givenANameThePlaceholderIsCalledByIt() {
-        #expect(OptimisticAgents.placeholderTitle(name: "reviewer", agent: "claude") == "reviewer")
+    @Test func givenAnAgentThePlaceholderIsANewOneOfItsKind() {
+        #expect(OptimisticAgents.placeholderTitle(agent: "claude") == "New Claude")
+        #expect(OptimisticAgents.placeholderTitle(agent: "opencode") == "New OpenCode")
+        #expect(OptimisticAgents.placeholderTitle(agent: "my-agent") == "New my-agent")
     }
 
-    @Test func givenNoNameThePlaceholderIsCalledByTheAgentType() {
-        #expect(OptimisticAgents.placeholderTitle(name: nil, agent: "codex") == "codex")
-        #expect(OptimisticAgents.placeholderTitle(name: "", agent: "codex") == "codex")
+    @Test func givenATerminalThePlaceholderIsTerminal() {
+        #expect(OptimisticAgents.placeholderTitle(agent: "terminal") == "Terminal")
     }
 
-    @Test func givenNeitherThePlaceholderIsCalledAgent() {
-        #expect(OptimisticAgents.placeholderTitle(name: nil, agent: "") == "Agent")
+    @Test func givenNoAgentTypeThePlaceholderIsNewAgent() {
+        #expect(OptimisticAgents.placeholderTitle(agent: "") == "New Agent")
     }
 }

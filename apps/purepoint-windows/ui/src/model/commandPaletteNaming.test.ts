@@ -17,20 +17,6 @@ import {
 } from './commandPalette';
 import { agentDef, swarmDef } from './commandPaletteFixtures';
 import { CommandPaletteFlow } from './commandPaletteFlow';
-import {
-  CommandPalettePreferences,
-  type PreferenceStorage,
-} from '../state/commandPalettePreferences';
-
-function memoryStorage(): PreferenceStorage {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => {
-      values.set(key, value);
-    },
-  };
-}
 
 function flow(): { vc: CommandPaletteFlow; results: CommandPaletteResult[] } {
   const vc = new CommandPaletteFlow();
@@ -42,44 +28,21 @@ function flow(): { vc: CommandPaletteFlow; results: CommandPaletteResult[] } {
 }
 
 describe('CommandPaletteNamingTests', () => {
-  it('preferenceDefaultsOnAndPersistsOff', () => {
-    const defaults = memoryStorage();
-    const settings = new CommandPalettePreferences(defaults);
-    expect(settings.usePointGuardNames).toBe(true);
-    settings.usePointGuardNames = false;
-    expect(new CommandPalettePreferences(defaults).usePointGuardNames).toBe(false);
-    settings.usePointGuardNames = true;
-    expect(new CommandPalettePreferences(defaults).usePointGuardNames).toBe(true);
-  });
-
-  it('individualLaunchesRequireNameBeforePromptAndPreserveDrafts', () => {
+  it('individualLaunchesGoStraightToThePromptAndPreserveDrafts', () => {
     const items: CommandPaletteItem[] = [
       ...allVariants().map(builtInItem),
       agentDefItem(agentDef('custom', { command: 'my-command' })),
     ];
     for (const item of items) {
       const { vc, results } = flow();
-      vc.usePointGuardNames = false;
       vc.selectItem(item);
-      expect(vc.isNameFieldVisible).toBe(true);
-      expect(vc.isPromptFieldVisible).toBe(false);
-      vc.name = ' \n ';
-      vc.enterName();
-      expect(results).toEqual([]);
-      expect(vc.isNameFieldVisible).toBe(true);
-      vc.name = '  Fix Auth  ';
-      vc.enterName();
       expect(vc.isNameFieldVisible).toBe(false);
       expect(vc.isPromptFieldVisible).toBe(true);
       vc.prompt = 'Investigate login';
       vc.handleEscape();
-      expect(vc.isNameFieldVisible).toBe(true);
-      expect(vc.name).toBe('Fix Auth');
-      vc.handleEscape();
+      expect(vc.phase.kind).toBe('selection');
       expect(results).toEqual([]);
       vc.selectItem(item);
-      expect(vc.name).toBe('Fix Auth');
-      vc.enterName();
       expect(vc.prompt).toBe('Investigate login');
       vc.submitPrompt();
       expect(results).toHaveLength(1);
@@ -88,26 +51,17 @@ describe('CommandPaletteNamingTests', () => {
         throw new Error('Expected individual launch');
       }
       expect(result.prompt).toBe('Investigate login');
-      expect(result.name).toBe('Fix Auth');
     }
   });
 
-  it('inlinePromptRequiresNameAndThenLaunchesWithoutPromptStep', () => {
+  it('inlinePromptLaunchesAtOnce', () => {
     const { vc, results } = flow();
-    vc.usePointGuardNames = false;
-    vc.selectItem(agentDefItem(agentDef('review', { inline_prompt: 'Review changes' })));
-    expect(results).toEqual([]);
-    vc.name = 'Review Auth';
-    vc.enterName();
-    expect(vc.isPromptFieldVisible).toBe(false);
-    const result = results[0];
-    if (result?.kind !== 'spawnAgentDef') throw new Error('Expected custom agent launch');
-    expect(result.def.inline_prompt).toBe('Review changes');
-    expect(result.prompt).toBeNull();
-    expect(result.name).toBe('Review Auth');
+    const def = agentDef('review', { inline_prompt: 'Review changes' });
+    vc.selectItem(agentDefItem(def));
+    expect(results).toEqual([{ kind: 'spawnAgentDef', def, prompt: null }]);
   });
 
-  it('automaticNamingAndNonAgentActionsKeepExistingFlow', () => {
+  it('anEmptyPromptLaunchesAndAWorktreeAsksForItsName', () => {
     const { vc, results } = flow();
     let dismissals = 0;
     vc.onDismiss = () => {
@@ -118,9 +72,8 @@ describe('CommandPaletteNamingTests', () => {
     vc.submitPrompt();
     const first = results[0];
     if (first?.kind !== 'spawnBuiltIn') throw new Error('Expected built-in launch');
-    expect(first.name).toBeNull();
+    expect(first.prompt).toBeNull();
     results.length = 0;
-    vc.usePointGuardNames = false;
     vc.selectItem(builtInItem(WORKTREE));
     expect(vc.isNameFieldVisible).toBe(true);
     expect(vc.isPromptFieldVisible).toBe(false);
