@@ -48,11 +48,11 @@ nonisolated enum AgentSignalRouting {
 
 nonisolated enum AgentSignalPresence {
     static func isVisible(
-        appActive: Bool, keyWindow: Bool, settingsVisible: Bool,
+        appActive: Bool, keyWindow: Bool, covered: Bool,
         selectedWorkspaceID: String?, activeWorkspaceID: String?, focusedAgentID: String?,
         activeProjectID: String?, destination: AgentSignalDestination
     ) -> Bool {
-        appActive && keyWindow && !settingsVisible && selectedWorkspaceID != nil
+        appActive && keyWindow && !covered && selectedWorkspaceID != nil
             && selectedWorkspaceID == activeWorkspaceID && focusedAgentID == destination.agentID
             && activeProjectID == destination.projectID
     }

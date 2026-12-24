@@ -9,6 +9,10 @@ struct SettingsAgentsView: View {
     var body: some View {
         let state = appState.agentConfigState
         VStack(alignment: .leading, spacing: 16) {
+            #if os(iOS)
+            LibraryMachineBar()
+            #endif
+            libraryCard
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {
                     Toggle("Agent status tracking", isOn: Binding(
@@ -91,6 +95,28 @@ struct SettingsAgentsView: View {
         // Reloads when the library machine changes (IPAD-012).
         .task(id: appState.libraryScopeId) { await state.loadGlobalSettings() }
         #endif
+    }
+}
+
+extension SettingsAgentsView {
+    /// What moved out of Settings, and the way there.
+    private var libraryCard: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Skills, prompts, agents, swarms and triggers").font(.system(size: 13, weight: .medium))
+                Text("They have a page of their own").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            Button("Open") { appState.openLibrary() }
+                .buttonStyle(SettingsButtonStyle())
+                .accessibilityLabel("Open \(LibraryPageView.title)")
+                .accessibilityIdentifier("settings-open-library")
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(Color(nsColor: Theme.cardBackground), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.09)) }
     }
 }
 

@@ -13,6 +13,8 @@ extension SidebarOutlineView {
             // Selection and what it activates change together: one ContentView body pass.
             selection.wrappedValue = newSelection
             appState.applySidebarSelection(newSelection)
+            // Also for the row already selected: it is what the page covers.
+            if newSelection != nil { appState.closeLibrary() }
         }
 
         #if os(macOS)

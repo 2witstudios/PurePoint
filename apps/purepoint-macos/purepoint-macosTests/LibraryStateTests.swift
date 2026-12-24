@@ -1,0 +1,286 @@
+import Foundation
+import Testing
+@testable import PurePoint
+
+/// The Agents & skills page's items and unsaved edits, saved to a daemon in memory.
+@MainActor
+struct LibraryStateTests {
+    private let daemon = LibraryDaemon()
+    private let roots = ["/p/app"]
+
+    private func library() -> LibraryState {
+        let (hub, triggers) = (AgentsHubState(client: daemon.client), TriggerSettingsState(client: daemon.client))
+        #if os(macOS)
+            return LibraryState(hub: hub, triggers: triggers, skills: SkillsState(client: daemon.client))
+        #else
+            return LibraryState(hub: hub, triggers: triggers, hostIdentity: "test")
+        #endif
+    }
+
+    private func until(_ what: Comment, _ done: () -> Bool) async throws {
+        for _ in 0..<400 where !done() { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(done(), what)
+    }
+
+    /// Selects an item and waits for its text, which the editor reads off the main thread.
+    private func open(_ id: LibraryItemID, in library: LibraryState) async throws -> LibraryDraft {
+        library.select(id)
+        let draft = try #require(library.drafts[id])
+        if let editor = draft.editor { try await until("its text opens") { editor.currentFile != nil } }
+        return draft
+    }
+
+    private let tidy = LibraryItemID.prompt("/p/app:tidy")
+
+    // MARK: - Saving
+
+    @Test func givenEditedTextAndAFieldShouldSaveThemAsOne() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "Tidy it.", agent: "codex")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(tidy, in: library)
+        #expect(draft.editor?.currentFile?.name == "tidy.md")
+        #expect(!library.hasUnsavedEdits(tidy))
+
+        draft.editor?.updateContent(content: "Tidy {{FILE}}.")
+        guard case .prompt(var prompt) = draft.item else { return }
+        prompt.description = "Clean up"
+        draft.item = .prompt(prompt)
+        #expect(library.hasUnsavedEdits(tidy))
+        #expect(draft.variables == ["FILE"])
+
+        await draft.save()
+        #expect(draft.error == nil)
+        #expect(!draft.isDirty)
+        #expect(daemon.requests("save_template").count == 1)
+        let saved = daemon.fields("template", "tidy", root: "/p/app")
+        #expect(saved?["body"] as? String == "Tidy {{FILE}}.")
+        #expect(saved?["description"] as? String == "Clean up")
+        #expect(saved?["agent"] as? String == "codex")
+    }
+
+    @Test func givenAnAgentShouldSendBackWhatThePageDoesNotShow() async throws {
+        daemon.agent("reviewer", root: nil, ["icon": "shield", "inline_prompt": "Review it."])
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(.agent("global:reviewer"), in: library)
+        guard case .agent(var def) = draft.item else { return }
+        def.tags = ["review"]
+        draft.item = .agent(def)
+        await draft.save()
+        let sent = daemon.requests("save_agent_def").last
+        #expect(sent?["icon"] as? String == "shield")
+        #expect(sent?["inline_prompt"] as? String == "Review it.")
+        #expect(sent?["tags"] as? [String] == ["review"])
+        #expect(sent?["scope"] as? String == "global")
+    }
+
+    @Test func givenARefusedSaveShouldKeepTheEditsAndSayWhy() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "Tidy it.")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(tidy, in: library)
+        draft.editor?.updateContent(content: "Mine")
+        daemon.refuse("save_template", "the disk is full")
+        await draft.save()
+        #expect(draft.error == "Could not save tidy: the disk is full")
+        #expect(draft.isDirty && draft.editor?.currentFile?.content == "Mine")
+    }
+
+    // MARK: - A change made elsewhere
+
+    @Test func givenAnItemChangedSinceItWasOpenedASaveShouldConflictAndOverwriteOnlyWhenAsked() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "Tidy it.")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(tidy, in: library)
+        draft.editor?.updateContent(content: "Mine")
+        daemon.prompt("tidy", root: "/p/app", body: "Theirs")
+
+        await draft.save()
+        #expect(draft.editor?.saveConflict == true)
+        #expect(daemon.requests("save_template").isEmpty, "nothing is written")
+        #expect(draft.isDirty)
+
+        await draft.save(overwriting: true)
+        #expect(draft.editor?.saveConflict == false)
+        #expect(!draft.isDirty)
+        #expect(daemon.fields("template", "tidy", root: "/p/app")?["body"] as? String == "Mine")
+    }
+
+    @Test func givenAConflictReloadShouldShowWhatIsSaved() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "Tidy it.")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(tidy, in: library)
+        draft.editor?.updateContent(content: "Mine")
+        daemon.prompt("tidy", root: "/p/app", body: "Theirs", description: "Newer")
+        await draft.save()
+        draft.editor?.reloadFile()
+        try await until("the saved text shows") { draft.editor?.currentFile?.content == "Theirs" }
+        #expect(!draft.isDirty)
+        #expect(draft.item == draft.saved)
+        guard case .prompt(let prompt) = draft.saved else { return }
+        #expect(prompt.description == "Newer")
+    }
+
+    @Test func givenASwarmChangedSinceShouldConflictOnItsFields() async throws {
+        daemon.swarm("team", root: "/p/app")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(.swarm("/p/app:team"), in: library)
+        #expect(draft.editor == nil, "a swarm has no text")
+        guard case .swarm(var def) = draft.item else { return }
+        def.worktreeCount = 5
+        draft.item = .swarm(def)
+        daemon.swarm("team", root: "/p/app", roster: [["agent_def": "a", "role": "", "quantity": 1]])
+        await draft.save()
+        #expect(draft.hasConflict)
+        #expect(daemon.requests("save_swarm_def").isEmpty)
+        await draft.reload()
+        #expect(!draft.hasConflict && !draft.isDirty)
+        guard case .swarm(let now) = draft.item else { return }
+        #expect(now.roster.map(\.agentDef) == ["a"])
+    }
+
+    // MARK: - Unsaved edits
+
+    @Test func givenUnsavedEditsShouldKeepThemThroughAnotherItemAndAReload() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "Tidy it.")
+        daemon.prompt("other", root: nil, body: "Other")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(tidy, in: library)
+        draft.editor?.updateContent(content: "Mine")
+        _ = try await open(.prompt("global:other"), in: library)
+        await library.load(projectRoots: roots)
+        #expect(library.hasUnsavedEdits(tidy))
+        library.select(tidy)
+        #expect(library.drafts[tidy] === draft)
+        #expect(draft.editor?.currentFile?.content == "Mine")
+        #expect(library.drafts.count == 1, "one without edits isn't kept")
+    }
+
+    @Test func givenNoEditsAReloadShouldShowWhatChangedElsewhere() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "Tidy it.")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(tidy, in: library)
+        daemon.prompt("tidy", root: "/p/app", body: "Theirs")
+        await library.load(projectRoots: roots)
+        #expect(draft.editor?.currentFile?.content == "Theirs")
+        #expect(!draft.isDirty)
+    }
+
+    @Test func givenADeletedItemShouldDropItsEditsAndSelectAnother() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "Tidy it.")
+        daemon.prompt("other", root: nil, body: "Other")
+        let library = library()
+        await library.load(projectRoots: roots)
+        try await open(tidy, in: library).editor?.updateContent(content: "Mine")
+        try await library.delete(tidy, projectRoots: roots)
+        #expect(library.drafts[tidy] == nil)
+        #expect(library.selection == .prompt("global:other"))
+        #expect(daemon.fields("template", "tidy", root: "/p/app") == nil)
+    }
+
+    @Test func givenAProjectThatCannotBeReadShouldKeepItsItemsAndTheirEdits() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "Tidy it.")
+        let library = library()
+        await library.load(projectRoots: roots)
+        try await open(tidy, in: library).editor?.updateContent(content: "Mine")
+        daemon.refuse("list_templates", "not now")
+        await library.load(projectRoots: roots)
+        #expect(library.section(.prompts).error == "not now")
+        #expect(library.section(.agents).error == nil, "each section fails on its own")
+        #expect(library.hasUnsavedEdits(tidy))
+    }
+
+    // MARK: - An agent's prompt
+
+    @Test func givenASavedPromptShouldShowItReadOnlyInPlaceOfTheAgentsOwn() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "The project's")
+        daemon.prompt("tidy", root: nil, body: "Every project's")
+        daemon.agent("cleaner", root: "/p/app", ["template": "tidy", "inline_prompt": "Old text"])
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(.agent("/p/app:cleaner"), in: library)
+        #expect(!draft.editsText)
+        draft.showSavedPrompt()
+        let editor = try #require(draft.savedPromptEditor)
+        try await until("the saved prompt opens") { editor.currentFile != nil }
+        #expect(editor.currentFile?.content == "The project's")
+        #expect(editor.currentFile?.isReadOnly == true)
+        guard case .agent(var def) = draft.item else { return }
+        #expect(library.prompts(for: def).map(\.id) == ["/p/app:tidy"], "a project's hides one of every project")
+
+        // Back to its own text, which was kept all along.
+        def.template = nil
+        draft.item = .agent(def)
+        #expect(draft.editsText)
+        #expect(draft.editor?.currentFile?.content == "Old text")
+        await draft.save()
+        let sent = daemon.requests("save_agent_def").last
+        #expect(sent?["template"] == nil)
+        #expect(sent?["inline_prompt"] as? String == "Old text")
+    }
+
+    // MARK: - New, duplicate, reveal
+
+    @Test func givenANewItemOfEachKindShouldSaveItAndOpenIt() async throws {
+        let library = library()
+        await library.load(projectRoots: roots)
+        for (kind, id) in [
+            (LibraryKind.prompts, LibraryItemID.prompt("/p/app:one")), (.agents, .agent("/p/app:one")),
+            (.swarms, .swarm("/p/app:one")), (.presets, .preset("/p/app:one")),
+        ] {
+            let item = try #require(LibraryState.new(kind, name: "one", reach: .init(root: "/p/app")))
+            try await library.create(item, projectRoots: roots)
+            #expect(library.selection?.kind == kind)
+            #expect(library.selection == item.id, "\(id)")
+            #expect(library.isTaken("one", kind: kind, reach: .init(root: "/p/app")))
+            #expect(!library.isTaken("one", kind: kind, reach: .init(root: "/p/app", isGlobal: true)))
+        }
+        #expect((daemon.requests("save_trigger_preset").last?["triggers"] as? [Any])?.count == 1)
+    }
+
+    @Test func givenADuplicateShouldCopyWhatIsSavedForWhoeverItIsFor() async throws {
+        daemon.agent("reviewer", root: "/p/app", ["icon": "shield", "inline_prompt": "Review it."])
+        let library = library()
+        await library.load(projectRoots: roots)
+        let id = LibraryItemID.agent("/p/app:reviewer")
+        try await open(id, in: library).editor?.updateContent(content: "Not saved")
+        try await library.duplicate(
+            id, name: "reviewer-copy", reach: .init(root: "/p/app", isGlobal: true), projectRoots: roots)
+        #expect(library.selection == .agent("global:reviewer-copy"))
+        let copy = daemon.fields("agent_def", "reviewer-copy", root: nil)
+        #expect(copy?["inline_prompt"] as? String == "Review it.")
+        #expect(copy?["icon"] as? String == "shield")
+        #expect(library.hasUnsavedEdits(id), "the original keeps its edits")
+    }
+
+    @Test func aDuplicatesNameShouldBeFree() {
+        #expect(LibraryState.duplicateName(for: "pu", isTaken: ["pu"].contains) == "pu-copy")
+        #expect(LibraryState.duplicateName(for: "pu", isTaken: ["pu-copy", "pu-copy-2"].contains) == "pu-copy-3")
+    }
+
+    @Test func givenASectionAskedForBeforeItLoadsShouldOpenItsFirstItem() async throws {
+        daemon.prompt("tidy", root: nil, body: "")
+        daemon.put("trigger_preset", "on-idle", root: nil, ["description": "", "triggers": [Any]()])
+        let library = library()
+        library.reveal(.presets)
+        await library.load(projectRoots: roots)
+        #expect(library.selection?.kind == .presets)
+        #expect(library.revealing == .presets, "until the list has scrolled there")
+    }
+
+    @Test func givenAnInvalidPresetShouldSaySoInTheList() async {
+        daemon.put(
+            "trigger_preset", "broken", root: nil, ["description": "", "triggers": [Any](), "error": "bad event"])
+        let library = library()
+        await library.load(projectRoots: roots)
+        let row = library.section(.presets).rows.first
+        #expect(row?.isInvalid == true)
+        #expect(row?.note == "Global")
+    }
+}

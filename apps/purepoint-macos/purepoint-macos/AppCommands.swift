@@ -130,7 +130,7 @@ struct AppCommands: Commands {
             )
             #if os(iOS)
             // On the Mac it also closes another window in front, which needs no workspace.
-            .disabled(!appState.showSettings && shownWorkspace == nil)
+            .disabled(!appState.isWorkspaceCovered && shownWorkspace == nil)
             #endif
         }
 
@@ -330,9 +330,9 @@ struct AppCommands: Commands {
         #endif
     }
 
-    /// The workspace in front: none while Settings is over it, so no shortcut splits, closes or moves
-    /// what is behind the dialog.
-    private var shownWorkspace: Workspace? { appState.showSettings ? nil : registry.activeWorkspace }
+    /// The workspace in front: none while Settings or the Agents & skills page covers it, so no
+    /// shortcut splits, closes or moves what is behind them.
+    private var shownWorkspace: Workspace? { appState.isWorkspaceCovered ? nil : registry.activeWorkspace }
 
     // MARK: - Split Helpers
 

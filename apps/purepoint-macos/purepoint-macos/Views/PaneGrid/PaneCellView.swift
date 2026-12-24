@@ -169,9 +169,13 @@ struct PaneCellView: View {
             project.spawnAgentForSurface(
                 agent: variant.id, prompt: prompt ?? "", workspaceId: workspaceId, surfaceId: surfaceId)
         case .spawnAgentDef(let def, let prompt):
-            project.spawnAgentForSurface(
-                agent: def.agentType, prompt: prompt ?? def.inlinePrompt ?? "",
-                workspaceId: workspaceId, surfaceId: surfaceId, command: def.command)
+            appState.agentsHubState.launch(
+                def, typed: prompt, root: project.projectRoot, failed: { appState.showError($0) }
+            ) {
+                project.spawnAgentForSurface(
+                    agent: $0.agent, prompt: $0.prompt, workspaceId: workspaceId, surfaceId: surfaceId,
+                    command: $0.command)
+            }
         case .runSwarm, .createWorktree, .addProject:
             break
         case .openFilePane(let path):

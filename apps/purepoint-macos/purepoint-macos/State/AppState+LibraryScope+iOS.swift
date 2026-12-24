@@ -2,8 +2,8 @@
 import Foundation
 import SwiftUI
 
-/// The library screens' daemon on iPad (IPAD-012). On the Mac, Settings › Agents
-/// talks to the local daemon. The iPad has none, so they talk to the daemon
+/// The library screens' daemon on iPad (IPAD-012). On the Mac, Settings › Agents and
+/// the Agents & skills page talk to the local daemon. The iPad has none, so they talk to the daemon
 /// of the machine that owns the current selection, or, with no machine project selected, to
 /// the machine the user picked (the first running machine until they pick one). The state
 /// types are the Mac's, one set per machine, built on that machine's endpoint.
@@ -31,6 +31,8 @@ extension AppState {
     var agentsHubState: AgentsHubState { libraryStates.hub }
     var agentConfigState: AgentConfigState { libraryStates.agentConfig }
     var triggerSettingsState: TriggerSettingsState { libraryStates.triggers }
+    /// What the Agents & skills page shows of that machine: each keeps its own item and unsaved edits.
+    var libraryState: LibraryState { libraryStates.library }
 
     private var libraryStates: LibraryStates {
         guard let machine = libraryMachine else { return noMachineLibraryStates }
@@ -47,6 +49,7 @@ final class LibraryStates {
     let hub: AgentsHubState
     let agentConfig: AgentConfigState
     let triggers: TriggerSettingsState
+    let library: LibraryState
 
     /// `endpoint` nil: no machine is registered, and every request reports no daemon.
     init(endpoint: DaemonEndpoint?) {
@@ -54,6 +57,9 @@ final class LibraryStates {
         hub = AgentsHubState(client: client)
         agentConfig = AgentConfigState(ensureDaemon: {}, sendRequest: { try await client.send($0) })
         triggers = TriggerSettingsState(client: client)
+        library = LibraryState(
+            hub: hub, triggers: triggers,
+            hostIdentity: endpoint?.machineId.map { DaemonProjectHost(client: client, machineId: $0).identity } ?? "none")
     }
 }
 
@@ -69,7 +75,7 @@ nonisolated struct NoMachineTransport: DaemonTransport {
     }
 }
 
-/// Names the library machine above Settings › Agents, with a picker
+/// Names the library machine above Settings › Agents and the Agents & skills list, with a picker
 /// when the selection names no machine (IPAD-012). The Mac's screens need neither: they only
 /// ever show the local daemon.
 struct LibraryMachineBar: View {

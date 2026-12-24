@@ -982,9 +982,10 @@ final class ProjectState: Identifiable {
                 agent: variant.id, prompt: prompt ?? "", isWorktree: variant.createsWorktree,
                 selection: selection)
         case .spawnAgentDef(let def, let prompt):
-            createAgent(
-                agent: def.agentType, prompt: prompt ?? def.inlinePrompt ?? "",
-                selection: selection, command: def.command)
+            hub.launch(def, typed: prompt, root: projectRoot, failed: { [weak self] in self?.appState?.showError($0) }) {
+                [weak self] in
+                self?.createAgent(agent: $0.agent, prompt: $0.prompt, selection: selection, command: $0.command)
+            }
         case .runSwarm(let def):
             let root = projectRoot
             if isRemote {
@@ -994,7 +995,11 @@ final class ProjectState: Identifiable {
                     self.sendDaemonCommand(.runSwarm(projectRoot: root, swarmName: def.name, vars: [:], baseCommit: pinned))
                 }
             } else {
-                Task { await hub.runSwarm(projectRoot: root, name: def.name) }
+                Task {
+                    do { try await hub.runSwarm(projectRoot: root, name: def.name) } catch {
+                        appState?.showError("Could not run \(def.name): \(error.localizedDescription)")
+                    }
+                }
             }
         case .createWorktree(let name, let nested):
             // Only Child Worktree creates under the selection. Worktree creates at the project

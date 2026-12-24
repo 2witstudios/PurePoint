@@ -127,12 +127,16 @@ struct AgentChatHeaderBar: View {
         if let actions, let triggers = actions.triggers {
             AgentChatTriggersPanel(
                 triggers: triggers, canAct: canAct, listSavedPrompts: actions.listSavedPrompts,
-                openCommitChecks: actions.openCommitChecks.map { open in
-                    {
-                        (showsTriggers, showsTriggersFromMenu) = (false, false)
-                        open()
-                    }
-                }, isSheet: isCompact)
+                openCommitChecks: actions.openCommitChecks.map(closingTriggers),
+                managePresets: actions.managePresets.map(closingTriggers), isSheet: isCompact)
+        }
+    }
+
+    /// What opens elsewhere in the app closes the panel first.
+    private func closingTriggers(_ open: @escaping () -> Void) -> () -> Void {
+        {
+            (showsTriggers, showsTriggersFromMenu) = (false, false)
+            open()
         }
     }
 

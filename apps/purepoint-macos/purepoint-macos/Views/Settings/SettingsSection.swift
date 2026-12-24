@@ -4,8 +4,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case general
     /// Every machine, phone and tablet: listing, adding and access.
     case devices
-    /// Agent settings, and the skills, prompts, agents, swarms and triggers they use.
     case agents
+    /// What must pass before Git commits or pushes, per project.
+    case commitChecks
     case hotkeys
     case display
     // About holds the Sparkle update check, which the iPad does not have (REQ-IPAD-040).
@@ -20,6 +21,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: "General"
         case .devices: "Machines & devices"
         case .agents: "Agents"
+        case .commitChecks: "Commit checks"
         case .hotkeys: "Hotkeys"
         case .display: "Display"
         #if os(macOS)
@@ -33,6 +35,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: "gear"
         case .devices: "laptopcomputer.and.iphone"
         case .agents: "cpu"
+        case .commitChecks: "checkmark.shield"
         case .hotkeys: "keyboard"
         case .display: "paintbrush"
         #if os(macOS)

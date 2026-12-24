@@ -119,22 +119,10 @@ struct AgentsHubModelsTests {
         #expect(swarm.scope == "local")
     }
 
-    // MARK: - PromptScopeChoice
+    // MARK: - Variables
 
-    @Test func testPromptScopeChoiceWireValues() {
-        #expect(PromptScopeChoice.global.wireValue == "global")
-        #expect(PromptScopeChoice.project.wireValue == "local")
-    }
-
-    @Test func testPromptScopeChoiceTitles() {
-        #expect(PromptScopeChoice.global.title == "Global")
-        #expect(PromptScopeChoice.project.title == "Project")
-    }
-
-    // MARK: - AgentPromptSourceMode
-
-    @Test func testAgentPromptSourceModeTitles() {
-        #expect(AgentPromptSourceMode.library.title == "From Prompts")
-        #expect(AgentPromptSourceMode.inline.title == "Inline")
+    @Test func testVariablesAreEachNameOnceInOrder() {
+        #expect(SavedPrompt.variables(in: "Fix {{BUG}} on {{BRANCH}}, then {{BUG}}.") == ["BUG", "BRANCH"])
+        #expect(SavedPrompt.variables(in: "Nothing to fill in").isEmpty)
     }
 }

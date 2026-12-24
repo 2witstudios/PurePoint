@@ -80,7 +80,7 @@ final class purepoint_macosUITests: XCTestCase {
         let welcome = app.staticTexts["agent-chat-welcome-title"]
         XCTAssertTrue(welcome.waitForExistence(timeout: 12))
         let close = openSettings(app)
-        for section in ["general", "devices", "agents", "hotkeys", "display", "about"] {
+        for section in ["general", "devices", "agents", "commitChecks", "hotkeys", "display", "about"] {
             let row = app.buttons["settings-section-\(section)"]
             XCTAssertTrue(row.exists, section)
             row.click()
@@ -96,6 +96,46 @@ final class purepoint_macosUITests: XCTestCase {
             XCTAssertTrue(close.waitForNonExistence(timeout: 5), way.name)
             XCTAssertTrue(welcome.waitForExistence(timeout: 5), "\(way.name) leaves the workspace as it was")
         }
+    }
+
+    /// The Agents & skills page takes the workspace's place until its icon or Close Tab closes it, and
+    /// never a tab behind it. Escape leaves it, and Settings opens over it.
+    @MainActor
+    func testTheAgentsAndSkillsPageCoversTheWorkspaceAndGivesItBack() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["PP_CHAT_CHROME_FIXTURE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+
+        let welcome = app.staticTexts["agent-chat-welcome-title"]
+        XCTAssertTrue(welcome.waitForExistence(timeout: 12))
+        let tabs = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "pane-tab-"))
+        let before = tabs.count
+        let icon = app.buttons["sidebar-library"]
+        let find = app.textFields["library-find"]
+
+        icon.click()
+        XCTAssertTrue(find.waitForExistence(timeout: 5))
+        XCTAssertTrue(welcome.waitForNonExistence(timeout: 5), "the workspace is out of reach behind it")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(find.exists, "Escape leaves the page")
+        icon.click()
+        XCTAssertTrue(find.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(welcome.waitForExistence(timeout: 5))
+
+        // Settings has the other way in, and opens over the page.
+        _ = openSettings(app)
+        app.buttons["settings-section-agents"].click()
+        app.buttons["settings-open-library"].click()
+        XCTAssertTrue(find.waitForExistence(timeout: 5))
+        let close = openSettings(app)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(find.exists, "Command-W closed Settings, which was in front")
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(find.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(welcome.waitForExistence(timeout: 5))
+        XCTAssertEqual(tabs.count, before, "no tab behind the page closed")
     }
 
     /// Command-W closes the window in front: About first, and only then a tab of the main window.

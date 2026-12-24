@@ -1,170 +1,154 @@
 import Foundation
 import Observation
 
+/// The saved prompts, agents and swarms of the open projects, on one daemon: what the Agents & skills
+/// page lists and the palettes offer. Each list loads and fails on its own.
 @Observable
 @MainActor
 final class AgentsHubState {
+    enum List: CaseIterable, Hashable { case prompts, agents, swarms }
+
     var prompts: [SavedPrompt] = []
     var agents: [AgentDefinition] = []
     var swarms: [SwarmDefinition] = []
 
-    var selectedPromptId: String?
-    var selectedAgentId: String?
-    var selectedSwarmId: String?
-
-    var showingCreatePrompt = false
-    var showingCreateAgent = false
-    var showingCreateSwarm = false
-
-    var isLoading = false
-    var error: String?
-
-    var selectedPrompt: SavedPrompt? {
-        prompts.first { $0.id == selectedPromptId }
-    }
-    var selectedAgent: AgentDefinition? {
-        agents.first { $0.id == selectedAgentId }
-    }
-    var selectedSwarm: SwarmDefinition? {
-        swarms.first { $0.id == selectedSwarmId }
-    }
+    /// Why the last load of a list failed, for a project or altogether.
+    private(set) var errors: [List: String] = [:]
+    /// The lists a load has answered for, successfully or not.
+    private(set) var loaded: Set<List> = []
 
     @ObservationIgnored private let client: DaemonClient
+    /// Counts each list's loads, so only the newest one's answer shows.
+    @ObservationIgnored private var loads: [List: Int] = [:]
 
     init(client: DaemonClient = DaemonEndpoint.local.makeClient()) {
         self.client = client
     }
 
+    // MARK: - Loading
+
     func loadAll(projectRoots: [String]) async {
-        isLoading = true
-        error = nil
         async let t: () = loadTemplates(projectRoots: projectRoots)
         async let a: () = loadAgentDefs(projectRoots: projectRoots)
         async let s: () = loadSwarmDefs(projectRoots: projectRoots)
         _ = await (t, a, s)
-        isLoading = false
     }
 
     func loadTemplates(projectRoots: [String]) async {
-        do {
-            var merged: [String: SavedPrompt] = [:]
-            for root in projectRoots {
-                let projectName = URL(fileURLWithPath: root).lastPathComponent
-                let response = try await client.send(.listTemplates(projectRoot: root))
-                if case .templateList(let templates) = response {
-                    for info in templates {
-                        var prompt = SavedPrompt(from: info)
-                        if info.source != "global" {
-                            prompt.projectRoot = root
-                            prompt.projectName = projectName
-                        }
-                        let key = prompt.id
-                        if merged[key] == nil {
-                            merged[key] = prompt
-                        }
-                    }
-                }
-            }
-            prompts = Array(merged.values).sorted { $0.name < $1.name }
-            if selectedPromptId == nil, let first = prompts.first {
-                selectedPromptId = first.id
-            }
-        } catch {
-            self.error = "Failed to load templates: \(error.localizedDescription)"
+        let found = await load(.prompts, from: projectRoots, current: prompts, root: \.root) {
+            try await self.listPrompts(root: $0)
         }
+        if let found { prompts = found.sorted { $0.name < $1.name } }
     }
 
     func loadAgentDefs(projectRoots: [String]) async {
-        do {
-            var merged: [String: AgentDefinition] = [:]
-            for root in projectRoots {
-                let projectName = URL(fileURLWithPath: root).lastPathComponent
-                let response = try await client.send(.listAgentDefs(projectRoot: root))
-                if case .agentDefList(let defs) = response {
-                    for info in defs {
-                        var def = AgentDefinition(from: info)
-                        if info.scope != "global" {
-                            def.projectRoot = root
-                            def.projectName = projectName
-                        }
-                        let key = def.id
-                        if merged[key] == nil {
-                            merged[key] = def
-                        }
-                    }
-                }
-            }
-            agents = Array(merged.values).sorted { $0.name < $1.name }
-            if selectedAgentId == nil, let first = agents.first {
-                selectedAgentId = first.id
-            }
-        } catch {
-            self.error = "Failed to load agent defs: \(error.localizedDescription)"
+        let found = await load(.agents, from: projectRoots, current: agents, root: \.root) {
+            try await self.listAgents(root: $0)
         }
+        if let found { agents = found.sorted { $0.name < $1.name } }
     }
 
     func loadSwarmDefs(projectRoots: [String]) async {
-        do {
-            var merged: [String: SwarmDefinition] = [:]
-            for root in projectRoots {
-                let projectName = URL(fileURLWithPath: root).lastPathComponent
-                let response = try await client.send(.listSwarmDefs(projectRoot: root))
-                if case .swarmDefList(let defs) = response {
-                    for info in defs {
-                        var def = SwarmDefinition(from: info)
-                        if info.scope != "global" {
-                            def.projectRoot = root
-                            def.projectName = projectName
-                        }
-                        let key = def.id
-                        if merged[key] == nil {
-                            merged[key] = def
-                        }
-                    }
-                }
+        let found = await load(.swarms, from: projectRoots, current: swarms, root: \.root) {
+            try await self.listSwarms(root: $0)
+        }
+        if let found { swarms = found.sorted { $0.name < $1.name } }
+    }
+
+    /// Every project's items, one of every project once. A project that can't be read keeps what it
+    /// listed before and doesn't hide the others. Nil when a newer load has begun.
+    private func load<Item: Identifiable>(
+        _ list: List, from roots: [String], current: [Item], root: KeyPath<Item, String?>,
+        read: (String) async throws -> [Item]
+    ) async -> [Item]? where Item.ID == String {
+        loads[list, default: 0] += 1
+        let load = loads[list]
+        var found: [Item] = []
+        var failure: String?
+        for project in roots {
+            let items: [Item]
+            do {
+                items = try await read(project)
+            } catch {
+                failure = error.localizedDescription
+                items = current.filter { $0[keyPath: root] == project }
             }
-            swarms = Array(merged.values).sorted { $0.name < $1.name }
-            if selectedSwarmId == nil, let first = swarms.first {
-                selectedSwarmId = first.id
-            }
-        } catch {
-            self.error = "Failed to load swarm defs: \(error.localizedDescription)"
+            found += items.filter { item in !found.contains { $0.id == item.id } }
+        }
+        guard load == loads[list] else { return nil }
+        if errors[list] != failure { errors[list] = failure }
+        loaded.insert(list)
+        return found
+    }
+
+    private func listPrompts(root: String) async throws -> [SavedPrompt] {
+        let response = try await client.send(.listTemplates(projectRoot: root))
+        guard case .templateList(let templates) = response else { throw Self.failure(response) }
+        return templates.map { info in
+            var prompt = SavedPrompt(from: info)
+            prompt.root = root
+            if info.source != "global" { (prompt.projectRoot, prompt.projectName) = (root, Self.projectName(root)) }
+            return prompt
         }
     }
 
-    func loadPromptDetail(projectRoot: String, name: String) async {
-        do {
-            let response = try await client.send(.getTemplate(projectRoot: projectRoot, name: name))
-            if case .templateDetail(
-                let detailName, let description, let agent, let body,
-                let source, let variables, let command) = response
-            {
-                if let index = prompts.firstIndex(where: { $0.name == detailName && $0.source == source }) {
-                    prompts[index].body = body
-                    prompts[index].description = description
-                    prompts[index].agent = agent
-                    prompts[index].variables = variables
-                    prompts[index].command = command
-                }
-            }
-        } catch {
-            self.error = "Failed to load prompt detail: \(error.localizedDescription)"
+    private func listAgents(root: String) async throws -> [AgentDefinition] {
+        let response = try await client.send(.listAgentDefs(projectRoot: root))
+        guard case .agentDefList(let defs) = response else { throw Self.failure(response) }
+        return defs.map { info in
+            var def = AgentDefinition(from: info)
+            def.root = root
+            if info.scope != "global" { (def.projectRoot, def.projectName) = (root, Self.projectName(root)) }
+            return def
         }
     }
 
-    /// Templates as listed from one root, without touching the hub's own list or selection.
+    private func listSwarms(root: String) async throws -> [SwarmDefinition] {
+        let response = try await client.send(.listSwarmDefs(projectRoot: root))
+        guard case .swarmDefList(let defs) = response else { throw Self.failure(response) }
+        return defs.map { info in
+            var def = SwarmDefinition(from: info)
+            def.root = root
+            if info.scope != "global" { (def.projectRoot, def.projectName) = (root, Self.projectName(root)) }
+            return def
+        }
+    }
+
+    // MARK: - One item, as the daemon holds it now
+
+    /// The prompt with its text; nil when it is gone.
+    func stored(_ prompt: SavedPrompt) async throws -> SavedPrompt? {
+        guard let root = prompt.root,
+            let listed = try await listPrompts(root: root).first(where: { $0.id == prompt.id })
+        else { return nil }
+        let response = try await client.send(.getTemplate(projectRoot: root, name: prompt.name))
+        guard case .templateDetail(_, let description, let agent, let body, _, let variables, let command) = response
+        else { throw Self.failure(response) }
+        var stored = listed
+        (stored.description, stored.agent, stored.body) = (description, agent, body)
+        (stored.variables, stored.command) = (variables, command)
+        return stored
+    }
+
+    func stored(_ def: AgentDefinition) async throws -> AgentDefinition? {
+        guard let root = def.root else { return nil }
+        return try await listAgents(root: root).first { $0.id == def.id }
+    }
+
+    func stored(_ def: SwarmDefinition) async throws -> SwarmDefinition? {
+        guard let root = def.root else { return nil }
+        return try await listSwarms(root: root).first { $0.id == def.id }
+    }
+
+    /// Templates as listed from one root, without touching the hub's own list.
     /// Nil when the daemon can't be reached.
-    func listTemplates(root: String) async -> [SavedPrompt]? {
-        guard case .templateList(let templates)? = try? await client.send(.listTemplates(projectRoot: root)) else {
-            return nil
-        }
-        return templates.map(SavedPrompt.init(from:))
-    }
+    func listTemplates(root: String) async -> [SavedPrompt]? { try? await listPrompts(root: root) }
 
     /// One template with its body, as resolved from `root`, without touching the hub's own list.
     func template(root: String, name: String) async -> SavedPrompt? {
         guard
-            case .templateDetail(let name, let description, let agent, let body, let source, let variables, let command)? =
+            case .templateDetail(
+                let name, let description, let agent, let body, let source, let variables, let command)? =
                 try? await client.send(.getTemplate(projectRoot: root, name: name))
         else { return nil }
         return SavedPrompt(
@@ -172,99 +156,100 @@ final class AgentsHubState {
             command: command)
     }
 
-    func saveTemplate(
-        projectRoot: String, projectRoots: [String],
-        name: String, description: String, agent: String, body: String, scope: String,
-        command: String? = nil
-    ) async {
-        do {
-            _ = try await client.send(
-                .saveTemplate(
-                    projectRoot: projectRoot, name: name, description: description, agent: agent, body: body,
-                    scope: scope, command: command))
-            await loadTemplates(projectRoots: projectRoots)
-            await loadPromptDetail(projectRoot: projectRoot, name: name)
-        } catch {
-            self.error = "Failed to save template: \(error.localizedDescription)"
-        }
+    // MARK: - Changes, which throw the daemon's reason when it refuses
+
+    func save(_ prompt: SavedPrompt) async throws {
+        try await change(
+            .saveTemplate(
+                projectRoot: prompt.root ?? "", name: prompt.name, description: prompt.description, agent: prompt.agent,
+                body: prompt.body, scope: prompt.source, command: prompt.command))
     }
 
-    func deleteTemplate(projectRoot: String, projectRoots: [String], name: String, scope: String) async {
-        do {
-            _ = try await client.send(.deleteTemplate(projectRoot: projectRoot, name: name, scope: scope))
-            await loadTemplates(projectRoots: projectRoots)
-        } catch {
-            self.error = "Failed to delete template: \(error.localizedDescription)"
-        }
+    func save(_ def: AgentDefinition) async throws {
+        try await change(
+            .saveAgentDef(
+                projectRoot: def.root ?? "", name: def.name, agentType: def.agentType, template: def.template,
+                inlinePrompt: def.inlinePrompt, tags: def.tags, scope: def.scope,
+                availableInCommandDialog: def.availableInCommandDialog, icon: def.icon, command: def.command))
     }
 
-    func saveAgentDef(projectRoot: String, projectRoots: [String], def: AgentDefinition) async {
-        do {
-            _ = try await client.send(
-                .saveAgentDef(
-                    projectRoot: projectRoot,
-                    name: def.name,
-                    agentType: def.agentType,
-                    template: def.template,
-                    inlinePrompt: def.inlinePrompt,
-                    tags: def.tags,
-                    scope: def.scope,
-                    availableInCommandDialog: def.availableInCommandDialog,
-                    icon: def.icon,
-                    command: def.command
-                ))
-            await loadAgentDefs(projectRoots: projectRoots)
-        } catch {
-            self.error = "Failed to save agent def: \(error.localizedDescription)"
-        }
+    func save(_ def: SwarmDefinition) async throws {
+        try await change(
+            .saveSwarmDef(
+                projectRoot: def.root ?? "", name: def.name, worktreeCount: def.worktreeCount,
+                worktreeTemplate: def.worktreeTemplate,
+                roster: def.roster.map {
+                    SwarmRosterEntryPayload(agentDef: $0.agentDef, role: $0.role, quantity: $0.quantity)
+                },
+                includeTerminal: def.includeTerminal, scope: def.scope))
     }
 
-    func deleteAgentDef(projectRoot: String, projectRoots: [String], name: String, scope: String) async {
-        do {
-            _ = try await client.send(.deleteAgentDef(projectRoot: projectRoot, name: name, scope: scope))
-            await loadAgentDefs(projectRoots: projectRoots)
-        } catch {
-            self.error = "Failed to delete agent def: \(error.localizedDescription)"
-        }
+    func delete(_ prompt: SavedPrompt) async throws {
+        try await change(.deleteTemplate(projectRoot: prompt.root ?? "", name: prompt.name, scope: prompt.source))
     }
 
-    func saveSwarmDef(projectRoot: String, projectRoots: [String], def: SwarmDefinition) async {
-        do {
-            _ = try await client.send(
-                .saveSwarmDef(
-                    projectRoot: projectRoot,
-                    name: def.name,
-                    worktreeCount: def.worktreeCount,
-                    worktreeTemplate: def.worktreeTemplate,
-                    roster: def.roster.map {
-                        SwarmRosterEntryPayload(agentDef: $0.agentDef, role: $0.role, quantity: $0.quantity)
-                    },
-                    includeTerminal: def.includeTerminal,
-                    scope: def.scope
-                ))
-            await loadSwarmDefs(projectRoots: projectRoots)
-        } catch {
-            self.error = "Failed to save swarm def: \(error.localizedDescription)"
-        }
+    func delete(_ def: AgentDefinition) async throws {
+        try await change(.deleteAgentDef(projectRoot: def.root ?? "", name: def.name, scope: def.scope))
     }
 
-    func deleteSwarmDef(projectRoot: String, projectRoots: [String], name: String, scope: String) async {
-        do {
-            _ = try await client.send(.deleteSwarmDef(projectRoot: projectRoot, name: name, scope: scope))
-            await loadSwarmDefs(projectRoots: projectRoots)
-        } catch {
-            self.error = "Failed to delete swarm def: \(error.localizedDescription)"
-        }
+    func delete(_ def: SwarmDefinition) async throws {
+        try await change(.deleteSwarmDef(projectRoot: def.root ?? "", name: def.name, scope: def.scope))
     }
 
-    func runSwarm(projectRoot: String, name: String, vars: [String: String] = [:]) async {
-        do {
-            let response = try await client.send(.runSwarm(projectRoot: projectRoot, swarmName: name, vars: vars))
-            if case .runSwarmResult(let agents) = response {
-                print("[AgentsHubState] Spawned \(agents.count) agents: \(agents)")
+    private func change(_ request: DaemonRequest) async throws {
+        let response = try await client.send(request)
+        guard case .ok = response else { throw Self.failure(response) }
+    }
+
+    // MARK: - Starting them
+
+    /// What starting an agent sends to the daemon.
+    struct Launch: Equatable {
+        var agent: String
+        var prompt: String
+        var command: String?
+    }
+
+    /// Starts `def` with what the person typed, else its saved prompt, else its own text: the order the
+    /// daemon uses for swarms. The saved prompt is read first, `start` is called once it is here, and an
+    /// agent whose saved prompt is gone doesn't start. `root` stands in for a definition not listed
+    /// from a project.
+    func launch(
+        _ def: AgentDefinition, typed: String?, root: String, failed: @escaping (String) -> Void,
+        start: @escaping (Launch) -> Void
+    ) {
+        guard let template = def.template, !template.isEmpty else {
+            return start(Launch(agent: def.agentType, prompt: typed ?? def.inlinePrompt ?? "", command: def.command))
+        }
+        Task {
+            guard let saved = await self.template(root: def.root ?? root, name: template) else {
+                return failed("Could not start \(def.name): its saved prompt \(template) was not found.")
             }
-        } catch {
-            self.error = "Failed to run swarm: \(error.localizedDescription)"
+            start(Launch(agent: def.agentType, prompt: typed ?? saved.body, command: def.command ?? saved.command))
         }
+    }
+
+    /// Starts an agent from a saved prompt; Claude when the prompt names no agent.
+    static func launch(_ prompt: SavedPrompt) -> Launch {
+        Launch(agent: prompt.agent.isEmpty ? "claude" : prompt.agent, prompt: prompt.body, command: prompt.command)
+    }
+
+    /// Runs the swarm in the project at `projectRoot` and answers the agents it started.
+    @discardableResult
+    func runSwarm(projectRoot: String, name: String, vars: [String: String] = [:]) async throws -> [String] {
+        let response = try await client.send(.runSwarm(projectRoot: projectRoot, swarmName: name, vars: vars))
+        guard case .runSwarmResult(let agents) = response else { throw Self.failure(response) }
+        return agents
+    }
+
+    // MARK: - Words
+
+    private static func projectName(_ root: String) -> String { URL(fileURLWithPath: root).lastPathComponent }
+
+    private static func failure(_ response: DaemonResponse) -> AgentControlFailure {
+        guard case .error(let code, let message, _) = response else {
+            return AgentControlFailure(message: "The machine answered in a way this app can't read.")
+        }
+        return AgentControlFailure(message: message, code: code)
     }
 }

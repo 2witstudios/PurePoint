@@ -19,7 +19,7 @@ struct SidebarView: View {
     var body: some View {
         VStack(spacing: 0) {
             if rail {
-                SidebarNavButton(isSelected: selection != nil, centered: true, action: onOpenProjects) {
+                SidebarNavButton(isSelected: selection != nil && !appState.showLibrary, centered: true, action: onOpenProjects) {
                     Image(systemName: "folder")
                         .foregroundStyle(Color(nsColor: Theme.sidebarProjectIcon))
                 }
@@ -64,6 +64,8 @@ struct SidebarButtonStyle: ButtonStyle {
     var filled = false
     var navigation = true
     var centered = false
+    /// Selected, it stands for what is shown, as a navigation row does.
+    var destination = false
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -83,7 +85,7 @@ struct SidebarButtonStyle: ButtonStyle {
     }
 
     private func fill(pressed: Bool) -> NSColor {
-        if navigation && selected { return Theme.sidebarDestinationSelection }
+        if (navigation || destination) && selected { return Theme.sidebarDestinationSelection }
         if pressed || selected { return Theme.sidebarSelection }
         if hovered { return Theme.sidebarHover }
         return filled ? Theme.sidebarChip : .clear

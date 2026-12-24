@@ -1,72 +1,63 @@
-import Testing
 import Foundation
+import Testing
 @testable import PurePoint
 
+/// The saved prompts, agents and swarms, and what starting one sends.
+@MainActor
 struct AgentsHubStateTests {
+    private let daemon = LibraryDaemon()
 
-    @Test @MainActor func testInitialStateIsEmpty() {
-        let state = AgentsHubState()
+    private func hub() -> AgentsHubState { AgentsHubState(client: daemon.client) }
 
-        #expect(state.prompts.isEmpty)
-        #expect(state.agents.isEmpty)
-        #expect(state.swarms.isEmpty)
-        #expect(state.selectedPromptId == nil)
-        #expect(state.selectedAgentId == nil)
-        #expect(state.selectedSwarmId == nil)
-        #expect(state.showingCreatePrompt == false)
-        #expect(state.showingCreateAgent == false)
-        #expect(state.showingCreateSwarm == false)
+    @Test func givenTwoProjectsShouldListEachOnesAndThoseOfEveryProjectOnce() async {
+        daemon.prompt("tidy", root: "/a", body: "")
+        daemon.prompt("tidy", root: "/b", body: "")
+        daemon.prompt("ship", root: nil, body: "")
+        let hub = hub()
+        await hub.loadAll(projectRoots: ["/a", "/b"])
+        #expect(hub.prompts.map(\.id).sorted() == ["/a:tidy", "/b:tidy", "global:ship"])
+        #expect(hub.loaded == Set(AgentsHubState.List.allCases))
+        #expect(hub.errors.isEmpty)
     }
 
-    @Test @MainActor func testSelectedPromptReturnsNilWhenEmpty() {
-        let state = AgentsHubState()
-
-        #expect(state.selectedPrompt == nil)
+    /// What `launch` starts, or why it didn't.
+    private func launch(_ def: AgentDefinition, typed: String? = nil) async -> (AgentsHubState.Launch?, String?) {
+        await withCheckedContinuation { continuation in
+            hub().launch(
+                def, typed: typed, root: "/a", failed: { continuation.resume(returning: (nil, $0)) },
+                start: { continuation.resume(returning: ($0, nil)) })
+        }
     }
 
-    @Test @MainActor func testSelectedPromptReturnsMatchingPrompt() {
-        let state = AgentsHubState()
-        state.prompts = [
-            SavedPrompt(
-                name: "review", description: "Review", agent: "claude", body: "", source: "local", variables: []),
-            SavedPrompt(
-                name: "deploy", description: "Deploy", agent: "claude", body: "", source: "global", variables: []),
-        ]
-        state.selectedPromptId = "global:deploy"
-
-        #expect(state.selectedPrompt?.name == "deploy")
+    @Test func aSavedPromptShouldWinOverTheAgentsOwnText() async {
+        daemon.prompt("tidy", root: "/a", body: "Saved")
+        let def = AgentDefinition(name: "cleaner", template: "tidy", inlinePrompt: "Own")
+        #expect(await launch(def).0 == .init(agent: "claude", prompt: "Saved"))
+        #expect(await launch(def, typed: "Typed").0?.prompt == "Typed")
+        #expect(await launch(AgentDefinition(name: "own", inlinePrompt: "Own")).0?.prompt == "Own")
     }
 
-    @Test @MainActor func testSelectedAgentReturnsMatchingAgent() {
-        let state = AgentsHubState()
-        state.agents = [
-            AgentDefinition(name: "reviewer"),
-            AgentDefinition(name: "fixer"),
-        ]
-        state.selectedAgentId = "local:fixer"
-
-        #expect(state.selectedAgent?.name == "fixer")
+    @Test func anAgentWhoseSavedPromptIsGoneShouldNotStart() async {
+        let (started, reason) = await launch(AgentDefinition(name: "cleaner", template: "gone", inlinePrompt: "Own"))
+        #expect(started == nil)
+        #expect(reason == "Could not start cleaner: its saved prompt gone was not found.")
     }
 
-    @Test @MainActor func testSelectedSwarmReturnsMatchingSwarm() {
-        let state = AgentsHubState()
-        state.swarms = [
-            SwarmDefinition(name: "full-stack"),
-            SwarmDefinition(name: "lite"),
-        ]
-        state.selectedSwarmId = "local:lite"
-
-        #expect(state.selectedSwarm?.name == "lite")
+    @Test func aPromptWithoutAnAgentShouldStartClaude() {
+        let prompt = SavedPrompt(name: "p", description: "", agent: "", body: "Go", source: "local", variables: [])
+        #expect(AgentsHubState.launch(prompt) == .init(agent: "claude", prompt: "Go"))
     }
 
-    @Test @MainActor func testSelectedPromptReturnsNilForMismatchId() {
-        let state = AgentsHubState()
-        state.prompts = [
-            SavedPrompt(
-                name: "review", description: "Review", agent: "claude", body: "", source: "local", variables: [])
-        ]
-        state.selectedPromptId = "nonexistent"
-
-        #expect(state.selectedPrompt == nil)
+    @Test func aSwarmStartedOnlyInPartShouldSayWhatFailed() {
+        let answer = DaemonClient.parse(
+            Data(
+                #"{"type":"run_swarm_partial","spawned_agents":["ag-1"],"error_code":"SPAWN","error_message":"no claude"}"#
+                    .utf8))
+        guard case .error(let code, let message, _) = answer else {
+            Issue.record("expected an error, got \(answer)")
+            return
+        }
+        #expect(code == "SPAWN")
+        #expect(message.contains("no claude"))
     }
 }

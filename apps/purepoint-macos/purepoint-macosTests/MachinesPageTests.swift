@@ -156,7 +156,7 @@ struct MachinesPageTests {
     @Test func settingsShouldNameThePageAndOpenAtIt() {
         #expect(SettingsSection.devices.title == "Machines & devices")
         #expect(SettingsSection.allCases.map(\.title)
-            == ["General", "Machines & devices", "Agents", "Hotkeys", "Display", "About"])
+            == ["General", "Machines & devices", "Agents", "Commit checks", "Hotkeys", "Display", "About"])
         let app = app()
         app.openSettings(.devices)
         #expect(app.showSettings && app.settingsSection == .devices)
@@ -521,13 +521,13 @@ struct MachinesPageTests {
 
     @Test func givenAnOpenSettingsShortcutsShouldCloseItAndNothingBehindIt() {
         let app = app()
-        #expect(!app.settingsTakes(.closeAgent), "with Settings closed, Close Tab is the workspace's")
+        #expect(!app.coverTakes(.closeAgent), "with Settings closed, Close Tab is the workspace's")
         app.openSettings()
-        #expect(app.settingsTakes(.closeAgent))
+        #expect(app.coverTakes(.closeAgent))
         #expect(!app.showSettings)
         for focus in [HotkeyAction.focusSidebar, .focusContent] {
             app.openSettings()
-            #expect(!app.settingsTakes(focus), "Settings closes and the focus moves")
+            #expect(!app.coverTakes(focus), "Settings closes and the focus moves")
             #expect(!app.showSettings)
         }
     }
@@ -537,7 +537,7 @@ struct MachinesPageTests {
         app.openSettings()
         app.unsavedRecoveryKey = "PAPER"
         for action in [HotkeyAction.closeAgent, .focusSidebar, .focusContent] {
-            #expect(app.settingsTakes(action), "\(action) goes no further")
+            #expect(app.coverTakes(action), "\(action) goes no further")
             #expect(app.showSettings, "\(action)")
         }
     }

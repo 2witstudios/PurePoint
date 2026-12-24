@@ -36,7 +36,8 @@ struct SidebarOutlineView: UIViewControllerRepresentable {
 
         // Handle incoming programmatic selection (e.g., pendingSelectAgentId)
         vc.setCompact(compact)
-        vc.selectNode(for: selection)
+        // No row looks selected while the Agents & skills page is what is shown.
+        vc.selectNode(for: appState.showLibrary ? nil : selection)
     }
 }
 #endif

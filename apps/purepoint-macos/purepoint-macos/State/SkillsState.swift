@@ -23,16 +23,15 @@ nonisolated struct SkillGroup: Identifiable, Equatable {
     }
 }
 
-/// Settings › Agents' Skills tab: the skills every agent gets, whatever its harness, grouped
+/// The Agents & skills page's skills: the ones every agent gets, whatever its harness, grouped
 /// PurePoint / Yours / each project; the conflicts the merge of the harness folders left; and
-/// the create, duplicate, import, delete and resolve actions. The selected skill opens in the
-/// file editor, whose session per skill lives here so switching back finds it as it was left.
+/// the create, duplicate, import, delete and resolve actions. A skill's files open in the file
+/// editor, one editor per file, which lives here so coming back finds it as it was left.
 @Observable
 @MainActor
 final class SkillsState {
     var skills: [SkillInfo] = []
     var conflicts: [SkillConflict] = []
-    var selectedSkillId: String?
     var hasLoaded = false
     /// The last load failed: what the person has is unknown, so no first-run card.
     var loadFailed = false
@@ -40,22 +39,19 @@ final class SkillsState {
     /// What the last import brought in, shown until dismissed.
     var notice: String?
 
-    var showingCreate = false
-    /// The skill the Duplicate sheet copies.
-    var duplicating: SkillInfo?
     var showingConflicts = false
+    /// The files each skill holds beside its `SKILL.md`, by skill ID and relative path, once asked for.
+    private(set) var files: [String: [String]] = [:]
 
     @ObservationIgnored private let client: DaemonClient
-    @ObservationIgnored private var sessions: [String: FileTabSession] = [:]
+    /// By `sessionKey`, then by path.
+    private var editors: [String: [String: EditorState]] = [:]
+    @ObservationIgnored private var watcher: (any HostDirectoryWatcher)?
     /// The latest load: an older reply must not replace what a later one listed.
     @ObservationIgnored private var loadGeneration = 0
 
     init(client: DaemonClient = DaemonEndpoint.local.makeClient()) {
         self.client = client
-    }
-
-    var selectedSkill: SkillInfo? {
-        skills.first { $0.id == selectedSkillId }
     }
 
     var groups: [SkillGroup] { Self.groups(skills) }
@@ -116,17 +112,6 @@ final class SkillsState {
         URL(fileURLWithPath: root).lastPathComponent
     }
 
-    /// The name a duplicate starts with: `<name>-copy`, then `-copy-2`, … until it is free.
-    nonisolated static func duplicateName(for name: String, taken: Set<String>) -> String {
-        var candidate = "\(name)-copy"
-        var n = 2
-        while taken.contains(candidate) {
-            candidate = "\(name)-copy-\(n)"
-            n += 1
-        }
-        return candidate
-    }
-
     /// Where a conflicting copy came from, as the prompt names it.
     nonisolated static func sourceTitle(_ source: String) -> String {
         switch source {
@@ -139,14 +124,59 @@ final class SkillsState {
         }
     }
 
-    /// The editor session for a skill's folder, kept while the skill is listed as it is.
-    func session(for skill: SkillInfo) -> FileTabSession {
-        let key = Self.sessionKey(skill)
-        if let session = sessions[key] { return session }
-        let session = FileTabSession(showTree: true)
-        session.treeWidth = 170
-        sessions[key] = session
-        return session
+    // MARK: - Files
+
+    /// The file's editor, if it was opened: kept while the skill is listed as it is.
+    func editor(for skill: SkillInfo, path: String) -> EditorState? { editors[Self.sessionKey(skill)]?[path] }
+
+    /// Whether any file of the skill has edits not yet saved.
+    func hasUnsavedEdits(_ skill: SkillInfo) -> Bool {
+        editors[Self.sessionKey(skill)]?.values.contains(where: \.hasUnsavedChanges) == true
+    }
+
+    /// Opens a file of the skill, read-only in PurePoint's own.
+    @discardableResult
+    func open(_ skill: SkillInfo, path: String) -> EditorState {
+        if let editor = editor(for: skill, path: path) { return editor }
+        let editor = EditorState()
+        editor.readOnlyRoot = skill.readOnly ? skill.dir : nil
+        editor.openFile(path: path, name: Self.relativePath(path, in: skill))
+        editors[Self.sessionKey(skill), default: [:]][path] = editor
+        return editor
+    }
+
+    nonisolated static func relativePath(_ path: String, in skill: SkillInfo) -> String {
+        path.hasPrefix(skill.dir + "/") ? String(path.dropFirst(skill.dir.count + 1)) : path
+    }
+
+    /// Lists the skill's other files, and lists them again when its folders change.
+    func followFiles(of skill: SkillInfo?) async {
+        watcher?.stopAll()
+        watcher = nil
+        guard let skill else { return }
+        let folders = await listFiles(of: skill)
+        guard !Task.isCancelled else { return }
+        let watcher = LocalProjectHost.shared.makeWatcher { [weak self] in
+            Task { @MainActor in await self?.listFiles(of: skill) }
+        }
+        for folder in [skill.dir] + folders { watcher.watchDirectory(path: folder) }
+        self.watcher = watcher
+    }
+
+    /// Answers the folders in the skill's own.
+    @discardableResult
+    private func listFiles(of skill: SkillInfo) async -> [String] {
+        let entries = await HostIO.value {
+            (try? LocalProjectHost.shared.listRecursive(root: skill.dir, limit: 2000).entries) ?? []
+        }
+        // The listing resolves links in the folder's own path, so its paths are taken relative to that.
+        let root = URL(fileURLWithPath: skill.dir, isDirectory: true).standardizedFileURL.path
+        let relative = { (path: String) in path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : path }
+        let main = Self.relativePath(skill.path, in: skill)
+        let found = entries.filter { !$0.isDirectory && $0.name != ".DS_Store" }.map { relative($0.path) }
+            .filter { $0 != main }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        if files[skill.id] != found { files[skill.id] = found }
+        return entries.filter(\.isDirectory).map { skill.dir + "/" + relative($0.path) }
     }
 
     // MARK: - Loading
@@ -170,7 +200,11 @@ final class SkillsState {
                     }
                 case .error(_, let message, _):
                     // A project the daemon has not opened yet lists nothing of its own.
-                    if root == nil { throw SkillsError(message: message) }
+                    if let root {
+                        loaded += skills.filter { $0.scope == .project && $0.projectRoot == root }
+                    } else {
+                        throw SkillsError(message: message)
+                    }
                 default:
                     break
                 }
@@ -190,28 +224,28 @@ final class SkillsState {
         skills = loaded
         conflicts = loadedConflicts
         let keys = Set(loaded.map(Self.sessionKey))
-        for (key, session) in sessions where !keys.contains(key) {
-            session.stopWatching()
-            sessions[key] = nil
-        }
-        if selectedSkill == nil {
-            selectedSkillId = loaded.first(where: { $0.scope != .builtin })?.id ?? loaded.first?.id
+        for (key, opened) in editors where !keys.contains(key) {
+            for editor in opened.values { editor.stopWatching() }
+            editors[key] = nil
         }
         if conflicts.isEmpty { showingConflicts = false }
     }
 
     // MARK: - Actions
 
-    /// A new skill from a blank `SKILL.md`: the person's, or the project's at `projectRoot`.
+    /// A new skill from a blank `SKILL.md`: the person's, or the project's at `projectRoot`. Answers it;
+    /// nil when `error` says why not.
     @discardableResult
-    func create(name: String, description: String, projectRoot: String?, projectRoots: [String]) async -> Bool {
+    func create(name: String, description: String, projectRoot: String?, projectRoots: [String]) async -> SkillInfo? {
         await perform(.skillCreate(name: name, description: description, projectRoot: projectRoot),
             projectRoots: projectRoots)
     }
 
     /// Copy `skill` (PurePoint's included) under a new name, as the person's or a project's.
     @discardableResult
-    func duplicate(_ skill: SkillInfo, newName: String, projectRoot: String?, projectRoots: [String]) async -> Bool {
+    func duplicate(_ skill: SkillInfo, newName: String, projectRoot: String?, projectRoots: [String]) async
+        -> SkillInfo?
+    {
         await perform(
             .skillDuplicate(
                 name: skill.name, fromProjectRoot: skill.projectRoot, newName: newName, projectRoot: projectRoot),
@@ -219,7 +253,6 @@ final class SkillsState {
     }
 
     func delete(_ skill: SkillInfo, projectRoots: [String]) async {
-        if selectedSkillId == skill.id { selectedSkillId = nil }
         await perform(.skillDelete(name: skill.name, projectRoot: skill.projectRoot), projectRoots: projectRoots)
     }
 
@@ -233,21 +266,19 @@ final class SkillsState {
         await perform(.skillResolveConflict(id: conflict.id, keep: keep), projectRoots: projectRoots)
     }
 
-    /// Send one change, then reload; a created or copied skill becomes the selection.
+    /// Send one change, then reload. Answers the skill it made, if it made one.
     @discardableResult
-    private func perform(_ request: DaemonRequest, projectRoots: [String]) async -> Bool {
+    private func perform(_ request: DaemonRequest, projectRoots: [String]) async -> SkillInfo? {
         error = nil
-        var succeeded = false
+        var made: SkillInfo?
         do {
             switch try await client.send(request) {
             case .skillDetail(let skill):
-                selectedSkillId = skill.id
-                succeeded = true
+                made = skill
             case .skillImportResult(let imported, let skipped, let failed):
                 notice = Self.importNotice(imported: imported, skipped: skipped, failed: failed)
-                succeeded = true
             case .ok:
-                succeeded = true
+                break
             case .error(_, let message, _):
                 error = message
             default:
@@ -257,7 +288,7 @@ final class SkillsState {
             self.error = error.localizedDescription
         }
         await load(projectRoots: projectRoots)
-        return succeeded
+        return made
     }
 
     nonisolated static func importNotice(imported: [String], skipped: [String], failed: [String] = []) -> String {

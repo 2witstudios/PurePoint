@@ -36,6 +36,9 @@ final class EditorState {
         }
     }
 
+    /// Why files under `readOnlyRoot` can't be edited.
+    var readOnlyNote = "Built in, read-only: PurePoint updates this skill with the app. Duplicate it to edit."
+
     init() {
         OpenEditors.register(self)
     }
@@ -47,8 +50,8 @@ final class EditorState {
     var readOnlyReason: String? {
         guard let file = currentFile, file.isReadOnly else { return nil }
         return isUnderReadOnlyRoot(file.id)
-            ? "Built in, read-only: PurePoint updates this skill with the app. Duplicate it to edit."
-            : "Read-only: files over 750 KB cannot be saved on a remote machine."
+            ? readOnlyNote
+            : "Read-only: files over 750 KB cannot be saved here."
     }
 
     private func isUnderReadOnlyRoot(_ path: String) -> Bool {
@@ -91,7 +94,7 @@ final class EditorState {
                     isDirty: false,
                     lastModified: modDate,
                     isBinary: result.isBinary,
-                    language: EditorLanguage.detect(from: name),
+                    language: EditorLanguage.detect(from: (path as NSString).lastPathComponent),
                     isReadOnly: isReadOnly(path, content: result.content, host: host)
                 )
                 showChanges = false
@@ -135,9 +138,10 @@ final class EditorState {
             saveConflict = false
             externalChangeAlert = nil
             // Another file opened while this save was in flight keeps its own stamp.
-            guard currentFile?.id == file.id else { return }
+            guard let current = currentFile, current.id == file.id else { return }
             loadedModifiedMs = modified
-            currentFile?.isDirty = false
+            // What was typed while the save was on its way is still unsaved.
+            currentFile?.isDirty = current.content != file.content
             currentFile?.lastModified =
                 host.isLocal
                 ? FileIOService.fileModificationDate(at: file.id)
@@ -170,6 +174,21 @@ final class EditorState {
             }
         }
         externalChangeAlert = nil
+    }
+
+    /// Shows text its owner read again. Edits not yet saved stay.
+    func show(_ content: String, modifiedMs: Int64) {
+        guard let file = currentFile, !file.isDirty else { return }
+        loadedModifiedMs = modifiedMs
+        saveConflict = false
+        if file.content != content { currentFile?.content = content }
+    }
+
+    /// The owner saved `content` itself: it is what the next save is compared with.
+    func noteSaved(_ content: String, modifiedMs: Int64) {
+        loadedModifiedMs = modifiedMs
+        saveConflict = false
+        if currentFile?.content == content { currentFile?.isDirty = false }
     }
 
     func dismissOpenError() {

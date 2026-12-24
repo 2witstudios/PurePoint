@@ -64,6 +64,7 @@ struct DebugLaunchArguments {
 /// | Route | Opens |
 /// |---|---|
 /// | `settings[/<section>]` | Settings, at a `SettingsSection` by its raw value (`agents`, `hotkeys`, …) |
+/// | `library` | the Agents & skills page |
 /// | `project/<name>` | the project's detail (first project with that name) |
 ///
 /// No route selects a workspace: that attaches its terminals, which claims their size for
@@ -73,6 +74,7 @@ struct DebugLaunchArguments {
 /// | `open-project` | the Open Project remote folder picker |
 enum DebugOpenRoute: Equatable, CustomStringConvertible {
     case settings(SettingsSection?)
+    case library
     case project(String)
     case worktree(project: String, branch: String)
     case addMachine
@@ -90,6 +92,7 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
         case ("settings", 2):
             guard let section = SettingsSection(rawValue: parts[1]) else { return nil }
             self = .settings(section)
+        case ("library", 1): self = .library
         case ("project", 2): self = .project(parts[1])
         case ("worktree", 3): self = .worktree(project: parts[1], branch: parts[2])
         case ("add-machine", 1): self = .addMachine
@@ -109,6 +112,8 @@ enum DebugOpenRoute: Equatable, CustomStringConvertible {
         switch self {
         case .settings(let section):
             return .run { appState.openSettings(section ?? .general) }
+        case .library:
+            return .run { appState.openLibrary() }
         case .project(let name):
             return project(name).map { .select(.project($0.projectId)) }
         case .worktree(let name, let branch):

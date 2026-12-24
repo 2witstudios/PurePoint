@@ -1,7 +1,8 @@
 import SwiftUI
 
-struct SavedPrompt: Identifiable {
-    let id: String  // same as name
+struct SavedPrompt: Identifiable, Equatable {
+    /// A name repeats across projects, so a project's own item is named with its root.
+    var id: String { "\(projectRoot ?? source):\(name)" }
     var name: String
     var description: String
     var agent: String
@@ -9,11 +10,26 @@ struct SavedPrompt: Identifiable {
     var source: String
     var variables: [String]
     var command: String?
+    /// The project whose folder holds it; nil for one of every project.
     var projectRoot: String?
     var projectName: String?
+    /// The project it was listed for. One of every project is read and saved through it: another
+    /// project may have its own item of the same name, which hides this one there.
+    var root: String?
+
+    /// What its text asks for, as the daemon finds them (`{{NAME}}`, in order, once each).
+    static func variables(in text: String) -> [String] {
+        var found: [String] = []
+        var rest = text[...]
+        while let start = rest.range(of: "{{"), let end = rest[start.upperBound...].range(of: "}}") {
+            let name = rest[start.upperBound..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty, !found.contains(name) { found.append(name) }
+            rest = rest[end.upperBound...]
+        }
+        return found
+    }
 
     init(from info: TemplateInfo) {
-        self.id = "\(info.source):\(info.name)"
         self.name = info.name
         self.description = info.description
         self.agent = info.agent
@@ -27,7 +43,6 @@ struct SavedPrompt: Identifiable {
         name: String, description: String, agent: String, body: String, source: String,
         variables: [String], command: String? = nil
     ) {
-        self.id = "\(source):\(name)"
         self.name = name
         self.description = description
         self.agent = agent
@@ -38,8 +53,9 @@ struct SavedPrompt: Identifiable {
     }
 }
 
-struct AgentDefinition: Identifiable {
-    let id: String  // same as name
+struct AgentDefinition: Identifiable, Equatable {
+    /// A name repeats across projects, so a project's own item is named with its root.
+    var id: String { "\(projectRoot ?? scope):\(name)" }
     var name: String
     var agentType: String
     var template: String?
@@ -49,11 +65,14 @@ struct AgentDefinition: Identifiable {
     var availableInCommandDialog: Bool
     var icon: String?
     var command: String?
+    /// The project whose folder holds it; nil for one of every project.
     var projectRoot: String?
     var projectName: String?
+    /// The project it was listed for. One of every project is read and saved through it: another
+    /// project may have its own item of the same name, which hides this one there.
+    var root: String?
 
     init(from info: AgentDefInfo) {
-        self.id = "\(info.scope):\(info.name)"
         self.name = info.name
         self.agentType = info.agentType
         self.template = info.template
@@ -70,7 +89,6 @@ struct AgentDefinition: Identifiable {
         tags: [String] = [], scope: String = "local", availableInCommandDialog: Bool = true, icon: String? = nil,
         command: String? = nil
     ) {
-        self.id = "\(scope):\(name)"
         self.name = name
         self.agentType = agentType
         self.template = template
@@ -83,23 +101,27 @@ struct AgentDefinition: Identifiable {
     }
 }
 
-struct SwarmDefinition: Identifiable {
-    let id: String  // same as name
+struct SwarmDefinition: Identifiable, Equatable {
+    /// A name repeats across projects, so a project's own item is named with its root.
+    var id: String { "\(projectRoot ?? scope):\(name)" }
     var name: String
     var worktreeCount: Int
     var worktreeTemplate: String
     var roster: [SwarmRosterItem]
     var includeTerminal: Bool
     var scope: String
+    /// The project whose folder holds it; nil for one of every project.
     var projectRoot: String?
     var projectName: String?
+    /// The project it was listed for. One of every project is read and saved through it: another
+    /// project may have its own item of the same name, which hides this one there.
+    var root: String?
 
     var totalAgents: Int {
         worktreeCount * roster.reduce(0) { $0 + $1.quantity }
     }
 
     init(from info: SwarmDefInfo) {
-        self.id = "\(info.scope):\(info.name)"
         self.name = info.name
         self.worktreeCount = info.worktreeCount
         self.worktreeTemplate = info.worktreeTemplate
@@ -112,7 +134,6 @@ struct SwarmDefinition: Identifiable {
         name: String, worktreeCount: Int = 1, worktreeTemplate: String = "", roster: [SwarmRosterItem] = [],
         includeTerminal: Bool = false, scope: String = "local"
     ) {
-        self.id = "\(scope):\(name)"
         self.name = name
         self.worktreeCount = worktreeCount
         self.worktreeTemplate = worktreeTemplate
@@ -122,39 +143,19 @@ struct SwarmDefinition: Identifiable {
     }
 }
 
-struct SwarmRosterItem: Identifiable {
+struct SwarmRosterItem: Identifiable, Equatable {
     let id = UUID()
     var agentDef: String
     var role: String
     var quantity: Int
-}
 
-enum PromptScopeChoice: String, CaseIterable, Identifiable {
-    case global
-    case project
-    var id: String { rawValue }
-    var title: String { rawValue.capitalized }
-    var wireValue: String {
-        switch self {
-        case .global: "global"
-        case .project: "local"
-        }
+    /// What it says; `id` only keeps a row's place while it is edited.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.agentDef == rhs.agentDef && lhs.role == rhs.role && lhs.quantity == rhs.quantity
     }
 }
 
 enum AgentTypes {
     static var all: [String] { ["claude", "codex", "opencode"] + AgentVariant.addedAgents.map(\.id) + ["terminal"] }
     static var withAny: [String] { [""] + all }
-}
-
-enum AgentPromptSourceMode: String, CaseIterable, Identifiable {
-    case library
-    case inline
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .library: "From Prompts"
-        case .inline: "Inline"
-        }
-    }
 }

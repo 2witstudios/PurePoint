@@ -82,11 +82,6 @@ struct SkillsStateTests {
         #expect(SkillsState.groups([]).map(\.title) == ["Yours"])
     }
 
-    @Test func testDuplicateNameIsFree() {
-        #expect(SkillsState.duplicateName(for: "pu", taken: ["pu"]) == "pu-copy")
-        #expect(SkillsState.duplicateName(for: "pu", taken: ["pu", "pu-copy", "pu-copy-2"]) == "pu-copy-3")
-    }
-
     @Test func testImportNotice() {
         #expect(SkillsState.importNotice(imported: [], skipped: []) == "No new skills to bring in.")
         #expect(
@@ -112,7 +107,7 @@ struct SkillsStateTests {
         #expect(SkillsState.copiesDeleted(keeping: "current", in: builtin).isEmpty)
     }
 
-    @Test func testAFolderThatBecomesTheBuiltInOpensAFreshReadOnlySession() async throws {
+    @Test func testAFolderThatBecomesTheBuiltInOpensAFreshReadOnlyEditor() async throws {
         let daemon = FakeSkillsDaemon()
         daemon.user = [Self.skillJSON("pu", scope: "user", readOnly: false)]
         daemon.conflicts = [
@@ -120,37 +115,48 @@ struct SkillsStateTests {
         ]
         let state = SkillsState(client: daemon.client)
         await state.load(projectRoots: [])
-        let mine = try #require(state.selectedSkill)
+        let mine = try #require(state.skills.first { $0.name == "pu" })
         #expect(!mine.readOnly)
-        let editable = state.session(for: mine)
+        let editable = state.open(mine, path: mine.path)
         state.showingConflicts = true
 
         await state.resolve(state.conflicts[0], keep: "purepoint", projectRoots: [])
         #expect(daemon.requests.contains(#"skill_resolve_conflict:pu:purepoint"#))
-        // Same folder, still selected, now PurePoint's: a new session, so a new read-only editor.
-        let builtin = try #require(state.selectedSkill)
+        // Same folder, now PurePoint's: a new read-only editor.
+        let builtin = try #require(state.skills.first { $0.name == "pu" })
         #expect(builtin.id == mine.id)
         #expect(builtin.readOnly)
         #expect(SkillsState.sessionKey(builtin) != SkillsState.sessionKey(mine))
-        #expect(state.session(for: builtin) !== editable)
+        #expect(state.editor(for: builtin, path: builtin.path) == nil, "the editable one is gone")
+        let readOnly = state.open(builtin, path: builtin.path)
+        #expect(readOnly !== editable)
+        #expect(readOnly.readOnlyRoot == builtin.dir)
         // No conflicts left: the prompt closes itself.
         #expect(!state.showingConflicts)
     }
 
-    @Test func testDeletingTheSelectedSkillSelectsAnother() async throws {
+    /// Its files are listed only while it is open, so its own row speaks for them after that.
+    @Test func testAClosedSkillShowsTheUnsavedEditsOfItsOtherFiles() async throws {
         let daemon = FakeSkillsDaemon()
         daemon.user = [
-            Self.skillJSON("aidd", scope: "user", readOnly: false),
-            Self.skillJSON("review", scope: "user", readOnly: false),
+            Self.skillJSON("aidd", scope: "user", readOnly: false), Self.skillJSON("review", scope: "user", readOnly: false),
         ]
         let state = SkillsState(client: daemon.client)
         await state.load(projectRoots: [])
-        #expect(state.selectedSkill?.name == "aidd")
-        let selected = try #require(state.selectedSkill)
-        await state.delete(selected, projectRoots: [])
-        #expect(daemon.requests.contains("skill_delete:aidd"))
-        #expect(state.skills.map(\.name) == ["pu", "review"])
-        #expect(state.selectedSkill?.name == "review")
+        let library = LibraryState(
+            hub: AgentsHubState(client: daemon.client), triggers: TriggerSettingsState(client: daemon.client),
+            skills: state)
+        let aidd = try #require(state.skills.first { $0.name == "aidd" })
+        let review = try #require(state.skills.first { $0.name == "review" })
+        library.select(.skill(aidd.id))
+        let path = "\(aidd.dir)/notes.md"
+        state.open(aidd, path: path).currentFile = EditorTab(
+            id: path, name: "notes.md", content: "edited", isDirty: true, lastModified: nil, isBinary: false,
+            language: .markdown)
+        #expect(!library.hasUnsavedEdits(.skill(aidd.id)), "the file's own row says so")
+        library.select(.skill(review.id))
+        #expect(library.hasUnsavedEdits(.skill(aidd.id)))
+        #expect(!library.hasUnsavedEdits(.skill(review.id)))
     }
 
     @Test func testFirstRunCardWaitsForALoadThatFindsNone() async {
