@@ -67,6 +67,11 @@ impl WatchState {
         self.closed
     }
 
+    /// The pull request was reopened: everything else seen stays.
+    pub(crate) fn reopen(&mut self) {
+        self.closed = false;
+    }
+
     fn is_new(&self, id: &str, at: DateTime<Utc>) -> bool {
         match self.watermark {
             None => true,

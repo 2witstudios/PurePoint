@@ -377,12 +377,15 @@ fn given_a_pull_request_closed_again_after_a_reopen_should_be_another_close() {
     let mut closed = reading();
     closed.state = PrState::Closed;
     closed.closed_at = Some(t(5));
-    let first = evaluate(Some(&evaluate(None, &reading()).1), &closed).0;
-    // Reopened, the watch starts afresh; then merged.
+    let (first, mut state) = evaluate(Some(&evaluate(None, &reading()).1), &closed);
+    // Reopened, the watch keeps what it saw; then merged.
+    state.reopen();
+    let (reopened, state) = evaluate(Some(&state), &reading());
+    assert!(reopened.is_empty());
     let mut merged = closed.clone();
     merged.state = PrState::Merged;
     merged.closed_at = Some(t(50));
-    let second = evaluate(Some(&evaluate(None, &reading()).1), &merged).0;
+    let second = evaluate(Some(&state), &merged).0;
     assert_eq!(first[0].key, format!("closed:702:{}", T0 + 300));
     assert_eq!(second[0].key, format!("closed:702:{}", T0 + 3000));
 }

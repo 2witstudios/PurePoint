@@ -447,25 +447,69 @@ async fn given_a_newcomer_before_checks_settle_should_hear_on_the_second_reading
 }
 
 #[tokio::test]
-async fn given_a_reopened_pull_request_linked_again_should_watch_it_afresh() {
+async fn given_a_reopened_pull_request_should_tell_only_what_really_changed() {
     let host = Fake::default();
     host.follow("a", 1, false);
-    let mut merged = reading(1);
-    merged.state = PrState::Closed;
-    host.answer(1, Ok(merged));
+    let mut stuck = failing(1);
+    stuck.mergeable = Mergeable::Conflicting;
+    host.answer(1, Ok(stuck.clone()));
     let mut scheduler = Scheduler::default();
     let start = Instant::now();
     scheduler.tick(&host, start).await;
-    assert_eq!(host.published(), [wake("a", &["closed:1"])]);
-    host.answer(1, Ok(failing(1)));
+    let conflict = "conflict:abc:1800000000";
+    assert_eq!(
+        host.published(),
+        [wake("a", &["checks_failed:lint:abc", conflict])]
+    );
+    let closed_at = |minute: i64| {
+        let mut closed = stuck.clone();
+        closed.state = PrState::Closed;
+        closed.closed_at = DateTime::from_timestamp(1_800_000_000 + minute * 60, 0);
+        closed
+    };
+    host.answer(1, Ok(closed_at(5)));
     scheduler.tick(&host, start + READ_INTERVAL).await;
-    assert_eq!(host.reads(), [1]);
-    let kept = scheduler.link(&pr(1), host.load(&pr(1)));
-    assert_eq!(kept, None);
-    host.stored.lock().unwrap().remove(&pr(1));
+    assert_eq!(host.published(), [wake("a", &["closed:1:1800000300"])]);
+
+    // Reopened, on the same head with the same conflict and failing check.
+    let kept = scheduler.link(&pr(1), host.load(&pr(1))).unwrap();
+    host.save(&pr(1), &kept);
+    assert!(!kept.is_closed());
+    // (d) A chat that subscribes after the reopen gets the current state once.
+    host.follow("b", 1, false);
+    host.answer(1, Ok(stuck.clone()));
     scheduler.tick(&host, start + READ_INTERVAL).await;
-    assert_eq!(host.reads(), [1]);
-    assert_eq!(host.published(), [wake("a", &["checks_failed:lint:abc"])]);
+    // (a) Nothing is retold to a.
+    assert_eq!(
+        host.published(),
+        [wake("b", &["checks_failed:lint:abc", conflict])]
+    );
+
+    // (b) A new failure after the reopen is told once.
+    let mut worse = stuck.clone();
+    worse.checks.push(Check {
+        name: "test".into(),
+        outcome: CheckOutcome::Failed,
+        required: false,
+        url: None,
+    });
+    host.answer(1, Ok(worse.clone()));
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    let told = ["checks_failed:test:abc"];
+    assert_eq!(host.published(), [wake("a", &told), wake("b", &told)]);
+    scheduler.tick(&host, start + READ_INTERVAL * 3).await;
+    assert!(host.published().is_empty());
+
+    // (c) A second close is told once.
+    let mut again = closed_at(9);
+    again.checks = worse.checks.clone();
+    host.answer(1, Ok(again));
+    scheduler.tick(&host, start + READ_INTERVAL * 4).await;
+    let closed = ["closed:1:1800000540"];
+    assert_eq!(host.published(), [wake("a", &closed), wake("b", &closed)]);
+    scheduler.tick(&host, start + READ_INTERVAL * 5).await;
+    assert!(host.published().is_empty());
+    assert_eq!(host.reads(), [1, 1, 1, 1, 1, 1]);
 }
 
 #[tokio::test]

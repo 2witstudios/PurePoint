@@ -81,6 +81,12 @@ impl StoredWatch {
         self.state.as_ref().is_some_and(WatchState::closed)
     }
 
+    fn reopen(&mut self) {
+        if let Some(state) = &mut self.state {
+            state.reopen();
+        }
+    }
+
     /// `chat` has had every event it follows: it gets changes, not the
     /// current state.
     fn told(&self, chat: &Follower) -> bool {
@@ -155,14 +161,19 @@ impl Scheduler {
             };
     }
 
-    /// A chat's branch was linked to the open pull request `pr`: a watch
-    /// that saw it merged or closed (it was reopened) starts afresh. Answers
-    /// the stored watch to keep.
-    pub(crate) fn link(&mut self, pr: &PrRef, watch: Option<StoredWatch>) -> Option<StoredWatch> {
-        if watch.as_ref().is_some_and(StoredWatch::is_closed) {
+    /// A chat's branch was linked to the open pull request `pr`. A watch that
+    /// saw it merged or closed (it was reopened) is kept with only that
+    /// cleared: what each chat was told stays, so only real changes are told
+    /// (C3.5a). It is read straight away. Answers the stored watch to keep.
+    pub(crate) fn link(
+        &mut self,
+        pr: &PrRef,
+        mut watch: Option<StoredWatch>,
+    ) -> Option<StoredWatch> {
+        if let Some(stored) = watch.as_mut().filter(|stored| stored.is_closed()) {
+            stored.reopen();
             self.due.remove(pr);
             self.health.remove(pr);
-            return None;
         }
         watch
     }
