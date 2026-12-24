@@ -862,6 +862,7 @@ Start-Sleep 60
     }
 
     /// `pu read` of a terminal agent, as text, or its refusal code.
+    #[cfg(unix)]
     async fn read_terminal(engine: &Engine, root: &str, id: &str) -> Result<String, String> {
         match engine
             .handle_request(Request::Read {
