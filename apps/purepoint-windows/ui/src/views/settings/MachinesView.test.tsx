@@ -245,10 +245,10 @@ describe('the list', () => {
       expect(within(notice).queryByRole('button', { name: 'Sign again' })).toBeNull();
       fireEvent.click(within(notice).getByRole('button', { name: 'Use the recovery key…' }));
       const dialog = screen.getByRole('dialog');
-      fireEvent.change(within(dialog).getByLabelText('Recovery key'), {
-        target: { value: 'paper' },
-      });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Settle' }));
+      expect(within(dialog).getByRole('button', { name: 'Settle' })).toBeDisabled();
+      const field = within(dialog).getByLabelText('Recovery key');
+      fireEvent.change(field, { target: { value: 'paper' } });
+      fireEvent.keyDown(field, { key: 'Enter' });
       await waitFor(() => {
         expect(sent(mesh)).toEqual([{ type: 'mesh_recover', recovery_key: 'paper' }]);
       });
@@ -389,10 +389,9 @@ describe('a machine', () => {
     fireEvent.click(within(paper).getByRole('button', { name: 'Remove' }));
     // Wrong: said there, with the dialog still open for another.
     expect(await within(paper).findByRole('alert')).toHaveTextContent("That isn't a recovery key");
-    fireEvent.change(within(paper).getByLabelText('Recovery key'), {
-      target: { value: ' paper ' },
-    });
-    fireEvent.click(within(paper).getByRole('button', { name: 'Remove' }));
+    const field = within(paper).getByLabelText('Recovery key');
+    fireEvent.change(field, { target: { value: ' paper ' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
