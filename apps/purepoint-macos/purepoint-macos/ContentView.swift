@@ -90,7 +90,15 @@ struct ContentView: View {
                         #endif
                 }
 
-                DetailView(selection: $selection)
+                ZStack {
+                    // Stays in place behind the page, as it does behind Settings.
+                    DetailView(selection: $selection)
+                        .environment(\.isWorkspaceCovered, appState.isWorkspaceCovered)
+                        .opacity(appState.showLibrary ? 0 : 1)
+                        .allowsHitTesting(!appState.showLibrary)
+                        .accessibilityHidden(appState.showLibrary)
+                    if appState.showLibrary { LibraryPageView() }
+                }
                     .environment(\.titlebarClearance, clearance > 0
                         ? TitlebarClearance(leading: clearance, height: sidebarToggleBand) : .none)
                     #if os(iOS)
@@ -228,6 +236,7 @@ struct ContentView: View {
         .onChange(of: appState.pendingSelectWorktree) { _, worktreeSelection in
             guard let worktreeSelection else { return }
             appState.pendingSelectWorktree = nil
+            appState.closeLibrary()
             selection = worktreeSelection
         }
         .onChange(of: appState.pendingSelectProjectGroup) { _, groupSelection in
@@ -262,6 +271,7 @@ struct ContentView: View {
     /// Restore the last session's workspace as soon as reconcile has produced it.
     private func selectPendingWorkspaceIfReady() {
         guard let workspaceId = appState.resolvePendingWorkspaceSelection() else { return }
+        appState.closeLibrary()
         selection = .workspace(workspaceId)
     }
 
@@ -275,6 +285,7 @@ struct ContentView: View {
             let target = AgentSignalRouting.target(for: destination, among: appState.signalRoutingTargets)
         else { return }
         appState.closeSettings()
+        appState.closeLibrary()
         appState.activeProjectRoot = destination.projectID
         registry.selectTab(workspaceId: target.workspaceID, surfaceId: target.surfaceID)
         registry.setFocus(workspaceId: target.workspaceID, leafId: target.leafID)
@@ -286,6 +297,7 @@ struct ContentView: View {
         guard let (agentId, workspaceId) = appState.takePendingAgent(in: registry) else { return }
         appState.pendingFocusAgentId = agentId
         appState.closeSettings()
+        appState.closeLibrary()
         selection = .workspace(workspaceId)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             appState.pendingFocusAgentId = nil
@@ -324,7 +336,7 @@ struct ContentView: View {
     // MARK: - Hotkey Dispatch
 
     private func handleHotkeyAction(_ action: HotkeyAction) {
-        if appState.settingsTakes(action) { return }
+        if appState.coverTakes(action) { return }
         switch action {
         case .focusSidebar:
             if SidebarWidth.visible(preference: preferredSidebarWidth, capacity: sidebarCapacity) == SidebarWidth.rail {
@@ -351,7 +363,7 @@ struct ContentView: View {
             #endif
 
         case .navAgents:
-            appState.openSettings(.agents)
+            appState.openLibrary()
 
         case .closeAgent:
             // ⌘W closes the focused tab; its pane goes with its last tab, and the workspace

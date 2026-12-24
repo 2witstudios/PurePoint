@@ -1,4 +1,3 @@
-#if os(macOS)
 import Foundation
 import Testing
 @testable import PurePoint
@@ -82,11 +81,6 @@ struct SkillsStateTests {
         #expect(SkillsState.groups([]).map(\.title) == ["Yours"])
     }
 
-    @Test func testDuplicateNameIsFree() {
-        #expect(SkillsState.duplicateName(for: "pu", taken: ["pu"]) == "pu-copy")
-        #expect(SkillsState.duplicateName(for: "pu", taken: ["pu", "pu-copy", "pu-copy-2"]) == "pu-copy-3")
-    }
-
     @Test func testImportNotice() {
         #expect(SkillsState.importNotice(imported: [], skipped: []) == "No new skills to bring in.")
         #expect(
@@ -112,7 +106,7 @@ struct SkillsStateTests {
         #expect(SkillsState.copiesDeleted(keeping: "current", in: builtin).isEmpty)
     }
 
-    @Test func testAFolderThatBecomesTheBuiltInOpensAFreshReadOnlySession() async throws {
+    @Test func testAFolderThatBecomesTheBuiltInOpensAFreshReadOnlyEditor() async throws {
         let daemon = FakeSkillsDaemon()
         daemon.user = [Self.skillJSON("pu", scope: "user", readOnly: false)]
         daemon.conflicts = [
@@ -120,24 +114,85 @@ struct SkillsStateTests {
         ]
         let state = SkillsState(client: daemon.client)
         await state.load(projectRoots: [])
-        let mine = try #require(state.selectedSkill)
+        let mine = try #require(state.skills.first { $0.name == "pu" })
         #expect(!mine.readOnly)
-        let editable = state.session(for: mine)
+        let editable = state.open(mine, path: mine.path)
         state.showingConflicts = true
 
         await state.resolve(state.conflicts[0], keep: "purepoint", projectRoots: [])
         #expect(daemon.requests.contains(#"skill_resolve_conflict:pu:purepoint"#))
-        // Same folder, still selected, now PurePoint's: a new session, so a new read-only editor.
-        let builtin = try #require(state.selectedSkill)
+        // Same folder, now PurePoint's: a new read-only editor.
+        let builtin = try #require(state.skills.first { $0.name == "pu" })
         #expect(builtin.id == mine.id)
         #expect(builtin.readOnly)
         #expect(SkillsState.sessionKey(builtin) != SkillsState.sessionKey(mine))
-        #expect(state.session(for: builtin) !== editable)
+        #expect(state.editor(for: builtin, path: builtin.path) == nil, "the editable one is gone")
+        let readOnly = state.open(builtin, path: builtin.path)
+        #expect(readOnly !== editable)
+        #expect(readOnly.readOnlyRoot == builtin.dir)
         // No conflicts left: the prompt closes itself.
         #expect(!state.showingConflicts)
     }
 
-    @Test func testDeletingTheSelectedSkillSelectsAnother() async throws {
+    // MARK: - Another machine's skills (iPad, C9)
+
+    /// One too old for this refuses with the request's own name, relays without a detail, or doesn't know
+    /// the request; a current one names the access that is missing.
+    @Test(arguments: [
+        #"{"type":"error","code":"not_granted","message":"no","detail":{"op":"skills_list"}}"#,
+        #"{"type":"error","code":"not_granted","message":"no"}"#,
+        #"{"type":"error","code":"PARSE_ERROR","message":"unknown variant `skills_list`"}"#,
+    ])
+    func testAMachineTooOldForThisSaysToUpdateIt(answer: String) async {
+        let daemon = FakeSkillsDaemon()
+        daemon.answers["skills_list"] = answer
+        let state = SkillsState(client: daemon.client)
+        await state.load(projectRoots: ["/p/alpha"])
+        #expect(state.loadFailed && state.hasLoaded)
+        #expect(state.error == "Update PurePoint on this machine to work with its skills.")
+        #expect(!state.showsFirstRun)
+        // A machine in between that is too old refuses in the other's place, so either may need it.
+        let relayed = SkillsState(client: daemon.client, isRelayed: { true })
+        await relayed.load(projectRoots: ["/p/alpha"])
+        #expect(
+            relayed.error
+                == "To work with this machine's skills, update PurePoint on it and on the machine your iPad connects through."
+        )
+    }
+
+    @Test func testMissingAccessIsNamedAndTheProjectsSkillsStillShow() async {
+        let daemon = FakeSkillsDaemon()
+        daemon.answers["skills_list"] =
+            #"{"type":"error","code":"not_granted","message":"no","detail":{"op":"spawn"}}"#
+        daemon.answers["skills_list /p/alpha"] =
+            #"{"type":"skill_list","skills":[{"name":"handoff","description":"","scope":"project","dir":"/p/alpha/.agents/skills/handoff","path":"/p/alpha/.agents/skills/handoff/SKILL.md","read_only":false,"project_root":"/p/alpha"}],"conflicts":[]}"#
+        let state = SkillsState(client: daemon.client)
+        await state.load(projectRoots: ["/p/alpha"])
+        #expect(state.skills.map(\.name) == ["handoff"])
+        #expect(state.error?.contains("spawn") == true)
+    }
+
+    @Test func testARefusedChangeNamesTheAccessThatIsMissing() async throws {
+        let daemon = FakeSkillsDaemon()
+        daemon.answers["skill_create"] =
+            #"{"type":"error","code":"not_granted","message":"no","detail":{"op":"machine_home"}}"#
+        let state = SkillsState(client: daemon.client)
+        let made = await state.create(name: "x", description: "", projectRoot: nil, projectRoots: [])
+        #expect(made == nil)
+        #expect(state.error?.contains("machine_home") == true)
+    }
+
+    @Test func testFilesOpenThroughTheSkillsOwnHost() async throws {
+        let daemon = FakeSkillsDaemon()
+        daemon.user = [Self.skillJSON("aidd", scope: "user", readOnly: false)]
+        let state = SkillsState(client: daemon.client, host: UnavailableProjectHost())
+        await state.load(projectRoots: [])
+        let skill = try #require(state.skills.first { $0.name == "aidd" })
+        #expect(state.open(skill, path: skill.path).host.identity == "unavailable")
+    }
+
+    /// Its files are listed only while it is open, so its own row speaks for them after that.
+    @Test func testAClosedSkillShowsTheUnsavedEditsOfItsOtherFiles() async throws {
         let daemon = FakeSkillsDaemon()
         daemon.user = [
             Self.skillJSON("aidd", scope: "user", readOnly: false),
@@ -145,12 +200,61 @@ struct SkillsStateTests {
         ]
         let state = SkillsState(client: daemon.client)
         await state.load(projectRoots: [])
-        #expect(state.selectedSkill?.name == "aidd")
-        let selected = try #require(state.selectedSkill)
-        await state.delete(selected, projectRoots: [])
-        #expect(daemon.requests.contains("skill_delete:aidd"))
-        #expect(state.skills.map(\.name) == ["pu", "review"])
-        #expect(state.selectedSkill?.name == "review")
+        let library = LibraryState(
+            definitions: DefinitionsState(client: daemon.client), triggers: TriggerSettingsState(client: daemon.client),
+            skills: state)
+        let aidd = try #require(state.skills.first { $0.name == "aidd" })
+        let review = try #require(state.skills.first { $0.name == "review" })
+        library.select(.skill(aidd.id))
+        let path = "\(aidd.dir)/notes.md"
+        state.open(aidd, path: path).currentFile = EditorTab(
+            id: path, name: "notes.md", content: "edited", isDirty: true, lastModified: nil, isBinary: false,
+            language: .markdown)
+        #expect(!library.hasUnsavedEdits(.skill(aidd.id)), "the file's own row says so")
+        library.select(.skill(review.id))
+        #expect(library.hasUnsavedEdits(.skill(aidd.id)))
+        #expect(!library.hasUnsavedEdits(.skill(review.id)))
+    }
+
+    /// Someone else deleted the skill, or its project closed.
+    @Test func testASkillWithUnsavedEditsStaysListedOnceItIsGone() async throws {
+        let daemon = FakeSkillsDaemon()
+        daemon.user = ["aidd", "review"].map { Self.skillJSON($0, scope: "user", readOnly: false) }
+        let state = SkillsState(client: daemon.client)
+        await state.load(projectRoots: [])
+        let library = LibraryState(
+            definitions: DefinitionsState(client: daemon.client), triggers: TriggerSettingsState(client: daemon.client),
+            skills: state)
+        let aidd = try #require(state.skills.first { $0.name == "aidd" })
+        let path = "\(aidd.dir)/notes.md"
+        let editor = state.open(aidd, path: path)
+        editor.currentFile = EditorTab(
+            id: path, name: "notes.md", content: "edited", isDirty: true, lastModified: nil, isBinary: false,
+            language: .markdown)
+        let notes = LibraryItemID.skillFile(aidd.id, path: "notes.md")
+        library.select(notes)
+        daemon.user = []
+        await library.load(.skills, projectRoots: [])
+        #expect(state.skills.map(\.name).sorted() == ["aidd", "pu"], "the one without edits went")
+        #expect(library.selection == notes && library.hasUnsavedEdits(notes))
+        #expect(state.editor(for: aidd, path: path) === editor)
+
+        try await library.delete(.skill(aidd.id), projectRoots: [])
+        #expect(state.skills.map(\.name) == ["pu"] && state.editor(for: aidd, path: path) == nil)
+        #expect(!daemon.requests.contains { $0.hasPrefix("skill_delete") }, "the daemon no longer has it")
+    }
+
+    @Test func testDeletingASkillDropsItsUnsavedEdits() async throws {
+        let daemon = FakeSkillsDaemon()
+        daemon.user = [Self.skillJSON("aidd", scope: "user", readOnly: false)]
+        let state = SkillsState(client: daemon.client)
+        await state.load(projectRoots: [])
+        let aidd = try #require(state.skills.first { $0.name == "aidd" })
+        state.open(aidd, path: aidd.path).currentFile = EditorTab(
+            id: aidd.path, name: "SKILL.md", content: "edited", isDirty: true, lastModified: nil, isBinary: false,
+            language: .markdown)
+        await state.delete(aidd, projectRoots: [])
+        #expect(state.skills.map(\.name) == ["pu"])
     }
 
     @Test func testFirstRunCardWaitsForALoadThatFindsNone() async {
@@ -221,6 +325,7 @@ private nonisolated final class FakeSkillsDaemon: @unchecked Sendable {
     private var _conflicts: [String] = []
     private var _requests: [String] = []
     private var _failing = false
+    private var _answers: [String: String] = [:]
 
     var user: [String] {
         get { lock.withLock { _user } }
@@ -229,6 +334,11 @@ private nonisolated final class FakeSkillsDaemon: @unchecked Sendable {
     var conflicts: [String] {
         get { lock.withLock { _conflicts } }
         set { lock.withLock { _conflicts = newValue } }
+    }
+    /// Given instead, by request, or by request and project ("skills_list /p/app").
+    var answers: [String: String] {
+        get { lock.withLock { _answers } }
+        set { lock.withLock { _answers = newValue } }
     }
     var failing: Bool {
         get { lock.withLock { _failing } }
@@ -249,6 +359,8 @@ private nonisolated final class FakeSkillsDaemon: @unchecked Sendable {
             let type = request["type"] as? String ?? ""
             let name = (request["name"] as? String) ?? (request["id"] as? String) ?? ""
             _requests.append([type, name, request["keep"] as? String].compactMap { $0 }.joined(separator: ":"))
+            if let root = request["project_root"] as? String, let given = _answers["\(type) \(root)"] { return given }
+            if let given = _answers[type] { return given }
             switch type {
             case "skills_list":
                 if _failing { return #"{"type":"error","code":"DOWN","message":"daemon down"}"# }
@@ -307,4 +419,3 @@ private nonisolated final class ScriptedStream: DaemonByteStream, @unchecked Sen
 
     func close() {}
 }
-#endif

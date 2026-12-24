@@ -79,13 +79,13 @@ struct TriggerService {
 
     func agent(_ agentId: String, _ request: AgentTriggersRequest) async throws -> AgentTriggers {
         let response = try await send(.agentTriggers(projectRoot: projectRoot, agentId: agentId, request))
-        guard case .agentTriggers(let triggers) = response else { throw Self.failure(response) }
+        guard case .agentTriggers(let triggers) = response else { throw AgentControlFailure(response) }
         return triggers
     }
 
     func presets() async throws -> [TriggerPreset] {
         let response = try await send(.triggerPresets(projectRoot: projectRoot, .list))
-        guard case .triggerPresets(let presets) = response else { throw Self.failure(response) }
+        guard case .triggerPresets(let presets) = response else { throw AgentControlFailure(response) }
         return presets
     }
 
@@ -95,7 +95,7 @@ struct TriggerService {
 
     func commitChecks(_ request: CommitChecksRequest) async throws -> CommitChecks {
         let response = try await send(.commitChecks(projectRoot: projectRoot, request))
-        guard case .commitChecks(let checks) = response else { throw Self.failure(response) }
+        guard case .commitChecks(let checks) = response else { throw AgentControlFailure(response) }
         return checks
     }
 
@@ -106,13 +106,17 @@ struct TriggerService {
 
     private func change(_ request: TriggerPresetsRequest) async throws {
         let response = try await send(.triggerPresets(projectRoot: projectRoot, request))
-        guard case .ok = response else { throw Self.failure(response) }
+        guard case .ok = response else { throw AgentControlFailure(response) }
     }
+}
 
-    private static func failure(_ response: DaemonResponse) -> AgentControlFailure {
+nonisolated extension AgentControlFailure {
+    /// What went wrong when the daemon didn't answer as asked: its refusal, in words for a person.
+    init(_ response: DaemonResponse) {
         guard case .error(let code, let message, _) = response else {
-            return AgentControlFailure(message: "The machine answered in a way this app can't read.")
+            self.init(message: "The machine answered in a way this app can't read.")
+            return
         }
-        return AgentControlFailure(message: MeshErrors.refusalText(code: code, message: message), code: code)
+        self.init(message: MeshErrors.refusalText(code: code, message: message), code: code)
     }
 }

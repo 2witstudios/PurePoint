@@ -21,7 +21,7 @@
 // - The binary watcher that restarts an updated daemon is the backend's (WIN-5.3 lifecycle).
 // - Canonical paths: the daemon reports the roots it registered and the Windows app opens them
 //   as reported, so no `realpath` step is needed to match them.
-// - Library screens' states (agents hub, triggers) are their own leaves (WIN-8.x).
+// - The Agents & skills page's own state is in libraryState.ts.
 
 import { samePath } from '../model/fileNode';
 import { createStore, type StoreApi } from 'zustand/vanilla';
@@ -130,6 +130,7 @@ import {
 } from './workspaceRegistry';
 
 import { type MachineHome, addGitProject, readMachineHome } from './machineHome.ts';
+import type { LibraryKind } from '../model/library.ts';
 import type { SettingsSection } from '../views/settings/SettingsSection.ts';
 import { type SidebarExpansionState, useSidebarExpansionStore } from './sidebarExpansionStore.ts';
 import {
@@ -259,6 +260,13 @@ export interface AppStateFields {
   readonly showSettings: boolean;
   /** A Settings section to show, asked for by a link or a shortcut. */
   readonly requestedSettingsSection: SettingsSection | null;
+  /**
+   * Whether the Agents & skills page is open, in the workspaces' place. It is no part of the
+   * sidebar's selection, which waits behind it.
+   */
+  readonly showLibrary: boolean;
+  /** A section of the page to show, asked for by a link. */
+  readonly requestedLibrarySection: LibraryKind | null;
   /** Agent ID a spawn just returned. Resolved to its workspace once the manifest lands. */
   readonly pendingSelectAgentId: string | null;
   readonly pendingWorktreeDestination: WorktreeDestination | null;
@@ -484,6 +492,8 @@ export class AppState implements ProjectStateOwner {
       localDaemonProtocol: null,
       showSettings: false,
       requestedSettingsSection: null,
+      showLibrary: false,
+      requestedLibrarySection: null,
       pendingSelectAgentId: null,
       pendingWorktreeDestination: null,
       pendingSelectWorkspaceId: null,
@@ -790,6 +800,25 @@ export class AppState implements ProjectStateOwner {
   closeSettings(): void {
     if (this.mesh.store.getState().recoveryKey !== null) return;
     this.store.setState({ showSettings: false });
+  }
+
+  /**
+   * Shows the Agents & skills page, at `section` when given. Settings closes: the page is what was
+   * asked for.
+   */
+  openLibrary(section: LibraryKind | null = null): void {
+    this.closeSettings();
+    this.store.setState({ showLibrary: true, requestedLibrarySection: section });
+  }
+
+  /** Back to the workspaces, which were never left. The page keeps its item and unsaved edits. */
+  closeLibrary(): void {
+    this.store.setState({ showLibrary: false });
+  }
+
+  /** The page has shown the requested section. */
+  clearRequestedLibrarySection(): void {
+    this.store.setState({ requestedLibrarySection: null });
   }
 
   /** The Settings view has shown the requested section. */
@@ -1869,7 +1898,7 @@ export class AppState implements ProjectStateOwner {
             {
               appActive: this.windowFocused,
               keyWindow: this.windowFocused,
-              settingsVisible: this.s.showSettings,
+              covered: this.s.showSettings || this.s.showLibrary,
               selectedWorkspaceId: visibleWorkspaceId,
               activeWorkspaceId: this.registry?.activeWorkspaceId ?? null,
               focusedAgentId: this.focusedAgentId,

@@ -17,8 +17,12 @@
 /* The sticky carrier: zero-height, so it neither shifts content nor scrolls away. Vertical
    `top` keeps it in the scrollport; horizontal scrolling is undone by the controller (a sticky
    carrier cannot pin left with its containing block at the content origin). In wrapper mode
-   (QuietScroll) the layer is a plain absolute overlay instead; `.pp-qs-layer` covers both. */
+   (QuietScroll) the layer is a plain absolute overlay instead; `.pp-qs-layer` covers both.
+   `contain` keeps the strip out of what the scroller scrolls: it is as tall as the scrollport but
+   starts below the scroller's top padding, so it would otherwise overflow by that much and leave
+   a pane that once needed to scroll scrolling for ever. */
 .pp-qs-sticky {
+  contain: layout;
   display: block;
   flex: none;
   height: 0;

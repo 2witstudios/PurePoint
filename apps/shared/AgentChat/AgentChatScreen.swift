@@ -37,6 +37,8 @@ struct AgentChatActions {
     var triggers: AgentChatTriggers?
     /// Opens Settings at the commit checks; nil shows them in the Triggers panel.
     var openCommitChecks: (() -> Void)?
+    /// Opens the app's own list of presets; nil hides the way there.
+    var managePresets: (() -> Void)?
 
     init(
         send: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool,
@@ -53,7 +55,8 @@ struct AgentChatActions {
         perform: ((ConversationAction) async -> ConversationActionResult?)? = nil,
         openAgent: ((String) -> Void)? = nil,
         reviewSource: (() async -> AgentChatReviewSource?)? = nil,
-        triggers: AgentChatTriggers? = nil, openCommitChecks: (() -> Void)? = nil
+        triggers: AgentChatTriggers? = nil, openCommitChecks: (() -> Void)? = nil,
+        managePresets: (() -> Void)? = nil
     ) {
         self.send = send
         self.queueNextTurn = queueNextTurn
@@ -76,12 +79,13 @@ struct AgentChatActions {
         self.reviewSource = reviewSource
         self.triggers = triggers
         self.openCommitChecks = openCommitChecks
+        self.managePresets = managePresets
     }
 
     /// Every action, from the conversation.
     init(
         controls: some AgentConversationControls, allowRetry: Bool = true, openAgent: ((String) -> Void)? = nil,
-        openCommitChecks: (() -> Void)? = nil
+        openCommitChecks: (() -> Void)? = nil, managePresets: (() -> Void)? = nil
     ) {
         self.init(
             send: { [weak controls] in await controls?.send(text: $0, attachments: $1, mentions: $2) ?? false },
@@ -110,7 +114,7 @@ struct AgentChatActions {
             perform: { [weak controls] in await controls?.perform($0) },
             openAgent: openAgent,
             reviewSource: { [weak controls] in await controls?.reviewSource() },
-            triggers: controls.triggers, openCommitChecks: openCommitChecks)
+            triggers: controls.triggers, openCommitChecks: openCommitChecks, managePresets: managePresets)
     }
 }
 
@@ -165,6 +169,8 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var openAgent: ((String) -> Void)? = nil
     /// Opens Settings at the commit checks; nil shows them in the Triggers panel.
     var openCommitChecks: (() -> Void)? = nil
+    /// Opens the app's own list of presets; nil hides the way there.
+    var managePresets: (() -> Void)? = nil
     @ViewBuilder var transcript: () -> Transcript
 
     var body: some View {
@@ -176,7 +182,8 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             answering: controls.answering,
             canAct: controls.canAct,
             actions: AgentChatActions(
-                controls: controls, allowRetry: allowRetry, openAgent: openAgent, openCommitChecks: openCommitChecks),
+                controls: controls, allowRetry: allowRetry, openAgent: openAgent, openCommitChecks: openCommitChecks,
+                managePresets: managePresets),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
             isFocused: isFocused, phoneLayout: phoneLayout, showsHeader: showsHeader, fallbackTitle: fallbackTitle,
             welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
@@ -377,12 +384,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
             delegate: AgentChatPaneDrop(targeted: $dropTargeted) {
                 startDrop($0.map { .provider($0) }, inComposer: false)
             })
-        .overlay {
-            if dropTargeted && acceptsFileDrop {
-                Rectangle().strokeBorder(AgentChatTheme.accent, lineWidth: 2)
-                    .allowsHitTesting(false).accessibilityHidden(true)
-            }
-        }
+        .outline(dropTargeted && acceptsFileDrop ? AgentChatTheme.accent : .clear, in: Rectangle(), lineWidth: 2)
         .onGeometryChange(for: AgentChatScreenGeometryMetrics.self, of: { proxy in
             AgentChatScreenGeometryMetrics(size: proxy.size)
         }) { updated in

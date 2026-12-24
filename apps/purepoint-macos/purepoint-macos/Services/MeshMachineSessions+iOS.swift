@@ -47,6 +47,12 @@ nonisolated struct MeshMachineTransport: DaemonTransport {
     let machineId: UUID
     var sessions = MeshMachineSessions.shared
 
+    /// Whether another machine is in between now: the session is with that one.
+    var isRelayed: Bool {
+        guard case .open(let session) = sessions.state else { return false }
+        return MeshMachines.uuid(memberId: session.hello.machine) != machineId
+    }
+
     func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
         guard case .open(let session) = sessions.state, let member = MeshMachines.memberId(for: machineId) else {
             throw DaemonClientError.notRunning

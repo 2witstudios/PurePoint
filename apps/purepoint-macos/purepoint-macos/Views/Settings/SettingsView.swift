@@ -118,11 +118,8 @@ private struct SettingsView: View {
         switch appState.settingsSection {
         // A list beside a detail, which scroll on their own.
         case .devices: MachinesView()
-        case .agents:
-            VStack(spacing: 0) {
-                SettingsPageHeader(title: SettingsSection.agents.title)
-                AgentsHubView()
-            }
+        case .agents: form(.agents) { SettingsAgentsView() }
+        case .commitChecks: form(.commitChecks) { SettingsCommitChecksView() }
         case .hotkeys: form(.hotkeys) { SettingsHotkeysView() } actions: { ResetHotkeysButton() }
         case .general: form(.general) { SettingsGeneralView() }
         case .display: form(.display) { SettingsDisplayView() }

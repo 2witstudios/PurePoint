@@ -218,8 +218,8 @@ fn allowed_roots(projects: &[String], home: Option<&Path>) -> FsRoots {
     }
 }
 
-/// The person's skills folder (`~/.agents/skills`), which the Agents hub
-/// edits, and the folder each skill in it links to (a skill can be the
+/// The person's skills folder (`~/.agents/skills`), which the Agents & skills
+/// page edits, and the folder each skill in it links to (a skill can be the
 /// person's link to a checkout of their own). A link target is a root only
 /// when it is a skill (a folder with a `SKILL.md`), is not `$HOME` or above
 /// it, does not hold the skills folder, and is not in a dot-directory of

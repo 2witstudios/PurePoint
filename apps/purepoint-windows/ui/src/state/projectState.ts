@@ -22,7 +22,13 @@
 
 import { sendProjectRegistration } from './machineStateOpenProject';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { AgentStatusReport, Request, Response, WorktreeEntry } from '../protocol';
+import type {
+  AgentDefInfo,
+  AgentStatusReport,
+  Request,
+  Response,
+  WorktreeEntry,
+} from '../protocol';
 import { createsWorktree } from '../model/agentVariant';
 import type { CommandPaletteResult } from '../model/commandPalette';
 import { lastPathComponent, projectKey, projectKeyId } from '../model/projectKey';
@@ -45,6 +51,7 @@ import {
   decodeWorktreeFetchFailed,
   localDaemonClient,
   type DaemonRequester,
+  describeRequestError,
 } from '../services/daemonConnection';
 import {
   startProjectSubscriptions,
@@ -74,6 +81,7 @@ import {
   type WorkspaceSnapshot,
 } from '../services/workspaceService';
 import type { CachedWorkspacePersistence } from './cachedWorkspacePersistence';
+import { agentLaunch } from './definitionsState.ts';
 import { RemoteLayoutSaver } from './remoteLayoutSaver';
 import { resolveSpawnTarget } from './spawnTargetResolver';
 import type { WorkspaceRegistry } from './workspaceRegistry';
@@ -1042,8 +1050,8 @@ export class ProjectState {
   }
 
   /**
-   * Swift `handlePaletteResult(_:selection:hub:)`. `runLocalSwarm` stands in for the agents hub
-   * (WIN-8.7); without it a local swarm runs through the daemon like a remote one.
+   * Swift `handlePaletteResult`. `runLocalSwarm` runs a local swarm as the Agents & skills page
+   * does; without it a local swarm runs through the daemon like a remote one.
    */
   handlePaletteResult(
     result: CommandPaletteResult,
@@ -1061,11 +1069,8 @@ export class ProjectState {
         });
         return;
       case 'spawnAgentDef':
-        this.createAgent({
-          agent: result.def.agent_type,
-          prompt: result.prompt ?? result.def.inline_prompt ?? '',
-          selection,
-          command: result.def.command ?? null,
+        this.withAgentLaunch(result.def, result.prompt, (launch) => {
+          this.createAgent({ ...launch, selection });
         });
         return;
       case 'runSwarm':
@@ -1102,6 +1107,32 @@ export class ProjectState {
       case 'openBrowserPane':
         return; // Only offered by pane-targeted palettes, which handle it themselves.
     }
+  }
+
+  /**
+   * What an agent definition starts with: the prompt typed for it, else its saved prompt's text or
+   * its own. A saved prompt is read from this project's machine first.
+   */
+  withAgentLaunch(
+    def: AgentDefInfo,
+    typed: string | null,
+    start: (launch: { agent: string; prompt: string; command: string | null }) => void,
+  ): void {
+    const agent = def.agent_type;
+    const { template, inline_prompt: inlinePrompt } = def;
+    const command = def.command ?? null;
+    if (typed !== null || template === null || template === '') {
+      start({ agent, prompt: typed ?? inlinePrompt ?? '', command });
+      return;
+    }
+    agentLaunch(this.client, this.projectRoot, { template, inlinePrompt, command }).then(
+      (launch) => {
+        start({ agent, ...launch });
+      },
+      (error: unknown) => {
+        this.owner?.showError(`Could not start ${def.name}: ${describeRequestError(error)}`);
+      },
+    );
   }
 
   /** Eagerly remove an agent from the local model, then kill it. Prevents a sidebar flash. */

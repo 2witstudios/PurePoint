@@ -63,6 +63,17 @@ struct CommandPaletteNamingTests {
         #expect(submitted == nil)
     }
 
+    /// A saved prompt wins over the agent's own text, so what is typed still counts.
+    @Test func aSavedPromptAsksForWhatToAddEvenWithTextOfItsOwn() throws {
+        let vc = CommandPaletteViewController()
+        let (_, prompt) = try controls(vc)
+        var results: [CommandPaletteResult] = []
+        vc.onSelect = { results.append($0) }
+        vc.selectItem(.agentDef(AgentDefinition(name: "review", template: "check", inlinePrompt: "Old text")))
+        #expect(results.isEmpty)
+        #expect(prompt.enclosingScrollView?.isHidden == false)
+    }
+
     @Test func browserSearchOpensImmediately() throws {
         let vc = CommandPaletteViewController()
         let items = CommandPaletteItem.buildItems(

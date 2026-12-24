@@ -612,6 +612,54 @@ describe('ProjectState', () => {
     });
   });
 
+  it('starts an agent with its saved prompt over its own, and what is typed over both', async () => {
+    const {
+      project,
+      requests,
+      owner: o,
+    } = setup((request) =>
+      request.type === 'get_template'
+        ? request.name === 'review'
+          ? {
+              type: 'template_detail',
+              name: 'review',
+              description: '',
+              agent: '',
+              body: 'saved',
+              source: 'local',
+              variables: [],
+              command: null,
+            }
+          : { type: 'error', code: 'NOT_FOUND', message: 'no template' }
+        : { type: 'ok' },
+    );
+    const def = {
+      name: 'reviewer',
+      agent_type: 'claude',
+      template: 'review',
+      inline_prompt: 'own',
+      tags: [],
+      scope: 'local',
+      available_in_command_dialog: true,
+      icon: null,
+    };
+    const prompts = () => requests.flatMap((r) => (r.type === 'spawn' ? [r.prompt] : []));
+    project.handlePaletteResult({ kind: 'spawnAgentDef', def, prompt: null }, null);
+    await until(() => prompts().length === 1);
+    project.handlePaletteResult({ kind: 'spawnAgentDef', def, prompt: 'typed' }, null);
+    await until(() => prompts().length === 2);
+    const own = { ...def, template: null };
+    project.handlePaletteResult({ kind: 'spawnAgentDef', def: own, prompt: null }, null);
+    await until(() => prompts().length === 3);
+    expect(prompts()).toEqual(['saved', 'typed', 'own']);
+
+    const gone = { ...def, template: 'gone' };
+    project.handlePaletteResult({ kind: 'spawnAgentDef', def: gone, prompt: null }, null);
+    await until(() => o.toasts.length > 0);
+    expect(o.toasts).toEqual(['Could not start reviewer: its saved prompt gone was not found.']);
+    expect(prompts()).toHaveLength(3);
+  });
+
   it('sends worktree removals through the watcher release', async () => {
     const { project, calls, requests } = setup(() => ({ type: 'ok' }));
     project.deleteWorktree('wt-1', false);

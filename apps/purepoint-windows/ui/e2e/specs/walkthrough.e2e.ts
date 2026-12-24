@@ -6,8 +6,8 @@
 // The journey: open a project, the sidebar tree and its context menus, spawn a terminal in a
 // worktree, type, resize, scroll, select and copy in the terminal, split panes and drag a tab, the
 // file tree, edit and save with highlighting, the Markdown preview, review the changes and their
-// diffs, the command palette, hotkeys and the menu bar, the Agents hub and Triggers in
-// Settings › Agents, Settings, notifications and the taskbar badge.
+// diffs, the command palette, hotkeys and the menu bar, the Agents & skills page,
+// Settings, notifications and the taskbar badge.
 //
 // Native surfaces WebDriver cannot see (the folder picker, toasts, the taskbar overlay) are
 // driven through the same hooks the deep specs use, or checked by their closest observable effect.
@@ -17,7 +17,16 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { browser, $, $$, expect } from '@wdio/globals';
-import { hubSheet, openAgentsHub } from '../fixtures/agentsHub.ts';
+import {
+  closeLibrary,
+  field,
+  libraryDetail,
+  libraryPage,
+  newItem,
+  openLibrary,
+  saveItem,
+  writeText,
+} from '../fixtures/library.ts';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { workspace } from '../fixtures/paths.ts';
 import { waitForSavedFile } from '../fixtures/savedFile.ts';
@@ -531,9 +540,8 @@ describe('Parity walkthrough', () => {
   it('14 runs hotkeys and the menu bar', async () => {
     await focusMain();
     await browser.keys(['Alt', 'Shift', '2']);
-    await expect($('[data-testid="settings-agents"]')).toBeDisplayed({ wait: 10_000 });
-    await browser.keys(['Escape']);
-    await expect($('[data-testid="settings-view"]')).not.toBeExisting({ wait: 10_000 });
+    await expect(libraryPage()).toBeDisplayed({ wait: 10_000 });
+    await closeLibrary();
 
     await $('[role="menubar"] button[data-menu="view"]').click();
     const menu = $('[role="menu"][aria-label="View"]');
@@ -545,37 +553,24 @@ describe('Parity walkthrough', () => {
     await expect($('[aria-label="Sidebar"]')).toBeDisplayed({ wait: 5000 });
   });
 
-  it('15 creates a prompt in the Agents hub', async () => {
-    await openAgentsHub('Prompts');
-    await $('button[aria-label="New prompt"]').click();
-    const dialog = hubSheet();
-    await dialog.$('[aria-label="Name"]').setValue('walk-prompt');
-    await dialog.$('select[aria-label="Agent type"]').selectByAttribute('value', 'terminal');
-    await dialog.$('[aria-label="Prompt body"]').setValue('echo from-walkthrough');
-    await dialog.$('button=Create').click();
-    await dialog.waitForExist({ reverse: true });
-    await expect($('[data-testid="hub-row"][data-id$=":walk-prompt"]')).toBeDisplayed({
-      wait: 15_000,
-    });
-    await shot('agents-hub');
+  it('15 creates a prompt on the Agents & skills page', async () => {
+    await openLibrary();
+    await newItem('Prompt', 'walk-prompt');
+    await field(libraryDetail(), 'Agent').selectByAttribute('value', 'terminal');
+    await writeText('echo from-walkthrough');
+    await saveItem();
+    await shot('agents-and-skills');
   });
 
   it('16 creates a trigger preset', async () => {
-    await openAgentsHub('Triggers');
-    await $('button[aria-label="New preset"]').click();
-    const dialog = hubSheet();
-    await dialog.$('[aria-label="Name"]').setValue('walk-tidy');
-    await dialog.$('textarea').setValue('Tidy up.');
-    await dialog.$('button=Create').click();
-    await dialog.waitForExist({ reverse: true });
-    await expect($('[data-testid="hub-row"][data-id$=":walk-tidy"]')).toBeDisplayed({
-      wait: 15_000,
-    });
+    await openLibrary();
+    await newItem('Trigger preset', 'walk-tidy');
+    await libraryDetail().$('textarea').setValue('Tidy up.');
+    await saveItem();
     const { stdout } = await fixture.pu(['trigger', 'preset', 'list', '--json']);
     expect(stdout).toContain('walk-tidy');
     await shot('triggers');
-    await browser.keys(['Escape']);
-    await expect($('[data-testid="settings-view"]')).not.toBeExisting({ wait: 10_000 });
+    await closeLibrary();
   });
 
   it('17 changes Settings', async () => {

@@ -13,6 +13,8 @@ extension SidebarOutlineView {
             // Selection and what it activates change together: one ContentView body pass.
             selection.wrappedValue = newSelection
             appState.applySidebarSelection(newSelection)
+            // Also for the row already selected: it is what the page covers.
+            if newSelection != nil { appState.closeLibrary() }
         }
 
         #if os(macOS)
@@ -36,7 +38,7 @@ extension SidebarOutlineView {
                 of: member, name: appState.meshRoster.name(of: member), appState: appState)
         }
         #endif
-        let hub = appState.agentsHubState
+        let definitions = appState.definitionsState
         vc.onShowCommandPalette = { project, sel, includeSwarms in
             if project.isMachineHome {
                 #if os(macOS)
@@ -50,11 +52,11 @@ extension SidebarOutlineView {
             let destination = project.worktreePaletteDestination(selection: sel)
             let window = NSApp.keyWindow
             CommandPalettePanel.requestOpen {
-                await hub.loadAll(projectRoots: appState.libraryProjectRoots)
+                await definitions.loadAll(projectRoots: appState.libraryProjectRoots)
                 let items = CommandPaletteItem.buildItems(
                     builtInVariants: AgentVariant.variantsWithWorktree,
-                    agents: hub.agents,
-                    swarms: includeSwarms ? hub.swarms : [],
+                    agents: definitions.agents,
+                    swarms: includeSwarms ? definitions.swarms : [],
                     preferredOrder: settingsState.commandPaletteOrder,
                     worktreeSubtitle: destination.subtitle,
                     childWorktreeSubtitle: destination.childSubtitle
@@ -66,7 +68,7 @@ extension SidebarOutlineView {
                 ) { result in
                     appState.handlePaletteResult(
                         result, from: project, at: location, selection: sel,
-                        parentWorktreeId: destination.parentId, hub: hub)
+                        parentWorktreeId: destination.parentId, definitions: definitions)
                 }
             }
         }

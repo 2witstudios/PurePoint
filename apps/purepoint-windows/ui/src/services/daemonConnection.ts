@@ -732,7 +732,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     agent_defs: at(o, 'agent_defs', array(agentDefInfo), '$'),
   }),
   agent_def_detail: passthrough(),
-  // Agent skills (the Agents hub's Skills tab).
+  // Agent skills (the Agents & skills page's Skills section).
   skill_list: passthrough(),
   skill_detail: passthrough(),
   skill_import_result: passthrough(),

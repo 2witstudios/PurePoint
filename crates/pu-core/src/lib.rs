@@ -12,6 +12,7 @@ pub mod agent_def;
 pub mod canon;
 pub mod commit_checks;
 pub mod config;
+mod definition_file;
 pub mod duration;
 pub mod env_path;
 pub mod error;

@@ -210,7 +210,7 @@ struct AgentChatReviewCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(AgentChatTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
-        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius16).strokeBorder(AgentChatControlsStyle.cardBorder))
+        .outline(AgentChatControlsStyle.cardBorder, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(AgentChatReviewResult.title + ", " + review.countLabel)
         .padding(.vertical, AgentChatTheme.space6)

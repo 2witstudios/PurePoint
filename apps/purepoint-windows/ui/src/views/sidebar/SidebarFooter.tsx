@@ -1,7 +1,7 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/SidebarFooter.swift (WIN-7.2).
 //
-// The bar under the outline: Settings, Open (a project folder) and New (the command palette),
-// each with its accelerator from the key binding store.
+// The bar under the outline: Settings, Agents & skills (the page), Open (a project folder) and New
+// (the command palette), each with its accelerator from the key binding store.
 //
 // Differences from Swift:
 // - New opens the command palette (views/palette/openPalette.ts) for the active project. Open runs
@@ -74,9 +74,11 @@ export function showFooterCommandPalette(
 
 export function SidebarFooter({
   selection,
+  libraryShown = false,
   openPalette,
 }: {
   selection: SidebarSelection | null;
+  libraryShown?: boolean;
   openPalette?: (request: CommandPaletteRequest) => void;
 }) {
   const app = useAppState();
@@ -102,6 +104,20 @@ export function SidebarFooter({
         }}
       >
         <Icon name="gear" size={14} />
+      </button>
+      <button
+        type="button"
+        className="sidebar-footer-button"
+        data-action="library"
+        aria-label="Agents &amp; skills"
+        title="Agents &amp; skills"
+        aria-current={libraryShown ? 'page' : undefined}
+        onClick={() => {
+          if (libraryShown) app.closeLibrary();
+          else app.openLibrary();
+        }}
+      >
+        <Icon name="book" size={14} />
       </button>
       <button
         type="button"

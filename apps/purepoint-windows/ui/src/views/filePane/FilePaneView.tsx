@@ -19,8 +19,7 @@ import type { FileTabSession } from '../../state/fileTabStore';
 import { FileTreeState } from '../../state/fileTreeState';
 import { Icon } from '../../theme/Icon';
 import { FileTreeSidebarView } from '../filetree/FileTreeSidebarView';
-import { FileEditorContent } from './FileEditorContent';
-import { MarkdownPreviewView } from './MarkdownPreviewView';
+import { FileEditorContent, MarkdownViewPicker } from './FileEditorContent';
 import './filePane.css';
 
 /** The session's editor and tree, created the first time the tab is shown. */
@@ -41,12 +40,6 @@ export interface FilePaneViewProps {
   /** Where the root lives; remote files are read and saved through the machine's daemon. */
   host: FileHost;
   initialPath: string | null;
-  /**
-   * Nothing in the pane can be changed (a PurePoint built-in skill): files open read-only and the
-   * tree offers no Rename… or Delete…. It may change while the pane is shown (a conflict settled
-   * in favour of the built-in), and the open file follows.
-   */
-  readOnly?: boolean;
   session: FileTabSession;
   isFocused: boolean;
   /** The file shown changed: the tab records it, so its title and the restored file follow. */
@@ -57,7 +50,6 @@ export function FilePaneView({
   rootPath,
   host,
   initialPath,
-  readOnly = false,
   session,
   isFocused,
   onPathChange,
@@ -75,11 +67,6 @@ export function FilePaneView({
     session.setShowTree(shown);
     setShowTreeState(shown);
   };
-
-  // Set before the first open below (effects run in order), and again whenever it changes.
-  useEffect(() => {
-    editor.setReadOnlyRoot(readOnly ? rootPath : null);
-  }, [editor, readOnly, rootPath]);
 
   // Returning to a tab finds its session as it was left: only a first appearance (or a new root)
   // loads the tree and opens the tab's file.
@@ -142,30 +129,13 @@ export function FilePaneView({
           <span className="file-pane-root-name">{pathName(rootPath)}</span>
         )}
         <span className="file-pane-spacer" />
-        {isMarkdown && (
-          <div className="file-pane-picker" role="radiogroup" aria-label="Markdown view">
-            {[false, true].map((preview) => (
-              <button
-                key={String(preview)}
-                type="button"
-                role="radio"
-                aria-checked={showPreview === preview}
-                onClick={() => {
-                  setShowPreview(preview);
-                }}
-              >
-                {preview ? 'Preview' : 'Code'}
-              </button>
-            ))}
-          </div>
-        )}
+        {isMarkdown && <MarkdownViewPicker showPreview={showPreview} onChange={setShowPreview} />}
       </div>
       <div className="file-pane-body">
         {showTree && (
           <div className="file-pane-tree" style={{ width: session.treeWidth }}>
             <FileTreeSidebarView
               fileTreeState={fileTree}
-              readOnly={readOnly}
               onHide={() => {
                 setShowTree(false);
               }}
@@ -179,16 +149,14 @@ export function FilePaneView({
           editor={editor}
           emptyText="Select a file"
           autoFocus={isFocused}
-          renderFile={(shown) =>
-            shown.language === 'markdown' && showPreview ? (
-              <MarkdownPreviewView
-                markdown={shown.content}
-                documentPath={shown.id}
-                onOpenFile={(path) => {
-                  void editor.openFile(path, pathName(path));
-                }}
-              />
-            ) : null
+          preview={
+            showPreview
+              ? {
+                  onOpenFile: (path) => {
+                    void editor.openFile(path, pathName(path));
+                  },
+                }
+              : null
           }
         />
       </div>

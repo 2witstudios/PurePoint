@@ -79,7 +79,7 @@ struct BrowserPaneView: View {
         .onAppear {
             session.copy = { BrowserPaneView.copyToClipboard($0) }
             session.start()
-            if startsBlank, !appState.showSettings { addressFocused = true }
+            if startsBlank, !appState.isWorkspaceCovered { addressFocused = true }
         }
         .onDisappear { session.stop() }
         .onChange(of: session.tab?.url) { _, url in

@@ -1,17 +1,16 @@
-// The editor column shared by FilePaneView and the worktree and root checkout views (WIN-8.5): the
-// save-error banner, EditorNoticeBanners, the "File changed on disk." banner, then the open file
-// (the editor, the binary placeholder, or `renderFile`'s alternative such as a Markdown preview)
-// or the empty state. Swift draws this in each view (`FilePaneView.content`,
-// `WorktreeDetailView.editorContent`); the three are the same.
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+// The editor column shared by FilePaneView, the worktree and root checkout views and the Agents &
+// skills page (WIN-8.5): the notices (EditorNoticeBanners), then the open file (the editor, the
+// Markdown preview, or the binary placeholder) or the empty state. Swift draws this in each view
+// (`FilePaneView.content`, `WorktreeDetailView.editorContent`); the three are the same.
+import { useEffect, useMemo } from 'react';
 import { useStore } from 'zustand';
-import type { EditorTab } from '../../model/editorTab';
-import { fileHostErrorMessage, type FileHost } from '../../services/fileHost';
+import type { FileHost } from '../../services/fileHost';
 import { EditorState } from '../../state/editorState';
 import type { SfSymbolName } from '../../theme/icons';
 import { Icon } from '../../theme/Icon';
 import { EditorNSView } from '../editor/EditorNSView';
-import { EditorNotice, EditorNoticeBanners } from '../editor/EditorNoticeBanners';
+import { EditorNoticeBanners } from '../editor/EditorNoticeBanners';
+import { MarkdownPreviewView } from './MarkdownPreviewView';
 import './filePane.css';
 
 export function FilePanePlaceholder({ text, icon }: { text: string; icon: SfSymbolName }) {
@@ -28,80 +27,30 @@ export interface FileEditorContentProps {
   /** The empty state's text (Swift: "Select a file" in a pane, "Select a file to edit" in a view). */
   emptyText: string;
   autoFocus?: boolean;
-  /** Draw the file some other way (the Markdown preview); null draws the editor. */
-  renderFile?: (file: EditorTab) => ReactNode;
+  /** Show a Markdown file rendered, with its relative links opened by `onOpenFile`. */
+  preview?: { readonly onOpenFile: (path: string) => void } | null;
 }
 
 export function FileEditorContent({
   editor,
   emptyText,
   autoFocus = false,
-  renderFile,
+  preview = null,
 }: FileEditorContentProps) {
   const file = useStore(editor.store, (s) => s.currentFile);
-  const externalChange = useStore(editor.store, (s) => s.externalChangeAlert);
-  const [saveError, setSaveError] = useState<string | null>(null);
-
-  const save = () => {
-    editor.saveFile().then(
-      () => {
-        setSaveError(null);
-      },
-      (error: unknown) => {
-        // A conflict has its own banner (Reload / Overwrite).
-        if (editor.store.getState().saveConflict) return;
-        setSaveError(`Save failed: ${fileHostErrorMessage(error)}`);
-      },
-    );
-  };
-
-  const alternative = file !== null && renderFile !== undefined ? renderFile(file) : null;
   return (
     <div className="file-editor-content">
-      {saveError !== null && (
-        <EditorNotice text={saveError} icon="exclamationmark.triangle.fill" tone="error">
-          <button
-            type="button"
-            onClick={() => {
-              setSaveError(null);
-            }}
-          >
-            Dismiss
-          </button>
-        </EditorNotice>
-      )}
-      <EditorNoticeBanners editor={editor} onSaveError={setSaveError} />
-      {externalChange !== null && (
-        <EditorNotice
-          text="File changed on disk."
-          icon="exclamationmark.triangle.fill"
-          tone="caution"
-          testId="editor-external-change"
-        >
-          <button
-            type="button"
-            onClick={() => {
-              void editor.reloadFile();
-            }}
-          >
-            Reload
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              editor.dismissExternalChange();
-            }}
-          >
-            Keep mine
-          </button>
-        </EditorNotice>
-      )}
+      <EditorNoticeBanners editor={editor} />
       {file === null ? (
         <FilePanePlaceholder text={emptyText} icon="doc.text" />
       ) : file.isBinary ? (
         <FilePanePlaceholder text="Binary file — can't be shown" icon="doc.fill" />
-      ) : alternative !== null ? (
-        alternative
+      ) : preview !== null && file.language === 'markdown' ? (
+        <MarkdownPreviewView
+          markdown={file.content}
+          documentPath={file.id}
+          onOpenFile={preview.onOpenFile}
+        />
       ) : (
         <EditorNSView
           // One editor per file: switching files starts a fresh undo history.
@@ -113,9 +62,38 @@ export function FileEditorContent({
           onContentChanged={(content) => {
             editor.updateContent(content);
           }}
-          onSave={save}
+          onSave={() => {
+            void editor.requestSave();
+          }}
         />
       )}
+    </div>
+  );
+}
+
+/** Code or Preview, over a Markdown file. */
+export function MarkdownViewPicker({
+  showPreview,
+  onChange,
+}: {
+  showPreview: boolean;
+  onChange: (showPreview: boolean) => void;
+}) {
+  return (
+    <div className="file-pane-picker" role="radiogroup" aria-label="Markdown view">
+      {[false, true].map((preview) => (
+        <button
+          key={String(preview)}
+          type="button"
+          role="radio"
+          aria-checked={showPreview === preview}
+          onClick={() => {
+            onChange(preview);
+          }}
+        >
+          {preview ? 'Preview' : 'Code'}
+        </button>
+      ))}
     </div>
   );
 }

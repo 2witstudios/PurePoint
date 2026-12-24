@@ -26,7 +26,7 @@ Prompt: reusable prompt content with variable substitution
 
 **Engine:** Protocol handlers for ListTemplates, GetTemplate, SaveTemplate, DeleteTemplate (and equivalents for agent_def, swarm_def). Swarm run spawns agents according to roster.
 
-**Desktop:** AgentsHubView with creation sheets for prompts, agent defs, and swarms. CommandPalettePanel offers quick spawning from built-in variants, agent defs, and swarms.
+**Desktop:** The Agents & skills page ([desktop-app.md](desktop-app.md), APP-094) creates, edits, starts and deletes prompts, agent defs and swarms. An agent that names a saved prompt starts with that prompt, not its own text, wherever it is started from. CommandPalettePanel offers quick spawning from built-in variants, agent defs, and swarms.
 
 ## Open Questions
 

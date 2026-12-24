@@ -406,7 +406,7 @@ struct AgentChatTranscript<Content: View>: View {
                             .foregroundStyle(AgentChatTheme.textPrimary)
                             .frame(width: 32, height: 32)
                             .background(AgentChatTheme.raised, in: Circle())
-                            .overlay(Circle().strokeBorder(AgentChatTheme.borderStrong))
+                            .outline(AgentChatTheme.borderStrong, in: Circle())
                             .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
                     }
                     .buttonStyle(.plain)
@@ -1299,7 +1299,7 @@ private struct AgentChatPlanProposalCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(AgentChatTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
-            .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius16).strokeBorder(AgentChatControlsStyle.cardBorder))
+            .outline(AgentChatControlsStyle.cardBorder, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(AgentChatPlanCard.title)
             .padding(.vertical, AgentChatTheme.space6)
@@ -1419,7 +1419,7 @@ private struct AgentChatGeneratedImageCard: View {
             }
             .frame(maxWidth: 320, maxHeight: 320, alignment: .leading)
             .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-            .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatTheme.border))
+            .outline(AgentChatTheme.border, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(image.accessibilityLabel)
@@ -2043,9 +2043,8 @@ struct AgentChatCompactionRow: View {
             .padding(.horizontal, 14).padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(AgentChatTheme.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-            .overlay {
-                RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatTheme.accent.opacity(0.22))
-            }
+            .outline(
+                AgentChatTheme.accent.opacity(0.22), in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(agentName) is compacting the conversation")
@@ -2130,7 +2129,7 @@ struct AgentChatBannerView: View {
         .padding(.horizontal, AgentChatTheme.space16)
         .padding(.vertical, AgentChatTheme.space14)
         .background(fill, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius14))
-        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius14).strokeBorder(stroke))
+        .outline(stroke, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius14))
         .accessibilityElement(children: .contain)
         .task(id: notificationID) {
             guard case .usageLimit(let resetsAtMs?) = banner else { return }
@@ -2180,7 +2179,7 @@ private struct AgentChatBannerButtonStyle: ButtonStyle {
             .padding(.horizontal, AgentChatTheme.space12)
             .frame(minHeight: 32)
             .background(fill, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(stroke))
+            .outline(stroke, in: RoundedRectangle(cornerRadius: 9))
             .opacity(configuration.isPressed ? 0.75 : 1)
             .contentShape(RoundedRectangle(cornerRadius: 9))
     }

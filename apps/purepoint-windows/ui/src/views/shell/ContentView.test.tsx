@@ -22,6 +22,8 @@ import {
 } from './sidebarWidth.ts';
 import { makeTestApp, memoryStorage } from './testApp.ts';
 
+Element.prototype.scrollIntoView = () => undefined;
+
 describe('SidebarResizer', () => {
   it('drags the sidebar edge and persists the width across a relaunch', () => {
     const storage = memoryStorage();
@@ -188,11 +190,9 @@ describe('ContentView', () => {
     fireEvent.keyDown(window, { code: 'Backslash', ctrlKey: true, shiftKey: true });
     expect(screen.getByRole('navigation', { name: 'Sidebar' })).toBeInTheDocument();
 
-    // Alt+Shift+2 is Agents, in Settings.
+    // Alt+Shift+2 is Agents: the Agents & skills page.
     fireEvent.keyDown(window, { code: 'Digit2', altKey: true, shiftKey: true });
-    expect(screen.getByTestId('settings-agents')).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(app.store.getState().showSettings).toBe(false);
+    expect(screen.getByRole('main', { name: 'Agents & skills' })).toBeInTheDocument();
 
     // Ctrl+, opens Settings; Escape closes it.
     fireEvent.keyDown(window, { code: 'Comma', ctrlKey: true });
@@ -546,13 +546,146 @@ describe('ContentView', () => {
     });
   });
 
-  it('given a new worktree to show, should close Settings and show it', () => {
+  describe('the Agents & skills page', () => {
+    const page = () => screen.queryByRole('main', { name: 'Agents & skills' });
+    const icon = () => screen.getByRole('button', { name: 'Agents & skills' });
+    const closeTab = () => {
+      fireEvent.keyDown(window, { code: 'KeyW', ctrlKey: true, shiftKey: true });
+    };
+    const behind = () => document.querySelector('main.detail-column');
+
+    it('should open and close from its icon, in the place of the workspaces', () => {
+      const app = renderShell();
+      expect(page()).toBeNull();
+      expect(icon()).toHaveAttribute('title', 'Agents & skills');
+      expect(icon()).not.toHaveAttribute('aria-current');
+      icon().focus();
+      fireEvent.click(icon());
+      expect(page()).toBeInTheDocument();
+      expect(icon()).toHaveAttribute('aria-current', 'page');
+      // The keyboard stays on the icon, and the workspaces stay mounted, out of reach.
+      expect(icon()).toHaveFocus();
+      expect(behind()).toHaveAttribute('inert');
+      expect(document.querySelector('aside.sidebar-column')).not.toHaveAttribute('inert');
+      fireEvent.click(icon());
+      expect(page()).toBeNull();
+      expect(behind()).not.toHaveAttribute('inert');
+      expect(app.store.getState().showLibrary).toBe(false);
+    });
+
+    it('should stay open on Escape, and under Settings', () => {
+      const app = renderShell();
+      fireEvent.click(icon());
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(page()).toBeInTheDocument();
+      act(() => {
+        app.openSettings();
+      });
+      expect(document.querySelector('main.library-column')).toHaveAttribute('inert');
+      // Close Tab acts on nothing behind Settings.
+      closeTab();
+      act(() => {
+        app.closeSettings();
+      });
+      expect(page()).toBeInTheDocument();
+      expect(document.querySelector('main.library-column')).not.toHaveAttribute('inert');
+    });
+
+    it('should close on Close Tab, and keep every tab and pane behind it', () => {
+      const app = makeTestApp();
+      const registry = new WorkspaceRegistry({ persistence: new MemoryWorkspacePersistence() });
+      app.registry = registry;
+      const touched = [
+        vi.spyOn(registry, 'closeTab'),
+        vi.spyOn(registry, 'closePane'),
+        vi.spyOn(registry, 'split'),
+      ];
+      renderShell(app);
+      fireEvent.click(icon());
+      fireEvent.keyDown(window, { code: 'Minus', altKey: true, shiftKey: true });
+      expect(page()).toBeInTheDocument();
+      closeTab();
+      expect(page()).toBeNull();
+      for (const call of touched) expect(call).not.toHaveBeenCalled();
+    });
+
+    it('should take the keyboard when a shortcut opens it, and for Focus Content', () => {
+      renderShell();
+      fireEvent.keyDown(window, { code: 'Digit2', altKey: true, shiftKey: true });
+      expect(page()).toHaveFocus();
+      icon().focus();
+      runMenu('Navigation', /^Focus Content/);
+      expect(page()).toHaveFocus();
+    });
+
+    it('should leave no sidebar row selected, and close on choosing any, the selected one too', () => {
+      const app = renderShell();
+      act(() => {
+        app.openProject('C:\\work\\purepoint');
+      });
+      const row = () => screen.getByRole('treeitem', { name: 'purepoint, project' });
+      fireEvent.mouseDown(row(), { button: 0 });
+      expect(row()).toHaveAttribute('aria-selected', 'true');
+      fireEvent.click(icon());
+      expect(row()).toHaveAttribute('aria-selected', 'false');
+      fireEvent.mouseDown(row(), { button: 0 });
+      expect(page()).toBeNull();
+      expect(row()).toHaveAttribute('aria-selected', 'true');
+    });
+
+    it('should be reachable from the rail, whose Projects button is not marked as well', () => {
+      const app = renderShell();
+      act(() => {
+        app.openProject('C:\\work\\purepoint');
+      });
+      fireEvent.mouseDown(screen.getByRole('treeitem', { name: 'purepoint, project' }), {
+        button: 0,
+      });
+      fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize sidebar' }), { key: 'Home' });
+      const projects = screen.getByRole('button', { name: 'Open Projects' });
+      expect(projects).toHaveAttribute('data-current', 'true');
+      fireEvent.click(icon());
+      expect(page()).toBeInTheDocument();
+      expect(projects).toHaveAttribute('data-current', 'false');
+    });
+
+    it('should close Settings when it is opened from there', () => {
+      const app = renderShell();
+      act(() => {
+        app.openSettings('agents');
+      });
+      act(() => {
+        app.openLibrary();
+      });
+      expect(app.store.getState().showSettings).toBe(false);
+      expect(page()).toBeInTheDocument();
+    });
+
+    it('given a new agent to show, should close and show its chat', () => {
+      const app = makeTestApp();
+      const registry = new WorkspaceRegistry({ persistence: new MemoryWorkspacePersistence() });
+      vi.spyOn(registry, 'workspaceIdForAgent').mockReturnValue('ws-agent');
+      app.registry = registry;
+      renderShell(app);
+      fireEvent.click(icon());
+      const selected = vi.spyOn(app, 'rememberWorktreeSelection');
+      act(() => {
+        app.setPendingSelectAgentId('agent-1');
+      });
+      expect(selected).toHaveBeenCalledWith({ kind: 'workspace', id: 'ws-agent' });
+      expect(page()).toBeNull();
+    });
+  });
+
+  it('given a new worktree to show, should close Settings and the page and show it', () => {
     const app = renderShell();
     act(() => {
+      app.openLibrary();
       app.openSettings();
       app.setPendingWorktreeDestination({ projectId: 'p-1', worktreeId: 'wt-1' });
     });
     expect(app.store.getState().showSettings).toBe(false);
+    expect(app.store.getState().showLibrary).toBe(false);
     expect(app.store.getState().pendingWorktreeDestination).toBeNull();
   });
 
@@ -560,7 +693,7 @@ describe('ContentView', () => {
     renderShell();
     useKeyBindingStore.getState().setBinding({ code: 'KeyY', modifiers: ['alt'] }, 'navAgents');
     fireEvent.keyDown(window, { code: 'KeyY', altKey: true });
-    expect(screen.getByTestId('settings-agents')).toBeInTheDocument();
+    expect(screen.getByRole('main', { name: 'Agents & skills' })).toBeInTheDocument();
   });
 
   it('runs pending commands as no-ops', () => {

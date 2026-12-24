@@ -2,7 +2,7 @@
 
 use pu_core::protocol::{SkillConflict, SkillInfo, SkillScope};
 
-/// The skills grouped as the Agents hub shows them, then a line about any
+/// The skills grouped as the Agents & skills page shows them, then a line about any
 /// conflicts.
 pub(crate) fn skill_list_lines(skills: &[SkillInfo], conflicts: &[SkillConflict]) -> String {
     let mut out = String::new();

@@ -115,7 +115,8 @@ export function fileTreeMenuItems(
   return items;
 }
 
-function FileTreeContextMenu({
+/** The menu a file's row opens, in the tree and in the Agents & skills page's list. */
+export function FileTreeContextMenu({
   x,
   y,
   items,
@@ -212,8 +213,6 @@ export interface FileTreeOutlineViewControllerProps {
   isLocal: boolean;
   hostIdentity: string;
   canRename: boolean;
-  /** Offer no Rename… or Delete…: the tree's files are not the person's to change. */
-  readOnly?: boolean;
   actions: FileTreeActions;
   onSelect: (path: string | null) => void;
 }
@@ -224,7 +223,6 @@ export function FileTreeOutlineViewController({
   isLocal,
   hostIdentity,
   canRename,
-  readOnly = false,
   actions,
   onSelect,
 }: FileTreeOutlineViewControllerProps) {
@@ -364,7 +362,7 @@ export function FileTreeOutlineViewController({
         <FileTreeContextMenu
           x={menu.x}
           y={menu.y}
-          items={fileTreeMenuItems(menu.node, { isLocal, canRename, readOnly }, actions)}
+          items={fileTreeMenuItems(menu.node, { isLocal, canRename }, actions)}
           onClose={() => {
             setMenu(null);
           }}

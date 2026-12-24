@@ -23,6 +23,8 @@ import './sidebar.css';
 
 export interface SidebarViewProps {
   readonly selection: SidebarSelection | null;
+  /** The Agents & skills page is open: its icon is marked, and no row looks selected. */
+  readonly libraryShown?: boolean;
   readonly onSelectionChange: (
     selection: SidebarSelection | null,
     options?: SidebarSelectOptions,
@@ -34,11 +36,13 @@ export interface SidebarViewProps {
 
 export function SidebarView({
   selection,
+  libraryShown = false,
   onSelectionChange,
   expansionStore,
   rail = false,
   onOpenProjects,
 }: SidebarViewProps) {
+  const shownSelection = libraryShown ? null : selection;
   return (
     <nav className="sidebar-view" aria-label="Sidebar" data-rail={rail}>
       {rail ? (
@@ -47,20 +51,20 @@ export function SidebarView({
           type="button"
           title="Open Projects"
           aria-label="Open Projects"
-          data-current={selection !== null}
+          data-current={shownSelection !== null}
           onClick={onOpenProjects}
         >
           <Icon name="folder" size={16} />
         </button>
       ) : (
         <SidebarOutlineView
-          selection={selection}
+          selection={shownSelection}
           onSelectionChange={onSelectionChange}
           {...(expansionStore === undefined ? {} : { expansionStore })}
         />
       )}
 
-      <SidebarFooter selection={selection} />
+      <SidebarFooter selection={selection} libraryShown={libraryShown} />
       <MachineSheets />
     </nav>
   );

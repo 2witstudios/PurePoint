@@ -22,7 +22,7 @@ import {
 } from '../../model/workspace.ts';
 import { leaf, split } from '../../model/paneSplit.ts';
 import { makeAgentModel } from '../../model/workspaceModel.ts';
-import { agentsHubStateFor } from '../../state/agentsHubState.ts';
+import { definitionsStateFor } from '../../state/definitionsState.ts';
 import { ProjectState } from '../../state/projectState.ts';
 import {
   ManualScheduler,
@@ -119,7 +119,7 @@ function setup(workspace?: Workspace, project?: ProjectState) {
   if (project !== undefined) {
     app.registry = registry;
     app.store.setState({ projects: [project] });
-    vi.spyOn(agentsHubStateFor(app), 'loadAll').mockResolvedValue(undefined);
+    vi.spyOn(definitionsStateFor(app), 'loadAll').mockResolvedValue(undefined);
     vi.spyOn(app, 'fileRoot').mockReturnValue(null);
   }
   const view = render(

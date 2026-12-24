@@ -1128,6 +1128,10 @@ nonisolated enum DaemonResponse: Decodable {
         case "run_swarm_result":
             let p = try RunSwarmResultPayload(from: decoder)
             self = .runSwarmResult(spawnedAgents: p.spawnedAgents)
+        case "run_swarm_partial":
+            let p = try RunSwarmPartialPayload(from: decoder)
+            let started = p.spawnedAgents.isEmpty ? "" : ". Started \(p.spawnedAgents.joined(separator: ", "))"
+            self = .error(code: p.errorCode, message: p.errorMessage + started, detail: nil)
         case "agent_triggers":
             self = .agentTriggers(try AgentTriggers(from: decoder))
         case "trigger_presets":
@@ -1521,6 +1525,18 @@ private nonisolated struct SwarmDefListPayload: Decodable {
 private nonisolated struct RunSwarmResultPayload: Decodable {
     let spawnedAgents: [String]
     enum CodingKeys: String, CodingKey { case spawnedAgents = "spawned_agents" }
+}
+
+/// A swarm that stopped part way: some of its agents run, and the rest couldn't start.
+private nonisolated struct RunSwarmPartialPayload: Decodable {
+    let spawnedAgents: [String]
+    let errorCode: String
+    let errorMessage: String
+    enum CodingKeys: String, CodingKey {
+        case spawnedAgents = "spawned_agents"
+        case errorCode = "error_code"
+        case errorMessage = "error_message"
+    }
 }
 
 private nonisolated struct InitResultPayload: Decodable {

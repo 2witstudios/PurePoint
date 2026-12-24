@@ -122,6 +122,7 @@ import UserNotifications
         let unreached = if case .offline = machine.state { true } else { false }
         if unreached || !appState.deviceMesh.connection.isOpen { appState.deviceMesh.reach(route.hostTag) }
         appState.closeSettings()
+        appState.closeLibrary()
         appState.selectWhenReady(agentId: route.agentID, machineId: machine.id)
     }
 

@@ -17,7 +17,8 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 |---|---|
 | AgentStatus.swift | 3-state enum (Streaming, Waiting, Broken) — normalizes legacy values, derives nsColor/isAlive from `normalized` |
 | AgentVariant.swift | Struct with Kind enum (.agent, .terminal, .worktree) — static properties for built-in variants (Claude, Codex, etc.) with icon/subtitle |
-| AgentsHubModels.swift | SavedPrompt, AgentDefinition, SwarmDefinition — hub library types |
+| Definitions.swift | SavedPrompt, AgentDefinition, SwarmDefinition — what the Agents & skills page holds besides skills and presets |
+| LibraryList.swift | The Agents & skills page's list: sections, groups, rows and Find (pure) |
 | ChatMessage.swift | ChatMessage, ContentBlock, ToolUseStatus, PulseEvent, PulseSummary |
 | CommandPaletteItem.swift | Enum: .builtIn(AgentVariant), .agentDef(AgentDefinition), .swarm(SwarmDefinition), .files, .file(PaletteFileEntry) — palette items with displayName/icon |
 | ContentBlockSplitter.swift | Parse streamed content into code blocks, text, tool calls |
@@ -37,7 +38,9 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | File | Purpose |
 |---|---|
 | AgentConfigState.swift | Per-agent configuration loading, launch args management via daemon |
-| AgentsHubState.swift | Templates, agent defs, swarm defs, selection state |
+| DefinitionsState.swift | Saved prompts, agents and swarms: load, save, delete, start |
+| LibraryState.swift | The Agents & skills page: its lists, selected item and unsaved edits |
+| DefinitionSession.swift | One edited prompt, agent, swarm or preset, and its text |
 | AppState.swift | @Observable @MainActor — multi-project container with projects array, pendingSelectAgentId/pendingSelectWorkspaceId/pendingSelectWorktreeId, activeProjectRoot, sidebar selection, daemon error |
 | PointGuardCleanup.swift | Deletes, at launch, what Point Guard saved on this device before it was removed |
 | AgentConversation.swift | One chat agent's conversation (`ConversationSnapshot` subscription, draft, send, interrupt, answers) |
@@ -56,6 +59,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 
 | File | Purpose |
 |---|---|
+| TextHost.swift | Lets the file editor open and save a text that is not a file (a prompt's) |
 | CheckForUpdatesViewModel.swift | Sparkle auto-update integration, check-for-updates UI |
 | CLIInstaller.swift | Copy pu + pu-engine (temp file, then rename) and plugin from app bundle to ~/.pu/bin and ~/.claude/plugins/purepoint on launch (mod-date freshness check) |
 | ClaudeConversationIndex.swift | Two-phase session loading for Claude (fast index + slow JSONL scan) |
@@ -97,7 +101,8 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | PaneCellView.swift | Individual pane cell in grid: tab strip above the active tab's content (terminal, file navigator, or empty-tab placeholder) |
 | FileTabStore.swift (State/) | Per-tab file navigator/editor sessions (`FileTabSession`), kept while a file tab is hidden or moved; pruned by WorkspaceRegistry when tabs close |
 | PaneTabBar.swift | A pane's always-visible tab strip: tabs (status icon, unseen-output dot, close, drag to reorder/move) and pane actions; also the close confirmation (unsaved edits, several running agents) |
-| FilePaneView.swift | File navigator + editor pane; Code/Preview toggle for markdown |
+| FilePaneView.swift | File navigator + editor pane |
+| FileEditorView.swift (Editor/) | The one text editor: its strip (name, saved or not, Code/Preview for markdown), notices and text |
 | MarkdownPreviewView.swift | WKWebView rendered markdown preview (JS disabled) |
 | PaneGridView.swift | Pane grid system (split layout) |
 | PaneSplitNode.swift | Recursive binary split node (indirect enum) |
@@ -106,7 +111,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 
 | File | Purpose |
 |---|---|
-| SidebarFooter.swift | Settings (gear) + command palette (plus icon) buttons |
+| SidebarFooter.swift | Settings (gear), Agents & skills (book) + command palette (plus icon) buttons |
 | SidebarOutlineView.swift | NSViewControllerRepresentable wrapping SidebarOutlineViewController |
 | SidebarOutlineViewController.swift | NSViewController for AppKit NSOutlineView — compact 24pt rows |
 | SidebarView.swift | Sidebar container — wraps NSOutlineView (projects → worktrees → agents) |
@@ -155,20 +160,24 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | AgentChat/ChatImagePicker.swift | Attach control: NSOpenPanel on macOS, Photos and Files on iOS |
 | AgentChat/ChatRegexHighlighter.swift | Regex code highlighter (iPhone; macOS and iPad use tree-sitter) |
 
-## Views — Agents Hub
+## Views — Library (the Agents & skills page)
 
 | File | Purpose |
 |---|---|
-| AgentCreationSheet.swift | Create agent dialog |
-| AgentsHubView.swift | Prompts, agent defs, swarms library |
-| PromptCreationSheet.swift | Create prompt dialog |
-| SwarmCreationSheet.swift | Create swarm dialog |
+| LibraryPageView.swift | The page: the list beside the selected item |
+| LibraryColumn.swift | The list, New menu and Find |
+| LibraryDetail.swift | The selected item: header, notices, fields and text |
+| LibraryFields.swift | The fields of each kind of item |
+| LibrarySheet.swift | New, Duplicate and Delete |
+| SkillConflictsSheet.swift | Skills found in more than one place: which copy to keep |
 
 ## Views — Settings
 
 | File | Purpose |
 |---|---|
 | SettingsAboutView.swift | App version, build, logo |
+| SettingsAgentsView.swift | Agent commands and launch args, and the way to the Agents & skills page |
+| SettingsCommitChecksView.swift | Each project's commit checks on this machine |
 | SettingsDisplayView.swift | Appearance, font sizes |
 | SettingsGeneralView.swift | General preferences |
 | SettingsHotkeysView.swift | Hotkey customization |
@@ -187,7 +196,6 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | File | Purpose |
 |---|---|
 | ErrorViews.swift | Error toast (failed actions) and inline error banners |
-| MockWorkspaceComponents.swift | Mock surface card component for UI prototyping |
 
 ## Theme
 
@@ -202,8 +210,6 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | File | Purpose |
 |---|---|
 | WorktreeNameNormalizer.swift | Normalize worktree names for safe display |
-
-## Total: 121 Swift files
 
 ## Services — Files pane
 

@@ -1,7 +1,8 @@
 import Foundation
 import Observation
 
-/// Settings › Agents › Triggers: the presets and commit checks of every open project on one daemon.
+/// The trigger presets (Agents & skills) and commit checks (Settings) of every open project on one
+/// daemon.
 @MainActor
 @Observable
 final class TriggerSettingsState {
@@ -12,8 +13,8 @@ final class TriggerSettingsState {
         var name: String { URL(fileURLWithPath: root).lastPathComponent }
     }
 
-    struct SavedPreset: Identifiable {
-        let preset: TriggerPreset
+    struct SavedPreset: Identifiable, Equatable {
+        var preset: TriggerPreset
         /// The project asked for it, and the one its file is in unless it is for every project.
         let root: String
         /// Nil for a preset of every project.
@@ -24,7 +25,8 @@ final class TriggerSettingsState {
     private(set) var projects: [Project] = []
     private(set) var presets: [SavedPreset] = []
     private(set) var error: String?
-    private(set) var isChanging = false
+    /// A load has answered, with presets or without.
+    private(set) var hasLoaded = false
 
     @ObservationIgnored private let client: DaemonClient
     /// Counts loads, so only the newest one's answer shows.
@@ -35,7 +37,7 @@ final class TriggerSettingsState {
 
     init(client: DaemonClient = DaemonEndpoint.local.makeClient()) { self.client = client }
 
-    /// One project that can't be read doesn't hide the others.
+    /// One project that can't be read keeps the presets it listed before and doesn't hide the others.
     func load(projectRoots: [String]) async {
         loads += 1
         let load = loads
@@ -48,48 +50,37 @@ final class TriggerSettingsState {
         var found: [SavedPreset] = []
         var failure: String?
         for project in projects {
+            let listed: [SavedPreset]
             do {
-                for preset in try await service(project.root).presets() {
-                    let isGlobal = preset.scope == .global
-                    let saved = SavedPreset(
-                        preset: preset, root: project.root, projectName: isGlobal ? nil : project.name)
-                    if !found.contains(where: { $0.id == saved.id }) { found.append(saved) }
-                }
+                listed = try await list(project.root)
             } catch {
                 failure = error.localizedDescription
+                listed = presets.filter { $0.root == project.root }
             }
+            for saved in listed where !found.contains(where: { $0.id == saved.id }) { found.append(saved) }
         }
         guard load == loads, !Task.isCancelled else { return }
         presets = found.sorted { $0.preset.name.localizedStandardCompare($1.preset.name) == .orderedAscending }
-        error = failure
+        if error != failure { error = failure }
+        hasLoaded = true
     }
 
-    /// The presets a new one saved for `root` could replace.
-    func saved(for root: String) -> [TriggerPreset] {
-        presets.filter { $0.projectName == nil || $0.root == root }.map(\.preset)
-    }
-
-    /// Saves the preset; the daemon's reason when it refused.
-    func save(_ preset: TriggerPreset, root: String) async -> String? {
-        await change { try await self.service(root).save(preset) }
-    }
-
-    func delete(_ saved: SavedPreset) async {
-        if let refusal = await change({ try await self.service(saved.root).delete(saved.preset) }) { error = refusal }
-    }
-
-    private func change(_ request: () async throws -> Void) async -> String? {
-        guard !isChanging else { return "Another change is being saved." }
-        isChanging = true
-        defer { isChanging = false }
-        do {
-            try await request()
-        } catch {
-            return error.localizedDescription
+    func list(_ root: String) async throws -> [SavedPreset] {
+        let name = URL(fileURLWithPath: root).lastPathComponent
+        return try await service(root).presets().map {
+            SavedPreset(preset: $0, root: root, projectName: $0.scope == .global ? nil : name)
         }
-        await load(projectRoots: projects.map(\.root))
-        return nil
     }
+
+    /// The preset as it is stored now; nil when it is gone.
+    func stored(_ saved: SavedPreset) async throws -> SavedPreset? {
+        try await list(saved.root).first { $0.id == saved.id }
+    }
+
+    /// Saving and deleting throw the daemon's reason when it refuses.
+    func save(_ preset: TriggerPreset, root: String) async throws { try await service(root).save(preset) }
+
+    func delete(_ saved: SavedPreset) async throws { try await service(saved.root).delete(saved.preset) }
 
     private func service(_ root: String) -> TriggerService { TriggerService(projectRoot: root, send: client.send) }
 }

@@ -74,27 +74,32 @@ Review agent work without leaving PurePoint:
 - Syntax-highlighted inline diffs
 - Modified files list with change indicators
 
-## Agents Hub
+## Agents & skills
 
-Open it in **Settings → Agents** (`Ctrl+2`). Beside the launch settings below, its tabs are:
+Click the book button beside the Settings gear, at the bottom of the sidebar, or press `Ctrl+2`. The page takes the place of your workspaces; choose anything in the sidebar, or click the button again, to go back to them. Its list has:
 
 - **Skills**: the skills your agents share
-- **Prompts**: Create, edit, and browse prompt templates
-- **Agents**: Named agent defs with type, template, and tags
-- **Swarms**: Multi-agent compositions with roster and execution config
-- **Triggers**: Trigger presets, and each project's commit checks
+- **Prompts**: texts to start an agent with
+- **Agents**: an agent type with its own or a saved prompt
+- **Swarms**: several agents started together, in worktrees of their own
+- **Trigger presets**: triggers to add to a chat in one step
+
+**New** makes one, and Find narrows the list. Choose an item to see and edit it. **Spawn** starts an agent from a prompt or an agent, and **Run** starts a swarm. What you type stays with its item, marked with a dot, until you save it. PurePoint's own skills are read-only: **Duplicate to edit** makes a copy you can change.
+
+An agent that uses a saved prompt always starts with that prompt, not with text of its own.
 
 ## Settings
 
 Access via the settings panel:
 
-- **General**: Restore projects on launch, launch at login, command palette order. Use the up/down arrows to reorder built-in agents and custom commands from the Agents Hub in `Cmd+N`. The first entry is selected by default. Changes persist across launches; Reset restores the default order.
-- **Agents → General**: Every agent is a command line. Each row has two text fields: **Launch command** (`claude`, `codex`, `opencode`, or anything else, such as `scripts/agent-launch.sh codex`) and **Arguments** (everything after it). The terminal runs the command followed by the arguments. Agents launch with the bare command (no permission flags) unless you add arguments. Fields save when you press Return or leave the row.
+- **General**: Restore projects on launch, launch at login, command palette order. Use the up/down arrows to reorder built-in agents and custom commands from the Agents & skills page in `Cmd+N`. The first entry is selected by default. Changes persist across launches; Reset restores the default order.
+- **Agents**: Every agent is a command line. Each row has two text fields: **Launch command** (`claude`, `codex`, `opencode`, or anything else, such as `scripts/agent-launch.sh codex`) and **Arguments** (everything after it). The terminal runs the command followed by the arguments. Agents launch with the bare command (no permission flags) unless you add arguments. Fields save when you press Return or leave the row.
   - **Agents — All Projects** applies to every project on this Mac that doesn't set its own, e.g. `--dangerously-skip-permissions` for Claude if you want auto mode everywhere. Stored in `~/.pu/agent-settings.yaml`.
   - **Agents — This Project** overrides the All Projects values for the open project. An empty field uses the All Projects value, which it shows in grey: the grey text is exactly what runs.
   - **Add agent** adds a row for any other CLI, at either level. The agent is named after the program it runs (`npx aider` → `aider`) and appears wherever you start a new agent. Agents you added can be removed with ✕.
   - For Codex full access with no command approvals, put `--dangerously-bypass-approvals-and-sandbox` in its launch args.
   - See [Configuration](../configuration.md#customizing-launch-args) for the format and precedence.
+- **Commit checks**: Turn each project's [commit checks](commit-checks.md) on or off on this Mac
 - **Hotkeys**: Rebind all keyboard shortcuts with live key recording and conflict detection
 - **Display**: Appearance preferences, terminal font size, grid gap
 - **About**: Version and updates (auto-update via Sparkle)

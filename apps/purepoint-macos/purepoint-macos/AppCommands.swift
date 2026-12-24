@@ -130,7 +130,7 @@ struct AppCommands: Commands {
             )
             #if os(iOS)
             // On the Mac it also closes another window in front, which needs no workspace.
-            .disabled(!appState.showSettings && shownWorkspace == nil)
+            .disabled(!appState.isWorkspaceCovered && shownWorkspace == nil)
             #endif
         }
 
@@ -278,17 +278,17 @@ struct AppCommands: Commands {
         }
         guard let project else { return }
 
-        let hub = appState.agentsHubState
+        let definitions = appState.definitionsState
         let sel = appState.activeSidebarSelection
         let destination = project.worktreePaletteDestination(selection: sel)
         #if os(macOS)
         let window = NSApp.keyWindow
         CommandPalettePanel.requestOpen {
-            await hub.loadAll(projectRoots: appState.libraryProjectRoots)
+            await definitions.loadAll(projectRoots: appState.libraryProjectRoots)
             let items = CommandPaletteItem.buildItems(
                 builtInVariants: AgentVariant.variantsWithWorktree,
-                agents: hub.agents,
-                swarms: hub.swarms,
+                agents: definitions.agents,
+                swarms: definitions.swarms,
                 preferredOrder: settingsState.commandPaletteOrder,
                 worktreeSubtitle: destination.subtitle,
                 childWorktreeSubtitle: destination.childSubtitle
@@ -300,17 +300,17 @@ struct AppCommands: Commands {
             ) { result in
                 appState.handlePaletteResult(
                     result, from: project, at: location, selection: sel, parentWorktreeId: destination.parentId,
-                    hub: hub)
+                    definitions: definitions)
             }
         }
         #else
         // No key window to anchor to: the palette presenter decides where the palette appears.
         AppLifecycleHooks.paletteOpenCoordinator.request {
-            await hub.loadAll(projectRoots: appState.libraryProjectRoots)
+            await definitions.loadAll(projectRoots: appState.libraryProjectRoots)
             let items = CommandPaletteItem.buildItems(
                 builtInVariants: AgentVariant.variantsWithWorktree,
-                agents: hub.agents,
-                swarms: hub.swarms,
+                agents: definitions.agents,
+                swarms: definitions.swarms,
                 preferredOrder: settingsState.commandPaletteOrder,
                 worktreeSubtitle: destination.subtitle,
                 childWorktreeSubtitle: destination.childSubtitle
@@ -323,16 +323,16 @@ struct AppCommands: Commands {
                 ) { result in
                     appState.handlePaletteResult(
                         result, from: project, at: location, selection: sel, parentWorktreeId: destination.parentId,
-                        hub: hub)
+                        definitions: definitions)
                 }
             )
         }
         #endif
     }
 
-    /// The workspace in front: none while Settings is over it, so no shortcut splits, closes or moves
-    /// what is behind the dialog.
-    private var shownWorkspace: Workspace? { appState.showSettings ? nil : registry.activeWorkspace }
+    /// The workspace in front: none while Settings or the Agents & skills page covers it, so no
+    /// shortcut splits, closes or moves what is behind them.
+    private var shownWorkspace: Workspace? { appState.isWorkspaceCovered ? nil : registry.activeWorkspace }
 
     // MARK: - Split Helpers
 

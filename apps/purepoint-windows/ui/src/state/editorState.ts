@@ -38,6 +38,8 @@ export interface EditorFields {
   readonly openError: string | null;
   /** A save was refused because the file changed since it was opened: Reload or Overwrite. */
   readonly saveConflict: boolean;
+  /** Why the last save failed, unless it was refused as a conflict. */
+  readonly saveError: string | null;
 }
 
 /** Swift `isTooLargeToSave`: a remote save travels in one request line. */
@@ -52,8 +54,9 @@ export class EditorState {
   private loadedModifiedMs: number | null = null;
   /** The file most recently asked for: a slower earlier read must not replace it. */
   private requestedPath: string | null = null;
-  /** Files under this folder open read-only: a PurePoint built-in skill (`setReadOnlyRoot`). */
+  /** Files under this folder open read-only, for this reason (`setReadOnlyRoot`). */
   private readOnlyRoot: string | null = null;
+  private readOnlyRootReason: string | null = null;
   private stopWatcher: (() => void) | null = null;
   private watchedDirectory: string | null = null;
 
@@ -64,6 +67,7 @@ export class EditorState {
       externalChangeAlert: null,
       openError: null,
       saveConflict: false,
+      saveError: null,
     }));
   }
 
@@ -96,21 +100,24 @@ export class EditorState {
     return this.s.currentFile?.isDirty === true;
   }
 
+  /** What the read-only notice says; null when there is nothing to add to "Read only". */
   get readOnlyReason(): string | null {
     const file = this.s.currentFile;
     if (file?.isReadOnly !== true) return null;
     return this.isUnderReadOnlyRoot(file.id)
-      ? 'Built in, read-only: PurePoint updates this skill with the app. Duplicate it to edit.'
+      ? this.readOnlyRootReason
       : 'Read-only: files over 750 KB cannot be saved on a remote machine.';
   }
 
   /**
-   * Files under `root` open read-only (a PurePoint built-in skill). Set before opening; a change
+   * Files under `root` open read-only (a PurePoint built-in skill, or a saved prompt shown where it
+   * is used), with `reason` over them. Set before opening; a change
    * applies to the open file at once (its folder can become a built-in when a conflict is settled
    * in the built-in's favour), and a file that becomes read-only is read again unless it has
    * unsaved edits.
    */
-  setReadOnlyRoot(root: string | null): void {
+  setReadOnlyRoot(root: string | null, reason: string | null = null): void {
+    this.readOnlyRootReason = reason;
     if (root === this.readOnlyRoot) return;
     this.readOnlyRoot = root;
     const file = this.s.currentFile;
@@ -155,6 +162,7 @@ export class EditorState {
       this.store.setState({
         openError: null,
         saveConflict: false,
+        saveError: null,
         externalChangeAlert: null,
         showChanges: false,
         currentFile: {
@@ -179,6 +187,33 @@ export class EditorState {
     const file = this.s.currentFile;
     if (file === null || file.isReadOnly || file.content === content) return;
     this.patchFile({ content, isDirty: true });
+  }
+
+  /** Save for the person: a refusal shows in the notices, as a conflict or `saveError`. */
+  requestSave(): Promise<void> {
+    return this.report(this.saveFile());
+  }
+
+  /** Overwrite for the person, reporting as `requestSave` does. */
+  requestOverwrite(): Promise<void> {
+    return this.report(this.overwriteChanges());
+  }
+
+  private async report(save: Promise<void>): Promise<void> {
+    let saveError: string | null = null;
+    try {
+      await save;
+    } catch (error) {
+      // A conflict has its own notice (Reload / Overwrite).
+      if (!(error instanceof FileWriteConflictError)) {
+        saveError = `Save failed: ${fileHostErrorMessage(error)}`;
+      }
+    }
+    this.store.setState({ saveError });
+  }
+
+  dismissSaveError(): void {
+    this.store.setState({ saveError: null });
   }
 
   /** Save, unless the file changed since the version shown (then `saveConflict`). */

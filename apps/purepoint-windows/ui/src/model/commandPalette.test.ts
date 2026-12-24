@@ -4,6 +4,7 @@ import { CHILD_WORKTREE, CLAUDE, WORKTREE, addedAgentVariant, allVariants } from
 import {
   FILES_ITEM,
   agentDefItem,
+  buildItems,
   builtInItem,
   categoryLabel,
   displayName,
@@ -33,6 +34,16 @@ describe('CommandPaletteItem', () => {
     );
   });
 
+  it('given two projects have one of the same name, should offer the first', () => {
+    const items = buildItems({
+      builtInVariants: [],
+      agents: [agentDef('x', { agent_type: 'codex' }), agentDef('x')],
+      swarms: [swarmDef('team'), swarmDef('team')],
+    });
+    expect(items.map(itemId)).toEqual(['agentdef:local:x', 'swarm:local:team']);
+    expect(items[0]).toMatchObject({ def: { agent_type: 'codex' } });
+  });
+
   it('agent definition subtitles, placeholders and icons', () => {
     const templated = agentDefItem(agentDef('t', { template: 'review', icon: 'star' }));
     const inline = agentDefItem(agentDef('i', { inline_prompt: 'go' }));
@@ -46,6 +57,9 @@ describe('CommandPaletteItem', () => {
     expect(promptPlaceholder(plain)).toBe('Enter prompt...');
     expect([itemIcon(templated), itemIcon(plain)]).toEqual(['star', 'cpu']);
     expect([skipsPromptPhase(inline), skipsPromptPhase(plain)]).toEqual([true, false]);
+    // Its saved prompt is what runs, and can be typed over.
+    const both = agentDefItem(agentDef('b', { template: 'review', inline_prompt: 'go' }));
+    expect(skipsPromptPhase(both)).toBe(false);
     expect(categoryLabel(plain)).toBe('Agent');
   });
 

@@ -39,7 +39,7 @@ struct ErrorToast: View {
         .padding(.vertical, 7)
         .frame(maxWidth: 520)
         .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+        .outline(.primary.opacity(0.1), in: Capsule(), lineWidth: 0.5)
         .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
         .contentShape(Capsule())
         .padding(.horizontal, 16)

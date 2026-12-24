@@ -109,12 +109,23 @@
   background: var(--pp-system-tertiary-label);
 }
 
-.detail-column {
+.content-column {
   flex: 1;
   min-width: 0;
   height: 100%;
   position: relative;
+}
+
+/* The Agents & skills page lies over the detail, which keeps its size behind it. */
+.detail-column,
+.library-column {
+  position: absolute;
+  inset: 0;
   outline: none;
+}
+
+.detail-column:has(+ .library-column) {
+  visibility: hidden;
 }
 
 .detail-view {

@@ -2,7 +2,7 @@
 // plus the order move from State/SettingsState.swift (`moveCommandPaletteItem`) as a pure function.
 //
 // Agent and swarm definitions are the daemon's `AgentDefInfo` / `SwarmDefInfo` payloads (the Mac's
-// AgentsHubModels `AgentDefinition` / `SwarmDefinition` are thin copies of them). Their ids are
+// library `AgentDefinition` / `SwarmDefinition` are thin copies of them). Their ids are
 // `scope:name`, as on the Mac.
 import type { AgentDefInfo, SwarmDefInfo } from '../protocol';
 import { type AgentVariant, createsWorktree } from './agentVariant';
@@ -229,7 +229,8 @@ export function skipsPromptPhase(item: CommandPaletteItem): boolean {
     case 'builtIn':
       return false;
     case 'agentDef':
-      return item.def.inline_prompt !== null;
+      // A saved prompt is what it runs, and can be typed over.
+      return (item.def.template ?? '') === '' && item.def.inline_prompt !== null;
     default:
       return true;
   }
@@ -308,7 +309,9 @@ export function buildItems(input: BuildItemsInput): CommandPaletteItem[] {
   });
   const rank = (item: CommandPaletteItem): number =>
     ranks.get(itemId(item)) ?? Number.MAX_SAFE_INTEGER;
-  return items
+  // Projects can each have one of the same name: the first listed is the one offered.
+  return [...new Map(items.toReversed().map((item) => [itemId(item), item])).values()]
+    .toReversed()
     .map((item, offset) => ({ item, offset, rank: rank(item) }))
     .sort((a, b) => (a.rank === b.rank ? a.offset - b.offset : a.rank - b.rank))
     .map((entry) => entry.item);

@@ -22,18 +22,24 @@ let package = Package(name: "PaletteNamingChecks", platforms: [.macOS(.v15)], ta
 ], swiftLanguageModes: [.v5])
 ''')
     for name in [
-        "Models/CommandPaletteItem.swift", "Models/AgentVariant.swift", "Models/AgentsHubModels.swift",
+        "Models/CommandPaletteItem.swift", "Models/AgentVariant.swift", "Models/Definitions.swift",
         "Models/EditorTab.swift", "State/SettingsState.swift", "State/CommandPaletteOpenCoordinator.swift",
         "Utilities/WorktreeNameNormalizer.swift", "Views/CommandPalette/CommandPalettePanel.swift",
         "Views/CommandPalette/CommandPaletteRowView.swift"
     ]:
         shutil.copyfile(source / name, sources / Path(name).name)
-    shutil.copyfile(app.parent / "shared/AgentChat/ChatFuzzyMatch.swift", sources / "ChatFuzzyMatch.swift")
+    for name in ["AgentChat/ChatFuzzyMatch.swift", "AgentChat/KnownAgent.swift"]:
+        shutil.copyfile(app.parent / "shared" / name, sources / Path(name).name)
     # Use the production definition payloads without pulling in unrelated daemon services.
     protocol = (source / "Services/DaemonProtocol.swift").read_text()
     payloads = protocol[protocol.index("nonisolated struct TemplateInfo:"):protocol.index("// MARK: - Response payload helpers")]
-    roster = protocol[protocol.index("nonisolated struct SwarmRosterEntryPayload:"):protocol.index("// MARK: - Trigger payload types")]
+    roster = protocol[protocol.index("nonisolated struct SwarmRosterEntryPayload:"):protocol.index("nonisolated extension DaemonRequest {")]
     (sources / "DefinitionPayloads.swift").write_text("import Foundation\n" + roster + payloads)
+    # The palette's Location, without the choices the app works out for it.
+    picker = (source / "Models/LocationPicker.swift").read_text()
+    location = picker[picker.index("/// One computer the palette can start work on"):]
+    end = location.index("\n}\n", location.index("final class SpawnLocationChoice")) + 3
+    (sources / "SpawnLocation.swift").write_text("import Foundation\nimport Observation\n" + location[:end])
     for name in ["CommandPaletteNamingTests.swift", "CommandPaletteOrderTests.swift", "CommandPaletteOpenCoordinatorTests.swift"]:
         shutil.copyfile(app / "purepoint-macosTests" / name, tests / name)
     environment = dict(os.environ, CFFIXED_USER_HOME=str(package / "home"))

@@ -130,10 +130,9 @@ struct MacPushButtonStyle: ButtonStyle {
                     .fill(fill(pressed: configuration.isPressed))
                     .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.12), radius: 0.5, y: 0.5)
             }
-            .overlay {
-                RoundedRectangle(cornerRadius: metrics.cornerRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.12), lineWidth: 0.5)
-            }
+            .outline(
+                Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.12),
+                in: RoundedRectangle(cornerRadius: metrics.cornerRadius, style: .continuous), lineWidth: 0.5)
             .contentShape(Rectangle())
             .opacity(isEnabled ? 1 : 0.45)
     }
@@ -196,10 +195,8 @@ struct MacRoundedBorderTextFieldStyle: TextFieldStyle {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.white)
             }
-            .overlay {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5)
-            }
+            .outline(
+                Color.primary.opacity(0.18), in: RoundedRectangle(cornerRadius: 5, style: .continuous), lineWidth: 0.5)
     }
 }
 
@@ -222,10 +219,8 @@ struct MacGroupBoxStyle: GroupBoxStyle {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-            }
+            .outline(
+                Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous), lineWidth: 0.5)
         }
     }
 }

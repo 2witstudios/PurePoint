@@ -316,7 +316,7 @@ private struct PendingJoinBanner: View {
         .padding(12)
         .background(
             Color(nsColor: Theme.sidebarDestinationSelection), in: RoundedRectangle(cornerRadius: 9))
-        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color(nsColor: Theme.brandAccent).opacity(0.35)) }
+        .outline(Color(nsColor: Theme.brandAccent).opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
         .padding(.horizontal, 10).padding(.top, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("machines-pending-\(row.memberId)")
@@ -404,7 +404,7 @@ private struct MachinesFirstRun: View {
             .padding(16)
             .frame(minHeight: 138, alignment: .topLeading)
             .background(Color(nsColor: Theme.cardBackground), in: RoundedRectangle(cornerRadius: 11))
-            .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(Color.primary.opacity(0.12)) }
+            .outline(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -12,7 +12,7 @@ import {
   itemIcon,
   itemId,
 } from '../../model/commandPalette.ts';
-import type { AgentDefinition, SwarmDefinition } from '../../model/agentsHubModels.ts';
+import type { AgentDefinition, SwarmDefinition } from '../../model/library.ts';
 import {
   type AgentVariant,
   CHILD_WORKTREE,
@@ -20,7 +20,7 @@ import {
 } from '../../model/agentVariant.ts';
 import type { AppState } from '../../state/appState.ts';
 import { agentConfigStateFor } from '../../state/agentConfigState.ts';
-import { agentsHubStateFor } from '../../state/agentsHubState.ts';
+import { definitionsStateFor } from '../../state/definitionsState.ts';
 import {
   SIGNAL_KINDS,
   SIGNAL_KIND_LABELS,
@@ -62,15 +62,15 @@ export function SettingsGeneralView({
   store?: SettingsStore;
 }) {
   const settings = useStore(store);
-  const hub = agentsHubStateFor(app);
-  const agents = useStore(hub.store, (state) => state.agents);
-  const swarms = useStore(hub.store, (state) => state.swarms);
+  const definitions = definitionsStateFor(app);
+  const agents = useStore(definitions.store, (state) => state.items.agent);
+  const swarms = useStore(definitions.store, (state) => state.items.swarm);
   const roots = useStore(app.store, () => app.libraryProjectRoots.join('\n'));
   const addedAgents = useStore(agentConfigStateFor(app).store, (state) => state.addedAgents);
 
   useEffect(() => {
-    void hub.loadAll(roots === '' ? [] : roots.split('\n'));
-  }, [hub, roots]);
+    void definitions.loadAll(roots === '' ? [] : roots.split('\n'), ['agent', 'swarm']);
+  }, [definitions, roots]);
 
   const items = useMemo(
     () => paletteItems(agents, swarms, settings.commandPaletteOrder, addedAgents),
@@ -168,7 +168,7 @@ export function SettingsGeneralView({
       </SettingsGroup>
       <SettingsCaption>
         Use the arrows to change the order in Ctrl+Shift+N. The first entry is selected by default.
-        Custom commands enabled in the Agents Hub appear here too.
+        Custom commands enabled on the Agents &amp; skills page appear here too.
       </SettingsCaption>
     </div>
   );

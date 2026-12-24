@@ -39,7 +39,7 @@ struct PurePointiPadApp: App {
                     viewCache.agentLookup = { [weak appState] agentId in
                         appState?.agent(byId: agentId)
                     }
-                    viewCache.isCovered = { [weak appState] in appState?.showSettings ?? false }
+                    viewCache.isCovered = { [weak appState] in appState?.isWorkspaceCovered ?? false }
                     viewCache.clientForAgent = { [weak appState] agentId in
                         appState?.client(forAgentId: agentId)
                     }

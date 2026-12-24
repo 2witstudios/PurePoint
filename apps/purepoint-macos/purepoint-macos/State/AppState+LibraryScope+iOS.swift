@@ -2,8 +2,8 @@
 import Foundation
 import SwiftUI
 
-/// The library screens' daemon on iPad (IPAD-012). On the Mac, Settings › Agents
-/// talks to the local daemon. The iPad has none, so they talk to the daemon
+/// The library screens' daemon on iPad (IPAD-012). On the Mac, Settings › Agents and
+/// the Agents & skills page talk to the local daemon. The iPad has none, so they talk to the daemon
 /// of the machine that owns the current selection, or, with no machine project selected, to
 /// the machine the user picked (the first running machine until they pick one). The state
 /// types are the Mac's, one set per machine, built on that machine's endpoint.
@@ -28,9 +28,11 @@ extension AppState {
     /// Identifies the library's daemon, so screens reload when it changes.
     var libraryScopeId: UUID? { libraryMachine?.machine.id }
 
-    var agentsHubState: AgentsHubState { libraryStates.hub }
+    var definitionsState: DefinitionsState { libraryStates.definitions }
     var agentConfigState: AgentConfigState { libraryStates.agentConfig }
     var triggerSettingsState: TriggerSettingsState { libraryStates.triggers }
+    /// What the Agents & skills page shows of that machine: each keeps its own item and unsaved edits.
+    var libraryState: LibraryState { libraryStates.library }
 
     private var libraryStates: LibraryStates {
         guard let machine = libraryMachine else { return noMachineLibraryStates }
@@ -44,16 +46,26 @@ extension AppState {
 /// One machine's library states, each talking to that machine's daemon.
 @MainActor
 final class LibraryStates {
-    let hub: AgentsHubState
+    let definitions: DefinitionsState
     let agentConfig: AgentConfigState
     let triggers: TriggerSettingsState
+    let library: LibraryState
 
     /// `endpoint` nil: no machine is registered, and every request reports no daemon.
     init(endpoint: DaemonEndpoint?) {
         let client = endpoint?.makeClient() ?? DaemonClient(transport: NoMachineTransport())
-        hub = AgentsHubState(client: client)
+        definitions = DefinitionsState(client: client)
         agentConfig = AgentConfigState(ensureDaemon: {}, sendRequest: { try await client.send($0) })
         triggers = TriggerSettingsState(client: client)
+        let host: any ProjectHost =
+            if let machineId = endpoint?.machineId {
+                DaemonProjectHost(client: client, machineId: machineId)
+            } else {
+                UnavailableProjectHost()
+            }
+        let relay = endpoint?.machineId.map { MeshMachineTransport(machineId: $0) }
+        let skills = SkillsState(client: client, host: host, isRelayed: { relay?.isRelayed == true })
+        library = LibraryState(definitions: definitions, triggers: triggers, skills: skills)
     }
 }
 
@@ -69,7 +81,7 @@ nonisolated struct NoMachineTransport: DaemonTransport {
     }
 }
 
-/// Names the library machine above Settings › Agents, with a picker
+/// Names the library machine above Settings › Agents and the Agents & skills list, with a picker
 /// when the selection names no machine (IPAD-012). The Mac's screens need neither: they only
 /// ever show the local daemon.
 struct LibraryMachineBar: View {

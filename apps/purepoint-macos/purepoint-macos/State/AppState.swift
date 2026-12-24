@@ -84,6 +84,17 @@ final class AppState {
         libraryMachine?.projects.map(\.projectRoot) ?? []
         #endif
     }
+
+    /// The project the Agents & skills page starts an item in: the item's own, or for one of every
+    /// project the active one.
+    func libraryProject(at root: String?) -> ProjectState? {
+        guard let root = root ?? activeLocalProjectRoot else { return nil }
+        #if os(macOS)
+        return projects.first { $0.projectRoot == root }
+        #else
+        return libraryMachine?.projects.first { $0.projectRoot == root }
+        #endif
+    }
     /// What the sidebar has selected; nil until something is.
     var activeSidebarSelection: SidebarSelection?
     /// The failure of an action the user asked for, shown briefly at the bottom of the window.
@@ -103,15 +114,20 @@ final class AppState {
     /// Stands in for reading the roster again after an admin change, in tests: it may change
     /// `meshRoster`, and answers whether the daemon did.
     @ObservationIgnored var meshAdminRefreshForTesting: (@MainActor () -> Bool)?
-    /// Whether Settings is open, over the workspace.
+    /// Whether Settings is open, over the workspace or the Agents & skills page.
     private(set) var showSettings = false
+    /// Whether the Agents & skills page is open, in the workspace's place. It is not part of the
+    /// sidebar's selection, which waits behind it.
+    private(set) var showLibrary = false
+    /// Counts requests to put the keyboard on the page.
+    private(set) var libraryFocusRequests = 0
+    /// Whether something is in front of the workspace, so nobody sees or types into it.
+    var isWorkspaceCovered: Bool { showSettings || showLibrary }
     /// A new mesh's recovery key until the person says they saved it. The daemon gives it once, so it is
     /// kept here, never on disk, and Settings stays open while it is set.
     var unsavedRecoveryKey: String?
     /// The section Settings shows; it opens where it was left.
     var settingsSection = SettingsSection.general
-    /// The tab Settings › Agents shows.
-    var agentsHubTab = AgentsHubTab.general
     #if os(macOS)
     /// The dialogs of the sidebar's machine menus, which work as Machines & devices' do. What fails is
     /// shown in the toast: the sidebar has no page to say it on.
@@ -150,10 +166,13 @@ final class AppState {
     @ObservationIgnored let worktreeReviews = WorktreeReviewCache()
 
     #if os(macOS)
-    var agentsHubState = AgentsHubState()
+    var definitionsState = DefinitionsState()
     var skillsState = SkillsState()
     var agentConfigState = AgentConfigState()
     var triggerSettingsState = TriggerSettingsState()
+    /// What the Agents & skills page shows: its selected item and unsaved edits.
+    @ObservationIgnored private(set) lazy var libraryState = LibraryState(
+        definitions: definitionsState, triggers: triggerSettingsState, skills: skillsState)
     #else
     /// The machine the library screens use when the selection names none (IPAD-012).
     var pickedLibraryMachineId: UUID?
@@ -331,7 +350,7 @@ final class AppState {
                 if let destination, let target = AgentSignalRouting.target(for: destination, among: targets),
                     target.workspaceID == visibleSignalWorkspaceID,
                     AgentSignalPresence.isVisible(appActive: NSApplication.shared.isActive,
-                        keyWindow: NSApplication.shared.keyWindow != nil, settingsVisible: showSettings,
+                        keyWindow: NSApplication.shared.keyWindow != nil, covered: isWorkspaceCovered,
                         selectedWorkspaceID: visibleSignalWorkspaceID, activeWorkspaceID: registry?.activeWorkspaceId,
                         focusedAgentID: focusedAgentId, activeProjectID: activeProjectRoot, destination: destination) {
                     foreground = identity
@@ -1017,20 +1036,20 @@ final class AppState {
     /// else that is not a spawn, stays with `checkout`.
     func handlePaletteResult(
         _ result: CommandPaletteResult, from checkout: ProjectState, at location: SpawnLocationChoice?,
-        selection: SidebarSelection?, parentWorktreeId: String?, hub: AgentsHubState
+        selection: SidebarSelection?, parentWorktreeId: String?, definitions: DefinitionsState
     ) {
         guard let location, let chosen = location.selected, result.startsAtLocation else {
-            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, hub: hub)
+            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, definitions: definitions)
             return
         }
         updateProjectSettings(.lastLocation(projectId: location.projectId, location: storedLocation(of: chosen.id)))
         if chosen.checkoutId == checkout.projectId {
-            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, hub: hub)
+            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, definitions: definitions)
         } else if let id = chosen.checkoutId {
-            projectState(forId: id)?.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, hub: hub)
+            projectState(forId: id)?.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, definitions: definitions)
         } else if let group = projectGroups.first(where: { $0.id == location.projectId }) {
             beginOpenAt(group, machineId: chosen.machineId, startsAtOnce: true) { cloned in
-                cloned.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, hub: hub)
+                cloned.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, definitions: definitions)
             }
         }
     }
@@ -1191,12 +1210,6 @@ final class AppState {
         showSettings = true
     }
 
-    /// Show the presets and commit checks (a chat's Triggers panel opens them this way).
-    func openTriggerSettings() {
-        agentsHubTab = .triggers
-        openSettings(.agents)
-    }
-
     /// Show Settings where it was left.
     func openSettings() { showSettings = true }
 
@@ -1206,17 +1219,44 @@ final class AppState {
         showSettings = false
     }
 
-    /// What a shortcut does to an open Settings. True when it goes no further: Close Tab closes what
-    /// is in front, never a tab behind it, and focus can't leave a Settings that has to stay open.
-    func settingsTakes(_ action: HotkeyAction) -> Bool {
-        guard showSettings else { return false }
+    /// Show the Agents & skills page, at `section` when one is named. Settings closes: the page is
+    /// what was asked for.
+    func openLibrary(at section: LibraryKind? = nil) {
+        closeSettings()
+        if let section { libraryState.reveal(section) }
+        showLibrary = true
+    }
+
+    /// Go back to the workspace, which was never left. The page keeps its item and unsaved edits.
+    func closeLibrary() { if showLibrary { showLibrary = false } }
+
+    /// The page's icon: opens it, and closes it again.
+    func toggleLibrary() { showLibrary ? closeLibrary() : openLibrary() }
+
+    /// What a shortcut does to what covers the workspace. True when it goes no further: Close Tab
+    /// closes what is in front, never a tab behind it, and focus can't leave a Settings that has to
+    /// stay open, nor reach a terminal behind the page.
+    func coverTakes(_ action: HotkeyAction) -> Bool {
+        if showSettings {
+            switch action {
+            case .closeAgent:
+                closeSettings()
+                return true
+            case .focusSidebar, .focusContent:
+                closeSettings()
+                if showSettings { return true }
+            default:
+                return false
+            }
+        }
+        guard showLibrary else { return false }
         switch action {
         case .closeAgent:
-            closeSettings()
+            closeLibrary()
             return true
-        case .focusSidebar, .focusContent:
-            closeSettings()
-            return showSettings
+        case .focusContent:
+            libraryFocusRequests += 1
+            return true
         default:
             return false
         }

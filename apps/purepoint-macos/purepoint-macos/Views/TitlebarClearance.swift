@@ -22,4 +22,18 @@ extension EnvironmentValues {
         get { self[TitlebarClearanceKey.self] }
         set { self[TitlebarClearanceKey.self] = newValue }
     }
+    /// Set by the window while Settings or the Agents & skills page covers the workspace.
+    @Entry var isWorkspaceCovered = false
+}
+
+/// Leaves a side of a split view out of reach of VoiceOver while the workspace is covered. Each side is
+/// a hosting view of its own, and on macOS 26 hiding what is around the split view doesn't hide them.
+private struct AccessibilityHiddenWhileCovered: ViewModifier {
+    @Environment(\.isWorkspaceCovered) private var isCovered
+
+    func body(content: Content) -> some View { content.accessibilityHidden(isCovered) }
+}
+
+extension View {
+    func accessibilityHiddenWhileCovered() -> some View { modifier(AccessibilityHiddenWhileCovered()) }
 }

@@ -44,7 +44,7 @@ struct AgentChatPane: View {
             agentName: agentLabel, project: place.project, branch: place.branch,
             codeHighlighter: .treeSitter, isFocused: isFocused,
             dropHost: place.workspace?.host.identity, welcomeBanner: banner, onSignIn: signIn,
-            openAgent: onOpenAgent, openCommitChecks: openCommitChecks
+            openAgent: onOpenAgent, openCommitChecks: openCommitChecks, managePresets: managePresets
         ) {
             #if os(macOS)
             if AgentChatVirtualTranscriptPreference.isEnabled {
@@ -57,7 +57,7 @@ struct AgentChatPane: View {
             #endif
         }
         .environment(\.agentChatMeshMemberNames, meshMemberNames)
-        .environment(\.agentChatIsCovered, appState.showSettings)
+        .environment(\.agentChatIsCovered, appState.isWorkspaceCovered)
         .simultaneousGesture(TapGesture().onEnded { onFocus() })
         .onAppear(perform: claimNavigation)
         .onChange(of: conversation.snapshot == nil) { _, _ in claimNavigation() }
@@ -127,11 +127,20 @@ struct AgentChatPane: View {
 
     /// Settings switches the checks of the daemon it talks to; a chat elsewhere shows them in its panel.
     private var openCommitChecks: (() -> Void)? {
+        isOfLibrary ? { appState.openSettings(.commitChecks) } : nil
+    }
+
+    private var managePresets: (() -> Void)? {
+        isOfLibrary ? { appState.openLibrary(at: .presets) } : nil
+    }
+
+    /// Whether the chat's project is one of those the page and Settings show.
+    private var isOfLibrary: Bool {
         guard let root = appState.observedProject(forAgentId: agent.id)?.projectRoot,
             place.workspace?.client.socketPath == appState.triggerSettingsState.socketPath,
             appState.libraryProjectRoots.contains(root)
-        else { return nil }
-        return { appState.openTriggerSettings() }
+        else { return false }
+        return true
     }
 
     private var agentNames: [String: String] {

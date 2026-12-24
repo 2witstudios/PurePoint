@@ -22,8 +22,8 @@ enum CommandPaletteItem: Identifiable {
     var id: String {
         switch self {
         case .builtIn(let v): "builtin:\(v.id):\(v.kind)"
-        case .agentDef(let d): "agentdef:\(d.id)"
-        case .swarm(let s): "swarm:\(s.id)"
+        case .agentDef(let d): "agentdef:\(d.scope):\(d.name)"
+        case .swarm(let s): "swarm:\(s.scope):\(s.name)"
         case .files: "files"
         case .browser: "browser"
         case .addProject: "add-project"
@@ -127,7 +127,8 @@ enum CommandPaletteItem: Identifiable {
     var skipsPromptPhase: Bool {
         switch self {
         case .builtIn: false
-        case .agentDef(let d): d.inlinePrompt != nil
+        // A saved prompt is what it runs, and can be typed over.
+        case .agentDef(let d): d.template == nil && d.inlinePrompt != nil
         case .swarm, .files, .browser, .file, .addProject: true
         }
     }
@@ -180,11 +181,14 @@ enum CommandPaletteItem: Identifiable {
                 return .builtIn(variant)
             }
         }
+        // Projects can each have one of the same name: the first listed is the one offered.
+        var offered: Set<String> = []
         let agentItems =
             agents
             .filter(\.availableInCommandDialog)
             .map { CommandPaletteItem.agentDef($0) }
-        let swarmItems = swarms.map { CommandPaletteItem.swarm($0) }
+            .filter { offered.insert($0.id).inserted }
+        let swarmItems = swarms.map { CommandPaletteItem.swarm($0) }.filter { offered.insert($0.id).inserted }
         let paneItems: [CommandPaletteItem] = includeFiles ? [.files, .browser] + files.map { .file($0) } : []
         let items = builtIns + paneItems + agentItems + swarmItems
         var ranks: [String: Int] = [:]

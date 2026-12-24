@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import PurePoint
 
-/// Settings › Agents › Triggers against a daemon answering from a script.
+/// The trigger presets of the open projects, against a daemon answering from a script.
 @MainActor
 struct TriggerSettingsStateTests {
     private nonisolated static func presets(_ entries: String...) -> String {
@@ -23,7 +23,6 @@ struct TriggerSettingsStateTests {
         await state.load(projectRoots: ["/a", "/b"])
         #expect(state.presets.map(\.preset.name) == ["Audit", "ship-it", "tidy"])
         #expect(state.presets.map(\.projectName) == ["b", nil, "a"])
-        #expect(state.saved(for: "/a").map(\.name) == ["ship-it", "tidy"])
         #expect(state.projects.map(\.name) == ["a", "b"])
         #expect(state.error == nil)
     }
@@ -40,7 +39,7 @@ struct TriggerSettingsStateTests {
         #expect(state.error == "No such project")
     }
 
-    @Test func givenASavedPresetShouldSendItWholeAndListAgain() async throws {
+    @Test func givenASavedPresetShouldSendItWhole() async throws {
         let daemon = PresetDaemon { request in
             request["type"] as? String == "list_trigger_presets" ? Self.presets() : #"{"type":"ok"}"#
         }
@@ -49,7 +48,8 @@ struct TriggerSettingsStateTests {
         let preset = TriggerPreset(
             name: "tidy", description: "Clean up", scope: .global,
             triggers: [.init(event: .turnFinished, action: .send(.text("/simplify")), repeat: .once, limit: nil)])
-        #expect(await state.save(preset, root: "/a") == nil)
+        try await state.save(preset, root: "/a")
+        await state.load(projectRoots: ["/a"])
         let requests = daemon.requests
         #expect(
             requests.map { $0["type"] as? String } == [
@@ -77,10 +77,15 @@ struct TriggerSettingsStateTests {
         let state = TriggerSettingsState(client: daemon.client)
         await state.load(projectRoots: ["/a"])
         let saved = state.presets[0]
-        #expect(await state.save(saved.preset, root: "/a") == "the name is not allowed")
-        #expect(state.error == nil, "the sheet shows it")
-        await state.delete(saved)
-        #expect(state.error == "the name is not allowed")
+        for change in [{ try await state.save(saved.preset, root: "/a") }, { try await state.delete(saved) }] {
+            do {
+                try await change()
+                Issue.record("expected a refusal")
+            } catch {
+                #expect(error.localizedDescription == "the name is not allowed")
+            }
+        }
+        #expect(state.error == nil, "the page shows it beside the preset")
         #expect(state.presets.count == 1)
         #expect(
             daemon.requests.last as NSDictionary? == [
@@ -127,7 +132,7 @@ struct TriggerSettingsStateTests {
 }
 
 /// Answers each request with `answer` and records it.
-private nonisolated final class PresetDaemon: DaemonTransport, @unchecked Sendable {
+nonisolated final class PresetDaemon: DaemonTransport, @unchecked Sendable {
     private let lock = NSLock()
     private let answer: @Sendable ([String: Any]) -> String
     private var recorded: [[String: Any]] = []

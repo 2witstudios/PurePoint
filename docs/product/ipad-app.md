@@ -9,7 +9,8 @@ The iPad app is the macOS app minus the local machine. It is the desktop app as 
 - sidebar outline, pane grid and tabs;
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and the menu bar;
-- Settings, with the Agents hub and Triggers.
+- the Agents & skills page, for one machine at a time;
+- Settings.
 
 Every project lives on a machine running pu-engine, exactly like a remote machine in the Mac app today (`machines.md`). The iPad reaches it through its mesh (IPAD-018). When this ships, an iPad with a hardware keyboard is a complete PurePoint workstation against any machine running pu-engine.
 
@@ -46,7 +47,7 @@ What this spec builds on:
 
 ! [IPAD-004] One transport seam. Daemon traffic goes through a `DaemonTransport` protocol (`openStream() → DaemonByteStream`). `UnixSocketTransport` serves the Mac, `MeshMachineTransport` the iPad, so nothing above it knows which it is on.
 
-! [IPAD-012] Machine-scoped daemon views. Agents Hub, Triggers and agent settings target the daemon of the machine that owns the current sidebar selection. Each names that machine in its header, and offers a machine picker when nothing is selected. Rationale: on the Mac these views are scoped to the local daemon (APP-016). The iPad has no local daemon, and the selected machine is the iPad's equivalent of "this machine".
+! [IPAD-012] Machine-scoped daemon views. The Agents & skills page, commit checks and agent settings target the daemon of the machine that owns the current sidebar selection. Each names that machine at its top, and offers a machine picker when nothing is selected. Rationale: on the Mac these views are scoped to the local daemon (APP-016). The iPad has no local daemon, and the selected machine is the iPad's equivalent of "this machine".
 
 ! [IPAD-014] Local notifications while running, pushes otherwise — agent-signal notifications and the app badge are posted with `UNUserNotificationCenter` while the app is running or suspended (DEC-10). Machines whose daemons push to this iPad ([push notifications](push-notifications.md)) reach it while the app is closed or the device is locked, and the iPad skips local alerts for those machines so nothing arrives twice (REQ-PUSH-015).
 
@@ -64,7 +65,7 @@ IPAD-005 to IPAD-010 specified machines reached over SSH. They are retired and t
 
 ### Scope and shell
 
-- REQ-IPAD-001: Given the iPad app, should present the Mac app's shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, Agents hub, Triggers and Settings, all driven by the same state types as the Mac.
+- REQ-IPAD-001: Given the iPad app, should present the Mac app's shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, the Agents & skills page (APP-094) and Settings, all driven by the same state types as the Mac.
 - REQ-IPAD-002: Given the iPad app, should offer no local machine. Every project is machine-backed on `DaemonProjectHost`; the sidebar (APP-020) lists each machine by name, with its running root sessions, above the projects; a worktree or session on another machine ends in that machine's icon, in its color (no Local, D-H12). Each machine's connection controls are on its page in Settings › Machines & devices.
 - REQ-IPAD-003: Given a hardware keyboard, should deliver the Mac key bindings from `KeyBindingState` as `UIKeyCommand`s posting the same `.hotkeyAction` notifications. The app's `.commands` menus should appear in the iPadOS menu bar.
 - REQ-IPAD-004: Given an agent pane, should run an interactive terminal fed by `DaemonAttachSession`, with Ctrl, Alt, Esc and arrow keys, resize claims, scrollback scrolling, selection copied to `UIPasteboard`, and links opened with `UIApplication.open`. It should keep the Mac's remote-terminal rules from `machines.md`.
@@ -75,7 +76,7 @@ IPAD-005 to IPAD-010 specified machines reached over SSH. They are retired and t
 - REQ-IPAD-008: Given a Mac action that opens something locally (Reveal in Finder, Open Local Copy, open in default app), should present a share sheet or Quick Look of the fetched local copy. "Reveal in Finder" itself is not offered.
 - REQ-IPAD-009: Given Open Project, should pick a machine and browse its folders through daemon `fs_list` in folder-browsing mode (`directories_only`, `machines.md`), then open the chosen folder as a project root on that machine with the daemon's `reopen_project` request. The picker follows the Mac open panel: back/forward, a folder pop-up and path bar, a show-hidden toggle, Cancel/Open, and the panel's keys. It offers no New Folder, because the daemon creates no directories on request. `/`, the home folder and its ancestors cannot be opened, matching the daemon's rule.
 - REQ-IPAD-042: Given Remove Project, should unregister the project on its machine for every connected device. The checkout, Git data, worktrees, layouts and `.pu/` are kept for explicit Open Project. Refresh and reconnect follow the machine's registry and keep unrelated projects when metadata is partial. The local Hide action is independent.
-- REQ-IPAD-010: Given Agents Hub, Triggers or agent settings, should act on the daemon of the machine that owns the current selection and name that machine (IPAD-012).
+- REQ-IPAD-010: Given the Agents & skills page, commit checks or agent settings, should act on the daemon of the machine that owns the current selection and name that machine (IPAD-012).
 - REQ-IPAD-011: Given the app moving to the background, should pause polling and save the workspace layouts and selection a Mac quit saves, since iOS may end a suspended app without notice. Given it returning to the foreground, should refresh state and resume streams. Stream reconnect loops wait for the foreground rather than spend their retries while suspended.
 
 ### Mesh machines

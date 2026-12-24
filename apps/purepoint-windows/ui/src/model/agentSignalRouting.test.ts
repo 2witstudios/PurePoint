@@ -44,7 +44,7 @@ const remote = target({
 const presence = (changes: Partial<SignalPresence> = {}): SignalPresence => ({
   appActive: true,
   keyWindow: true,
-  settingsVisible: false,
+  covered: false,
   selectedWorkspaceId: 'remote',
   activeWorkspaceId: 'remote',
   focusedAgentId: 'same',
@@ -94,7 +94,7 @@ describe('signalRoutingTarget', () => {
 describe('isSignalVisible', () => {
   it('is visible only in the focused pane of the selected, active workspace', () => {
     expect(isSignalVisible(presence(), scope)).toBe(true);
-    expect(isSignalVisible(presence({ settingsVisible: true }), scope)).toBe(false);
+    expect(isSignalVisible(presence({ covered: true }), scope)).toBe(false);
     expect(isSignalVisible(presence({ selectedWorkspaceId: null }), scope)).toBe(false);
     expect(isSignalVisible(presence({ appActive: false, keyWindow: false }), scope)).toBe(false);
     expect(isSignalVisible(presence({ focusedAgentId: 'other' }), scope)).toBe(false);
@@ -121,7 +121,7 @@ describe('destinationMatches', () => {
       presentation: { label: 'Error', eventId: 'event', needsAttention: true, detail: '' },
       destination: scope,
     });
-    const hidden = isSignalVisible(presence({ settingsVisible: true }), scope);
+    const hidden = isSignalVisible(presence({ covered: true }), scope);
     const key = signalEventKey(error) as string;
     const policy = new AgentSignalAlertPolicy();
     expect(policy.project([error], () => false, new Set(hidden ? [key] : [])).badge).toBe(1);

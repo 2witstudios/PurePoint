@@ -4,6 +4,8 @@ import SwiftUI
 /// file opened read-only, and a remote save refused because the file changed on the machine.
 struct EditorNoticeBanners: View {
     let editor: EditorState
+    /// Beside why the file can't be edited: where it can be.
+    var readOnlyAction: (title: String, perform: () -> Void)?
     /// Reports the result of an overwrite to the hosting view's save-error banner.
     var onSaveError: (String?) -> Void = { _ in }
 
@@ -15,11 +17,13 @@ struct EditorNoticeBanners: View {
                 }
             }
             if let reason = editor.readOnlyReason {
-                notice(reason, icon: "lock.fill", color: .secondary) { EmptyView() }
+                notice(reason, icon: "lock.fill", color: .secondary) {
+                    if let readOnlyAction { Button(readOnlyAction.title, action: readOnlyAction.perform) }
+                }
             }
             if editor.saveConflict, let file = editor.currentFile {
                 notice(
-                    "\(file.name) changed on the remote machine since it was opened.",
+                    "\(file.name) changed \(editor.host.changedPlace) since it was opened.",
                     icon: "exclamationmark.triangle.fill", color: .yellow
                 ) {
                     Button("Reload") { editor.reloadFile() }

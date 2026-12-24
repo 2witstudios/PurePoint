@@ -63,9 +63,9 @@ nonisolated enum HostError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .pathNotAllowed(let message): message
-        case .conflict: "The file changed on the remote machine since it was opened. Reload it before saving."
+        case .conflict: "It changed since it was opened. Reload it before saving."
         case .notFound(let message): message
-        case .tooLargeToSave: "This file is too large to save on a remote machine (over 750 KB)."
+        case .tooLargeToSave: "It is too large to save here (over 750 KB)."
         case .daemon(_, let message): message
         case .unexpectedResponse(let type): "Unexpected response from the remote daemon: \(type)"
         }
@@ -114,6 +114,8 @@ nonisolated protocol ProjectHost: Sendable {
     var isLocal: Bool { get }
     /// Distinguishes hosts in caches keyed by path.
     var identity: String { get }
+    /// Where its files change, as the editor's conflict notice says it.
+    var changedPlace: String { get }
 
     /// Immediate children of a directory, hidden files included.
     func list(directory: String) throws -> [HostFileEntry]
@@ -127,6 +129,10 @@ nonisolated protocol ProjectHost: Sendable {
     func run(_ command: HostCommand) -> CommandResult
     /// Change notifications for directories, delivered on the main queue (debounced).
     func makeWatcher(onChange: @escaping @Sendable () -> Void) -> any HostDirectoryWatcher
+}
+
+nonisolated extension ProjectHost {
+    var changedPlace: String { isLocal ? "on disk" : "on the remote machine" }
 }
 
 nonisolated protocol HostDirectoryWatcher: AnyObject, Sendable {

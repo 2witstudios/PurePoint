@@ -139,6 +139,8 @@ export interface AgentChatHost {
   readonly triggers?: TriggerSummary | null;
   /** Show the project's commit checks in Settings. */
   readonly openCommitChecks?: () => void;
+  /** Show the trigger presets on the Agents & skills page. */
+  readonly openPresets?: () => void;
   /** Project files for the `@` menu. */
   readonly listFiles?: () => Promise<PaletteFileEntry[]>;
   /** Open a terminal running the agent's login command. */
@@ -199,6 +201,8 @@ export function AgentChatPane({
   const root = worktree?.path ?? projectRoot;
   const owner = workspaceId === undefined ? null : app.projectStateForWorkspace(workspaceId);
   const agentNames = useProjectAgentNames(owner === project ? project : null);
+  /** Whether the chat's project is one of those Settings and the Agents & skills page show. */
+  const isListed = useStore(app.store, () => project !== null && app.projects.includes(project));
   const host = useMemo((): AgentChatHost => {
     const listFiles = async (): Promise<PaletteFileEntry[]> => {
       if (root === null || project === null) return [];
@@ -222,9 +226,14 @@ export function AgentChatPane({
       root,
       projectRoot,
       triggers,
-      openCommitChecks: () => {
-        app.openSettings('commitChecks');
-      },
+      ...(isListed && {
+        openCommitChecks: () => {
+          app.openSettings('commitChecks');
+        },
+        openPresets: () => {
+          app.openLibrary('preset');
+        },
+      }),
       listFiles,
       signIn: (command) => {
         project?.createAgent({ agent: 'terminal', prompt: '', command, selection: null });
@@ -260,6 +269,7 @@ export function AgentChatPane({
     workspaceId,
     leafId,
     agentNames,
+    isListed,
   ]);
   return (
     <AgentChatView
@@ -949,7 +959,14 @@ export function AgentChatView({
               }
         }
         triggers={
-          triggers === null ? null : { triggers, openCommitChecks: host.openCommitChecks, announce }
+          triggers === null
+            ? null
+            : {
+                triggers,
+                openCommitChecks: host.openCommitChecks,
+                openPresets: host.openPresets,
+                announce,
+              }
         }
         more={(overflow) =>
           moreItems.length === 0 && overflow.length === 0 ? null : (

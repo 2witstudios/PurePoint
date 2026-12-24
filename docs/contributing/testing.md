@@ -101,8 +101,11 @@ struct TestHarness {
 | `DaemonClientParseTests.swift` | NDJSON response parsing |
 | `TranscriptParserTests.swift` | Agent transcript extraction |
 | `HexEncodingTests.swift` | Hex byte encoding/decoding |
-| `AgentsHubModelsTests.swift` | Agent def / template models |
-| `AgentsHubStateTests.swift` | Hub tab state management |
+| `DefinitionsTests.swift` | Saved prompts, agents and swarms: decoding and the messages that save them |
+| `DefinitionsStateTests.swift` | Loading and saving those lists |
+| `LibraryListTests.swift` | The Agents & skills page's list: sections, groups and Find |
+| `LibraryStateTests.swift` | The page's items, drafts and saves, against `LibraryDaemon.swift` |
+| `LibraryPageTests.swift` | Opening, covering and closing the page |
 | `ActiveProjectRoutingTests.swift` | Project selection routing |
 | `ClaudeConversationIndexTests.swift` | Conversation index parsing |
 

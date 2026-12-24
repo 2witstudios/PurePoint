@@ -13,6 +13,7 @@ struct SidebarFooter: View {
             if width < 72 {
                 VStack(spacing: 4) {
                     settingsButton
+                    libraryButton
                     #if os(iOS)
                     machineButton
                     #endif
@@ -23,6 +24,7 @@ struct SidebarFooter: View {
                 VStack(spacing: 4) {
                     HStack(spacing: 4) {
                         settingsButton
+                        libraryButton
                         #if os(iOS)
                         machineButton
                         #endif
@@ -35,6 +37,7 @@ struct SidebarFooter: View {
             } else {
                 HStack(spacing: 4) {
                     settingsButton
+                    libraryButton
                     #if os(iOS)
                     machineButton
                     #endif
@@ -66,6 +69,21 @@ struct SidebarFooter: View {
         .buttonStyle(SidebarButtonStyle(navigation: false))
         .help("Settings")
         .accessibilityLabel("Settings")
+    }
+
+    /// Opens the Agents & skills page, and closes it again.
+    private var libraryButton: some View {
+        let open = appState.showLibrary
+        return Button { appState.toggleLibrary() } label: {
+            Image(systemName: "book")
+                .foregroundStyle(Color(nsColor: open ? Theme.brandAccent : Theme.sidebarSecondaryText))
+                .frame(maxWidth: iconOnly ? .infinity : nil)
+        }
+        .buttonStyle(SidebarButtonStyle(selected: open, navigation: false, destination: true))
+        .help(LibraryPageView.title)
+        .accessibilityLabel(LibraryPageView.title)
+        .accessibilityAddTraits(open ? .isSelected : [])
+        .accessibilityIdentifier("sidebar-library")
     }
 
     #if os(iOS)
@@ -158,14 +176,14 @@ struct SidebarFooter: View {
         guard pinnedReason == nil, let project = activeProject else { return }
         let sel = selection
         let destination = project.worktreePaletteDestination(selection: sel)
-        let hub = appState.agentsHubState
+        let definitions = appState.definitionsState
         let window = NSApp.keyWindow
         CommandPalettePanel.requestOpen {
-            await hub.loadAll(projectRoots: appState.libraryProjectRoots)
+            await definitions.loadAll(projectRoots: appState.libraryProjectRoots)
             let items = CommandPaletteItem.buildItems(
                 builtInVariants: AgentVariant.variantsWithWorktree,
-                agents: hub.agents,
-                swarms: hub.swarms,
+                agents: definitions.agents,
+                swarms: definitions.swarms,
                 preferredOrder: settingsState.commandPaletteOrder,
                 worktreeSubtitle: destination.subtitle,
                 childWorktreeSubtitle: destination.childSubtitle
@@ -177,7 +195,7 @@ struct SidebarFooter: View {
             ) { result in
                 appState.handlePaletteResult(
                     result, from: project, at: location, selection: sel, parentWorktreeId: destination.parentId,
-                    hub: hub)
+                    definitions: definitions)
             }
         }
     }

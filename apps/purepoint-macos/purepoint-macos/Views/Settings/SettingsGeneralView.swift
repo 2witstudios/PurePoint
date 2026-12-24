@@ -18,8 +18,8 @@ struct SettingsGeneralView: View {
         // offers it only while a worktree is selected.
         CommandPaletteItem.buildItems(
             builtInVariants: AgentVariant.variantsWithWorktree,
-            agents: appState.agentsHubState.agents,
-            swarms: appState.agentsHubState.swarms,
+            agents: appState.definitionsState.agents,
+            swarms: appState.definitionsState.swarms,
             preferredOrder: settingsState.commandPaletteOrder,
             childWorktreeSubtitle: AgentVariant.childWorktree.subtitle
         )
@@ -117,7 +117,7 @@ struct SettingsGeneralView: View {
             .foregroundStyle(.secondary)
         }
         .task {
-            await appState.agentsHubState.loadAll(projectRoots: appState.libraryProjectRoots)
+            await appState.definitionsState.loadAll(projectRoots: appState.libraryProjectRoots)
         }
     }
 }

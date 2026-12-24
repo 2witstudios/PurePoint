@@ -55,6 +55,8 @@ struct AgentChatTriggersPanel: View {
     /// Opens Settings at the commit checks; nil, for a chat on another computer, shows them here.
     /// Only their own computer switches them.
     var openCommitChecks: (() -> Void)?
+    /// Opens the app's own list of presets; nil where the app has none.
+    var managePresets: (() -> Void)?
     /// In a sheet with touch sizes, rather than a popover.
     var isSheet = false
 
@@ -109,7 +111,7 @@ struct AgentChatTriggersPanel: View {
                 subscribe: TriggerCatalog.canSubscribe(beside: triggers.list?.triggers ?? [])
                     ? { change(.subscribe) } : nil,
                 pick: { show(.edit(TriggerEditor(event: $0))) },
-                pickPreset: { show(.preset($0)) },
+                pickPreset: { show(.preset($0)) }, managePresets: managePresets,
                 cancel: { show(.list) }
             )
             .task { await triggers.loadPresets() }
@@ -251,6 +253,7 @@ private struct TriggersAdd: View {
     let subscribe: (() -> Void)?
     let pick: (TriggerEvent) -> Void
     let pickPreset: (TriggerPreset) -> Void
+    let managePresets: (() -> Void)?
     let cancel: () -> Void
     @Environment(\.triggersMetrics) private var metrics
 
@@ -264,14 +267,17 @@ private struct TriggersAdd: View {
             if let subscribe { TriggersOption(title: "Subscribe to PR events", isLast: false, action: subscribe) }
             events(pullRequest)
         }
-        if !presets.isEmpty {
+        if !presets.isEmpty || managePresets != nil {
             TriggersGroup(title: "Presets") {
                 ForEach(presets) { preset in
-                    TriggersOption(title: preset.name, hint: preset.error, isLast: preset == presets.last) {
+                    TriggersOption(
+                        title: preset.name, hint: preset.error, isLast: preset == presets.last && managePresets == nil
+                    ) {
                         pickPreset(preset)
                     }
                     .disabled(preset.error != nil)
                 }
+                if let managePresets { TriggersOption(title: "Manage presets", isLast: true, action: managePresets) }
             }
         }
     }
@@ -512,7 +518,7 @@ struct PullRequestOfferBar: View {
         .disabled(triggers.isChanging)
         .padding(.leading, 14).padding([.vertical, .trailing], AgentChatTheme.space6)
         .background(AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(AgentChatTheme.borderStrong) }
+        .outline(AgentChatTheme.borderStrong, in: RoundedRectangle(cornerRadius: 12))
         .environment(\.triggersMetrics, metrics)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pull-request-offer")
@@ -721,9 +727,7 @@ private struct TriggersFieldBox: ViewModifier {
             .textFieldStyle(.plain).font(font)
             .padding(.horizontal, AgentChatTheme.space12).padding(.vertical, AgentChatTheme.space8)
             .background(AgentChatTheme.background, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-            .overlay {
-                RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatTheme.borderButton)
-            }
+            .outline(AgentChatTheme.borderButton, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
     }
 }
 

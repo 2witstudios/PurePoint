@@ -274,12 +274,12 @@ describe('Hotkeys', () => {
     );
   });
 
-  it('navigation: the Agents settings, the sidebars and focus', async () => {
+  it('navigation: the Agents & skills page, the sidebars and focus', async () => {
     await focus('main.detail-column');
     await press('Alt', 'Shift', '2');
-    await expect($('[data-testid="settings-agents"]')).toBeDisplayed({ wait: 10_000 });
-    await press('Escape');
-    await expect($('[data-testid="settings-view"]')).not.toBeExisting({ wait: 10_000 });
+    await expect($('[data-testid="library-page"]')).toBeDisplayed({ wait: 10_000 });
+    await $('[data-action="library"]').click();
+    await expect($('[data-testid="library-page"]')).not.toBeExisting({ wait: 10_000 });
 
     await press('Control', 'Shift', '\\');
     await expect($('aside.sidebar-column')).not.toBeExisting({ wait: 5000 });

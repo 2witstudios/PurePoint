@@ -127,12 +127,16 @@ struct AgentChatHeaderBar: View {
         if let actions, let triggers = actions.triggers {
             AgentChatTriggersPanel(
                 triggers: triggers, canAct: canAct, listSavedPrompts: actions.listSavedPrompts,
-                openCommitChecks: actions.openCommitChecks.map { open in
-                    {
-                        (showsTriggers, showsTriggersFromMenu) = (false, false)
-                        open()
-                    }
-                }, isSheet: isCompact)
+                openCommitChecks: actions.openCommitChecks.map(closingTriggers),
+                managePresets: actions.managePresets.map(closingTriggers), isSheet: isCompact)
+        }
+    }
+
+    /// What opens elsewhere in the app closes the panel first.
+    private func closingTriggers(_ open: @escaping () -> Void) -> () -> Void {
+        {
+            (showsTriggers, showsTriggersFromMenu) = (false, false)
+            open()
         }
     }
 
@@ -535,9 +539,7 @@ struct AgentChatPlanPanel: View {
         .frame(minWidth: isPopover ? nil : 240, maxWidth: isPopover ? nil : 260, alignment: .leading)
         .background(isPopover ? AgentChatTheme.raised : AgentChatControlsStyle.planPanel)
         .clipShape(RoundedRectangle(cornerRadius: isPopover ? 0 : AgentChatTheme.radius14))
-        .overlay {
-            if !isPopover { RoundedRectangle(cornerRadius: AgentChatTheme.radius14).strokeBorder(AgentChatTheme.chip) }
-        }
+        .outline(isPopover ? .clear : AgentChatTheme.chip, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius14))
     }
 
     @ViewBuilder

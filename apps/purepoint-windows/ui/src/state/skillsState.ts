@@ -1,17 +1,18 @@
-// Port of apps/purepoint-macos/purepoint-macos/State/SkillsState.swift (WIN-8.7).
-//
-// The Agents hub's Skills tab: the skills every agent gets, whatever its harness, grouped
-// PurePoint / Yours / each project; the conflicts the merge of the harness folders left; and the
-// create, duplicate, import, delete and resolve actions. The selected skill opens in the file
-// editor, whose session per skill lives here so switching back finds it as it was left.
+// The skills every agent gets, whatever its harness, as the Agents & skills page lists them (the
+// Mac's State/SkillsState.swift, WIN-8.7): grouped PurePoint / Yours / each project; the conflicts
+// the merge of the harness folders left; and the create, duplicate, import, delete and resolve
+// actions. What is open and unsaved is the page's (libraryState.ts).
 //
 // Shape (DEC-14): what Swift's `@Observable` publishes lives in a Zustand store (`skills.store`).
 
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { Request, SkillConflict, SkillInfo } from '../protocol';
-import { projectNameOf } from '../model/agentsHubModels';
-import { localDaemonClient, type DaemonRequester } from '../services/daemonConnection';
-import { FileTabSession } from './fileTabStore';
+import { projectNameOf } from '../model/library.ts';
+import {
+  describeRequestError,
+  localDaemonClient,
+  type DaemonRequester,
+} from '../services/daemonConnection';
 
 /** One heading in the skills list: PurePoint's, the person's, or one project's. */
 export interface SkillGroup {
@@ -25,35 +26,22 @@ export interface SkillGroup {
 export interface SkillsStateFields {
   readonly skills: readonly SkillInfo[];
   readonly conflicts: readonly SkillConflict[];
-  /** A skill is known by its folder: a name repeats across projects. */
-  readonly selectedSkillId: string | null;
   readonly hasLoaded: boolean;
   /** The last load failed: what the person has is unknown, so no first-run card. */
   readonly loadFailed: boolean;
   readonly error: string | null;
   /** What the last import brought in, shown until dismissed. */
   readonly notice: string | null;
-  readonly showingCreate: boolean;
-  /** The skill the Duplicate sheet copies. */
-  readonly duplicating: SkillInfo | null;
-  readonly showingConflicts: boolean;
 }
 
 const INITIAL: SkillsStateFields = {
   skills: [],
   conflicts: [],
-  selectedSkillId: null,
   hasLoaded: false,
   loadFailed: false,
   error: null,
   notice: null,
-  showingCreate: false,
-  duplicating: null,
-  showingConflicts: false,
 };
-
-export const selectedSkillOf = (s: SkillsStateFields): SkillInfo | null =>
-  s.skills.find((skill) => skill.dir === s.selectedSkillId) ?? null;
 
 /** Whether the person has any skill of their own. */
 export const hasOwnSkillsOf = (s: SkillsStateFields): boolean =>
@@ -113,13 +101,6 @@ export function skillGroups(skills: readonly SkillInfo[]): SkillGroup[] {
   return groups;
 }
 
-/** The name a duplicate starts with: `<name>-copy`, then `-copy-2`, … until it is free. */
-export function duplicateSkillName(name: string, taken: ReadonlySet<string>): string {
-  let candidate = `${name}-copy`;
-  for (let n = 2; taken.has(candidate); n += 1) candidate = `${name}-copy-${String(n)}`;
-  return candidate;
-}
-
 /** Where a conflicting copy came from, as the prompt names it. */
 export function skillSourceTitle(source: string): string {
   switch (source) {
@@ -158,24 +139,17 @@ export function skillImportNotice(
   return parts.join(' ');
 }
 
-/** Who gets a skill: every agent, or a project's. */
+/** Who gets a skill, beside its name. */
 export function skillReach(skill: SkillInfo): string {
-  const who =
-    skill.project_root === undefined
-      ? 'Every agent'
-      : `Agents in ${projectNameOf(skill.project_root)}`;
-  const reach = `${who} · Claude, Codex and OpenCode all get it`;
-  return skill.read_only ? `${reach} · Built in, read-only` : reach;
-}
-
-function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (skill.read_only) return 'Built into PurePoint, updates with the app';
+  return skill.project_root === undefined
+    ? 'Every agent on this computer can use it'
+    : `Agents in ${projectNameOf(skill.project_root)} can use it`;
 }
 
 export class SkillsState {
   readonly store: StoreApi<SkillsStateFields>;
   private readonly client: DaemonRequester;
-  private readonly sessions = new Map<string, FileTabSession>();
   /** The latest load: an older reply must not replace what a later one listed. */
   private loadGeneration = 0;
 
@@ -204,39 +178,13 @@ export class SkillsState {
   get notice(): string | null {
     return this.s.notice;
   }
-  get selectedSkill(): SkillInfo | null {
-    return selectedSkillOf(this.s);
-  }
 
   // Event handlers call these (React's rules keep views from assigning to a hook value).
-  select(id: string | null): void {
-    this.set({ selectedSkillId: id });
-  }
-  setShowingCreate(shown: boolean): void {
-    this.set({ showingCreate: shown, error: null });
-  }
-  setDuplicating(skill: SkillInfo | null): void {
-    this.set({ duplicating: skill, error: null });
-  }
-  setShowingConflicts(shown: boolean): void {
-    this.set({ showingConflicts: shown });
-  }
   dismissError(): void {
     this.set({ error: null });
   }
   dismissNotice(): void {
     this.set({ notice: null });
-  }
-
-  /** The editor session for a skill's folder, kept while the skill is listed. */
-  session(skill: SkillInfo): FileTabSession {
-    let session = this.sessions.get(skill.dir);
-    if (session === undefined) {
-      session = new FileTabSession(true);
-      session.treeWidth = 170;
-      this.sessions.set(skill.dir, session);
-    }
-    return session;
   }
 
   // MARK: Loading
@@ -268,33 +216,15 @@ export class SkillsState {
         }
       }
       if (generation !== this.loadGeneration) return;
-      this.apply(skills, conflicts);
-      this.set({ loadFailed: false });
+      this.set({ skills, conflicts, loadFailed: false });
     } catch (error) {
       if (generation !== this.loadGeneration) return;
-      this.set({ error: `Could not load skills: ${describeError(error)}`, loadFailed: true });
+      this.set({
+        error: `Could not load skills: ${describeRequestError(error)}`,
+        loadFailed: true,
+      });
     }
     this.set({ hasLoaded: true });
-  }
-
-  private apply(skills: SkillInfo[], conflicts: SkillConflict[]): void {
-    const dirs = new Set(skills.map((skill) => skill.dir));
-    for (const [dir, session] of this.sessions) {
-      if (!dirs.has(dir)) {
-        session.stopWatching();
-        this.sessions.delete(dir);
-      }
-    }
-    const kept = this.s.selectedSkillId !== null && dirs.has(this.s.selectedSkillId);
-    const selectedSkillId = kept
-      ? this.s.selectedSkillId
-      : ((skills.find((skill) => skill.scope !== 'builtin') ?? skills[0])?.dir ?? null);
-    this.set({
-      skills,
-      conflicts,
-      selectedSkillId,
-      ...(conflicts.length === 0 ? { showingConflicts: false } : {}),
-    });
   }
 
   // MARK: Actions
@@ -305,7 +235,7 @@ export class SkillsState {
     description: string,
     projectRoot: string | null,
     projectRoots: readonly string[],
-  ): Promise<boolean> {
+  ): Promise<string | null> {
     return this.perform(
       {
         type: 'skill_create',
@@ -323,7 +253,7 @@ export class SkillsState {
     newName: string,
     projectRoot: string | null,
     projectRoots: readonly string[],
-  ): Promise<boolean> {
+  ): Promise<string | null> {
     return this.perform(
       {
         type: 'skill_duplicate',
@@ -337,7 +267,6 @@ export class SkillsState {
   }
 
   async delete(skill: SkillInfo, projectRoots: readonly string[]): Promise<void> {
-    if (this.s.selectedSkillId === skill.dir) this.set({ selectedSkillId: null });
     await this.perform(
       {
         type: 'skill_delete',
@@ -373,25 +302,22 @@ export class SkillsState {
     await this.perform({ type: 'skill_resolve_conflict', id: conflict.id, keep }, projectRoots);
   }
 
-  /** Send one change, then reload; a created or copied skill becomes the selection. */
-  private async perform(request: Request, projectRoots: readonly string[]): Promise<boolean> {
+  /** Send one change, then reload; the folder of a created or copied skill, else null. */
+  private async perform(request: Request, projectRoots: readonly string[]): Promise<string | null> {
     this.set({ error: null });
-    let succeeded = false;
+    let created: string | null = null;
     try {
       const response = await this.client.send(request);
       switch (response.type) {
         case 'skill_detail':
-          this.set({ selectedSkillId: response.skill.dir });
-          succeeded = true;
+          created = response.skill.dir;
           break;
         case 'skill_import_result':
           this.set({
             notice: skillImportNotice(response.imported, response.skipped, response.failed),
           });
-          succeeded = true;
           break;
         case 'ok':
-          succeeded = true;
           break;
         case 'error':
           this.set({ error: response.message });
@@ -400,21 +326,9 @@ export class SkillsState {
           this.set({ error: 'Unexpected reply from the daemon' });
       }
     } catch (error) {
-      this.set({ error: describeError(error) });
+      this.set({ error: describeRequestError(error) });
     }
     await this.load(projectRoots);
-    return succeeded;
+    return created;
   }
-}
-
-const states = new WeakMap<object, SkillsState>();
-
-/** The app's skills state (one per app, like the hub's). */
-export function skillsStateFor(owner: object): SkillsState {
-  let state = states.get(owner);
-  if (state === undefined) {
-    state = new SkillsState();
-    states.set(owner, state);
-  }
-  return state;
 }
