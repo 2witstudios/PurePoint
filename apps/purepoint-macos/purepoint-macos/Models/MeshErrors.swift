@@ -25,30 +25,44 @@ nonisolated enum MeshErrors {
         /// On `not_granted`: false when no grant can allow it on that computer, so neither a hint nor
         /// Ask an admin is offered (#561 gate ruling). Nil (absent) or true keeps today's behaviour.
         var grantable: Bool?
+        /// The machines too old to read added admins, and those that gave no answer, by member ID.
+        var needsUpdate: [String] = []
+        var unreachable: [String] = []
+        /// Admins, as `mesh_status` lists them.
+        var admins: [MeshAdmin] = []
 
         init(op: String? = nil, memberId: String? = nil, projectId: String? = nil, grantHint: String? = nil,
-             whose: String? = nil, grantable: Bool? = nil) {
+             whose: String? = nil, grantable: Bool? = nil, needsUpdate: [String] = [], unreachable: [String] = [],
+             admins: [MeshAdmin] = []) {
             self.op = op
             self.memberId = memberId
             self.projectId = projectId
             self.grantHint = grantHint
             self.whose = whose
             self.grantable = grantable
+            self.needsUpdate = needsUpdate
+            self.unreachable = unreachable
+            self.admins = admins
         }
 
         private enum CodingKeys: String, CodingKey {
-            case op, whose, grantable
+            case op, whose, grantable, unreachable, admins
             case memberId = "member_id"
             case projectId = "project_id"
             case grantHint = "grant_hint"
+            case needsUpdate = "needs_update"
         }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             func field(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
+            func list<Value: Decodable>(_ key: CodingKeys) -> [Value] {
+                ((try? c.decode([Lossy<Value>].self, forKey: key)) ?? []).compactMap(\.value)
+            }
             self.init(
                 op: field(.op), memberId: field(.memberId), projectId: field(.projectId), grantHint: field(.grantHint),
-                whose: field(.whose), grantable: (try? c.decodeIfPresent(Bool.self, forKey: .grantable)) ?? nil)
+                whose: field(.whose), grantable: (try? c.decodeIfPresent(Bool.self, forKey: .grantable)) ?? nil,
+                needsUpdate: list(.needsUpdate), unreachable: list(.unreachable), admins: list(.admins))
         }
     }
 
@@ -91,6 +105,8 @@ nonisolated enum MeshErrors {
         var messageWhose: WhoseMessages?
         /// Shown only in Devices.
         var devicesOnly = false
+        /// Stands in for `<admins>`, `<needs_update>` or `<unreachable>` when the detail names none.
+        var unnamed: String?
     }
 
     struct WhoseMessages: Equatable, Sendable {
@@ -145,6 +161,33 @@ nonisolated enum MeshErrors {
             offline: false, retry: .none, action: nil),
         Row(code: "HUB_AHEAD", title: "<name> has newer changes to the mesh",
             message: "They haven't reached this machine yet. Try again.", offline: false, retry: .none, action: nil),
+        Row(code: "RECOVERY_KEY_NEEDED", title: "That takes the recovery key",
+            message: "<name> became an admin with it, so only the key can end that.",
+            offline: false, retry: .none, action: nil),
+        Row(code: "FOUNDING_ADMIN_NEEDED", title: "This machine can't make an admin",
+            message: "Only <admins> can. Open the page of the new admin there.",
+            offline: false, retry: .none, action: nil, unnamed: "the machine that made the mesh"),
+        Row(code: "MACHINES_NEED_UPDATE", title: "Some machines run an older PurePoint",
+            message: "Update PurePoint on <needs_update> first.",
+            offline: false, retry: .none, action: nil, unnamed: "every machine"),
+        Row(code: "MACHINES_UNREACHABLE", title: "Can't reach <unreachable>",
+            message: "If PurePoint there is out of date, it will miss later changes, including removals, until you update it.",
+            offline: false, retry: .none, action: nil, unnamed: "every machine"),
+        Row(code: "JOINER_NEEDS_UPDATE", title: "It runs an older PurePoint",
+            message: "Update PurePoint on it, then use a new code.",
+            offline: false, retry: .none, action: nil),
+        Row(code: "NO_ROOT_KEY", title: "This machine can't approve joins yet",
+            message: "It is waiting for a key from another admin. Until it has it, approve on <admins>.",
+            offline: false, retry: .none, action: nil, unnamed: "another admin machine"),
+        Row(code: "ADMIN_LIMIT", title: "The mesh can't take another admin now",
+            message: "64 were made since the recovery key was last used. Remove one that is no longer needed from the mesh, or use the recovery key.",
+            offline: false, retry: .none, action: nil),
+        Row(code: "POLICY_TOO_LARGE", title: "This machine can't sign that change",
+            message: "The mesh has too many entries for it. Make the change on <admins>.",
+            offline: false, retry: .none, action: nil, unnamed: "the machine that made the mesh"),
+        Row(code: "CONFIRM_ADMINS", title: "The admins have changed",
+            message: "Check who stays an admin, then try again.",
+            offline: false, retry: .none, action: nil),
     ]
 
     /// The table's row for a code (matched exactly), or nil for a code it doesn't hold.
@@ -160,13 +203,24 @@ nonisolated enum MeshErrors {
 
     /// What the client shows for a refusal: `computerName` is the computer's roster name. Nil for
     /// a code that isn't a mesh refusal, which the client shows as it does today.
-    static func present(code: String, computerName: String?, detail: Detail?) -> Presentation? {
+    static func present(
+        code: String, computerName: String?, detail: Detail?,
+        nameOf: (String) -> String = { MeshNames.name(memberId: $0) ?? $0 }
+    ) -> Presentation? {
         guard let row = row(code) else { return nil }
         func nonEmpty(_ value: String?) -> String? { value.flatMap { $0.isEmpty ? nil : $0 } }
         let name = nonEmpty(computerName) ?? nonEmpty(detail?.memberId) ?? "the other machine"
         let op = nonEmpty(detail?.op) ?? "This action"
+        func named(_ ids: [String], _ word: MeshNameList.Word) -> String {
+            nonEmpty(MeshNameList.joined(ids.map(nameOf), word)) ?? row.unnamed ?? ""
+        }
+        let fills = [
+            ("<name>", name), ("<op>", op), ("<admins>", named(detail?.admins.map(\.memberId) ?? [], .or)),
+            ("<needs_update>", named(detail?.needsUpdate ?? [], .and)),
+            ("<unreachable>", named(detail?.unreachable ?? [], .and)),
+        ]
         func fill(_ text: String) -> String {
-            text.replacingOccurrences(of: "<name>", with: name).replacingOccurrences(of: "<op>", with: op)
+            fills.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
         }
         var action = row.action
         var message = row.message
@@ -196,8 +250,12 @@ nonisolated enum MeshErrors {
     /// The one sentence an error site shows for a refusal (the fixture's `line`): the title, the
     /// message, then what to do. Nil for a code not in the table and for a Devices-only one, where
     /// the site shows the daemon's own message.
-    static func line(code: String, computerName: String?, detail: Detail?) -> String? {
-        guard row(code)?.devicesOnly == false, let shown = present(code: code, computerName: computerName, detail: detail)
+    static func line(
+        code: String, computerName: String?, detail: Detail?,
+        nameOf: (String) -> String = { MeshNames.name(memberId: $0) ?? $0 }
+    ) -> String? {
+        guard row(code)?.devicesOnly == false,
+            let shown = present(code: code, computerName: computerName, detail: detail, nameOf: nameOf)
         else { return nil }
         let next: String = switch shown.action {
         case nil: ""

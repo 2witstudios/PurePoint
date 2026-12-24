@@ -39,6 +39,7 @@ struct MeshErrorsFixtureTests {
             if let ungrantable = row.messageUngrantable { actual["messageUngrantable"] = ungrantable }
             if let byWhose = row.messageWhose { actual["messageWhose"] = ["self": byWhose.current, "peer": byWhose.peer] }
             if row.devicesOnly { actual["devicesOnly"] = true }
+            if let unnamed = row.unnamed { actual["unnamed"] = unnamed }
             #expect(NSDictionary(dictionary: actual) == NSDictionary(dictionary: expected), "\(row.code)")
         }
     }
@@ -60,12 +61,15 @@ struct MeshErrorsFixtureTests {
             let detail = try (presentation["detail"] as? [String: Any]).map {
                 try JSONDecoder().decode(MeshErrors.Detail.self, from: JSONSerialization.data(withJSONObject: $0))
             }
+            let names = presentation["names"] as? [String: String] ?? [:]
+            let nameOf = { (id: String) in names[id] ?? id }
             let actual: Any = MeshErrors.present(
-                code: code, computerName: presentation["computerName"] as? String, detail: detail
+                code: code, computerName: presentation["computerName"] as? String, detail: detail,
+                nameOf: nameOf
             ).map { shown -> [String: Any] in
                 ["title": shown.title, "message": shown.message, "action": Self.json(shown.action),
                  "offline": shown.offline, "retry": shown.retry.rawValue,
-                 "line": MeshErrors.line(code: code, computerName: presentation["computerName"] as? String, detail: detail)
+                 "line": MeshErrors.line(code: code, computerName: presentation["computerName"] as? String, detail: detail, nameOf: nameOf)
                     ?? NSNull()]
             } ?? NSNull()
             #expect(NSArray(array: [actual]) == NSArray(array: [presentation["expect"] ?? NSNull()]), "\(name)")

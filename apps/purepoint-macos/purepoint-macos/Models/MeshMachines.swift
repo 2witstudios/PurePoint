@@ -69,6 +69,7 @@ nonisolated enum MeshMachines {
 
     /// Whether a SubscribeMesh frame means the roster should be read again: every snapshot (the
     /// daemon sends a fresh one when a member leaves the roster or this computer leaves the mesh),
+    /// a change of the admins, which `mesh_status` lists with what this computer may do,
     /// an event for a member the roster doesn't list (one just added), and an event from a member
     /// on a newer policy than the one last read (a policy apply, which can grant what a refusal
     /// was waiting for).
@@ -76,7 +77,7 @@ nonisolated enum MeshMachines {
         _ frame: MeshDeviceCatalog.StreamMessage, listed: Set<String>, policyVersion: Int? = nil
     ) -> Bool {
         switch frame {
-        case .snapshot:
+        case .snapshot, .admins:
             return true
         case .event(let entry):
             if !listed.contains(entry.memberId) { return true }
@@ -110,6 +111,12 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     var hub: Hub? = nil
     /// Another admin's policy that conflicts with the one in force here (V9).
     var conflict: PolicyConflict? = nil
+    /// The admins in force, in roster order, with everything held beside the policy counted.
+    var admins: [MeshAdmin] = []
+    /// This computer can make another one an admin.
+    var founding = false
+    /// This computer can approve joins; an added admin can't until another gives it the key.
+    var rootKey = false
 
     struct Hub: Equatable, Sendable, Decodable {
         let memberId: String
@@ -195,18 +202,23 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         }
         guard let mesh = reply.mesh else { return MeshRoster.none }
         let policy = reply.policy
+        let admins = (reply.admins ?? []).compactMap(\.value)
+        // Not the policy's own marks: a role ended beside the policy is still marked there.
+        let adminIds = Set(admins.map(\.memberId))
         return MeshRoster(
             thisMember: mesh.memberId,
             members: (policy?.members ?? []).map {
                 MeshDeviceCatalog.RosterMember(
-                    id: $0.id, kind: $0.kind, name: $0.name, admin: $0.admin ?? false, certNotAfter: $0.certNotAfter)
+                    id: $0.id, kind: $0.kind, name: $0.name, admin: adminIds.contains($0.id),
+                    certNotAfter: $0.certNotAfter)
             },
             revoked: Set((policy?.revoked ?? []).compactMap(\.id)),
             policyVersion: mesh.policyVersion,
             unboundSockets: reply.unboundMachineSockets ?? [],
-            grants: (policy?.grants ?? []).compactMap(\.grant),
-            deviceAccess: reply.devices?.access, meshName: mesh.name, listening: reply.listening ?? [],
-            hub: reply.hub, conflict: reply.policyConflict)
+            grants: (policy?.grants ?? []).compactMap(\.value),
+            deviceAccess: reply.devices?.value, meshName: mesh.name, listening: reply.listening ?? [],
+            hub: reply.hub, conflict: reply.policyConflict, admins: admins, founding: mesh.founding ?? false,
+            rootKey: mesh.rootKey ?? false)
     }
 
     private struct Reply: Decodable {
@@ -214,12 +226,13 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         let mesh: Summary?
         let policy: Policy?
         let unboundMachineSockets: [UnboundSocket]?
-        let devices: LossyAccess?
+        let devices: Lossy<MeshDeviceJoin.Access>?
         let listening: [String]?
         let hub: Hub?
         let policyConflict: PolicyConflict?
+        let admins: [Lossy<MeshAdmin>]?
         private enum CodingKeys: String, CodingKey {
-            case type, mesh, policy, devices, listening, hub
+            case type, mesh, policy, devices, listening, hub, admins
             case unboundMachineSockets = "unbound_machine_sockets"
             case policyConflict = "policy_conflict"
         }
@@ -229,8 +242,11 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         let memberId: String
         let policyVersion: Int?
         let name: String?
+        let founding: Bool?
+        let rootKey: Bool?
         private enum CodingKeys: String, CodingKey {
-            case name
+            case name, founding
+            case rootKey = "root_key"
             case memberId = "member_id"
             case policyVersion = "policy_version"
         }
@@ -239,29 +255,16 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     private struct Policy: Decodable {
         let members: [Member]?
         let revoked: [Revoked]?
-        let grants: [LossyGrant]?
-    }
-
-    /// Device access this build can't read is left out, not the whole roster.
-    private struct LossyAccess: Decodable {
-        let access: MeshDeviceJoin.Access?
-        init(from decoder: Decoder) throws { access = try? MeshDeviceJoin.Access(from: decoder) }
-    }
-
-    /// A grant this build can't read is left out, not the whole roster.
-    private struct LossyGrant: Decodable {
-        let grant: MeshGrants.Grant?
-        init(from decoder: Decoder) throws { grant = try? MeshGrants.Grant(from: decoder) }
+        let grants: [Lossy<MeshGrants.Grant>]?
     }
 
     private struct Member: Decodable {
         let id: String
         let kind: String
         let name: String
-        let admin: Bool?
         let certNotAfter: Int64?
         private enum CodingKeys: String, CodingKey {
-            case id, kind, name, admin
+            case id, kind, name
             case certNotAfter = "cert_not_after"
         }
     }

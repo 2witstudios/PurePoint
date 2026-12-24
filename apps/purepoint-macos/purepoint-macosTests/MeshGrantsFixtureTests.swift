@@ -198,7 +198,7 @@ struct MeshGrantsFixtureTests {
     }
 
     @Test func givenARosterShouldKeepItsGrantsAndKnowWhetherThisComputerIsAnAdmin() throws {
-        let json = #"{"type":"mesh_result","mesh":{"member_id":"m-me","policy_version":3},"policy":{"members":[{"id":"m-me","kind":"computer","name":"desk","admin":true},{"id":"m-a","kind":"computer","name":"studio"}],"grants":[{"from":"m-a","to":"*computers","ops":["spawn"]},{"from":"m-a","to":7}]}}"#
+        let json = #"{"type":"mesh_result","mesh":{"member_id":"m-me","policy_version":3},"admins":[{"member_id":"m-me","founding":true}],"policy":{"members":[{"id":"m-me","kind":"computer","name":"desk"},{"id":"m-a","kind":"computer","name":"studio"}],"grants":[{"from":"m-a","to":"*computers","ops":["spawn"]},{"from":"m-a","to":7}]}}"#
         let roster = try #require(MeshRoster.decode(Data(json.utf8)))
         // The malformed second grant is left out, not the whole roster.
         #expect(roster.grants == [MeshGrants.Grant(from: "m-a", to: "*computers", ops: ["spawn"])])

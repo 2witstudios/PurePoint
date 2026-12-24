@@ -13,6 +13,7 @@ struct MachinesPageFixtureTests {
                 let route: String?
                 let rttMs: Int?
                 let lastSeen: Int64?
+                let needsUpdate: Bool?
             }
             struct Expect: Decodable { let line: String; let tone: String }
             let name: String
@@ -87,7 +88,7 @@ struct MachinesPageFixtureTests {
             let row = MeshDeviceCatalog.ComputerRow(
                 id: "m-b", memberId: "m-b", name: "studio", source: .mesh, admin: false, certNotAfter: nil, state: state,
                 route: test.row.route.flatMap(MeshDeviceCatalog.Route.init), rttMs: test.row.rttMs,
-                lastSeen: test.row.lastSeen)
+                lastSeen: test.row.lastSeen, needsUpdate: test.row.needsUpdate == true)
             let line = MachinesPage.line(
                 row, disconnected: test.disconnected, now: Date(timeIntervalSince1970: fixture.now))
             #expect(line == test.expect.line.replacingOccurrences(of: "<this>", with: MachinesPage.thisMachine), "\(test.name)")
@@ -171,15 +172,62 @@ struct MachinesPageFixtureTests {
             "hubStopTitle": Words.hubStopTitle,
             "hubStopText": Words.hubStopText,
             "hubStopConfirm": Words.hubStopConfirm,
-            "adminOpen": Words.adminOpen,
             "adminConfirm": Words.adminConfirm,
             "adminText": Words.adminText,
             "adminDone": Words.adminDone,
+            "role": Words.role,
+            "roleAdded": Words.roleAdded,
+            "roleFounding": Words.roleFounding,
+            "roleNone": Words.roleNone,
+            "adminBadge": Words.adminBadge,
+            "adminListAdded": Words.adminListAdded,
+            "adminMake": Words.adminMake,
+            "adminMakeTitle": Words.adminMakeTitle,
+            "adminMakeText": Words.adminMakeText,
+            "adminMakeDevices": Words.adminMakeDevices,
+            "adminChecking": Words.adminChecking,
+            "adminNeedsUpdate": Words.adminNeedsUpdate,
+            "adminUnreachable": Words.adminUnreachable,
+            "adminCheckAgain": Words.adminCheckAgain,
+            "adminAnyway": Words.adminAnyway,
+            "adminWorking": Words.adminWorking,
+            "adminMakeDone": Words.adminMakeDone,
+            "adminOnly": Words.adminOnly,
+            "adminHow": Words.adminHow,
+            "adminStop": Words.adminStop,
+            "adminStopTitle": Words.adminStopTitle,
+            "adminStopText": Words.adminStopText,
+            "adminStopConfirm": Words.adminStopConfirm,
+            "adminRemove": Words.adminRemove,
+            "adminRemoveTitle": Words.adminRemoveTitle,
+            "adminRemoveConfirm": Words.adminRemoveConfirm,
+            "adminStopDone": Words.adminStopDone,
+            "adminApprove": Words.adminApprove,
+            "adminApproveText": Words.adminApproveText,
+            "adminApproveElsewhere": Words.adminApproveElsewhere,
+            "adminApproveUpdate": Words.adminApproveUpdate,
+            "adminApproveAnyway": Words.adminApproveAnyway,
+            "adminApproveFailed": Words.adminApproveFailed,
+            "approveWorking": Words.approveWorking,
+            "joinNeedsUpdate": Words.joinNeedsUpdate,
+            "adminWaiting": Words.adminWaiting,
+            "adminWaitingShort": Words.adminWaitingShort,
+            "machineNeedsUpdate": Words.machineNeedsUpdate,
             "settleTitle": Words.settleTitle,
             "settleText": Words.settleText,
             "settleConfirm": Words.settleConfirm,
             "settleDone": Words.settleDone,
             "recoveryWorking": Words.recoveryWorking,
+            "recoverOpen": Words.recoverOpen,
+            "recoverTitle": Words.recoverTitle,
+            "keepTitle": Words.keepTitle,
+            "keepText": Words.keepText,
+            "keepHere": Words.keepHere,
+            "keepFounding": Words.keepFounding,
+            "keepAdded": Words.keepAdded,
+            "keepNew": Words.keepNew,
+            "recoveryKeyTitle": Words.recoveryKeyTitle,
+            "recoveryKeyWhy": Words.recoveryKeyWhy,
             "waitingTitle": Words.waitingTitle,
             "waitingCancel": Words.waitingCancel,
             "joinWorking": Words.joinWorking,

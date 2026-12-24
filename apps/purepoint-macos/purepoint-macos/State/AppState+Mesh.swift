@@ -208,21 +208,19 @@ extension AppState {
         return nil
     }
 
-    /// On an admin: revoke `member` (C20). An admin member needs the paper `recoveryKey`: without
-    /// one the daemon answers RECOVERY_KEY_NEEDED, and the caller asks for it.
-    func meshRemoveMember(_ member: String, recoveryKey: String? = nil) async -> MeshRemoveOutcome {
+    /// On an admin: revoke `member` (C20). An admin the recovery key made needs that key: the daemon
+    /// answers RECOVERY_KEY_NEEDED, and the caller asks for it (`meshRemoveAdmin`).
+    func meshRemoveMember(_ member: String) async -> MeshRemoveOutcome {
         #if os(macOS)
-        let reply = await meshAdminReply(.meshRevoke(member: member, recoveryKey: recoveryKey))
-        if case .error(let code, _, _) = reply, code == "RECOVERY_KEY_NEEDED", recoveryKey == nil {
-            return .needsRecoveryKey
-        }
+        let reply = await meshAdminReply(.meshRevoke(member: member))
+        if case .error("RECOVERY_KEY_NEEDED", _, _) = reply { return .needsRecoveryKey }
         if let failure = Self.meshAdminFailure(reply) { return .failed(failure) }
         await meshAdminDone()
         #endif
         return .removed
     }
 
-    /// Remove from Mesh…'s outcome: an admin member asks for the recovery key first (MESH-ISSUE.23).
+    /// Remove from Mesh…'s outcome: an admin the recovery key made asks for that key (MESH-ISSUE.23).
     enum MeshRemoveOutcome: Equatable {
         case removed
         case needsRecoveryKey
@@ -317,16 +315,39 @@ extension AppState {
         #endif
     }
 
-    /// On an admin: add a pending member, a device with `preset` on `target` (C46, ruling 17). Nil when it
-    /// joined, else why not. The pending list follows the stream (ruling 31).
-    func meshApproveDevice(_ member: String, preset: MeshGrants.Preset, target: String) async -> String? {
+    enum MeshApproveOutcome: Equatable {
+        /// `withoutAdmin`: it was to be an admin too, and why it isn't one.
+        case joined(withoutAdmin: String?)
+        /// Nobody joined, so it can be tried again.
+        case refused(MeshRoster.AdminRefusal)
+    }
+
+    /// On an admin: add a pending member, a device with `preset` on `target` (C46, ruling 17), a machine
+    /// as an admin too if asked. The pending list follows the stream (ruling 31).
+    func meshApprove(
+        _ row: MeshDeviceJoin.Row, preset: MeshGrants.Preset, target: String, admin: Bool = false, anyway: Bool = false
+    ) async -> MeshApproveOutcome {
         #if os(macOS)
-        if let failure = await meshAdminRequest(.meshApproval(member: member, preset: preset, to: target)) {
-            return failure
+        let request = DaemonRequest.meshApproval(
+            member: row.memberId, preset: preset, to: target, admin: admin, anyway: anyway)
+        guard let line = await meshAdminLine(request) else { return .refused(.line(Self.meshDaemonSilent)) }
+        if case .error(let code, let message, let detail) = DaemonClient.parse(line) {
+            // A refusal names the machine holding the join, never the one joining.
+            return .refused(meshRoster.adminRefusal(
+                code: code, message: message, detail: detail, about: row.via ?? localMachineName))
+        }
+        struct Reply: Decodable {
+            struct Failure: Decodable { let code: String; let message: String }
+            let admin_error: Failure?
         }
         await meshAdminDone()
+        if let failure = (try? JSONDecoder().decode(Reply.self, from: line))?.admin_error {
+            let reason = meshRoster.refusalLine(
+                code: failure.code, message: failure.message, detail: nil, about: row.name)
+            return .joined(withoutAdmin: MeshRoster.joinedWithoutAdmin(name: row.name, reason: reason))
+        }
         #endif
-        return nil
+        return .joined(withoutAdmin: nil)
     }
 
     /// On an admin: refuse a pending device (C46). Nil when refused, else why not; the pending list
@@ -376,9 +397,52 @@ extension AppState {
         await meshChange(.meshLeave(forgetRoot: false))
     }
 
-    /// Make this Mac an admin with the recovery key.
-    func meshBecomeAdmin(recoveryKey: String) async -> String? {
-        await meshChange(.meshRecover(recoveryKey: recoveryKey))
+    // MARK: - Admins (MESH-ISSUE.23)
+
+    /// The machines that stand in the way of a new admin (up to 10 seconds). A check that fails names
+    /// none: making the admin checks again, and says why it can't.
+    func meshAdminCheck() async -> MeshRoster.InTheWay {
+        guard let line = await meshAdminLine(.meshAdminCheck) else { return .init() }
+        return meshRoster.inTheWay(try? JSONDecoder().decode(MeshErrors.Detail.self, from: line))
+    }
+
+    /// Make `member` an admin, `anyway` past machines that can't be reached. Nil once it is one.
+    func meshAddAdmin(_ member: String, anyway: Bool) async -> MeshRoster.AdminRefusal? {
+        let reply = await meshAdminReply(.meshAddAdmin(member: member, anyway: anyway))
+        await meshAdminDone()
+        guard case .error(let code, let message, let detail) = reply else { return nil }
+        return meshRoster.adminRefusal(code: code, message: message, detail: detail, about: meshRoster.name(of: member))
+    }
+
+    /// End the role of an admin another one added, this Mac included. Nil once it is none.
+    func meshStopAdmin(_ member: String) async -> String? {
+        let reply = await meshAdminReply(.meshStopAdmin(member: member))
+        await meshAdminDone()
+        guard case .error(let code, let message, let detail) = reply else { return nil }
+        return meshRoster.refusalLine(code: code, message: message, detail: detail, about: meshRoster.name(of: member))
+    }
+
+    /// Make this Mac an admin with the recovery key, `others` saying who stays one. Nil once done.
+    func meshBecomeAdmin(recoveryKey: String, others: MeshKeepAndDrop) async -> MeshRoster.RecoveryRefusal? {
+        await meshUseRecoveryKey(.meshRecover(recoveryKey: recoveryKey, others: others), removing: nil)
+    }
+
+    /// Remove `member`, an admin the recovery key made, with that key. Nil once removed.
+    func meshRemoveAdmin(
+        _ member: String, recoveryKey: String, others: MeshKeepAndDrop
+    ) async -> MeshRoster.RecoveryRefusal? {
+        await meshUseRecoveryKey(
+            .meshRevoke(member: member, recoveryKey: recoveryKey, others: others), removing: member)
+    }
+
+    private func meshUseRecoveryKey(_ request: DaemonRequest, removing: String?) async -> MeshRoster.RecoveryRefusal? {
+        let reply = await meshAdminReply(request)
+        // Also after a refusal: the admins may have changed, and their names with them.
+        await meshAdminDone()
+        guard case .error(let code, let message, let detail) = reply else { return nil }
+        return meshRoster.recoveryRefusal(
+            code: code, message: message, detail: detail,
+            about: removing.map(meshRoster.name(of:)) ?? localMachineName, removing: removing)
     }
 
     /// On an admin: make this Mac the hub, or have none.

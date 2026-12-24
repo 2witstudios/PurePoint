@@ -94,9 +94,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case mirrorPublish(projectRoot: String, commit: String)
     /// On an admin: add a grant and re-sign the policy (C42).
     case meshGrant(MeshGrants.Grant)
-    /// On an admin: revoke a member and re-sign the policy (C20).
-    /// On an admin: revoke a member; an admin member takes the paper `recoveryKey` (MESH-ISSUE.23).
-    case meshRevoke(member: String, recoveryKey: String? = nil)
+    /// On an admin: revoke a member and re-sign the policy (C20). An admin the recovery key made takes
+    /// that key (MESH-ISSUE.23), with which `others` says who stays an admin.
+    case meshRevoke(member: String, recoveryKey: String? = nil, others: MeshKeepAndDrop = .init())
     /// On an admin: give a member a new roster name and re-sign the policy (MESH-NAME).
     case meshRename(member: String, name: String)
     /// On an admin: remove exactly one of a member's grants and re-sign (Rev 2.8.4 rulings 16, 19).
@@ -112,13 +112,22 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case meshCreate(name: String? = nil)
     /// Leave the mesh, or give up a waiting join (V8). One holding the root must say `forgetRoot`.
     case meshLeave(forgetRoot: Bool)
-    /// Make this machine an admin with the mesh's recovery key (MESH-ISSUE.23).
-    case meshRecover(recoveryKey: String)
+    /// Make this machine an admin with the mesh's recovery key (MESH-ISSUE.23); `others` says who
+    /// stays one.
+    case meshRecover(recoveryKey: String, others: MeshKeepAndDrop = .init())
+    /// Which machines stand in the way of a new admin: too old, or unreachable (up to 10 seconds).
+    case meshAdminCheck
+    /// On an admin the recovery key made: make `member` one too; `anyway` past machines that can't be
+    /// reached.
+    case meshAddAdmin(member: String, anyway: Bool = false)
+    /// On an admin: end the role of one that another admin added, this machine included.
+    case meshStopAdmin(member: String)
     /// On an admin: make `member` the hub, at its configured addresses; nil for no hub (C33).
     case meshHubSet(member: String?)
-    /// On an admin: add a pending member (C46, ruling 17). `preset` and `to` are a device's only: see
-    /// `meshApproval`.
-    case meshApprove(member: String, preset: MeshGrants.Preset? = nil, to: String? = nil)
+    /// On an admin: add a pending member (C46, ruling 17). `preset` and `to` are a device's only,
+    /// `admin` and `anyway` a machine's: see `meshApproval`.
+    case meshApprove(
+        member: String, preset: MeshGrants.Preset? = nil, to: String? = nil, admin: Bool = false, anyway: Bool = false)
     /// On an admin: refuse a pending member (C46).
     case meshRefuse(member: String)
     /// On an admin: restart `member`'s daemon (C51).
@@ -342,10 +351,12 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .meshGrant(let grant):
             try container.encode("mesh_grant", forKey: .key("type"))
             try container.encode(grant, forKey: .key("grant"))
-        case .meshRevoke(let member, let recoveryKey):
+        case .meshRevoke(let member, let recoveryKey, let others):
             try container.encode("mesh_revoke", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
             try container.encodeIfPresent(recoveryKey, forKey: .key("recovery_key"))
+            try container.encodeIfPresent(others.keep, forKey: .key("keep"))
+            try container.encodeIfPresent(others.drop, forKey: .key("drop"))
         case .meshRename(let member, let name):
             try container.encode("mesh_rename", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
@@ -362,17 +373,30 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .meshLeave(let forgetRoot):
             try container.encode("mesh_leave", forKey: .key("type"))
             try container.encode(forgetRoot, forKey: .key("forget_root"))
-        case .meshRecover(let recoveryKey):
+        case .meshRecover(let recoveryKey, let others):
             try container.encode("mesh_recover", forKey: .key("type"))
             try container.encode(recoveryKey, forKey: .key("recovery_key"))
+            try container.encodeIfPresent(others.keep, forKey: .key("keep"))
+            try container.encodeIfPresent(others.drop, forKey: .key("drop"))
+        case .meshAdminCheck:
+            try container.encode("mesh_admin_check", forKey: .key("type"))
+        case .meshAddAdmin(let member, let anyway):
+            try container.encode("mesh_add_admin", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+            if anyway { try container.encode(true, forKey: .key("anyway")) }
+        case .meshStopAdmin(let member):
+            try container.encode("mesh_stop_admin", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
         case .meshHubSet(let member):
             try container.encode("mesh_hub_set", forKey: .key("type"))
             try container.encodeIfPresent(member, forKey: .key("member"))
-        case .meshApprove(let member, let preset, let to):
+        case .meshApprove(let member, let preset, let to, let admin, let anyway):
             try container.encode("mesh_approve", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
             try container.encodeIfPresent(preset?.rawValue, forKey: .key("preset"))
             try container.encodeIfPresent(to, forKey: .key("to"))
+            if admin { try container.encode(true, forKey: .key("admin")) }
+            if anyway { try container.encode(true, forKey: .key("anyway")) }
         case .meshRefuse(let member):
             try container.encode("mesh_refuse", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))

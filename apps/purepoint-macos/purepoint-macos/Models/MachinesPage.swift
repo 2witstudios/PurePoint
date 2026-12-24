@@ -28,17 +28,70 @@ nonisolated enum MachinesPage {
         static let hubStopText =
             "The other machines and your phones lose it. Those that can't reach each other directly lose touch until another machine is the hub."
         static let hubStopConfirm = "Stop Being the Hub"
-        static let adminOpen = "Make <here> an admin…"
         static let adminConfirm = "Make Admin"
         static let adminText =
-            "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. <this> can then add, rename and remove machines and devices, and change access."
+            "You need this only when you can't use <admins>. Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. <this> can then approve, change and remove machines and devices, and make other machines admins."
         static let adminDone = "<this> is now an admin. Machines that are off find out when they are back on."
+        static let role = "Role"
+        static let roleAdded = "Admin, added by <admin>"
+        static let roleFounding = "Admin, can only be removed with the recovery key, even if it's lost or stolen"
+        static let roleNone = "Not an admin"
+        static let adminBadge = "Admin"
+        static let adminListAdded = "<name> (added by <admin>)"
+        static let adminMake = "Make Admin…"
+        static let adminMakeTitle = "Make <name> an admin?"
+        static let adminMakeText =
+            "<name> can then approve, change and remove machines and devices, but not make another admin. Another admin can undo this later."
+        static let adminMakeDevices = "Update PurePoint on your phones and tablets too, or they'll miss later changes."
+        static let adminChecking = "Checking your other machines…"
+        static let adminNeedsUpdate = "Update PurePoint on <names> first."
+        static let adminUnreachable =
+            "<names> can't be reached. If PurePoint there is out of date, it will miss later changes, including removals, until you update it."
+        static let adminCheckAgain = "Check Again"
+        static let adminAnyway = "Make Admin Anyway"
+        static let adminWorking = "Making It an Admin…"
+        static let adminMakeDone = "<name> is now an admin. Machines that are off find out when they are back on."
+        static let adminOnly = "Only <admins> can make another machine an admin. Open this page there."
+        static let adminHow = "To make <here> an admin, open its page on <admins> and choose Make Admin."
+        static let adminStop = "Stop Being an Admin…"
+        static let adminStopTitle = "Stop <here> being an admin?"
+        static let adminStopText =
+            "It stays in the mesh and keeps its access, but can no longer approve, change or remove machines and devices. It can be made an admin again on <admins>."
+        static let adminStopConfirm = "Stop Being an Admin"
+        static let adminRemove = "Remove as Admin…"
+        static let adminRemoveTitle = "Remove <name> as an admin?"
+        static let adminRemoveConfirm = "Remove as Admin"
+        static let adminStopDone = "<name> is no longer an admin. It is still in the mesh."
+        static let adminApprove = "Also make <name> an admin"
+        static let adminApproveText = "It can then approve, change and remove machines and devices."
+        static let adminApproveElsewhere = "To make it an admin too, open its page on <admins> once it has joined."
+        static let adminApproveUpdate = "To make it an admin, first update PurePoint on it, then use a new code."
+        static let adminApproveAnyway = "Approve and Make Admin Anyway"
+        static let adminApproveFailed = "<name> joined, but isn't an admin yet: <reason> Try again from its page."
+        static let approveWorking = "Approving…"
+        static let joinNeedsUpdate = "It runs an older PurePoint. Update PurePoint on it, then use a new code."
+        static let adminWaiting =
+            "<this> is an admin, but can't approve joins yet. It is waiting for a key from <admins>, and gets it by itself once it reaches one of them."
+        static let adminWaitingShort = "Approve it on <admins>. <this> is still waiting for its key."
+        static let machineNeedsUpdate =
+            "<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it."
         static let settleTitle = "Settle with the recovery key"
         static let settleText =
-            "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now, admins included."
+            "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now."
         static let settleConfirm = "Settle"
         static let settleDone = "The mesh keeps what <here> has. Machines that are off find out when they are back on."
         static let recoveryWorking = "Checking…"
+        static let recoverOpen = "Use the recovery key…"
+        static let recoverTitle = "Make <here> an admin with the recovery key"
+        static let keepTitle = "Who stays an admin"
+        static let keepText = "Untick a machine to stop it being an admin. It stays in the mesh."
+        static let keepHere = "You enter the key here"
+        static let keepFounding = "Can only be removed with the recovery key"
+        static let keepAdded = "Added by <admin>"
+        static let keepNew = "wasn't in the list before"
+        static let recoveryKeyTitle = "Save your recovery key"
+        static let recoveryKeyWhy =
+            "You need this key to remove <here> from the mesh if it is lost or stolen, or to manage the mesh when no admin machine is left. PurePoint shows it once and doesn't keep it. Write it down, or put it in a password manager."
         static let waitingTitle = "Waiting for an admin to approve <here>"
         static let waitingCancel = "Cancel Request"
         static let joinWorking = "Contacting the other machine…"
@@ -117,9 +170,8 @@ nonisolated enum MachinesPage {
         static let adminsText = "Admins approve what joins, and change or remove it."
         static let adminsHere =
             "<this> already has full access. An admin can also add and remove devices, and change access."
-        static let recoveryKeyText = "Shown once, on the machine where the mesh was made"
-        static let recoveryKeyNote =
-            "It makes any machine in the mesh an admin, and removing an admin takes it. PurePoint doesn't keep it, so it can't be shown again."
+        static let recoveryKeyText = "Shown once, on the machine where the mesh was made."
+        static let recoveryKeyNote = "Only needed if <admins> is lost or stolen."
         static let leaveNote = "<this> and the others stop reaching each other."
         static let daemonWaiting = "Waiting for PurePoint's daemon on <here>…"
         static let policyNewer = "Version <version> · newer than <here>'s"
@@ -132,13 +184,15 @@ nonisolated enum MachinesPage {
         /// `words` on this machine: `<this>` starts a sentence, `<here>` is inside one.
         static func text(
             _ words: String, hub: String = "", name: String = "", version: String = "", fingerprint: String = "",
-            time: String = ""
+            time: String = "", admins: String = "", admin: String = "", names: String = "", reason: String = ""
         ) -> String {
             words.replacingOccurrences(of: "<this>", with: thisMachine)
                 .replacingOccurrences(of: "<here>", with: "t\(thisMachine.dropFirst())")
                 .replacingOccurrences(of: "<version>", with: version)
                 .replacingOccurrences(of: "<fingerprint>", with: fingerprint)
                 .replacingOccurrences(of: "<time>", with: time)
+                .replacingOccurrences(of: "<admins>", with: admins).replacingOccurrences(of: "<admin>", with: admin)
+                .replacingOccurrences(of: "<names>", with: names).replacingOccurrences(of: "<reason>", with: reason)
                 .replacingOccurrences(of: "<hub>", with: hub).replacingOccurrences(of: "<name>", with: name)
         }
 
@@ -171,7 +225,8 @@ nonisolated enum MachinesPage {
         return switch row.state {
         case nil: Status(label: "Checking…", tone: .off)
         case .current?: Status(label: thisMachine, tone: .ok)
-        case .ok?: Status(label: "Connected", tone: .ok)
+        case .ok?:
+            row.needsUpdate ? Status(label: "Needs an update", tone: .warn) : Status(label: "Connected", tone: .ok)
         case .unreachable?, .timeout?: Status(label: "Can't reach", tone: .error)
         case .notListed?: Status(label: "Getting ready", tone: .warn)
         case .notGranted?: Status(label: "Not allowed", tone: .warn)
@@ -384,7 +439,7 @@ nonisolated enum MachinesPage {
             targets: targets.contains(everyMachine) ? [everyMachine] : targets)
     }
 
-    /// What an admin is for, beside Make this Mac an admin… where it isn't one (`access`: its own).
+    /// What an admin is for, and what this machine has already where it isn't one (`access`: its own).
     static func adminsNote(isAdmin: Bool, access: Access) -> String {
         let full = access.level == .preset(.manage) && access.targets.contains(everyMachine)
         return !isAdmin && full ? Words.text(Words.adminsHere) : Words.adminsText

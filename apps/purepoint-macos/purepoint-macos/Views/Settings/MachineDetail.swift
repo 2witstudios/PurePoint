@@ -20,7 +20,9 @@ struct MachineDetail: View {
         }
     }
 
-    private var isOutdated: Bool { MachinesPage.isOlder(item.row?.daemonVersion, than: Bundle.main.appVersion) }
+    private var isOutdated: Bool {
+        MachinesPage.isOlder(item.row?.daemonVersion, than: Bundle.main.appVersion) || item.row?.needsUpdate == true
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -37,9 +39,17 @@ struct MachineDetail: View {
                     Text(MachinesPage.Words.text(MachinesPage.Words.machineCanDo, name: item.name))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                RoleRow(member: item.id, note: roleNote, page: page)
             }
             if let row = item.row { MemberCard(row: row, mine: appState.meshRoster.policyVersion) }
         }
+    }
+
+    /// Where it can be made an admin, when that isn't here.
+    private var roleNote: String? {
+        let roster = appState.meshRoster
+        guard roster.adminEntry(item.id) == nil, !roster.founding, !roster.foundingNames.isEmpty else { return nil }
+        return MachinesPage.Words.text(MachinesPage.Words.adminOnly, admins: roster.foundingNames)
     }
 
     private var subtitle: String {
@@ -106,13 +116,57 @@ struct MachineDetail: View {
 extension MachinesPageModel {
     /// Gives the daemon the recovery key, to make this Mac an admin or (`settle`) to end a conflict:
     /// why it was refused, for the dialog, or nil with the page saying what it did.
-    func becomeAdmin(recoveryKey: String, settle: Bool, appState: AppState) async -> String? {
-        if let failure = await appState.meshBecomeAdmin(recoveryKey: recoveryKey) { return failure }
+    func becomeAdmin(
+        recoveryKey: String, others: MeshKeepAndDrop, settle: Bool, appState: AppState
+    ) async -> MeshRoster.RecoveryRefusal? {
+        if let refusal = await appState.meshBecomeAdmin(recoveryKey: recoveryKey, others: others) { return refusal }
         notice = MachinesPage.Words.text(settle ? MachinesPage.Words.settleDone : MachinesPage.Words.adminDone)
         return nil
     }
 
-    /// Remove from mesh…: an admin member then takes the recovery key.
+    /// Makes `member` an admin: what stands in the way, for the dialog, or nil with the page saying so.
+    func makeAdmin(_ member: String, anyway: Bool, appState: AppState) async -> MeshRoster.AdminRefusal? {
+        let name = appState.meshRoster.name(of: member)
+        if let refusal = await appState.meshAddAdmin(member, anyway: anyway) { return refusal }
+        notice = MachinesPage.Words.text(MachinesPage.Words.adminMakeDone, name: name)
+        return nil
+    }
+
+    /// Approves `row`: why nobody joined, for the dialog, or nil with the page showing it, and why it
+    /// isn't an admin if it was to be one.
+    func approve(
+        _ row: MeshDeviceJoin.Row, preset: MeshGrants.Preset, target: String, admin: Bool, anyway: Bool,
+        appState: AppState
+    ) async -> MeshRoster.AdminRefusal? {
+        switch await appState.meshApprove(row, preset: preset, target: target, admin: admin, anyway: anyway) {
+        case .refused(let refusal): return refusal
+        case .joined(let withoutAdmin):
+            if let withoutAdmin {
+                select(row.memberId)
+                failure = withoutAdmin
+            }
+            return nil
+        }
+    }
+
+    /// Remove as Admin… on another machine's page, Stop Being an Admin… on this Mac's.
+    func confirmStoppingAdmin(_ member: String, appState: AppState) {
+        typealias Words = MachinesPage.Words
+        let roster = appState.meshRoster
+        let here = member == roster.thisMember
+        let name = here ? MachinesPage.thisMachine : roster.name(of: member)
+        confirming = MachinesConfirmation(
+            title: Words.text(here ? Words.adminStopTitle : Words.adminRemoveTitle, name: name),
+            message: Words.text(Words.adminStopText, admins: roster.foundingNames),
+            button: here ? Words.adminStopConfirm : Words.adminRemoveConfirm, isDestructive: true
+        ) {
+            if let failure = await appState.meshStopAdmin(member) { return failure }
+            self.notice = Words.text(Words.adminStopDone, name: name)
+            return nil
+        }
+    }
+
+    /// Remove from mesh…: an admin the recovery key made then takes that key.
     func confirmRemoval(of member: String, name: String, appState: AppState) {
         confirming = MachinesConfirmation(
             title: MeshGrants.Text.named(MeshGrants.Text.removeTitle, name),
@@ -230,13 +284,19 @@ struct ThisMachineDetail: View {
     private var meshCard: some View {
         SettingsCard(title: "Your mesh") {
             if let name = roster.meshName, !name.isEmpty { SettingsCardRow(name: "Name", value: name) }
-            SettingsCardRow(name: "Admins", value: admins, detail: adminsNote) {
-                if !roster.isAdmin {
-                    Button(Words.text(Words.adminOpen)) { page.sheet = .becomeAdmin(settle: false) }.buttonStyle(SettingsButtonStyle())
+            SettingsCardRow(
+                name: "Admins", value: roster.admins.isEmpty ? "None" : roster.adminLine, detail: adminsNote)
+            if let me = roster.thisMember { RoleRow(member: me, note: roleNote, page: page) }
+            SettingsCardRow(
+                name: "Recovery key", value: Words.recoveryKeyText,
+                detail: makers.isEmpty ? nil : Words.text(Words.recoveryKeyNote, admins: makers)
+            ) {
+                if !roster.founding {
+                    Button(Words.recoverOpen) { page.sheet = .becomeAdmin(settle: false) }
+                        .buttonStyle(SettingsButtonStyle()).disabled(page.working)
+                        .accessibilityIdentifier("machines-recover")
                 }
             }
-            SettingsCardRow(
-                name: "Recovery key", value: Words.recoveryKeyText, detail: Words.recoveryKeyNote)
             SettingsCardRow(name: "Leave mesh", value: Words.text(Words.leaveNote)) {
                 Button("Leave…") { confirmLeaving() }
                     .buttonStyle(SettingsButtonStyle(kind: .destructive)).disabled(page.working)
@@ -251,9 +311,15 @@ struct ThisMachineDetail: View {
             access: MachinesPage.access(roster.grants, member: roster.thisMember ?? "", now: Date()))
     }
 
-    private var admins: String {
-        let names = roster.current.filter(\.admin).map { $0.id == roster.thisMember ? MachinesPage.thisMachine : $0.name }
-        return names.isEmpty ? "None" : names.joined(separator: ", ")
+    /// The machines that can make an admin.
+    private var makers: String { roster.foundingNames }
+
+    /// What an added admin still waits for, or how this Mac becomes an admin.
+    private var roleNote: String? {
+        if roster.isAdmin {
+            return roster.rootKey ? nil : Words.text(Words.adminWaiting, admins: roster.otherAdminNames)
+        }
+        return makers.isEmpty ? nil : Words.text(Words.adminHow, admins: makers)
     }
 
     private func confirmLeaving() {
@@ -265,6 +331,33 @@ struct ThisMachineDetail: View {
                 isAlone: !others.contains { $0.kind == "computer" }),
             button: Words.leaveConfirm, isDestructive: true
         ) { await appState.meshLeave() }
+    }
+}
+
+/// Whether a machine is an admin and who made it one, with the one change that applies.
+private struct RoleRow: View {
+    private typealias Words = MachinesPage.Words
+    let member: String
+    let note: String?
+    let page: MachinesPageModel
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        let roster = appState.meshRoster
+        SettingsCardRow(name: Words.role, value: roster.roleLine(member), detail: note) {
+            Group {
+                if roster.canMakeAdmin(member) {
+                    Button(Words.adminMake) { page.sheet = .makeAdmin(member: member) }
+                        .accessibilityIdentifier("machines-make-admin")
+                } else if roster.canStopAdmin(member) {
+                    Button(member == roster.thisMember ? Words.adminStop : Words.adminRemove) {
+                        page.confirmStoppingAdmin(member, appState: appState)
+                    }
+                    .accessibilityIdentifier("machines-stop-admin")
+                }
+            }
+            .buttonStyle(SettingsButtonStyle()).disabled(page.working)
+        }
     }
 }
 
@@ -385,7 +478,6 @@ private struct MemberCard: View {
     var certNotAfter: Int64?
     /// The policy it runs under, when it said, in words.
     var policy: String?
-    var isAdmin = false
 
     init(id: String, certNotAfter: Int64?) {
         self.id = id
@@ -400,12 +492,10 @@ private struct MemberCard: View {
         } else if let mine, let version = row.policyVersion {
             policy = MachinesPage.policy(version, mine: mine)
         }
-        isAdmin = row.admin
     }
 
     var body: some View {
         SettingsCard(title: "About") {
-            if isAdmin { SettingsCardRow(name: "Role", value: "Admin of this mesh") }
             if let certNotAfter {
                 SettingsCardRow(name: "Certificate", value: MeshDeviceText.certificate(certNotAfter))
             }

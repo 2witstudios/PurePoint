@@ -1,0 +1,196 @@
+import Foundation
+import Observation
+
+// Who is an admin of the mesh, and what a screen needs to make one, stop one, or say who stays one
+// when the recovery key is used. A founding admin was made by the recovery key (or made the mesh):
+// it can make others, and only the key ends its role. Any admin can stop an added one. Pure.
+// Windows: `ui/src/model/meshAdmins.ts`.
+
+nonisolated extension MeshRoster {
+    private typealias Words = MachinesPage.Words
+
+    /// `member`'s name in a sentence: "this Mac" for this machine.
+    private func named(_ member: String) -> String {
+        member == thisMember ? Words.text("<here>") : name(of: member)
+    }
+
+    /// `member`'s role, when it is an admin.
+    func adminEntry(_ member: String?) -> MeshAdmin? { admins.first { $0.memberId == member } }
+
+    /// The machines that can make an admin: "attic or studio"; empty when none is known.
+    var foundingNames: String {
+        MeshNameList.joined(admins.filter(\.founding).map { named($0.memberId) }, .or)
+    }
+
+    /// Every admin but this machine: who can give it the key it waits for.
+    var otherAdminNames: String {
+        MeshNameList.joined(admins.filter { $0.memberId != thisMember }.map { named($0.memberId) }, .or)
+    }
+
+    /// The role line on a machine's page.
+    func roleLine(_ member: String) -> String {
+        guard let entry = adminEntry(member) else { return Words.roleNone }
+        guard !entry.founding, let maker = entry.addedBy else { return Words.roleFounding }
+        return Words.text(Words.roleAdded, admin: named(maker))
+    }
+
+    /// This machine's page: every admin, and who added it.
+    var adminLine: String {
+        admins.map { admin in
+            let name = admin.memberId == thisMember ? MachinesPage.thisMachine : name(of: admin.memberId)
+            return admin.addedBy.map { Words.text(Words.adminListAdded, name: name, admin: named($0)) } ?? name
+        }.joined(separator: ", ")
+    }
+
+    /// Why this machine, an admin, can't approve `row` now; nil when it can. It can still refuse it.
+    func approvalBlocked(_ row: MeshDeviceJoin.Row) -> String? {
+        if !rootKey { return Words.text(Words.adminWaitingShort, admins: otherAdminNames) }
+        // One too old to read added admins can't be let in where there are any.
+        return row.needsUpdate && admins.contains { !$0.founding } ? Words.joinNeedsUpdate : nil
+    }
+
+    /// Whether this machine may make `member` an admin.
+    func canMakeAdmin(_ member: String) -> Bool { founding && adminEntry(member) == nil }
+
+    /// Whether this machine may end `member`'s role: only the recovery key ends a founding one.
+    func canStopAdmin(_ member: String) -> Bool { isAdmin && adminEntry(member)?.founding == false }
+
+    // MARK: - Checking the other machines
+
+    /// The machines that stand in the way of a new admin, by name.
+    struct InTheWay: Equatable, Sendable {
+        /// Too old: nothing gets past them but an update.
+        var needsUpdate: [String] = []
+        /// No answer: the person may go ahead anyway.
+        var unreachable: [String] = []
+        var isEmpty: Bool { needsUpdate.isEmpty && unreachable.isEmpty }
+    }
+
+    /// The machines a `mesh_admin_check_result` or a refusal's detail names.
+    func inTheWay(_ detail: MeshErrors.Detail?) -> InTheWay {
+        InTheWay(
+            needsUpdate: (detail?.needsUpdate ?? []).map(named), unreachable: (detail?.unreachable ?? []).map(named))
+    }
+
+    /// Why an admin wasn't made: the machines to list, or a line to show.
+    enum AdminRefusal: Equatable, Sendable {
+        case machines(InTheWay)
+        case line(String)
+    }
+
+    /// `about`: the machine the request was about.
+    func adminRefusal(code: String, message: String, detail: MeshErrors.Detail?, about: String) -> AdminRefusal {
+        if code == "MACHINES_NEED_UPDATE" || code == "MACHINES_UNREACHABLE" {
+            let machines = inTheWay(detail)
+            if !machines.isEmpty { return .machines(machines) }
+        }
+        return .line(refusalLine(code: code, message: message, detail: detail, about: about))
+    }
+
+    /// The errors table's line for a refusal, which names `about` when the daemon names no member;
+    /// else the daemon's own words.
+    func refusalLine(code: String, message: String, detail: MeshErrors.Detail?, about: String) -> String {
+        MeshErrors.line(code: code, computerName: detail?.memberId.map(name(of:)) ?? about, detail: detail, nameOf: name(of:))
+            ?? message
+    }
+
+    /// The join went through and the admin step didn't, because of `reason`.
+    static func joinedWithoutAdmin(name: String, reason: String) -> String {
+        let ends = reason.last.map { ".!?".contains($0) } ?? false
+        return Words.text(Words.adminApproveFailed, name: name, reason: ends ? reason : reason + ".")
+    }
+
+    // MARK: - The recovery key
+
+    /// An admin the person may keep or drop as the recovery key is used.
+    struct AdminChoice: Equatable, Sendable, Identifiable {
+        let id: String
+        let name: String
+        /// Who added it, or that only the key removes it.
+        let how: String
+    }
+
+    /// Those of `admins` the key's use must name: all but this machine and the one it removes.
+    func adminChoices(_ admins: [MeshAdmin], removing removed: String?) -> [AdminChoice] {
+        admins.filter { $0.memberId != thisMember && $0.memberId != removed }.map { admin in
+            AdminChoice(
+                id: admin.memberId, name: named(admin.memberId),
+                how: admin.addedBy.map { Words.text(Words.keepAdded, admin: named($0)) } ?? Words.keepFounding)
+        }
+    }
+
+    /// A refused recovery key: what to say, and the admins to ask about again on `CONFIRM_ADMINS`.
+    struct RecoveryRefusal: Equatable, Sendable {
+        let line: String
+        var admins: [AdminChoice]?
+    }
+
+    func recoveryRefusal(
+        code: String, message: String, detail: MeshErrors.Detail?, about: String, removing removed: String?
+    ) -> RecoveryRefusal {
+        RecoveryRefusal(
+            line: refusalLine(code: code, message: message, detail: detail, about: about),
+            admins: code == "CONFIRM_ADMINS" ? adminChoices(detail?.admins ?? [], removing: removed) : nil)
+    }
+}
+
+nonisolated extension MeshKeepAndDrop {
+    /// Every one of `admins`, kept unless it is in `dropped`; empty when there is none.
+    init(_ admins: [MeshRoster.AdminChoice], dropped: Set<String>) {
+        guard !admins.isEmpty else {
+            self.init()
+            return
+        }
+        let ids = admins.map(\.id)
+        self.init(keep: ids.filter { !dropped.contains($0) }, drop: ids.filter(dropped.contains))
+    }
+}
+
+/// Who stays an admin as the recovery key is used, as its dialog lists them.
+nonisolated struct StayingAdmins: Equatable, Sendable {
+    /// All but this machine, which stays one, and the one the key removes.
+    private(set) var admins: [MeshRoster.AdminChoice]
+    var dropped: Set<String> = []
+    /// Those that weren't in the list before.
+    private(set) var added: Set<String> = []
+
+    init(admins: [MeshRoster.AdminChoice]) { self.admins = admins }
+
+    var others: MeshKeepAndDrop { MeshKeepAndDrop(admins, dropped: dropped) }
+
+    /// The admins changed meanwhile: list `now`, keeping what was chosen of those still there.
+    mutating func relist(_ now: [MeshRoster.AdminChoice]) {
+        let before = Set(admins.map(\.id))
+        added = Set(now.map(\.id)).subtracting(before)
+        admins = now
+    }
+}
+
+/// Asks the other machines whether they can follow a new admin. Only the latest question counts: an
+/// answer that lands after another, or after a refusal, is older.
+@MainActor @Observable final class MeshAdminCheck {
+    /// Nil while they are asked.
+    private(set) var found: MeshRoster.InTheWay?
+    /// One is too old: no admin can be made yet.
+    var isBlocked: Bool { found?.needsUpdate.isEmpty == false }
+    /// Only ones that can't be reached are left: the person may go ahead anyway.
+    var needsAnyway: Bool { !isBlocked && found?.unreachable.isEmpty == false }
+    @ObservationIgnored private var latest = 0
+    @ObservationIgnored private let ask: () async -> MeshRoster.InTheWay
+
+    init(_ ask: @escaping () async -> MeshRoster.InTheWay) { self.ask = ask }
+
+    func run() async {
+        latest += 1
+        let question = latest
+        found = nil
+        let answer = await ask()
+        if question == latest { found = answer }
+    }
+
+    /// What a refusal named, which is newer than any answer.
+    func show(_ machines: MeshRoster.InTheWay) {
+        latest += 1
+        found = machines
+    }
+}

@@ -71,6 +71,8 @@ nonisolated enum MeshDeviceCatalog {
         var policyVersion: Int?
         var tried: [EntryTried]?
         var error: EntryError?
+        /// It last spoke with a version that can't read added admins.
+        var needsUpdate: Bool?
 
         private enum CodingKeys: String, CodingKey {
             case state, route, address, since, tried, error
@@ -78,6 +80,7 @@ nonisolated enum MeshDeviceCatalog {
             case rttMs = "rtt_ms"
             case lastSeen = "last_seen"
             case daemonVersion = "daemon_version"
+            case needsUpdate = "needs_update"
             case policyVersion = "policy_version"
         }
     }
@@ -99,6 +102,8 @@ nonisolated enum MeshDeviceCatalog {
         case projectSettings(ProjectSettings)
         /// Every change to this machine's own join; nil when it joined or was cancelled (V8).
         case joining(MeshDeviceJoin.Joining?)
+        /// Who is an admin changed: `mesh_status` says how, with what this computer may do.
+        case admins
 
         private enum CodingKeys: String, CodingKey {
             case type, members, pending, sessions, settings, joining
@@ -124,6 +129,7 @@ nonisolated enum MeshDeviceCatalog {
                 self = .projectSettings(try c.decode(ProjectSettings.self, forKey: .settings))
             case "joining":
                 self = .joining(try c.decodeIfPresent(MeshDeviceJoin.Joining.self, forKey: .joining))
+            case "admins": self = .admins
             case let other:
                 throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown \(other)")
             }
@@ -155,6 +161,8 @@ nonisolated enum MeshDeviceCatalog {
         /// The candidates skipped, each with its reason.
         var tried: [TriedRoute] = []
         var error: EntryError? = nil
+        /// Too old to read added admins, so it misses the mesh's changes.
+        var needsUpdate = false
         var offline: Bool { state?.isOffline ?? false }
     }
 
@@ -182,7 +190,7 @@ nonisolated enum MeshDeviceCatalog {
             var next = entries
             next[entry.memberId] = entry
             return next
-        case .pending, .deviceSessions, .projectSettings, .joining:
+        case .pending, .deviceSessions, .projectSettings, .joining, .admins:
             return entries
         }
     }
@@ -217,7 +225,7 @@ nonisolated enum MeshDeviceCatalog {
                 tried: (known?.tried ?? []).map { tried in
                     TriedRoute(candidate: tried.candidate, skipped: tried.skipped, route: tried.route.flatMap(Route.init))
                 },
-                error: known?.error))
+                error: known?.error, needsUpdate: entry?.needsUpdate == true))
         }
         catalog.devices = roster.filter { $0.kind == "device" }.sorted(by: byName).map {
             DeviceRow(id: $0.id, memberId: $0.id, name: $0.name, admin: $0.admin, certNotAfter: $0.certNotAfter)
@@ -233,7 +241,7 @@ nonisolated extension ProjectSettings {
         switch frame {
         case .snapshot(_, _, _, let settings, _): settings
         case .projectSettings(let settings): settings
-        case .event, .pending, .deviceSessions, .joining: nil
+        case .event, .pending, .deviceSessions, .joining, .admins: nil
         }
     }
 }
