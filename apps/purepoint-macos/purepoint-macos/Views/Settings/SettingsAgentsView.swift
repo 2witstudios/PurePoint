@@ -116,7 +116,7 @@ extension SettingsAgentsView {
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .background(Color(nsColor: Theme.cardBackground), in: RoundedRectangle(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.09)) }
+        .outline(Color.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 

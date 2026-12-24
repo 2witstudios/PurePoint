@@ -140,3 +140,11 @@ extension AgentChatTheme {
     /// Body text line spacing for SwiftUI's `lineSpacing`, which adds to the font's own line height.
     nonisolated static var bodyLineSpacing: CGFloat { bodyLineHeight - 15 }
 }
+
+extension View {
+    /// A line along the edge of `shape`, over what is inside it. The line takes no clicks: on macOS 26 a
+    /// `strokeBorder` drawn over a card otherwise takes those meant for the buttons in it.
+    func outline(_ style: some ShapeStyle, in shape: some InsettableShape, lineWidth: CGFloat = 1) -> some View {
+        overlay { shape.strokeBorder(style, lineWidth: lineWidth).allowsHitTesting(false) }
+    }
+}
