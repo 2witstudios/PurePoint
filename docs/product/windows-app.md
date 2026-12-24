@@ -10,7 +10,8 @@ The Windows app is the macOS app on Windows. It has the Mac app's full feature s
 - interactive terminals, editor, file tree, diffs and review;
 - command palette, hotkeys and menus;
 - triggers on each chat, from its header;
-- Settings, with the Agents hub and trigger presets in Settings › Agents, and commit checks;
+- the Agents & skills page, opened from the sidebar's footer;
+- Settings, with commit checks;
 - the other machines of the mesh, through this PC's daemon;
 - notifications, CLI install and in-place updates.
 
@@ -133,7 +134,7 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 
 - REQ-WINAPP-001: Given Windows 11 22H2 or later on x64 or arm64, should install and run the app, `pu.exe` and `pu-engine.exe` with no WSL, Git Bash or admin rights. Given Windows 10, should refuse to install with a message naming the minimum version.
 - REQ-WINAPP-002: Given the parity matrix, should give every non-excluded macOS source file a Windows counterpart, and the release gate should pass with no `todo` rows (`check-parity-matrix.mjs --no-todo`).
-- REQ-WINAPP-003: Given the app, should present the Mac shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, and Settings with the Agents hub and trigger presets in Settings › Agents, driven by stores that mirror the Mac state classes.
+- REQ-WINAPP-003: Given the app, should present the Mac shell: sidebar outline, pane grid with tab stacks, workspace files sidebar, command palette, the Agents & skills page (APP-094) and Settings, driven by stores that mirror the Mac state classes.
 
 ### IPC endpoint
 
@@ -448,7 +449,7 @@ Chords match on `KeyboardEvent.code`. Every binding can be remapped.
 | navigation | focusContent | ⌘] | Ctrl+Shift+] |
 | navigation | toggleSidebar | ⌘\ | Ctrl+Shift+\ |
 | navigation | toggleWorkspaceSidebar | ⌥⌘\ | Alt+Shift+\ |
-| navigation | navAgents (Settings › Agents) | ⌃2 | Alt+Shift+2 |
+| navigation | navAgents (Agents & skills page) | ⌃2 | Alt+Shift+2 |
 | panes | splitBelow | ⌘D | Alt+Shift+- |
 | panes | splitRight | ⇧⌘D | Alt+Shift+= |
 | panes | closePane | ⇧⌘W | Alt+Shift+W |
@@ -500,7 +501,7 @@ These Mac and iPad items are not ported. Each one's Windows replacement is liste
 | Not ported | Windows replacement |
 |---|---|
 | Legacy chat: `Views/Chat/ConversationSidebarView.swift` (`State/ChatState.swift`, `ChatAreaView`, `ChatInputView`, `CodeBlockView`, `ContentBlockView`, `MarkdownTextView`, `MessageStreamView`, `ToolCallCardView` and `ChatStateTests` were deleted from the Mac app in CHAT-3.1) | None needed: unused in the Mac app (iPad DEC-9). Session lists and stream accumulation are ported (WIN-8.16) |
-| `Views/MockUI/*`, `Views/PresentedControlDefaults.swift` | None: unreferenced on the Mac |
+| `Views/PresentedControlDefaults.swift` | None: unreferenced on the Mac |
 | The `+iOS` files, `PurePointiPadApp.swift`, and the iOS-only tests | None: iPad build only. The Mac originals they twin are ported |
 | Sparkle (`CheckForUpdatesViewModel` and its feed) | `tauri-plugin-updater` with a signed `latest.json` (REQ-WINAPP-076) |
 | Keychain (`PiPairingSecret`) | None: the app stores no secrets |

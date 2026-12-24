@@ -5,6 +5,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 ## Upgrading from v0.18.1
 
 - **Your agent settings for a project move once**, from `.pu/config.yaml` to `.pu/config.local.yaml` beside it, so you can share `config.yaml` in git. This happens the first time the daemon opens the project, unless git already tracks its `config.yaml`. Nothing changes in how your agents start.
+- **Agents, prompts, swarms, skills and trigger presets are no longer in Settings.** They have a page of their own: click the book beside the Settings gear, or use the same shortcut as before (⌃2, or Alt+Shift+2 on Windows). Commit checks are now their own section of Settings.
 - **Update your machines together** to use what's new here across them: a machine still on v0.18.1 doesn't run a project's `setup`, and shows no operating system.
 
 ## Upgrading from v0.18.0
@@ -73,6 +74,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Added
 
+- **Agents & skills has a page of its own**, on the Mac, iPad and Windows. The book beside the Settings gear opens it in place of your workspaces, with one list of skills, prompts, agents, swarms and trigger presets, and one editor for them. You can now change a saved item, not only make and delete it, duplicate it, and find it by name. What you type stays with its item until you save it. The iPad has no skills yet.
 - **A chat can act by itself when its turn finishes.** Add triggers to it from its header or with `pu trigger add`: send a message, or run a check and send its output back if it fails, once, every time, or in a loop until the check passes or the agent says it is done. A loop always has a limit, and pauses with a reason when it reaches it, when the agent is stuck, or when you press Stop. This replaces the Ralph Loop plugin. See [Triggers](docs/guide/workflows/triggers.md).
 - **`pu mode <agent> [mode]` changes a chat agent's mode**, its permission mode among them, on this machine or another with `--machine`. An agent that asks before every command can be moved on in one step instead of a `pu approve` per prompt. Without a mode it lists the ones the agent offers.
 
@@ -87,6 +89,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Removed
 
+- The Skills, Prompts, Agents, Swarms and Triggers tabs in Settings › Agents, replaced by the page.
 - The **Name agents automatically** setting. The app deletes its saved value at the next start.
 
 ### Fixed
@@ -98,6 +101,8 @@ relaunch. If recovery already ran, you're done.
 - **A phone or tablet with Full access is shown as such.** Older access that adds nothing, and permissions this version no longer has, made it read "Custom access".
 - Access given with an older version is signed again as today's even if the first try fails.
 - **Settings › Machines & devices says what your machine already has**: beside "Make this Mac an admin…", that it has full access, and what an admin can do besides. It also says where the recovery key was shown, and that a mesh's key stops working once its only machine leaves it. Before making a mesh, it offers to join the one you already have.
+- An agent that uses a saved prompt starts with that prompt wherever you start it. The command palette used the agent's own text when it had both.
+- On Windows, Settings no longer shows a scroll bar on a section that fits. PurePoint's own scroll bar added 20 pixels to the page it was drawn on.
 - The worktree trash only ever deletes worktrees PurePoint put there, also when `worktrees.dir` names a folder that had a `.trash` of its own or is a link.
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
 - A machine that joins a mesh with no hub and no discovery always keeps the address of the machine that invited it. It used to show as joined a moment before it kept that address, and a crash or failed write in that moment left it unable to reach any member.

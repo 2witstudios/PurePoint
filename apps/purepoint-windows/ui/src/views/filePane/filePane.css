@@ -118,3 +118,11 @@
   border: none;
   background: var(--pp-card-background);
 }
+
+@media (forced-colors: active) {
+  .file-pane-picker button[aria-checked='true'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
