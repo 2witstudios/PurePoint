@@ -178,7 +178,7 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     code: 'RECOVERY_KEY_BEHIND',
     title: '<name> has newer changes to the mesh',
     message:
-      "They haven't reached this machine. Try again, or turn <name> off and use the key without it. Those changes are then lost.",
+      "They haven't reached this machine. Try again. If <name> is lost or won't come back, turn it off and use the key without it: changes this machine hasn't received, such as removing a machine, are then lost.",
     offline: false,
     retry: 'none',
     action: null,

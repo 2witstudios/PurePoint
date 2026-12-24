@@ -371,8 +371,9 @@ impl Engine {
             .map_or(hub.as_str(), |member| member.name.as_str());
         let message = format!(
             "{name} has newer changes to the mesh that haven't reached this machine: \
-             try again, or turn {name} off and use the key without it. \
-             Those changes are then lost."
+             try again. If {name} is lost or won't come back, turn it off and use \
+             the key without it: changes this machine hasn't received, such as \
+             removing a machine, are then lost."
         );
         Err(about_member(RECOVERY_KEY_BEHIND, message, hub))
     }
