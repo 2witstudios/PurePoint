@@ -4081,7 +4081,7 @@ impl ChatSession {
                     if let Event::SessionInfo { session } = &event
                         && let Some(title) = &session.title
                     {
-                        self.hint_name(crate::naming::Hint::Title(title.clone()));
+                        self.hint_name(crate::naming::Hint::SessionTitle(title.clone()));
                     }
                     ended |= matches!(event, Event::TurnEnded { .. });
                     for delivery in Self::correlate_delivery(inner, &event) {
@@ -4321,7 +4321,7 @@ impl ChatSession {
                             self.discard_empty_session(&mut inner, generation)
                         };
                         if let Some(id) = discard {
-                            wait_for_delete(&mut stdout, &mut line, id).await;
+                            wait_for_delete(&mut stdout, &mut line, id, EMPTY_SESSION_DELETE_TIMEOUT).await;
                         }
                     }
                     break;
@@ -4390,7 +4390,7 @@ impl ChatSession {
                         // being written to this one as it dies.
                         let discard = self.discard_empty_session(&mut inner, generation);
                         if let Some(id) = discard
-                            && wait_for_delete(&mut stdout, &mut line, id).await
+                            && wait_for_delete(&mut stdout, &mut line, id, EMPTY_SESSION_DELETE_TIMEOUT).await
                         {
                             let mut thread = inner.conversation.snapshot().thread.clone();
                             thread.native_session_id = None;
@@ -4592,8 +4592,9 @@ pub(crate) async fn wait_for_delete(
     stdout: &mut BufReader<AgentStdout>,
     line: &mut IncomingLine,
     id: serde_json::Value,
+    within: Duration,
 ) -> bool {
-    tokio::time::timeout(EMPTY_SESSION_DELETE_TIMEOUT, async {
+    tokio::time::timeout(within, async {
         while read_line(stdout, line).await {
             if let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&line.bytes)
                 && frame["id"] == id

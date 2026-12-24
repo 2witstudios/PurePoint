@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use pu_core::conversation::DriverKind;
+use pu_core::conversation::{DriverKind, ItemBody};
 use pu_core::types::{AgentEntry, Naming};
 use tokio::sync::mpsc;
 
@@ -18,15 +18,17 @@ use crate::chat::ChatSession;
 pub(crate) enum Hint {
     /// A message it accepted, as its sender wrote it.
     Message(String),
-    /// Its session's title.
+    /// The title a title session gave.
     Title(String),
+    /// What the agent calls its own session.
+    SessionTitle(String),
 }
 
 impl Hint {
     fn apply(&self, agent: &mut AgentEntry) -> bool {
         match self {
             Self::Message(text) => agent.name_from_message(text),
-            Self::Title(text) => agent.name_from_title(text),
+            Self::Title(text) | Self::SessionTitle(text) => agent.name_from_title(text),
         }
     }
 }
@@ -37,7 +39,7 @@ impl Hint {
 pub(crate) fn watch(chat: &Arc<ChatSession>, title: Option<String>) {
     let (hints, mut hinted) = mpsc::unbounded_channel();
     if let Some(title) = title {
-        let _ = hints.send(Hint::Title(title));
+        let _ = hints.send(Hint::SessionTitle(title));
     }
     if chat.name_hints.set(hints).is_err() {
         return;
@@ -48,10 +50,19 @@ pub(crate) fn watch(chat: &Arc<ChatSession>, title: Option<String>) {
     tokio::spawn(async move {
         let mut asking: Option<tokio::task::JoinHandle<()>> = None;
         while let Some(hint) = hinted.recv().await {
+            if let Hint::SessionTitle(title) = &hint {
+                let Some(chat) = chat.upgrade() else { return };
+                if chat.snapshot().await.items.iter().any(|item| {
+                    matches!(&item.body, ItemBody::UserMessage { text, .. }
+                        if pu_core::naming::repeats(title, text))
+                }) {
+                    continue;
+                }
+            }
             let (root, id) = (project.clone(), agent_id.clone());
             let message = match &hint {
                 Hint::Message(text) => Some(text.clone()),
-                Hint::Title(_) => None,
+                Hint::Title(_) | Hint::SessionTitle(_) => None,
             };
             let applied = tokio::task::spawn_blocking(move || apply(&root, &id, &hint)).await;
             let applied = match applied {

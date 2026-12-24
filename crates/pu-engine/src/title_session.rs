@@ -24,6 +24,11 @@ use crate::chat::{
 /// How long a title may take, its session's start included.
 const WITHIN: Duration = Duration::from_secs(30);
 
+/// How long a turn cut short may take to end, and then how long the agent has
+/// to forget the session. Nobody is waiting for either.
+const INTERRUPT_WITHIN: Duration = Duration::from_secs(3);
+const DELETE_WITHIN: Duration = Duration::from_secs(5);
+
 /// At most this many title sessions run on this computer.
 static RUNNING: Semaphore = Semaphore::const_new(2);
 
@@ -104,10 +109,15 @@ impl Session {
         args.extend(quiet_args(launch.kind).iter().map(ToString::to_string));
         let mut env = launch.env.clone();
         env.retain(|(key, _)| !IDENTITY.contains(&key.as_str()));
-        if launch.known_agent.as_deref() == Some("opencode") {
-            // OpenCode runs most tools without asking.
-            env.retain(|(key, _)| key != "OPENCODE_PERMISSION");
-            env.push(("OPENCODE_PERMISSION".into(), r#"{"*":"deny"}"#.into()));
+        // These run most tools without asking.
+        let permissions = match launch.known_agent.as_deref() {
+            Some("opencode") => Some("OPENCODE_PERMISSION"),
+            Some("kilo") => Some("KILO_PERMISSION"),
+            _ => None,
+        };
+        if let Some(permissions) = permissions {
+            env.retain(|(key, _)| key != permissions);
+            env.push((permissions.into(), r#"{"*":"deny"}"#.into()));
         }
         // Found from the chat's folder, as its own process is.
         let mut command = agent_command(
@@ -156,12 +166,51 @@ impl Session {
         // An ACP agent saved the session. Where it can, it forgets it.
         if let Some(frame) = self.driver.discard_unused_session() {
             let id = frame["id"].clone();
+            self.interrupt().await;
             if self.write(&frame).await.is_some() {
-                wait_for_delete(&mut self.stdout, &mut self.line, id).await;
+                wait_for_delete(&mut self.stdout, &mut self.line, id, DELETE_WITHIN).await;
             }
         }
         terminate(&mut self.child, self.pid).await;
         pu_core::naming::reply_title(&answer?)
+    }
+
+    /// End a turn that was cut short: an agent may save a session again, or
+    /// refuse to delete it, while one runs.
+    async fn interrupt(&mut self) {
+        let _ = tokio::time::timeout(INTERRUPT_WITHIN, async {
+            let mut effects = self.driver.interrupt();
+            loop {
+                for effect in effects {
+                    match effect {
+                        Effect::Write(frame) => self.write(&frame).await?,
+                        Effect::Event(event) => {
+                            let now = chrono::Utc::now().timestamp_millis();
+                            self.conversation.apply(&event, now);
+                        }
+                        _ => {}
+                    }
+                }
+                let turn = self.conversation.snapshot().turn.as_ref()?.status;
+                if turn != TurnStatus::Running || !read_line(&mut self.stdout, &mut self.line).await
+                {
+                    return Some(());
+                }
+                effects = match serde_json::from_slice(&self.line.bytes) {
+                    Ok(frame) => self.driver.handle(&frame),
+                    Err(_) => Vec::new(),
+                };
+                // It asked before it heard: say no, or it waits for an answer.
+                let asks = |effect: &Effect| {
+                    matches!(effect, Effect::Event(event)
+                    if matches!(event.as_ref(), Event::Request { .. }))
+                };
+                if effects.iter().any(asks) {
+                    effects.extend(self.driver.interrupt());
+                }
+            }
+        })
+        .await;
     }
 
     /// The agent's whole reply to `prompt`, or `None` when it fails, asks
@@ -402,6 +451,85 @@ done
             let asked = asked(OPENS, &format!("{request}; text 'A title'; {ENDS}")).await;
             assert_eq!(asked.title, None);
             assert!(!asked.log.contains(r#""optionId":"yes""#), "{}", asked.log);
+        }
+    }
+
+    /// It asks for permission after it was told to stop, and says so only
+    /// once answered: until then it keeps the session.
+    #[tokio::test]
+    async fn given_a_turn_cut_short_should_end_it_before_forgetting_the_session() {
+        let tool = r#"PROMPT=$id; say '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"ls","kind":"execute","status":"pending"}'"#;
+        let script = AGENT
+            .replace("OPEN", OPENS)
+            .replace("ANSWER", tool)
+            .replace(
+                "  case \"$line\" in\n",
+                r#"  case "$line" in
+    *'"session/cancel"'*) echo '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"ses_t","toolCall":{"toolCallId":"t1"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}' ;;
+    *'"cancelled"'*) id=$PROMPT; echo ended >> "$LOG"; reply '"result":{"stopReason":"cancelled"}' ;;
+"#,
+            );
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let mut launch = fake_launch(dir.path(), &script);
+        launch.env.push(("LOG".into(), log.display().to_string()));
+
+        assert_eq!(ask(&launch, None, "Fix the login").await, None);
+
+        let log = std::fs::read_to_string(log).unwrap();
+        let at = |what: &str| {
+            log.find(what)
+                .unwrap_or_else(|| panic!("no {what} in {log}"))
+        };
+        assert!(at("session/cancel") < at("ended"), "{log}");
+        assert!(at("ended") < at("session/delete"), "{log}");
+        assert!(!log.contains(r#""optionId":"yes""#), "{log}");
+    }
+
+    /// Nobody waits for it, so an agent slower than a closing chat allows
+    /// still gets to forget the session.
+    #[tokio::test]
+    async fn given_an_agent_slow_to_forget_should_wait_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let script = AGENT
+            .replace("OPEN", OPENS)
+            .replace("ANSWER", &format!("text 'Login loop'; {ENDS}"))
+            .replace(
+                r#"*'"session/delete"'*) "#,
+                r#"*'"session/delete"'*) sleep 1; echo forgotten >> "$LOG"; "#,
+            );
+        let mut launch = fake_launch(dir.path(), &script);
+        launch.env.push(("LOG".into(), log.display().to_string()));
+
+        let title = ask(&launch, None, "Fix the login").await;
+
+        assert_eq!(title.as_deref(), Some("Login loop"));
+        let log = std::fs::read_to_string(log).unwrap();
+        assert!(log.contains("forgotten"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_that_does_not_ask_should_deny_it_every_tool() {
+        for (agent, variable) in [
+            ("opencode", "OPENCODE_PERMISSION"),
+            ("kilo", "KILO_PERMISSION"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let script = AGENT.replace("OPEN", OPENS).replace("ANSWER", ENDS);
+            let mut launch = fake_launch(dir.path(), &script);
+            launch.known_agent = Some(agent.into());
+            launch.env.push(("LOG".into(), log.display().to_string()));
+            launch
+                .env
+                .push((variable.into(), r#"{"*":"allow"}"#.into()));
+
+            ask(&launch, None, "Fix the login").await;
+
+            let env = std::fs::read_to_string(dir.path().join("log.env")).unwrap();
+            let set = format!(r#"{variable}={{"*":"deny"}}"#);
+            assert!(env.lines().any(|line| line == set), "{agent}: {env}");
         }
     }
 

@@ -454,6 +454,36 @@ while IFS= read -r line; do
 done
 "#;
 
+/// Kimi, Copilot and Vibe call a session by its first message until it has a
+/// title, or for good.
+#[tokio::test]
+async fn given_a_session_called_by_its_message_should_still_take_a_title() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new().await;
+    let program = f._tmp.path().join("kimi");
+    let echo = r#"echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_known","update":{"sessionUpdate":"session_info_update","title":"Fix the login"}}}'; text=ok"#;
+    let script = KNOWN_ACP.replace("*) text=ok ;;", &format!("*) {echo} ;;"));
+    assert!(script.contains(echo));
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        Path::new(&f.root).join(".pu/config.yaml"),
+        format!(
+            "agents:\n  kimi:\n    name: kimi\n    command: {}\n    mode: chat\n",
+            program.display()
+        ),
+    )
+    .unwrap();
+
+    let id = f
+        .spawn(json!({"agent": "kimi", "prompt": "Fix the login"}))
+        .await;
+
+    f.becomes(&id, "Login redirect loop", None).await;
+    f.engine.stop_all_chats(Duration::from_secs(5)).await;
+}
+
 /// Every agent the kit knows, so that one added there cannot be left out: a
 /// new driver does not compile here, and a new agent has to pass.
 #[tokio::test]
