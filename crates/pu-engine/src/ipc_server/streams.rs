@@ -1007,6 +1007,7 @@ pub(super) async fn handle_fs_stream(
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
+    principal: &crate::principal::Principal,
     root: &str,
     recursive: bool,
 ) {
@@ -1014,7 +1015,7 @@ pub(super) async fn handle_fs_stream(
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let root = match engine.resolve_fs_dir(root).await {
+    let root = match engine.resolve_fs_dir(principal, root).await {
         Ok(dir) => dir,
         Err(resp) => {
             let _ = write_response(writer, &resp).await;

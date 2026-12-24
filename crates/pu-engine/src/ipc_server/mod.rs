@@ -839,7 +839,7 @@ impl IpcServer {
                     // watcher fails after `FsSubscribed`, closing the
                     // connection is the client's unambiguous resubscribe signal.
                     Box::pin(streams::handle_fs_stream(
-                        reader, pending, writer, engine, &root, recursive,
+                        reader, pending, writer, engine, principal, &root, recursive,
                     ))
                     .await;
                     return false;

@@ -1866,7 +1866,7 @@ impl Engine {
             | Request::FsWrite { .. }
             | Request::FsDelete { .. }
             | Request::SubscribeFs { .. }
-            | Request::GitExec { .. }) => self.handle_fs_request(request, parts).await,
+            | Request::GitExec { .. }) => self.handle_fs_request(principal, request, parts).await,
             request @ Request::AttachFile { .. } => self.handle_attach_file(request).await,
             request @ (Request::SkillsList { .. }
             | Request::SkillRead { .. }
@@ -1874,7 +1874,9 @@ impl Engine {
             | Request::SkillDuplicate { .. }
             | Request::SkillImport { .. }
             | Request::SkillDelete { .. }
-            | Request::SkillResolveConflict { .. }) => self.handle_skills_request(request).await,
+            | Request::SkillResolveConflict { .. }) => {
+                self.handle_skills_request(principal, request).await
+            }
         }
     }
 

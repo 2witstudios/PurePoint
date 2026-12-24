@@ -85,13 +85,7 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "save_agent_def", "project_root": root, "name": "a", "agent_type": "claude",
                "tags": [], "scope": "local", "available_in_command_dialog": false}),
         json!({"type": "delete_agent_def", "project_root": root, "name": "a", "scope": "local"}),
-        json!({"type": "skills_list"}),
-        json!({"type": "skill_read", "name": "a"}),
-        json!({"type": "skill_create", "name": "a", "description": "", "project_root": root}),
-        json!({"type": "skill_duplicate", "name": "a", "new_name": "b"}),
-        json!({"type": "skill_delete", "name": "a"}),
         json!({"type": "skill_import", "path": "/tmp/skills"}),
-        json!({"type": "skill_resolve_conflict", "id": "a", "keep": "current"}),
         json!({"type": "save_swarm_def", "project_root": root, "name": "s", "worktree_count": 1,
                "worktree_template": "", "roster": [], "include_terminal": false, "scope": "local"}),
         json!({"type": "delete_swarm_def", "project_root": root, "name": "s", "scope": "local"}),
@@ -657,6 +651,31 @@ fn given_a_c42_group_grant_should_cover_its_requests_only() {
     }
 }
 
+/// A skill change is judged by where the skills are (`Need`): no grant names
+/// it, and by its own name alone even a roster admin is refused.
+#[test]
+fn given_a_skill_change_should_be_allowed_by_no_grant_of_its_own_name() {
+    for sample in [
+        json!({"type": "skill_create", "name": "a"}),
+        json!({"type": "skill_duplicate", "name": "a", "new_name": "b"}),
+        json!({"type": "skill_delete", "name": "a"}),
+        json!({"type": "skill_resolve_conflict", "id": "a", "keep": "current"}),
+    ] {
+        let sample = request(sample);
+        let name = operation_name(&sample);
+        assert_eq!(classify(&sample), RequestClass::Operation);
+        assert!(!is_grantable(&name), "{name}");
+        assert_eq!(ask(&[&name], &sample), Err(Denied::NotGranted), "{name}");
+        let mut admin = granted(&[]);
+        admin.policy.members[1].admin = true;
+        assert_eq!(
+            peer().authorize(&sample, Some(&admin), ProjectScope::None),
+            Err(Denied::NotGranted),
+            "{name}"
+        );
+    }
+}
+
 /// Every operation a preset grants is one a peer can call, by the name a
 /// grant uses (C42): a preset never names an admin request or a typo.
 #[test]
@@ -896,6 +915,10 @@ fn given_the_phones_requests_should_all_be_granted_by_manage() {
                 | "reorder_projects" => "projects",
                 "open_machine_home" | "spawn_machine_home" | "spawn_shell" => "machine_home",
                 "push_unregister" => "push_register",
+                // The most a skill change takes; a project's is `fs_write`.
+                "skill_create" | "skill_duplicate" | "skill_delete" | "skill_resolve_conflict" => {
+                    "machine_home"
+                }
                 op => op,
             };
             !granted.iter().any(|grant| grant.op == name)

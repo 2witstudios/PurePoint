@@ -21,6 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::Engine;
 use crate::parts::{Gone, Parts, Room};
+use crate::principal::Principal;
 
 /// Agent transcript directories, relative to the daemon user's `$HOME`.
 const TRANSCRIPT_DIRS: [&str; 3] = [
@@ -252,7 +253,96 @@ fn add_skill_roots(roots: &mut FsRoots, skills: &Path, home: Option<&Path>) {
 /// built-in skills, which only an update of the app changes.
 fn in_builtin_skill(path: &str, builtins: &[PathBuf]) -> bool {
     resolve_existing_prefix(Path::new(path))
-        .is_ok_and(|resolved| builtins.iter().any(|dir| resolved.starts_with(dir)))
+        .is_ok_and(|resolved| builtins.iter().any(|dir| is_inside(&resolved, dir)))
+}
+
+/// Whether `path` is `dir` or inside it, both resolved: by its spelling, or
+/// else by identity under another name (see [`file_id`]).
+fn is_inside(path: &Path, dir: &Path) -> bool {
+    path.starts_with(dir)
+        || file_id(dir).is_some_and(|id| path.ancestors().any(|at| file_id(at) == Some(id)))
+}
+
+/// Whether `path` is in the person's skills folder `skills`, wherever that
+/// folder is and whether or not a project contains it.
+pub(crate) fn in_persons_skills(path: &str, skills: &Path, follow_leaf: bool) -> bool {
+    let (Some(path), Ok(skills)) = (
+        resolve_addressed(path, follow_leaf),
+        resolve_existing_prefix(skills),
+    ) else {
+        return false;
+    };
+    is_inside(&path, &skills)
+}
+
+/// Where the person's skills folder `skills` (`~/.agents/skills`) is for
+/// another member of the mesh, or `None` when it is not theirs to reach. The
+/// person may keep it elsewhere through a link, but as for a project
+/// ([`project_fs_root`]) never at `$HOME`, above it, or in another of its
+/// dot-directories.
+fn member_skills_dir(skills: &Path) -> Option<PathBuf> {
+    let agents = skills.parent()?;
+    let home = agents.parent()?;
+    let real = resolve_existing_prefix(skills).ok()?;
+    if is_home_or_above(&real, Some(home)) {
+        return None;
+    }
+    let linked = std::fs::symlink_metadata(agents).is_ok_and(|meta| is_link(&meta));
+    let own =
+        !linked && resolve_existing_prefix(agents).is_ok_and(|agents| real.starts_with(agents));
+    (own || !in_hidden_home_dir(&real, Some(home))).then_some(real)
+}
+
+/// The skill folders another member of the mesh may reach: the person's, and
+/// each registered project's. A link never leads out of the one asked for.
+pub(crate) struct SkillReach {
+    /// The person's folder, wherever it is.
+    persons: Option<PathBuf>,
+    /// The same, when members may reach it.
+    open: Option<PathBuf>,
+    projects: Vec<(String, Vec<PathBuf>)>,
+}
+
+impl SkillReach {
+    pub(crate) fn new(skills: &Path, projects: &[String], home: Option<&Path>) -> Self {
+        Self {
+            persons: resolve_existing_prefix(skills).ok(),
+            open: member_skills_dir(skills),
+            projects: project_bases(projects, home),
+        }
+    }
+
+    /// Whether `path` resolves inside the person's folder, or inside project
+    /// `root` and not in the person's folder.
+    pub(crate) fn holds(&self, path: &Path, root: Option<&Path>) -> bool {
+        let Ok(path) = resolve_existing_prefix(path) else {
+            return false;
+        };
+        let within = |dir: &Option<PathBuf>| dir.as_ref().is_some_and(|dir| is_inside(&path, dir));
+        match root {
+            None => within(&self.open),
+            Some(root) => {
+                !within(&self.persons)
+                    && deepest_project(&self.projects, &path)
+                        .is_some_and(|project| Path::new(project) == root)
+            }
+        }
+    }
+
+    /// Whether every link in the folder `dir` stays where [`Self::holds`] says.
+    pub(crate) fn holds_links(&self, dir: &Path, root: Option<&Path>) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return true;
+        };
+        entries.flatten().all(|entry| {
+            let path = entry.path();
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if is_link(&meta) => self.holds(&path, root),
+                Ok(meta) if meta.is_dir() => self.holds_links(&path, root),
+                _ => true,
+            }
+        })
+    }
 }
 
 /// The registered project `path` is in (MACH-007's confinement, review
@@ -266,19 +356,28 @@ pub(crate) fn containing_project(
     home: Option<&Path>,
     follow_leaf: bool,
 ) -> Option<String> {
+    let resolved = resolve_addressed(path, follow_leaf)?;
+    deepest_project(&project_bases(projects, home), &resolved).map(str::to_string)
+}
+
+/// Where the absolute `path` leads; without `follow_leaf` its last name is
+/// kept as it is.
+fn resolve_addressed(path: &str, follow_leaf: bool) -> Option<PathBuf> {
     let input = Path::new(path);
     if !input.is_absolute() {
         return None;
     }
-    let resolved = if follow_leaf {
-        resolve_existing_prefix(input).ok()?
-    } else {
-        let Component::Normal(name) = input.components().next_back()? else {
-            return None;
-        };
-        let parent = input.parent()?;
-        resolve_existing_prefix(parent).ok()?.join(name)
+    if follow_leaf {
+        return resolve_existing_prefix(input).ok();
+    }
+    let Component::Normal(name) = input.components().next_back()? else {
+        return None;
     };
+    Some(resolve_existing_prefix(input.parent()?).ok()?.join(name))
+}
+
+/// Each project's own folders: its root and its trusted worktrees.
+fn project_bases(projects: &[String], home: Option<&Path>) -> Vec<(String, Vec<PathBuf>)> {
     projects
         .iter()
         .filter_map(|project| {
@@ -290,6 +389,16 @@ pub(crate) fn containing_project(
                     trusted_worktree(Path::new(&wt.path), &worktrees, &canonical, home)
                 }));
             }
+            Some((project.clone(), bases))
+        })
+        .collect()
+}
+
+/// The project whose folder is the closest one around `resolved`.
+fn deepest_project<'a>(projects: &'a [(String, Vec<PathBuf>)], resolved: &Path) -> Option<&'a str> {
+    projects
+        .iter()
+        .filter_map(|(project, bases)| {
             let depth = bases
                 .iter()
                 .filter(|base| resolved.starts_with(base))
@@ -298,7 +407,7 @@ pub(crate) fn containing_project(
             Some((depth, project))
         })
         .max_by_key(|(depth, _)| *depth)
-        .map(|(_, project)| project.clone())
+        .map(|(_, project)| project.as_str())
 }
 
 /// Whether `project_root` is too broad to register: `/`, `$HOME`, or an
@@ -1822,15 +1931,24 @@ async fn send_stream<R: AsyncRead + Unpin>(
 }
 
 impl Engine {
-    /// Directories fs and git requests may touch right now.
-    async fn fs_roots(&self) -> FsRoots {
+    /// Directories `principal`'s fs and git requests may touch right now. A
+    /// mesh member reaches the person's skills folder itself, never the
+    /// folders its links lead to.
+    async fn fs_roots(&self, principal: &Principal) -> FsRoots {
+        let member = principal.is_peer();
         let projects = self.registered_projects();
         let skills = self.skill_home.get().map(|home| home.agents.clone());
         tokio::task::spawn_blocking(move || {
             let home = pu_core::paths::home_dir().ok();
             let mut roots = allowed_roots(&projects, home.as_deref());
-            if let Some(skills) = skills {
-                add_skill_roots(&mut roots, &skills, home.as_deref());
+            match skills {
+                Some(skills) if member => {
+                    let dir = member_skills_dir(&skills);
+                    roots.writable.extend(dir.clone());
+                    roots.all.extend(dir);
+                }
+                Some(skills) => add_skill_roots(&mut roots, &skills, home.as_deref()),
+                None => {}
             }
             roots
         })
@@ -1839,8 +1957,12 @@ impl Engine {
     }
 
     /// Canonical, confined, existing directory for `subscribe_fs` and `git_exec`.
-    pub(crate) async fn resolve_fs_dir(&self, path: &str) -> Result<PathBuf, Response> {
-        let roots = self.fs_roots().await;
+    pub(crate) async fn resolve_fs_dir(
+        &self,
+        principal: &Principal,
+        path: &str,
+    ) -> Result<PathBuf, Response> {
+        let roots = self.fs_roots(principal).await;
         Self::resolve_fs_dir_in(roots, path).await
     }
 
@@ -1862,10 +1984,15 @@ impl Engine {
         .unwrap_or_else(|e| Err(fs_error("INTERNAL_ERROR", format!("task join error: {e}"))))
     }
 
-    pub(super) async fn handle_fs_request(&self, request: Request, parts: &Parts) -> Response {
+    pub(super) async fn handle_fs_request(
+        &self,
+        principal: &Principal,
+        request: Request,
+        parts: &Parts,
+    ) -> Response {
         match request {
             Request::SubscribeFs { root, .. } => {
-                return match self.resolve_fs_dir(&root).await {
+                return match self.resolve_fs_dir(principal, &root).await {
                     Ok(_) => Response::FsSubscribed,
                     Err(e) => e,
                 };
@@ -1879,6 +2006,7 @@ impl Engine {
             } => {
                 return self
                     .handle_git_exec(
+                        principal,
                         &cwd,
                         &program,
                         args,
@@ -1890,7 +2018,7 @@ impl Engine {
             }
             _ => {}
         }
-        let mut roots = self.fs_roots().await;
+        let mut roots = self.fs_roots(principal).await;
         if let Some(layout) = self.machine_home_layout()
             && matches!(&request, Request::FsRead { path, .. } | Request::FsWrite { path, .. }
                 | Request::FsStat { path } if Path::new(path) == layout)
@@ -1964,8 +2092,10 @@ impl Engine {
         .unwrap_or_else(|response| response)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn handle_git_exec(
         &self,
+        principal: &Principal,
         cwd: &str,
         program: &str,
         args: Vec<String>,
@@ -1988,7 +2118,7 @@ impl Engine {
             None => None,
         };
         // Computed once: each computation re-reads every project's manifest.
-        let roots = self.fs_roots().await;
+        let roots = self.fs_roots(principal).await;
         let all_roots = roots.all.clone();
         let cwd = match Self::resolve_fs_dir_in(roots, cwd).await {
             Ok(dir) => dir,
