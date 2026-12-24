@@ -2,6 +2,7 @@
 // routing, pending selections, event dispatch, machines and the sidebar projections.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectsChanged } from '../services/subscriptions';
+import { rosterReply } from '../test/meshDaemon';
 
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
 const invoke = vi.fn<(command: string, args?: unknown) => Promise<unknown>>();
@@ -313,7 +314,18 @@ describe('AppState project management', () => {
     expect(requests.filter((request) => request.type === 'reorder_projects')).toEqual([]);
   });
 
-  it('puts the order back and says why when the daemon refuses a move', async () => {
+  it.each([
+    [
+      'not_granted',
+      'projects',
+      'Not allowed on studio. projects needs a grant from an admin. Ask an admin.',
+    ],
+    [
+      'PEER_VERSION',
+      'mesh_project_settings_update',
+      'studio runs an older PurePoint. studio needs a newer PurePoint to work with this machine.',
+    ],
+  ])('puts the order back and says why when the hub refuses a move: %s', async (code, op, said) => {
     const { app, mesh } = setup();
     for (const root of ['C:\\a', 'C:\\b']) app.openProject(root);
     app.applyLocalProjects(['C:\\a', 'C:\\b']);
@@ -324,17 +336,19 @@ describe('AppState project management', () => {
       settings: { version: 1, order: [a, b], projects: {} },
     });
     const refusing = new MeshFollower({
-      status: () => Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'x' }),
+      status: () => Promise.resolve(rosterReply()),
       request: () =>
         Promise.resolve({
           type: 'error',
-          code: 'PEER_UNREACHABLE',
-          message: 'The hub did not answer.',
+          code,
+          message: 'internal words',
+          detail: { op, member_id: 'm-studio' },
         }),
       start: () => Promise.resolve(false),
       stop: () => Promise.resolve(false),
       onMessage: () => () => undefined,
     });
+    await refusing.refreshRoster();
     refusing.handle({
       type: 'project_settings',
       settings: { version: 1, order: [a, b], projects: {} },
@@ -349,7 +363,7 @@ describe('AppState project management', () => {
     await vi.waitFor(() => {
       expect(refused.store.getState().projectGroupOrder).toEqual([a, b]);
     });
-    expect(showError).toHaveBeenCalledWith('The hub did not answer.');
+    expect(showError).toHaveBeenCalledWith(said);
   });
 });
 

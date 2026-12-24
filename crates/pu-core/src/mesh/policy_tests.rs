@@ -1252,3 +1252,151 @@ fn given_a_granted_action_should_allow_what_comes_with_it_and_nothing_else() {
         assert!(!ask(&[action], None, None, "update_agent_config", one));
     }
 }
+
+/// Every preset as a release signed it, newest last. A mesh made or changed
+/// with that release still holds these exact lists.
+///
+/// The test below failed? You changed a preset. Never edit or remove an
+/// entry here: grants signed with it stay in people's policies. Add the new
+/// lists as the last entry, and teach [`upgrade_v017_grants`] the ones the
+/// last release signed, so an admin's daemon signs them as today's.
+fn released_presets() -> Vec<(&'static str, [Vec<String>; 3])> {
+    const VIEW: &str = "status read logs health inventory resolve_agent agent_health \
+        subscribe_projects subscribe_status subscribe_workspace subscribe_fs attach \
+        conversation_get conversation_poll conversation_subscribe conversation_attachment_read \
+        diff pulse fs_list fs_stat fs_read browser_attach";
+    const CONTROL: &str = "input resize claim_size spawn mirror_fetch kill suspend resume rename \
+        conversation_send conversation_submit conversation_submit_steered conversation_steer \
+        conversation_steer_tracked conversation_delivery conversation_unqueue \
+        conversation_interrupt conversation_respond conversation_retry conversation_compact \
+        conversation_set_model conversation_set_mode conversation_set_effort \
+        conversation_set_setting conversation_action browser";
+    const MANAGE: &str = "projects machine_home push_register fs_write fs_delete git_exec \
+        suggest_clone_dir clone_project cancel_clone publish_project create_worktree \
+        nested_worktree delete_worktree delete_worktree_local attach_file mirror_push";
+    let release = |view: &str, control: &str| {
+        let ops = |lists: &[&str]| -> Vec<String> {
+            lists
+                .iter()
+                .flat_map(|list| list.split_whitespace())
+                .map(String::from)
+                .collect()
+        };
+        [
+            ops(&[VIEW, view]),
+            ops(&[VIEW, view, CONTROL, control]),
+            ops(&[VIEW, view, CONTROL, control, MANAGE]),
+        ]
+    };
+    vec![
+        (
+            "v0.16",
+            release(
+                "point_guard channel_read",
+                "channel_send channel_edit channel_react",
+            ),
+        ),
+        ("v0.17", release("point_guard", "")),
+        (
+            "v0.18",
+            release("machine_stats subscribe_machine_stats", ""),
+        ),
+    ]
+}
+
+/// A preset whose operations change leaves the grants already signed behind,
+/// so it can't change without an upgrade for them.
+#[test]
+fn given_every_preset_ever_released_should_sign_it_as_todays() {
+    use std::collections::BTreeSet;
+    let set = |ops: &[String]| ops.iter().cloned().collect::<BTreeSet<_>>();
+    let released = released_presets();
+    let (newest, last) = released.last().unwrap();
+    for (index, name) in ["view", "control", "manage"].into_iter().enumerate() {
+        let today = presets::ops(name).unwrap();
+        assert_eq!(
+            set(&last[index]),
+            set(&today),
+            "{name} isn't what {newest} signed: add today's lists to released_presets()"
+        );
+        for (release, ops) in &released {
+            let grants = [grant_of(ops[index].clone(), None)];
+            let signed = upgrade_v017_grants(&grants).unwrap_or(grants.to_vec());
+            assert_eq!(
+                set(&signed[0].ops),
+                set(&today),
+                "{release}'s {name} is not signed as today's"
+            );
+        }
+    }
+}
+
+/// Changing the mesh's project order comes with `projects`, on the whole
+/// machine: what adds and removes projects there may order them.
+#[test]
+fn given_projects_should_allow_changing_the_project_settings_and_nothing_less() {
+    let laptop = peer("m-two", MemberKind::Computer, "02");
+    let update = "mesh_project_settings_update";
+    let ask = |ops: &[&str], projects: Option<&[&str]>, deny: Option<&str>, peer: &MemberCert| {
+        let mut policy = policy();
+        policy.grants = vec![grant(ALL_COMPUTERS, "m-admin", ops, projects)];
+        let local = LocalRestrictions {
+            deny: deny
+                .map(|op| Deny {
+                    ops: Some(vec![op.into()]),
+                    ..Deny::default()
+                })
+                .into_iter()
+                .collect(),
+        };
+        authorize(
+            &policy,
+            &local,
+            peer,
+            "m-admin",
+            update,
+            ProjectScope::None,
+            10,
+        )
+    };
+    assert_eq!(ask(&["projects"], None, None, &laptop), Decision::Allowed);
+    let manage = presets::ops("manage").unwrap();
+    let manage: Vec<&str> = manage.iter().map(String::as_str).collect();
+    assert_eq!(ask(&manage, None, None, &laptop), Decision::Allowed);
+
+    let without: Vec<&str> = manage.into_iter().filter(|op| *op != "projects").collect();
+    assert_eq!(ask(&without, None, None, &laptop), Decision::NotGranted);
+    for limited in [["projects"].as_slice(), &[update], &["projects", update]] {
+        assert_eq!(
+            ask(limited, Some(&["p-one"]), None, &laptop),
+            Decision::NotGranted,
+            "{limited:?}"
+        );
+    }
+    for denied in ["projects", update] {
+        assert_eq!(
+            ask(&["projects"], None, Some(denied), &laptop),
+            Decision::NotGranted,
+            "{denied}"
+        );
+    }
+    let stranger = peer("m-stranger", MemberKind::Computer, "09");
+    assert_eq!(
+        ask(&["projects"], None, None, &stranger),
+        Decision::NotGranted
+    );
+    let mut revoking = policy();
+    revoking.grants = vec![grant(ALL_COMPUTERS, "m-admin", &["projects"], None)];
+    revoking.revoked.push(Revoked {
+        id: Some("m-two".into()),
+        cert_serial: None,
+        at: 5,
+        reason: "lost".into(),
+    });
+    let local = LocalRestrictions::default();
+    let none = ProjectScope::None;
+    assert_eq!(
+        authorize(&revoking, &local, &laptop, "m-admin", update, none, 10),
+        Decision::Revoked
+    );
+}

@@ -11,6 +11,9 @@
 //!   which forwards it to the hub (`MeshProjectSettingsUpdate`) and caches
 //!   the answer. A hub that can't be reached refuses the change: nothing is
 //!   kept locally to merge later.
+//! - The hub takes a change from a computer that holds `projects` there (an
+//!   admin holds everything). A hub from before that takes one from an
+//!   admin only; the client is told it needs an update (`PEER_VERSION`).
 //! - The hub pushes every change to each roster computer
 //!   (`MeshProjectSettingsPush`); a computer also reads the hub's document
 //!   (`MeshProjectSettingsGet`) when its mesh state changes and on the
@@ -34,11 +37,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use pu_core::mesh::root::MemberKind;
-use pu_core::protocol::{ProjectSettings, ProjectSettingsChange, Request, Response};
+use pu_core::protocol::{ErrorDetail, ProjectSettings, ProjectSettingsChange, Request, Response};
 
 use super::Engine;
+use crate::engine_state::codes::PEER_VERSION;
 use crate::mesh::enroll;
-use crate::principal::Principal;
+use crate::principal::{NOT_GRANTED, Principal};
 
 const FILE: &str = "project-settings.json";
 
@@ -48,6 +52,35 @@ fn refused(code: &str, message: impl Into<String>) -> Response {
         message: message.into(),
         detail: None,
     }
+}
+
+/// The hub's refusal of a change, as a client here reads it: it names the
+/// hub, whatever the hub said, and offers no hint of its own.
+fn refused_by_hub(error: Response, hub: String) -> Response {
+    let Response::Error {
+        code,
+        message,
+        detail,
+    } = error
+    else {
+        return error;
+    };
+    let detail = detail.map(|detail| *detail).unwrap_or_default();
+    // A hub that takes a change with `projects` names that. One that names
+    // the request itself takes it from an admin only: no grant helps.
+    let old_hub =
+        code == NOT_GRANTED && detail.op.as_deref() == Some("mesh_project_settings_update");
+    let detail = ErrorDetail {
+        member_id: Some(hub),
+        grant_hint: None,
+        ..detail
+    };
+    let error = if old_hub {
+        refused(PEER_VERSION, "the hub needs a newer PurePoint")
+    } else {
+        refused(&code, message)
+    };
+    error.with_detail(detail)
 }
 
 impl Engine {
@@ -247,15 +280,16 @@ impl Engine {
                     return refused("MESH", "the mesh is not started");
                 };
                 let forwarded = Request::MeshProjectSettingsUpdate { change };
-                match enroll::call(&engine, &hub, &forwarded).await {
+                let error = match enroll::call(&engine, &hub, &forwarded).await {
                     Ok(Response::ProjectSettingsResult { settings }) => {
                         self.project_settings_take(settings, &hub);
-                        answer(self.project_settings())
+                        return answer(self.project_settings());
                     }
                     Ok(error @ Response::Error { .. }) => error,
-                    Ok(_) => refused("INTERNAL", "the hub answered something else"),
+                    Ok(_) => return refused("INTERNAL", "the hub answered something else"),
                     Err(error) => error.into_response(),
-                }
+                };
+                refused_by_hub(error, hub)
             }
             Request::MeshProjectSettingsGet | Request::MeshProjectSettingsUpdate { .. }
                 if caller.is_none() =>
@@ -288,5 +322,47 @@ impl Engine {
             }
             _ => refused("INTERNAL", "not a project settings request"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a client is told when the hub refuses: an updated hub says what
+    /// is missing; one from before `projects` allowed this names the
+    /// request, and no grant would help there, only an update.
+    #[test]
+    fn given_the_hubs_refusal_should_name_the_hub_and_whether_it_is_too_old() {
+        let from_hub = |code: &str, op: Option<&str>| {
+            let detail = op.map(|op| ErrorDetail {
+                op: Some(op.into()),
+                member_id: Some("m-other".into()),
+                grant_hint: Some("run this".into()),
+                ..ErrorDetail::default()
+            });
+            let error = Response::Error {
+                code: code.into(),
+                message: "internal words".into(),
+                detail: detail.map(Box::new),
+            };
+            let Response::Error { code, detail, .. } = refused_by_hub(error, "m-hub".into()) else {
+                panic!()
+            };
+            let detail = detail.unwrap();
+            assert_eq!(detail.member_id.as_deref(), Some("m-hub"));
+            assert_eq!(detail.grant_hint, None);
+            (code, detail.op)
+        };
+        assert_eq!(
+            from_hub(NOT_GRANTED, Some("projects")),
+            (NOT_GRANTED.into(), Some("projects".into()))
+        );
+        let (code, _) = from_hub(NOT_GRANTED, Some("mesh_project_settings_update"));
+        assert_eq!(code, PEER_VERSION);
+        assert_eq!(
+            from_hub("PEER_UNREACHABLE", None),
+            ("PEER_UNREACHABLE".into(), None)
+        );
     }
 }

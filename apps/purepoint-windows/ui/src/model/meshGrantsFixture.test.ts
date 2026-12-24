@@ -7,6 +7,8 @@ import {
   MESH_ACTIONS,
   MESH_ADMIN_TEXTS,
   MESH_GROUP_OPS,
+  MESH_IMPLIED,
+  MESH_OPERATIONS,
   MESH_PRESETS,
   type MeshEffectiveGrants,
   type MeshPolicyGrant,
@@ -21,6 +23,8 @@ import { setAccessRequests } from './machinesPage.ts';
 const fixture = JSON.parse(fixtureText) as {
   presets: Record<string, string[]>;
   groupOps: string[];
+  implied: Record<string, string[]>;
+  operations: string[];
   actions: unknown[];
   cases: {
     name: string;
@@ -54,6 +58,8 @@ describe('mesh grants (docs/reference/fixtures/mesh-grants)', () => {
   it("given the shared presets, should be pu_core's", () => {
     expect(MESH_PRESETS).toEqual(fixture.presets);
     expect(MESH_GROUP_OPS).toEqual(fixture.groupOps);
+    expect(MESH_IMPLIED).toEqual(fixture.implied);
+    expect([...MESH_OPERATIONS].sort()).toEqual(fixture.operations);
   });
 
   it('given the shared action table, should hold exactly its rows', () => {

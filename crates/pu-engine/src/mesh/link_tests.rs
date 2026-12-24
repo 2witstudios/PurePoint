@@ -1375,9 +1375,19 @@ async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
     }
     let mut b_subscription = b.engine.subscribe_mesh();
 
-    // Only an admin changes the mesh's document (P5b review #3): A, not
-    // one yet, is refused by the hub and keeps nothing.
+    // Only who holds `projects` on the hub changes the mesh's document: A,
+    // with everything else, is refused by the hub and keeps nothing. The
+    // refusal says which machine and what is missing.
     let order = vec!["p2".to_string(), "p1".to_string()];
+    let full = hub.engine.mesh_policy().unwrap().grants.clone();
+    let envelope = hub
+        .sign_as_v017(|policy| {
+            for grant in &mut policy.grants {
+                grant.ops.retain(|op| op != "projects");
+            }
+        })
+        .await;
+    a.engine.learn_mesh_policy(&envelope).await;
     let refused = a
         .engine
         .handle_request(Request::ProjectSettingsUpdate {
@@ -1386,18 +1396,51 @@ async fn given_a_hub_should_keep_project_settings_there_and_push_them() {
             },
         })
         .await;
-    assert!(
-        matches!(&refused, Response::Error { code, .. } if code == crate::principal::NOT_GRANTED),
-        "{refused:?}"
-    );
+    let Response::Error {
+        code,
+        detail: Some(detail),
+        ..
+    } = &refused
+    else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(code, crate::principal::NOT_GRANTED);
+    assert_eq!(detail.op.as_deref(), Some("projects"));
+    assert_eq!(detail.member_id.as_deref(), Some(hub.member_id.as_str()));
     assert_eq!(hub.engine.project_settings().version, 0);
     assert_eq!(a.engine.project_settings().version, 0);
-    // A becomes an admin with the paper key (a new admin set, MESH-ISSUE.23).
-    let paper = hub.paper.as_deref().unwrap();
-    let envelope = a.store.recover(paper, crate::mesh::unix_now()).unwrap();
-    a.engine.invalidate_mesh_edge();
-    // The hub decides, and hands the policy on to A and B itself.
-    hub.engine.apply_mesh_policy(&envelope).await.unwrap();
+    // With the grant a mesh is made with, it may: it is no admin.
+    hub.sign_as_v017(|policy| policy.grants = full).await;
+    assert!(
+        !hub.engine
+            .mesh_policy()
+            .unwrap()
+            .member(&a.member_id)
+            .unwrap()
+            .admin
+    );
+
+    // A phone or tablet may not, whatever it was granted.
+    let phone = crate::principal::Principal::Peer(crate::principal::PeerContext::new(
+        pu_core::mesh::root::MemberCert {
+            member_id: "d-phone".into(),
+            kind: pu_core::mesh::root::MemberKind::Device,
+            mesh_id: hub.engine.mesh_policy().unwrap().mesh_id.clone(),
+            serial: "01".into(),
+            spki: Vec::new(),
+            se_spki: None,
+            expires_at: i64::MAX,
+        },
+    ));
+    let change = ProjectSettingsChange::Order {
+        order: order.clone(),
+    };
+    let asked = hub
+        .engine
+        .handle_project_settings(&phone, Request::MeshProjectSettingsUpdate { change })
+        .await;
+    assert!(matches!(asked, Response::Error { .. }), "{asked:?}");
+    assert_eq!(hub.engine.project_settings().version, 0);
 
     let answer = a
         .engine

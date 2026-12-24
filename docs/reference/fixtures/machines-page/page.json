@@ -1,5 +1,5 @@
 {
-  "about": "What Settings › Machines & devices says (V5), the same in the Apple apps (MachinesPageFixtureTests, `Models/MachinesPage.swift`) and on Windows (`ui/src/model/machinesPage.ts`). `now` is Unix seconds. `machines`: a machine's SubscribeMesh row, the line under its name and the tone of its dot (`<this>` is \"This Mac\", \"This iPad\" or \"This PC\"). `devices`: the phone d-phone's access level, targets and line, read from the policy's `grants`; a grant's `preset` stands for that preset's ops (../mesh-grants/grants.json). `capabilities`: what each preset allows, in order. `changes`: the grants signed (`add`, by target, each with the preset's ops), then the grants removed exactly (`remove`, by index in `grants`) to leave the phone with `preset` on `targets`. `versions`: whether `version` is an older release than `mine`. `networks`: the network an address is on. `joinCodes`: the code in what was pasted. `words`: the page's other words. There `<this>` starts a sentence (\"This Mac\") and `<here>` is inside one (\"this Mac\"); `<hub>` is the hub it replaces, `<name>` the machine or device that asks. `hubMakeReplaces` follows `hubMakeText` after a space, when there is a hub; `leaveHub` and `leaveOnlyAdmin` follow `leaveText` as paragraphs, when they are true. When changing a device's access fails, `accessKept` comes first, then why, after a space (`accessMaybeKept` when the policy couldn't be read afterwards, `accessGone` when it has none). There `<access>` is `Full access`, `accessLevel` with View or Control, or `accessCustom` with the texts of `capabilities` it is allowed, in lower case, joined by `; ` (without ` (<can>)` when it is allowed none of them); `<where>` is `accessEverywhere` or the machines' names joined by `, `. `joinSheetAccess` follows `joinSheetText` as a paragraph; `waitingText` and `waitingKeeps` (`<time>`: when the request ends) go under `waitingTitle` with the fingerprint; under `joinRefusedTitle` or `joinExpiredTitle` goes the daemon's own message, or `joinEndedText` when there is none; ../mesh-device-join/join.json's `usedAt` and `via` follow `pendingShows`; `reachableHub` follows `reachableNone` after a space, when another machine is the hub; `daemonWaiting` is for the first load and a dropped stream.",
+  "about": "What Settings › Machines & devices says (V5), the same in the Apple apps (MachinesPageFixtureTests, `Models/MachinesPage.swift`) and on Windows (`ui/src/model/machinesPage.ts`). `now` is Unix seconds. `machines`: a machine's SubscribeMesh row, the line under its name and the tone of its dot (`<this>` is \"This Mac\", \"This iPad\" or \"This PC\"). `devices`: the phone d-phone's access level, targets and line, read from the policy's `grants` (`member` when it is another member's: a machine has every machine's grants, a phone every device's), all of them together: what they really allow, by ../mesh-grants/grants.json's `operations` and `implied`; a grant's `preset` stands for that preset's ops (../mesh-grants/grants.json). `capabilities`: what each preset allows, in order. `changes`: the grants signed (`add`, by target, each with the preset's ops), then the grants removed exactly (`remove`, by index in `grants`) to leave the phone with `preset` on `targets`. `versions`: whether `version` is an older release than `mine`. `networks`: the network an address is on. `joinCodes`: the code in what was pasted. `words`: the page's other words. There `<this>` starts a sentence (\"This Mac\") and `<here>` is inside one (\"this Mac\"); `<hub>` is the hub it replaces, `<name>` the machine or device that asks. `hubMakeReplaces` follows `hubMakeText` after a space, when there is a hub; `leaveHub` and `leaveOnlyAdmin` follow `leaveText` as paragraphs, when they are true. When changing a device's access fails, `accessKept` comes first, then why, after a space (`accessMaybeKept` when the policy couldn't be read afterwards, `accessGone` when it has none). There `<access>` is `Full access`, `accessLevel` with View or Control, or `accessCustom` with the texts of `capabilities` it is allowed, in lower case, joined by `; ` (without ` (<can>)` when it is allowed none of them); `<where>` is `accessEverywhere` or the machines' names joined by `, `. `joinSheetAccess` follows `joinSheetText` as a paragraph; `waitingText` and `waitingKeeps` (`<time>`: when the request ends) go under `waitingTitle` with the fingerprint; under `joinRefusedTitle` or `joinExpiredTitle` goes the daemon's own message, or `joinEndedText` when there is none; ../mesh-device-join/join.json's `usedAt` and `via` follow `pendingShows`; `reachableHub` follows `reachableNone` after a space, when another machine is the hub; `daemonWaiting` is for the first load and a dropped stream. `adminsHere` replaces `adminsText` on a machine that is no admin and has Full access everywhere.",
   "now": 100000,
   "machines": [
     {
@@ -479,6 +479,493 @@
           "*computers"
         ],
         "line": "Can view"
+      }
+    },
+    {
+      "name": "let in with Full access, beside v0.16's for every device and one spawn implies",
+      "grants": [
+        {
+          "from": "*devices",
+          "to": "*computers",
+          "ops": [
+            "status",
+            "read",
+            "logs",
+            "health",
+            "inventory",
+            "resolve_agent",
+            "agent_health",
+            "subscribe_projects",
+            "subscribe_status",
+            "subscribe_workspace",
+            "subscribe_fs",
+            "attach",
+            "conversation_get",
+            "conversation_poll",
+            "conversation_subscribe",
+            "conversation_attachment_read",
+            "diff",
+            "pulse",
+            "fs_list",
+            "fs_stat",
+            "fs_read",
+            "browser_attach",
+            "input",
+            "resize",
+            "claim_size",
+            "spawn",
+            "mirror_fetch",
+            "kill",
+            "suspend",
+            "resume",
+            "rename",
+            "conversation_send",
+            "conversation_submit",
+            "conversation_submit_steered",
+            "conversation_steer",
+            "conversation_steer_tracked",
+            "conversation_delivery",
+            "conversation_unqueue",
+            "conversation_interrupt",
+            "conversation_respond",
+            "conversation_retry",
+            "conversation_compact",
+            "conversation_set_model",
+            "conversation_set_mode",
+            "conversation_set_effort",
+            "conversation_set_setting",
+            "conversation_action",
+            "browser",
+            "projects",
+            "machine_home",
+            "push_register",
+            "fs_write",
+            "fs_delete",
+            "git_exec",
+            "suggest_clone_dir",
+            "clone_project",
+            "cancel_clone",
+            "publish_project",
+            "create_worktree",
+            "nested_worktree",
+            "delete_worktree",
+            "delete_worktree_local",
+            "attach_file",
+            "mirror_push",
+            "point_guard",
+            "channel_read",
+            "channel_send",
+            "channel_edit",
+            "channel_react"
+          ],
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "manage",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "*devices",
+          "to": "*computers",
+          "ops": [
+            "get_config",
+            "list_agent_defs"
+          ],
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "manage",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Full access"
+      }
+    },
+    {
+      "name": "an operation this version doesn't know",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "ops": [
+            "an_operation_from_later"
+          ],
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "view",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Can view"
+      }
+    },
+    {
+      "name": "only operations this version doesn't know",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "ops": [
+            "an_operation_from_later"
+          ],
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "none",
+        "targets": [],
+        "line": "No access"
+      }
+    },
+    {
+      "name": "what a held operation implies, not held here",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "ops": [
+            "get_config",
+            "list_agent_defs"
+          ],
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "custom",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Custom access"
+      }
+    },
+    {
+      "name": "a preset in two grants",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "ops": [
+            "input",
+            "resize",
+            "claim_size",
+            "spawn",
+            "mirror_fetch",
+            "kill",
+            "suspend",
+            "resume",
+            "rename",
+            "conversation_send",
+            "conversation_submit",
+            "conversation_submit_steered",
+            "conversation_steer",
+            "conversation_steer_tracked",
+            "conversation_delivery",
+            "conversation_unqueue",
+            "conversation_interrupt",
+            "conversation_respond",
+            "conversation_retry",
+            "conversation_compact",
+            "conversation_set_model",
+            "conversation_set_mode",
+            "conversation_set_effort",
+            "conversation_set_setting",
+            "conversation_action",
+            "browser"
+          ],
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "control",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Can control"
+      }
+    },
+    {
+      "name": "less than a preset",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "ops": [
+            "status",
+            "read",
+            "logs",
+            "health",
+            "inventory",
+            "resolve_agent",
+            "agent_health",
+            "machine_stats",
+            "subscribe_machine_stats",
+            "subscribe_projects",
+            "subscribe_status",
+            "subscribe_workspace",
+            "subscribe_fs",
+            "attach",
+            "conversation_get",
+            "conversation_poll",
+            "conversation_subscribe",
+            "conversation_attachment_read",
+            "diff",
+            "pulse",
+            "fs_list",
+            "fs_stat",
+            "fs_read",
+            "browser_attach",
+            "input",
+            "resize",
+            "claim_size",
+            "spawn",
+            "mirror_fetch",
+            "kill",
+            "suspend",
+            "resume",
+            "rename",
+            "conversation_send",
+            "conversation_submit",
+            "conversation_submit_steered",
+            "conversation_steer",
+            "conversation_steer_tracked",
+            "conversation_delivery",
+            "conversation_unqueue",
+            "conversation_interrupt",
+            "conversation_respond",
+            "conversation_retry",
+            "conversation_compact",
+            "conversation_set_model",
+            "conversation_set_mode",
+            "conversation_set_effort",
+            "conversation_set_setting",
+            "conversation_action",
+            "browser",
+            "projects",
+            "push_register",
+            "fs_write",
+            "fs_delete",
+            "git_exec",
+            "suggest_clone_dir",
+            "clone_project",
+            "cancel_clone",
+            "publish_project",
+            "create_worktree",
+            "nested_worktree",
+            "delete_worktree",
+            "delete_worktree_local",
+            "attach_file",
+            "mirror_push"
+          ],
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "custom",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Custom access"
+      }
+    },
+    {
+      "name": "a real operation in no preset",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "manage",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "*devices",
+          "to": "*computers",
+          "ops": [
+            "daemon_update"
+          ],
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "custom",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Custom access"
+      }
+    },
+    {
+      "name": "limited grants that add nothing",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "ops": [
+            "get_config",
+            "list_agent_defs"
+          ],
+          "projects": [
+            "p-a"
+          ],
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "m-a",
+          "preset": "view",
+          "projects": null,
+          "expires_at": 100060
+        },
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "ops": [
+            "projects"
+          ],
+          "projects": [
+            "p-a"
+          ],
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "control",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Can control"
+      }
+    },
+    {
+      "name": "more until a date",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "control",
+          "projects": null,
+          "expires_at": 100060
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "custom",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Custom access"
+      }
+    },
+    {
+      "name": "more on one machine",
+      "grants": [
+        {
+          "from": "d-phone",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "d-phone",
+          "to": "m-a",
+          "preset": "control",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "custom",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Custom access"
+      }
+    },
+    {
+      "name": "a machine, by every machine's grant",
+      "member": "m-laptop",
+      "grants": [
+        {
+          "from": "*computers",
+          "to": "*computers",
+          "preset": "manage",
+          "projects": null,
+          "expires_at": null
+        },
+        {
+          "from": "*devices",
+          "to": "*computers",
+          "preset": "view",
+          "projects": null,
+          "expires_at": null
+        }
+      ],
+      "active": false,
+      "expect": {
+        "level": "manage",
+        "targets": [
+          "*computers"
+        ],
+        "line": "Full access"
       }
     }
   ],
@@ -1021,6 +1508,7 @@
     "hubLinked": "<this> is connected to it",
     "hubNotLinked": "<this> isn't connected to it",
     "adminsText": "Admins approve what joins, and change or remove it.",
+    "adminsHere": "<this> already has full access. An admin can also add and remove devices, and change access.",
     "recoveryKeyText": "The key you saved when you made the mesh",
     "recoveryKeyNote": "It makes any machine in the mesh an admin, and removing an admin takes it. PurePoint doesn't keep it, so it can't be shown again.",
     "leaveNote": "<this> and the others stop reaching each other.",

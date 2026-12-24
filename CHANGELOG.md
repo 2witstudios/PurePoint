@@ -88,6 +88,11 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
+- **A machine with Full access can put the mesh's projects in order.** Only an admin could, so a move on another machine was refused. Update the hub first: until then, the other machines say that it needs a newer PurePoint.
+- **A refused move of a project says which machine refused it and what is missing**, instead of the daemon's internal message.
+- **A phone or tablet with Full access is shown as such.** Older access that adds nothing, and permissions this version no longer has, made it read "Custom access".
+- Access given with an older version is signed again as today's even if the first try fails.
+- **Settings › Machines & devices says what your machine already has**: beside "Make this Mac an admin…", that it has full access, and what an admin can do besides.
 - The worktree trash only ever deletes worktrees PurePoint put there, also when `worktrees.dir` names a folder that had a `.trash` of its own or is a link.
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
 - A machine that joins a mesh with no hub and no discovery always keeps the address of the machine that invited it. It used to show as joined a moment before it kept that address, and a crash or failed write in that moment left it unable to reach any member.

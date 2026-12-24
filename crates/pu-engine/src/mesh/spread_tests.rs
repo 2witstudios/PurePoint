@@ -865,3 +865,100 @@ async fn given_a_noted_conflict_should_not_sign_v017_grants_until_it_is_settled(
     assert!(a.store.conflict().unwrap().is_none());
     assert_eq!(upgraded(&a), Some(true));
 }
+
+/// The policy of a mesh made with v0.16 and used until today: its Manage,
+/// signed for every machine, every phone and one machine; today's Manage for
+/// a phone let in since; and the reads `spawn` now implies, for every phone.
+/// The hub is the only admin, one machine answers it and one is asleep:
+/// that doesn't hold the signature up, and only the old Manage changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_machine_asleep_should_sign_a_used_meshs_v016_grants_without_it() {
+    use pu_core::mesh::policy::{ALL_COMPUTERS, ALL_DEVICES, Grant, presets};
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let asleep = MeshComputer::join(&a, "asleep");
+    let today = presets::ops("manage").unwrap();
+    let mut old: Vec<String> = today
+        .iter()
+        .filter(|op| !op.ends_with("machine_stats"))
+        .cloned()
+        .collect();
+    old.extend(
+        [
+            "point_guard",
+            "channel_read",
+            "channel_send",
+            "channel_edit",
+            "channel_react",
+        ]
+        .map(String::from),
+    );
+    assert_eq!((old.len(), today.len()), (69, 66));
+    let grant = |from: &str, ops: &[String]| Grant {
+        from: from.into(),
+        to: ALL_COMPUTERS.into(),
+        ops: ops.to_vec(),
+        projects: None,
+        expires_at: None,
+    };
+    let reads = "status read logs health inventory resolve_agent agent_health";
+    let reads: Vec<String> = reads.split(' ').map(String::from).collect();
+    let implied = ["get_config".to_string(), "list_agent_defs".to_string()];
+    let grants = |manage: &[String]| {
+        vec![
+            grant(ALL_COMPUTERS, &reads),
+            grant(ALL_DEVICES, manage),
+            grant(ALL_COMPUTERS, manage),
+            grant(&b.member_id, manage),
+            grant("d-phone", &today),
+            grant(ALL_DEVICES, &implied),
+        ]
+    };
+    let hub = a.member_id.clone();
+    a.sign_as_v017(|policy| {
+        policy.hub = Some(hub);
+        policy.grants = grants(&old);
+    })
+    .await;
+    b.learn(&a).await;
+    let before = standing(&a).rank.version;
+    let (_listener, address) = listen(&b).await;
+    a.store
+        .add_peer(&b.member_id, &address.to_string())
+        .unwrap();
+
+    // The real limit is minutes away: this is not it.
+    tokio::spawn(run(Arc::downgrade(&a.engine)));
+    until("it signs", || standing(&a).rank.version > before).await;
+    let policy = a.engine.mesh_policy().unwrap();
+    assert_eq!(policy.version, before + 1);
+    assert_eq!(policy.grants, grants(&today));
+    until("the machine that is on has it", || {
+        standing(&b) == standing(&a)
+    })
+    .await;
+    assert!(
+        a.engine
+            .mesh_spread()
+            .behind(&a.engine)
+            .contains(&asleep.member_id)
+    );
+}
+
+/// A signature that fails (a full disk, say) is tried again, though every
+/// machine is current and nothing else changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_failed_signature_should_try_v017_grants_again() {
+    let a = MeshComputer::create();
+    grant_v017_view(&a).await;
+    // No lock can be taken while a folder is in its place.
+    let lock = a.store.dir().join("mesh.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let limit = Duration::from_millis(500);
+    tokio::spawn(run_with(Arc::downgrade(&a.engine), limit));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(upgraded(&a), Some(false));
+    std::fs::remove_dir(&lock).unwrap();
+    until("it signs", || upgraded(&a) == Some(true)).await;
+}
