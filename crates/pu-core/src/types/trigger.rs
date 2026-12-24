@@ -412,7 +412,13 @@ pub struct TriggerSend {
     pub outcome: TriggerOutcome,
     /// How many of the waiting events, oldest first, it tells the agent about.
     pub events: usize,
+    /// How many left-out events it says were left out.
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_zero")]
+    pub left_out: usize,
 }
+
+/// The most occurrences a trigger keeps waiting for one message (C3.4).
+pub const MAX_WAITING: usize = 20;
 
 /// A trigger with what only the daemon needs to run it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,9 +435,14 @@ pub struct StoredTrigger {
     /// The request ID of its message whose turn has not ended yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<String>,
-    /// Occurrences to act on once the chat is idle.
+    /// Occurrences to act on once the chat is idle, at most
+    /// [`MAX_WAITING`] besides those a message is being handed over with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<TriggerOccurrence>,
+    /// Occurrences that came while `waiting` was full: the next message says
+    /// how many, but not what they were.
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_zero")]
+    pub left_out: usize,
     /// Keys of the occurrences it has taken, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taken: Vec<String>,
@@ -445,6 +456,7 @@ impl From<Trigger> for StoredTrigger {
             sending: None,
             sent: None,
             waiting: Vec::new(),
+            left_out: 0,
             taken: Vec::new(),
         }
     }

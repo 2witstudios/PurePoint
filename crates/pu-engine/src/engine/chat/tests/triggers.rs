@@ -640,6 +640,7 @@ async fn given_a_crash_before_the_message_was_handed_over_should_send_it_once() 
             request_id: "trigger:unsent".into(),
             outcome: TriggerOutcome::Sent,
             events: 0,
+            left_out: 0,
         });
     })
     .await;

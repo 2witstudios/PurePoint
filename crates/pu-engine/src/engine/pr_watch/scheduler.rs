@@ -37,11 +37,13 @@ pub(crate) trait Host: Send + Sync {
     /// A reading arrived: the chats linked to `pr` show its title and state.
     fn observed(&self, pr: &PrRef, reading: &PrReading) -> impl Future<Output = ()> + Send;
     /// Hand a chat the occurrences of one reading, delivered as one wake.
+    /// False when it kept nothing (it was suspended since, or saving failed):
+    /// it then gets the current state, once, from a later reading.
     fn publish(
         &self,
         agent_id: &str,
         occurrences: Vec<Occurrence>,
-    ) -> impl Future<Output = ()> + Send;
+    ) -> impl Future<Output = bool> + Send;
     /// Pause a chat's pull request triggers.
     fn pause(&self, agent_id: &str, pause: Pause) -> impl Future<Output = ()> + Send;
     fn load(&self, pr: &PrRef) -> Option<StoredWatch>;
@@ -157,6 +159,7 @@ async fn deliver(
 ) {
     let (changes, state) = evaluate(stored.state.as_ref(), reading);
     let mut current = None;
+    let mut delivered_to = BTreeSet::new();
     for chat in chats {
         let id = &chat.agent_id;
         let known = stored.state.is_some() && stored.delivered_to.contains(id);
@@ -167,16 +170,17 @@ async fn deliver(
                 .get_or_insert_with(|| evaluate::current(&state, reading))
                 .clone()
         };
-        let limit = stored.streaks.entry(id.clone()).or_default().record(&wake);
-        if !wake.is_empty() {
-            host.publish(id, wake).await;
+        if !wake.is_empty() && !host.publish(id, wake.clone()).await {
+            continue;
         }
+        delivered_to.insert(id.clone());
+        let limit = stored.streaks.entry(id.clone()).or_default().record(&wake);
         if let Some(pause) = limit {
             host.pause(id, pause).await;
         }
     }
     stored.state = Some(state);
-    stored.delivered_to = chats.iter().map(|c| c.agent_id.clone()).collect();
+    stored.delivered_to = delivered_to;
     stored
         .streaks
         .retain(|id, _| stored.delivered_to.contains(id));

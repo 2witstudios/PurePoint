@@ -4,8 +4,8 @@
 
 use pu_core::protocol::TriggerSwitch;
 use pu_core::types::{
-    AgentEntry, PauseReason, StoredTrigger, TriggerAction, TriggerEvent, TriggerOccurrence,
-    TriggerOutcome, TriggerPause, TriggerRepeat, TriggerResult, TriggerSpec,
+    AgentEntry, MAX_WAITING, PauseReason, StoredTrigger, TriggerAction, TriggerEvent,
+    TriggerOccurrence, TriggerOutcome, TriggerPause, TriggerRepeat, TriggerResult, TriggerSpec,
 };
 
 /// Keys a trigger remembers, so an occurrence reaches it once.
@@ -71,7 +71,7 @@ pub(super) fn update(stored: &mut StoredTrigger, spec: TriggerSpec) {
     let new = &stored.trigger.spec;
     if (old.event, old.repeat) != (new.event, new.repeat) {
         forget_message(stored);
-        stored.waiting.clear();
+        clear_waiting(stored);
         stored.trigger.round = 0;
         stored.trigger.last = None;
         stored.trigger.paused = None;
@@ -83,6 +83,12 @@ pub(super) fn update(stored: &mut StoredTrigger, spec: TriggerSpec) {
 fn forget_message(stored: &mut StoredTrigger) {
     stored.sending = None;
     stored.sent = None;
+}
+
+/// It has nothing left to tell.
+fn clear_waiting(stored: &mut StoredTrigger) {
+    stored.waiting.clear();
+    stored.left_out = 0;
 }
 
 pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
@@ -102,7 +108,7 @@ pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
             stored.trigger.round = 0;
             // Switched off by a person, it has nothing to say.
             stored.trigger.last = None;
-            stored.waiting.clear();
+            clear_waiting(stored);
             stored.due = false;
         }
         TriggerSwitch::Resume => {
@@ -118,11 +124,16 @@ pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
 }
 
 /// Something happened: each trigger on that event takes it, once. A finished
-/// turn starts a new pass from the top of the list.
-pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) {
+/// turn starts a new pass from the top of the list. A suspended chat keeps
+/// nothing (C3.4): false, and whoever told it gives it the state on resume.
+/// Past [`MAX_WAITING`] events not yet being sent, a trigger only counts them.
+pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) -> bool {
+    if agent.suspended {
+        return false;
+    }
     if occurrence.event == TriggerEvent::TurnFinished {
         if agent.trigger_turn.as_ref() == Some(&occurrence.key) {
-            return;
+            return true;
         }
         agent.trigger_turn = Some(occurrence.key.clone());
     }
@@ -137,9 +148,15 @@ pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) {
             if stored.taken.len() > REMEMBERED {
                 stored.taken.remove(0);
             }
-            stored.waiting.push(occurrence.clone());
+            let sending = stored.sending.as_ref().map_or(0, |send| send.events);
+            if stored.waiting.len() - sending.min(stored.waiting.len()) < MAX_WAITING {
+                stored.waiting.push(occurrence.clone());
+            } else {
+                stored.left_out += 1;
+            }
         }
     }
+    true
 }
 
 /// The person pressed Stop: running loops pause and the pass ends. False when
@@ -232,6 +249,7 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
         stored
             .waiting
             .drain(..send.events.min(stored.waiting.len()));
+        stored.left_out -= send.left_out.min(stored.left_out);
         if is_loop(stored) {
             stored.trigger.round += 1;
         }
@@ -240,7 +258,7 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
             finish(stored, send.outcome, at_ms);
         }
         if !stored.trigger.enabled {
-            stored.waiting.clear();
+            clear_waiting(stored);
         }
     }
 }
@@ -268,7 +286,7 @@ pub(super) fn settled(
 }
 
 pub(super) fn passed(stored: &mut StoredTrigger, at_ms: i64) {
-    stored.waiting.clear();
+    clear_waiting(stored);
     finish(stored, TriggerOutcome::Passed, at_ms);
 }
 
@@ -313,6 +331,94 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn chat_with(event: &str) -> AgentEntry {
+        let spec = json!({"event": event, "repeat": "every",
+                          "action": {"kind": "send", "message": {"text": "look"}}});
+        let mut agent: AgentEntry = serde_json::from_value(json!({
+            "id": "ag-1", "name": "a", "agentType": "claude", "status": "running",
+            "startedAt": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        add(&mut agent, serde_json::from_value(spec).unwrap(), false);
+        agent
+    }
+
+    fn review(key: impl Into<String>) -> TriggerOccurrence {
+        TriggerOccurrence {
+            event: TriggerEvent::Review,
+            key: key.into(),
+            facts: "> hi".into(),
+        }
+    }
+
+    fn keys(stored: &StoredTrigger) -> Vec<&str> {
+        stored.waiting.iter().map(|e| e.key.as_str()).collect()
+    }
+
+    #[test]
+    fn given_a_suspended_chat_should_keep_nothing_and_say_so() {
+        let mut agent = chat_with("review");
+        agent.suspended = true;
+        assert!(!occurred(&mut agent, &review("r1")));
+        let stored = &agent.triggers[0];
+        assert!(stored.waiting.is_empty() && stored.taken.is_empty());
+        // Resumed, the same event is new to it.
+        agent.suspended = false;
+        assert!(occurred(&mut agent, &review("r1")));
+        assert_eq!(keys(&agent.triggers[0]), ["r1"]);
+    }
+
+    #[test]
+    fn given_more_than_twenty_waiting_events_should_keep_the_first_twenty_and_count_the_rest() {
+        let mut agent = chat_with("review");
+        for n in 0..MAX_WAITING + 3 {
+            assert!(occurred(&mut agent, &review(format!("r{n}"))));
+        }
+        let stored = &agent.triggers[0];
+        assert_eq!(stored.waiting.len(), MAX_WAITING);
+        assert_eq!(keys(stored).last(), Some(&"r19"));
+        assert_eq!(stored.left_out, 3);
+        // A left-out event is still taken: it never comes back.
+        assert!(occurred(&mut agent, &review("r21")));
+        assert_eq!(agent.triggers[0].left_out, 3);
+    }
+
+    #[test]
+    fn given_a_message_with_its_left_out_count_handed_over_should_keep_only_later_events() {
+        let mut agent = chat_with("review");
+        for n in 0..MAX_WAITING + 2 {
+            occurred(&mut agent, &review(format!("r{n}")));
+        }
+        agent.triggers[0].sending = Some(pu_core::types::TriggerSend {
+            request_id: "trigger:1".into(),
+            outcome: TriggerOutcome::Sent,
+            events: MAX_WAITING,
+            left_out: 2,
+        });
+        // While it is handed over, the twenty being sent don't count.
+        for n in 0..MAX_WAITING + 1 {
+            occurred(&mut agent, &review(format!("late{n}")));
+        }
+        assert_eq!(agent.triggers[0].waiting.len(), MAX_WAITING * 2);
+        assert_eq!(agent.triggers[0].left_out, 3);
+        handed_over(&mut agent, "trigger:1", true, 1);
+        let stored = &agent.triggers[0];
+        assert_eq!(keys(stored).first(), Some(&"late0"));
+        assert_eq!(stored.waiting.len(), MAX_WAITING);
+        assert_eq!(stored.left_out, 1);
+    }
+
+    #[test]
+    fn given_a_trigger_switched_off_should_forget_its_left_out_count() {
+        let mut agent = chat_with("review");
+        for n in 0..MAX_WAITING + 1 {
+            occurred(&mut agent, &review(format!("r{n}")));
+        }
+        switch(&mut agent.triggers[0], TriggerSwitch::Off);
+        assert_eq!(agent.triggers[0].left_out, 0);
+        assert!(agent.triggers[0].waiting.is_empty());
+    }
+
     #[test]
     fn given_an_event_after_the_message_was_written_should_keep_it_unless_once_is_done() {
         for (repeat, left) in [("every", vec!["second"]), ("once", vec![])] {
@@ -325,6 +431,7 @@ mod tests {
                 request_id: "trigger:1".into(),
                 outcome: TriggerOutcome::Sent,
                 events: 1,
+                left_out: 0,
             });
             stored.waiting = ["first", "second"]
                 .map(|key| TriggerOccurrence {

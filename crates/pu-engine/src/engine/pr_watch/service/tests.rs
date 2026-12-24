@@ -15,6 +15,9 @@ struct FakeGh {
     find: Mutex<Option<io::Result<Output>>>,
     finds: Mutex<u32>,
     reads: Mutex<u32>,
+    /// On the next read, suspend this chat in this project: as if it was
+    /// suspended while the read was on its way.
+    suspend_on_read: Mutex<Option<(String, String)>>,
 }
 
 fn answer(value: Value) -> io::Result<Output> {
@@ -47,6 +50,7 @@ impl FakeGh {
             find: Mutex::new(None),
             finds: Mutex::new(0),
             reads: Mutex::new(0),
+            suspend_on_read: Mutex::new(None),
         }
     }
 
@@ -89,6 +93,9 @@ impl Runner for FakeGh {
             _ => {
                 assert!(has("number=7"), "{args:?}");
                 *self.reads.lock().unwrap() += 1;
+                if let Some((root, agent)) = self.suspend_on_read.lock().unwrap().take() {
+                    suspend(&root, &agent, true);
+                }
                 copy(&self.pull.lock().unwrap())
             }
         }
@@ -252,6 +259,14 @@ impl Project {
         })
         .unwrap();
     }
+}
+
+fn suspend(root: &str, agent: &str, suspended: bool) {
+    pu_core::manifest::update_manifest(Path::new(root), |mut manifest| {
+        manifest.find_agent_mut(agent).unwrap().suspended = suspended;
+        manifest
+    })
+    .unwrap();
 }
 
 fn taken(stored: &StoredTrigger) -> Vec<&str> {
@@ -514,4 +529,27 @@ async fn given_no_chat_linked_any_more_should_delete_the_stored_watch() {
     .unwrap();
     p.round().await;
     assert!(stored_watches(&p.root).await.is_empty());
+}
+
+#[tokio::test]
+async fn given_a_chat_suspended_while_its_pull_request_is_read_should_keep_nothing_until_resumed() {
+    let mut p = Project::new().await;
+    p.gh.answer(answer(pull("OPEN", "FAILURE")));
+    p.add("a", "checks_failed");
+    p.turns.end("a", "turn-1");
+    *p.gh.suspend_on_read.lock().unwrap() = Some((p.root.clone(), "a".into()));
+    p.round().await;
+    let stored = p.trigger("a", "checks_failed").await;
+    assert!(
+        stored.waiting.is_empty() && stored.taken.is_empty(),
+        "{stored:?}"
+    );
+
+    // Resumed before the next round: it hears the current state, once.
+    suspend(&p.root, "a", false);
+    p.round().await;
+    p.round().await;
+    let stored = p.trigger("a", "checks_failed").await;
+    assert_eq!(taken(&stored), ["checks_failed:lint:abc1234"]);
+    assert_eq!(stored.waiting.len(), 1);
 }

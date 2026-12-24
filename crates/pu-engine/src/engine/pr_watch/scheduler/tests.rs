@@ -15,6 +15,8 @@ struct Fake {
     roots: Mutex<Vec<PathBuf>>,
     observed: Mutex<Vec<PrState>>,
     published: Mutex<Vec<(String, Vec<String>)>>,
+    /// Chats that keep nothing they are handed, as one suspended mid-read.
+    refusing: Mutex<BTreeSet<String>>,
     paused: Mutex<Vec<(String, Pause)>>,
     stored: Mutex<HashMap<PrRef, StoredWatch>>,
 }
@@ -35,9 +37,13 @@ impl Host for Fake {
         self.observed.lock().unwrap().push(reading.state);
     }
 
-    async fn publish(&self, agent_id: &str, occurrences: Vec<Occurrence>) {
+    async fn publish(&self, agent_id: &str, occurrences: Vec<Occurrence>) -> bool {
+        if self.refusing.lock().unwrap().contains(agent_id) {
+            return false;
+        }
         let keys = occurrences.into_iter().map(|o| o.key).collect();
         self.published.lock().unwrap().push((agent_id.into(), keys));
+        true
     }
 
     async fn pause(&self, agent_id: &str, pause: Pause) {
@@ -207,6 +213,31 @@ async fn given_a_resumed_chat_should_get_the_current_state_once_without_replay()
         [wake("a", &["review:c1", "checks_failed:lint:abc"])]
     );
     host.follow("b", 1, false);
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert_eq!(host.published(), [wake("b", &["checks_failed:lint:abc"])]);
+    scheduler.tick(&host, start + READ_INTERVAL * 3).await;
+    assert!(host.published().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_chat_suspended_during_a_read_should_get_the_current_state_on_resume() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.follow("b", 1, false);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    // b suspends after the tick listed it, and keeps nothing it is handed.
+    host.refusing.lock().unwrap().insert("b".into());
+    host.answer(1, Ok(with_comment(failing(1), "c1", 1)));
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(
+        host.published(),
+        [wake("a", &["review:c1", "checks_failed:lint:abc"])]
+    );
+    // It resumes before any tick saw it suspended.
+    host.refusing.lock().unwrap().clear();
     scheduler.tick(&host, start + READ_INTERVAL * 2).await;
     assert_eq!(host.published(), [wake("b", &["checks_failed:lint:abc"])]);
     scheduler.tick(&host, start + READ_INTERVAL * 3).await;
