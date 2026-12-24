@@ -161,11 +161,19 @@ impl Daemon {
     /// What the daemon holds once it stopped changing: whatever is given
     /// back in the background has been.
     async fn settled(&self) -> usize {
+        // A slow runner can pause mid-reply for longer than one reading.
+        const QUIET: u32 = 10;
         let mut last = self.heap.live();
+        let mut quiet = 0;
         for _ in 0..100 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let now = self.heap.live();
-            if now.abs_diff(last) < 16 * KIB {
+            quiet = if now.abs_diff(last) < 16 * KIB {
+                quiet + 1
+            } else {
+                0
+            };
+            if quiet == QUIET {
                 return now;
             }
             last = now;
@@ -222,10 +230,15 @@ impl Stream {
         &self.line
     }
 
-    /// The next whole reply.
+    /// The next whole reply. A stream ended partway through a line has that
+    /// line cut short, and the error that ended it on the next.
     async fn reply(&mut self) -> Response {
         loop {
-            let response = serde_json::from_slice(self.line().await).unwrap();
+            let Ok(response) = serde_json::from_slice(self.line().await) else {
+                let ended = serde_json::from_slice(self.line().await).unwrap();
+                assert!(matches!(ended, Response::Error { .. }), "{ended:?}");
+                return ended;
+            };
             if let Some(response) = self.batches.take(response) {
                 return response;
             }

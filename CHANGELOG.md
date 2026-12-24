@@ -87,7 +87,9 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
+- The worktree trash only ever deletes worktrees PurePoint put there, also when `worktrees.dir` names a folder that had a `.trash` of its own or is a link.
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
+- A machine that joins a mesh with no hub and no discovery always keeps the address of the machine that invited it. It used to show as joined a moment before it kept that address, and a crash or failed write in that moment left it unable to reach any member.
 - **Restarting the daemon always starts it again.** If it was starting another program at that moment, it could stop and not come back.
 
 ## [0.18.6] — 2026-12-23

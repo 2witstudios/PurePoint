@@ -45,7 +45,10 @@ fn mesh() -> (Computer, Computer, String) {
         .approve_member(&member.request("laptop"), Vec::new(), now())
         .unwrap();
     assert_eq!(entry.name, "laptop");
-    let joined = member.store.join(&bundle, &member.spki, now()).unwrap();
+    let joined = member
+        .store
+        .join(&bundle, &member.spki, None, now())
+        .unwrap();
     assert_eq!(joined.mesh_id, summary.mesh_id);
     assert_eq!(joined.root_fingerprint, summary.root_fingerprint);
     assert!(!joined.admin);
@@ -75,14 +78,24 @@ fn given_create_and_an_offline_join_should_pin_the_root_and_share_the_policy() {
         .store
         .approve_member(&member.request("laptop"), Vec::new(), now())
         .unwrap();
-    assert!(member.store.join(&bundle, &member.spki, now()).is_err());
+    assert!(
+        member
+            .store
+            .join(&bundle, &member.spki, None, now())
+            .is_err()
+    );
     // A bundle for another key is refused.
     let stranger = computer();
     let (bundle, _) = admin
         .store
         .approve_member(&member.request("laptop"), Vec::new(), now())
         .unwrap();
-    assert!(stranger.store.join(&bundle, &stranger.spki, now()).is_err());
+    assert!(
+        stranger
+            .store
+            .join(&bundle, &stranger.spki, None, now())
+            .is_err()
+    );
     // A member without the root cannot sign.
     assert!(
         member
@@ -512,7 +525,10 @@ fn given_a_create_or_join_that_stopped_part_way_should_run_again() {
     create_private_dir(&member.store.dir).unwrap();
     write_private_file(&member.store.dir.join("member.pem"), b"half").unwrap();
     write_private_file(&member.store.dir.join("root.key"), b"stray").unwrap();
-    let joined = member.store.join(&bundle, &member.spki, now()).unwrap();
+    let joined = member
+        .store
+        .join(&bundle, &member.spki, None, now())
+        .unwrap();
     assert!(!joined.admin, "a stray root key is removed");
     // Once the mesh changed, create refuses instead of resuming.
     assert!(admin.store.create("admin", None, now()).is_err());
@@ -609,6 +625,79 @@ fn given_an_address_outside_the_lanp_rule_should_refuse_it() {
     assert_eq!(peer_address("fd00::2").unwrap(), "[fd00::2]:47950");
 }
 
+/// An admin's offline approval of `member`, and the admin's member id.
+fn approved(member: &Computer) -> (JoinBundle, String) {
+    let admin = computer();
+    let (summary, _) = admin.store.create("admin", Some("home"), now()).unwrap();
+    let (bundle, _) = admin
+        .store
+        .approve_member(&member.request("laptop"), Vec::new(), now())
+        .unwrap();
+    (bundle, summary.member_id)
+}
+
+/// The machine that made the code is kept, at the addresses this one
+/// reached it at, with the membership: a reader that sees the mesh sees
+/// them too.
+#[test]
+fn given_a_join_should_keep_the_inviters_addresses_with_the_membership() {
+    let member = computer();
+    let (bundle, via) = approved(&member);
+    let endpoints = vec!["127.0.0.1:4000".to_string(), "not an address".to_string()];
+
+    member
+        .store
+        .join(&bundle, &member.spki, Some((&via, &endpoints)), now())
+        .unwrap();
+
+    assert_eq!(
+        member.store.peers().unwrap(),
+        vec![PeerHint {
+            member_id: via,
+            addresses: vec!["127.0.0.1:4000".into()],
+        }]
+    );
+}
+
+/// An inviter the signed policy doesn't list is no member to dial.
+#[test]
+fn given_a_join_from_an_inviter_the_policy_does_not_list_should_keep_no_address() {
+    let member = computer();
+    let (bundle, _) = approved(&member);
+    let endpoints = vec!["127.0.0.1:4000".to_string()];
+
+    member
+        .store
+        .join(
+            &bundle,
+            &member.spki,
+            Some(("m-aaaaaaaaaaaaaaaa", &endpoints)),
+            now(),
+        )
+        .unwrap();
+
+    assert!(member.store.peers().unwrap().is_empty());
+}
+
+/// The address goes in first: when it can't be kept, no membership is,
+/// so no machine is ever a member that can reach nobody.
+#[test]
+fn given_the_inviters_address_cannot_be_kept_should_take_no_membership() {
+    let member = computer();
+    let (bundle, via) = approved(&member);
+    let endpoints = vec!["127.0.0.1:4000".to_string()];
+    // A directory where the addresses go: writing them fails.
+    std::fs::create_dir_all(member.store.path("peers.json")).unwrap();
+
+    let refused = member
+        .store
+        .join(&bundle, &member.spki, Some((&via, &endpoints)), now());
+
+    assert!(refused.is_err());
+    assert!(member.store.summary(&member.spki).unwrap().is_none());
+    assert!(member.store.policy().unwrap().is_none());
+}
+
 #[test]
 fn given_leave_should_forget_the_peer_addresses() {
     let me = computer();
@@ -699,7 +788,10 @@ mod windows_dacl {
             .store
             .approve_member(&member.request("member"), Vec::new(), now())
             .unwrap();
-        member.store.join(&bundle, &member.spki, now()).unwrap();
+        member
+            .store
+            .join(&bundle, &member.spki, None, now())
+            .unwrap();
         assert_private(member.store.dir(), "after join");
     }
 
@@ -805,7 +897,10 @@ fn given_a_loose_mesh_directory_should_be_private_after_start_create_and_join() 
         .store
         .approve_member(&member.request("member"), Vec::new(), now())
         .unwrap();
-    member.store.join(&bundle, &member.spki, now()).unwrap();
+    member
+        .store
+        .join(&bundle, &member.spki, None, now())
+        .unwrap();
     assert_eq!(mode(member.store.dir()), 0o700, "after join");
 }
 
@@ -1278,7 +1373,7 @@ fn join_third(admin: &Computer, others: &[&Computer], name: &str) -> Computer {
         .store
         .approve_member(&third.request(name), Vec::new(), now())
         .unwrap();
-    third.store.join(&bundle, &third.spki, now()).unwrap();
+    third.store.join(&bundle, &third.spki, None, now()).unwrap();
     let envelope = admin.store.envelope().unwrap().unwrap();
     for other in others {
         other.store.apply(&envelope).unwrap();
