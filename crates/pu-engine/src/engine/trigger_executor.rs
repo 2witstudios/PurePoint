@@ -33,6 +33,10 @@ const STOP_RETRY: Duration = Duration::from_secs(1);
 /// The most of a failed check's output its message quotes.
 const QUOTED_OUTPUT: usize = 16 * 1024;
 
+/// How a person gets triggers going again in a project whose manifest is in Git.
+const MANIFEST_TRACKED: &str = "Anyone who can change the repository could set triggers here. \
+     Run `git rm --cached .pu/manifest-v2.json`, add it to .gitignore, then resume.";
+
 /// Whether the task has more to do now, or waits to be woken.
 #[derive(PartialEq)]
 enum Step {
@@ -339,7 +343,29 @@ impl Engine {
         if view.waiting {
             return Step::Wait;
         }
-        match state::next(&agent) {
+        let next = state::next(&agent);
+        // A checkout can have written these triggers, as due, for a project
+        // this computer has long known. A person would have to look first.
+        if next.is_some() {
+            match crate::git::manifest_is_tracked(Path::new(&chat.project_root)).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    return self
+                        .record_step(chat, &agent, |agent| {
+                            for stored in &mut agent.triggers {
+                                let detail = Some(MANIFEST_TRACKED.to_owned());
+                                state::pause(stored, PauseReason::ManifestTracked, detail, now());
+                            }
+                        })
+                        .await;
+                }
+                Err(error) => {
+                    tracing::warn!(agent = %chat.agent_id, %error, "triggers wait: Git can't say whether the manifest is tracked");
+                    return Step::Wait;
+                }
+            }
+        }
+        match next {
             None => Step::Wait,
             Some(Next::GiveUp(at)) => {
                 self.record_step(chat, &agent, move |agent| {

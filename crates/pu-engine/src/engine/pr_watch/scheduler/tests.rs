@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::pr_watch::policy::{COMMENT_WAKES_LIMIT, FAILED_READS_LIMIT, READ_INTERVAL};
+use crate::engine::pr_watch::policy::{FAILED_READS_LIMIT, READ_INTERVAL, WAKES_LIMIT};
 use crate::engine::pr_watch::{Author, Check, CheckOutcome, Comment, Mergeable, PrState};
 use chrono::{DateTime, Utc};
 use std::sync::Mutex;
@@ -18,6 +18,7 @@ struct Fake {
     /// Chats that keep nothing they are handed, as one suspended mid-read.
     refusing: Mutex<BTreeSet<String>>,
     paused: Mutex<Vec<(String, Pause)>>,
+    message: Mutex<Option<String>>,
     stored: Mutex<HashMap<PrRef, StoredWatch>>,
     /// What was last written to disk: all a restart has.
     disk: Mutex<HashMap<PrRef, StoredWatch>>,
@@ -53,6 +54,10 @@ impl Host for Fake {
         let keys = occurrences.into_iter().map(|o| o.key).collect();
         self.published.lock().unwrap().push((agent_id.into(), keys));
         true
+    }
+
+    async fn last_message(&self, _agent_id: &str) -> Option<String> {
+        self.message.lock().unwrap().clone()
     }
 
     async fn pause(&self, agent_id: &str, pause: Pause) {
@@ -177,6 +182,7 @@ fn with_comment(mut r: PrReading, id: &str, minute: i64) -> PrReading {
         author: Author {
             login: "bot".into(),
             trusted: false,
+            wakes: true,
         },
         at: DateTime::from_timestamp(1_800_000_000 + minute * 60, 0).unwrap(),
         body: "hi".into(),
@@ -370,22 +376,56 @@ async fn given_a_rate_limit_should_delay_the_next_read_without_pausing() {
     assert!(host.paused().is_empty());
 }
 
+/// A new commit whose check fails, the next a review, and so on.
+fn nth_event(r: PrReading, n: u32) -> PrReading {
+    if n.is_multiple_of(2) {
+        return with_comment(r, &format!("c{n}"), i64::from(n));
+    }
+    PrReading {
+        head_sha: format!("abc{n}"),
+        checks: failing(1).checks,
+        ..r
+    }
+}
+
 #[tokio::test]
-async fn given_ten_comment_wakes_in_a_row_should_pause_that_chat_after_the_tenth() {
+async fn given_ten_wakes_in_a_row_should_pause_that_chat_after_the_tenth_whatever_they_are() {
     let host = Fake::default();
     host.follow("a", 1, false);
-    host.answer(1, Ok(reading(1)));
+    // The person's message in between starts the count again.
+    let mut r = reading(1);
+    host.answer(1, Ok(r.clone()));
     let mut scheduler = Scheduler::default();
     let start = Instant::now();
     scheduler.tick(&host, start).await;
-    let mut r = reading(1);
-    for n in 1..=COMMENT_WAKES_LIMIT {
-        r = with_comment(r, &format!("c{n}"), i64::from(n));
+    for n in 1..=WAKES_LIMIT + 5 {
+        assert!(host.paused().is_empty(), "{n}");
+        if n == 6 {
+            *host.message.lock().unwrap() = Some("m1".into());
+        }
+        r = nth_event(r, n);
         host.answer(1, Ok(r.clone()));
         scheduler.tick(&host, start + READ_INTERVAL * n).await;
     }
-    assert_eq!(host.published().len(), COMMENT_WAKES_LIMIT as usize);
-    assert_eq!(host.paused(), [("a".into(), Pause::CommentLimit)]);
+    assert_eq!(host.published().len(), WAKES_LIMIT as usize + 5);
+    assert_eq!(host.paused(), [("a".into(), Pause::WakeLimit)]);
+}
+
+#[tokio::test]
+async fn given_events_a_chat_has_no_trigger_for_should_not_count_them() {
+    let host = Fake::default();
+    host.follow_only("a", 1, &[TriggerEvent::Closed], true);
+    let mut r = reading(1);
+    host.answer(1, Ok(r.clone()));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    for n in 1..=WAKES_LIMIT * 2 {
+        r = nth_event(r, n);
+        host.answer(1, Ok(r.clone()));
+        scheduler.tick(&host, start + READ_INTERVAL * n).await;
+    }
+    assert!(host.paused().is_empty());
 }
 
 fn passing(number: u64) -> PrReading {

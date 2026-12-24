@@ -132,15 +132,15 @@ pullRequests(headRefName:$head,states:OPEN,first:20,orderBy:{field:CREATED_AT,di
 nodes{number url title headRepository{nameWithOwner}}}}}";
 
 const READ_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){viewer{login}\
-repository(owner:$owner,name:$name){collaborators(first:100){edges{permission node{login}}}\
+repository(owner:$owner,name:$name){collaborators(first:100){pageInfo{hasNextPage} edges{permission node{login}}}\
 pullRequest(number:$number){number url title state closedAt mergeable headRefOid \
 commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename \
 ...on CheckRun{name status conclusion detailsUrl startedAt checkSuite{workflowRun{workflow{name}}} \
 isRequired(pullRequestNumber:$number)} \
 ...on StatusContext{context state targetUrl createdAt isRequired(pullRequestNumber:$number)}}}}}}} \
-reviews(last:50){nodes{id state body url createdAt submittedAt author{__typename login}}} \
-reviewThreads(last:50){nodes{path comments(last:20){nodes{id body url createdAt author{__typename login} pullRequestReview{id}}}}} \
-comments(last:50){nodes{id body url createdAt author{__typename login}}}}}}";
+reviews(last:50){nodes{id state body url createdAt submittedAt authorAssociation author{__typename login}}} \
+reviewThreads(last:50){nodes{path comments(last:20){nodes{id body url createdAt authorAssociation author{__typename login} pullRequestReview{id}}}}} \
+comments(last:50){nodes{id body url createdAt authorAssociation author{__typename login}}}}}}";
 
 /// An open pull request found for a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,7 +230,11 @@ pub(crate) async fn read(
         .pull_request
         .ok_or_else(|| GhError::Failed(format!("pull request #{} not found", pr.number)))?;
     // Listing collaborators needs push access; without it nobody but an
-    // allowed bot is trusted.
+    // allowed bot is trusted, and who can write is GitHub's best word.
+    let all_listed = repository
+        .collaborators
+        .as_ref()
+        .is_some_and(|c| !c.page_info.has_next_page);
     let writers: Vec<String> = repository
         .collaborators
         .map(|c| {
@@ -241,15 +245,20 @@ pub(crate) async fn read(
                 .collect()
         })
         .unwrap_or_default();
-    let author = |actor: Option<Actor>| {
+    let author = |actor: Option<Actor>, association: &str| {
         let bot = actor
             .as_ref()
             .is_some_and(|a| a.kind.as_deref() == Some("Bot"));
         let login = actor.map(|a| a.login).unwrap_or_else(|| "ghost".into());
         // A user account can take a bot's name: only GitHub's word counts.
-        let trusted = writers.iter().any(|w| w.eq_ignore_ascii_case(&login))
-            || (bot && allowed_bots.iter().any(|allowed| same_bot(allowed, &login)));
-        Author { login, trusted }
+        let writes = writers.iter().any(|w| w.eq_ignore_ascii_case(&login));
+        let belongs = matches!(association, "OWNER" | "MEMBER" | "COLLABORATOR");
+        Author {
+            trusted: writes
+                || (bot && allowed_bots.iter().any(|allowed| same_bot(allowed, &login))),
+            wakes: writes || bot || (!all_listed && belongs),
+            login,
+        }
     };
 
     let rollup = pull
@@ -278,7 +287,7 @@ pub(crate) async fn read(
             };
             Some(Review {
                 id: r.id,
-                author: author(r.author),
+                author: author(r.author, &r.author_association),
                 verdict,
                 at: r.submitted_at.unwrap_or(r.created_at),
                 body: r.body,
@@ -294,7 +303,7 @@ pub(crate) async fn read(
             let review_id = c.pull_request_review.map(|r| r.id);
             let comment = Comment {
                 id: c.id,
-                author: author(c.author),
+                author: author(c.author, &c.author_association),
                 at: c.created_at,
                 body: c.body,
                 url: c.url,
@@ -311,7 +320,7 @@ pub(crate) async fn read(
     }
     comments.extend(pull.comments.nodes.into_iter().map(|c| Comment {
         id: c.id,
-        author: author(c.author),
+        author: author(c.author, &c.author_association),
         at: c.created_at,
         body: c.body,
         url: c.url,
@@ -577,7 +586,9 @@ struct Repository {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Collaborators {
+    page_info: PageInfo,
     edges: Vec<Collaborator>,
 }
 
@@ -688,6 +699,8 @@ struct ReviewNode {
     created_at: DateTime<Utc>,
     submitted_at: Option<DateTime<Utc>>,
     author: Option<Actor>,
+    #[serde(default)]
+    author_association: String,
 }
 
 #[derive(Deserialize)]
@@ -704,6 +717,8 @@ struct ThreadComment {
     url: String,
     created_at: DateTime<Utc>,
     author: Option<Actor>,
+    #[serde(default)]
+    author_association: String,
     pull_request_review: Option<ReviewRef>,
 }
 
@@ -720,6 +735,8 @@ struct CommentNode {
     url: String,
     created_at: DateTime<Utc>,
     author: Option<Actor>,
+    #[serde(default)]
+    author_association: String,
 }
 
 #[cfg(test)]

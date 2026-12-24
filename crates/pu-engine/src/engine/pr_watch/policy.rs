@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::evaluate::Occurrence;
 use super::gh::GhError;
 
 /// The usual time between reads of one pull request.
@@ -14,8 +13,9 @@ pub(crate) const READ_INTERVAL: Duration = Duration::from_secs(120);
 pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
 /// Failed reads in a row before the watch pauses.
 pub(crate) const FAILED_READS_LIMIT: u32 = 8;
-/// Wakes made only of comments, in a row, before a chat's triggers pause.
-pub(crate) const COMMENT_WAKES_LIMIT: u32 = 10;
+/// Wakes in a row, with no message from the person, before a chat's pull
+/// request triggers pause.
+pub(crate) const WAKES_LIMIT: u32 = 10;
 
 /// Why pull request triggers stop until a person resumes them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub(crate) enum Pause {
     GithubFailures(String),
     /// `gh` is missing or signed out.
     GithubUnavailable,
-    CommentLimit,
+    WakeLimit,
 }
 
 /// Read bookkeeping for one pull request, shared by every chat following it.
@@ -74,26 +74,27 @@ impl ReadHealth {
     }
 }
 
-/// One chat's run of comment-only wakes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct CommentStreak(u32);
+/// One chat's run of wakes since the person last wrote to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WakeStreak {
+    wakes: u32,
+    /// The person's last message when it began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
 
-impl CommentStreak {
-    /// Count a wake (the occurrences delivered together to one chat). The
-    /// wake that reaches the limit is delivered, then the chat's pull request
-    /// triggers pause.
-    pub(crate) fn record(&mut self, wake: &[Occurrence]) -> Option<Pause> {
-        if wake.is_empty() {
-            return None;
+impl WakeStreak {
+    /// Count a wake (the occurrences delivered together to one chat), given
+    /// the person's last message in it, if that is known. At the limit the
+    /// chat's pull request triggers pause.
+    pub(crate) fn record(&mut self, message: Option<String>) -> Option<Pause> {
+        if message.is_some() && message != self.message {
+            *self = Self { wakes: 0, message };
         }
-        if !wake.iter().all(|o| o.comment) {
-            self.0 = 0;
-            return None;
-        }
-        self.0 += 1;
-        (self.0 >= COMMENT_WAKES_LIMIT).then(|| {
-            self.0 = 0;
-            Pause::CommentLimit
+        self.wakes += 1;
+        (self.wakes >= WAKES_LIMIT).then(|| {
+            self.wakes = 0;
+            Pause::WakeLimit
         })
     }
 }
@@ -101,7 +102,6 @@ impl CommentStreak {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pu_core::types::TriggerEvent;
 
     fn failed() -> Result<(), GhError> {
         Err(GhError::Failed("HTTP 502".into()))
@@ -178,38 +178,28 @@ mod tests {
         }
     }
 
-    fn wake(comment: bool) -> Vec<Occurrence> {
-        vec![Occurrence {
-            event: TriggerEvent::Review,
-            key: "review:x".into(),
-            facts: String::new(),
-            comment,
-            made: None,
-        }]
+    #[test]
+    fn given_ten_wakes_in_a_row_should_pause_on_the_tenth_and_count_again() {
+        let mut streak = WakeStreak::default();
+        for _ in 0..2 {
+            for _ in 1..WAKES_LIMIT {
+                assert_eq!(streak.record(Some("m1".into())), None);
+            }
+            assert_eq!(streak.record(Some("m1".into())), Some(Pause::WakeLimit));
+        }
     }
 
     #[test]
-    fn given_ten_comment_only_wakes_in_a_row_should_pause_on_the_tenth() {
-        let mut streak = CommentStreak::default();
-        for _ in 1..COMMENT_WAKES_LIMIT {
-            assert_eq!(streak.record(&wake(true)), None);
+    fn given_a_message_from_the_person_should_count_from_there() {
+        let mut streak = WakeStreak::default();
+        for _ in 1..WAKES_LIMIT {
+            streak.record(None);
         }
-        assert_eq!(streak.record(&wake(true)), Some(Pause::CommentLimit));
-        assert_eq!(streak, CommentStreak::default());
-    }
-
-    #[test]
-    fn given_any_other_event_in_a_wake_should_reset_the_streak() {
-        let mut streak = CommentStreak::default();
-        for _ in 1..COMMENT_WAKES_LIMIT {
-            streak.record(&wake(true));
+        assert_eq!(streak.record(Some("m1".into())), None);
+        // Not knowing is no message.
+        for _ in 2..WAKES_LIMIT {
+            assert_eq!(streak.record(None), None);
         }
-        let mut mixed = wake(true);
-        mixed.extend(wake(false));
-        assert_eq!(streak.record(&mixed), None);
-        assert_eq!(streak.record(&[]), None);
-        for _ in 1..COMMENT_WAKES_LIMIT {
-            assert_eq!(streak.record(&wake(true)), None);
-        }
+        assert_eq!(streak.record(Some("m1".into())), Some(Pause::WakeLimit));
     }
 }

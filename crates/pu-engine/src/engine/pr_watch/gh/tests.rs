@@ -140,7 +140,7 @@ fn pull_json() -> Value {
     json!({"data": {
         "viewer": {"login": "me"},
         "repository": {
-            "collaborators": {"edges": [
+            "collaborators": {"pageInfo": {"hasNextPage": false}, "edges": [
                 {"permission": "WRITE", "node": {"login": "Alice"}},
                 {"permission": "READ", "node": {"login": "reader"}},
                 {"permission": "ADMIN", "node": {"login": "me"}},
@@ -301,6 +301,44 @@ async fn given_no_push_access_should_read_the_rest_and_trust_only_allowed_bots()
         .map(|r| (r.author.login.as_str(), r.author.trusted))
         .collect();
     assert_eq!(trusted, [("alice", false), ("coderabbitai", true)]);
+}
+
+#[tokio::test]
+async fn given_an_author_should_wake_only_for_write_access_or_a_bot() {
+    let with = |list: Value, association: &str| {
+        let mut value = pull_json();
+        value["data"]["repository"]["collaborators"] = list;
+        let comment = &mut value["data"]["repository"]["pullRequest"]["comments"]["nodes"][0];
+        comment["author"] = json!({"__typename": "User", "login": "eve"});
+        comment["authorAssociation"] = json!(association);
+        value
+    };
+    let listed = |permission: &str, more: bool| {
+        json!({"pageInfo": {"hasNextPage": more},
+               "edges": [{"permission": permission, "node": {"login": "Eve"}}]})
+    };
+    let nobody = |more: bool| json!({"pageInfo": {"hasNextPage": more}, "edges": []});
+    for (list, association, wakes) in [
+        (listed("WRITE", false), "COLLABORATOR", true),
+        (listed("READ", false), "COLLABORATOR", false),
+        (nobody(false), "CONTRIBUTOR", false),
+        // Who can write isn't known: GitHub's word that they belong.
+        (Value::Null, "MEMBER", true),
+        (Value::Null, "CONTRIBUTOR", false),
+        (Value::Null, "NONE", false),
+        (nobody(true), "OWNER", true),
+        (nobody(true), "NONE", false),
+    ] {
+        let case = format!("{list} {association}");
+        let fake = reader(ok(with(list, association)));
+        let reading = read(&fake, &cwd(), &pr(), &[]).await.unwrap();
+        let eve = reading.comments.iter().find(|c| c.author.login == "eve");
+        assert_eq!(eve.unwrap().author.wakes, wakes, "{case}");
+        // A review bot nobody allowed still wakes, unquoted.
+        let mut reviews = reading.reviews.iter();
+        let bot = reviews.find(|r| r.author.login == "coderabbitai").unwrap();
+        assert!(bot.author.wakes && !bot.author.trusted, "{case}");
+    }
 }
 
 #[tokio::test]

@@ -20,7 +20,7 @@ impl Engine {
             remove_schedule_definitions(global_pu_dir).await;
             for root in migrator.registered_projects() {
                 remove_schedule_definitions(Some(paths::pu_dir(Path::new(&root)))).await;
-                migrator.migrate_hook_triggers(&root).await;
+                migrator.migrate_hook_triggers(&root, false).await;
                 migrator.sync_project_hooks(&root).await;
             }
         });
@@ -29,17 +29,26 @@ impl Engine {
 
 impl Engine {
     /// Convert every project's old triggers, and the global files in
-    /// `global_pu_dir`, which agents in any project may be using.
+    /// `global_pu_dir`. An agent reads the steps it has left from its file, so
+    /// those wait until no project's agents may still need them.
     pub async fn migrate_all_triggers(&self, global_pu_dir: Option<&Path>) {
+        let mut all_converted = true;
         for root in self.agent_storage_roots() {
             if let Err(error) = self.migrate_triggers(&root).await {
                 tracing::warn!(root, %error, "could not convert triggers");
+                all_converted = false;
             }
+        }
+        if !all_converted {
+            tracing::warn!("global triggers wait until every project's are converted");
+            return;
         }
         if let Some(dir) = global_pu_dir.map(|dir| dir.join("triggers")) {
             let shown = dir.display().to_string();
-            if let Err(error) =
-                migrate(&shown, move || trigger_migration::migrate_files(&dir)).await
+            if let Err(error) = migrate(&shown, move || {
+                trigger_migration::migrate_global_files(&dir)
+            })
+            .await
             {
                 tracing::warn!(place = shown, %error, "could not convert triggers");
             }
@@ -157,9 +166,21 @@ mod tests {
         let old = "name: tidy\non: agent_idle\nsequence:\n  - inject: /simplify\n";
         std::fs::write(&file, old).unwrap();
 
-        let engine = crate::engine::Engine::new();
-        engine.migrate_all_triggers(Some(tmp.path())).await;
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".pu")).unwrap();
+        let manifest = pu_core::paths::manifest_path(&project);
+        std::fs::write(&manifest, "not json").unwrap();
+        let registry = tmp.path().join("projects.json");
+        let known = serde_json::json!({"registered": [project], "removed": []});
+        std::fs::write(&registry, known.to_string()).unwrap();
 
+        // An agent of the project may be part way through it.
+        let engine = crate::engine::Engine::with_project_registry(registry).unwrap();
+        engine.migrate_all_triggers(Some(tmp.path())).await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+
+        std::fs::remove_file(&manifest).unwrap();
+        engine.migrate_all_triggers(Some(tmp.path())).await;
         let new = std::fs::read_to_string(&file).unwrap();
         assert!(new.contains("on: turn_finished"), "{new}");
         assert!(new.contains("/simplify"), "{new}");

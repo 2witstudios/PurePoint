@@ -12,7 +12,7 @@ commitChecks:
   beforePush: [{ run: "cargo clippy", timeout: 10m }]
 ```
 
-Checks run in order and stop at the first failure. A check passes when it exits with 0. It may take 5 minutes unless it sets a `timeout` (`90s`, `10m`, `1h`). One that runs out of time counts as failed, everything it started is stopped, and you see its output so far.
+Checks run in order and stop at the first failure. A check passes when it exits with 0. It may take 5 minutes unless it sets a `timeout` (`90s`, `10m`, `1h`). One that runs out of time counts as failed, everything it started is stopped, and you see its output so far. Anything a check leaves running when it ends is stopped too. Only the last 64 KB of its output is kept.
 
 PurePoint reads the file in the project's own checkout, not a worktree's copy.
 
@@ -25,6 +25,8 @@ pu gate list
 pu gate on before-commit "cargo fmt --check"
 pu gate off before-commit "cargo fmt --check"
 ```
+
+One exception: a check PurePoint was already enforcing before an update stays on. See [From older versions](#from-older-versions).
 
 The switch is for that exact command. If the command changes, it is off again until you turn it on.
 
@@ -60,4 +62,6 @@ Checks run in the worktree, with your login environment.
 
 ## From older versions
 
-`pre_commit` and `pre_push` files in `.pu/triggers/` become commit checks, turned off, when the daemon starts, and the files are deleted. Retries are dropped. A file that can't become checks stays where it is: one that sends a message, expects an exit code other than 0, or has a mistake in it. So does any in `~/.pu/triggers/`, because commit checks belong to a project. Those files are listed with the trigger presets as invalid, with the reason.
+`pre_commit` and `pre_push` files in `.pu/triggers/` become commit checks when the daemon starts, and the files are deleted. A check is turned on if this machine was already enforcing it: the project was open in PurePoint here, with PurePoint's own hook in the repository's default hooks folder. Everywhere else it starts off: in a new clone, for a file that comes back later through Git, or where that hook was never installed. If the checks ran from your own hook or a custom hooks folder, turn them on with `pu gate on`.
+
+Retries are dropped. A file that can't become checks stays where it is: one that sends a message, expects an exit code other than 0, or has a mistake in it. So does any in `~/.pu/triggers/`, because commit checks belong to a project; the daemon's log says so when it starts. Those files are listed with the trigger presets as invalid, with the reason.

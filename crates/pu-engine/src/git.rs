@@ -2,7 +2,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use pu_core::types::CommitHooks;
+use pu_core::types::{CommitCheckPhase, CommitHooks};
 
 #[cfg(windows)]
 pub(crate) use pu_core::process::HELPER_CREATION_FLAGS;
@@ -660,6 +660,59 @@ pub(crate) async fn remove_hooks(worktree: &Path, project_root: &Path) -> std::i
         }
     }
     Ok(())
+}
+
+/// The phases Git runs the project's gate for through hooks PurePoint wrote.
+/// A hook in a folder of the person's own doesn't count: it may have come
+/// with the repository.
+pub(crate) async fn enforced_phases(project_root: &Path) -> std::io::Result<Vec<CommitCheckPhase>> {
+    if !project_root.join(".git").try_exists()? {
+        return Ok(Vec::new());
+    }
+    let hooks = match hooks_folder(project_root, project_root).await? {
+        HooksFolder::Default(hooks) | HooksFolder::RelativeDefault(hooks) => hooks,
+        HooksFolder::Custom(_) => return Ok(Vec::new()),
+    };
+    let mut phases = Vec::new();
+    for (event, phase) in MANAGED_HOOKS
+        .into_iter()
+        .zip([CommitCheckPhase::BeforeCommit, CommitCheckPhase::BeforePush])
+    {
+        let path = hooks.join(event);
+        if owned_hook_at(&path, project_root, event).await.is_some() && runs(&path).await? {
+            phases.push(phase);
+        }
+    }
+    Ok(phases)
+}
+
+/// Whether the project's manifest is a file in its repository, so that a
+/// checkout can write it. Whatever the case of its name: some file systems
+/// don't tell them apart. So is one in a `.pu` that is itself a link in it.
+pub(crate) async fn manifest_is_tracked(project_root: &Path) -> std::io::Result<bool> {
+    // Outside Git, nothing is.
+    if !project_root
+        .ancestors()
+        .any(|folder| folder.join(".git").exists())
+    {
+        return Ok(false);
+    }
+    let tracked = run_git(&["ls-files", "-z", "--", ":(icase).pu"], project_root).await?;
+    Ok(tracked.split('\0').any(|path| {
+        let path = path.to_ascii_lowercase();
+        path == ".pu" || path == ".pu/manifest-v2.json"
+    }))
+}
+
+/// Git skips a hook that isn't executable.
+async fn runs(hook: &Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    return Ok(tokio::fs::metadata(hook).await?.permissions().mode() & 0o111 != 0);
+    #[cfg(not(unix))]
+    {
+        let _ = hook;
+        Ok(true)
+    }
 }
 
 /// Whether Git runs this project's commit checks.

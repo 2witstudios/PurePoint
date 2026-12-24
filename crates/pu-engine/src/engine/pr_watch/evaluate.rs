@@ -20,9 +20,6 @@ pub(crate) struct Occurrence {
     pub event: TriggerEvent,
     pub key: String,
     pub facts: String,
-    /// A plain comment (or a review that only comments): wakes made only of
-    /// these are counted towards the comment limit.
-    pub comment: bool,
     /// When a review or comment was made; none for the pull request's state.
     pub made: Option<DateTime<Utc>>,
 }
@@ -118,7 +115,10 @@ pub(crate) fn evaluate(
     let pr = pr_line(reading);
 
     if previous.is_some() {
-        let others = |author: &Author| !author.login.eq_ignore_ascii_case(&reading.viewer);
+        // Anyone can review or comment on a public pull request: only those
+        // who could change the repository, and bots, may wake a chat.
+        let others =
+            |author: &Author| author.wakes && !author.login.eq_ignore_ascii_case(&reading.viewer);
         for review in &reading.reviews {
             if others(&review.author) && prev.is_new(&review.id, review.at) {
                 out.push(review_occurrence(&pr, review));
@@ -142,7 +142,6 @@ pub(crate) fn evaluate(
                 event: TriggerEvent::Closed,
                 key: closed_key(reading),
                 facts: format!("{pr} was {what}."),
-                comment: false,
                 made: None,
             });
         }
@@ -162,7 +161,6 @@ pub(crate) fn evaluate(
                     ),
                     check.url.as_deref(),
                 ),
-                comment: false,
                 made: None,
             });
         }
@@ -209,7 +207,6 @@ fn conflict(reading: &PrReading, pr: &str, since: Option<DateTime<Utc>>) -> Occu
             "{pr} has a merge conflict with its base branch at {}.",
             short_sha(&reading.head_sha)
         ),
-        comment: false,
         made: None,
     }
 }
@@ -241,7 +238,6 @@ fn checks_passed(reading: &PrReading) -> Occurrence {
             pr_line(reading),
             short_sha(&reading.head_sha)
         ),
-        comment: false,
         made: None,
     }
 }
@@ -321,7 +317,7 @@ fn body(out: &mut String, author: &Author, text: &str) {
     } else {
         let _ = write!(
             out,
-            "Not quoted: {} has no write access. Open the link to read it.",
+            "Not quoted: {} is not a trusted author.",
             untrusted::login(&author.login)
         );
     }
@@ -336,23 +332,23 @@ fn review_occurrence(pr: &str, review: &Review) -> Occurrence {
     };
     let mut facts = with_link(format!("{who} {did} {pr}."), Some(&review.url));
     body(&mut facts, &review.author, &review.body);
-    for comment in review.comments.iter().take(INLINE_LISTED) {
+    let comments: Vec<&Comment> = review.comments.iter().filter(|c| c.author.wakes).collect();
+    for comment in comments.iter().take(INLINE_LISTED) {
         facts.push('\n');
         facts.push_str(&with_link(inline_heading(comment), Some(&comment.url)));
         body(&mut facts, &comment.author, &comment.body);
     }
-    if review.comments.len() > INLINE_LISTED {
+    if comments.len() > INLINE_LISTED {
         let _ = write!(
             facts,
             "\nAnd {} more comments.",
-            review.comments.len() - INLINE_LISTED
+            comments.len() - INLINE_LISTED
         );
     }
     Occurrence {
         event: TriggerEvent::Review,
         key: format!("review:{}", review.id),
         facts,
-        comment: review.verdict == ReviewVerdict::Commented,
         made: Some(review.at),
     }
 }
@@ -372,7 +368,6 @@ fn comment_occurrence(pr: &str, comment: &Comment) -> Occurrence {
         event: TriggerEvent::Review,
         key: format!("review:{}", comment.id),
         facts,
-        comment: true,
         made: Some(comment.at),
     }
 }

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::PrReading;
 use super::evaluate::{self, Occurrence, WatchState, evaluate};
 use super::gh::{GhError, PrRef};
-use super::policy::{CommentStreak, NextRead, Pause, READ_INTERVAL, ReadHealth};
+use super::policy::{NextRead, Pause, READ_INTERVAL, ReadHealth, WakeStreak};
 
 /// A chat linked to a pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +49,8 @@ pub(crate) trait Host: Send + Sync {
         agent_id: &str,
         occurrences: Vec<Occurrence>,
     ) -> impl Future<Output = bool> + Send;
+    /// The ID of the person's last message in a chat, if it is known.
+    fn last_message(&self, agent_id: &str) -> impl Future<Output = Option<String>> + Send;
     /// Pause a chat's pull request triggers.
     fn pause(&self, agent_id: &str, pause: Pause) -> impl Future<Output = ()> + Send;
     fn load(&self, pr: &PrRef) -> Option<StoredWatch>;
@@ -73,7 +75,8 @@ pub(crate) struct StoredWatch {
     /// those made before, while it was away (C3.5).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     joined: BTreeMap<String, DateTime<Utc>>,
-    streaks: BTreeMap<String, CommentStreak>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    wakes: BTreeMap<String, WakeStreak>,
 }
 
 impl StoredWatch {
@@ -106,7 +109,7 @@ impl StoredWatch {
         self.delivered_to
             .retain(|id, _| !chats.contains(&id.as_str()));
         self.joined.retain(|id, _| !chats.contains(&id.as_str()));
-        self.streaks.retain(|id, _| !chats.contains(&id.as_str()));
+        self.wakes.retain(|id, _| !chats.contains(&id.as_str()));
         (self.delivered_to.len(), self.joined.len()) != before
     }
 
@@ -287,8 +290,12 @@ async fn deliver(
             handed = true;
         }
         delivered_to.insert(id.clone(), chat.follows.clone());
-        let limit = stored.streaks.entry(id.clone()).or_default().record(&wake);
-        if let Some(pause) = limit {
+        // What it has no trigger for wakes nobody.
+        if !wake.iter().any(|had| chat.follows.contains(&had.event)) {
+            continue;
+        }
+        let message = host.last_message(id).await;
+        if let Some(pause) = stored.wakes.entry(id.clone()).or_default().record(message) {
             host.pause(id, pause).await;
         }
     }
@@ -298,7 +305,7 @@ async fn deliver(
         .joined
         .retain(|id, _| !stored.delivered_to.contains_key(id));
     stored
-        .streaks
+        .wakes
         .retain(|id, _| stored.delivered_to.contains_key(id));
     host.save(pr, stored);
     // A chat was handed something: written now, not at the end of the round,

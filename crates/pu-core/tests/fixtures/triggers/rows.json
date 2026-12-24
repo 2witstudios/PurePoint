@@ -613,7 +613,7 @@
   },
   {
     "trigger": {
-      "id": "tr-comment-limit",
+      "id": "tr-wake-limit",
       "spec": {
         "event": "review",
         "action": {
@@ -633,7 +633,7 @@
     },
     "now_ms": 1766500000000,
     "title": "Review or comment",
-    "status": "Paused: 10 comments in a row",
+    "status": "Paused: 10 pull request updates in a row",
     "paused": true
   },
   {
@@ -684,6 +684,31 @@
     "now_ms": 1766500000000,
     "title": "Review or comment",
     "status": "Paused: gh is missing or signed out",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-manifest-tracked",
+      "spec": {
+        "event": "review",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "paused": {
+        "reason": "manifest_tracked",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Review or comment",
+    "status": "Paused: .pu/manifest-v2.json is in Git",
     "paused": true
   }
 ]

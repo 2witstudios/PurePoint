@@ -161,6 +161,134 @@ async fn given_hooks_from_before_should_remove_them_at_daemon_start_when_no_chec
     assert!(!project.root.join(".git/hooks/pre-push").exists());
 }
 
+impl Project {
+    /// The project as a daemon from before left it: known to this machine,
+    /// its switches never written.
+    async fn from_before() -> Self {
+        let project = Self::new("").await;
+        std::fs::remove_file(project.switches()).unwrap();
+        project
+    }
+
+    fn switches(&self) -> PathBuf {
+        self.root.with_file_name(SWITCHES_FILE)
+    }
+
+    fn hook(&self) -> PathBuf {
+        self.root.join(".git/hooks/pre-commit")
+    }
+
+    async fn start(&self) {
+        self.engine.migrate_hook_triggers(&self.name(), false).await;
+        self.engine.sync_project_hooks(&self.name()).await;
+    }
+}
+
+#[tokio::test]
+async fn given_old_checks_git_was_running_should_keep_enforcing_them() {
+    let project = Project::from_before().await;
+    let old = project.old_trigger();
+    crate::git::install_hooks(&project.root, &project.root)
+        .await
+        .unwrap();
+    // A worktree made before they are moved leaves the hooks.
+    project
+        .engine
+        .sync_hooks(&project.root, &project.root)
+        .await;
+    assert!(project.hook().exists());
+
+    project.start().await;
+
+    assert!(!old.exists() && project.hook().exists());
+    let checks = project.get().await;
+    assert_eq!(checks.hooks, CommitHooks::Installed);
+    assert!(checks.checks[0].enabled);
+    assert!(!project.gate(&project.root).await.0);
+
+    // Turned off, then back through git: it stays off.
+    project.set("exit 7", false).await;
+    let old = project.old_trigger();
+    project.start().await;
+    assert!(!old.exists() && !project.hook().exists());
+    assert!(!project.get().await.checks[0].enabled);
+}
+
+#[tokio::test]
+async fn given_old_checks_git_never_ran_should_leave_them_off() {
+    // No hook, a person's own hook, a folder of their own, one Git skips.
+    for case in ["none", "own", "folder", "skipped"] {
+        #[cfg(windows)]
+        if case == "skipped" {
+            continue;
+        }
+        let project = Project::from_before().await;
+        project.old_trigger();
+        let root = &project.root;
+        match case {
+            "none" => {}
+            "own" => std::fs::write(project.hook(), "#!/bin/sh\nexit 0\n").unwrap(),
+            _ => drop(crate::git::install_hooks(root, root).await.unwrap()),
+        }
+        match case {
+            "folder" => git(root, &["config", "core.hooksPath", ".husky"]),
+            #[cfg(unix)]
+            "skipped" => {
+                use std::os::unix::fs::PermissionsExt;
+                let plain = std::fs::Permissions::from_mode(0o644);
+                std::fs::set_permissions(project.hook(), plain).unwrap();
+            }
+            _ => {}
+        }
+        project.start().await;
+        assert!(!project.get().await.checks[0].enabled, "{case}");
+    }
+}
+
+/// The folder has a hook, as a copy of another machine's would.
+#[tokio::test]
+async fn given_a_project_only_now_added_should_leave_its_old_checks_off() {
+    let project = Project::from_before().await;
+    project.old_trigger();
+    crate::git::install_hooks(&project.root, &project.root)
+        .await
+        .unwrap();
+    let registry = project.root.with_file_name("other").join("projects.json");
+    std::fs::create_dir(registry.parent().unwrap()).unwrap();
+    let project = Project {
+        engine: Arc::new(Engine::with_project_registry(registry).unwrap()),
+        ..project
+    };
+    project.open().await;
+    assert!(!project.get().await.checks[0].enabled);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_commit_before_the_daemon_has_moved_its_checks_should_still_refuse_it() {
+    let project = Project::from_before().await;
+    project.old_trigger();
+    crate::git::install_hooks(&project.root, &project.root)
+        .await
+        .unwrap();
+    let index = project.root.join(".git/index");
+    let digest = pu_core::git_hook::capture_index(&index, io::sink()).unwrap();
+    let root = project.name();
+    let git_dir = project.root.join(".git").to_string_lossy().into_owned();
+    let input = GitHookInput::PreCommit {
+        index_path: index.to_string_lossy().into_owned(),
+        index_digest: digest,
+    };
+    let answer = project
+        .engine
+        .handle_evaluate_hook_gate(&root, &root, &git_dir, input)
+        .await;
+    let Response::GateResult { passed, output } = answer else {
+        panic!("{answer:?}");
+    };
+    assert!(!passed && output.contains("`exit 7` exited 7"), "{output}");
+}
+
 #[tokio::test]
 async fn given_a_custom_hooks_folder_should_say_so_and_leave_it_alone() {
     let project = Project::new("commitChecks:\n  beforeCommit: [make]\n").await;

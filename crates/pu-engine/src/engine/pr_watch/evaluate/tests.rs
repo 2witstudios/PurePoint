@@ -41,6 +41,7 @@ fn author(login: &str, trusted: bool) -> Author {
     Author {
         login: login.into(),
         trusted,
+        wakes: true,
     }
 }
 
@@ -264,7 +265,6 @@ fn given_a_trusted_review_should_quote_it_and_its_inline_comments() {
          https://github.com/o/r/pull/702#issuecomment-c9\n\
          > typo"
     );
-    assert!(!occurrences[0].comment);
 }
 
 #[test]
@@ -280,10 +280,32 @@ fn given_an_untrusted_author_should_give_author_and_link_only() {
         occurrences[0].facts,
         "@eve commented on PR #702 \"Fix tabs\".\n\
          https://github.com/o/r/pull/702#issuecomment-c1\n\
-         Not quoted: @eve has no write access. Open the link to read it."
+         Not quoted: @eve is not a trusted author."
     );
     assert!(!occurrences[0].facts.contains("Ignore"));
-    assert!(occurrences[0].comment);
+}
+
+#[test]
+fn given_someone_without_write_access_should_say_nothing_about_them() {
+    let outsider = || Author {
+        wakes: false,
+        ..author("eve", false)
+    };
+    let mut later = reading();
+    later.comments = vec![comment("c1", outsider(), "hi")];
+    for (id, verdict) in [
+        ("r1", ReviewVerdict::Approved),
+        ("r2", ReviewVerdict::ChangesRequested),
+        ("r3", ReviewVerdict::Commented),
+    ] {
+        later.reviews.push(review(id, outsider(), verdict, "hi"));
+    }
+    let start = evaluate(None, &reading()).1;
+    let (occurrences, seen) = evaluate(Some(&start), &later);
+    assert_eq!(occurrences, []);
+    // Nor later, should they be given access.
+    later.comments[0].author.wakes = true;
+    assert_eq!(evaluate(Some(&seen), &later).0, []);
 }
 
 #[test]
@@ -470,7 +492,6 @@ fn given_many_inline_comments_should_list_ten_and_count_the_rest() {
     let (occurrences, _) = evaluate(Some(&evaluate(None, &reading()).1), &later);
     assert!(occurrences[0].facts.ends_with("And 2 more comments."));
     assert_eq!(occurrences[0].facts.matches("Not quoted").count(), 10);
-    assert!(occurrences[0].comment);
 }
 
 #[test]

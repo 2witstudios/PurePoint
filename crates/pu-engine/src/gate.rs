@@ -2,19 +2,20 @@
 //! checks Git waits for in a hook.
 
 use std::ffi::OsStr;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pu_core::git_hook::{self, GitHookInput};
 use pu_core::types::CommitCheck;
 
+mod output;
 mod running;
 pub use running::RunningChecks;
 
 /// How much of a check's output is kept: the end, where commands say what
 /// went wrong.
-const OUTPUT_KEPT: u64 = 64 * 1024;
+const OUTPUT_KEPT: usize = 64 * 1024;
 
 /// How a check ended.
 #[derive(Debug)]
@@ -81,20 +82,6 @@ fn in_words(seconds: u64) -> String {
     } else {
         format!("{seconds}s")
     }
-}
-
-fn end_of(output: &mut std::fs::File) -> io::Result<String> {
-    let start = output.metadata()?.len().saturating_sub(OUTPUT_KEPT);
-    output.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    output.take(OUTPUT_KEPT).read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(if start == 0 {
-        text.into_owned()
-    } else {
-        let whole_lines = text.split_once('\n').map_or(&*text, |(_, rest)| rest);
-        format!("[earlier output left out]\n{whole_lines}")
-    })
 }
 
 /// How gate commands run: `sh -c` everywhere it exists. On Windows that is
@@ -385,7 +372,7 @@ mod tests {
         assert_eq!(lines.next(), Some("[earlier output left out]"));
         assert!(lines.next().unwrap().starts_with("line "));
         assert_eq!(lines.last(), Some("line 8999"));
-        assert!(run.output.len() as u64 <= OUTPUT_KEPT + 64);
+        assert!(run.output.len() <= OUTPUT_KEPT + 64);
     }
 
     #[tokio::test]
@@ -409,6 +396,33 @@ mod tests {
         assert!(dir.path().join("started").exists());
         tokio::time::sleep(Duration::from_millis(2500)).await;
         dir.path().join("outlived").exists()
+    }
+
+    #[tokio::test]
+    async fn given_a_check_that_ends_by_itself_should_kill_what_it_left_running() {
+        for exit in [0, 3] {
+            let dir = tempfile::tempdir().unwrap();
+            let command = format!("(sleep 2; touch outlived) & echo done; exit {exit}");
+            let run = run_check(&command, dir.path(), LONG, &env()).await.unwrap();
+            assert_eq!(run.exit_code, Some(exit));
+            assert_eq!(run.output.trim(), "done");
+            assert!(!run.stopped);
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            assert!(!dir.path().join("outlived").exists());
+        }
+    }
+
+    /// Far more than is kept, and its end comes right before the exit.
+    #[tokio::test]
+    async fn given_endless_output_should_hold_only_its_end() {
+        let run = run(
+            "head -c 50000000 /dev/zero | tr '\\0' '\\n'; echo last",
+            LONG,
+        )
+        .await;
+        assert_eq!(run.exit_code, Some(0));
+        assert!(run.output.len() <= OUTPUT_KEPT + 64);
+        assert!(run.output.ends_with("last\n"));
     }
 
     #[cfg(unix)]

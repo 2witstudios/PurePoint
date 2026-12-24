@@ -31,6 +31,13 @@ impl Engine {
         Ok(tokio::task::spawn_blocking(move || commit_checks::list(&root, &switches)).await??)
     }
 
+    async fn is_migrated(&self, project_root: &Path) -> CheckResult<bool> {
+        let switches = self.commit_check_switches()?;
+        let root = project_root.to_owned();
+        let read = move || commit_checks::is_migrated(&root, &switches);
+        Ok(tokio::task::spawn_blocking(read).await??)
+    }
+
     pub(super) async fn handle_commit_checks_get(&self, project_root: &str) -> Response {
         let root = Path::new(project_root);
         match self.commit_checks(root).await {
@@ -97,7 +104,12 @@ impl Engine {
             Ok(checks) if checks.iter().any(|check| check.enabled) => {
                 crate::git::install_hooks(worktree, root).await.map(drop)
             }
-            Ok(_) => crate::git::remove_hooks(worktree, root).await,
+            Ok(_) => match self.is_migrated(root).await {
+                Ok(true) => crate::git::remove_hooks(worktree, root).await,
+                // They say which of its old Git triggers were at work.
+                Ok(false) => Ok(()),
+                Err(error) => Err(io::Error::other(error)),
+            },
             Err(error) => Err(io::Error::other(error)),
         };
         if let Err(error) = synced {
@@ -180,6 +192,11 @@ impl Engine {
         {
             return Ok(None);
         }
+        // The daemon has only just started: the checks this hook stands for
+        // may not have been moved yet.
+        if !self.is_migrated(&root).await? && self.is_registered(project).await {
+            self.migrate_hook_triggers(project, false).await;
+        }
         let phase = match &input {
             GitHookInput::PreCommit { .. } => CommitCheckPhase::BeforeCommit,
             GitHookInput::PrePush { .. } => CommitCheckPhase::BeforePush,
@@ -225,23 +242,48 @@ impl Engine {
     }
 
     /// Move the project's old `pre_commit` and `pre_push` trigger files into
-    /// its commit checks.
-    pub(super) async fn migrate_hook_triggers(&self, project_root: &str) {
-        let root = PathBuf::from(project_root);
-        match tokio::task::spawn_blocking(move || commit_checks::migrate_triggers(&root)).await {
-            Ok(Ok(migration)) => {
-                for file in migration.converted {
-                    tracing::info!(file = %file.display(), "moved a Git trigger to commit checks, turned off");
-                }
-                for (file, reason) in migration.left {
-                    tracing::warn!(file = %file.display(), reason, "could not move a Git trigger to commit checks");
-                }
-            }
-            Ok(Err(error)) => {
+    /// its commit checks: on where Git was running them on this machine, but
+    /// not in a project only now being `added` to it.
+    pub(super) async fn migrate_hook_triggers(&self, project_root: &str, added: bool) {
+        // One pass at a time, so none finds a file another is deleting.
+        static MOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _moving = MOVING.lock().await;
+        let migration = match self.move_hook_triggers(project_root, added).await {
+            Ok(migration) => migration,
+            Err(error) => {
                 tracing::warn!(project_root, %error, "could not move Git triggers to commit checks");
+                return;
             }
-            Err(_) => {}
+        };
+        for file in migration.converted {
+            tracing::info!(file = %file.display(), "moved a Git trigger to commit checks");
         }
+        if migration.turned_on > 0 {
+            tracing::info!(
+                project_root,
+                checks = migration.turned_on,
+                "commit checks that Git was running here stay on"
+            );
+        }
+        for (file, reason) in migration.left {
+            tracing::warn!(file = %file.display(), reason, "could not move a Git trigger to commit checks");
+        }
+    }
+
+    async fn move_hook_triggers(
+        &self,
+        project_root: &str,
+        added: bool,
+    ) -> CheckResult<commit_checks::Migration> {
+        let switches = self.commit_check_switches()?;
+        let root = PathBuf::from(project_root);
+        let enforced = if added || self.is_migrated(&root).await? {
+            Vec::new()
+        } else {
+            crate::git::enforced_phases(&root).await?
+        };
+        let migrate = move || commit_checks::migrate_triggers(&root, &switches, &enforced);
+        Ok(tokio::task::spawn_blocking(migrate).await??)
     }
 }
 

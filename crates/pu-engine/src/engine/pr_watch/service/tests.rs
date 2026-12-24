@@ -111,7 +111,7 @@ impl Runner for FakeGh {
 
 fn pull(state: &str, lint: &str) -> Value {
     json!({"data": {"viewer": {"login": "me"}, "repository": {
-        "collaborators": {"edges": []},
+        "collaborators": {"pageInfo": {"hasNextPage": false}, "edges": []},
         "pullRequest": {
             "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix it",
             "state": state, "mergeable": "MERGEABLE", "headRefOid": "abc1234",

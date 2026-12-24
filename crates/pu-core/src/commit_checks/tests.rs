@@ -40,6 +40,15 @@ impl Project {
         set(self.root(), &self.switches(), phase, command, on)
     }
 
+    /// Move the old triggers on a machine where Git ran `enforced`'s checks.
+    fn migrate(&self, enforced: &[CommitCheckPhase]) -> Migration {
+        migrate_triggers(self.root(), &self.switches(), enforced).unwrap()
+    }
+
+    fn on(&self) -> Vec<bool> {
+        self.list().iter().map(|check| check.enabled).collect()
+    }
+
     fn trigger(&self, name: &str, content: &str) -> PathBuf {
         let path = paths::triggers_dir(self.root()).join(format!("{name}.yaml"));
         std::fs::write(&path, content).unwrap();
@@ -211,7 +220,7 @@ fn given_old_hook_triggers_should_become_checks_turned_off_and_be_deleted() {
         "name: idle\non: agent_idle\nsequence:\n  - inject: hi\n",
     );
 
-    let migration = migrate_triggers(project.root()).unwrap();
+    let migration = project.migrate(&[]);
 
     assert_eq!(migration.converted, old);
     assert!(migration.left.is_empty());
@@ -229,12 +238,7 @@ fn given_old_hook_triggers_should_become_checks_turned_off_and_be_deleted() {
     assert!(migrated.starts_with(config), "{migrated}");
 
     // Nothing is left to do the next time.
-    assert!(
-        migrate_triggers(project.root())
-            .unwrap()
-            .converted
-            .is_empty()
-    );
+    assert!(project.migrate(&[]).converted.is_empty());
     assert_eq!(project.config(), migrated);
 }
 
@@ -254,7 +258,7 @@ fn given_checks_already_in_the_config_should_add_the_others_and_keep_every_line(
         project.trigger("format", FORMAT);
         project.trigger("push", PUSH);
 
-        let migration = migrate_triggers(project.root()).unwrap();
+        let migration = project.migrate(&[]);
 
         assert_eq!(migration.converted.len(), 2, "{config}: {migration:?}");
         let migrated = project.config();
@@ -284,7 +288,7 @@ fn given_checks_another_machine_already_moved_should_only_delete_the_files() {
     let config = "commitChecks:\n  beforePush: [{ run: make test, timeout: 1h }]\n";
     let project = Project::new(config);
     let old = project.trigger("push", PUSH);
-    migrate_triggers(project.root()).unwrap();
+    project.migrate(&[]);
     assert!(!old.exists());
     assert_eq!(project.config(), config);
 }
@@ -307,7 +311,7 @@ fn given_a_hook_trigger_that_cannot_be_a_check_should_leave_it_as_it_is() {
             &format!("name: x\non: pre_commit\nsequence: {steps}\n"),
         );
     }
-    let migration = migrate_triggers(project.root()).unwrap();
+    let migration = project.migrate(&[]);
     assert!(migration.converted.is_empty());
     assert_eq!(migration.left.len(), steps.len());
     assert!(migration.left.iter().all(|(path, _)| path.exists()));
@@ -319,9 +323,95 @@ fn given_a_config_that_cannot_be_added_to_should_leave_it_and_the_files() {
     for config in ["{ defaultAgent: claude }\n", "commitChecks: [\n", "- a\n"] {
         let project = Project::new(config);
         let old = project.trigger("push", PUSH);
-        let migration = migrate_triggers(project.root()).unwrap();
+        let migration = project.migrate(&[]);
         assert_eq!(migration.left.len(), 1, "{config}");
         assert!(old.exists());
         assert_eq!(project.config(), config);
     }
+}
+
+#[test]
+fn given_checks_git_was_running_should_turn_only_those_on() {
+    let project = Project::new("commitChecks:\n  beforeCommit: [make]\n");
+    project.trigger("format", FORMAT);
+    project.trigger("push", PUSH);
+    let migration = project.migrate(&[BeforeCommit]);
+    assert_eq!(migration.turned_on, 2);
+    // A check that was in the config already never ran here.
+    assert_eq!(project.on(), [true, true, false, false]);
+}
+
+#[test]
+fn given_a_file_that_comes_back_later_should_leave_its_checks_off() {
+    for first in [Some(FORMAT), None] {
+        let project = Project::new("");
+        if let Some(first) = first {
+            project.trigger("format", first);
+        }
+        project.migrate(&[BeforeCommit]);
+        for check in project.list() {
+            project.set(check.phase, &check.command, false).unwrap();
+        }
+        let old = project.trigger("format", FORMAT);
+        assert_eq!(project.migrate(&[BeforeCommit]).turned_on, 0);
+        assert!(!old.exists());
+        assert_eq!(project.on(), [false, false]);
+    }
+}
+
+/// Every point the daemon can be stopped at: after the switches, and after
+/// the config, with the old files still there.
+#[test]
+fn given_a_migration_cut_short_should_still_turn_its_checks_on() {
+    let project = Project::new("");
+    let old = project.trigger("format", FORMAT);
+    project.migrate(&[BeforeCommit]);
+    let (config, switches) = (project.config(), project.switches());
+    for (config, seen) in [("", true), (&config, true), (&config, false)] {
+        project.write(config);
+        project.trigger("format", FORMAT);
+        if !seen {
+            std::fs::remove_file(&switches).unwrap();
+        }
+        // The hooks may be gone by now, once the switches are written.
+        let enforced: &[_] = if seen { &[] } else { &[BeforeCommit] };
+        project.migrate(enforced);
+        assert_eq!(project.on(), [true, true]);
+        assert!(!old.exists());
+    }
+}
+
+#[test]
+fn given_a_config_that_cannot_be_added_to_should_turn_the_check_on_once_it_can() {
+    let project = Project::new("{ defaultAgent: claude }\n");
+    let old = project.trigger("push", PUSH);
+    assert_eq!(project.migrate(&[BeforePush]).left.len(), 1);
+    assert!(old.exists() && project.list().is_empty());
+    project.write("defaultAgent: claude\n");
+    project.migrate(&[]);
+    assert_eq!(project.on(), [true]);
+    assert!(!old.exists());
+}
+
+#[test]
+fn given_switches_that_cannot_be_read_should_leave_everything_as_it_is() {
+    let project = Project::new("");
+    let old = project.trigger("push", PUSH);
+    std::fs::write(project.switches(), "not json").unwrap();
+    assert!(migrate_triggers(project.root(), &project.switches(), &[BeforePush]).is_err());
+    assert!(old.exists());
+    assert_eq!(project.config(), "");
+}
+
+#[test]
+fn given_a_file_that_cannot_be_read_should_still_move_the_others() {
+    let project = Project::new("");
+    let bad = paths::triggers_dir(project.root()).join("bad.yaml");
+    std::fs::write(&bad, b"name: \xff\n").unwrap();
+    let old = project.trigger("push", PUSH);
+    let migration = project.migrate(&[]);
+    assert_eq!(migration.converted, [old]);
+    assert_eq!(migration.left.len(), 1);
+    assert_eq!(migration.left[0].0, bad);
+    assert!(bad.exists());
 }

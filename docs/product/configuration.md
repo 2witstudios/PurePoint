@@ -34,7 +34,7 @@ Config domains:
 
 ! [CFG-005] Machine-level launch args in `~/.pu/agent-settings.yaml` let the owner set a personal default (e.g. auto mode) for every project without making it the product default. Precedence: `pu spawn --no-auto` (bare) > project `launchArgs` when set > machine `launchArgs.<agent>` > none. They are read on each config resolution like CFG-002.
 
-! [CFG-006] Commit checks (`commitChecks` in `.pu/config.yaml`) travel with the project, but which are on is kept per machine in `~/.pu/commit-checks.json`, by project, phase and exact command. A command that arrives or changes with a pull is off until a person turns it on, so a repository can't run commands by itself. PurePoint reads the project checkout's file, never a worktree's copy. An invalid check can't be turned on; one that is on and becomes invalid refuses the commit or push.
+! [CFG-006] Commit checks (`commitChecks` in `.pu/config.yaml`) travel with the project, but which are on is kept per machine in `~/.pu/commit-checks.json`, by project, phase and exact command. A command that arrives or changes with a pull is off until a person turns it on, so a repository can't run commands by itself. The one exception is an update: a check converted from an old trigger file stays on where this machine was already enforcing it. PurePoint reads the project checkout's file, never a worktree's copy. An invalid check can't be turned on; one that is on and becomes invalid refuses the commit or push.
 
 ## Requirements and Interfaces
 

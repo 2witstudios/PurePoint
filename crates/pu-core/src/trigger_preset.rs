@@ -158,9 +158,7 @@ impl From<TriggerDraft> for Entry {
 
 fn parse(content: &str) -> Result<PresetFile, String> {
     serde_yaml_ng::from_str(content).map_err(|error| match commit_checks::old_event(content) {
-        Some(event) => format!(
-            "{event} is no longer a trigger: commit checks now live in each project's .pu/config.yaml"
-        ),
+        Some(event) => commit_checks::moved(event),
         None => error.to_string(),
     })
 }
@@ -428,14 +426,19 @@ triggers:
                 format!("name: {event}\non: {event}\nsequence:\n  - gate: {{ run: x }}\n");
             let path = global.join(format!("{event}.yaml"));
             std::fs::write(&path, &content).unwrap();
-            crate::commit_checks::migrate_triggers(tmp.path()).unwrap();
-            crate::trigger_migration::migrate_files(&global).unwrap();
+            let switches = tmp.path().join("switches.json");
+            crate::commit_checks::migrate_triggers(tmp.path(), &switches, &[]).unwrap();
+            let left = crate::trigger_migration::migrate_global_files(&global)
+                .unwrap()
+                .left;
 
             let preset = find(tmp.path(), event).unwrap();
             assert_eq!(preset.scope, "global");
             assert_eq!(preset.triggers, []);
+            let error = preset.error.unwrap();
+            assert!(left.contains(&(path.display().to_string(), error.clone())));
             assert_eq!(
-                preset.error.unwrap(),
+                error,
                 format!(
                     "{event} is no longer a trigger: commit checks now live in each project's .pu/config.yaml"
                 )

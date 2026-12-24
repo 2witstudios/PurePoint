@@ -112,7 +112,7 @@ async fn given_a_deleted_worktree_should_end_its_chats_checks() {
     let mut chat = Chat::new().await;
     for args in [
         &["init", "-q"][..],
-        &["add", "-A"],
+        &["add", "-A", "--", ".", ":!.pu"],
         &["commit", "-qm", "first", "--allow-empty"],
     ] {
         let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];

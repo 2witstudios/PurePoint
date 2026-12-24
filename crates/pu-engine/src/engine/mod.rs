@@ -2029,7 +2029,8 @@ impl Engine {
         {
             return Self::inventory_error("GIT_INIT_FAILED", error.to_string());
         }
-        if !self.is_registered(root).await {
+        let added = !self.is_registered(root).await;
+        if added {
             // What it brings along may still act by itself: opening it stops
             // the processes it names.
             if let Err(error) = self.make_inert(root).await {
@@ -2044,7 +2045,7 @@ impl Engine {
                 return error;
             }
             self.unshare_agent_settings(root).await;
-            self.migrate_hook_triggers(root).await;
+            self.migrate_hook_triggers(root, added).await;
             self.sync_project_skills(root);
         }
         response

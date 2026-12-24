@@ -340,6 +340,18 @@ pub(crate) fn stop_process_tree(pid: u32) {
     conpty::stop_process_tree(pid);
 }
 
+/// Stop what a process that has ended left running, given when it was
+/// created. Blocks.
+#[cfg(windows)]
+pub(crate) fn stop_descendants(pid: u32, created: u64) {
+    conpty::stop_descendants(pid, created);
+}
+
+#[cfg(windows)]
+pub(crate) fn process_creation_time(process: std::os::windows::io::RawHandle) -> Option<u64> {
+    conpty::creation_time(process as _)
+}
+
 /// The program and the rest of the command line for an agent started without
 /// a pseudoconsole, quoted as the PTY host quotes it (`.cmd` shims included).
 #[cfg(windows)]

@@ -326,6 +326,12 @@ pub(super) fn stop_process_tree(pid: u32) {
     sweep(tree, None);
 }
 
+/// Stop the descendants of a process that has ended: they still name its ID
+/// as their parent's.
+pub(super) fn stop_descendants(pid: u32, created: u64) {
+    sweep(descendants(pid, Some(created)), None);
+}
+
 fn coord(cols: u16, rows: u16) -> COORD {
     COORD {
         X: cols.min(i16::MAX as u16) as i16,

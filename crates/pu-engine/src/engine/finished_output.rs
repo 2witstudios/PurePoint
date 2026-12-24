@@ -186,8 +186,18 @@ async fn settle(buffer: &Arc<OutputBuffer>) {
 fn write(path: &Path, output: &FinishedOutput) -> std::io::Result<()> {
     let dir = path.parent().expect("a file in a folder");
     pu_core::private_fs::create_private_dir(dir)?;
+    keep_out_of_git(dir)?;
     let bytes = serde_json::to_vec(output).map_err(std::io::Error::other)?;
     pu_core::private_fs::write_private_file(path, &bytes)
+}
+
+/// It may hold secrets: Git ignores the folder, whatever the project ignores.
+fn keep_out_of_git(dir: &Path) -> std::io::Result<()> {
+    let ignore = dir.join(".gitignore");
+    if std::fs::read(&ignore).is_ok_and(|content| content == b"*\n") {
+        return Ok(());
+    }
+    pu_core::private_fs::write_file(&ignore, b"*\n")
 }
 
 /// Whether the manifest holds `agent_id`'s lifetime with `pid`, as an agent
@@ -217,6 +227,29 @@ mod tests {
         assert!(kept.len() <= MOST, "{}", kept.len());
         assert!(kept.starts_with(&format!("{CUT}\n{line}")));
         assert!(kept.ends_with("the result: 0"));
+    }
+
+    #[test]
+    fn given_kept_output_should_stay_out_of_git() {
+        let project = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let mut git = crate::test_isolation::git();
+            let output = git.args(args).current_dir(project.path()).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        let output = FinishedOutput {
+            pid: 1,
+            started_at: chrono::Utc::now(),
+            generation: 0,
+            text: "secret".into(),
+        };
+        let path = Engine::finished_output_path(project.path(), "ag-1");
+        write(&path, &output).unwrap();
+        assert!(path.exists());
+        git(&["add", "--all"]);
+        assert_eq!(git(&["ls-files"]), "");
     }
 
     #[test]
