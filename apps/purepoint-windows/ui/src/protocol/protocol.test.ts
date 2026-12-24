@@ -40,7 +40,7 @@ const wrongTag: WorkspaceCommand = { type: 'snapshot' };
 
 describe('generated protocol types', () => {
   it('match the pu-core protocol version', () => {
-    expect(PROTOCOL_VERSION).toBe(25);
+    expect(PROTOCOL_VERSION).toBe(26);
   });
 
   it('carry samples for every direction', () => {
