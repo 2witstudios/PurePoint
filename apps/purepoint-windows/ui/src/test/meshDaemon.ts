@@ -71,6 +71,7 @@ export interface WireAdmin {
   readonly founding: boolean;
   readonly added_by?: string;
   readonly rival_name?: string;
+  readonly removed_there?: boolean;
 }
 
 export const MEMBERS = [

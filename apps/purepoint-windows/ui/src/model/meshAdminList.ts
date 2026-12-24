@@ -13,6 +13,8 @@ export interface MeshAdminEntry {
    * there: this machine's roster may not have it. Null for an admin in force here.
    */
   readonly rivalName: string | null;
+  /** The other side of that conflict removed it from the mesh; it may still be an admin here. */
+  readonly removedThere: boolean;
 }
 
 /** A wire list of admins; an entry that can't be read is skipped. */
@@ -20,7 +22,10 @@ export function adminsFrom(value: unknown): MeshAdminEntry[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry: unknown) => {
     if (typeof entry !== 'object' || entry === null) return [];
-    const { member_id, founding, added_by, rival_name } = entry as Record<string, unknown>;
+    const { member_id, founding, added_by, rival_name, removed_there } = entry as Record<
+      string,
+      unknown
+    >;
     if (typeof member_id !== 'string') return [];
     return [
       {
@@ -28,6 +33,7 @@ export function adminsFrom(value: unknown): MeshAdminEntry[] {
         founding: founding === true,
         addedBy: typeof added_by === 'string' ? added_by : null,
         rivalName: typeof rival_name === 'string' ? rival_name : null,
+        removedThere: removed_there === true,
       },
     ];
   });

@@ -1350,6 +1350,10 @@
   border: none;
 }
 
+.machines-staying small.machines-staying-warning {
+  color: var(--settings-warning);
+}
+
 .machines-staying legend {
   padding: 0;
   font-weight: 600;

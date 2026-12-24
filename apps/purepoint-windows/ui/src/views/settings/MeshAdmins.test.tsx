@@ -875,6 +875,48 @@ describe('the recovery key and who stays an admin', () => {
       expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-studio', 'm-far'], drop: [] });
     });
 
+    const REMOVED = { ...rival(founding('m-attic'), 'attic'), removed_there: true };
+    const LEAVES = "attic was removed on the other side. If you don't keep it, it leaves the mesh.";
+
+    it('given the other side removed one, should not keep it unless the person says so', async () => {
+      const mesh = daemon({ admins: [founding('m-attic')], status: conflict(REMOVED) });
+      fireEvent.click(button(await screen.findByTestId('machines-conflict'), /recovery key/));
+      const dialog = screen.getByRole('dialog');
+      expect(within(stays(dialog)).getAllByRole('checkbox', { name: /^attic/ })).toHaveLength(1);
+      expect(within(stays(dialog)).getByRole('checkbox', { name: /^attic/ })).not.toBeChecked();
+      expect(within(dialog).getByText(LEAVES)).toBeVisible();
+      enter(dialog);
+      fireEvent.click(button(dialog, 'Settle'));
+      await gone();
+      expect(mesh.sent().at(-1)).toMatchObject({ keep: [], drop: ['m-attic'] });
+    });
+
+    it('given only the refusal says it was removed, should untick it, and then leave the choice alone', async () => {
+      const again = refused('CONFIRM_ADMINS', { admins: [REMOVED] });
+      const mesh = daemon(
+        { admins: [founding('m-attic')], status: conflict() },
+        { mesh_recover: [again, again, DONE] },
+      );
+      fireEvent.click(button(await screen.findByTestId('machines-conflict'), /recovery key/));
+      const dialog = screen.getByRole('dialog');
+      const attic = () => within(stays(dialog)).getByRole('checkbox', { name: /^attic/ });
+      expect(attic()).toBeChecked();
+      enter(dialog);
+      fireEvent.click(button(dialog, 'Settle'));
+      expect(await within(dialog).findByText(LEAVES)).toBeVisible();
+      expect(attic()).not.toBeChecked();
+      fireEvent.click(attic());
+      fireEvent.click(button(dialog, 'Settle'));
+      await within(dialog).findByRole('alert');
+      await waitFor(() => {
+        expect(button(dialog, 'Settle')).toBeEnabled();
+      });
+      expect(attic()).toBeChecked();
+      fireEvent.click(button(dialog, 'Settle'));
+      await gone();
+      expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-attic'], drop: [] });
+    });
+
     it('given an admin to remove with the key, should ask about them too', async () => {
       const mesh = daemon(
         { admins: [founding('m-studio')], status: conflict(FAR) },

@@ -8,6 +8,8 @@ import {
   type AdminChoice,
   type KeepAndDrop,
   type RecoveryRefusal,
+  choiceText,
+  droppedUnasked,
   keepAndDrop,
 } from '../../model/meshAdmins.ts';
 import {
@@ -127,7 +129,9 @@ export function RecoveryKeyDialog({
 }) {
   const [key, setKey] = useState('');
   const [admins, setAdmins] = useState(listed);
-  const [dropped, setDropped] = useState<ReadonlySet<string>>(new Set());
+  const [dropped, setDropped] = useState<ReadonlySet<string>>(
+    () => new Set(droppedUnasked(listed)),
+  );
   const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -143,6 +147,7 @@ export function RecoveryKeyDialog({
       if (now === undefined) return;
       const before = new Set(admins.map(({ id }) => id));
       setAdded(new Set(now.map(({ id }) => id).filter((id) => !before.has(id))));
+      setDropped(new Set([...dropped, ...droppedUnasked(now, admins)]));
       setAdmins(now);
     });
   };
@@ -226,31 +231,28 @@ function StayingAdmins({
           <small>{PAGE_WORDS.keepHere}</small>
         </span>
       </label>
-      {admins.map(({ id, name, how, unknownHere }) => (
-        <label key={id}>
-          <input
-            type="checkbox"
-            checked={!dropped.has(id)}
-            disabled={busy}
-            onChange={(event) => {
-              const next = new Set(dropped);
-              if (event.target.checked) next.delete(id);
-              else next.add(id);
-              onChange(next);
-            }}
-          />
-          <span>
-            {name}
-            <small>
-              {[
-                how,
-                ...(unknownHere ? [pageWords(PAGE_WORDS.keepOther)] : []),
-                ...(added.has(id) ? [PAGE_WORDS.keepNew] : []),
-              ].join(' · ')}
-            </small>
-          </span>
-        </label>
-      ))}
+      {admins
+        .map((admin) => ({ ...admin, ...choiceText(admin, added.has(admin.id)) }))
+        .map(({ id, name, note, warning }) => (
+          <label key={id}>
+            <input
+              type="checkbox"
+              checked={!dropped.has(id)}
+              disabled={busy}
+              onChange={(event) => {
+                const next = new Set(dropped);
+                if (event.target.checked) next.delete(id);
+                else next.add(id);
+                onChange(next);
+              }}
+            />
+            <span>
+              {name}
+              {note !== '' && <small>{note}</small>}
+              {warning !== null && <small className="machines-staying-warning">{warning}</small>}
+            </span>
+          </label>
+        ))}
     </fieldset>
   );
 }

@@ -4,7 +4,10 @@
 import { describe, expect, it } from 'vitest';
 import fixtureText from '../../../../../docs/reference/fixtures/machines-page/page.json?raw';
 import type { Request } from '../protocol';
+import { type WireAdmin, rosterReply } from '../test/meshDaemon.ts';
+import { adminChoices, adminsForKey, choiceText, droppedUnasked } from './meshAdmins.ts';
 import type { MeshComputerRow } from './meshDeviceCatalog.ts';
+import { meshRosterFrom } from './meshMachines.ts';
 import { MESH_PRESETS, type MeshPolicyGrant, type MeshPreset } from './meshGrants.ts';
 import {
   PAGE_WORDS,
@@ -17,6 +20,7 @@ import {
   machineLine,
   machineStatus,
   reachableAddresses,
+  pageWords,
   setAccessRequests,
 } from './machinesPage.ts';
 
@@ -55,6 +59,13 @@ const fixture = JSON.parse(fixtureText) as {
   versions: { version: string | null; mine: string; older: boolean }[];
   networks: { address: string; network: string }[];
   joinCodes: { pasted: string; code: string }[];
+  stays: {
+    name: string;
+    members: Record<string, string>;
+    admins: WireAdmin[];
+    rivals: WireAdmin[];
+    expect: { id: string; name: string; ticked: boolean; note: string; warning: string | null }[];
+  }[];
   words: Record<string, string>;
 };
 
@@ -122,6 +133,37 @@ describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
     ];
     expect(setAccessRequests(held, 'd-phone', ops, targets)).toEqual(expected);
   });
+
+  it.each(fixture.stays)(
+    'who stays an admin: $name',
+    ({ members, admins, rivals, expect: want }) => {
+      const roster = meshRosterFrom(
+        rosterReply({
+          admins,
+          members: Object.entries(members).map(([id, name]) => ({ id, name, kind: 'computer' })),
+          status: {
+            policy_conflict: {
+              signer: 'm-x',
+              version: 5,
+              recovery: true,
+              message: '',
+              admins: rivals,
+            },
+          },
+        }),
+      );
+      const choices = adminChoices(adminsForKey(roster), roster, null);
+      const dropped = droppedUnasked(choices);
+      expect(
+        choices.map((choice) => ({
+          id: choice.id,
+          name: choice.name,
+          ticked: !dropped.includes(choice.id),
+          ...choiceText(choice, false),
+        })),
+      ).toEqual(want.map((row) => ({ ...row, note: pageWords(row.note) })));
+    },
+  );
 
   it("the page's words", () => {
     expect(PAGE_WORDS).toEqual(fixture.words);

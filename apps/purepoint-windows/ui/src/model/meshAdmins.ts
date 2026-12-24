@@ -153,15 +153,27 @@ export function joinedWithoutAdmin(
 export interface AdminChoice {
   readonly id: string;
   readonly name: string;
-  /** Who added it, or that only the key removes it. */
+  /** Who added it, or that only the key removes it; empty when the daemon says neither. */
   readonly how: string;
   /** Only the other side of a conflict has it: it joins this machine's roster only when kept. */
   readonly unknownHere: boolean;
+  /** The other side of a conflict removed it: it leaves the mesh unless the person keeps it. */
+  readonly removedThere: boolean;
 }
 
 /** The admins to ask about as a recovery key dialog opens, both sides' in a conflict it settles. */
 export function adminsForKey(roster: MeshRoster | null): readonly MeshAdminEntry[] {
-  return [...(roster?.admins ?? []), ...(roster?.rivalAdmins ?? [])];
+  const here = roster?.admins ?? [];
+  const there = roster?.rivalAdmins ?? [];
+  // One the other side removed may be an admin here too: it is what it is here.
+  const ids = new Set(here.map(({ memberId }) => memberId));
+  const removed = new Set(
+    there.filter((admin) => admin.removedThere).map(({ memberId }) => memberId),
+  );
+  return [
+    ...here.map((admin) => ({ ...admin, removedThere: removed.has(admin.memberId) })),
+    ...there.filter(({ memberId }) => !ids.has(memberId)),
+  ];
 }
 
 /** Every admin the key's use must name: all but this machine and the one it removes. */
@@ -178,15 +190,45 @@ export function adminChoices(
   const named = (id: string) => nameThere(id) ?? nameOf(roster, id);
   return admins
     .filter(({ memberId }) => memberId !== roster?.thisMember && memberId !== removed)
-    .map(({ memberId, addedBy }) => ({
+    .map(({ memberId, founding, addedBy, removedThere }) => ({
       id: memberId,
       name: named(memberId),
       how:
-        addedBy === null
-          ? PAGE_WORDS.keepFounding
-          : pageWords(PAGE_WORDS.keepAdded, { admin: named(addedBy) }),
+        addedBy !== null
+          ? pageWords(PAGE_WORDS.keepAdded, { admin: named(addedBy) })
+          : founding
+            ? PAGE_WORDS.keepFounding
+            : '',
       unknownHere: nameThere(memberId) !== null,
+      removedThere,
     }));
+}
+
+/** What a row says under its name: a note, and what happens to one the other side removed. */
+export function choiceText(
+  { name, how, unknownHere, removedThere }: AdminChoice,
+  isNew: boolean,
+): { readonly note: string; readonly warning: string | null } {
+  return {
+    note: [
+      ...(how === '' ? [] : [how]),
+      ...(unknownHere && !removedThere ? [pageWords(PAGE_WORDS.keepOther)] : []),
+      ...(isNew ? [PAGE_WORDS.keepNew] : []),
+    ].join(' · '),
+    warning: removedThere ? pageWords(PAGE_WORDS.keepRemovedThere, { name }) : null,
+  };
+}
+
+/**
+ * The boxes to untick for the person: one the other side removed is kept only when they say so.
+ * `before` is the list they already answered for, whose answers stand.
+ */
+export function droppedUnasked(
+  admins: readonly AdminChoice[],
+  before: readonly AdminChoice[] = [],
+): string[] {
+  const asked = new Set(before.filter((admin) => admin.removedThere).map(({ id }) => id));
+  return admins.filter((admin) => admin.removedThere && !asked.has(admin.id)).map(({ id }) => id);
 }
 
 /** A refused recovery key: what to say, and the admins to ask about again on `CONFIRM_ADMINS`. */
