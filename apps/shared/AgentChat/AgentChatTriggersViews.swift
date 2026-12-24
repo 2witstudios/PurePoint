@@ -106,8 +106,8 @@ struct AgentChatTriggersPanel: View {
         case .add:
             TriggersAdd(
                 presets: triggers.presets, pullRequest: TriggerCatalog.pullRequest(triggers.list?.pullRequest),
-                subscribe: triggers.subscription.isEmpty
-                    ? nil : { Task { if await triggers.subscribe() { show(.list) } } },
+                subscribe: TriggerCatalog.canSubscribe(beside: triggers.list?.triggers ?? [])
+                    ? { change(.subscribe) } : nil,
                 pick: { show(.edit(TriggerEditor(event: $0))) },
                 pickPreset: { show(.preset($0)) },
                 cancel: { show(.list) }
@@ -247,7 +247,7 @@ private struct TriggersList: View {
 private struct TriggersAdd: View {
     let presets: [TriggerPreset]
     let pullRequest: TriggerCatalog.Group
-    /// Adds the pull request events people want most; nil once the chat has them.
+    /// Follows the pull request events people want most; nil once the chat does.
     let subscribe: (() -> Void)?
     let pick: (TriggerEvent) -> Void
     let pickPreset: (TriggerPreset) -> Void
@@ -533,7 +533,7 @@ struct PullRequestOfferBar: View {
     }
 
     private var subscribe: some View {
-        Button("Subscribe to PR events") { Task { await triggers.subscribe() } }
+        Button("Subscribe to PR events") { Task { await triggers.change(.subscribe) } }
             .buttonStyle(TriggersButtonStyle(role: .primary)).fixedSize()
     }
 

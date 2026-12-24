@@ -219,20 +219,22 @@ final class TriggerListTests: XCTestCase {
         XCTAssertEqual(TriggerCatalog.pullRequest(nil).title, "Pull request")
     }
 
-    func testSubscribingAddsFailedChecksReviewsAndConflictsEveryTime() throws {
-        let added = TriggerCatalog.subscription(beside: [])
-        XCTAssertEqual(added.map(\.event), [.checksFailed, .review, .conflict])
-        XCTAssertEqual(added.map(\.repeat), [.every, .every, .every])
-        XCTAssertEqual(added.first?.action, .send(.text("Fix the failing checks, then push.")))
-        let failing = try decode(
-            ChatTrigger.self,
-            """
-            {"id":"tr-9","enabled":false,"round":0,"spec":{"event":"checks_failed","repeat":"once",
-             "action":{"kind":"send","message":{"text":"Fix it."}}}}
-            """)
-        XCTAssertEqual(
-            TriggerCatalog.subscription(beside: [failing]).map(\.event), [.review, .conflict],
-            "an event that has a trigger isn't added twice")
+    func testSubscribeIsListedUntilAllThreeEventsHaveATriggerThatIsOn() throws {
+        func trigger(_ event: String, _ state: String = #""enabled":true"#) throws -> ChatTrigger {
+            try decode(
+                ChatTrigger.self,
+                """
+                {"id":"tr-\(event)",\(state),"round":0,"spec":{"event":"\(event)","repeat":"once",
+                 "action":{"kind":"send","message":{"text":"My words."}}}}
+                """)
+        }
+        XCTAssertTrue(TriggerCatalog.canSubscribe(beside: []))
+        let two = [try trigger("checks_failed"), try trigger("review")]
+        XCTAssertTrue(TriggerCatalog.canSubscribe(beside: two))
+        XCTAssertFalse(TriggerCatalog.canSubscribe(beside: two + [try trigger("conflict")]))
+        for state in [#""enabled":false"#, #""enabled":true,"paused":{"reason":"stopped","at_ms":1}"#] {
+            XCTAssertTrue(TriggerCatalog.canSubscribe(beside: two + [try trigger("conflict", state)]), state)
+        }
     }
 
     func testAPresetShowsItsCommandsBeforeItIsAdded() throws {
@@ -347,13 +349,13 @@ final class AgentChatTriggersTests: XCTestCase {
         XCTAssertEqual(asked, [.get])
     }
 
-    func testSubscribingAddsAllThreeInOneRequestAndEndsTheOffer() async {
+    func testSubscribingIsOneRequestAndEndsTheOffer() async {
         let triggers = make()
         await offered(triggers)
         answer = { _ in self.list(2, [], pullRequest: self.opened) }
-        let subscribed = await triggers.subscribe()
+        let subscribed = await triggers.change(.subscribe)
         XCTAssertTrue(subscribed)
-        XCTAssertEqual(asked, [.get, .add(TriggerCatalog.subscription(beside: []))])
+        XCTAssertEqual(asked, [.get, .subscribe])
         XCTAssertNil(triggers.offer)
     }
 
@@ -372,7 +374,7 @@ final class AgentChatTriggersTests: XCTestCase {
         let triggers = make()
         await offered(triggers)
         answer = { _ in throw Refused() }
-        let subscribed = await triggers.subscribe()
+        let subscribed = await triggers.change(.subscribe)
         XCTAssertFalse(subscribed)
         XCTAssertEqual(triggers.offer, opened)
         XCTAssertEqual(triggers.error, "Not allowed here.")

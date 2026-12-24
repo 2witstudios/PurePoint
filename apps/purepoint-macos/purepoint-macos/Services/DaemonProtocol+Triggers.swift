@@ -24,6 +24,8 @@ nonisolated extension AgentTriggersRequest {
         case .remove(let id):
             try c.encode("agent_trigger_remove", forKey: .key("type"))
             try c.encode(id, forKey: .key("trigger_id"))
+        case .subscribe:
+            try c.encode("agent_pr_subscribe", forKey: .key("type"))
         case .dismissOffer:
             try c.encode("agent_pr_offer_dismiss", forKey: .key("type"))
         }

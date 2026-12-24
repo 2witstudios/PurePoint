@@ -167,20 +167,12 @@ nonisolated enum TriggerCatalog {
             events: [.checksFailed, .checksPassed, .review, .conflict, .closed])
     }
 
-    /// What "Subscribe to PR events" adds, each every time, less the events that already have a trigger.
-    static func subscription(beside triggers: [ChatTrigger]) -> [TriggerDraft] {
-        [.checksFailed, .review, .conflict]
-            .filter { event in !triggers.contains { $0.spec.event == event } }
-            .compactMap { TriggerEditor(event: $0).draft(prompts: []) }
+    /// Whether subscribing would change anything: one of its events has no trigger that is on.
+    static func canSubscribe(beside triggers: [ChatTrigger]) -> Bool {
+        [.checksFailed, .review, .conflict].contains { event in
+            !triggers.contains { $0.spec.event == event && $0.isOn }
+        }
     }
-}
-
-extension AgentChatTriggers {
-    /// What subscribing would add now; empty once the chat follows its pull request.
-    var subscription: [TriggerDraft] { TriggerCatalog.subscription(beside: list?.triggers ?? []) }
-
-    @discardableResult
-    func subscribe() async -> Bool { await change(.add(subscription)) }
 }
 
 /// One trigger of a preset, as it is shown before the preset is added.

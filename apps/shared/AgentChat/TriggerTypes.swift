@@ -245,6 +245,8 @@ nonisolated enum AgentTriggersRequest: Equatable, Sendable {
     case update(id: String, TriggerDraft)
     case set(id: String, State)
     case remove(id: String)
+    /// Follow the chat's pull request: failed checks, reviews and conflicts.
+    case subscribe
     /// Don't offer this pull request's events again.
     case dismissOffer
 }
