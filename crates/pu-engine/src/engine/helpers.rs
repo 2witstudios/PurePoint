@@ -319,8 +319,10 @@ mod reconcile_tests {
         manifest::read_manifest(tmp.path()).unwrap().agents[id].clone()
     }
 
+    /// Canonical, as dispatch hands it on.
     fn root(tmp: &TempDir) -> String {
-        tmp.path().to_string_lossy().into_owned()
+        let root = pu_core::canon::canonicalize(tmp.path()).unwrap();
+        root.to_string_lossy().into_owned()
     }
 
     #[test]
@@ -495,6 +497,48 @@ mod reconcile_tests {
         Engine::stop_process_group(process.pid);
     }
 
+    /// An engine of a computer whose only project is `root`.
+    fn engine_with(home: &TempDir, root: &Path) -> Engine {
+        let registry = home.path().join("projects.json");
+        let known = serde_json::json!({ "registered": [root], "removed": [] });
+        std::fs::write(&registry, known.to_string()).unwrap();
+        Engine::with_project_registry(registry).unwrap()
+    }
+
+    /// Status knows a project by the root it is given: looking the path up
+    /// takes long on Windows (MESH-ISSUE.52). A lookup would find another
+    /// path through the link, and answer the opposite in both tests.
+    #[tokio::test]
+    async fn given_a_registered_root_should_reconcile_it_without_a_path_lookup() {
+        let tmp = project_with(vec![agent("ag-1", "terminal", None)]);
+        let home = tempfile::tempdir().unwrap();
+        let known = home.path().join("project");
+        crate::test_helpers::link_folder(tmp.path(), &known);
+        let engine = engine_with(&home, &known);
+
+        engine.handle_status(&known.to_string_lossy(), None).await;
+
+        assert_eq!(read(&tmp, "ag-1").status, AgentStatus::Broken);
+    }
+
+    #[tokio::test]
+    async fn given_an_unregistered_root_should_leave_it_until_added_without_a_path_lookup() {
+        let tmp = project_with(vec![agent("ag-1", "terminal", None)]);
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine_with(&home, Path::new(&root(&tmp)));
+        let unknown = home.path().join("project");
+        crate::test_helpers::link_folder(tmp.path(), &unknown);
+        let unknown = unknown.to_string_lossy();
+
+        engine.handle_status(&unknown, None).await;
+        assert_eq!(read(&tmp, "ag-1").status, AgentStatus::Running);
+
+        let registered = &engine.project_registry;
+        registered.lock().unwrap().registered = vec![unknown.clone().into_owned()];
+        engine.handle_status(&unknown, None).await;
+        assert_eq!(read(&tmp, "ag-1").status, AgentStatus::Broken);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn given_orphan_on_first_status_should_stop_it_and_mark_suspended() {
@@ -505,13 +549,8 @@ mod reconcile_tests {
         let mut entry = agent("ag-1", "claude", Some("sid-orphan-xyz"));
         entry.pid = Some(orphan.pid);
         let tmp = project_with(vec![entry]);
-        let known = serde_json::json!({
-            "registered": [tmp.path().canonicalize().unwrap()], "removed": [],
-        });
         let home = tempfile::tempdir().unwrap();
-        let registry = home.path().join("projects.json");
-        std::fs::write(&registry, known.to_string()).unwrap();
-        let engine = Engine::with_project_registry(registry).unwrap();
+        let engine = engine_with(&home, Path::new(&root(&tmp)));
 
         engine.handle_status(&root(&tmp), None).await;
 

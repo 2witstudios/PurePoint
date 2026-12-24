@@ -5544,21 +5544,6 @@ done
         assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes);
     }
 
-    fn link_folder(target: &Path, link: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, link).unwrap();
-        #[cfg(windows)]
-        assert!(
-            std::process::Command::new("cmd")
-                .args(["/d", "/c", "mklink", "/J"])
-                .args([link, target])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-    }
-
     /// Adding a project whose `folder` is a link to another project's, beside
     /// it or `nested` in it, is refused, and changes nothing there.
     async fn assert_linked_folder_refused(folder: &str, nested: bool) {
@@ -5589,7 +5574,7 @@ done
             std::fs::copy(&files[0], super::paths::manifest_path(&added)).unwrap();
         }
         std::fs::create_dir_all(other.join(folder)).unwrap();
-        link_folder(&other.join(folder), &link);
+        crate::test_helpers::link_folder(&other.join(folder), &link);
         let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
         let refused = engine
             .handle_request(Request::Init {
