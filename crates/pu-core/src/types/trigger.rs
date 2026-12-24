@@ -405,6 +405,8 @@ pub struct TriggerOccurrence {
 pub struct TriggerSend {
     pub request_id: String,
     pub outcome: TriggerOutcome,
+    /// How many of the waiting events, oldest first, it tells the agent about.
+    pub events: usize,
 }
 
 /// A trigger with what only the daemon needs to run it.

@@ -518,11 +518,17 @@ impl Engine {
                 pu_core::id::session_id()
             ),
             outcome,
+            events: 0,
         };
         let request = send.request_id.clone();
         let mut sending = agent.clone();
         for at in which {
-            sending.triggers[at].sending = Some(send.clone());
+            let stored = &mut sending.triggers[at];
+            let events = stored.waiting.len();
+            stored.sending = Some(TriggerSend {
+                events,
+                ..send.clone()
+            });
         }
         let triggers = sending.triggers.clone();
         if self

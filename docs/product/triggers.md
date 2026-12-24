@@ -77,6 +77,6 @@ Each has a reason the apps and `pu trigger list` show, and can be resumed. Only 
 - REQ-TRIG-011: Given a peer without `spawn`, should refuse to add, change or resume a trigger that runs a command.
 - REQ-TRIG-012: Given an old `agent_idle` file, should turn it into a preset with one trigger per step, two for a step with both a check and a message. Given one it can't convert, should leave it in place, listed as invalid.
 - REQ-TRIG-013: Given an agent part way through an old sequence, should drop its finished steps and keep the receipt of a message in flight.
-- REQ-TRIG-014: Given a daemon that ended before the chat took a message, should send it once. Given one that ended after the agent acknowledged it, should treat the turn as cut short and go on.
-- REQ-TRIG-015: Given a switch to an earlier session, should not take that session's last turn as a finished turn.
-- REQ-TRIG-016: Given a message that starts with `/new`, `/clear` or `/resume`, should refuse the trigger: the chat takes these for itself.
+- REQ-TRIG-021: Given a daemon that ended before the chat took a message, should send it once. Given one that ended after the agent acknowledged it, should treat the turn as cut short and go on.
+- REQ-TRIG-022: Given a switch to an earlier session, should not take that session's last turn as a finished turn.
+- REQ-TRIG-023: Given a message that starts with `/new`, `/clear` or `/resume`, should refuse the trigger: the chat takes these for itself.

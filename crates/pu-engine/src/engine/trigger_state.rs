@@ -228,13 +228,19 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
             continue;
         }
         stored.sent = Some(send.request_id);
-        stored.waiting.clear();
+        // One that came after the message was written is still to be told.
+        stored
+            .waiting
+            .drain(..send.events.min(stored.waiting.len()));
         if is_loop(stored) {
             stored.trigger.round += 1;
         }
         // The agent may already have reported its loop done.
         if stored.trigger.enabled {
             finish(stored, send.outcome, at_ms);
+        }
+        if !stored.trigger.enabled {
+            stored.waiting.clear();
         }
     }
 }
@@ -300,4 +306,46 @@ pub(super) fn reported(
         None => finish(stored, TriggerOutcome::Done, at_ms),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn given_an_event_after_the_message_was_written_should_keep_it_unless_once_is_done() {
+        for (repeat, left) in [("every", vec!["second"]), ("once", vec![])] {
+            let spec = json!({"event": "review", "repeat": repeat,
+                              "action": {"kind": "send", "message": {"text": "look"}}});
+            let mut stored = StoredTrigger::from(pu_core::types::Trigger::new(
+                serde_json::from_value(spec).unwrap(),
+            ));
+            stored.sending = Some(pu_core::types::TriggerSend {
+                request_id: "trigger:1".into(),
+                outcome: TriggerOutcome::Sent,
+                events: 1,
+            });
+            stored.waiting = ["first", "second"]
+                .map(|key| TriggerOccurrence {
+                    event: TriggerEvent::Review,
+                    key: key.into(),
+                    facts: String::new(),
+                })
+                .into();
+            let mut agent: AgentEntry = serde_json::from_value(json!({
+                "id": "ag-1", "name": "a", "agentType": "claude", "status": "running",
+                "startedAt": "2026-01-01T00:00:00Z",
+            }))
+            .unwrap();
+            agent.triggers = vec![stored];
+            handed_over(&mut agent, "trigger:1", true, 1);
+            let waiting = agent.triggers[0].waiting.iter();
+            assert_eq!(
+                waiting.map(|e| e.key.as_str()).collect::<Vec<_>>(),
+                left,
+                "{repeat}"
+            );
+        }
+    }
 }

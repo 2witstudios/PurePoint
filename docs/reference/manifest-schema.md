@@ -100,7 +100,7 @@ A trigger as in the [IPC reference](ipc-api.md#triggers), and what only the daem
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `due` | bool | no | Its turn has come in the current pass |
-| `sending` | object | no | Its message on the way to the chat: `request_id`, and the `outcome` sending it means. Saved before sending; the chat's receipt then says whether the chat has it |
+| `sending` | object | no | Its message on the way to the chat: `request_id`, the `outcome` sending it means, and how many of the waiting `events` it covers. Saved before sending; the chat's receipt then says whether the chat has it |
 | `sent` | string | no | Request ID of its message whose turn has not ended |
 | `waiting` | object[] | no | Events to act on once the chat is idle |
 | `taken` | string[] | no | Keys of the events it has taken, so none reaches it twice |
