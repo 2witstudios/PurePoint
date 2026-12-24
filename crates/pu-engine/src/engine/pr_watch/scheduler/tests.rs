@@ -122,6 +122,7 @@ fn reading(number: u64) -> PrReading {
         url: format!("https://github.com/o/r/pull/{number}"),
         title: "Fix".into(),
         state: PrState::Open,
+        closed_at: None,
         head_sha: "abc".into(),
         mergeable: Mergeable::Clean,
         checks: Vec::new(),
@@ -129,6 +130,7 @@ fn reading(number: u64) -> PrReading {
         reviews: Vec::new(),
         comments: Vec::new(),
         viewer: "me".into(),
+        read_at: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
     }
 }
 

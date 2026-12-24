@@ -18,6 +18,8 @@ pub(crate) struct PrReading {
     pub url: String,
     pub title: String,
     pub state: PrState,
+    /// When it was last merged or closed, as GitHub says: one close each.
+    pub closed_at: Option<DateTime<Utc>>,
     pub head_sha: String,
     pub mergeable: Mergeable,
     /// The newest run of each check on the head commit.
@@ -30,6 +32,8 @@ pub(crate) struct PrReading {
     pub comments: Vec<Comment>,
     /// The signed-in `gh` user: their own reviews and comments are not events.
     pub viewer: String,
+    /// When the daemon read it.
+    pub read_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

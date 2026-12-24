@@ -48,6 +48,10 @@ pub(crate) struct WatchState {
     passing: Option<BTreeSet<String>>,
     /// The last definite reading was conflicting.
     conflicting: bool,
+    /// When this run of conflicts was first read: a conflict that clears and
+    /// comes back is another event, even on the same commit (C3.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conflict_since: Option<DateTime<Utc>>,
     /// The newest review or comment time seen. Nothing at or before it is an
     /// event, except ids not in `at_watermark` created at that very second.
     watermark: Option<DateTime<Utc>>,
@@ -98,6 +102,7 @@ pub(crate) fn evaluate(
             Mergeable::Clean => false,
             Mergeable::Unknown => same_head && prev.conflicting,
         },
+        conflict_since: None,
         watermark,
         at_watermark,
         closed: reading.state != PrState::Open,
@@ -128,7 +133,7 @@ pub(crate) fn evaluate(
             };
             out.push(Occurrence {
                 event: TriggerEvent::Closed,
-                key: format!("closed:{}", reading.number),
+                key: closed_key(reading),
                 facts: format!("{pr} was {what}."),
                 comment: false,
             });
@@ -164,16 +169,39 @@ pub(crate) fn evaluate(
         next.passing = Some(names);
     }
 
-    if next.conflicting && !(same_head && prev.conflicting) {
-        out.push(Occurrence {
-            event: TriggerEvent::Conflict,
-            key: format!("conflict:{}", reading.head_sha),
-            facts: format!("{pr} has a merge conflict with its base branch at {sha}."),
-            comment: false,
-        });
+    let ongoing = same_head && prev.conflicting;
+    if next.conflicting {
+        next.conflict_since = match prev.conflict_since {
+            Some(since) if ongoing => Some(since),
+            _ => Some(reading.read_at),
+        };
+    }
+    if next.conflicting && !ongoing {
+        out.push(conflict(reading, &pr, next.conflict_since));
     }
 
     (out, next)
+}
+
+/// One close: GitHub's time for it tells a close after a reopen apart.
+fn closed_key(reading: &PrReading) -> String {
+    match reading.closed_at {
+        Some(at) => format!("closed:{}:{}", reading.number, at.timestamp()),
+        None => format!("closed:{}", reading.number),
+    }
+}
+
+fn conflict(reading: &PrReading, pr: &str, since: Option<DateTime<Utc>>) -> Occurrence {
+    let since = since.unwrap_or(reading.read_at).timestamp();
+    Occurrence {
+        event: TriggerEvent::Conflict,
+        key: format!("conflict:{}:{since}", reading.head_sha),
+        facts: format!(
+            "{pr} has a merge conflict with its base branch at {}.",
+            short_sha(&reading.head_sha)
+        ),
+        comment: false,
+    }
 }
 
 /// The current state for a chat that wasn't following: what `evaluate` gives
@@ -181,6 +209,12 @@ pub(crate) fn evaluate(
 /// reading) has already settled it on this commit.
 pub(crate) fn current(watch: &WatchState, reading: &PrReading) -> Vec<Occurrence> {
     let mut out = evaluate(None, reading).0;
+    // The conflict the others heard of, under the same key.
+    for occurrence in &mut out {
+        if occurrence.event == TriggerEvent::Conflict {
+            *occurrence = conflict(reading, &pr_line(reading), watch.conflict_since);
+        }
+    }
     if watch.passed && reading.state == PrState::Open && watch.head_sha == reading.head_sha {
         out.push(checks_passed(reading));
     }

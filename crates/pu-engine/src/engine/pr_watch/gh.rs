@@ -133,7 +133,7 @@ nodes{number url title headRepository{nameWithOwner}}}}}";
 
 const READ_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){viewer{login}\
 repository(owner:$owner,name:$name){collaborators(first:100){edges{permission node{login}}}\
-pullRequest(number:$number){number url title state mergeable headRefOid \
+pullRequest(number:$number){number url title state closedAt mergeable headRefOid \
 commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename \
 ...on CheckRun{name status conclusion detailsUrl startedAt checkSuite{workflowRun{workflow{name}}} \
 isRequired(pullRequestNumber:$number)} \
@@ -327,6 +327,7 @@ pub(crate) async fn read(
             "CLOSED" => PrState::Closed,
             _ => PrState::Open,
         },
+        closed_at: pull.closed_at,
         head_sha: pull.head_ref_oid,
         mergeable: match pull.mergeable.as_str() {
             "MERGEABLE" => Mergeable::Clean,
@@ -338,6 +339,7 @@ pub(crate) async fn read(
         reviews,
         comments,
         viewer: data.viewer.login,
+        read_at: Utc::now(),
     })
 }
 
@@ -592,6 +594,7 @@ struct Pull {
     url: String,
     title: String,
     state: String,
+    closed_at: Option<DateTime<Utc>>,
     mergeable: String,
     head_ref_oid: String,
     commits: Nodes<CommitNode>,

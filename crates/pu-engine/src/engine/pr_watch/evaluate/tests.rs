@@ -2,6 +2,8 @@ use super::*;
 
 const SHA: &str = "aaaaaaa1111111111111111111111111111111111";
 const SHA2: &str = "bbbbbbb2222222222222222222222222222222222";
+/// `t(0)`, as keys carry it.
+const T0: i64 = 1_800_000_000;
 
 fn reading() -> PrReading {
     PrReading {
@@ -9,6 +11,7 @@ fn reading() -> PrReading {
         url: "https://github.com/o/r/pull/702".into(),
         title: "Fix tabs".into(),
         state: PrState::Open,
+        closed_at: None,
         head_sha: SHA.into(),
         mergeable: Mergeable::Clean,
         checks: Vec::new(),
@@ -16,6 +19,7 @@ fn reading() -> PrReading {
         reviews: Vec::new(),
         comments: Vec::new(),
         viewer: "me".into(),
+        read_at: t(0),
     }
 }
 
@@ -309,12 +313,55 @@ fn given_a_conflict_should_fire_once_until_it_clears() {
         keys_over(&[reading(), conflicting.clone(), unknown, conflicting, pushed]),
         vec![
             vec![],
-            vec![format!("conflict:{SHA}")],
+            vec![format!("conflict:{SHA}:{T0}")],
             vec![],
             vec![],
-            vec![format!("conflict:{SHA2}")],
+            vec![format!("conflict:{SHA2}:{T0}")],
         ]
     );
+}
+
+#[test]
+fn given_a_conflict_that_clears_and_comes_back_on_the_same_commit_should_fire_again() {
+    let mut conflicting = reading();
+    conflicting.mergeable = Mergeable::Conflicting;
+    let mut later = conflicting.clone();
+    later.read_at = t(10);
+    let mut still = later.clone();
+    still.read_at = t(12);
+    let keys = keys_over(&[conflicting, reading(), later, still]);
+    assert_eq!(keys[1], Vec::<String>::new());
+    assert_eq!(keys[0], [format!("conflict:{SHA}:{T0}")]);
+    assert_eq!(keys[2], [format!("conflict:{SHA}:{}", T0 + 600)]);
+    assert!(keys[3].is_empty(), "the same conflict, still there");
+}
+
+#[test]
+fn given_a_chat_resumed_during_a_conflict_should_get_the_key_the_others_got() {
+    let mut conflicting = reading();
+    conflicting.mergeable = Mergeable::Conflicting;
+    let (_, state) = evaluate(None, &conflicting);
+    let mut later = conflicting.clone();
+    later.read_at = t(30);
+    let (changes, state) = evaluate(Some(&state), &later);
+    assert!(changes.is_empty());
+    let keys: Vec<String> = current(&state, &later).into_iter().map(|o| o.key).collect();
+    assert_eq!(keys, [format!("conflict:{SHA}:{T0}")]);
+}
+
+#[test]
+fn given_a_pull_request_closed_again_after_a_reopen_should_be_another_close() {
+    let mut closed = reading();
+    closed.state = PrState::Closed;
+    closed.closed_at = Some(t(5));
+    let first = evaluate(Some(&evaluate(None, &reading()).1), &closed).0;
+    // Reopened, the watch starts afresh; then merged.
+    let mut merged = closed.clone();
+    merged.state = PrState::Merged;
+    merged.closed_at = Some(t(50));
+    let second = evaluate(Some(&evaluate(None, &reading()).1), &merged).0;
+    assert_eq!(first[0].key, format!("closed:702:{}", T0 + 300));
+    assert_eq!(second[0].key, format!("closed:702:{}", T0 + 3000));
 }
 
 #[test]
@@ -368,7 +415,7 @@ fn given_no_previous_state_should_report_current_state_once_without_replaying_co
         first.iter().map(|o| o.key.as_str()).collect::<Vec<_>>(),
         [
             format!("checks_failed:lint:{SHA}"),
-            format!("conflict:{SHA}")
+            format!("conflict:{SHA}:{T0}")
         ]
     );
     assert!(evaluate(Some(&state), &now).0.is_empty());
