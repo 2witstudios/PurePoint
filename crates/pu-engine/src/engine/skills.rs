@@ -518,7 +518,7 @@ impl Member {
             may_read(root) && self.reach.holds(Path::new(&skill.path), root)
         });
         conflicts.retain(|conflict| may_read(conflict.project_root.as_deref().map(Path::new)));
-        let parked = pu_core::canon::canonicalize(&home.conflicts()).ok();
+        let parked = pu_core::canon::canonicalize(home.conflicts()).ok();
         for conflict in conflicts {
             let root = conflict.project_root.as_deref().map(Path::new);
             for copy in std::iter::once(&mut conflict.current).chain(&mut conflict.parked) {
