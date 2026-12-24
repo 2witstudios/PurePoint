@@ -71,10 +71,6 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
-### Fixed
-
-- **The cursor in a terminal no longer jumps to the top left corner**, where what you typed first appeared over the text there. It happened when a terminal was opened, resized or reconnected.
-
 ## [0.18.5] — 2026-12-23
 
 This release is about using every machine you own: an agent can run a build or a test suite on another machine in your mesh as easily as here.
