@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use super::{CheckRun, end_of, gate_shell};
+use super::{CheckRun, GateShell, end_of, gate_shell};
 use crate::engine_state::{EngineState, ProcessIdentity};
 
 #[derive(Clone, Default)]
@@ -61,10 +61,23 @@ impl RunningChecks {
         env: &[(String, String)],
         hook_env: &[(&str, &OsStr)],
     ) -> io::Result<RunningCheck> {
+        self.start_in(gate_shell(), chat, command, cwd, env, hook_env)
+    }
+
+    /// [`Self::start`], in `shell`.
+    pub(super) fn start_in(
+        &self,
+        shell: &GateShell,
+        chat: Option<&str>,
+        command: &str,
+        cwd: &Path,
+        env: &[(String, String)],
+        hook_env: &[(&str, &OsStr)],
+    ) -> io::Result<RunningCheck> {
         // A file, not a pipe: something the command leaves running can't hold
         // it open.
         let output = tempfile::tempfile()?;
-        let mut child = gate_shell().command(command);
+        let mut child = shell.command(command);
         child
             .current_dir(cwd)
             .env_clear()

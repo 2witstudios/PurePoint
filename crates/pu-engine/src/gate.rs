@@ -313,6 +313,16 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(windows)]
+    async fn run_in(shell: &GateShell, command: &str) -> CheckRun {
+        RunningChecks::default()
+            .start_in(shell, None, command, &std::env::temp_dir(), &env(), &[])
+            .unwrap()
+            .finish(LONG)
+            .await
+            .unwrap()
+    }
+
     const LONG: Duration = Duration::from_secs(60);
 
     fn check(command: &str, timeout_secs: u64) -> CommitCheck {
@@ -496,9 +506,7 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         let shell = resolve_gate_shell(empty.path().as_os_str().to_owned(), None);
         assert_eq!(shell.name, "powershell");
-        let run = run_in(&shell, "exit 3", &std::env::temp_dir(), LONG, &env(), &[])
-            .await
-            .unwrap();
+        let run = run_in(&shell, "exit 3").await;
         assert_eq!(run.exit_code, Some(3));
     }
 
@@ -532,10 +540,7 @@ mod tests {
             eprintln!("pwsh not installed; skipping");
             return;
         }
-        let command = "Write-Output ok; exit 4";
-        let run = run_in(&shell, command, &std::env::temp_dir(), LONG, &env(), &[])
-            .await
-            .unwrap();
+        let run = run_in(&shell, "Write-Output ok; exit 4").await;
         assert_eq!(run.exit_code, Some(4));
         assert_eq!(run.output.trim(), "ok");
     }
