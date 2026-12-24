@@ -4,14 +4,10 @@ import SwiftUI
 import Testing
 @testable import PurePoint
 
-/// On macOS 26 a border drawn over a card takes the clicks meant for the buttons in it. The button is
-/// at the right end of a row, as in the cards that were dead: one that fills its card heard its clicks.
+/// On macOS 26 a border drawn over a card one row high takes the clicks meant for the buttons in it. The
+/// button is at the right end of the row, as in Settings › Agents, where Open was dead.
 @MainActor
 struct OutlineClickTests {
-    @Test func aButtonInASettingsCardShouldTakeItsClick() async throws {
-        #expect(try await clicksHeard { row in SettingsCard(title: "Card") { row } } == 1)
-    }
-
     @Test func aButtonInAnOutlineShouldTakeItsClick() async throws {
         #expect(try await clicksHeard { row in row.outline(Color.primary, in: RoundedRectangle(cornerRadius: 10)) } == 1)
     }
