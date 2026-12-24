@@ -63,14 +63,32 @@ impl Host for Fake {
 }
 
 impl Fake {
+    /// A chat following every pull request event, or suspended.
     fn follow(&self, agent: &str, number: u64, suspended: bool) {
+        let all = [
+            TriggerEvent::ChecksFailed,
+            TriggerEvent::ChecksPassed,
+            TriggerEvent::Review,
+            TriggerEvent::Conflict,
+            TriggerEvent::Closed,
+        ];
+        self.follow_only(
+            agent,
+            number,
+            if suspended { &[] } else { &all },
+            !suspended,
+        );
+    }
+
+    fn follow_only(&self, agent: &str, number: u64, events: &[TriggerEvent], active: bool) {
         let mut followers = self.followers.lock().unwrap();
         followers.retain(|f| f.agent_id != agent);
         followers.push(Follower {
             agent_id: agent.into(),
             pr: pr(number),
             root: PathBuf::from("/project"),
-            active: !suspended,
+            active,
+            follows: events.iter().copied().collect(),
         });
     }
 
@@ -446,4 +464,63 @@ async fn given_an_open_watch_linked_again_should_keep_it() {
     let watch = host.load(&pr(1));
     assert!(watch.is_some());
     assert_eq!(scheduler.link(&pr(1), watch.clone()), watch);
+}
+
+#[tokio::test]
+async fn given_a_chat_that_only_showed_the_offer_should_hear_the_failing_check_once_it_follows() {
+    let host = Fake::default();
+    host.follow_only("a", 1, &[], true);
+    host.answer(1, Ok(failing(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    assert!(host.published().is_empty(), "nothing to tell an offer");
+    host.follow_only("a", 1, &[TriggerEvent::ChecksFailed], true);
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(host.published(), [wake("a", &["checks_failed:lint:abc"])]);
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert!(host.published().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_chat_that_starts_following_another_event_should_get_the_current_state_once() {
+    let host = Fake::default();
+    host.follow_only("a", 1, &[TriggerEvent::Review], true);
+    host.answer(1, Ok(failing(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    host.published();
+    host.follow_only(
+        "a",
+        1,
+        &[TriggerEvent::Review, TriggerEvent::ChecksFailed],
+        true,
+    );
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(host.published(), [wake("a", &["checks_failed:lint:abc"])]);
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert!(host.published().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_chat_resumed_after_another_chat_saw_the_merge_should_hear_it_closed() {
+    let host = Fake::default();
+    host.follow("a", 1, true);
+    host.follow("b", 1, false);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    let mut merged = reading(1);
+    merged.state = PrState::Merged;
+    host.answer(1, Ok(merged));
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(host.published(), [wake("b", &["closed:1"])]);
+    host.follow("a", 1, false);
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert_eq!(host.published(), [wake("a", &["closed:1"])]);
+    // Told: the closed pull request isn't read again.
+    scheduler.tick(&host, start + READ_INTERVAL * 3).await;
+    assert_eq!(host.reads(), [1, 1, 1]);
 }

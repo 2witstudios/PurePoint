@@ -618,3 +618,18 @@ fn given_pu_pr_watch_path_in_a_debug_build_should_run_gh_on_it_instead_of_the_lo
     };
     assert_eq!(&gh_path(asked.clone(), login.clone()), expected);
 }
+
+#[tokio::test]
+async fn given_a_check_already_failing_when_a_chat_follows_should_tell_it() {
+    let mut p = Project::new().await;
+    p.gh.answer(answer(pull("OPEN", "FAILURE")));
+    p.turns.end("a", "turn-1");
+    p.round().await;
+    assert!(p.list("a").await.offer_pr_events);
+    // The person accepts the offer after the check has failed.
+    p.add("a", "checks_failed");
+    p.round().await;
+    let stored = p.trigger("a", "checks_failed").await;
+    assert_eq!(taken(&stored), ["checks_failed:lint:abc1234"]);
+    assert_eq!(stored.waiting.len(), 1);
+}

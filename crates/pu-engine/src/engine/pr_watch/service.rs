@@ -2,7 +2,7 @@
 //! turn ends in a worktree whose branch has none linked, keeps the link on
 //! the chat, and runs the scheduler against the engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -133,21 +133,38 @@ fn linked(agent: &AgentEntry, branch: &str) -> bool {
         .is_some_and(|pr| pr.link.state == PullRequestState::Open && pr.branch == branch)
 }
 
-/// Has a pull request trigger switched on and not paused.
-fn follows_now(agent: &AgentEntry) -> bool {
-    let mut triggers = agent.triggers.iter();
-    triggers.any(|stored| stored.trigger.is_on() && stored.trigger.spec.event.is_pull_request())
+/// The pull request events it has a trigger on for, switched on and not
+/// paused.
+fn follows_now(agent: &AgentEntry) -> BTreeSet<TriggerEvent> {
+    let triggers = agent.triggers.iter().map(|stored| &stored.trigger);
+    triggers
+        .filter(|trigger| trigger.is_on() && trigger.spec.event.is_pull_request())
+        .map(|trigger| trigger.spec.event)
+        .collect()
 }
 
+/// Chats linked to a pull request of their worktree's branch, open or not:
+/// one resumed after a merge still hears of it (C3.5).
 fn followers(manifest: &Manifest, root: &str) -> Vec<Follower> {
     chats(manifest)
         .into_iter()
-        .filter(|(branch, agent)| linked(agent, branch))
-        .map(|(_, agent)| Follower {
-            agent_id: agent.id.clone(),
-            pr: pr_ref(agent.pull_request.as_ref().expect("linked")),
-            root: root.into(),
-            active: !agent.suspended && (follows_now(agent) || agent.offers_pr_events()),
+        .filter_map(|(branch, agent)| {
+            let pr = agent
+                .pull_request
+                .as_ref()
+                .filter(|pr| pr.branch == branch)?;
+            let follows = if agent.suspended {
+                BTreeSet::new()
+            } else {
+                follows_now(agent)
+            };
+            Some(Follower {
+                agent_id: agent.id.clone(),
+                pr: pr_ref(pr),
+                root: root.into(),
+                active: !agent.suspended && (!follows.is_empty() || agent.offers_pr_events()),
+                follows,
+            })
         })
         .collect()
 }

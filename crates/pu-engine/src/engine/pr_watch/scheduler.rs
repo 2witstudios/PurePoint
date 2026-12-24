@@ -6,6 +6,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use pu_core::types::TriggerEvent;
 use serde::{Deserialize, Serialize};
 
 use super::PrReading;
@@ -24,6 +25,9 @@ pub(crate) struct Follower {
     /// Wants reads: not suspended, and has an enabled pull request trigger
     /// that isn't paused, or an open offer.
     pub active: bool,
+    /// The pull request events it has a trigger on for. Empty for a chat
+    /// that only shows the offer: that isn't being told anything (C3.5).
+    pub follows: BTreeSet<TriggerEvent>,
 }
 
 /// What the watch needs from the daemon.
@@ -54,23 +58,37 @@ pub(crate) trait Host: Send + Sync {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StoredWatch {
     state: Option<WatchState>,
-    /// The chats the last reading was delivered to. Any other chat (newly
-    /// following, or resumed) gets the current state once instead of changes.
-    delivered_to: BTreeSet<String>,
+    /// The chats the last reading was delivered to, with the events each
+    /// followed then. Any other chat (resumed, or newly following), or one
+    /// that follows an event it didn't then, gets the current state once
+    /// instead of changes (C3.5).
+    delivered_to: BTreeMap<String, BTreeSet<TriggerEvent>>,
     streaks: BTreeMap<String, CommentStreak>,
 }
 
 impl StoredWatch {
-    /// It saw the pull request merged or closed: nothing more is read.
+    /// It saw the pull request merged or closed: nothing more is read,
+    /// unless a chat must still be told.
     pub(crate) fn is_closed(&self) -> bool {
         self.state.as_ref().is_some_and(WatchState::closed)
+    }
+
+    /// `chat` has had every event it follows: it gets changes, not the
+    /// current state.
+    fn told(&self, chat: &Follower) -> bool {
+        self.state.is_some()
+            && self
+                .delivered_to
+                .get(&chat.agent_id)
+                .is_some_and(|had| chat.follows.is_subset(had))
     }
 
     /// Stop counting `chats` as up to date, so each gets the current state
     /// when it follows again. Whether anything changed.
     fn forget(&mut self, chats: &[&str]) -> bool {
         let before = self.delivered_to.len();
-        self.delivered_to.retain(|id| !chats.contains(&id.as_str()));
+        self.delivered_to
+            .retain(|id, _| !chats.contains(&id.as_str()));
         self.streaks.retain(|id, _| !chats.contains(&id.as_str()));
         self.delivered_to.len() != before
     }
@@ -152,7 +170,11 @@ impl Scheduler {
                 continue;
             }
             let mut stored = host.load(pr).unwrap_or_default();
-            if stored.is_closed() {
+            // Closed: read once more only for a chat that must still hear it.
+            let untold = chats
+                .iter()
+                .any(|chat| !chat.follows.is_empty() && !stored.told(chat));
+            if stored.is_closed() && !untold {
                 continue;
             }
             let result = host.read(&chats[0].root, pr).await;
@@ -185,11 +207,14 @@ async fn deliver(
 ) {
     let (changes, state) = evaluate(stored.state.as_ref(), reading);
     let mut current = None;
-    let mut delivered_to = BTreeSet::new();
+    let mut delivered_to = BTreeMap::new();
     for chat in chats {
         let id = &chat.agent_id;
-        let known = stored.state.is_some() && stored.delivered_to.contains(id);
-        let wake = if known {
+        // Showing the offer isn't being told: it hears the state once it follows.
+        if chat.follows.is_empty() {
+            continue;
+        }
+        let wake = if stored.told(chat) {
             changes.clone()
         } else {
             current
@@ -199,7 +224,7 @@ async fn deliver(
         if !wake.is_empty() && !host.publish(id, wake.clone()).await {
             continue;
         }
-        delivered_to.insert(id.clone());
+        delivered_to.insert(id.clone(), chat.follows.clone());
         let limit = stored.streaks.entry(id.clone()).or_default().record(&wake);
         if let Some(pause) = limit {
             host.pause(id, pause).await;
@@ -209,7 +234,7 @@ async fn deliver(
     stored.delivered_to = delivered_to;
     stored
         .streaks
-        .retain(|id, _| stored.delivered_to.contains(id));
+        .retain(|id, _| stored.delivered_to.contains_key(id));
     host.save(pr, stored);
 }
 
