@@ -895,6 +895,98 @@ async fn given_a_peer_with_projects_should_register_only_beside_a_registered_pro
     );
 }
 
+/// Removing a project comes with `projects`, and does what it does here and
+/// no more: only a registered one, its folder kept, live agents asked about
+/// first. Stopping them takes what stopping them directly takes, so a
+/// narrower grant or a local deny isn't got round by removing the project.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_peer_with_projects_should_remove_one_as_this_machine_would() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let (engine, agent, tmp) = crate::test_helpers::init_and_spawn().await;
+    let root = engine.registered_projects().remove(0);
+    let reader = mesh.peer("reader", &["status"]);
+    let projects = mesh.peer("projects", &["projects"]);
+    let phone = mesh.member(
+        pu_core::mesh::root::MemberKind::Device,
+        "phone",
+        &["projects", "suspend", "kill"],
+    );
+    mesh.install(&engine);
+    let remove = |root: &str, suspend_agents| Request::RemoveProject {
+        project_root: root.into(),
+        suspend_agents,
+    };
+    let refused = |response: Response| match response {
+        Response::Error { code, detail, .. } => (
+            code,
+            detail.and_then(|detail| detail.op).unwrap_or_default(),
+        ),
+        other => panic!("{other:?}"),
+    };
+    let not_granted = |op: &str| (crate::principal::NOT_GRANTED.to_string(), op.to_string());
+
+    let asked = engine.handle_request_as(&reader, remove(&root, true)).await;
+    assert_eq!(refused(asked), not_granted("projects"));
+    // The question a removal here asks first.
+    let asked = engine.handle_request_as(&phone, remove(&root, false)).await;
+    assert_eq!(refused(asked).0, "PROJECT_HAS_LIVE_AGENTS");
+    let asked = engine
+        .handle_request_as(&projects, remove(&root, true))
+        .await;
+    assert_eq!(refused(asked), not_granted("suspend"));
+    // Only what is registered here.
+    let elsewhere = tmp.path().to_string_lossy().into_owned();
+    let asked = engine
+        .handle_request_as(&phone, remove(&elsewhere, true))
+        .await;
+    assert_eq!(refused(asked).0, "PROJECT_NOT_REGISTERED");
+    // A local deny holds: of the removal, of stopping agents, of the project.
+    let project = engine.git_identity(&root).await.project_id.unwrap();
+    let local = pu_core::mesh::store::mesh_dir(&mesh.home).join("local.json");
+    for (deny, op) in [
+        (serde_json::json!({"ops": ["projects"]}), "projects"),
+        (serde_json::json!({"ops": ["suspend"]}), "suspend"),
+        (serde_json::json!({"ops": ["kill"]}), "kill"),
+        (serde_json::json!({"projects": [project]}), "projects"),
+    ] {
+        let deny = serde_json::json!({"deny": [deny]}).to_string();
+        pu_core::private_fs::write_private_file(&local, deny.as_bytes()).unwrap();
+        let asked = engine.handle_request_as(&phone, remove(&root, true)).await;
+        assert_eq!(refused(asked), not_granted(op));
+    }
+    std::fs::remove_file(&local).unwrap();
+    assert_eq!(engine.registered_projects(), std::slice::from_ref(&root));
+    assert!(engine.sessions.lock().await.contains_key(&agent));
+
+    let removed = engine.handle_request_as(&phone, remove(&root, true)).await;
+    let Response::ProjectRemoved {
+        removed: true,
+        suspended,
+        killed,
+        ..
+    } = removed
+    else {
+        panic!("{removed:?}")
+    };
+    assert_eq!([suspended, killed].concat(), [agent]);
+    assert!(engine.registered_projects().is_empty());
+    assert!(std::path::Path::new(&root).join(".pu").is_dir(), "kept");
+
+    // With nothing running, `projects` is all it takes.
+    engine
+        .handle_request(Request::ReopenProject {
+            project_root: root.clone(),
+        })
+        .await;
+    let removed = engine
+        .handle_request_as(&projects, remove(&root, true))
+        .await;
+    assert!(
+        matches!(removed, Response::ProjectRemoved { removed: true, .. }),
+        "{removed:?}"
+    );
+}
+
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {

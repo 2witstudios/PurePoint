@@ -1154,7 +1154,7 @@ impl Engine {
                 suspend_agents,
             } => {
                 self.wait_for_registry_scan().await;
-                self.handle_remove_project(&project_root, suspend_agents)
+                self.remove_project(principal, &project_root, suspend_agents)
                     .await
             }
             Request::SubscribeProjects => Response::ProjectsSubscribed,

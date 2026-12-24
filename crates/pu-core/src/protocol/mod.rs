@@ -131,7 +131,8 @@ pub enum Request {
         project_root: String,
     },
     /// Forget a registered project on this daemon. Its files and `.pu/` are kept
-    /// so that it can be added again with ReopenProject.
+    /// so that it can be added again with ReopenProject. A peer needs the
+    /// `projects` grant (C42), and `suspend` and `kill` to stop its agents.
     RemoveProject {
         project_root: String,
         /// Suspend the project's live agents instead of refusing the removal.
@@ -2417,6 +2418,11 @@ impl Request {
     /// The project root a project-scoped operation names (as sent: not yet
     /// canonicalized, and empty when an agent ID stands for it).
     pub fn project_root(&self) -> Option<&str> {
+        // Named as it was registered, and never rewritten
+        // (`project_root_mut`): its folder may be gone.
+        if let Self::RemoveProject { project_root, .. } = self {
+            return Some(project_root);
+        }
         with_project_root!(self, project_root => project_root.as_str())
     }
 }

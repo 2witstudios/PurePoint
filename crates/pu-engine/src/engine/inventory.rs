@@ -9,6 +9,10 @@ use pu_core::types::{AgentEntry, AgentStatus};
 
 use super::Engine;
 use super::fs_ops::is_too_broad_project_root;
+use crate::principal::Principal;
+
+/// A removal that would have to stop agents, and may not.
+const LIVE_AGENTS: &str = "PROJECT_HAS_LIVE_AGENTS";
 
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
 pub(super) struct ProjectRegistry {
@@ -577,6 +581,43 @@ impl Engine {
         .await
     }
 
+    /// `RemoveProject` for `principal`. Stopping the project's agents takes
+    /// what stopping them directly would: a peer without that removes only a
+    /// project where none runs, and is told what is missing otherwise.
+    pub(super) async fn remove_project(
+        &self,
+        principal: &Principal,
+        project_root: &str,
+        suspend_agents: bool,
+    ) -> Response {
+        let mut refusal = None;
+        if suspend_agents {
+            let root = || project_root.to_owned();
+            let suspend = Request::Suspend {
+                project_root: root(),
+                target: SuspendTarget::All,
+            };
+            let kill = Request::Kill {
+                project_root: root(),
+                target: KillTarget::All,
+                exclude: vec![],
+            };
+            for stop in [suspend, kill] {
+                if refusal.is_none() {
+                    refusal = self.authorize_request(principal, &stop).await.err();
+                }
+            }
+        }
+        let suspend_agents = suspend_agents && refusal.is_none();
+        let response = self
+            .handle_remove_project(project_root, suspend_agents)
+            .await;
+        match (refusal, &response) {
+            (Some(refusal), Response::Error { code, .. }) if code == LIVE_AGENTS => *refusal,
+            _ => response,
+        }
+    }
+
     pub(super) async fn handle_remove_project(
         &self,
         project_root: &str,
@@ -639,7 +680,7 @@ impl Engine {
         }
         if !suspend_agents && !live.is_empty() {
             return Self::inventory_error(
-                "PROJECT_HAS_LIVE_AGENTS",
+                LIVE_AGENTS,
                 format!(
                     "{root} has {} live agents; suspend them first or remove with suspend_agents",
                     live.len()

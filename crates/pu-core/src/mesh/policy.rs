@@ -117,8 +117,9 @@ pub const BASELINE_READS: &[&str] = &[
 /// Each is granted by name only, never by a default.
 ///
 /// `projects`: `Init`, `AddProject`, `ReopenProject`, `MigrateWorktrees`,
-/// `ReorderProjects` on the target. Never project-scoped: a grant naming it with `projects` is
-/// refused.
+/// `ReorderProjects`, `RemoveProject` on the target. Never project-scoped: a
+/// grant naming it with `projects` is refused. Removing a project whose
+/// agents run takes `suspend` and `kill` as well.
 pub const OP_PROJECTS: &str = "projects";
 /// `machine_home`: `OpenMachineHome`, `SpawnMachineHome`, `SpawnShell`. A
 /// shell with the target owner's authority outside any project.
@@ -158,13 +159,17 @@ pub const GROUP_OPS: &[&str] = &[
 /// same way: who may read it may list them, and who may send to it may change
 /// them, since a trigger only sends for them later (one that runs a command
 /// needs `spawn` as well, which the daemon asks for). And who may add and
-/// remove projects on the hub may change the order it keeps for the mesh:
-/// `projects` is never limited to projects, so neither is that.
+/// remove projects on the hub may read and change the order it keeps for the
+/// mesh (a computer reads it anyway): `projects` is never limited to
+/// projects, so neither is that.
 ///
 /// The apps leave these out of what a member's access is called: the shared
 /// mesh-grants fixture's `implied`, checked against this list.
 pub const IMPLIED: &[(&str, &[&str])] = &[
-    (OP_PROJECTS, &["mesh_project_settings_update"]),
+    (
+        OP_PROJECTS,
+        &["mesh_project_settings_get", "mesh_project_settings_update"],
+    ),
     (
         "spawn",
         &["get_config", "list_agent_defs", "skills_list", "skill_read"],

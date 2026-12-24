@@ -75,7 +75,6 @@ fn admin_samples() -> Vec<Request> {
     [
         json!({"type": "shutdown"}),
         json!({"type": "recover_run", "agent_id": "ag-x", "mark_interrupted": true}),
-        json!({"type": "remove_project", "project_root": root, "suspend_agents": false}),
         json!({"type": "get_global_agent_settings"}),
         json!({"type": "update_global_agent_settings"}),
         json!({"type": "update_agent_config", "project_root": root, "agent_name": "claude", "remove": true}),
@@ -252,6 +251,10 @@ fn grouped_samples() -> Vec<(serde_json::Value, &'static str)> {
         ),
         (
             json!({"type": "reorder_projects", "project_roots": [root]}),
+            "projects",
+        ),
+        (
+            json!({"type": "remove_project", "project_root": root, "suspend_agents": false}),
             "projects",
         ),
         (json!({"type": "open_machine_home"}), "machine_home"),
@@ -617,10 +620,10 @@ fn given_every_variant_should_name_its_operation_by_its_wire_tag() {
     }
 }
 
-/// C42 (Rev 2.8 ruling 2): adding and ordering projects, machine Home and
-/// shells, and a client's own push token are each one grant by group name,
-/// which covers its requests and nothing else. Removing a project, listing
-/// push devices and test pushes stay local.
+/// C42 (Rev 2.8 ruling 2): adding, ordering and removing projects, machine
+/// Home and shells, and a client's own push token are each one grant by group
+/// name, which covers its requests and nothing else. Listing push devices and
+/// test pushes stay local.
 #[test]
 fn given_a_c42_group_grant_should_cover_its_requests_only() {
     for (sample, group) in grouped_samples() {
@@ -638,7 +641,6 @@ fn given_a_c42_group_grant_should_cover_its_requests_only() {
         assert_eq!(ask(&other, &sample), Err(Denied::NotGranted), "{sample:?}");
     }
     for local in [
-        json!({"type": "remove_project", "project_root": "/p", "suspend_agents": false}),
         json!({"type": "push_devices"}),
         json!({"type": "push_test", "device_id": "device-0001"}),
     ] {
@@ -825,8 +827,6 @@ fn given_the_phones_requests_should_all_be_granted_by_manage() {
         "mesh_policy_get",
         "mesh_presence",
     ];
-    /// Refused to every mesh member on purpose (Rev 2.8 ruling 2).
-    const LOCAL_ONLY: &[&str] = &["remove_project"];
 
     let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
     let read = |path: &std::path::Path| {
@@ -907,12 +907,12 @@ fn given_the_phones_requests_should_all_be_granted_by_manage() {
     let granted = policy::effective_grants(&policy, &phone, ME, 1_000).unwrap();
     let refused: Vec<_> = sent
         .iter()
-        .filter(|(op, _)| !SESSION.contains(op) && !LOCAL_ONLY.contains(op))
+        .filter(|(op, _)| !SESSION.contains(op))
         .filter(|(op, _)| {
             // The name a grant uses: a grouped request's is its group's.
             let name = match **op {
                 "init" | "add_project" | "reopen_project" | "migrate_worktrees"
-                | "reorder_projects" => "projects",
+                | "reorder_projects" | "remove_project" => "projects",
                 "open_machine_home" | "spawn_machine_home" | "spawn_shell" => "machine_home",
                 "push_unregister" => "push_register",
                 // The most a skill change takes; a project's is `fs_write`.
@@ -1179,6 +1179,35 @@ fn given_a_refused_project_settings_change_should_name_projects() {
     assert_eq!(unreadable, ("projects".to_string(), false));
     grants.now = i64::MAX;
     assert_eq!(refusal(&grants), ("projects".to_string(), false));
+}
+
+/// A device reads the mesh's project settings with `projects`, to change
+/// them; a computer reads them with no grant. The refusal names `projects`.
+#[test]
+fn given_a_device_reading_the_project_settings_should_need_projects() {
+    let read = request(json!({"type": "mesh_project_settings_get"}));
+    assert!(ask(&[], &read).is_ok(), "a computer");
+    let mut phone = cert("d-phone");
+    phone.kind = MemberKind::Device;
+    let phone = Principal::Peer(PeerContext::new(phone));
+    let grants = |ops: &[&str]| {
+        let mut grants = grants_with(vec![Grant {
+            from: "d-phone".into(),
+            ..grant(ops)
+        }]);
+        grants.policy.members.push(RosterEntry {
+            kind: MemberKind::Device,
+            ..entry("d-phone", false)
+        });
+        grants
+    };
+    let asked = |ops: &[&str]| phone.authorize(&read, Some(&grants(ops)), ProjectScope::None);
+    assert!(asked(&["projects"]).is_ok());
+    assert_eq!(asked(&["status"]), Err(Denied::NotGranted));
+    assert_eq!(
+        phone.refusal(&read, Some(&grants(&["status"])), ProjectScope::None),
+        ("projects".to_string(), true)
+    );
 }
 
 /// The apps tell a real operation from one they don't know by the shared

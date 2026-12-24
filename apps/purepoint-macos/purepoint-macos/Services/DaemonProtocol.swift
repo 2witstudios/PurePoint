@@ -129,6 +129,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case meshWake(member: String)
     /// A change to the hub-side project settings (MESH-PROJ.6).
     case projectSettingsUpdate(ProjectSettings.Change)
+    /// The same from an iPad, which asks the hub itself: read the settings, and change the order.
+    case meshProjectSettingsGet
+    case meshProjectSettingsUpdate(ProjectSettings.Change)
     case openMachineHome
     indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
     case addGitProject(projectRoot: String, scope: String)
@@ -382,6 +385,11 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .meshWake(let member):
             try container.encode("mesh_wake", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
+        case .meshProjectSettingsGet:
+            try container.encode("mesh_project_settings_get", forKey: .key("type"))
+        case .meshProjectSettingsUpdate(let change):
+            try container.encode("mesh_project_settings_update", forKey: .key("type"))
+            try container.encode(change, forKey: .key("change"))
         case .projectSettingsUpdate(let change):
             try container.encode("project_settings_update", forKey: .key("type"))
             try container.encode(change, forKey: .key("change"))
@@ -883,6 +891,8 @@ nonisolated enum DaemonResponse: Decodable {
     case deviceHello(DeviceHello)
     case deviceGrants(DeviceGrants)
     case meshPresence([MeshPresenceEntry])
+    /// The hub-side project settings (MESH-PROJ.6), read or changed.
+    case projectSettings(ProjectSettings)
     case healthReport(pid: Int, uptimeSeconds: Int, protocolVersion: Int, agentCount: Int)
     /// `mesh_result`, read only for its roster: member ID to computer name (none outside a mesh).
     case meshResult(memberNames: [String: String])
@@ -995,6 +1005,8 @@ nonisolated enum DaemonResponse: Decodable {
         case "device_hello": self = .deviceHello(try DeviceHello(from: decoder))
         case "device_grants": self = .deviceGrants(try DeviceGrants(from: decoder))
         case "mesh_presence_result": self = .meshPresence(try MeshPresencePayload(from: decoder).members)
+        case "project_settings_result":
+            self = .projectSettings(try ProjectSettingsPayload(from: decoder).settings)
         case "health_report":
             let p = try HealthReportPayload(from: decoder)
             self = .healthReport(
@@ -1770,6 +1782,8 @@ private nonisolated struct DeleteWorktreeResultPayload: Decodable {
         case error
     }
 }
+
+private nonisolated struct ProjectSettingsPayload: Decodable { let settings: ProjectSettings }
 
 private nonisolated struct ErrorPayload: Decodable {
     let code: String
