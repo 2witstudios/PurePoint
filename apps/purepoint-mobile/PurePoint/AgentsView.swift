@@ -977,14 +977,9 @@ struct HomeView: View {
             .padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 4)
             .accessibilityLabel(title).accessibilityAddTraits(.isHeader)
     }
-    private func plusButton(_ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: "plus").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted).frame(width: 40, height: 40).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label)
-    }
 
     /// A computer (MESH-FOUNDATION): its name and icon, in its color, holding the sessions running
-    /// at its root. Its + starts one there.
+    /// at its root. Its long-press menu starts one there.
     @ViewBuilder private func computerTree(_ computer: PhoneComputer) -> some View {
         let machine = computer.machine
         let computerKey = key("computer", machine.id)
@@ -994,14 +989,16 @@ struct HomeView: View {
             Text(machine.name).font(.subheadline.weight(.semibold)).lineLimit(1)
             if machine.pending { ProgressView().controlSize(.mini).accessibilityLabel("Connecting") } else if !computer.location.isReachable { Text("Offline").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer()
+        }.frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(computerKey) }
+        .contextMenu {
             if let home = machine.machineHome {
-                plusButton("New on \(machine.name)") {
+                Button("New…", systemImage: "plus") {
                     launchTarget = WorkspaceTarget(
                         host: model.hostIdentity, machine: machine.id, machineName: machine.name,
                         project: home.id, projectName: "Home", isMachineHome: true)
                 }.disabled(!computer.canStart || !model.canManage(machine.id))
             }
-        }.frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(computerKey) }
+        }
         .opacity(computer.location.isReachable ? 1 : 0.55)
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
         .accessibilityLabel("\(machine.name), machine")
@@ -1029,7 +1026,6 @@ struct HomeView: View {
             Text(group.name).font(.subheadline.weight(.semibold)).lineLimit(1)
             if group.isLocalOnly { Text("No remote").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer()
-            if let target { plusButton("New in \(group.name)") { launchTarget = target }.disabled(!available || !model.canManage(target.machine)) }
         }.frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(groupKey) }
         .contextMenu {
             if let target {
@@ -1148,7 +1144,6 @@ struct HomeView: View {
             }
             // A top-level worktree names its computer; a nested one is on its parent's.
             if !nested { computerIcon(location) }
-            plusButton("New in \(worktree.branch) on \(machine.name)") { launchTarget = target }.disabled(!available || !active || !model.canManage(machine.id))
         }.padding(.leading, indent).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(worktreeKey) }
         .opacity(location.isReachable ? 1 : 0.55)
         .contextMenu {
@@ -1215,32 +1210,29 @@ struct HomeView: View {
         let entry = AgentShortcut(scope: AgentScope(host: model.hostIdentity, machine: machine.id, agent: agent.id), machine: machine, agent: agent)
         let selected = available && model.selected == entry.scope
         let target = WorkspaceTarget.forAgent(agent, machine: machine, host: model.hostIdentity)
-        return HStack(spacing: 0) {
-            Button { if available { openAgent(machine, agent) } } label: {
-                HStack(spacing: 9) {
-                    WorkspaceAgentStatus(agent: row.statusAgent(available: available), available: available)
-                    Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
-                    WorkspaceCounts(panes: row.panes, tabs: row.tabs)
-                    if available {
-                        AgentStatePill(agent: row.statusAgent(available: available), available: available)
-                    } else {
-                        Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
-                    }
-                    Spacer()
-                    if let location { computerIcon(location) }
-                }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
-            }
-            .buttonStyle(WorkspaceSidebarButtonStyle(selected: selected)).disabled(!available)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityLabel(([agent.displayName, machine.name, agent.agentType, row.statusAgent(available: available).sidebarStatus(available: available).accessibilityDescription] + WorkspaceCounts.descriptions(panes: row.panes, tabs: row.tabs)).joined(separator: ", "))
-            .contextMenu {
-                Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!model.canManage(machine.id) || agent.projectRoot == nil)
-                Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!model.canManage(machine.id) || agent.projectRoot == nil)
-            }
+        return Button { if available { openAgent(machine, agent) } } label: {
+            HStack(spacing: 9) {
+                WorkspaceAgentStatus(agent: row.statusAgent(available: available), available: available)
+                Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
+                WorkspaceCounts(panes: row.panes, tabs: row.tabs)
+                if available {
+                    AgentStatePill(agent: row.statusAgent(available: available), available: available)
+                } else {
+                    Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
+                }
+                Spacer()
+                if let location { computerIcon(location) }
+            }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspaceSidebarButtonStyle(selected: selected)).disabled(!available)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel(([agent.displayName, machine.name, agent.agentType, row.statusAgent(available: available).sidebarStatus(available: available).accessibilityDescription] + WorkspaceCounts.descriptions(panes: row.panes, tabs: row.tabs)).joined(separator: ", "))
+        .contextMenu {
             if let target {
-                plusButton("New in \(target.branch ?? target.projectName)") { launchTarget = target }
-                    .disabled(!available || !model.canManage(machine.id))
+                Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !model.canManage(machine.id))
             }
+            Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!model.canManage(machine.id) || agent.projectRoot == nil)
+            Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!model.canManage(machine.id) || agent.projectRoot == nil)
         }
     }
 
