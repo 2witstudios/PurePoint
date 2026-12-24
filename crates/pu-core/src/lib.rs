@@ -35,6 +35,7 @@ pub mod skills;
 pub mod swarm_def;
 pub mod template;
 pub mod trigger_def;
+pub mod trigger_preset;
 pub mod types;
 pub mod validation;
 pub mod worktree_layout;

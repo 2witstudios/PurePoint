@@ -1,5 +1,5 @@
 use owo_colors::OwoColorize;
-use pu_core::protocol::{AgentPulseEntry, TriggerInfo, WorktreeDiffEntry, WorktreePulseEntry};
+use pu_core::protocol::{AgentPulseEntry, WorktreeDiffEntry, WorktreePulseEntry};
 use pu_core::types::{CommitCheckPhase, CommitChecks, CommitHooks};
 
 use super::formatters::{format_duration, status_colored};
@@ -149,52 +149,6 @@ pub(crate) fn print_agent_pulse(a: &AgentPulseEntry) {
             .map(|s| format!("\n    {}", s.dimmed()))
             .unwrap_or_default()
     );
-}
-
-pub(crate) fn print_trigger_list(triggers: &[TriggerInfo]) {
-    if triggers.is_empty() {
-        println!("No triggers");
-        return;
-    }
-    println!(
-        "{:<20} {:<14} {:<10} {}",
-        "NAME".bold(),
-        "EVENT".bold(),
-        "SCOPE".bold(),
-        "ACTIONS".bold()
-    );
-    for t in triggers {
-        println!(
-            "{:<20} {:<14} {:<10} {}",
-            t.name,
-            t.on,
-            t.scope,
-            t.sequence.len()
-        );
-    }
-}
-
-pub(crate) fn print_trigger_detail(t: &TriggerInfo) {
-    println!("{} ({})", t.name.bold(), t.scope.dimmed());
-    if let Some(ref desc) = t.description {
-        println!("  {desc}");
-    }
-    println!("  Event: {}", t.on);
-    println!("  Actions: {}", t.sequence.len());
-    for (i, action) in t.sequence.iter().enumerate() {
-        if let Some(ref inject) = action.inject {
-            println!("  [{}] inject: {inject}", i + 1);
-        }
-        if let Some(ref gate) = action.gate {
-            println!("  [{}] gate: {}", i + 1, gate.run);
-        }
-    }
-    if !t.variables.is_empty() {
-        println!("  Variables:");
-        for (k, v) in &t.variables {
-            println!("    {k}={v}");
-        }
-    }
 }
 
 pub(crate) fn print_gate_result(passed: bool, output: &str) {

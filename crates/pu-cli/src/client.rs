@@ -336,7 +336,6 @@ mod tests {
             no_auto: false,
             extra_args: vec![],
             plan_mode,
-            no_trigger: false,
             trigger: None,
             placement: None,
             fetch_base: false,

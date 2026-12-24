@@ -6,6 +6,7 @@ mod execution;
 mod formatters;
 mod skills;
 mod system;
+mod triggers;
 
 #[cfg(test)]
 mod tests;
@@ -320,13 +321,6 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::RenameResult { agent_id, name } => {
             agents::print_rename_result(agent_id, name);
         }
-        Response::AssignTriggerResult {
-            agent_id,
-            trigger_name,
-            sequence_len,
-        } => {
-            agents::print_assign_trigger_result(agent_id, trigger_name, *sequence_len);
-        }
         Response::PublishProjectResult {
             project_root,
             identity,
@@ -547,12 +541,9 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         } => {
             execution::print_pulse_report(worktrees, root_agents);
         }
-        Response::TriggerList { triggers } => {
-            execution::print_trigger_list(triggers);
-        }
-        Response::TriggerDetail(t) => {
-            execution::print_trigger_detail(t);
-        }
+        Response::AgentTriggers(list) => triggers::print_list(list),
+        Response::TriggerPresets { presets } => triggers::print_presets(presets),
+        Response::TriggerPreset { preset } => triggers::print_preset(preset),
         Response::CommitChecks(checks) => {
             print!("{}", execution::commit_check_lines(checks));
         }

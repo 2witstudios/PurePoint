@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::error::PuError;
 use crate::paths;
-use crate::types::{AgentEntry, Manifest, TriggerCheckpoint, TriggerState};
+use crate::types::{AgentEntry, Manifest};
 
 mod snapshot;
 mod worktree_migration;
@@ -81,22 +81,12 @@ fn parse_manifest(project_root: &Path) -> Result<Manifest, PuError> {
     Ok(manifest)
 }
 
-/// The manifest as every reader sees it: live-only state cleared, pending
-/// trigger work restored to the vocabulary this binary uses.
+/// The manifest as every reader sees it: live-only state cleared.
 fn decode_manifest(content: &str) -> Result<Manifest, PuError> {
     let mut manifest: Manifest = serde_json::from_str(content)?;
     manifest.validate_worktrees()?;
     for agent in agents_mut(&mut manifest) {
-        agent.signal = None;
-        if matches!(
-            (&agent.trigger_state, &agent.trigger_checkpoint),
-            (
-                Some(TriggerState::Gating),
-                Some(TriggerCheckpoint::Ready { .. } | TriggerCheckpoint::Injection { .. })
-            ),
-        ) {
-            agent.trigger_state = Some(TriggerState::Active);
-        }
+        clear_live(agent);
     }
     Ok(manifest)
 }
@@ -141,20 +131,10 @@ fn persist_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), PuEr
     if paths::legacy_manifest_path(project_root).try_exists()? {
         return Err(PuError::ManifestLegacyConflict);
     }
-    // AgentEntry is also live wire data. The on-disk projection preserves the
-    // original state vocabulary and leaves unresolved work inert on downgrade.
+    // AgentEntry is also live wire data.
     let mut persisted = manifest.clone();
     for agent in agents_mut(&mut persisted) {
-        agent.signal = None;
-        if matches!(
-            (&agent.trigger_state, &agent.trigger_checkpoint),
-            (
-                Some(TriggerState::Active),
-                Some(TriggerCheckpoint::Ready { .. } | TriggerCheckpoint::Injection { .. })
-            ),
-        ) {
-            agent.trigger_state = Some(TriggerState::Gating);
-        }
+        clear_live(agent);
     }
     let content = serde_json::to_string_pretty(&persisted)? + "\n";
     let path = paths::manifest_path(project_root);
@@ -197,6 +177,12 @@ fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<Option<snapshot:
     write().inspect_err(|_| {
         let _ = crate::fs_retry::remove_file(&tmp_path);
     })
+}
+
+/// Drop what only a status report carries.
+fn clear_live(agent: &mut AgentEntry) {
+    agent.signal = None;
+    agent.trigger_summary = None;
 }
 
 fn agents_mut(manifest: &mut Manifest) -> impl Iterator<Item = &mut AgentEntry> {
@@ -262,79 +248,6 @@ mod tests {
                 .is_err()
         );
         assert!(read_manifest(root).unwrap().worktrees.is_empty());
-    }
-
-    #[test]
-    fn given_unsupported_and_pending_triggers_should_keep_the_manifest_readable_on_downgrade() {
-        use serde_json::json;
-
-        #[derive(Debug, PartialEq, serde::Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        enum LegacyTriggerState {
-            Active,
-            Gating,
-            Completed,
-            Failed,
-        }
-
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(paths::pu_dir(root)).unwrap();
-        let mut manifest = Manifest::new(root.to_string_lossy().into());
-        let agent = |id| {
-            serde_json::from_value::<crate::types::AgentEntry>(json!({
-                "id": id, "name": "test", "agentType": "test", "status": "running",
-                "startedAt": "2026-12-02T00:00:00Z",
-            }))
-            .unwrap()
-        };
-        let mut unsupported = agent("ag-root");
-        unsupported.trigger_state = Some(TriggerState::Failed);
-        unsupported.trigger_checkpoint = Some(TriggerCheckpoint::Unsupported);
-        manifest.agents.insert(unsupported.id.clone(), unsupported);
-        let mut pending = agent("ag-worktree");
-        pending.trigger_state = Some(TriggerState::Active);
-        pending.trigger_checkpoint = Some(TriggerCheckpoint::Injection {
-            request_id: "trigger:test".into(),
-            advance: true,
-        });
-        let mut worktree: crate::types::WorktreeEntry = serde_json::from_value(json!({
-            "id": "wt-test", "name": "test", "path": root, "branch": "pu/test",
-            "status": "active", "agents": {}, "createdAt": "2026-12-02T00:00:00Z",
-        }))
-        .unwrap();
-        worktree.agents.insert(pending.id.clone(), pending);
-        manifest.worktrees.insert(worktree.id.clone(), worktree);
-
-        write_manifest(root, &manifest).unwrap();
-        let stored: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(paths::manifest_path(root)).unwrap()).unwrap();
-        let legacy_state = |agent: &serde_json::Value| {
-            serde_json::from_value::<LegacyTriggerState>(agent["triggerState"].clone()).unwrap()
-        };
-        assert_eq!(
-            legacy_state(&stored["agents"]["ag-root"]),
-            LegacyTriggerState::Failed
-        );
-        assert_eq!(
-            legacy_state(&stored["worktreesById"]["wt-test"]["agents"]["ag-worktree"]),
-            LegacyTriggerState::Gating
-        );
-        let restored = read_manifest(root).unwrap();
-        assert_eq!(
-            restored.agents["ag-root"].trigger_state,
-            Some(TriggerState::Failed)
-        );
-        assert_eq!(
-            restored.agents["ag-root"].trigger_checkpoint,
-            Some(TriggerCheckpoint::Unsupported)
-        );
-        let restored_pending = &restored.worktrees["wt-test"].agents["ag-worktree"];
-        assert_eq!(restored_pending.trigger_state, Some(TriggerState::Active));
-        assert_eq!(
-            restored_pending.trigger_checkpoint,
-            manifest.worktrees["wt-test"].agents["ag-worktree"].trigger_checkpoint
-        );
     }
 
     #[test]

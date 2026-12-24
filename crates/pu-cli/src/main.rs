@@ -111,11 +111,8 @@ enum Commands {
         /// Launch agent in plan/architect mode (read-only research)
         #[arg(long, alias = "plan-mode")]
         plan: bool,
-        /// Disable event triggers for this agent
-        #[arg(long)]
-        no_trigger: bool,
-        /// Bind an idle trigger to this agent (name of trigger in .pu/triggers/)
-        #[arg(long, conflicts_with_all = ["no_trigger", "home"])]
+        /// Add a trigger preset to the new chat (name in .pu/triggers/)
+        #[arg(long, conflicts_with = "home")]
         trigger: Option<String>,
         /// Run the agent as a chat the daemon drives, with no terminal
         #[arg(long, conflicts_with = "terminal")]
@@ -501,10 +498,10 @@ enum Commands {
         #[command(subcommand)]
         action: commands::workspace::TabAction,
     },
-    /// Manage event-driven triggers
+    /// Make a chat react when its turn ends or its pull request changes
     Trigger {
         #[command(subcommand)]
-        action: TriggerAction,
+        action: commands::trigger::Command,
     },
     /// List, switch and run the project's commit checks
     Gate {
@@ -863,68 +860,6 @@ enum GateAction {
     PrePush(commands::gate::Gate),
 }
 
-#[derive(Subcommand)]
-enum TriggerAction {
-    /// List triggers
-    List {
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Show a trigger
-    Show {
-        /// Trigger name
-        name: String,
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Create a trigger
-    Create {
-        /// Trigger name
-        name: String,
-        /// Event type: agent_idle, pre_commit, pre_push
-        #[arg(long = "on")]
-        event: String,
-        /// Description
-        #[arg(long)]
-        description: Option<String>,
-        /// Inject text (repeatable, creates sequence steps)
-        #[arg(long)]
-        inject: Vec<String>,
-        /// Gate command (repeatable, creates gate-only sequence steps)
-        #[arg(long)]
-        gate: Vec<String>,
-        /// Scope: local or global
-        #[arg(long, default_value = "local")]
-        scope: String,
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Delete a trigger
-    Delete {
-        /// Trigger name
-        name: String,
-        /// Scope: local or global
-        #[arg(long, default_value = "local")]
-        scope: String,
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Assign a trigger to an idle agent
-    Assign {
-        /// Agent ID
-        agent_id: String,
-        /// Trigger name
-        trigger_name: String,
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
-}
-
 /// Let legacy conhost render the ANSI colours `pu` prints. Windows Terminal
 /// already does; where the mode cannot be set (output is not a console, e.g.
 /// a pipe or file) nothing changes, as with piped output on Unix.
@@ -1258,7 +1193,6 @@ async fn async_main() {
             no_auto,
             agent_args,
             plan,
-            no_trigger,
             trigger,
             chat,
             terminal,
@@ -1288,7 +1222,6 @@ async fn async_main() {
                 no_auto,
                 agent_args,
                 plan,
-                no_trigger,
                 trigger,
                 mode,
                 cli.home,
@@ -1632,43 +1565,7 @@ async fn async_main() {
             commands::workspace::run(&socket, target, commands::workspace::tab_command(action))
                 .await
         }
-        Commands::Trigger { action } => match action {
-            TriggerAction::List { json } => commands::trigger::run_list(&socket, json).await,
-            TriggerAction::Show { name, json } => {
-                commands::trigger::run_show(&socket, &name, json).await
-            }
-            TriggerAction::Create {
-                name,
-                event,
-                description,
-                inject,
-                gate,
-                scope,
-                json,
-            } => {
-                commands::trigger::run_create(
-                    &socket,
-                    commands::trigger::CreateTriggerParams {
-                        name,
-                        event,
-                        description,
-                        injects: inject,
-                        gates: gate,
-                        scope,
-                        json,
-                    },
-                )
-                .await
-            }
-            TriggerAction::Delete { name, scope, json } => {
-                commands::trigger::run_delete(&socket, &name, &scope, json).await
-            }
-            TriggerAction::Assign {
-                agent_id,
-                trigger_name,
-                json,
-            } => commands::trigger::run_assign(&socket, &agent_id, &trigger_name, json).await,
-        },
+        Commands::Trigger { action } => commands::trigger::run(&socket, action).await,
         Commands::Gate { action } => match action {
             GateAction::List { json } => commands::gate_checks::list(&socket, json).await,
             GateAction::On(check) => check.set(&socket, true).await,

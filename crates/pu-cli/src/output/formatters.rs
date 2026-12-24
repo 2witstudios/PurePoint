@@ -1,6 +1,5 @@
 use owo_colors::OwoColorize;
-use pu_core::protocol::AgentStatusReport;
-use pu_core::types::{AgentStatus, TriggerState};
+use pu_core::types::{AgentStatus, TriggerSummary};
 
 /// Return a colored status string for display (delegates with `suspended = false`).
 pub(crate) fn status_colored(status: AgentStatus, exit_code: Option<i32>) -> String {
@@ -25,32 +24,20 @@ pub(crate) fn status_colored_with_suspended(
     }
 }
 
-pub(crate) fn trigger_progress(report: &AgentStatusReport) -> String {
-    match (
-        report.trigger_state,
-        report.trigger_seq_index,
-        report.trigger_total,
-    ) {
-        (Some(TriggerState::Active), Some(idx), Some(total)) => {
-            format!(" [{}{}{}]", idx.to_string().cyan(), "/".dimmed(), total)
-        }
-        (Some(TriggerState::Gating), Some(idx), Some(total)) => {
-            format!(
-                " [{}{}{} {}]",
-                idx.to_string().cyan(),
-                "/".dimmed(),
-                total,
-                "gating".yellow()
-            )
-        }
-        (Some(TriggerState::Completed), _, Some(total)) => {
-            format!(" [{}{}{} {}]", total, "/".dimmed(), total, "done".green())
-        }
-        (Some(TriggerState::Failed), Some(idx), Some(total)) => {
-            format!(" [{}{}{} {}]", idx, "/".dimmed(), total, "failed".red())
-        }
-        _ => String::new(),
+/// ` (2 triggers, 1 paused)` after a chat that has any on.
+pub(crate) fn trigger_label(triggers: Option<&TriggerSummary>) -> String {
+    let (on, paused) = triggers.map_or((0, 0), |summary| (summary.on, summary.paused));
+    let on = match on {
+        0 => None,
+        1 => Some("1 trigger".to_owned()),
+        on => Some(format!("{on} triggers")),
+    };
+    let paused = (paused > 0).then(|| format!("{paused} paused").yellow().to_string());
+    let words: Vec<String> = on.into_iter().chain(paused).collect();
+    if words.is_empty() {
+        return String::new();
     }
+    format!(" ({})", words.join(", "))
 }
 
 pub(crate) fn format_duration(seconds: i64) -> String {

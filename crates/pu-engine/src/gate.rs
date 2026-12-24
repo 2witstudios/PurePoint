@@ -178,21 +178,6 @@ fn end_of(output: &mut std::fs::File) -> io::Result<String> {
     })
 }
 
-/// The trigger executor's old entry point.
-pub const DEFAULT_GATE_MAX_RETRIES: u32 = 0;
-
-pub async fn run_gate_command(
-    command: &str,
-    cwd: &Path,
-) -> Result<(i32, String, String), Box<dyn std::error::Error + Send + Sync>> {
-    let env: Vec<_> = std::env::vars().collect();
-    let run = run_check(command, cwd, Duration::from_secs(60), &env).await?;
-    if run.timed_out {
-        return Err(format!("gate command timed out after 60s: {command}").into());
-    }
-    Ok((run.exit_code.unwrap_or(-1), run.output, String::new()))
-}
-
 /// How gate commands run: `sh -c` everywhere it exists. On Windows that is
 /// Git for Windows' `sh.exe` (the same shell git runs hooks with); without
 /// it, `pwsh -NoProfile -Command`, then Windows PowerShell.

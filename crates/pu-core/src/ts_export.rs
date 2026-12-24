@@ -93,8 +93,18 @@ const REQUEST_INPUTS: &[&str] = &[
     r#"{"type":"skill_resolve_conflict","id":"review","keep":"current"}"#,
     r#"{"type":"save_swarm_def","project_root":"/test","name":"x","scope":"local","roster":[{"agent_def":"builder","role":"build"}]}"#,
     r#"{"type":"run_swarm","project_root":"/test","swarm_name":"x"}"#,
-    r#"{"type":"commit_check_set","project_root":"/test","phase":"before_push","command":"make test","enabled":true}"#,
-    r#"{"type":"save_trigger","project_root":"/test","name":"t","on":"agent_idle","sequence":[{"inject":"x"},{"gate":{"run":"make test"},"max_retries":2}],"scope":"local"}"#,
+    r#"{"type":"agent_triggers_get","project_root":"/test","agent_id":"ag-1"}"#,
+    r#"{"type":"agent_trigger_add","project_root":"/test","agent_id":"ag-1","triggers":[{"event":"turn_finished","action":{"kind":"send","message":{"prompt":"pr-loop","variables":{"GOAL":"green"}}},"repeat":"until_done","limit":10},{"event":"turn_finished","action":{"kind":"run","command":"make test","timeout_secs":900,"on_fail":{"text":"Fix it.","prompt":"fix"}},"repeat":"until_passes"}]}"#,
+    r#"{"type":"agent_trigger_add_preset","project_root":"/test","agent_id":"ag-1","name":"ship-it"}"#,
+    r#"{"type":"agent_trigger_update","project_root":"/test","agent_id":"ag-1","trigger_id":"tr-1","trigger":{"event":"review","action":{"kind":"send","message":{"text":"Answer it."}},"repeat":"every"}}"#,
+    r#"{"type":"agent_trigger_set","project_root":"/test","agent_id":"ag-1","trigger_id":"tr-1","state":"resume"}"#,
+    r#"{"type":"agent_trigger_remove","project_root":"/test","agent_id":"ag-1","trigger_id":"tr-1"}"#,
+    r#"{"type":"agent_trigger_report","project_root":"/test","agent_id":"ag-1","report":"stuck","reason":"no key"}"#,
+    r#"{"type":"agent_pr_offer_dismiss","project_root":"/test","agent_id":"ag-1"}"#,
+    r#"{"type":"list_trigger_presets","project_root":"/test"}"#,
+    r#"{"type":"save_trigger_preset","project_root":"/test","name":"t","triggers":[{"event":"checks_failed","action":{"kind":"send","message":{"text":"Fix the checks."}},"repeat":"every"}],"scope":"local"}"#,
+    r#"{"type":"commit_checks_get","project_root":"/test"}"#,
+    r#"{"type":"commit_check_set","project_root":"/test","phase":"before_push","command":"cargo clippy","enabled":true}"#,
     r#"{"type":"create_worktree","project_root":"/test"}"#,
     r#"{"type":"create_worktree","project_root":"/test","base":"main","fetch_base":true}"#,
     r#"{"type":"create_worktree","project_root":"/test","base":"main","fetch_base":true,"allow_local_base":true}"#,
@@ -128,9 +138,9 @@ const SIGNAL: &str = r#"{"schema_version":1,"identity":{"agent_id":"ag-1","workt
 
 /// Responses as the daemon could send them; each is re-serialized before export.
 fn response_inputs() -> Vec<String> {
-    let agent_entry = r#"{"id":"ag-1","name":"claude","agentType":"claude","status":"running","prompt":null,"startedAt":"2026-03-01T00:00:00Z","pid":42,"placement":{"workspace":"ws-1","surface":0}}"#;
+    let agent_entry = r#"{"id":"ag-1","name":"claude","agentType":"claude","status":"running","prompt":null,"startedAt":"2026-03-01T00:00:00Z","pid":42,"placement":{"workspace":"ws-1","surface":0},"mode":"chat","triggerSummary":{"on":1,"paused":0,"revision":3,"offer_pr_events":false}}"#;
     let report = format!(
-        r#"{{"signal":{SIGNAL},"id":"ag-1","name":"claude","agent_type":"claude","status":"running","pid":42,"exit_code":null,"idle_seconds":5,"worktree_id":"wt-1","started_at":"2026-03-01T00:00:00Z","prompt":"fix bug","trigger_state":"gating"}}"#
+        r#"{{"signal":{SIGNAL},"id":"ag-1","name":"claude","agent_type":"claude","status":"running","pid":42,"exit_code":null,"idle_seconds":5,"worktree_id":"wt-1","started_at":"2026-03-01T00:00:00Z","prompt":"fix bug","mode":"chat","triggers":{{"on":2,"paused":1,"revision":7,"offer_pr_events":false}}}}"#
     );
     vec![
         r#"{"type":"ok"}"#.into(),
@@ -170,7 +180,10 @@ fn response_inputs() -> Vec<String> {
         r#"{"type":"skill_import_result","imported":["deploy"],"skipped":["review"],"failed":[]}"#.into(),
         r#"{"type":"skill_detail","skill":{"name":"review","description":"","scope":"user","dir":"/h/.agents/skills/review","path":"/h/.agents/skills/review/SKILL.md","read_only":false},"content":"---\nname: review\n---\n","files":["SKILL.md"]}"#.into(),
         r#"{"type":"swarm_def_list","swarm_defs":[{"name":"s","worktree_count":1,"worktree_template":"","roster":[{"agent_def":"b","role":"r","quantity":2}],"include_terminal":false,"scope":"local"}]}"#.into(),
-        r#"{"type":"trigger_detail","name":"t","description":null,"on":"agent_idle","sequence":[{"gate":{"run":"make","expect_exit":0}}],"variables":{},"scope":"local"}"#.into(),
+        r#"{"type":"agent_triggers","agent_id":"ag-1","revision":7,"pull_request":{"number":702,"url":"https://github.com/owner/repo/pull/702","title":"Fix the pane","state":"open"},"offer_pr_events":false,"triggers":[{"id":"tr-1","spec":{"event":"turn_finished","action":{"kind":"send","message":{"text":"Go on.","prompt":"pr-loop"}},"repeat":"until_done"},"enabled":true,"round":4,"last":{"at_ms":1766500000000,"outcome":"sent"}},{"id":"tr-2","spec":{"event":"turn_finished","action":{"kind":"run","command":"make test","expect_exit":2},"repeat":"until_passes","limit":5},"enabled":true,"round":5,"paused":{"reason":"limit","at_ms":1766500000000}}]}"#.into(),
+        r#"{"type":"trigger_presets","presets":[{"name":"bad","description":"","scope":"global","triggers":[],"error":"it has no triggers"}]}"#.into(),
+        r#"{"type":"trigger_preset","preset":{"name":"t","description":"","scope":"local","triggers":[{"event":"conflict","action":{"kind":"send","message":{"prompt":"fix"}},"repeat":"once"}]}}"#.into(),
+        r#"{"type":"commit_checks","hooks":"custom_hooks_path","checks":[{"phase":"before_commit","command":"cargo fmt --check","timeout_secs":300,"enabled":false,"error":null}]}"#.into(),
         r#"{"type":"global_agent_settings_report","codex_yolo":false}"#.into(),
         r#"{"type":"config_report","default_agent":"claude","agents":[{"name":"claude","command":"claude","launch_args":null,"resolved_launch_args":[],"interactive":true,"origin":"builtin"}]}"#.into(),
         r#"{"type":"pulse_report","worktrees":[{"worktree_id":"wt-1","worktree_name":"fix","branch":"pu/fix","elapsed_seconds":9,"agents":[],"files_changed":1,"insertions":2,"deletions":3}],"root_agents":[{"id":"ag-1","name":"c","agent_type":"claude","status":"broken","exit_code":1,"runtime_seconds":4,"idle_seconds":null,"prompt_snippet":null}]}"#.into(),

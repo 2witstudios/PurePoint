@@ -51,6 +51,8 @@ mod status_feed;
 mod subscriptions;
 pub use subscriptions::WorkspaceRequest;
 mod trigger_executor;
+mod trigger_state;
+mod triggers;
 mod upkeep;
 mod worktree_migration;
 mod worktree_ops;
@@ -100,8 +102,7 @@ pub(super) struct SpawnParams {
     /// Extra CLI args from --agent-args, appended after launch args.
     extra_args: Vec<String>,
     plan_mode: bool,
-    no_trigger: bool,
-    /// Name of trigger to bind (from --trigger flag)
+    /// A trigger preset to add to the new chat.
     trigger: Option<String>,
     /// The app tab the agent is for, stored on its manifest entry.
     placement: Option<pu_core::types::SpawnPlacement>,
@@ -116,16 +117,6 @@ pub(super) struct SpawnParams {
     /// Launched for another computer in the mesh: on macOS its run
     /// disclaims responsibility (C14 Rev 2.2.6).
     launched_by: LaunchedBy,
-}
-
-pub(super) struct SaveTriggerParams {
-    project_root: String,
-    name: String,
-    description: Option<String>,
-    on: String,
-    sequence: Vec<pu_core::protocol::TriggerActionPayload>,
-    variables: std::collections::HashMap<String, String>,
-    scope: String,
 }
 
 // Project root, agent type, and the configured command at the time of the spawn.
@@ -235,7 +226,6 @@ pub struct Engine {
     guardian: Arc<guardian_link::GuardianLink>,
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
-    trigger_epoch: String,
     push: Arc<crate::push::PushService>,
     native_sources: Arc<crate::signals::NativeSources>,
     project_registry_path: Option<std::path::PathBuf>,
@@ -454,8 +444,8 @@ fn is_long_read(request: &Request) -> bool {
             | Request::GetAgentDef { .. }
             | Request::ListSwarmDefs { .. }
             | Request::GetSwarmDef { .. }
-            | Request::ListTriggers { .. }
-            | Request::GetTrigger { .. }
+            | Request::ListTriggerPresets { .. }
+            | Request::GetTriggerPreset { .. }
             | Request::ConversationReviewSources { .. }
             | Request::ConversationDelivery { .. }
             | Request::MeshProjectSettingsGet
@@ -557,7 +547,6 @@ impl Engine {
             push: Arc::new(crate::push::PushService::new(
                 pu_core::paths::global_pu_dir().ok().map(|d| d.join("push")),
             )),
-            trigger_epoch: pu_core::id::session_id(),
             native_sources: Arc::default(),
             project_registry_path: None,
             project_registry_updates: Arc::new(Mutex::new(())),
@@ -1132,13 +1121,15 @@ impl Engine {
                 agent_id,
                 name,
             } => self.handle_rename(&project_root, &agent_id, &name).await,
-            Request::AssignTrigger {
-                project_root,
-                agent_id,
-                trigger_name,
-            } => {
-                self.handle_assign_trigger(&project_root, &agent_id, &trigger_name)
-                    .await
+            request @ (Request::AgentTriggersGet { .. }
+            | Request::AgentTriggerAdd { .. }
+            | Request::AgentTriggerAddPreset { .. }
+            | Request::AgentTriggerUpdate { .. }
+            | Request::AgentTriggerSet { .. }
+            | Request::AgentTriggerRemove { .. }
+            | Request::AgentTriggerReport { .. }
+            | Request::AgentPrOfferDismiss { .. }) => {
+                Box::pin(self.handle_trigger_request(principal, request)).await
             }
             Request::GetConfig { project_root } => self.handle_get_config(&project_root).await,
             Request::GetGlobalAgentSettings => self.handle_global_agent_settings(None).await,
@@ -1770,39 +1761,28 @@ impl Engine {
                 )
                 .await
             }
-            // Trigger CRUD
-            Request::ListTriggers { project_root } => {
-                self.handle_list_triggers(&project_root).await
+            Request::ListTriggerPresets { project_root } => {
+                self.handle_list_trigger_presets(&project_root).await
             }
-            Request::GetTrigger { project_root, name } => {
-                self.handle_get_trigger(&project_root, &name).await
+            Request::GetTriggerPreset { project_root, name } => {
+                self.handle_get_trigger_preset(&project_root, &name).await
             }
-            Request::SaveTrigger {
+            Request::SaveTriggerPreset {
                 project_root,
                 name,
                 description,
-                on,
-                sequence,
-                variables,
+                triggers,
                 scope,
             } => {
-                self.handle_save_trigger(SaveTriggerParams {
-                    project_root,
-                    name,
-                    description,
-                    on,
-                    sequence,
-                    variables,
-                    scope,
-                })
-                .await
+                self.handle_save_trigger_preset(project_root, name, description, triggers, scope)
+                    .await
             }
-            Request::DeleteTrigger {
+            Request::DeleteTriggerPreset {
                 project_root,
                 name,
                 scope,
             } => {
-                self.handle_delete_trigger(&project_root, &name, &scope)
+                self.handle_delete_trigger_preset(project_root, name, scope)
                     .await
             }
             Request::CommitChecksGet { project_root } => {
@@ -1885,7 +1865,6 @@ impl Engine {
             no_auto,
             extra_args,
             plan_mode,
-            no_trigger,
             trigger,
             placement,
             mode,
@@ -1919,7 +1898,6 @@ impl Engine {
             no_auto,
             extra_args,
             plan_mode,
-            no_trigger,
             trigger,
             placement,
             mode,
@@ -2272,7 +2250,6 @@ mod tests {
                 no_auto: false,
                 extra_args: vec![],
                 plan_mode: false,
-                no_trigger: false,
                 trigger: None,
                 placement: None,
                 fetch_base: false,
@@ -2339,7 +2316,6 @@ mod tests {
                 no_auto: false,
                 extra_args: vec![],
                 plan_mode: false,
-                no_trigger: true,
                 trigger: None,
                 placement: Some(placement.clone()),
                 fetch_base: false,
@@ -2959,7 +2935,7 @@ mod workspace_catalog_tests {
         };
         let mut ids = vec![];
         for worktree in [None, Some(worktree_id.clone())] {
-            let request: Request = serde_json::from_value(serde_json::json!({"type":"spawn", "project_root":root, "agent":"terminal", "prompt":"", "root":worktree.is_none(), "worktree":worktree, "no_trigger":true})).unwrap();
+            let request: Request = serde_json::from_value(serde_json::json!({"type":"spawn", "project_root":root, "agent":"terminal", "prompt":"", "root":worktree.is_none(), "worktree":worktree})).unwrap();
             let response = engine.handle_request(request).await;
             let Response::SpawnResult { agent_id, .. } = response else {
                 engine.kill_all_sessions(Duration::from_millis(50)).await;

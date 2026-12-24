@@ -153,10 +153,30 @@ pub const GROUP_OPS: &[&str] = &[
 /// review action lists. Whoever may act learns nothing more from these (a
 /// `spawn` runs any command). Decided here and not signed into a preset, so
 /// it holds for every grant already in a policy, and withdrawing or denying
-/// the action takes its reads away.
-const NEEDED_READS: &[(&str, &[&str])] = &[
+/// the action takes its reads away. A chat's triggers come with the chat the
+/// same way: who may read it may list them, and who may send to it may change
+/// them, since a trigger only sends for them later (one that runs a command
+/// needs `spawn` as well, which the daemon asks for).
+const IMPLIED: &[(&str, &[&str])] = &[
     ("spawn", &["get_config", "list_agent_defs"]),
-    ("conversation_submit", &["list_templates", "get_template"]),
+    ("conversation_get", &["agent_triggers_get"]),
+    (
+        "conversation_submit",
+        &[
+            "list_templates",
+            "get_template",
+            "agent_trigger_add",
+            "agent_trigger_add_preset",
+            "agent_trigger_update",
+            "agent_trigger_set",
+            "agent_trigger_remove",
+            "agent_trigger_report",
+            "agent_pr_offer_dismiss",
+            "list_trigger_presets",
+            "get_trigger_preset",
+            "commit_checks_get",
+        ],
+    ),
     ("conversation_action", &["conversation_review_sources"]),
 ];
 
@@ -1045,7 +1065,7 @@ fn granted(policy: &Policy, peer: &MemberCert, me: &str, now: i64) -> Granted {
 /// `me` (a computer), for `project` where the op has one, at `now`: not
 /// revoked; in the roster with the same certificate, or else only the
 /// default reads (a certificate newer than this policy); and granted by the
-/// policy, itself or through an action that needs it ([`NEEDED_READS`]),
+/// policy, itself or through an action that needs it ([`IMPLIED`]),
 /// without a local deny (effective = policy ∩ ¬local).
 pub fn authorize(
     policy: &Policy,
@@ -1074,10 +1094,10 @@ pub fn authorize(
                 }),
             }
     };
-    // Its own grant, or that of an action that needs it ([`NEEDED_READS`]).
+    // Its own grant, or that of an action that needs it ([`IMPLIED`]).
     let allowed = holds(op)
         || (!denied_locally(local, peer, op, project)
-            && NEEDED_READS
+            && IMPLIED
                 .iter()
                 .any(|(action, reads)| reads.contains(&op) && holds(action)));
     if allowed {
@@ -1172,7 +1192,7 @@ pub fn effective_grants(
         Granted::Revoked => Some(Vec::new()),
         Granted::Everything => None,
         Granted::Ops(mut ops) => {
-            for (action, reads) in NEEDED_READS {
+            for (action, reads) in IMPLIED {
                 let Some(held) = ops.iter().find(|granted| granted.op == *action).cloned() else {
                     continue;
                 };

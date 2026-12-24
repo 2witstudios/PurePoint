@@ -19,11 +19,8 @@ fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
         prompt: None,
         command: None,
         suspended: false,
-        trigger_seq_index: None,
-        trigger_state: None,
-        trigger_unsupported: false,
-        trigger_total: None,
         placement: None,
+        triggers: None,
         run: Default::default(),
     }
 }

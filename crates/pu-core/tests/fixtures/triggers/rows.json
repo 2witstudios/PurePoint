@@ -1,0 +1,666 @@
+[
+  {
+    "trigger": {
+      "id": "tr-never",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": null,
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-off",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "once"
+      },
+      "enabled": false,
+      "round": 0
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": null,
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-fired-once",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "once"
+      },
+      "enabled": false,
+      "round": 0,
+      "last": {
+        "at_ms": 1766499760000,
+        "outcome": "sent"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "4 min ago",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-sent",
+      "spec": {
+        "event": "checks_failed",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "last": {
+        "at_ms": 1766499760000,
+        "outcome": "sent"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Checks fail",
+    "status": "4 min ago",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-just-now",
+      "spec": {
+        "event": "checks_passed",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "last": {
+        "at_ms": 1766499941000,
+        "outcome": "sent"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Checks pass",
+    "status": "just now",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-hours",
+      "spec": {
+        "event": "review",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "last": {
+        "at_ms": 1766492500000,
+        "outcome": "sent"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Review or comment",
+    "status": "2 h ago",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-days",
+      "spec": {
+        "event": "conflict",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "last": {
+        "at_ms": 1766323600000,
+        "outcome": "sent"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Merge conflict",
+    "status": "2 d ago",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-closed",
+      "spec": {
+        "event": "closed",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "once"
+      },
+      "enabled": true,
+      "round": 0
+    },
+    "now_ms": 1766500000000,
+    "title": "Merged or closed",
+    "status": null,
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-passed",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "run",
+          "command": "cargo test"
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "last": {
+        "at_ms": 1766498680000,
+        "outcome": "passed"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "cargo test passed 22 min ago",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-failed",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "run",
+          "command": "cargo test"
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "last": {
+        "at_ms": 1766499700000,
+        "outcome": "failed"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "cargo test failed 5 min ago",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-long",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "run",
+          "command": "cargo test -p pu-engine --lib engine::triggers\necho done"
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "last": {
+        "at_ms": 1766499940000,
+        "outcome": "passed"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "cargo test passed 1 min ago",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-loop",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on.",
+            "prompt": "pr-loop"
+          }
+        },
+        "repeat": "until_done"
+      },
+      "enabled": true,
+      "round": 4,
+      "last": {
+        "at_ms": 1766499940000,
+        "outcome": "sent"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "pr-loop, round 4 of 20",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-loop-done",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on.",
+            "prompt": "pr-loop"
+          }
+        },
+        "repeat": "until_done"
+      },
+      "enabled": false,
+      "round": 4,
+      "last": {
+        "at_ms": 1766499700000,
+        "outcome": "done"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Done 5 min ago",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-loop-text",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "until_done",
+        "limit": 5
+      },
+      "enabled": true,
+      "round": 1,
+      "last": {
+        "at_ms": 1766499940000,
+        "outcome": "sent"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Round 1 of 5",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-loop-check",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "run",
+          "command": "cargo test"
+        },
+        "repeat": "until_passes"
+      },
+      "enabled": true,
+      "round": 2,
+      "last": {
+        "at_ms": 1766499940000,
+        "outcome": "failed"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "cargo test, round 2 of 3",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-loop-passed",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "run",
+          "command": "cargo test"
+        },
+        "repeat": "until_passes"
+      },
+      "enabled": false,
+      "round": 2,
+      "last": {
+        "at_ms": 1766498680000,
+        "outcome": "passed"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "cargo test passed 22 min ago",
+    "paused": false
+  },
+  {
+    "trigger": {
+      "id": "tr-limit",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on.",
+            "prompt": "pr-loop"
+          }
+        },
+        "repeat": "until_done"
+      },
+      "enabled": true,
+      "round": 20,
+      "paused": {
+        "reason": "limit",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Paused: 20 rounds reached",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-limit-one",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on.",
+            "prompt": "pr-loop"
+          }
+        },
+        "repeat": "until_done",
+        "limit": 1
+      },
+      "enabled": true,
+      "round": 1,
+      "paused": {
+        "reason": "limit",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Paused: 1 round reached",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-stuck",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on.",
+            "prompt": "pr-loop"
+          }
+        },
+        "repeat": "until_done"
+      },
+      "enabled": true,
+      "round": 20,
+      "paused": {
+        "reason": "stuck",
+        "at_ms": 1766499940000,
+        "detail": "needs the API key"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Stuck: needs the API key",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-stuck-bare",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on.",
+            "prompt": "pr-loop"
+          }
+        },
+        "repeat": "until_done"
+      },
+      "enabled": true,
+      "round": 20,
+      "paused": {
+        "reason": "stuck",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Stuck",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-stopped",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on.",
+            "prompt": "pr-loop"
+          }
+        },
+        "repeat": "until_done"
+      },
+      "enabled": true,
+      "round": 20,
+      "paused": {
+        "reason": "stopped",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Paused: you stopped it",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-turn-failed",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on.",
+            "prompt": "pr-loop"
+          }
+        },
+        "repeat": "until_done"
+      },
+      "enabled": true,
+      "round": 20,
+      "paused": {
+        "reason": "turn_failed",
+        "at_ms": 1766499940000,
+        "detail": "overloaded"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Paused: the turn failed",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-check-error",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "run",
+          "command": "cargo test"
+        },
+        "repeat": "until_passes"
+      },
+      "enabled": true,
+      "round": 0,
+      "paused": {
+        "reason": "check_error",
+        "at_ms": 1766499940000,
+        "detail": "no such directory"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Paused: the check couldn't start",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-uncertain",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "once"
+      },
+      "enabled": true,
+      "round": 0,
+      "paused": {
+        "reason": "delivery_uncertain",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "Paused: the message may not have arrived",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-comment-limit",
+      "spec": {
+        "event": "review",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "paused": {
+        "reason": "comment_limit",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Review or comment",
+    "status": "Paused: 10 comments in a row",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-github-failures",
+      "spec": {
+        "event": "review",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "paused": {
+        "reason": "github_failures",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Review or comment",
+    "status": "Paused: can't read GitHub",
+    "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-github-unavailable",
+      "spec": {
+        "event": "review",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "paused": {
+        "reason": "github_unavailable",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Review or comment",
+    "status": "Paused: gh is missing or signed out",
+    "paused": true
+  }
+]

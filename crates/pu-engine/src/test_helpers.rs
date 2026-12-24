@@ -43,7 +43,6 @@ pub(crate) async fn init_and_spawn_command(command: Option<&str>) -> (Engine, St
             no_auto: false,
             extra_args: vec![],
             plan_mode: false,
-            no_trigger: false,
             trigger: None,
             placement: None,
             fetch_base: false,

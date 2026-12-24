@@ -161,133 +161,6 @@ impl Engine {
         }
     }
 
-    pub(super) async fn handle_assign_trigger(
-        &self,
-        project_root: &str,
-        agent_id: &str,
-        trigger_name: &str,
-    ) -> Response {
-        let pr = project_root.to_string();
-        let tn = trigger_name.to_string();
-
-        let trigger = tokio::task::spawn_blocking(move || {
-            pu_core::trigger_def::triggers_for_event(
-                Path::new(&pr),
-                &pu_core::trigger_def::TriggerEvent::AgentIdle,
-            )
-            .into_iter()
-            .find(|t| t.name == tn)
-        })
-        .await;
-
-        let trigger = match trigger {
-            Ok(Some(t)) => t,
-            Ok(None) => {
-                return Response::Error {
-                    code: "NOT_FOUND".into(),
-                    message: format!("trigger '{trigger_name}' not found"),
-                    detail: None,
-                };
-            }
-            Err(e) => {
-                return Response::Error {
-                    code: "INTERNAL_ERROR".into(),
-                    message: format!("trigger lookup failed: {e}"),
-                    detail: None,
-                };
-            }
-        };
-
-        let sequence_len = trigger.sequence.len() as u32;
-        if sequence_len == 0 {
-            return Response::Error {
-                code: "INVALID_TRIGGER".into(),
-                message: format!("trigger '{trigger_name}' has empty sequence"),
-                detail: None,
-            };
-        }
-
-        // Verify the agent exists in the manifest before assigning
-        let pr_check = project_root.to_string();
-        let aid_check = agent_id.to_string();
-        let agent_exists = tokio::task::spawn_blocking(move || {
-            manifest::read_manifest(Path::new(&pr_check))
-                .map(|m| m.find_agent(&aid_check).is_some())
-        })
-        .await;
-
-        match agent_exists {
-            Ok(Ok(false)) | Ok(Err(_)) => {
-                return Response::Error {
-                    code: "NOT_FOUND".into(),
-                    message: format!("agent '{agent_id}' not found"),
-                    detail: None,
-                };
-            }
-            Err(e) => {
-                return Response::Error {
-                    code: "INTERNAL_ERROR".into(),
-                    message: format!("agent lookup failed: {e}"),
-                    detail: None,
-                };
-            }
-            Ok(Ok(true)) => {} // proceed
-        }
-
-        let pr2 = project_root.to_string();
-        let aid2 = agent_id.to_string();
-        let tn2 = trigger_name.to_string();
-        let result = tokio::task::spawn_blocking(move || {
-            let mut assigned = false;
-            manifest::update_manifest(Path::new(&pr2), |mut m| {
-                if let Some(agent) = m.find_agent_mut(&aid2)
-                    && matches!(
-                        agent.trigger_checkpoint,
-                        None | Some(pu_core::types::TriggerCheckpoint::Unsupported)
-                    )
-                    && agent.trigger_state != Some(pu_core::types::TriggerState::Gating)
-                {
-                    agent.trigger_name = Some(tn2.clone());
-                    agent.no_trigger = false;
-                    agent.trigger_state = Some(pu_core::types::TriggerState::Active);
-                    agent.trigger_checkpoint = None;
-                    agent.trigger_seq_index = Some(0);
-                    agent.trigger_total = Some(sequence_len);
-                    agent.gate_attempts = Some(0);
-                    assigned = true;
-                }
-                m
-            })?;
-            Ok::<_, pu_core::error::PuError>(assigned)
-        })
-        .await;
-
-        match result {
-            Ok(Ok(true)) => {
-                if let Some(chat) = self.live_chat(agent_id) {
-                    self.watch_chat_triggers(&chat);
-                }
-                self.notify_status_change(project_root).await;
-                Response::AssignTriggerResult {
-                    agent_id: agent_id.to_string(),
-                    trigger_name: trigger_name.to_string(),
-                    sequence_len,
-                }
-            }
-            Ok(Ok(false)) => Response::Error {
-                code: "INVALID_STATE".into(),
-                message: "Cannot reassign a trigger while its current step is pending".into(),
-                detail: None,
-            },
-            Ok(Err(e)) => Self::error_response(&e),
-            Err(e) => Response::Error {
-                code: "INTERNAL_ERROR".into(),
-                message: format!("assign trigger task failed: {e}"),
-                detail: None,
-            },
-        }
-    }
-
     pub(super) async fn handle_suspend(
         &self,
         project_root: &str,
@@ -387,7 +260,7 @@ impl Engine {
                 detail: None,
             };
         };
-        let _activity = self.lock_project(project_root).await;
+        let activity = self.lock_project(project_root).await;
         if let Some(error) = self.project_removed(project_root) {
             return error;
         }
@@ -466,6 +339,14 @@ impl Engine {
                 return Self::error_response(&error);
             }
             self.notify_status_change(project_root).await;
+            // Loading the chat takes the project's lock too.
+            drop(activity);
+            // Its triggers go on now; without any, its next message opens it.
+            if !agent_entry.triggers.is_empty()
+                && let Ok(chat) = Box::pin(self.chat(agent_id)).await
+            {
+                self.watch_chat_triggers(&chat);
+            }
             return Response::ResumeResult {
                 agent_id: agent_id.to_string(),
                 status: AgentStatus::Running,
@@ -1208,7 +1089,6 @@ mod bare_launch_resume_tests {
                 no_auto,
                 extra_args: vec![],
                 plan_mode: false,
-                no_trigger: true,
                 trigger: None,
                 placement: None,
                 fetch_base: false,
@@ -1360,7 +1240,6 @@ exec /bin/cat
                 name: Some("Original".into()),
                 root: true,
                 mode: Some(pu_core::types::AgentMode::Terminal),
-                no_trigger: true,
                 prefer_chat: Default::default(),
                 base: None,
                 worktree: None,
@@ -1510,7 +1389,7 @@ mod batch_kill_tests {
                 .handle_request(
                     serde_json::from_value(serde_json::json!({
                         "type": "spawn", "project_root": root, "root": true,
-                        "agent": "terminal", "prompt": "", "no_trigger": true,
+                        "agent": "terminal", "prompt": "",
                         "command": "/bin/sleep 60",
                     }))
                     .unwrap(),

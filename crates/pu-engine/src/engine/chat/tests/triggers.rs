@@ -1,0 +1,739 @@
+//! Chat triggers end to end, against a stand-in agent.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use pu_core::protocol::{AgentTriggers, TriggerSwitch};
+use pu_core::types::{PauseReason, Trigger, TriggerOutcome};
+use serde_json::{Value, json};
+
+use super::*;
+
+/// Answers any number of prompts. `HOLD` waits for the file `release`, `BOOM`
+/// fails, `ASK` asks for permission first. Every prompt is counted in `prompts`.
+const AGENT: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    *'"session/new"'*|*'"session/load"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"ses\"}}" ;;
+    *'"session/prompt"'*)
+      echo prompt >> prompts
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"on it"}}}}'
+      case "$line" in *HOLD*) while [ ! -f release ]; do sleep 0.02; done; rm release ;; esac
+      case "$line" in
+        *BOOM*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"boom\"}}" ;;
+        *ASK*)
+          asked=$id
+          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"ls","kind":"execute","status":"pending","rawInput":{"command":"ls"}}}}'
+          echo '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"ses","toolCall":{"toolCallId":"t1"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}' ;;
+        *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+      esac ;;
+    *'"perm-1"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$asked,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+struct Chat {
+    engine: Arc<Engine>,
+    root: PathBuf,
+    id: String,
+    _tmp: TempDir,
+}
+
+impl Chat {
+    /// A chat that has had no turn yet.
+    async fn new() -> Self {
+        let (engine, pr, tmp) = project().await;
+        std::fs::write(tmp.path().join("agent.sh"), AGENT).unwrap();
+        let engine = Arc::new(engine);
+        engine.start_project_upkeep(None);
+        let id = spawned(&engine, &pr, "").await;
+        Self {
+            engine,
+            root: pr.into(),
+            id,
+            _tmp: tmp,
+        }
+    }
+
+    fn pr(&self) -> &str {
+        self.root.to_str().unwrap()
+    }
+
+    /// Send `request`, about this chat.
+    async fn ask(&self, mut request: Value) -> Response {
+        request["project_root"] = json!(self.pr());
+        request["agent_id"] = json!(self.id);
+        let what = request.to_string();
+        let request = serde_json::from_value(request).unwrap();
+        within(&what, Box::pin(self.engine.handle_request(request))).await
+    }
+
+    async fn until(&self, what: &str, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        within(what, until(&self.engine, &self.id, done)).await
+    }
+
+    async fn list(&self) -> AgentTriggers {
+        triggers(self.ask(json!({"type": "agent_triggers_get"})).await)
+    }
+
+    async fn trigger(&self, id: &str) -> Trigger {
+        let list = self.list().await.triggers;
+        list.into_iter().find(|trigger| trigger.id == id).unwrap()
+    }
+
+    /// Add triggers and answer their IDs.
+    async fn add(&self, specs: Value) -> Vec<String> {
+        let before = self.list().await.triggers.len();
+        let request = json!({"type": "agent_trigger_add", "triggers": specs});
+        let list = triggers(self.ask(request).await).triggers;
+        list[before..].iter().map(|t| t.id.clone()).collect()
+    }
+
+    async fn set(&self, id: &str, state: TriggerSwitch) {
+        let request = json!({"type": "agent_trigger_set", "trigger_id": id, "state": state});
+        triggers(self.ask(request).await);
+    }
+
+    async fn say(&self, text: &str) {
+        let sent = self.engine.handle_conversation_send(&self.id, text).await;
+        assert!(
+            matches!(sent, Response::ConversationSent { .. }),
+            "{sent:?}"
+        );
+    }
+
+    /// Wait until these are the messages so far, by their first lines, and
+    /// the last one's turn is over.
+    async fn heard(&self, expected: &[&str]) {
+        let done = |s: &Snapshot| !s.is_running() && first_lines(s).len() >= expected.len();
+        let snapshot = self.until(&format!("{expected:?}"), done).await;
+        assert_eq!(first_lines(&snapshot), expected);
+    }
+
+    async fn running(&self) {
+        self.until("a running turn", Snapshot::is_running).await;
+    }
+
+    /// Wait until the trigger `id` is as `done` says.
+    async fn reaches(&self, id: &str, done: impl Fn(&Trigger) -> bool) -> Trigger {
+        for _ in 0..1000 {
+            let trigger = self.trigger(id).await;
+            if done(&trigger) {
+                return trigger;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("trigger {id} is still {:?}", self.trigger(id).await);
+    }
+
+    async fn paused(&self, id: &str, reason: PauseReason) -> Trigger {
+        let because = |t: &Trigger| t.paused.as_ref().map(|pause| pause.reason);
+        let trigger = self.reaches(id, |t| t.paused.is_some()).await;
+        assert_eq!(because(&trigger), Some(reason), "{trigger:?}");
+        trigger
+    }
+
+    fn touch(&self, name: &str) {
+        std::fs::write(self.root.join(name), "").unwrap();
+    }
+
+    fn lines(&self, name: &str) -> usize {
+        std::fs::read_to_string(self.root.join(name)).map_or(0, |text| text.lines().count())
+    }
+
+    async fn file(&self, name: &str) {
+        for _ in 0..1000 {
+            if self.root.join(name).exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no {name}");
+    }
+
+    /// Give anything that should not happen the time to happen.
+    async fn settle(&self) {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+
+    /// Stop the daemon and start another on the same project.
+    async fn restart(&mut self) {
+        self.engine.stop_all_chats(Duration::from_secs(5)).await;
+        let engine = Arc::new(Engine::new());
+        let init = Request::Init {
+            project_root: self.pr().into(),
+        };
+        engine.handle_request(init).await;
+        engine.start_project_upkeep(None);
+        engine.start_chat_recovery();
+        self.engine = engine;
+    }
+}
+
+/// A wait that fails by name instead of hanging.
+async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(15), wait)
+        .await
+        .unwrap_or_else(|_| panic!("still waiting for: {what}"))
+}
+
+fn triggers(response: Response) -> AgentTriggers {
+    match response {
+        Response::AgentTriggers(list) => list,
+        other => panic!("expected AgentTriggers, got {other:?}"),
+    }
+}
+
+fn messages(snapshot: &Snapshot) -> Vec<&str> {
+    let items = snapshot.items.iter();
+    items
+        .filter_map(|item| match &item.body {
+            ItemBody::UserMessage { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn first_lines(snapshot: &Snapshot) -> Vec<&str> {
+    let messages = messages(snapshot).into_iter();
+    messages.map(|text| text.lines().next().unwrap()).collect()
+}
+
+fn send(text: &str, repeat: &str) -> Value {
+    json!({"event": "turn_finished", "action": {"kind": "send", "message": {"text": text}},
+           "repeat": repeat})
+}
+
+fn check(command: &str, repeat: &str) -> Value {
+    json!({"event": "turn_finished", "action": {"kind": "run", "command": command},
+           "repeat": repeat})
+}
+
+fn limited(mut spec: Value, limit: u32) -> Value {
+    spec["limit"] = json!(limit);
+    spec
+}
+
+#[tokio::test]
+async fn given_several_triggers_should_run_them_in_order_one_turn_at_a_time() {
+    let chat = Chat::new().await;
+    chat.say("HOLD").await;
+    chat.running().await;
+    let ids = chat
+        .add(json!([
+            send("tidy", "once"),
+            check("test -f fixed", "until_passes"),
+            send("report", "every"),
+        ]))
+        .await;
+    chat.touch("release");
+    // The check holds "report" until it passes.
+    let headline = "`test -f fixed` failed with exit code 1.";
+    let checking = chat.reaches(&ids[1], |t| t.round == 1).await;
+    assert_eq!(checking.last.unwrap().outcome, TriggerOutcome::Failed);
+    chat.touch("fixed");
+    let passed = chat.reaches(&ids[1], |t| !t.enabled).await;
+    assert_eq!(passed.last.unwrap().outcome, TriggerOutcome::Passed);
+    let snapshot = chat
+        .until("these messages", |s| {
+            !s.is_running() && first_lines(s).contains(&"report")
+        })
+        .await;
+    let heard = first_lines(&snapshot);
+    assert_eq!(heard[..3], ["HOLD", "tidy", headline]);
+    assert_eq!(heard.last(), Some(&"report"));
+    assert!(
+        heard[2..heard.len() - 1]
+            .iter()
+            .all(|text| *text == headline)
+    );
+
+    // `once` and the loop are over; `every` ignores the turn it started.
+    chat.settle().await;
+    let before = heard.len();
+    chat.say("again").await;
+    let snapshot = chat
+        .until("these messages", |s| {
+            !s.is_running() && messages(s).len() == before + 2
+        })
+        .await;
+    assert_eq!(first_lines(&snapshot)[before..], ["again", "report"]);
+    assert_eq!(chat.list().await.triggers.len(), 3);
+}
+
+#[tokio::test]
+async fn given_a_trigger_added_after_a_turn_should_wait_for_the_next_one() {
+    let chat = Chat::new().await;
+    chat.say("before").await;
+    chat.heard(&["before"]).await;
+    chat.add(json!([send("tidy", "once")])).await;
+    chat.settle().await;
+    chat.heard(&["before"]).await;
+
+    // Added while a turn runs, it fires when that turn ends.
+    chat.say("HOLD").await;
+    chat.running().await;
+    chat.add(json!([send("report", "once")])).await;
+    chat.touch("release");
+    chat.heard(&["before", "HOLD", "tidy", "report"]).await;
+}
+
+#[tokio::test]
+async fn given_a_loop_added_to_an_idle_chat_should_start_and_pause_at_its_limit() {
+    let chat = Chat::new().await;
+    let id = &chat
+        .add(json!([limited(send("work", "until_done"), 2)]))
+        .await[0];
+    let paused = chat.paused(id, PauseReason::Limit).await;
+    assert_eq!(paused.round, 2);
+    chat.heard(&["work", "work"]).await;
+    let snapshot = conversation(&chat.engine, &chat.id).await;
+    let first = messages(&snapshot)[0].to_owned();
+    assert!(first.contains("Round 1 of 2"), "{first}");
+    assert!(first.contains("pu trigger done"), "{first}");
+    assert!(first.contains("pu trigger stuck"), "{first}");
+
+    // Resuming gives it its rounds again.
+    chat.set(id, TriggerSwitch::Resume).await;
+    chat.paused(id, PauseReason::Limit).await;
+    chat.heard(&["work", "work", "work", "work"]).await;
+}
+
+#[tokio::test]
+async fn given_the_agent_reports_on_its_loop_should_end_or_pause_it() {
+    let chat = Chat::new().await;
+    let report = |report: &str| json!({"type": "agent_trigger_report", "report": report, "reason": "no key"});
+    assert_eq!(code(&chat.ask(report("done")).await), "INVALID_STATE");
+
+    let id = &chat.add(json!([send("HOLD", "until_done")])).await[0];
+    chat.running().await;
+    triggers(chat.ask(report("stuck")).await);
+    let stuck = chat.trigger(id).await;
+    assert_eq!(stuck.paused.unwrap().detail.as_deref(), Some("no key"));
+    chat.touch("release");
+    chat.heard(&["HOLD"]).await;
+    chat.settle().await;
+    chat.heard(&["HOLD"]).await;
+
+    chat.set(id, TriggerSwitch::Resume).await;
+    chat.reaches(id, |t| t.round == 2).await;
+    chat.running().await;
+    triggers(chat.ask(report("done")).await);
+    chat.touch("release");
+    chat.heard(&["HOLD", "HOLD"]).await;
+    chat.settle().await;
+    chat.heard(&["HOLD", "HOLD"]).await;
+    let done = chat.trigger(id).await;
+    assert!(!done.enabled);
+    assert_eq!(done.last.unwrap().outcome, TriggerOutcome::Done);
+
+    // The agent's word never replaces a check.
+    let id = &chat
+        .add(json!([check("echo HOLD; false", "until_passes")]))
+        .await[0];
+    chat.reaches(id, |t| t.round == 1).await;
+    assert_eq!(code(&chat.ask(report("done")).await), "INVALID_STATE");
+    chat.touch("release");
+}
+
+#[tokio::test]
+async fn given_stop_should_pause_the_loop_and_end_a_running_check() {
+    let chat = Chat::new().await;
+    let id = &chat.add(json!([send("HOLD", "until_done")])).await[0];
+    chat.running().await;
+    let stopped = within("stop", chat.engine.handle_conversation_interrupt(&chat.id)).await;
+    assert!(matches!(stopped, Response::Ok), "{stopped:?}");
+    chat.paused(id, PauseReason::Stopped).await;
+    triggers(
+        chat.ask(json!({"type": "agent_trigger_remove", "trigger_id": id}))
+            .await,
+    );
+
+    let command = "touch checking; sleep 30; touch checked";
+    let id = &chat.add(json!([check(command, "until_passes")])).await[0];
+    chat.file("checking").await;
+    let stopped = within("stop", chat.engine.handle_conversation_interrupt(&chat.id)).await;
+    assert!(matches!(stopped, Response::Ok), "{stopped:?}");
+    chat.paused(id, PauseReason::Stopped).await;
+    // Nothing is left to stop.
+    let again = within("stop", chat.engine.handle_conversation_interrupt(&chat.id)).await;
+    assert!(matches!(again, Response::Error { .. }), "{again:?}");
+}
+
+#[tokio::test]
+async fn given_a_failed_turn_should_pause_the_loop_and_end_the_pass() {
+    let chat = Chat::new().await;
+    let ids = chat
+        .add(json!([send("BOOM", "until_done"), send("after", "every")]))
+        .await;
+    let paused = chat.paused(&ids[0], PauseReason::TurnFailed).await;
+    assert!(paused.paused.unwrap().detail.unwrap().contains("boom"));
+    chat.settle().await;
+    assert_eq!(chat.lines("prompts"), 1);
+}
+
+#[tokio::test]
+async fn given_a_check_that_cannot_start_should_pause_and_say_why() {
+    let chat = Chat::new().await;
+    // No program takes a NUL in its arguments.
+    let id = &chat.add(json!([check("true\0", "every")])).await[0];
+    chat.say("start").await;
+    let paused = chat.paused(id, PauseReason::CheckError).await;
+    assert!(paused.paused.unwrap().detail.is_some());
+    chat.heard(&["start"]).await;
+}
+
+#[tokio::test]
+async fn given_a_message_from_the_person_mid_loop_should_go_first_and_keep_the_loop() {
+    let chat = Chat::new().await;
+    let id = &chat
+        .add(json!([limited(send("HOLD", "until_done"), 2)]))
+        .await[0];
+    chat.running().await;
+    chat.say("mine").await;
+    chat.touch("release");
+    let snapshot = chat
+        .until("these messages", |s| messages(s).len() == 3)
+        .await;
+    assert_eq!(first_lines(&snapshot), ["HOLD", "mine", "HOLD"]);
+    assert_eq!(chat.trigger(id).await.round, 2);
+    chat.touch("release");
+    chat.paused(id, PauseReason::Limit).await;
+}
+
+#[tokio::test]
+async fn given_a_question_waiting_should_hold_the_loop_until_it_is_answered() {
+    let chat = Chat::new().await;
+    let id = &chat
+        .add(json!([limited(send("ASK", "until_done"), 2)]))
+        .await[0];
+    chat.until("a question", |s| !s.requests.is_empty()).await;
+    chat.settle().await;
+    assert_eq!(chat.trigger(id).await.round, 1);
+    allow(&chat.engine, &chat.id).await;
+    chat.reaches(id, |t| t.round == 2).await;
+    allow(&chat.engine, &chat.id).await;
+    chat.paused(id, PauseReason::Limit).await;
+}
+
+#[tokio::test]
+async fn given_a_suspended_chat_should_hold_its_triggers_until_it_is_resumed() {
+    let chat = Chat::new().await;
+    let id = &chat
+        .add(json!([limited(send("HOLD", "until_done"), 2)]))
+        .await[0];
+    // The agent has the message: it has started to answer.
+    chat.until("these messages", |s| {
+        s.is_running() && s.turn.as_ref().is_some_and(|turn| turn.acknowledged)
+    })
+    .await;
+    let suspend = Request::Suspend {
+        project_root: chat.pr().into(),
+        target: SuspendTarget::Agent(chat.id.clone()),
+    };
+    let response = within("suspend", chat.engine.handle_request(suspend)).await;
+    assert!(
+        matches!(response, Response::SuspendResult { .. }),
+        "{response:?}"
+    );
+    chat.settle().await;
+    assert_eq!(chat.lines("prompts"), 1);
+    let held = chat.trigger(id).await;
+    assert!(held.is_on(), "{held:?}");
+
+    let resumed = chat.ask(json!({"type": "resume"})).await;
+    assert!(
+        matches!(resumed, Response::ResumeResult { .. }),
+        "{resumed:?}"
+    );
+    chat.reaches(id, |t| t.round == 2).await;
+    chat.touch("release");
+    chat.paused(id, PauseReason::Limit).await;
+}
+
+#[tokio::test]
+async fn given_a_restart_while_its_message_is_with_the_agent_should_not_send_it_twice() {
+    let mut chat = Chat::new().await;
+    let id = &chat.add(json!([send("HOLD", "once")])).await[0];
+    chat.say("start").await;
+    within("the second prompt", async {
+        while chat.lines("prompts") < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    chat.restart().await;
+    chat.settle().await;
+    let snapshot = conversation(&chat.engine, &chat.id).await;
+    let sent = first_lines(&snapshot)
+        .iter()
+        .filter(|m| **m == "HOLD")
+        .count();
+    assert_eq!(sent, 1);
+    assert_eq!(chat.lines("prompts"), 2);
+    assert!(!chat.trigger(id).await.enabled);
+    chat.touch("release");
+}
+
+#[tokio::test]
+async fn given_a_restart_during_a_check_should_run_the_check_again() {
+    let mut chat = Chat::new().await;
+    let command = "echo run >> runs; [ -f passes ] || sleep 30";
+    let id = &chat.add(json!([check(command, "until_passes")])).await[0];
+    chat.file("runs").await;
+    chat.touch("passes");
+    chat.restart().await;
+    let passed = chat.reaches(id, |t| !t.enabled).await;
+    assert_eq!(passed.last.unwrap().outcome, TriggerOutcome::Passed);
+    assert_eq!(chat.lines("runs"), 2);
+}
+
+#[tokio::test]
+async fn given_a_message_that_may_not_have_arrived_should_pause_and_never_resend() {
+    let mut chat = Chat::new().await;
+    let id = &chat.add(json!([send("work", "until_done")])).await[0];
+    chat.engine.stop_all_chats(Duration::from_secs(5)).await;
+    // The daemon died after saving that it would send, before it did.
+    pu_core::manifest::update_manifest(&chat.root, |mut manifest| {
+        let stored = &mut manifest.find_agent_mut(&chat.id).unwrap().triggers[0];
+        stored.sent = Some("trigger:lost".into());
+        stored.trigger.paused = None;
+        stored.trigger.enabled = true;
+        manifest
+    })
+    .unwrap();
+    let before = chat.lines("prompts");
+    chat.restart().await;
+    chat.paused(id, PauseReason::DeliveryUncertain).await;
+    chat.settle().await;
+    assert_eq!(chat.lines("prompts"), before);
+}
+
+#[tokio::test]
+async fn given_a_failing_check_should_send_its_prompt_and_output_from_the_trigger() {
+    let chat = Chat::new().await;
+    let templates = pu_core::paths::templates_dir(&chat.root);
+    std::fs::create_dir_all(&templates).unwrap();
+    std::fs::write(templates.join("fix.md"), "Fix {{BUG}}.").unwrap();
+    let on_fail = |variables: Value| {
+        let mut spec = check("echo why; exit 3", "once");
+        spec["action"]["on_fail"] = json!({"prompt": "fix", "variables": variables});
+        json!({"type": "agent_trigger_add", "triggers": [spec]})
+    };
+    let missing = chat.ask(on_fail(json!({}))).await;
+    assert_eq!(code(&missing), "MISSING_VARIABLES");
+    assert!(format!("{missing:?}").contains("BUG"), "{missing:?}");
+
+    let added = triggers(chat.ask(on_fail(json!({"BUG": "the tests"}))).await);
+    chat.say("start").await;
+    chat.heard(&["start", "Fix the tests."]).await;
+    let snapshot = conversation(&chat.engine, &chat.id).await;
+    assert_eq!(
+        messages(&snapshot)[1],
+        "Fix the tests.\n\n`echo why; exit 3` failed with exit code 3.\n\n```\nwhy\n```"
+    );
+    let mut items = snapshot.items.iter().rev();
+    let sender = items.find_map(|item| item.sender.clone()).unwrap();
+    assert_eq!(sender.id.as_deref(), Some(added.triggers[0].id.as_str()));
+    assert_eq!(sender.name.as_deref(), Some("Turn finishes"));
+}
+
+#[tokio::test]
+async fn given_a_check_over_its_time_should_fail_with_the_output_so_far() {
+    let chat = Chat::new().await;
+    let mut spec = check("echo started; sleep 30", "once");
+    spec["action"]["timeout_secs"] = json!(1);
+    chat.add(json!([spec])).await;
+    chat.say("start").await;
+    chat.heard(&["start", "`echo started; sleep 30` timed out after 1 s."])
+        .await;
+    let snapshot = conversation(&chat.engine, &chat.id).await;
+    assert!(messages(&snapshot)[1].contains("```\nstarted\n```"));
+}
+
+#[tokio::test]
+async fn given_requests_about_triggers_should_edit_the_list_and_say_what_is_wrong() {
+    let chat = Chat::new().await;
+    let empty = chat.list().await;
+    assert_eq!((empty.revision, empty.triggers.len()), (0, 0));
+
+    let ids = chat
+        .add(json!([send("a", "every"), send("b", "once")]))
+        .await;
+    let list = chat.list().await;
+    assert!(list.revision > empty.revision);
+    chat.set(&ids[0], TriggerSwitch::Off).await;
+    assert!(!chat.trigger(&ids[0]).await.enabled);
+    let request = json!({"type": "agent_trigger_update", "trigger_id": ids[1],
+                         "trigger": send("c", "every")});
+    let updated = triggers(chat.ask(request).await);
+    assert_eq!(updated.triggers[1].id, ids[1]);
+    assert_eq!(
+        serde_json::to_value(&updated.triggers[1].spec).unwrap(),
+        send("c", "every")
+    );
+
+    let summary = status(&chat.engine, chat.pr(), &chat.id)
+        .await
+        .triggers
+        .unwrap();
+    assert_eq!((summary.on, summary.paused), (1, 0));
+    assert_eq!(summary.revision, updated.revision);
+
+    let mut later = send("x", "every");
+    later["event"] = json!("review");
+    for (request, expected) in [
+        (
+            json!({"type": "agent_trigger_add", "triggers": [later]}),
+            "EVENT_UNAVAILABLE",
+        ),
+        (
+            json!({"type": "agent_trigger_add", "triggers": [limited(send("x", "once"), 3)]}),
+            "INVALID_TRIGGER",
+        ),
+        (
+            json!({"type": "agent_trigger_add_preset", "name": "none"}),
+            "NOT_FOUND",
+        ),
+        (
+            json!({"type": "agent_trigger_remove", "trigger_id": "tr-none"}),
+            "NOT_FOUND",
+        ),
+        (
+            json!({"type": "agent_trigger_set", "trigger_id": "tr-none", "state": "on"}),
+            "NOT_FOUND",
+        ),
+    ] {
+        assert_eq!(
+            code(&chat.ask(request.clone()).await),
+            expected,
+            "{request}"
+        );
+    }
+    assert_eq!(chat.list().await, updated);
+}
+
+#[tokio::test]
+async fn given_a_preset_should_add_its_triggers_to_a_chat_or_a_new_one() {
+    let chat = Chat::new().await;
+    let save = json!({"type": "save_trigger_preset", "project_root": chat.pr(), "name": "ship",
+                      "description": "", "scope": "local",
+                      "triggers": [send("tidy", "once"), check("true", "until_passes")]});
+    let saved = chat
+        .engine
+        .handle_request(serde_json::from_value(save).unwrap())
+        .await;
+    assert!(matches!(saved, Response::Ok), "{saved:?}");
+    let add = json!({"type": "agent_trigger_add_preset", "name": "ship"});
+    assert_eq!(triggers(chat.ask(add).await).triggers.len(), 2);
+
+    let mut spawn = json!({"type": "spawn", "project_root": chat.pr(), "agent": "fake",
+                           "root": true, "prompt": "start", "trigger": "ship"});
+    let request = serde_json::from_value(spawn.clone()).unwrap();
+    let Response::SpawnResult { agent_id, .. } = chat.engine.handle_request(request).await else {
+        panic!("not spawned");
+    };
+    let snapshot = until(&chat.engine, &agent_id, |s| {
+        !s.is_running() && messages(s).len() == 2
+    })
+    .await;
+    assert_eq!(first_lines(&snapshot), ["start", "tidy"]);
+
+    spawn["mode"] = json!("terminal");
+    let request = serde_json::from_value(spawn).unwrap();
+    assert_eq!(
+        code(&chat.engine.handle_request(request).await),
+        "INVALID_ARGUMENT"
+    );
+}
+
+#[tokio::test]
+async fn given_a_mesh_peer_should_need_spawn_as_well_to_add_or_resume_a_command() {
+    let chat = Chat::new().await;
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let sender = mesh.peer("sender", &["conversation_submit", "conversation_get"]);
+    let runner = mesh.peer(
+        "runner",
+        &["conversation_submit", "conversation_get", "spawn"],
+    );
+    let reader = mesh.peer("reader", &["conversation_get"]);
+    mesh.install(&chat.engine);
+    let ask = async |peer: &crate::principal::Principal, mut request: Value| {
+        request["project_root"] = json!(chat.pr());
+        request["agent_id"] = json!(chat.id);
+        let request = serde_json::from_value(request).unwrap();
+        chat.engine.handle_request_as(peer, request).await
+    };
+    let refused = |response: Response| match response {
+        Response::Error {
+            code,
+            detail: Some(detail),
+            ..
+        } => {
+            assert_eq!(code, crate::principal::NOT_GRANTED);
+            detail.op.unwrap()
+        }
+        other => panic!("{other:?}"),
+    };
+    let get = json!({"type": "agent_triggers_get"});
+    let message = json!({"type": "agent_trigger_add", "triggers": [send("a", "every")]});
+    let command = json!({"type": "agent_trigger_add", "triggers": [check("true", "every")]});
+
+    triggers(ask(&reader, get).await);
+    assert_eq!(
+        refused(ask(&reader, message.clone()).await),
+        "agent_trigger_add"
+    );
+    triggers(ask(&sender, message).await);
+    assert_eq!(refused(ask(&sender, command.clone()).await), "spawn");
+    let list = triggers(ask(&runner, command).await);
+    let id = &list.triggers[1].id;
+    let set = |state: &str| json!({"type": "agent_trigger_set", "trigger_id": id, "state": state});
+    triggers(ask(&sender, set("off")).await);
+    assert_eq!(refused(ask(&sender, set("on")).await), "spawn");
+    triggers(ask(&runner, set("on")).await);
+}
+
+/// No reply shows more of a chat's triggers than the summary (C2.2).
+#[tokio::test]
+async fn given_a_worktree_chat_should_report_a_summary_and_never_its_triggers() {
+    let chat = Chat::new().await;
+    chat.add(json!([send("secret words", "every")])).await;
+    pu_core::manifest::update_manifest(&chat.root, |mut manifest| {
+        let agent = manifest.agents.shift_remove(&chat.id).unwrap();
+        let path = chat.root.to_string_lossy();
+        let mut worktree: pu_core::types::WorktreeEntry = serde_json::from_value(json!({
+            "id": "wt-1", "name": "w", "path": path, "branch": "pu/w", "status": "active",
+            "createdAt": "2026-01-01T00:00:00Z", "agents": {},
+        }))
+        .unwrap();
+        worktree.agents.insert(chat.id.clone(), agent);
+        manifest.worktrees.insert("wt-1".into(), worktree);
+        manifest
+    })
+    .unwrap();
+    let status = json!({"type": "status", "project_root": chat.pr()});
+    let inventory = json!({"type": "inventory", "project_root": chat.pr(), "kind": "agents"});
+    let mut seen = Vec::new();
+    for request in [status, inventory] {
+        let request = serde_json::from_value(request).unwrap();
+        let reply = chat.engine.handle_request(request).await;
+        seen.push(serde_json::to_value(reply).unwrap());
+    }
+    let agent = &seen[0]["worktrees"][0]["agents"][&chat.id];
+    assert_eq!(agent["triggerSummary"]["on"], 1, "{agent}");
+    assert_eq!(seen[1]["agents"][0]["triggers"]["on"], 1, "{}", seen[1]);
+    for reply in &seen {
+        let text = reply.to_string();
+        assert!(!text.contains("secret words"), "{text}");
+        assert!(
+            !text.contains("triggerRevision") && !text.contains("triggerTurn"),
+            "{text}"
+        );
+    }
+}
