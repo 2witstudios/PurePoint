@@ -3018,6 +3018,184 @@
     {
       "admins": null,
       "device": {
+        "cert_serial": "78efaa3d7d8f6cae2a3c2be9ad94e789",
+        "id": "d-5mbm252gglijf4h6"
+      },
+      "envelope": {
+        "admins": {
+          "set": {
+            "admins": [
+              {
+                "id": "m-mvtwu4ilzhf5rlgs",
+                "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaSPtcANfDPB7w+T6+oh7OF3jqVMQZbhIPfBy4ISM/AgAdc9bGMCZdjTJI4ioGxfcKwksM+t4qrSRVzhPCxHMNA=="
+              }
+            ],
+            "epoch": 1,
+            "mesh_id": "x-ufaugfyrtvb52yt6"
+          },
+          "sig": "MEQCIDzTUIdfbZkoyJsyYCuAXtXL/rKh82ei7mnLNtno10E7AiABl5TE6z8CCkEP6fPNgHaW7es6BmECU7dpWDc0tGEyJg=="
+        },
+        "alg": "ES256",
+        "format": 2,
+        "policy": {
+          "admin_epoch": 1,
+          "admins_added": [
+            {
+              "admin": {
+                "id": "m-adozursvdx5skvaz",
+                "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgSenQjZg2j43Oio0PvYzCk/LS3Ef0ZDIwuQvY91kHQvzgrZpw3tOzGz7DzxiShgiZyNB/c4Bedu2TL7Nh8HYvA=="
+              },
+              "by": "m-mvtwu4ilzhf5rlgs",
+              "nonce": "08d0579fb1ab7bc0f8dbab88c7654ed5",
+              "sig": "MEUCIBTZKcwVi/MmYI9gIEWnPm4G9/RZ8CjFpC1ciWiKx74LAiEA0Hl7d+R7xuJfrNsGQ2SmouY0Uf2Mg5ybo0Srp2Ni4YY="
+            }
+          ],
+          "grants": [
+            {
+              "expires_at": null,
+              "from": "*computers",
+              "ops": [
+                "status",
+                "read",
+                "logs",
+                "health",
+                "inventory",
+                "resolve_agent",
+                "agent_health",
+                "machine_stats",
+                "subscribe_machine_stats",
+                "subscribe_projects",
+                "subscribe_status",
+                "subscribe_workspace",
+                "subscribe_fs",
+                "attach",
+                "conversation_get",
+                "conversation_poll",
+                "conversation_subscribe",
+                "conversation_attachment_read",
+                "diff",
+                "pulse",
+                "fs_list",
+                "fs_stat",
+                "fs_read",
+                "browser_attach",
+                "input",
+                "resize",
+                "claim_size",
+                "spawn",
+                "mirror_fetch",
+                "kill",
+                "suspend",
+                "resume",
+                "rename",
+                "conversation_send",
+                "conversation_submit",
+                "conversation_submit_steered",
+                "conversation_steer",
+                "conversation_steer_tracked",
+                "conversation_delivery",
+                "conversation_unqueue",
+                "conversation_interrupt",
+                "conversation_respond",
+                "conversation_retry",
+                "conversation_compact",
+                "conversation_set_model",
+                "conversation_set_mode",
+                "conversation_set_effort",
+                "conversation_set_setting",
+                "conversation_action",
+                "browser",
+                "projects",
+                "machine_home",
+                "push_register",
+                "fs_write",
+                "fs_delete",
+                "git_exec",
+                "suggest_clone_dir",
+                "clone_project",
+                "cancel_clone",
+                "publish_project",
+                "create_worktree",
+                "nested_worktree",
+                "delete_worktree",
+                "delete_worktree_local",
+                "attach_file",
+                "mirror_push"
+              ],
+              "projects": null,
+              "to": "*computers"
+            }
+          ],
+          "hub": null,
+          "issued_at": 100,
+          "members": [
+            {
+              "admin": true,
+              "cert_serial": "00",
+              "id": "m-mvtwu4ilzhf5rlgs",
+              "kind": "computer",
+              "name": "n00"
+            },
+            {
+              "admin": true,
+              "cert_serial": "01",
+              "id": "m-adozursvdx5skvaz",
+              "kind": "computer",
+              "name": "n01"
+            },
+            {
+              "admin": false,
+              "cert_serial": "02",
+              "id": "m-5plkfgjtrw5nff24",
+              "kind": "computer",
+              "name": "n02"
+            },
+            {
+              "admin": false,
+              "cert_serial": "03",
+              "id": "m-lte5thpgk3nawjvi",
+              "kind": "computer",
+              "name": "n03"
+            },
+            {
+              "admin": false,
+              "cert_serial": "04",
+              "id": "m-rkybif4napbcauoy",
+              "kind": "computer",
+              "name": "n04"
+            },
+            {
+              "admin": false,
+              "cert_serial": "78efaa3d7d8f6cae2a3c2be9ad94e789",
+              "id": "d-5mbm252gglijf4h6",
+              "kind": "device",
+              "name": "n78efaa3d7d8f6cae2a3c2be9ad94e789"
+            }
+          ],
+          "mesh_id": "x-ufaugfyrtvb52yt6",
+          "name": "home",
+          "revoked": [
+            {
+              "at": 200,
+              "by": "m-mvtwu4ilzhf5rlgs",
+              "cert_serial": null,
+              "id": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+              "reason": "lost",
+              "sig": "MEQCIEp7ZGJ1b+q9HC+Wo67Yc+TGM7q9C2Jfjk5blqQ5NEBbAiAff3Md58Y8PYN2X2nMMzR+ozH0hwSvadQ4l06/ln0rqw=="
+            }
+          ],
+          "version": 1
+        },
+        "sig": "MEQCIGlah7IcgJ176B82q5+qJPd6Fw8ntjgLT30njaJw7HFeAiBNaBr9lQ0Je6L4FDd90YZWBluIScX3bBze358G6ZJnLA==",
+        "signer": "m-mvtwu4ilzhf5rlgs"
+      },
+      "mesh_id": "x-ufaugfyrtvb52yt6",
+      "name": "a removal with an ID that is too long",
+      "root_cert_der_b64": "MIICKzCCAdGgAwIBAgIQeZIhYGcsNworF/R6tqFXrDAKBggqhkjOPQQDAjAdMRswGQYDVQQDDBJ4LXVmYXVnZnlydHZiNTJ5dDYwHhcNMjYxMjI0MTgzODMzWhcNNDYxMjI0MTg0ODMzWjAdMRswGQYDVQQDDBJ4LXVmYXVnZnlydHZiNTJ5dDYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASsE/Bo8gMs5ABIBmoFZLb9DbDKZYw5jN8oWbxYA/dYWs51BipFaN0+FtpxW7hrmUReV3MGQgjyXk5zWQc+Msjro4HyMIHvMIGpBgNVHREEgaEwgZ6GgZtwdTovL3gtdWZhdWdmeXJ0dmI1Mnl0Ni9yZWNvdmVyeS9NRmt3RXdZSEtvWkl6ajBDQVFZSUtvWkl6ajBEQVFjRFFnQUVNbmF0SDQ4TnBfWXhwWmlWNlp0OVdNcF9wSHBqc3FBVFk1TktZUDYwaFNNSUJpTk1lTG81cHRKRnM0Z19UanBQV2w1Xzg1Ui1UUDYwUVVlNTlOVEZIZzAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFKFBQxcRnUPdYn59nNSMCualIzU/MBIGA1UdEwEB/wQIMAYBAf8CAQAwCgYIKoZIzj0EAwIDSAAwRQIgLC5HyCkzZqTGNF+oovwy//i+EfHLqCkSE3FCF1Ii+NACIQCf7RYbHOclfyRB82hYsptbhPGqvr6+Rp+rRvrGeWwAew=="
+    },
+    {
+      "admins": null,
+      "device": {
         "cert_serial": "514cf90576192f2c68e244a48f287072",
         "id": "d-rpd7uuu4llz2xuow"
       },

@@ -275,6 +275,14 @@ const REFUSED: &[(&str, Change, usize)] = &[
         0,
     ),
     (
+        "a removal with an ID that is too long",
+        |m| {
+            m.add(0, 1);
+            m.sign_removal(0, Some("m".repeat(65)), None, "lost");
+        },
+        0,
+    ),
+    (
         "an addition with another key",
         |m| {
             m.add(0, 1);

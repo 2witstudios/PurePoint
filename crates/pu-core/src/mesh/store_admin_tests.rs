@@ -615,3 +615,47 @@ fn given_a_new_epoch_entries_of_the_old_one_should_mean_nothing() {
 fn old_policy(envelope: &Envelope) -> Policy {
     serde_json::from_value(envelope.policy.clone()).unwrap()
 }
+
+/// A removal in another admin set's policy doesn't end an admin here, added
+/// ones included: the recovery key settles who is one. Any other member it
+/// removes is out at once.
+#[test]
+fn given_a_rival_set_removing_an_added_admin_should_not_end_its_role() {
+    let (all, paper) = fleet(4);
+    let [one, two, added, member] = &all[..] else {
+        unreachable!()
+    };
+    one.store.recover(&paper, now()).unwrap();
+    two.store.recover(&paper, now()).unwrap();
+    two.store.add_admin(&added.spki, now()).unwrap();
+    one.store.revoke(&added.id(), "sold", None, now()).unwrap();
+    let (rival, _) = one.store.revoke(&member.id(), "sold", None, now()).unwrap();
+
+    let new = two.store.note_conflict(&rival).unwrap().unwrap();
+
+    let named: Vec<Option<String>> = new.into_iter().map(|entry| entry.id).collect();
+    assert_eq!(named, [Some(member.id())]);
+    assert!(two.admins().contains(&added.id()));
+    assert!(!two.policy().is_revoked(&added.id(), "-"));
+    assert!(two.policy().is_revoked(&member.id(), "-"));
+}
+
+/// Only an entry for a machine whatever its certificate stands for the others
+/// of that machine.
+#[test]
+fn given_a_revocation_of_one_certificate_should_not_stand_for_the_machines() {
+    let entry = |serial: Option<&str>| Revoked {
+        id: Some("m-one".into()),
+        cert_serial: serial.map(str::to_string),
+        at: 1,
+        reason: "lost".into(),
+        by: None,
+        via: None,
+        sig: None,
+    };
+    let lists = |listed, entry| super::super::admins::lists_revocation(&[listed], &entry);
+    assert!(lists(entry(None), entry(Some("a"))));
+    assert!(lists(entry(Some("a")), entry(Some("a"))));
+    assert!(!lists(entry(Some("a")), entry(None)));
+    assert!(!lists(entry(Some("a")), entry(Some("b"))));
+}
