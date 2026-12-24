@@ -633,3 +633,32 @@ async fn given_a_check_already_failing_when_a_chat_follows_should_tell_it() {
     assert_eq!(taken(&stored), ["checks_failed:lint:abc1234"]);
     assert_eq!(stored.waiting.len(), 1);
 }
+
+#[tokio::test]
+async fn given_one_readings_events_should_save_them_together_or_none_for_a_suspended_chat() {
+    let p = Project::new().await;
+    p.add("a", "review");
+    let review = |key: &str| pu_core::types::TriggerOccurrence {
+        event: pu_core::types::TriggerEvent::Review,
+        key: key.into(),
+        facts: format!("{key} said hi"),
+    };
+    let kept = p
+        .engine
+        .publish_trigger_events(&p.root, "a", vec![review("review:1"), review("review:2")])
+        .await
+        .unwrap();
+    assert!(kept);
+    assert_eq!(
+        taken(&p.trigger("a", "review").await),
+        ["review:1", "review:2"]
+    );
+    suspend(&p.root, "a", true);
+    let kept = p
+        .engine
+        .publish_trigger_events(&p.root, "a", vec![review("review:3"), review("review:4")])
+        .await
+        .unwrap();
+    assert!(!kept);
+    assert_eq!(p.trigger("a", "review").await.waiting.len(), 2);
+}

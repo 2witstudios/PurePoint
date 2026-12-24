@@ -223,21 +223,18 @@ impl<R: Runner> Host for ProjectHost<'_, R> {
     }
 
     async fn publish(&self, agent_id: &str, occurrences: Vec<Occurrence>) -> bool {
-        for occurrence in occurrences {
-            let published = self
-                .engine
-                .publish_trigger_event(self.root, agent_id, occurrence.into())
-                .await;
-            match published {
-                Ok(true) => {}
-                Ok(false) => return false,
-                Err(error) => {
-                    tracing::warn!(agent = agent_id, %error, "pull request event not recorded");
-                    return false;
-                }
+        let occurrences = occurrences.into_iter().map(Into::into).collect();
+        match self
+            .engine
+            .publish_trigger_events(self.root, agent_id, occurrences)
+            .await
+        {
+            Ok(kept) => kept,
+            Err(error) => {
+                tracing::warn!(agent = agent_id, %error, "pull request events not recorded");
+                false
             }
         }
-        true
     }
 
     async fn pause(&self, agent_id: &str, pause: Pause) {

@@ -412,6 +412,9 @@ pub struct TriggerSend {
     pub outcome: TriggerOutcome,
     /// How many of the waiting events, oldest first, it tells the agent about.
     pub events: usize,
+    /// How many earlier events it says were left out.
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_zero")]
+    pub left_out: usize,
 }
 
 /// The most occurrences a trigger keeps waiting for one message (C3.4), so
@@ -438,7 +441,8 @@ pub struct StoredTrigger {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<TriggerOccurrence>,
     /// Older occurrences dropped to keep `waiting` within [`MAX_WAITING`]:
-    /// the next message says how many, until it is handed over.
+    /// the next message says how many; handing it over takes off what it
+    /// said, so any dropped meanwhile are said next time (C3.5).
     #[serde(default, skip_serializing_if = "crate::serde_defaults::is_zero")]
     pub left_out: usize,
     /// Keys of the occurrences it has taken, oldest first.

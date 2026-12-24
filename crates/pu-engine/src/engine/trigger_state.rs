@@ -270,8 +270,9 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
         stored
             .waiting
             .drain(..send.events.min(stored.waiting.len()));
-        // The message said how many were left out.
-        stored.left_out = 0;
+        // The message said how many were left out; any dropped since are
+        // still to be said.
+        stored.left_out -= send.left_out.min(stored.left_out);
         if is_loop(stored) {
             stored.trigger.round += 1;
         }
@@ -437,15 +438,18 @@ mod tests {
     }
 
     fn sending(agent: &mut AgentEntry, events: usize) {
+        let left_out = agent.triggers[0].left_out;
         agent.triggers[0].sending = Some(pu_core::types::TriggerSend {
             request_id: "trigger:1".into(),
             outcome: TriggerOutcome::Sent,
             events,
+            left_out,
         });
     }
 
     #[test]
-    fn given_a_message_handed_over_should_keep_the_later_events_and_reset_the_count() {
+    fn given_a_message_handed_over_should_keep_the_later_events_and_count_only_those_dropped_since()
+    {
         let mut agent = chat_with("review");
         for n in 0..MAX_WAITING + 2 {
             occurred(&mut agent, &review(format!("r{n}")));
@@ -464,7 +468,8 @@ mod tests {
         let stored = &agent.triggers[0];
         assert_eq!(keys(stored).first(), Some(&"late1"));
         assert_eq!(stored.waiting.len(), MAX_WAITING);
-        assert_eq!(stored.left_out, 0);
+        // The message said 2; late0, dropped while it was handed over, is next.
+        assert_eq!(stored.left_out, 1);
     }
 
     #[test]
@@ -503,6 +508,7 @@ mod tests {
                 request_id: "trigger:1".into(),
                 outcome: TriggerOutcome::Sent,
                 events: 1,
+                left_out: 0,
             });
             stored.waiting = ["first", "second"]
                 .map(|key| TriggerOccurrence {

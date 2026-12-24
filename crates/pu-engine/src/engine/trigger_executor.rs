@@ -113,6 +113,18 @@ impl Engine {
         agent_id: &str,
         occurrence: TriggerOccurrence,
     ) -> Result<bool, PuError> {
+        self.publish_trigger_events(project_root, agent_id, vec![occurrence])
+            .await
+    }
+
+    /// Occurrences that happened together, such as one reading of a pull
+    /// request: saved in one change, so they go out in one message (C3.5).
+    pub(super) async fn publish_trigger_events(
+        &self,
+        project_root: &str,
+        agent_id: &str,
+        occurrences: Vec<TriggerOccurrence>,
+    ) -> Result<bool, PuError> {
         let chat = self.live_chat(agent_id);
         let _sending = match &chat {
             Some(chat) => Some(chat.trigger_send.lock().await),
@@ -120,7 +132,11 @@ impl Engine {
         };
         let kept = self
             .change_triggers(project_root, agent_id, move |agent| {
-                state::occurred(agent, &occurrence)
+                let mut kept = true;
+                for occurrence in &occurrences {
+                    kept &= state::occurred(agent, occurrence);
+                }
+                kept
             })
             .await?;
         if let Some(chat) = &chat {
@@ -534,6 +550,7 @@ impl Engine {
             ),
             outcome,
             events: 0,
+            left_out: 0,
         };
         let request = send.request_id.clone();
         let mut sending = agent.clone();
@@ -541,6 +558,7 @@ impl Engine {
             let stored = &mut sending.triggers[at];
             stored.sending = Some(TriggerSend {
                 events: stored.waiting.len(),
+                left_out: stored.left_out,
                 ..send.clone()
             });
         }
