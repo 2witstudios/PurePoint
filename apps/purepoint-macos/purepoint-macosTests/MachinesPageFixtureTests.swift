@@ -102,6 +102,23 @@ struct MachinesPageFixtureTests {
         }
     }
 
+    /// Its page has a notice for the changes it misses; whatever else is wrong with it stays its status.
+    @Test func givenAMachineThatMissesChangesShouldHaveTheStatusOnItsPageItHasWithoutThem() {
+        for state in ["ok", "not_listed", "not_granted", "version", "unreachable", "revoked"] {
+            for disconnected in [false, true] {
+                var row = MeshDeviceCatalog.ComputerRow(
+                    id: "m-b", memberId: "m-b", name: "studio", source: .mesh, admin: false, certNotAfter: nil,
+                    state: MeshDeviceCatalog.State(rawValue: state), needsUpdate: true, missesChanges: true)
+                let item = MachineItem(
+                    id: row.id, name: row.name, isThis: false, status: MachinesPage.status(row, disconnected: disconnected),
+                    line: "", row: row)
+                row.missesChanges = false
+                #expect(row.state != nil)
+                #expect(item.pageStatus == MachinesPage.status(row, disconnected: disconnected), "\(state) \(disconnected)")
+            }
+        }
+    }
+
     @Test func givenAPhonesGrantsShouldSayWhatItMayDoLikeWindows() throws {
         let fixture = try fixture()
         #expect(!fixture.devices.isEmpty)

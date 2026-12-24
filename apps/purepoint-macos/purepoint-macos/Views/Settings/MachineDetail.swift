@@ -27,15 +27,11 @@ struct MachineDetail: View {
         MachinesPage.isOlder(item.row?.daemonVersion, than: Bundle.main.appVersion) || needsUpdate
     }
 
-    private var status: MachinesPage.Status {
-        item.row?.missesChanges == true && item.status.tone == .warn
-            ? MachinesPage.Status(label: "Connected", tone: .ok) : item.status
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             MachineDetailHeader(
-                name: item.name, symbol: "desktopcomputer", color: appState.machineColor(item.name), status: status, subtitle: subtitle
+                name: item.name, symbol: "desktopcomputer", color: appState.machineColor(item.name), status: item.pageStatus,
+                subtitle: subtitle
             ) {
                 actions.disabled(page.working)
                 MachineMenu { menu }.disabled(page.working)

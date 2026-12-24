@@ -260,7 +260,7 @@ struct MachineConnectionCard: View {
                 name: "Route", value: (route == .hub ? "Through the hub" : "Direct") + time,
                 detail: row.address.map { "\($0) (\(MachinesPage.network(of: $0)))" })
         } else {
-            SettingsCardRow(name: "Status", value: item.status.label)
+            SettingsCardRow(name: "Status", value: item.pageStatus.label)
         }
     }
 
