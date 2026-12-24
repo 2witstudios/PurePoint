@@ -380,6 +380,16 @@ impl Engine {
         Ok(())
     }
 
+    pub(super) async fn is_registered(&self, root: &str) -> bool {
+        let path = PathBuf::from(root);
+        let root = match tokio::task::spawn_blocking(move || path.canonical()).await {
+            Ok(Ok(canonical)) => canonical.to_string_lossy().into_owned(),
+            _ => root.to_owned(),
+        };
+        let registry = self.project_registry.lock().unwrap();
+        registry.registered.iter().any(|r| same_path(r, &root))
+    }
+
     /// Only explicit reopen may clear a tombstone, including inside the writer.
     async fn register_project_entry(&self, root: &str, explicit: bool) -> Result<(), Response> {
         let root = root.to_owned();

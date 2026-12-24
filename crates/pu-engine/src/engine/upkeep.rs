@@ -31,39 +31,48 @@ impl Engine {
     /// `global_pu_dir`, which agents in any project may be using.
     pub async fn migrate_all_triggers(&self, global_pu_dir: Option<&Path>) {
         for root in self.agent_storage_roots() {
-            self.migrate_triggers(&root).await;
+            if let Err(error) = self.migrate_triggers(&root, false).await {
+                tracing::warn!(root, %error, "could not convert triggers");
+            }
         }
         if let Some(dir) = global_pu_dir.map(|dir| dir.join("triggers")) {
             let shown = dir.display().to_string();
-            migrate(&shown, move || trigger_migration::migrate_files(&dir)).await;
+            if let Err(error) =
+                migrate(&shown, move || trigger_migration::migrate_files(&dir)).await
+            {
+                tracing::warn!(place = shown, %error, "could not convert triggers");
+            }
         }
     }
 
-    pub(super) async fn migrate_triggers(&self, project_root: &str) {
+    /// `added` says the project is only now being added to this computer.
+    pub(super) async fn migrate_triggers(
+        &self,
+        project_root: &str,
+        added: bool,
+    ) -> Result<(), PuError> {
         let root = std::path::PathBuf::from(project_root);
         migrate(project_root, move || {
-            trigger_migration::migrate_project(&root)
+            trigger_migration::migrate_project(&root, added)
         })
-        .await;
+        .await
     }
 }
 
 async fn migrate(
     place: &str,
     migration: impl FnOnce() -> Result<Migration, PuError> + Send + 'static,
-) {
-    match tokio::task::spawn_blocking(migration).await {
-        Ok(Ok(migration)) => {
-            for file in migration.converted {
-                tracing::info!(file = %file.display(), "converted a trigger to a preset");
-            }
-            for (what, reason) in migration.left {
-                tracing::warn!(place, what, reason, "could not convert a trigger");
-            }
-        }
-        Ok(Err(error)) => tracing::warn!(place, %error, "could not convert triggers"),
-        Err(_) => {}
+) -> Result<(), PuError> {
+    let migration = tokio::task::spawn_blocking(migration)
+        .await
+        .map_err(|error| PuError::Io(std::io::Error::other(error)))??;
+    for file in migration.converted {
+        tracing::info!(file = %file.display(), "converted a trigger to a preset");
     }
+    for (what, reason) in migration.left {
+        tracing::warn!(place, what, reason, "could not convert a trigger");
+    }
+    Ok(())
 }
 
 /// Schedules were removed: delete the `schedules/` definitions a previous

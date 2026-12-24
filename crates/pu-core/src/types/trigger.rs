@@ -432,6 +432,23 @@ pub struct StoredTrigger {
     pub taken: Vec<String>,
 }
 
+impl StoredTrigger {
+    /// Off, with nothing left to do or say once it is switched on again.
+    pub fn switch_off(&mut self) {
+        if self.trigger.enabled {
+            // One that finished by itself keeps its result.
+            self.trigger.last = None;
+        }
+        self.trigger.enabled = false;
+        self.trigger.paused = None;
+        self.trigger.round = 0;
+        self.due = false;
+        self.sending = None;
+        self.sent = None;
+        self.waiting.clear();
+    }
+}
+
 impl From<Trigger> for StoredTrigger {
     fn from(trigger: Trigger) -> Self {
         Self {

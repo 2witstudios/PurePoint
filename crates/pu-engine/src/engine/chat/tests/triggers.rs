@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use pu_core::protocol::{AgentTriggers, TriggerSwitch};
 use pu_core::types::{
-    PauseReason, StoredTrigger, Trigger, TriggerOutcome, TriggerPause, TriggerSend,
+    PauseReason, StoredTrigger, Trigger, TriggerEvent, TriggerOccurrence, TriggerOutcome,
+    TriggerPause, TriggerSend,
 };
 use serde_json::{Value, json};
 
@@ -208,14 +209,29 @@ impl Chat {
     /// The same once startup recovery is over: it loads no chat after this.
     async fn reopen(&mut self) {
         self.engine.stop_all_chats(Duration::from_secs(5)).await;
-        let engine = Arc::new(Engine::new());
-        let init = Request::Init {
-            project_root: self.pr().into(),
-        };
-        engine.handle_request(init).await;
-        engine.start_project_upkeep(None);
-        self.engine = engine;
+        // The daemon that starts knows the project already.
+        let registry = self._tmp.path().join("projects.json");
+        let root = std::fs::canonicalize(&self.root).unwrap();
+        let known = json!({"registered": [root], "removed": []});
+        std::fs::write(&registry, known.to_string()).unwrap();
+        self.engine = daemon(registry);
+        self.open("init").await;
     }
+
+    /// Open the project as a client does, with `init` or `reopen_project`.
+    async fn open(&self, how: &str) {
+        let request = json!({"type": how, "project_root": self.pr()});
+        let request = serde_json::from_value(request).unwrap();
+        let opened = self.engine.handle_request(request).await;
+        assert!(matches!(opened, Response::InitResult { .. }), "{opened:?}");
+    }
+}
+
+/// A daemon that keeps its projects in `registry`.
+fn daemon(registry: PathBuf) -> Arc<Engine> {
+    let engine = Arc::new(Engine::with_project_registry(registry).unwrap());
+    engine.start_project_upkeep(None);
+    engine
 }
 
 /// A wait that fails by name instead of hanging.
@@ -1080,6 +1096,137 @@ async fn given_stop_on_a_chat_without_triggers_should_leave_the_manifest_alone()
     assert_eq!(std::fs::read(&manifest).unwrap(), before);
     let live = chat.engine.live_chat(&chat.id).unwrap();
     assert!(live.trigger_changes.get().is_none());
+}
+
+fn git(folder: &std::path::Path, args: &[&str]) {
+    let output = pu_core::git_env::git()
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[tokio::test]
+async fn given_a_cloned_project_with_triggers_on_should_switch_them_off_and_run_nothing() {
+    let mut chat = Chat::new().await;
+    chat.add(json!([send("work", "every"), check("touch ran", "every")]))
+        .await;
+    chat.settle().await;
+    chat.engine.stop_all_chats(Duration::from_secs(5)).await;
+    pu_core::manifest::update_manifest(&chat.root, |mut manifest| {
+        let agent = manifest.find_agent_mut(&chat.id).unwrap();
+        agent.trigger_turn = Some("another".into());
+        for stored in &mut agent.triggers {
+            stored.due = true;
+            stored.waiting.push(TriggerOccurrence {
+                event: TriggerEvent::Review,
+                key: "theirs".into(),
+                facts: "theirs".into(),
+            });
+        }
+        manifest
+    })
+    .unwrap();
+    git(&chat.root, &["init", "-q", "-b", "main"]);
+    git(&chat.root, &["add", "-f", "."]);
+    git(&chat.root, &["commit", "-q", "-m", "init"]);
+
+    let registry = chat._tmp.path().join("projects.json");
+    let url = format!("file://{}", chat.pr());
+    let clone = chat._tmp.path().join("clone");
+    chat.engine = daemon(registry.clone());
+    let cloned = chat
+        .engine
+        .clone_project(
+            &crate::principal::Principal::Local,
+            "c1",
+            &url,
+            clone.to_str().unwrap(),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(cloned, Response::CloneProjectResult { .. }),
+        "{cloned:?}"
+    );
+    chat.root = std::fs::canonicalize(clone).unwrap();
+    for start in ["added", "restarted"] {
+        if start == "restarted" {
+            chat.engine.stop_all_chats(Duration::from_secs(5)).await;
+            chat.engine = daemon(registry.clone());
+        }
+        chat.engine.start_chat_recovery();
+        let list = chat.list().await.triggers;
+        assert_eq!(list.len(), 2, "{start}");
+        assert!(list.iter().all(|trigger| !trigger.enabled), "{start}");
+        // Open, with its triggers looked at, it still does nothing.
+        conversation(&chat.engine, &chat.id).await;
+        chat.settle().await;
+        assert_eq!(chat.lines("prompts"), 0, "{start}");
+        assert!(!chat.root.join("ran").exists(), "{start}");
+    }
+
+    // Switched on by a person, one starts afresh.
+    let id = chat.list().await.triggers[1].id.clone();
+    chat.set(&id, TriggerSwitch::On).await;
+    chat.settle().await;
+    assert!(!chat.root.join("ran").exists());
+    chat.say("start").await;
+    chat.file("ran").await;
+    chat.heard(&["start"]).await;
+}
+
+#[tokio::test]
+async fn given_a_registered_project_should_keep_its_triggers_on_when_it_is_opened_again() {
+    let mut chat = Chat::new().await;
+    chat.add(json!([
+        send("tidy", "every"),
+        limited(send("work", "until_done"), 1)
+    ]))
+    .await;
+    chat.heard(&["work"]).await;
+    chat.settle().await;
+    let before = chat.list().await;
+    chat.restart().await;
+    assert_eq!(chat.list().await, before);
+    for how in ["init", "reopen_project"] {
+        chat.open(how).await;
+        assert_eq!(chat.list().await, before, "{how}");
+    }
+    assert!(before.triggers[0].is_on());
+}
+
+#[tokio::test]
+async fn given_a_chat_that_cannot_open_should_still_answer_with_the_saved_change() {
+    let mut chat = Chat::new().await;
+    let id = chat
+        .add(json!([limited(send("work", "until_done"), 1)]))
+        .await
+        .remove(0);
+    chat.paused(&id, PauseReason::Limit).await;
+    chat.heard(&["work"]).await;
+    // Suspended, it stays so.
+    chat.suspend().await;
+    chat.set(&id, TriggerSwitch::Resume).await;
+    chat.settle().await;
+    let report = status(&chat.engine, chat.pr(), &chat.id).await;
+    assert!(report.suspended);
+    assert!(chat.trigger(&id).await.is_on());
+    assert_eq!(chat.lines("prompts"), 1);
+
+    chat.set(&id, TriggerSwitch::Off).await;
+    let resumed = chat.ask(json!({"type": "resume"})).await;
+    assert!(
+        matches!(resumed, Response::ResumeResult { .. }),
+        "{resumed:?}"
+    );
+    chat.reopen().await;
+    std::fs::write(chat.root.join(".pu/config.yaml"), "agents: [").unwrap();
+    chat.set(&id, TriggerSwitch::On).await;
+    assert!(chat.engine.live_chat(&chat.id).is_none(), "it opened");
+    assert!(chat.trigger(&id).await.is_on());
 }
 
 /// No reply shows more of a chat's triggers than the summary (C2.2).

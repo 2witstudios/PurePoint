@@ -24,15 +24,47 @@ pub struct Migration {
     pub left: Vec<(String, String)>,
 }
 
-/// Convert a project's agents, then its own files.
-pub fn migrate_project(project_root: &Path) -> Result<Migration, PuError> {
+/// Convert a project's agents, then its own files. One that is only now being
+/// `added` to this computer has its triggers switched off as well: whoever
+/// wrote its manifest may not run commands or start agents here. An error
+/// means its agents are as they were.
+pub fn migrate_project(project_root: &Path, added: bool) -> Result<Migration, PuError> {
     let mut left = Vec::new();
     manifest::rewrite_agents(project_root, |agent| {
-        convert_agent(project_root, agent, &mut left)
+        let converted = convert_agent(project_root, agent, &mut left);
+        (added && switch_off(agent)) || converted
     })?;
-    let mut migration = migrate_files(&paths::triggers_dir(project_root))?;
+    let dir = paths::triggers_dir(project_root);
+    let mut migration = migrate_files(&dir).unwrap_or_else(|error| Migration {
+        left: vec![(dir.display().to_string(), error.to_string())],
+        ..Migration::default()
+    });
     migration.left.append(&mut left);
     Ok(migration)
+}
+
+/// Switch an agent's triggers off. False when that changes nothing.
+fn switch_off(agent: &mut Value) -> bool {
+    let Some(fields) = agent.as_object_mut() else {
+        return false;
+    };
+    // A list that can't be read makes the whole manifest unreadable.
+    let Some(Ok(mut triggers)) = fields
+        .get("triggers")
+        .map(Vec::<StoredTrigger>::deserialize)
+    else {
+        return false;
+    };
+    let before = triggers.clone();
+    triggers.iter_mut().for_each(StoredTrigger::switch_off);
+    // Which turn they saw last is not to be believed either.
+    if fields.remove("triggerTurn").is_none() && triggers == before {
+        return false;
+    }
+    let revision = fields.get("triggerRevision").and_then(Value::as_u64);
+    fields.insert("triggers".into(), json!(triggers));
+    fields.insert("triggerRevision".into(), json!(revision.unwrap_or(0) + 1));
+    true
 }
 
 /// Turn the `agent_idle` files in `dir` into presets. One that can't be
@@ -353,11 +385,11 @@ variables: { WHAT: "src" }
         }
 
         fn migrated(&self) -> Vec<StoredTrigger> {
-            let migration = migrate_project(self.root()).unwrap();
+            let migration = migrate_project(self.root(), false).unwrap();
             assert!(migration.left.is_empty(), "{:?}", migration.left);
             let triggers = self.agent().triggers;
             // The next daemon start changes nothing.
-            migrate_project(self.root()).unwrap();
+            migrate_project(self.root(), false).unwrap();
             assert_eq!(self.agent().triggers, triggers);
             triggers
         }
@@ -456,7 +488,7 @@ variables: { WHAT: "src" }
         }});
         std::fs::write(&path, manifest.to_string()).unwrap();
 
-        migrate_project(project.root()).unwrap();
+        migrate_project(project.root(), false).unwrap();
 
         let manifest = manifest::read_manifest(project.root()).unwrap();
         let agent = &manifest.worktrees["wt-1"].agents["ag-1"];
@@ -487,7 +519,7 @@ variables: { WHAT: "src" }
         terminal["mode"] = json!("terminal");
         for old in [gone, terminal] {
             let project = Project::new(old);
-            let left = migrate_project(project.root()).unwrap().left;
+            let left = migrate_project(project.root(), false).unwrap().left;
             assert_eq!(left.len(), 1);
             assert_eq!(left[0].0, "ag-1");
             assert_eq!(project.agent().triggers, []);
@@ -497,13 +529,13 @@ variables: { WHAT: "src" }
     #[test]
     fn given_an_idle_file_should_become_a_preset_once() {
         let project = Project::new(json!({}));
-        let converted = migrate_project(project.root()).unwrap().converted;
+        let converted = migrate_project(project.root(), false).unwrap().converted;
         assert_eq!(converted.len(), 1);
         let preset = trigger_preset::find(project.root(), "ship").unwrap();
         assert_eq!(preset.error, None);
         assert_eq!(preset.description, "Tidy, prove, push");
         assert_eq!(preset.triggers.len(), 4);
-        let again = migrate_project(project.root()).unwrap();
+        let again = migrate_project(project.root(), false).unwrap();
         assert!(again.converted.is_empty() && again.left.is_empty());
     }
 
@@ -518,7 +550,7 @@ variables: { WHAT: "src" }
         ] {
             let content = format!("name: {name}\non: agent_idle\nsequence:\n  - {step}\n");
             let path = project.file(name, &content);
-            let left = migrate_project(project.root()).unwrap().left;
+            let left = migrate_project(project.root(), false).unwrap().left;
             assert!(
                 left.iter()
                     .any(|(file, _)| *file == path.display().to_string())
@@ -534,7 +566,24 @@ variables: { WHAT: "src" }
     fn given_a_project_without_a_manifest_should_still_convert_its_files() {
         let project = Project::new(json!({}));
         std::fs::remove_file(paths::manifest_path(project.root())).unwrap();
-        let migration = migrate_project(project.root()).unwrap();
+        let migration = migrate_project(project.root(), false).unwrap();
         assert_eq!(migration.converted.len(), 1);
+    }
+
+    #[test]
+    fn given_a_project_only_now_added_should_switch_off_what_it_converts() {
+        let sent = json!({"phase": "injection", "request_id": "trigger:1", "advance": false});
+        let project = Project::new(at(1, 1, sent));
+        project.file("ship", SHIP);
+        migrate_project(project.root(), true).unwrap();
+        let triggers = project.agent().triggers;
+        assert!(!triggers.is_empty());
+        for stored in &triggers {
+            assert!(!stored.trigger.enabled && !stored.due, "{stored:?}");
+            assert!(
+                stored.sent.is_none() && stored.sending.is_none(),
+                "{stored:?}"
+            );
+        }
     }
 }

@@ -318,8 +318,15 @@ impl Engine {
                 .ok_or_else(|| Self::agent_not_found(agent_id))??;
         }
         let agent = self.chat_entry(project_root, agent_id).await?;
-        if agent.triggers.iter().any(|stored| stored.trigger.is_on()) {
-            self.watch_chat_triggers(&self.chat(agent_id).await?);
+        // A suspended chat looks at them when it is resumed.
+        if !agent.suspended && agent.triggers.iter().any(|stored| stored.trigger.is_on()) {
+            match self.chat(agent_id).await {
+                Ok(chat) => self.watch_chat_triggers(&chat),
+                // The change is saved: it acts once the chat can be opened.
+                Err(error) => {
+                    tracing::warn!(agent = agent_id, ?error, "a trigger's chat did not open");
+                }
+            }
         }
         Ok(listed(&agent))
     }

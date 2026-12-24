@@ -2316,7 +2316,7 @@ async fn given_dot_pu_config_yaml_should_refuse_fs_write() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn given_the_manifest_or_its_lock_should_refuse_fs_write_and_delete() {
+async fn given_the_manifest_or_saved_chats_should_refuse_fs_write_and_delete() {
     let (engine, _tmp, root, _outside) = setup().await;
     let manifest = pu_core::paths::manifest_path(&root);
     let before = std::fs::read(&manifest).unwrap();
@@ -2326,6 +2326,7 @@ async fn given_the_manifest_or_its_lock_should_refuse_fs_write_and_delete() {
         pu_core::paths::manifest_lock_path(&root),
         pu_core::paths::manifest_backup_path(&root),
         root.join(".pu/Manifest-V2.json"),
+        root.join(".pu/conversations/ag-1.launch.json"),
     ] {
         let write = Request::FsWrite {
             path: p(&path),
@@ -2335,7 +2336,15 @@ async fn given_the_manifest_or_its_lock_should_refuse_fs_write_and_delete() {
         };
         assert_error(engine.handle_request(write).await, "path_not_allowed");
     }
-    for path in [&manifest, &pu_core::paths::manifest_lock_path(&root)] {
+    let chats = root.join(".pu/conversations");
+    std::fs::create_dir_all(&chats).unwrap();
+    let delete = Request::FsDelete { path: p(&chats) };
+    assert_error(engine.handle_request(delete).await, "path_not_allowed");
+    for path in [
+        &manifest,
+        &pu_core::paths::manifest_lock_path(&root),
+        &chats.join("ag-1.json"),
+    ] {
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
