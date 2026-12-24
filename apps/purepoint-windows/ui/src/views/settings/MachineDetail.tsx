@@ -281,7 +281,9 @@ export function MachineDetail({
 }) {
   const connection = machine?.snapshot();
   const disconnected = connection?.state.kind === 'disconnected';
-  const status = machineStatus(row, disconnected);
+  // That it needs an update is said once here, by the notice.
+  const { missesChanges, ...unmarked } = row;
+  const status = machineStatus(unmarked, disconnected);
   const help = machineHelp(row);
   const addresses = dialledAddresses(row);
   // Only a machine that doesn't answer may be asleep; one that refuses is awake.
@@ -299,7 +301,7 @@ export function MachineDetail({
   const hubName = rosterName(roster, roster.hub?.memberId) ?? 'the hub';
   const description = [
     row.daemonVersion === null ? null : `PurePoint ${row.daemonVersion}`,
-    older ? 'update available' : null,
+    older && row.needsUpdate !== true ? 'update available' : null,
     row.admin ? 'admin' : null,
     row.offline && row.lastSeen !== null ? `last seen ${meshAgo(row.lastSeen, nowSeconds)}` : null,
   ]
@@ -379,10 +381,10 @@ export function MachineDetail({
           {row.needsUpdate === true && (
             <div
               className="machines-help"
-              data-tone={row.missesChanges === true ? 'warn' : undefined}
+              data-tone={missesChanges === true ? 'warn' : undefined}
               data-testid="machines-needs-update"
             >
-              {row.missesChanges === true
+              {missesChanges === true
                 ? pageWords(PAGE_WORDS.machineNeedsUpdate, { name: row.name })
                 : PAGE_WORDS.machineNeedsUpdateFirst}
             </div>
@@ -724,6 +726,7 @@ export function ThisPcDetail({
           />
           <Fact
             label="Recovery key"
+            note={PAGE_WORDS.recoveryKeyNote}
             action={
               roster.founding ? undefined : (
                 <button type="button" className="settings-button" onClick={onRecover}>
@@ -732,7 +735,7 @@ export function ThisPcDetail({
               )
             }
           >
-            {pageWords(PAGE_WORDS.recoveryKeyNote, { admins: makers || 'an admin machine' })}
+            {PAGE_WORDS.recoveryKeyText}
           </Fact>
           <Fact
             label="Leave mesh"

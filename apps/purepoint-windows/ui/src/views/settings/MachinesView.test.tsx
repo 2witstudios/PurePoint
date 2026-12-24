@@ -238,6 +238,17 @@ describe('the list', () => {
       expect(within(notice).queryByRole('button')).toBeNull();
     });
 
+    it('given this PC is no admin, should settle it all the same, and say it becomes one', async () => {
+      renderPage({ mesh: conflicted(true, false).follower });
+      const notice = await screen.findByTestId('machines-conflict');
+      fireEvent.click(within(notice).getByRole('button', { name: 'Use the recovery key…' }));
+      const dialog = screen.getByRole('dialog', { name: 'Settle with the recovery key' });
+      expect(dialog).toHaveAccessibleDescription(
+        /what this PC has now\. This PC becomes an admin\.$/,
+      );
+      expect(within(dialog).getByRole('button', { name: 'Settle' })).toBeVisible();
+    });
+
     it('should ask for the recovery key when only that settles it', async () => {
       const mesh = conflicted(true);
       renderPage({ mesh: mesh.follower });
@@ -246,6 +257,7 @@ describe('the list', () => {
       fireEvent.click(within(notice).getByRole('button', { name: 'Use the recovery key…' }));
       const dialog = screen.getByRole('dialog');
       expect(within(dialog).getByRole('button', { name: 'Settle' })).toBeDisabled();
+      expect(dialog).not.toHaveAccessibleDescription(/becomes an admin/);
       const field = within(dialog).getByLabelText('Recovery key');
       fireEvent.change(field, { target: { value: 'paper' } });
       fireEvent.keyDown(field, { key: 'Enter' });
@@ -940,7 +952,9 @@ describe('this PC', () => {
   it('should say what the recovery key is for, not who has it', async () => {
     renderPage({ mesh: meshFollower(rosterReply({ admin: false })).follower });
     const detail = await screen.findByTestId('machines-this-pc');
-    expect(detail).toHaveTextContent('Only needed if an admin machine is lost or stolen.');
+    expect(detail).toHaveTextContent(
+      'Only needed if a machine that can make admins is lost or stolen.',
+    );
     expect(detail).not.toHaveTextContent('you saved');
   });
 
@@ -1040,6 +1054,7 @@ describe('adding and approving (C46, V8)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add a machine…' }));
     const sheet = await screen.findByTestId('machines-invite');
     expect(await within(sheet).findByText('CODE-computer')).toBeVisible();
+    expect(sheet).toHaveTextContent('Approve it here when it asks to join.');
     // A phone's request is not what this sheet is for.
     expect(within(sheet).queryByRole('button', { name: /^Approve/ })).toBeNull();
     mesh.send(meshSnapshot({ pending: [PHONE, SERVER] }));
@@ -1057,6 +1072,7 @@ describe('adding and approving (C46, V8)', () => {
     render(
       <MeshInviteSheet
         kind="device"
+        approveStep=""
         invite={invite}
         onDone={() => undefined}
         now={() => EXPIRES + 1}
@@ -1081,7 +1097,13 @@ describe('adding and approving (C46, V8)', () => {
         }),
     );
     render(
-      <MeshInviteSheet kind="computer" invite={invite} onDone={() => undefined} now={() => NOW} />,
+      <MeshInviteSheet
+        kind="computer"
+        approveStep=""
+        invite={invite}
+        onDone={() => undefined}
+        now={() => NOW}
+      />,
     );
     await waitFor(() => {
       expect(landing).toHaveLength(1);

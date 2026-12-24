@@ -348,7 +348,7 @@ export const PAGE_WORDS = {
   hubStopConfirm: 'Stop Being the Hub',
   adminConfirm: 'Make Admin',
   adminText:
-    "You need this only when you can't use <admins>. Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. <this> can then approve, change and remove machines and devices, and make other machines admins.",
+    "You need this only when you can't use <admins>. <this> can then do everything an admin can, and make other machines admins. The key was shown once, on the machine where the mesh was made.",
   adminDone: '<this> is now an admin. Machines that are off find out when they are back on.',
   role: 'Role',
   roleAdded: 'Admin, added by <admin>',
@@ -399,6 +399,7 @@ export const PAGE_WORDS = {
   settleTitle: 'Settle with the recovery key',
   settleText:
     "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now.",
+  settleMakesAdmin: '<this> becomes an admin.',
   settleConfirm: 'Settle',
   settleDone: 'The conflict is settled. Machines that are off find out when they are back on.',
   settleStays:
@@ -430,6 +431,8 @@ export const PAGE_WORDS = {
   waitingCancel: 'Cancel Request',
   joinWorking: 'Contacting the other machine…',
   joinArrived: '<name> wants to join. Compare the characters it shows, then approve it.',
+  joinApproveHere: 'Approve it here when it asks to join.',
+  joinApproveElsewhere: 'Approve it on <admins> when it asks to join.',
   deviceAccessTitle: 'What this device can do',
   memberId: 'Member ID',
   devicesEmpty: "Add your phone to watch and steer agents when you're away.",
@@ -508,12 +511,13 @@ export const PAGE_WORDS = {
   adminsText: 'Admins approve what joins, and change or remove it.',
   adminsHere:
     '<this> already has full access. An admin can also add and remove devices, and change access.',
-  recoveryKeyNote:
-    'Only needed if <admins> is lost or stolen. Keep it safe: if it is lost too, the mesh may never get another admin.',
+  recoveryKeyText: 'Only needed if a machine that can make admins is lost or stolen.',
+  recoveryKeyNote: 'If you lose the key and all of those machines, nobody can make a new admin.',
   leaveNote: '<this> and the others stop reaching each other.',
   daemonWaiting: "Waiting for PurePoint's daemon on <here>…",
   policyNewer: "Version <version> · newer than <here>'s",
   daemonSilent: "This machine's PurePoint daemon didn't answer.",
+  answerUnread: "PurePoint couldn't read the daemon's answer.",
   maybeDone: 'It may have gone through all the same. Check before you try again.',
   helpView: 'See agents, terminals, chats and files.',
   helpControl: 'Also type, send prompts, and start and stop agents.',

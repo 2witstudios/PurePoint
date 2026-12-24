@@ -45,6 +45,7 @@ const wallClock = () => Date.now() / 1000;
 export function MeshInviteSheet({
   kind,
   invite,
+  approveStep,
   waiting,
   onDone,
   now = wallClock,
@@ -53,6 +54,8 @@ export function MeshInviteSheet({
   kind: MemberKind;
   /** Ask this computer's daemon for a new invite. */
   invite: (kind: MemberKind) => Promise<MeshDeviceInvite | DaemonRefusal>;
+  /** A machine's last step: where to approve it. */
+  approveStep: string;
   /** The joins waiting for an answer, above the code, which stays for the next one. */
   waiting?: ReactNode;
   onDone: () => void;
@@ -121,7 +124,7 @@ export function MeshInviteSheet({
               There, open Settings › Machines &amp; devices, choose <b>Join a mesh</b> and paste
               this code. On a server, run the command instead.
             </li>
-            <li>Approve it here when it asks to join.</li>
+            <li>{approveStep}</li>
           </ol>
         )}
         {failure !== null && (

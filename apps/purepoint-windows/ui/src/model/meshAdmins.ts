@@ -8,6 +8,7 @@ import {
   type DaemonRefusal,
   type MeshRoster,
   meshDetail,
+  meshIsAdmin,
   refusalMessage,
   rosterName,
 } from './meshMachines.ts';
@@ -130,6 +131,15 @@ export function joinedWithoutAdmin(
   return pageWords(PAGE_WORDS.adminApproveFailed, {
     name,
     reason: /[.!?]$/.test(line) ? line : `${line}.`,
+  });
+}
+
+/** Where to approve a machine that is being added. */
+export function approveStep(roster: MeshRoster | null): string {
+  // No roster yet: this PC just made the mesh, or the page would offer no code.
+  if (roster === null || (meshIsAdmin(roster) && roster.rootKey)) return PAGE_WORDS.joinApproveHere;
+  return pageWords(PAGE_WORDS.joinApproveElsewhere, {
+    admins: otherAdminNames(roster) || 'an admin machine',
   });
 }
 

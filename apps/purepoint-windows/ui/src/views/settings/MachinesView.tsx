@@ -44,6 +44,7 @@ import {
   adminRefusal,
   adminsForKey,
   foundingNames,
+  approveStep,
   joinedWithoutAdmin,
   otherAdminNames,
   recoveryRefusal,
@@ -118,7 +119,7 @@ type Sheet =
 
 /**
  * What the recovery key is used for on this PC: to make it an admin, on an admin another one added to
- * let it make others, or on any admin to settle a conflict.
+ * let it make others, or to settle a conflict, which also makes it an admin.
  */
 type RecoveryUse = 'become' | 'more' | 'settle';
 
@@ -285,6 +286,7 @@ export function MachinesView({
           <MeshInviteSheet
             kind={sheet.of}
             invite={invite}
+            approveStep={approveStep(roster)}
             waiting={joinBanners(
               waitingJoins().filter(
                 (row) => isMachineJoin(row.memberId) === (sheet.of === 'computer'),
@@ -393,7 +395,12 @@ export function MachinesView({
         return (
           <RecoveryKeyDialog
             title={pageWords(words.title)}
-            message={pageWords(words.text, { admins: foundingNames(roster) || 'an admin machine' })}
+            message={pageWords(
+              sheet.use === 'settle' && !admin
+                ? `${words.text} ${PAGE_WORDS.settleMakesAdmin}`
+                : words.text,
+              { admins: foundingNames(roster) || 'an admin machine' },
+            )}
             confirm={words.confirm}
             admins={adminChoices(adminsForKey(roster), roster, null)}
             onSubmit={async (recoveryKey, others) => {
@@ -513,7 +520,7 @@ export function MachinesView({
               className="settings-button"
               disabled={busy}
               onClick={() => {
-                open({ kind: 'becomeAdmin', use: admin ? 'settle' : 'become' });
+                open({ kind: 'becomeAdmin', use: 'settle' });
               }}
             >
               {PAGE_WORDS.recoverOpen}

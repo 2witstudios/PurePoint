@@ -586,11 +586,11 @@ describe('approving a join', () => {
 
   it.each([
     ['OP_CONFLICT', 'daemon says why.'],
+    // The sentence says that itself, and more exactly.
+    ['OP_CONFLICT', 'daemon says why.', undefined, 'daemon says why. Try again.'],
     // The daemon's sentence names the machines; the table's says "every machine".
     ['MACHINES_UNREACHABLE', 'daemon says why.', { unreachable: ['m-attic'] }],
     ['MACHINES_NEED_UPDATE', 'daemon says why.', { needs_update: ['m-attic'] }],
-    // The sentence says that itself, and more exactly.
-    ['OP_CONFLICT', 'daemon says why.', undefined, 'daemon says why. Try again.'],
     [
       'FOUNDING_ADMIN_NEEDED',
       "This machine can't make an admin. Only attic can. Open the page of the new admin there.",
@@ -782,6 +782,12 @@ describe('approving a join', () => {
     expect(await thisPc()).toHaveTextContent(
       "can't approve joins yet. It is waiting for a key from attic, and gets it by itself.",
     );
+    // Adding a machine says it from the start, and beside a join that arrives.
+    fireEvent.click(screen.getByRole('button', { name: 'Add a machine…' }));
+    const sheet = await screen.findByTestId('machines-invite');
+    expect(sheet).toHaveTextContent('Approve it on attic when it asks to join.');
+    expect(sheet).toHaveTextContent('Approve it on attic. This PC is still waiting for its key.');
+    noButton(sheet, /^Approve…/);
   });
 });
 
@@ -796,6 +802,9 @@ describe('a machine that needs an update', () => {
       'studio runs an older PurePoint. It misses changes to the mesh, including removals, until you update it.',
     );
     expect(screen.getByTestId('machines-row-m-studio')).toHaveTextContent('Needs an update');
+    // On its page that is said once, by the notice.
+    expect(detail.textContent).not.toMatch(/Needs an update|update available/);
+    expect(detail).toHaveTextContent('Connected');
     fireEvent.click(button(detail, 'Update…'));
     expect(screen.getByRole('alertdialog', { name: 'Update PurePoint on studio?' })).toBeVisible();
   });
@@ -1213,7 +1222,7 @@ describe('the recovery key and who stays an admin', () => {
     daemon();
     const here = await thisPc();
     expect(here).toHaveTextContent(
-      'Only needed if this PC is lost or stolen. Keep it safe: if it is lost too, the mesh may never get another admin.',
+      'Only needed if a machine that can make admins is lost or stolen.If you lose the key and all of those machines, nobody can make a new admin.',
     );
     noButton(here, 'Use the recovery key…');
   });

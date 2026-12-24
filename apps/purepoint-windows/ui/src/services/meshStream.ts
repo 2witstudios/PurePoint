@@ -195,13 +195,13 @@ const NO_ANSWER: ReadonlySet<DaemonErrorKind> = new Set(['timeout', 'eof', 'malf
 
 /** A refusal here, or a request that got no answer. */
 interface SendRefusal extends DaemonRefusal {
-  readonly unanswered?: true;
+  readonly unanswered?: 'silent' | 'unread';
 }
 
 /** What to say of a change that failed: without an answer it may have gone through. */
 function changeRefusal({ unanswered, ...refusal }: SendRefusal): DaemonRefusal {
-  if (unanswered !== true) return refusal;
-  const said = /[.!?]$/.test(refusal.message) ? refusal.message : `${refusal.message}.`;
+  if (unanswered === undefined) return refusal;
+  const said = unanswered === 'unread' ? PAGE_WORDS.answerUnread : PAGE_WORDS.daemonSilent;
   return { ...refusal, message: `${said} ${PAGE_WORDS.maybeDone}` };
 }
 
@@ -386,7 +386,12 @@ export class MeshFollower {
         });
       }
       const { kind, message } = error;
-      return refused({ code: '', message, ...(NO_ANSWER.has(kind) ? { unanswered: true } : {}) });
+      if (!NO_ANSWER.has(kind)) return refused({ code: '', message });
+      return refused({
+        code: '',
+        message,
+        unanswered: kind === 'malformed' ? 'unread' : 'silent',
+      });
     }
   }
 
