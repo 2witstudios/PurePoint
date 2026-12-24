@@ -140,10 +140,16 @@ impl Daemon {
         (text("code"), text("message"))
     }
 
-    /// Tell this machine where to dial `other`, as discovery would.
+    /// Tell this machine where to dial `other`, as discovery would, once it
+    /// has heard of it.
     async fn can_dial(&self, other: &Daemon) {
         let there = ask_until(&other.socket, json!({"type": "mesh_status"}), |status| {
             status["listening"][0].is_string()
+        })
+        .await;
+        let id = there["mesh"]["member_id"].as_str().unwrap();
+        ask_until(&self.socket, json!({"type": "mesh_status"}), |status| {
+            lists(status, id)
         })
         .await;
         let added = ask(
@@ -656,4 +662,92 @@ async fn given_no_hub_or_discovery_should_reach_the_inviter_and_hear_of_later_ch
         status["mesh"]["policy_version"] == latest
     })
     .await;
+}
+
+/// What `to` answers `from`: "ok", or the error's code.
+async fn reaches(from: &Daemon, to: &str) -> String {
+    let reply = ask(
+        &from.socket,
+        json!({"type": "mesh_peer_call", "member": to, "request": {"type": "health"}}),
+    )
+    .await;
+    reply["code"].as_str().unwrap_or("ok").to_string()
+}
+
+fn lists(status: &Value, member: &str) -> bool {
+    let members = status["policy"]["members"].as_array();
+    members.is_some_and(|members| members.iter().any(|m| m["id"] == member))
+}
+
+/// MESH-ISSUE.23: a machine let in as an admin runs the mesh while the one
+/// that made it is off, and is removed again without the recovery key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_machine_let_in_as_an_admin_should_run_the_mesh_until_it_is_removed() {
+    let (mut a, b, c, d) = tokio::join!(
+        Daemon::start("alpha", free_port(), true),
+        Daemon::start("bravo", free_port(), true),
+        Daemon::start("charlie", free_port(), true),
+        Daemon::start("delta", free_port(), true),
+    );
+    ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
+    let made = code(&a.socket).await;
+    let held = ask(&b.socket, json!({"type": "mesh_join", "code": made})).await;
+    let b_id = held["joining"]["member_id"].as_str().unwrap().to_string();
+    a.pu(&["mesh", "approve", &b_id, "--admin"]).await.unwrap();
+    // It gets the key that signs machines in from A by itself.
+    let status = ask_until(&b.socket, json!({"type": "mesh_status"}), |status| {
+        status["mesh"]["root_key"] == true
+    })
+    .await;
+    assert_eq!(status["mesh"]["admin"], true, "{status}");
+    assert_eq!(status["mesh"]["founding"], false, "{status}");
+    let c_id = join(&a.socket, &c.socket).await;
+    b.can_dial(&c).await;
+    c.can_dial(&b).await;
+    ask_until(&b.socket, json!({"type": "mesh_status"}), |status| {
+        lists(status, &c_id)
+    })
+    .await;
+    // An admin that another one made adds none.
+    let refused = b
+        .pu(&["mesh", "admin", "add", "charlie"])
+        .await
+        .unwrap_err();
+    assert!(refused.contains("recovery key"), "{refused}");
+
+    // A is off, and B lets D in.
+    a.kill().await;
+    let d_id = join(&b.socket, &d.socket).await;
+    d.can_dial(&c).await;
+    c.can_dial(&d).await;
+    a.launch().await;
+    for other in [&b, &c, &d] {
+        a.can_dial(other).await;
+    }
+    for machine in [&a, &c] {
+        ask_until(&machine.socket, json!({"type": "mesh_status"}), |status| {
+            lists(status, &d_id)
+        })
+        .await;
+    }
+    assert_eq!(reaches(&b, &c_id).await, "ok");
+
+    // A takes B out without the recovery key: nobody lets it in any more.
+    let a_id = a.status().await["mesh"]["member_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    a.pu(&["mesh", "revoke", "bravo", "--reason", "sold"])
+        .await
+        .unwrap();
+    for machine in [&c, &d] {
+        ask_until(&machine.socket, json!({"type": "mesh_status"}), |status| {
+            !lists(status, &b_id)
+        })
+        .await;
+    }
+    for machine in [&a_id, &c_id, &d_id] {
+        assert_ne!(reaches(&b, machine).await, "ok", "{machine}");
+    }
+    assert_eq!(reaches(&d, &c_id).await, "ok");
 }

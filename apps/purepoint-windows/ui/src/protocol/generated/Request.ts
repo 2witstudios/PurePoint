@@ -531,13 +531,24 @@ export type Request =
       member: string;
       reason?: string | null;
       /**
-       * The paper recovery key: revoking an admin takes it
-       * (`RECOVERY_KEY_NEEDED` without it; MESH-ISSUE.23).
+       * The paper recovery key: revoking a founding admin takes it
+       * (`RECOVERY_KEY_NEEDED` without it; MESH-ISSUE.23). With it this
+       * computer is a founding admin after.
        */
       recovery_key?: string | null;
+      /**
+       * With `recovery_key`: as for [`Request::MeshRecover`], without
+       * `member`.
+       */
+      keep?: Array<string>;
+      drop?: Array<string>;
     }
   | { type: 'mesh_rename'; member: string; name: string }
-  | { type: 'mesh_recover'; recovery_key: string }
+  | { type: 'mesh_stop_admin'; member: string }
+  | { type: 'mesh_add_admin'; member: string; anyway?: boolean }
+  | { type: 'mesh_admin_check' }
+  | { type: 'mesh_root_key_get' }
+  | { type: 'mesh_recover'; recovery_key: string; keep?: Array<string>; drop?: Array<string> }
   | { type: 'mesh_policy_get' }
   | { type: 'mesh_peer_add'; member: string; address: string }
   | { type: 'mesh_peer_remove'; member: string }
@@ -555,9 +566,18 @@ export type Request =
       preset?: string | null;
       ops?: Array<string> | null;
       to?: string | null;
+      admin?: boolean;
+      anyway?: boolean;
     }
   | { type: 'mesh_refuse'; member: string }
-  | { type: 'mesh_join_announce'; member_id: string; name: string; at: number; expires_at: number }
+  | {
+      type: 'mesh_join_announce';
+      member_id: string;
+      name: string;
+      at: number;
+      expires_at: number;
+      needs_update?: boolean;
+    }
   | { type: 'mesh_join_claim'; member: string }
   | { type: 'mesh_join_deliver'; member: string; bundle?: JoinBundle | null }
   | { type: 'project_settings_update'; change: ProjectSettingsChange }

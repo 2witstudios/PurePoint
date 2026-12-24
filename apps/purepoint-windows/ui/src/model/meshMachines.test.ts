@@ -25,6 +25,8 @@ function meshResult(): Response {
       policy_version: 3,
       cert_expires_at: 100,
       root_fingerprint: 'aa',
+      founding: true,
+      root_key: true,
     },
     policy: {
       mesh_id: 'x-mesh',

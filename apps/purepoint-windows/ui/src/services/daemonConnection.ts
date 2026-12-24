@@ -785,6 +785,9 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   recover_run_result: passthrough(),
   mesh_result: passthrough(),
   mesh_policy_result: passthrough(),
+  mesh_admin_check_result: passthrough(),
+  // Answered only to another admin's daemon (plan A7).
+  mesh_root_key_result: passthrough(),
   mesh_peers_result: passthrough(),
   mesh_presence_result: passthrough(),
   // A device's own session and grants (C2.1); answered only on a device channel.

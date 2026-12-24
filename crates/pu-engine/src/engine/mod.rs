@@ -25,6 +25,7 @@ mod machine_stats;
 mod mesh;
 mod mesh_admin;
 mod mesh_devices;
+mod mesh_role;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 pub(crate) use mesh::computer_name;
@@ -1233,6 +1234,7 @@ impl Engine {
             | Request::MeshUngrant { .. }
             | Request::MeshRevoke { .. }
             | Request::MeshRename { .. }
+            | Request::MeshStopAdmin { .. }
             | Request::MeshRecover { .. }
             | Request::MeshPolicyGet
             | Request::MeshPeerAdd { .. }
@@ -1247,6 +1249,9 @@ impl Engine {
             | Request::DaemonUpdate { .. }
             | Request::Wake { .. }) => self.handle_mesh_admin(principal, request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
+            request @ (Request::MeshAddAdmin { .. }
+            | Request::MeshAdminCheck
+            | Request::MeshRootKeyGet) => self.handle_mesh_role(principal, request).await,
             request @ (Request::MeshInvite { .. }
             | Request::MeshPending
             | Request::MeshApprove { .. }

@@ -17,21 +17,22 @@
 //! `staging/` and moved into place with `root.pem`, the membership marker,
 //! last: a crash part-way leaves no membership, and the command can run again.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::admins::{self, Entries, Founders, lists_revocation};
+use super::admins::{self, Entries, Founders, lists_revocation, names_an_admin};
 use super::join::{JoinBundle, SignedJoinRequest};
 use super::policy::{
     AdminKey, AdminSet, Envelope, Grant, LocalRestrictions, MAX_VERSION_STEP, Policy, Rank,
     Revoked, RosterEntry, SignedAdminSet,
 };
 use super::root::{
-    MemberCert, MemberKind, MeshError, MeshRoot, fingerprint, from_pem, mesh_id_of_root, pem,
-    verify_member,
+    MemberCert, MemberKind, MeshError, MeshRoot, RootKey, fingerprint, from_pem, mesh_id_of_root,
+    pem, verify_member,
 };
 use crate::identity::{MachineIdentity, read_private};
 use crate::private_fs::{
@@ -131,6 +132,105 @@ pub struct MeshSummary {
     /// Unix seconds.
     pub cert_expires_at: i64,
     pub root_fingerprint: String,
+    /// It is an admin the recovery key made, so it can make others.
+    #[serde(default)]
+    pub founding: bool,
+    /// It holds the root key, so it can approve joins. An admin another one
+    /// made waits for the key until it reaches one that has it.
+    #[serde(default)]
+    pub root_key: bool,
+}
+
+/// An admin in force (`MeshStatus`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshAdmin {
+    pub member_id: String,
+    /// The recovery key made it one, and only that ends its role.
+    pub founding: bool,
+    /// The founding admin that added it, when it isn't one itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub added_by: Option<String>,
+    /// It is an admin only in the other policy of a conflict the recovery
+    /// key settles, and this is its name there. It may not be in this
+    /// machine's roster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub rival_name: Option<String>,
+}
+
+/// An admin of a rival admin set of this epoch, as its newest policy noted
+/// here has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RivalAdmin {
+    /// The policy it is from: its signed admin set's signature, and version.
+    set: String,
+    version: u64,
+    key: AdminKey,
+    founding: bool,
+    added_by: Option<String>,
+    entry: RosterEntry,
+}
+
+impl RivalAdmin {
+    /// The admins in force with `envelope`, whose policy `theirs` is.
+    fn all(envelope: &Envelope, theirs: &Policy) -> Result<Vec<Self>, MeshError> {
+        let mut policy = theirs.clone();
+        Founders::of(&envelope.admins)?.in_force(&mut policy, &envelope.beside);
+        let set = envelope.admins.unverified()?.admins;
+        let added = policy.admins_added.iter().map(|a| &a.admin);
+        let keys: Vec<AdminKey> = set.iter().chain(added).cloned().collect();
+        let all = MeshAdmin::all(&policy).into_iter().filter_map(|admin| {
+            Some(Self {
+                set: envelope.admins.sig.clone(),
+                version: policy.version,
+                key: keys.iter().find(|key| key.id == admin.member_id)?.clone(),
+                founding: admin.founding,
+                added_by: admin.added_by,
+                entry: policy.member(&admin.member_id)?.clone(),
+            })
+        });
+        Ok(all.take(MAX_RIVALS * 2).collect())
+    }
+
+    fn shown(&self) -> MeshAdmin {
+        MeshAdmin {
+            member_id: self.key.id.clone(),
+            founding: self.founding,
+            added_by: self.added_by.clone(),
+            rival_name: Some(self.entry.name.clone()),
+        }
+    }
+}
+
+/// The paper recovery key as a person uses it: with it goes, for every other
+/// admin, whether it stays one (plan A26), by member ID.
+pub struct WithRecoveryKey<'a> {
+    pub paper_key: &'a str,
+    pub keep: &'a [String],
+    /// These stay in the mesh, with their access.
+    pub drop: &'a [String],
+}
+
+impl MeshAdmin {
+    /// The admins of a policy in force, in roster order.
+    pub fn all(policy: &Policy) -> Vec<Self> {
+        let admins = policy.members.iter().filter(|member| member.admin);
+        admins
+            .map(|member| {
+                let founding = policy.is_founding(&member.id);
+                let mut added = policy.admins_added.iter();
+                let addition = added.find(|a| !founding && a.admin.id == member.id);
+                Self {
+                    member_id: member.id.clone(),
+                    founding,
+                    added_by: addition.map(|a| a.by.clone()),
+                    rival_name: None,
+                }
+            })
+            .collect()
+    }
 }
 
 /// What applying a policy changed.
@@ -258,6 +358,10 @@ pub struct Conflict {
     /// One was signed under a different admin set of this epoch: only the
     /// recovery key settles that.
     pub recovery: bool,
+    /// The admins of those sets, for the person who settles it to see. A
+    /// conflict noted before v0.19 has none until it is noted again.
+    #[serde(default)]
+    pub admins: Vec<RivalAdmin>,
 }
 
 impl Conflict {
@@ -618,12 +722,67 @@ impl MeshStore {
     }
 
     fn require_root(&self) -> Result<MeshRoot, MeshError> {
-        self.root()?.ok_or_else(|| {
+        if let Some(root) = self.root()? {
+            return Ok(root);
+        }
+        Err(if self.is_admin()? {
+            MeshError::NoRootKey(
+                "this machine is an admin, but still waits for the key that signs machines in: it gets it from another admin as soon as one is in reach".into(),
+            )
+        } else {
             MeshError::Key(
                 "this machine holds no mesh root key: `pu mesh recover` on it makes it an admin"
                     .into(),
             )
         })
+    }
+
+    /// Whether this computer can approve a join, or why not.
+    pub fn check_may_approve(&self) -> Result<(), MeshError> {
+        self.require_root().map(drop)
+    }
+
+    /// The root key an admin gives another one that has none (plan A7).
+    pub fn root_key(&self) -> Result<RootKey, MeshError> {
+        Ok(RootKey::of(self.require_root()?.pkcs8()))
+    }
+
+    /// Keep the root key another admin gave this one: the pinned root's, and
+    /// only while this computer is an admin.
+    pub fn keep_root_key(&self, key: &RootKey, now: i64) -> Result<(), MeshError> {
+        let _lock = self.lock()?;
+        let pinned = self
+            .pinned_root()?
+            .ok_or_else(|| MeshError::Key("this machine is not in a mesh".into()))?;
+        let root = MeshRoot::load(&key.pkcs8()?, &pinned)?;
+        if !self.is_admin()? {
+            return Err(MeshError::Policy("this machine is not an admin".into()));
+        }
+        if !self.holds_root() {
+            self.write("root.key", &seal(root.pkcs8())?)?;
+            self.audit(now, "keep root key from another admin");
+        }
+        Ok(())
+    }
+
+    /// Delete the root key when the policy in force says this computer is no
+    /// admin (any more). Returns whether it did.
+    pub fn drop_root_key(&self, now: i64) -> Result<bool, MeshError> {
+        let _lock = self.lock()?;
+        if !self.holds_root() || self.policy()?.is_none() || self.is_admin()? {
+            return Ok(false);
+        }
+        self.remove("root.key")?;
+        self.audit(now, "drop root key: no admin any more");
+        Ok(true)
+    }
+
+    /// Whether the policy in force makes this computer an admin.
+    fn is_admin(&self) -> Result<bool, MeshError> {
+        let (Some(me), Some(policy)) = (self.own_member_id(), self.policy()?) else {
+            return Ok(false);
+        };
+        Ok(policy.member(&me).is_some_and(|entry| entry.admin))
     }
 
     /// The admin set in force, for signing the next policy.
@@ -649,6 +808,8 @@ impl MeshStore {
                 .as_ref()
                 .and_then(|p| p.member(&member_id))
                 .is_some_and(|entry| entry.admin),
+            founding: policy.as_ref().is_some_and(|p| p.is_founding(&member_id)),
+            root_key: self.holds_root(),
             policy_version: policy.map(|p| p.version).unwrap_or_default(),
             cert_expires_at: expires_at,
             root_fingerprint: fingerprint(&root),
@@ -902,6 +1063,30 @@ impl MeshStore {
         Ok((!settled).then_some(conflict))
     }
 
+    /// The admins only another side of a conflict has, which the recovery key
+    /// settles, one each: neither an admin here nor revoked here.
+    pub fn rival_admins(&self) -> Result<Vec<MeshAdmin>, MeshError> {
+        let Some(policy) = self.policy()? else {
+            return Ok(Vec::new());
+        };
+        let rivals = self.rivals(&policy)?;
+        Ok(rivals.iter().map(RivalAdmin::shown).collect())
+    }
+
+    fn rivals(&self, policy: &Policy) -> Result<Vec<RivalAdmin>, MeshError> {
+        let Some(conflict) = self.conflict()?.filter(|conflict| conflict.recovery) else {
+            return Ok(Vec::new());
+        };
+        let mut seen = BTreeSet::new();
+        let mut rivals = conflict.admins;
+        rivals.retain(|rival| {
+            let here = policy.member(&rival.key.id).is_some_and(|m| m.admin);
+            let revoked = policy.is_revoked(&rival.key.id, &rival.entry.cert_serial);
+            !here && !revoked && seen.insert(rival.key.id.clone())
+        });
+        Ok(rivals)
+    }
+
     /// Take note of `envelope`, which [`Self::apply`] refused, of this epoch.
     ///
     /// Every entry in it that proves itself is in force here at once, beside
@@ -1009,6 +1194,7 @@ impl MeshStore {
             untrusted: Vec::new(),
             revoked: Vec::new(),
             recovery: false,
+            admins: Vec::new(),
         });
         let higher = counts && theirs.rank() > conflict.rank;
         if higher {
@@ -1031,6 +1217,12 @@ impl MeshStore {
             }
         }
         conflict.recovery |= recovery;
+        let set = &envelope.admins.sig;
+        let newer = |a: &RivalAdmin| a.set == *set && a.version > theirs.version;
+        if recovery && !conflict.admins.iter().any(newer) {
+            conflict.admins.retain(|admin| admin.set != *set);
+            conflict.admins.extend(RivalAdmin::all(envelope, &theirs)?);
+        }
         let bytes = serde_json::to_vec_pretty(&conflict)
             .map_err(|e| MeshError::Policy(format!("{CONFLICT}: {e}")))?;
         self.write(CONFLICT, &bytes)?;
@@ -1230,22 +1422,11 @@ impl MeshStore {
         let own = self
             .envelope()?
             .ok_or_else(|| MeshError::Policy("this machine has no mesh policy".into()))?;
-        let before = self.policy()?.map(|p| p.revoked).unwrap_or_default();
+        let in_force = self
+            .policy()?
+            .ok_or_else(|| MeshError::Policy("this machine has no mesh policy".into()))?;
         let (envelope, policy) = admins::take(&root, &mesh_id, &own, &self.carried()?, envelope)?;
-        let new_set = policy.admin_epoch > own.standing()?.rank.admin_epoch;
-        let carried: Vec<Revoked> = if new_set {
-            before
-                .iter()
-                .filter(|entry| !lists_revocation(&policy.revoked, entry))
-                .filter(|entry| !names_an_admin(&policy, entry, false))
-                .map(Revoked::unsigned)
-                .collect()
-        } else {
-            self.carried()?
-                .into_iter()
-                .filter(|entry| !lists_revocation(&policy.revoked, entry))
-                .collect()
-        };
+        let carried = admins::carried_past(&in_force, &self.carried()?, &policy);
         // Carried first: a stop between the two leaves the old policy with
         // revocations that were in force with it anyway.
         self.write_carried(&carried)?;
@@ -1255,7 +1436,7 @@ impl MeshStore {
             version: policy.version,
             newly_revoked: now
                 .into_iter()
-                .filter(|entry| !lists_revocation(&before, entry))
+                .filter(|entry| !lists_revocation(&in_force.revoked, entry))
                 .collect(),
         })
     }
@@ -1501,50 +1682,38 @@ impl MeshStore {
     /// founding admin's word for others' revocations takes is never freed
     /// within an epoch (`admins::settle`). Returns the envelope to distribute
     /// and the revocation. `member` is an ID or a name only one member has.
-    /// Revoking a founding admin also takes it out of the admin set, which
-    /// needs the paper recovery key (`paper_key`); the mesh keeps at least
-    /// one. An added admin goes like any other member.
+    /// Revoking a founding admin takes the paper recovery key (`with_key`),
+    /// which starts a new epoch whatever `member` is ([`Self::new_epoch`]).
+    /// An added admin goes like any other member.
     pub fn revoke(
         &self,
         member: &str,
         reason: &str,
-        paper_key: Option<&str>,
+        with_key: Option<&WithRecoveryKey<'_>>,
         now: i64,
     ) -> Result<(Envelope, Revoked), MeshError> {
         let _lock = self.lock()?;
         let mut policy = self.current_policy()?.next(now);
         let entry = policy.resolve_member(member, "revoke")?.clone();
-        let mut admins = self.admins()?;
-        let current = admins.unverified()?;
-        if current.contains(&entry.id) {
-            let Some(paper_key) = paper_key else {
+        let (admins, root) = match with_key {
+            Some(with_key) => {
+                let (admins, root) = self.new_epoch(&mut policy, with_key, Some(&entry.id))?;
+                (admins, Some(root))
+            }
+            None if policy.is_founding(&entry.id) => {
                 return Err(MeshError::RecoveryKeyNeeded(format!(
                     "{} is an admin: removing an admin takes the mesh's recovery key",
                     entry.id
                 )));
-            };
-            let set = AdminSet {
-                mesh_id: current.mesh_id.clone(),
-                epoch: current.epoch + 1,
-                admins: current
-                    .admins
-                    .into_iter()
-                    .filter(|admin| admin.id != entry.id)
-                    .collect(),
-            };
-            if set.admins.is_empty() {
-                return Err(MeshError::Policy(format!(
-                    "{} is the mesh's only admin: make another machine an admin first                      (`pu mesh recover` on it)",
-                    entry.id
-                )));
             }
-            admins = self.sign_admins(paper_key, &set)?;
-            policy.set_admins(&set);
-        } else {
-            // Its role ends with it, on a word of its own.
-            let key = self.key()?;
-            Founders::of(&admins)?.withdraw(&mut policy, &entry.id, key.as_ref())?;
-        }
+            None => {
+                // Its role ends with it, on a word of its own.
+                let admins = self.admins()?;
+                let key = self.key()?;
+                Founders::of(&admins)?.withdraw(&mut policy, &entry.id, key.as_ref())?;
+                (admins, None)
+            }
+        };
         let revoked = Revoked::new(
             Some(entry.id.clone()),
             Some(entry.cert_serial.clone()),
@@ -1560,11 +1729,20 @@ impl MeshStore {
         }
         policy.revoked.push(revoked.clone());
         let envelope = self.publish_under(policy, &admins, true, now)?;
+        if let Some(root) = root {
+            self.write("root.key", &seal(root.pkcs8())?)?;
+        }
         self.audit(
             now,
             &format!("revoke member={} reason={reason:?}", entry.id),
         );
         Ok((envelope, revoked))
+    }
+
+    /// Whether this computer can make another one an admin now, or why not.
+    pub fn check_may_add_admin(&self) -> Result<(), MeshError> {
+        let policy = self.current_policy()?;
+        Founders::of(&self.admins()?)?.may_add(&policy, &member_id_of(self.key()?.as_ref()))
     }
 
     /// On a founding admin: the next policy with the machine whose key is `spki` an
@@ -1592,13 +1770,15 @@ impl MeshStore {
     /// On an admin: the next policy in which `member` (an ID or a name only
     /// one member has), an added admin, is none any more (A12), applied here.
     /// It stays in the mesh with its grants. A founding admin takes the
-    /// recovery key.
+    /// recovery key. The current policy when it is no admin.
     pub fn stop_admin(&self, member: &str, now: i64) -> Result<Envelope, MeshError> {
         let _lock = self.lock()?;
         let mut policy = self.current_policy()?.next(now);
         let entry = policy.resolve_member(member, "name")?.clone();
         if !entry.admin {
-            return Err(MeshError::Policy(format!("{} is not an admin", entry.id)));
+            return self
+                .envelope()?
+                .ok_or_else(|| MeshError::Policy("this machine has no mesh policy".into()));
         }
         let founders = Founders::of(&self.admins()?)?;
         if founders.contains(&entry.id) {
@@ -1614,17 +1794,98 @@ impl MeshStore {
         Ok(envelope)
     }
 
-    /// `set`, signed with the recovery key from `paper_key`, which must be
-    /// the pinned mesh's.
-    fn sign_admins(&self, paper_key: &str, set: &AdminSet) -> Result<SignedAdminSet, MeshError> {
+    /// `policy` in a new epoch, signed by the recovery key (plan A6): this
+    /// computer is a founding admin, with those that were and are kept. It
+    /// makes the kept added ones admins again, on its own word. `removing`
+    /// is on its way out of the mesh. Nothing is written.
+    ///
+    /// Who stays an admin is the person's to say for each: the key isn't used
+    /// for a list that isn't exactly the admins now.
+    fn new_epoch(
+        &self,
+        policy: &mut Policy,
+        with_key: &WithRecoveryKey<'_>,
+        removing: Option<&str>,
+    ) -> Result<(SignedAdminSet, MeshRoot), MeshError> {
         let pinned = self
             .pinned_root()?
             .ok_or_else(|| MeshError::Key("this machine is not in a mesh".into()))?;
-        let root = MeshRoot::recover(paper_key, &pinned)?;
+        let root = MeshRoot::recover(with_key.paper_key, &pinned)?;
         let recovery = root
             .recovery()
             .ok_or_else(|| MeshError::Recovery("no recovery key".into()))?;
-        set.sign(recovery)
+        let key = self.key()?;
+        let me = AdminKey::of(key.public_key_spki());
+        if policy.member(&me.id).is_none() {
+            return Err(MeshError::Policy(format!(
+                "{} is not in the mesh's roster",
+                me.id
+            )));
+        }
+        let mut others = MeshAdmin::all(policy);
+        others.retain(|admin| admin.member_id != me.id);
+        let mut rivals = self.rivals(policy)?;
+        rivals.retain(|rival| rival.key.id != me.id);
+        others.extend(rivals.iter().map(RivalAdmin::shown));
+        if removing == Some(me.id.as_str()) {
+            return Err(MeshError::Policy(if others.is_empty() {
+                format!(
+                    "{} is the mesh's only admin: make another machine an admin first",
+                    me.id
+                )
+            } else {
+                "a machine can't remove itself with the recovery key: use the key on one that stays"
+                    .into()
+            }));
+        }
+        others.retain(|admin| removing != Some(admin.member_id.as_str()));
+        let mut said: Vec<&String> = with_key.keep.iter().chain(with_key.drop).collect();
+        said.sort();
+        let mut asked: Vec<&String> = others.iter().map(|admin| &admin.member_id).collect();
+        asked.sort();
+        if said != asked {
+            return Err(MeshError::ConfirmAdmins(others));
+        }
+
+        let current = self.admins()?.unverified()?;
+        let mut set = AdminSet {
+            epoch: current.epoch + 1,
+            ..current
+        };
+        set.admins.retain(|admin| with_key.keep.contains(&admin.id));
+        set.admins.push(me);
+        // An admin only the other side had stays what it was there, in this
+        // roster too.
+        rivals.retain(|rival| with_key.keep.contains(&rival.key.id));
+        for rival in &rivals {
+            if rival.founding {
+                set.admins.push(rival.key.clone());
+            }
+            if policy.member(&rival.key.id).is_none() {
+                let mut entry = rival.entry.clone();
+                if name_holder(policy, &entry.name, &entry.id).is_some() {
+                    entry.name = entry.id.clone();
+                }
+                policy.members.push(entry);
+            }
+        }
+        let added = rivals.iter().filter(|rival| !rival.founding);
+        // One entry each, though two founding admins may have added it.
+        let kept: BTreeSet<Vec<u8>> = policy
+            .admins_added
+            .iter()
+            .filter(|a| with_key.keep.contains(&a.admin.id) && !set.contains(&a.admin.id))
+            .map(|addition| &addition.admin)
+            .chain(added.map(|rival| &rival.key))
+            .filter_map(AdminKey::spki_der)
+            .collect();
+        let admins = set.sign(recovery)?;
+        policy.set_admins(&set);
+        let founders = Founders::of(&admins)?;
+        for spki in kept {
+            founders.add(policy, &spki, key.as_ref())?;
+        }
+        Ok((admins, root))
     }
 
     /// Whether `paper_key` is this mesh's recovery key: nothing is changed.
@@ -1635,41 +1896,19 @@ impl MeshStore {
         MeshRoot::recover(paper_key, &pinned).map(drop)
     }
 
-    /// `pu mesh recover`: the root and the recovery key from the paper key,
-    /// checked against the pin. This computer keeps the root key (to issue
-    /// certificates) and joins the admin set, in a new epoch; the recovery
-    /// key is used once and never stored.
-    pub fn recover(&self, paper_key: &str, now: i64) -> Result<Envelope, MeshError> {
+    /// `pu mesh recover`: this computer becomes a founding admin in a new
+    /// epoch ([`Self::new_epoch`]) and keeps the root key, to issue
+    /// certificates. The recovery key is used once and never stored.
+    pub fn recover(&self, with_key: &WithRecoveryKey<'_>, now: i64) -> Result<Envelope, MeshError> {
         let _lock = self.lock()?;
-        let pinned = self
-            .pinned_root()?
-            .ok_or_else(|| MeshError::Key("join the mesh before recovering its root".into()))?;
-        let root = MeshRoot::recover(paper_key, &pinned)?;
-        let recovery = root
-            .recovery()
-            .ok_or_else(|| MeshError::Recovery("no recovery key".into()))?;
-        let spki = self.key()?.public_key_spki().to_vec();
-        let me = AdminKey::of(&spki);
         let mut policy = self.current_policy()?.next(now);
-        if policy.member(&me.id).is_none() {
-            return Err(MeshError::Policy(format!(
-                "{} is not in the mesh's roster",
-                me.id
-            )));
-        }
-        let current = self.admins()?.unverified()?;
-        let mut set = AdminSet {
-            epoch: current.epoch + 1,
-            ..current
-        };
-        if !set.contains(&me.id) {
-            set.admins.push(me.clone());
-        }
-        let admins = set.sign(recovery)?;
-        policy.set_admins(&set);
-        self.write("root.key", &seal(root.pkcs8())?)?;
+        let (admins, root) = self.new_epoch(&mut policy, with_key, None)?;
         let envelope = self.publish_under(policy, &admins, false, now)?;
-        self.audit(now, &format!("recover admin={}", me.id));
+        self.write("root.key", &seal(root.pkcs8())?)?;
+        self.audit(
+            now,
+            &format!("recover admin={}", member_id_of(self.key()?.as_ref())),
+        );
         Ok(envelope)
     }
 
@@ -1870,17 +2109,6 @@ pub fn name_holder<'a>(policy: &'a Policy, name: &str, member_id: &str) -> Optio
         .members
         .iter()
         .find(|m| m.id != member_id && m.name.eq_ignore_ascii_case(name))
-}
-
-/// Whether `entry` revokes one of `policy`'s admins, or of its `founding`
-/// ones alone.
-fn names_an_admin(policy: &Policy, entry: &Revoked, founding: bool) -> bool {
-    let admins = policy.members.iter().filter(|m| m.admin);
-    let mut admins = admins.filter(|m| !founding || policy.is_founding(&m.id));
-    admins.any(|admin| {
-        entry.id.as_deref() == Some(admin.id.as_str())
-            || entry.cert_serial.as_deref() == Some(admin.cert_serial.as_str())
-    })
 }
 
 #[cfg(test)]

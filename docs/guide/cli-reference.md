@@ -341,14 +341,17 @@ pu mesh status [--json]
 pu mesh invite [--phone] [--json]        # a code for another machine to join with; --phone: a QR for a phone or tablet
 pu mesh join <code> [--json]             # on the new machine: join, and wait for an admin
 pu mesh pending [--json]                 # the machines, phones and tablets waiting for an admin
-pu mesh approve <code shown|member> [--json]
+pu mesh approve <code shown|member> [--admin [--anyway]] [--json]
                                          # a phone or tablet also takes [--preset view|control|manage | --ops <list>] [--to <member>]
 pu mesh refuse <code shown|member> [--json]
 pu mesh leave [--forget-root]            # also cancels a join that is waiting
 pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops spawn,kill [--projects p-…] [--expires-at <unix seconds>]
-pu mesh revoke <member> [--reason <text>] [--json]
+pu mesh revoke <member> [--reason <text>] [--keep <members>] [--drop <members>] [--json]
+pu mesh admin add <member> [--anyway] [--json]   # make another machine an admin
+pu mesh admin remove <member> [--json]           # stop one being an admin; it stays in the mesh
 pu mesh rename <member> <name> [--json]   # on an admin: the name every machine shows
-pu mesh recover                          # make this machine an admin; reads the recovery key, not echoed
+pu mesh recover [--keep <members>] [--drop <members>] [--json]
+                                         # make this machine an admin; reads the recovery key, not echoed
 pu mesh restart <member> [--json]        # restart its daemon (an admin)
 pu mesh update <member> [--version <v>] [--json]
 pu mesh wake <member> [--via <member>] [--json]
@@ -360,6 +363,14 @@ The two machines need to reach each other: on one network, or through the mesh's
 
 To add back a machine you removed with `pu mesh revoke`, use a new code. A removed machine's key is refused for good, so it makes a new one by itself and joins as a new member. If it never heard it was removed, `pu mesh join` says it is already in a mesh: run `pu mesh leave` on it first, then join with the code. A machine that only left keeps its key and its member ID, and comes back as what it was: `pu mesh pending` says so, and says when that is an admin.
 
+**Make a machine an admin.** On the machine that made the mesh, or one where you used the recovery key, run `pu mesh admin add <member>`, or `pu mesh approve <code> --admin` when it joins. The new admin can approve, change and remove machines and devices, but can't make another admin. `pu mesh status` shows how each admin became one. It can approve joins once it has got a key from another admin, which happens by itself when one is in reach.
+
+Update every machine, phone and tablet first. PurePoint asks the machines, and names those that are out of date or don't answer. `--anyway` goes ahead without the ones that don't answer. A machine whose PurePoint is out of date misses later changes, including removals, until you update it, and so does a phone or tablet, which isn't asked.
+
+`pu mesh admin remove <member>`, on any admin, ends the role of an admin made that way. The machine stays in the mesh. Only the recovery key ends the role of the others.
+
+**Use the recovery key.** `pu mesh recover` makes the machine you run it on an admin that can make others. It first lists the other admins and asks whether they stay admins. To decide for each, name them with `--keep` and `--drop` (IDs or names, comma-separated); it asks about any you leave out. A machine you drop stays in the mesh. `pu mesh revoke` with the recovery key asks the same.
+
 **Add a phone or tablet.** `pu mesh invite --phone` shows a QR code to scan in the app within 5 minutes. Approve it the same way; without `--preset` it gets `manage`.
 
 `pu status --mesh` shows a session's route as `direct` or `hub`. Just after a join, a machine that has not got the new mesh policy yet shows `not_listed`: it doesn't know the new machine yet, and will once the policy reaches it.
@@ -370,7 +381,7 @@ If two admins make a change at the same moment, the two policies conflict. `pu m
 
 Only revocations are kept from both sides. A grant, a name or an `ungrant` signed from an older policy can be replaced by another admin's newer one without a conflict being shown, so check that they are still there after two admins have worked at once.
 
-Machines may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every machine that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). Revoking an admin also takes it out of the admins, which needs the paper recovery key: `pu mesh revoke` asks for it. The last admin can't be revoked. `pu mesh rename` gives a member (by ID or name) a new name: one word, without `:`, not `local`, and no other member's in any case. Every machine shows it once the new policy reaches it, and `<name>:<id>` addresses that use the old name stop resolving. To add an admin, run `pu mesh recover` on that machine. A machine refuses a policy that drops a revocation it already has, so an admin's change made from an old copy never undoes one. The mesh is named after the machine that created it unless `--name` is given.
+Machines may read each other's status, output and logs by default; every other operation needs a grant. Revoking a member stops it at once on every machine that has the new policy: its queued commands are refused, and the agents it controlled are released (they keep running). Revoke by member ID, or by a name only one member has (names are unique within a mesh). Revoking an admin that holds its role from the recovery key needs that key: `pu mesh revoke` asks for it, and the machine you type it on is an admin after. An admin that another admin made goes like any other member. The last admin can't be revoked. `pu mesh rename` gives a member (by ID or name) a new name: one word, without `:`, not `local`, and no other member's in any case. Every machine shows it once the new policy reaches it, and `<name>:<id>` addresses that use the old name stop resolving. A machine refuses a policy that drops a revocation it already has, so an admin's change made from an old copy never undoes one. The mesh is named after the machine that created it unless `--name` is given.
 
 ## daemon
 

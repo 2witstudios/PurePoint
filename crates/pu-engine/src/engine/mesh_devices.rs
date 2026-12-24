@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use pu_core::mesh::join::JoinBundle;
-use pu_core::mesh::policy::{ALL_COMPUTERS, Grant, presets};
+use pu_core::mesh::policy::{ALL_COMPUTERS, Envelope, Grant, presets};
 use pu_core::mesh::root::{MemberKind, MeshError, verify_member};
 use pu_core::mesh::store::{PendingOutcome, spki_of};
 use pu_core::protocol::{PendingMember, PendingReturn, Request, Response};
@@ -20,7 +20,7 @@ fn now() -> i64 {
     crate::mesh::unix_now()
 }
 
-fn refusal(code: &str, message: impl Into<String>) -> Refusal {
+pub(super) fn refusal(code: &str, message: impl Into<String>) -> Refusal {
     Box::new(Response::Error {
         code: code.into(),
         message: message.into(),
@@ -28,7 +28,7 @@ fn refusal(code: &str, message: impl Into<String>) -> Refusal {
     })
 }
 
-fn mesh_refusal(message: impl Into<String>) -> Refusal {
+pub(super) fn mesh_refusal(message: impl Into<String>) -> Refusal {
     refusal("MESH", message)
 }
 
@@ -82,6 +82,7 @@ impl Engine {
         at: i64,
         expires_at: i64,
         via: &str,
+        needs_update: bool,
     ) -> bool {
         let (Some(policy), Ok(identity)) = (self.mesh_policy(), self.mesh_identity()) else {
             return false;
@@ -111,6 +112,7 @@ impl Engine {
             policy
                 .member(member_id)
                 .map(|entry| entry.cert_serial.as_str()),
+            needs_update,
             enroll::ANNOUNCED_PER_HOLDER * computers,
         );
         // Relayed by the hub too, not only through `MeshJoinAnnounce`.
@@ -121,7 +123,7 @@ impl Engine {
     /// The calling computer, when it is an admin in the policy in force:
     /// deciding joins is an admin's, whatever the grants say (Rev 2.8.6
     /// ruling 29).
-    fn calling_admin(&self, principal: &Principal) -> Result<String, Refusal> {
+    pub(super) fn calling_admin(&self, principal: &Principal) -> Result<String, Refusal> {
         let caller = principal
             .peer_member_id()
             .ok_or_else(|| refusal("INVALID_ARGUMENT", "decided by an admin machine only"))?;
@@ -163,7 +165,7 @@ impl Engine {
         self.mesh_pending_changed();
         match answer {
             Ok(response) => response,
-            Err(refusal) => *refusal,
+            Err(refusal) => self.with_admins(*refusal),
         }
     }
 
@@ -217,7 +219,17 @@ impl Engine {
                 preset,
                 ops,
                 to,
-            } => self.join_approve(&store, &member, preset, ops, to).await,
+                admin,
+                anyway,
+            } => {
+                let grants = Self::joiner_grants(&member, preset, ops, to)?;
+                let check = self.check_joining_admin(&member, admin, anyway).await?;
+                let (envelope, key) = self.join_approve(&store, &member, grants, admin).await?;
+                match check {
+                    None => policy_result(envelope, Vec::new()),
+                    Some(check) => self.joined_as_admin(envelope, &check, &member, &key).await,
+                }
+            }
             Request::MeshRefuse { member } => {
                 self.join_refuse(&store, &member).await?;
                 Ok(Response::MeshPendingResult {
@@ -229,6 +241,7 @@ impl Engine {
                 name,
                 at,
                 expires_at,
+                needs_update,
             } => {
                 // A computer, never a device (before C45 a device has no
                 // session to announce from anyway).
@@ -241,7 +254,7 @@ impl Engine {
                 if !self.mesh_is_admin() {
                     return Err(mesh_refusal("this machine is not a mesh admin"));
                 }
-                if !self.join_announced(&member_id, &name, at, expires_at, via) {
+                if !self.join_announced(&member_id, &name, at, expires_at, via, needs_update) {
                     return Err(refusal(
                         crate::engine_state::codes::PEER_BUSY,
                         "too many joins announced from this machine",
@@ -429,16 +442,20 @@ impl Engine {
     }
 
     /// `MeshApprove` on an admin: sign the joining member in with its grants,
-    /// here or for the computer holding the join (ruling 23).
+    /// here or for the computer holding the join (ruling 23). Answers the
+    /// policy and the member's key. `admin`: it is to be one next.
     async fn join_approve(
         &self,
         store: &pu_core::mesh::store::MeshStore,
         member: &str,
-        preset: Option<String>,
-        ops: Option<Vec<String>>,
-        to: Option<String>,
-    ) -> Result<Response, Refusal> {
-        let grants = Self::joiner_grants(member, preset, ops, to)?;
+        grants: Vec<Grant>,
+        admin: bool,
+    ) -> Result<(Envelope, Vec<u8>), Refusal> {
+        // Before another machine is asked for the join: an admin still
+        // waiting for the root key would only hold it up.
+        store
+            .check_may_approve()
+            .map_err(|e| Box::new(mesh_error(e)))?;
         let _deciding = self.deciding(member)?;
         let now = now();
         // Held here: decide it in place.
@@ -448,6 +465,7 @@ impl Engine {
             .filter(|entry| entry.is_open())
         {
             let request = entry.request().map_err(|e| Box::new(mesh_error(e)))?;
+            let key = self.check_joiner(&request, admin)?;
             let (bundle, _) = {
                 let _edit = self.mesh_edits.lock().await;
                 // Still open under the edit lock: a decision made meanwhile
@@ -479,7 +497,7 @@ impl Engine {
             }
             self.mesh_enrolment.decided();
             self.join_audit("join_approve", member);
-            return policy_result(envelope, Vec::new());
+            return Ok((envelope, key));
         }
         // Held elsewhere: claim it, check it, sign it, deliver it.
         let holder = self.holder_of(member, now)?;
@@ -514,6 +532,7 @@ impl Engine {
         if request.request.member_id != member {
             return Err(mesh_refusal(format!("{holder} handed over another join")));
         }
+        let key = self.check_joiner(&request, admin)?;
         let (before, bundle, entry) = {
             let _edit = self.mesh_edits.lock().await;
             // Sign only while the lease outlasts the delivery: a lease that
@@ -581,7 +600,7 @@ impl Engine {
         }
         self.mesh_enrolment.forget(member);
         self.join_audit("join_approve", member);
-        policy_result(envelope, Vec::new())
+        Ok((envelope, key))
     }
 
     /// One decision of `member` at a time on this admin.
@@ -760,7 +779,7 @@ impl Engine {
         Ok(named)
     }
 
-    fn join_audit(&self, op: &str, member: &str) {
+    pub(super) fn join_audit(&self, op: &str, member: &str) {
         let me = self
             .mesh_identity()
             .map(|identity| identity.me.member_id)

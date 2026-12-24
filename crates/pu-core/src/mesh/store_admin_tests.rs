@@ -138,7 +138,7 @@ fn given_a_founding_admin_should_make_a_machine_an_admin_that_signs_and_adds_non
     }
     let error = all[1].store.add_admin(&all[3].spki, now()).unwrap_err();
     assert!(
-        error.to_string().contains("only an admin that made"),
+        error.to_string().contains("Only an admin that made"),
         "{error}"
     );
     assert!(all[3].store.add_admin(&all[2].spki, now()).is_err());
@@ -600,7 +600,7 @@ fn given_a_new_epoch_entries_of_the_old_one_should_mean_nothing() {
         .unwrap();
     let old = all[1].envelope();
     all[2].store.apply(&old).unwrap();
-    let new = all[0].store.recover(&paper, now()).unwrap();
+    let new = all[0].recover_with(&paper, &[], &[all[1].id()]).unwrap();
     all[2].store.apply(&new).unwrap();
     assert_eq!(all[2].admins(), [all[0].id()].into());
     // Kept, though the new epoch's signer never heard of it (N1).
@@ -616,6 +616,254 @@ fn old_policy(envelope: &Envelope) -> Policy {
     serde_json::from_value(envelope.policy.clone()).unwrap()
 }
 
+/// Plan A7: an added admin approves joins only once it has the root key,
+/// keeps the pinned one alone, and gives it up with its role.
+#[test]
+fn given_an_added_admin_should_keep_the_root_key_only_while_it_is_one() {
+    let (all, _) = fleet(3);
+    let key = all[0].store.root_key().unwrap();
+    assert!(
+        all[1].store.keep_root_key(&key, now()).is_err(),
+        "no admin yet"
+    );
+    assert!(matches!(
+        all[1].store.check_may_approve(),
+        Err(MeshError::Key(_))
+    ));
+    add(&all[0], &all[1], &all);
+    assert!(matches!(
+        all[1].store.check_may_approve(),
+        Err(MeshError::NoRootKey(_))
+    ));
+    let (others, _) = fleet(1);
+    let wrong = others[0].store.root_key().unwrap();
+    assert!(all[1].store.keep_root_key(&wrong, now()).is_err());
+    assert!(!all[1].store.holds_root());
+
+    all[1].store.keep_root_key(&key, now()).unwrap();
+    all[1].store.check_may_approve().unwrap();
+    assert!(!all[1].store.drop_root_key(now()).unwrap(), "still one");
+    assert!(all[1].store.root_key().unwrap() == key);
+
+    let stopped = all[0].store.stop_admin(&all[1].id(), now()).unwrap();
+    all[1].store.apply(&stopped).unwrap();
+    assert!(all[1].store.drop_root_key(now()).unwrap());
+    assert!(!all[1].store.holds_root());
+    assert!(!all[0].store.drop_root_key(now()).unwrap());
+    assert!(all[0].store.holds_root());
+}
+
+/// The root key is on its way in a message, and no print of one shows it.
+#[test]
+fn given_a_root_key_a_debug_print_should_not_show_it() {
+    let (all, _) = fleet(1);
+    let key = all[0].store.root_key().unwrap();
+    let sent = serde_json::to_string(&key).unwrap();
+    let printed = format!("{key:?}");
+    assert!(!printed.contains(&sent[1..20]), "{printed}");
+}
+
+/// Removing the admin that would have given it the key, with the recovery
+/// key, leaves an admin that can approve.
+#[test]
+fn given_the_recovery_key_a_waiting_admin_should_have_the_root_key() {
+    let (all, paper) = fleet(3);
+    let epoch = all[1].recover(&paper).unwrap();
+    all[0].store.apply(&epoch).unwrap();
+    all[1].store.remove("root.key").unwrap();
+    all[1].revoke_with_key(&all[0].id(), &paper).unwrap();
+    all[1].store.check_may_approve().unwrap();
+}
+
+/// Plan A27: what stops an addition says which it is, before anything is
+/// signed.
+#[test]
+fn given_an_added_admin_should_say_a_founding_one_is_needed() {
+    let (all, _) = fleet(3);
+    all[0].store.check_may_add_admin().unwrap();
+    add(&all[0], &all[1], &all);
+    assert!(matches!(
+        all[1].store.check_may_add_admin(),
+        Err(MeshError::FoundingAdminNeeded(_))
+    ));
+}
+
+/// Plan A26: the key does nothing until each other admin is said to stay one
+/// or not. The list to choose from comes back, without this machine and the
+/// one being removed.
+#[test]
+fn given_the_recovery_key_every_other_admin_should_be_named_once() {
+    let (all, paper) = fleet(4);
+    let two = all[1].recover(&paper).unwrap();
+    all[0].store.apply(&two).unwrap();
+    all[2].store.apply(&two).unwrap();
+    add(&all[0], &all[2], &all);
+    let (zero, me, added, plain) = (all[0].id(), &all[1], all[2].id(), all[3].id());
+    let before = me.envelope();
+    let wrong: [(Vec<&String>, Vec<&String>); 6] = [
+        (vec![], vec![]),
+        (vec![&zero], vec![]),
+        (vec![&zero, &added], vec![&added]),
+        (vec![&zero, &zero], vec![&added]),
+        (vec![&zero, &added, &plain], vec![]),
+        (vec![&zero, &added], vec![&plain]),
+    ];
+    for (keep, drop) in wrong {
+        let owned = |ids: Vec<&String>| ids.into_iter().cloned().collect::<Vec<_>>();
+        let Err(MeshError::ConfirmAdmins(admins)) =
+            me.recover_with(&paper, &owned(keep), &owned(drop))
+        else {
+            panic!("a list that isn't the admins now");
+        };
+        let ids: BTreeSet<_> = admins.iter().map(|a| a.member_id.clone()).collect();
+        assert_eq!(ids, [zero.clone(), added.clone()].into());
+        let added = admins.iter().find(|a| a.member_id == added).unwrap();
+        assert_eq!(added.added_by.as_ref(), Some(&zero));
+    }
+    let with_key = WithRecoveryKey {
+        paper_key: &paper,
+        keep: &[],
+        drop: &[],
+    };
+    let Err(MeshError::ConfirmAdmins(admins)) =
+        me.store.revoke(&zero, "lost", Some(&with_key), now())
+    else {
+        panic!("one admin wasn't named");
+    };
+    assert_eq!(admins.len(), 1, "not the one being removed");
+    assert_eq!(admins[0].member_id, added);
+    // A wrong key answers before the list does.
+    let (_, other) = fleet(1);
+    let refused = me.recover_with(&other, &[], &[]);
+    assert!(matches!(refused, Err(MeshError::RecoveryOtherMesh)));
+    assert_eq!(me.envelope(), before, "nothing was signed");
+}
+
+/// Plan A6, A14: a kept added admin is one on the word of the machine where
+/// the key was used; a dropped one, founding or added, stays in the mesh.
+#[test]
+fn given_the_recovery_key_should_keep_and_drop_whom_the_person_said() {
+    let (all, paper) = fleet(6);
+    let two = all[1].recover(&paper).unwrap();
+    for machine in &all {
+        machine.hear(&two);
+    }
+    add(&all[0], &all[2], &all);
+    add(&all[0], &all[3], &all);
+    let (user, last) = (&all[4], &all[5]);
+    let keep = [all[1].id(), all[2].id()];
+    let new = user
+        .recover_with(&paper, &keep, &[all[0].id(), all[3].id()])
+        .unwrap();
+    user.store.check_may_approve().unwrap();
+    for machine in &all {
+        machine.hear(&new);
+        let policy = machine.policy();
+        assert_eq!(
+            machine.admins(),
+            [user.id(), all[1].id(), all[2].id()].into()
+        );
+        assert!(policy.is_founding(&user.id()) && policy.is_founding(&all[1].id()));
+        let admins = MeshAdmin::all(&policy);
+        let kept = admins.iter().find(|a| a.member_id == all[2].id()).unwrap();
+        assert_eq!(kept.added_by, Some(user.id()));
+        for dropped in [&all[0], &all[3]] {
+            let own = dropped.store.own_member(now()).unwrap().unwrap();
+            assert!(policy.lists(&own.member_id, &own.serial));
+            assert!(!policy.is_revoked(&own.member_id, &own.serial));
+        }
+    }
+    // The kept one signs, the dropped founding one doesn't.
+    let signed = all[2].sign_again();
+    last.store.apply(&signed).unwrap();
+    assert!(all[0].store.rename(&last.id(), "mine", now()).is_err());
+    assert!(all[0].store.drop_root_key(now()).unwrap());
+}
+
+/// Plan A6: the added admin, or a machine that was none, that removes a
+/// founding one with the key is a founding admin after.
+#[test]
+fn given_the_recovery_key_where_it_is_used_should_be_a_founding_admin() {
+    let (all, paper) = fleet(4);
+    add(&all[0], &all[1], &all);
+    for by in [&all[1], &all[2]] {
+        let by = by.copy();
+        let (new, _) = by.revoke_with_key(&all[0].id(), &paper).unwrap();
+        assert!(by.policy().is_founding(&by.id()));
+        by.store.check_may_approve().unwrap();
+        let other = all[3].copy();
+        other.store.apply(&new).unwrap();
+        assert_eq!(other.admins(), [by.id(), all[1].id()].into());
+        assert!(!super::admin_rules::trusts(&other, &all[0]));
+    }
+    // Nor can a machine sign itself away.
+    let refused = all[0].revoke_with_key(&all[0].id(), &paper);
+    assert!(matches!(refused, Err(MeshError::Policy(_))));
+    assert!(all[0].policy().is_founding(&all[0].id()));
+}
+
+/// Two uses of the recovery key that hadn't heard of each other: the one that
+/// settles it is asked about the other side's admins too, by the names they
+/// have there, and each stays what it was or stops being one.
+#[test]
+fn given_two_uses_of_the_key_should_ask_about_the_other_sides_admins() {
+    let (all, paper) = fleet(6);
+    let [first, one, two, helper, sold, last] = &all[..] else {
+        unreachable!()
+    };
+    let theirs = one.recover(&paper).unwrap();
+    for new in [helper, sold] {
+        one.store.add_admin(&new.spki, now()).unwrap();
+    }
+    let late = join_third(one, &[], "late");
+    let rival = one.store.add_admin(&late.spki, now()).unwrap();
+    let ours = two.recover(&paper).unwrap();
+    last.store.apply(&ours).unwrap();
+    // This side removed one of them, so it isn't asked about.
+    two.store.revoke(&sold.id(), "sold", None, now()).unwrap();
+    assert!(two.store.rival_admins().unwrap().is_empty());
+    two.store.note_conflict(&rival).unwrap().unwrap();
+    // An older one of theirs doesn't take what it lacks off the list.
+    two.store.note_conflict(&theirs).unwrap();
+
+    let ours_only = [first.id()];
+    let asked = two.recover_with(&paper, &ours_only, &[]).unwrap_err();
+    let MeshError::ConfirmAdmins(asked) = asked else {
+        panic!("not asked")
+    };
+    let asked: std::collections::BTreeMap<String, MeshAdmin> = asked
+        .into_iter()
+        .map(|admin| (admin.member_id.clone(), admin))
+        .collect();
+    let ids: Vec<&String> = asked.keys().collect();
+    let mut expected = [first, one, helper, &late].map(Computer::id);
+    expected.sort();
+    assert_eq!(ids, expected.iter().collect::<Vec<_>>());
+    assert_eq!(asked[&first.id()].rival_name, None);
+    assert!(asked[&one.id()].founding);
+    assert!(asked[&one.id()].rival_name.is_some());
+    assert!(!asked[&late.id()].founding);
+    assert_eq!(asked[&late.id()].rival_name.as_deref(), Some("late"));
+    assert_eq!(asked[&late.id()].added_by, Some(one.id()));
+    assert_eq!(two.store.rival_admins().unwrap().len(), 3);
+
+    let keep = [first, one, &late].map(Computer::id);
+    let settled = two.recover_with(&paper, &keep, &[helper.id()]).unwrap();
+    for machine in [first, one, helper, &late, last] {
+        machine.store.apply(&settled).unwrap();
+    }
+    for machine in [first, one, two, helper, &late, last] {
+        let admins = [first, one, two, &late].map(Computer::id);
+        assert_eq!(machine.admins(), admins.into());
+        let policy = machine.policy();
+        assert!(policy.is_founding(&one.id()) && !policy.is_founding(&late.id()));
+        assert!(policy.member(&helper.id()).is_some());
+        assert!(machine.store.conflict().unwrap().is_none());
+        assert!(machine.store.rival_admins().unwrap().is_empty());
+    }
+    last.store.apply(&late.sign_again()).unwrap();
+}
+
 /// A removal in another admin set's policy doesn't end an admin here, added
 /// ones included: the recovery key settles who is one. Any other member it
 /// removes is out at once.
@@ -625,8 +873,8 @@ fn given_a_rival_set_removing_an_added_admin_should_not_end_its_role() {
     let [one, two, added, member] = &all[..] else {
         unreachable!()
     };
-    one.store.recover(&paper, now()).unwrap();
-    two.store.recover(&paper, now()).unwrap();
+    one.recover(&paper).unwrap();
+    two.recover(&paper).unwrap();
     two.store.add_admin(&added.spki, now()).unwrap();
     one.store.revoke(&added.id(), "sold", None, now()).unwrap();
     let (rival, _) = one.store.revoke(&member.id(), "sold", None, now()).unwrap();

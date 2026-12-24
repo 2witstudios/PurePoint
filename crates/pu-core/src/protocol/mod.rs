@@ -981,11 +981,20 @@ pub enum Request {
         member: String,
         #[serde(default)]
         reason: Option<String>,
-        /// The paper recovery key: revoking an admin takes it
-        /// (`RECOVERY_KEY_NEEDED` without it; MESH-ISSUE.23).
+        /// The paper recovery key: revoking a founding admin takes it
+        /// (`RECOVERY_KEY_NEEDED` without it; MESH-ISSUE.23). With it this
+        /// computer is a founding admin after.
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         recovery_key: Option<String>,
+        /// With `recovery_key`: as for [`Request::MeshRecover`], without
+        /// `member`.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        keep: Vec<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        drop: Vec<String>,
     },
     /// On an admin: give a member (by ID or name) a new roster name and
     /// re-sign (MESH-NAME.1). The name follows the join rules and no other
@@ -994,10 +1003,50 @@ pub enum Request {
         member: String,
         name: String,
     },
+    /// On an admin: end the admin role of `member` (by ID or name), which a
+    /// founding admin added. It stays in the mesh (plan A22). A founding
+    /// admin is `RECOVERY_KEY_NEEDED`. Answered by `MeshPolicyResult`, with
+    /// the policy as it is when the member is no admin.
+    MeshStopAdmin {
+        member: String,
+    },
+    /// On a founding admin: make `member` (by ID or name), a computer, an
+    /// admin (plan A20). It runs [`Request::MeshAdminCheck`] first and
+    /// refuses with `MACHINES_NEED_UPDATE` or `MACHINES_UNREACHABLE`;
+    /// `anyway` goes ahead past machines that don't answer, never past ones
+    /// that are too old. `member` itself has to answer. Answered by
+    /// `MeshPolicyResult`, with the policy as it is when it is an admin.
+    MeshAddAdmin {
+        member: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        anyway: bool,
+    },
+    /// Ask every other computer whether it can read added admins (plan
+    /// A21), within 10 s; changes nothing. Answered by
+    /// `MeshAdminCheckResult`.
+    MeshAdminCheck,
+    /// From an admin's daemon to another's: the mesh's root key, which it
+    /// needs to approve joins (plan A7). Only daemons ask, and only one
+    /// whose machine is an admin in the policy in force here is answered:
+    /// no grant, client, phone or relayed call gets it. Answered by
+    /// `MeshRootKeyResult`.
+    MeshRootKeyGet,
     /// Take the mesh root and recovery key from the paper key; this computer
     /// keeps the root and joins the admin set (MESH-ISSUE.23).
+    ///
+    /// `keep` and `drop` name every other admin between them, by ID: those
+    /// in `drop` stop being admins and stay in the mesh (plan A26).
+    /// Otherwise the answer is `CONFIRM_ADMINS`, with the ones to name in
+    /// `detail.admins`, and the key wasn't used.
     MeshRecover {
         recovery_key: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        keep: Vec<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        drop: Vec<String>,
     },
     /// The signed policy in force here, as an envelope
     /// (answered by `MeshPolicyResult`).
@@ -1065,7 +1114,10 @@ pub enum Request {
     /// default); without either, a device gets `manage`. All three are for
     /// devices: a machine is a full member (V5.1), so it is refused with any
     /// of them. The first approval wins (Rev 2.8.5 ruling 23). Answered by
-    /// `MeshPolicyResult`.
+    /// `MeshPolicyResult`. `admin`, for a machine, makes it an admin too
+    /// (plan A23), as `MeshAddAdmin` with `anyway` would: the machines are
+    /// checked before anything is approved, and when the join went through
+    /// but this didn't, the answer's `admin_error` says why.
     MeshApprove {
         member: String,
         #[serde(default)]
@@ -1074,6 +1126,12 @@ pub enum Request {
         ops: Option<Vec<String>>,
         #[serde(default)]
         to: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        admin: bool,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        anyway: bool,
     },
     /// On an admin: refuse a pending member. `MeshPendingResult`.
     MeshRefuse {
@@ -1087,6 +1145,9 @@ pub enum Request {
         name: String,
         at: i64,
         expires_at: i64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        needs_update: bool,
     },
     /// From an admin to the computer holding a join: the signed
     /// request, and a 60 s lease on approving it (`mesh_join`; ruling 23).
@@ -1400,6 +1461,11 @@ pub struct MeshPolicyConflict {
     pub recovery: bool,
     /// What happened and what to do, to show as it is.
     pub message: String,
+    /// With `recovery`: the admins only the other side has. The recovery key
+    /// asks about them too (plan A26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub admins: Option<Vec<crate::mesh::store::MeshAdmin>>,
 }
 
 /// A `SubscribeMesh` frame (C44, Rev 2.8.1 ruling 8): the first is a
@@ -1411,7 +1477,9 @@ pub struct MeshPolicyConflict {
 /// `device_sessions` replaces that whole list on every open or close
 /// (C45, ruling 33). It carries the hub-side project settings too, and
 /// `project_settings` replaces the whole document on every change
-/// (MESH-PROJ.6). `joining` is this machine's own join (V8).
+/// (MESH-PROJ.6). `joining` is this machine's own join (V8). The admins and
+/// this machine's part come with it, and again as `admins` on every change
+/// (plan A24).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -1424,6 +1492,9 @@ pub enum MeshFrame {
         project_settings: ProjectSettings,
         /// This machine's own join, waiting or ended (V8).
         joining: Option<Box<MeshJoining>>,
+        /// The admins, and this machine's part (plan A24).
+        #[serde(flatten)]
+        admins: MeshAdmins,
     },
     Event(Box<MeshMemberState>),
     Pending {
@@ -1440,6 +1511,20 @@ pub enum MeshFrame {
     Joining {
         joining: Option<Box<MeshJoining>>,
     },
+    /// The admins changed, or what this machine can do as one (plan A24).
+    Admins(MeshAdmins),
+}
+
+/// The admins in force, and this machine's part (plan A24).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshAdmins {
+    /// In roster order; empty outside a mesh.
+    pub admins: Vec<crate::mesh::store::MeshAdmin>,
+    /// This machine can make others an admin.
+    pub founding: bool,
+    /// This machine can approve joins.
+    pub root_key: bool,
 }
 
 /// A device's session on this machine (`Response::DeviceHello`, C2.1).
@@ -1578,6 +1663,11 @@ pub struct MeshMemberState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<MeshMemberError>,
+    /// It last spoke with a version that can't read added admins, so it
+    /// needs an update (plan A25).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub needs_update: Option<bool>,
 }
 
 /// A route candidate the last dial tried and skipped (C44, MESH-ISSUE.54).
@@ -1604,6 +1694,18 @@ pub struct TriedRoute {
 pub struct MeshMemberError {
     pub code: String,
     pub message: String,
+}
+
+/// Why an approved machine isn't an admin yet (plan A23): as the refusal of
+/// `MeshAddAdmin` would say it, `detail` included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MeshAdminError {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub detail: Option<Box<ErrorDetail>>,
 }
 
 /// What a waiting machine already is in the mesh (V8): it left without being
@@ -1637,6 +1739,10 @@ pub struct PendingMember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub returning: Option<PendingReturn>,
+    /// Its PurePoint can't read added admins (plan A25).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub needs_update: Option<bool>,
 }
 
 /// Where this machine's own join stands (V8).
@@ -2250,6 +2356,11 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         policy_conflict: Option<MeshPolicyConflict>,
+        /// The admins in force here, in roster order (`MeshStatus` only, plan
+        /// A24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        admins: Option<Vec<crate::mesh::store::MeshAdmin>>,
     },
     /// An invite (C46, V8): the code for `MeshJoin`, or the phone's QR as
     /// compact JSON.
@@ -2330,6 +2441,21 @@ pub enum Response {
         version: u64,
         #[serde(default)]
         revoked: Vec<String>,
+        /// `MeshApprove` with `admin`: the machine joined, but isn't an
+        /// admin yet, and why (plan A23).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        admin_error: Option<MeshAdminError>,
+    },
+    /// The computers that can't take an added admin yet (plan A21), by ID:
+    /// too old, or no answer in time.
+    MeshAdminCheckResult {
+        needs_update: Vec<String>,
+        unreachable: Vec<String>,
+    },
+    /// The root key, from one admin's daemon to another's (plan A7).
+    MeshRootKeyResult {
+        key: crate::mesh::root::RootKey,
     },
     /// What [`Request::RecoverRun`] did to each of the agent's `unknown` runs.
     RecoverRunResult {
@@ -2384,6 +2510,18 @@ pub struct ErrorDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub grantable: Option<bool>,
+    /// The computers too old to read added admins, by ID (plan A27).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub needs_update: Option<Vec<String>>,
+    /// The computers that didn't answer, by ID (plan A27).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub unreachable: Option<Vec<String>>,
+    /// The admins the refusal is about (plan A27).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub admins: Option<Vec<crate::mesh::store::MeshAdmin>>,
 }
 
 impl Response {

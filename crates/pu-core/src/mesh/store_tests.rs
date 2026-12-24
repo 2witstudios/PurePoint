@@ -26,6 +26,46 @@ fn now() -> i64 {
 }
 
 impl Computer {
+    /// The recovery key used here, `keep` and `drop` as given.
+    fn recover_with(
+        &self,
+        paper: &str,
+        keep: &[String],
+        drop: &[String],
+    ) -> Result<Envelope, MeshError> {
+        let with_key = WithRecoveryKey {
+            paper_key: paper,
+            keep,
+            drop,
+        };
+        self.store.recover(&with_key, now())
+    }
+
+    /// Every admin but this one and `removing`, a rival set's too.
+    fn other_admins(&self, removing: Option<&str>) -> Vec<String> {
+        let mut admins = MeshAdmin::all(&self.store.policy().unwrap().unwrap());
+        admins.extend(self.store.rival_admins().unwrap());
+        let me = AdminKey::of(&self.spki).id;
+        admins.retain(|a| a.member_id != me && Some(a.member_id.as_str()) != removing);
+        admins.into_iter().map(|a| a.member_id).collect()
+    }
+
+    /// The recovery key used here, every other admin staying one.
+    fn recover(&self, paper: &str) -> Result<Envelope, MeshError> {
+        self.recover_with(paper, &self.other_admins(None), &[])
+    }
+
+    /// `member` removed with the recovery key, every other admin staying one.
+    fn revoke_with_key(&self, member: &str, paper: &str) -> Result<(Envelope, Revoked), MeshError> {
+        let keep = self.other_admins(Some(member));
+        let with_key = WithRecoveryKey {
+            paper_key: paper,
+            keep: &keep,
+            drop: &[],
+        };
+        self.store.revoke(member, "lost", Some(&with_key), now())
+    }
+
     fn request(&self, name: &str) -> SignedJoinRequest {
         MeshJoinRequest::new(MemberKind::Computer, name, &self.spki, now())
             .unwrap()
@@ -294,7 +334,7 @@ fn given_the_paper_key_should_make_a_member_an_admin_in_a_new_epoch() {
     // A member that isn't an admin signs nothing.
     let error = member.store.set_hub(None, Vec::new(), now()).unwrap_err();
     assert!(error.to_string().contains("not a mesh admin"), "{error}");
-    let envelope = member.store.recover(&paper, now()).unwrap();
+    let envelope = member.recover(&paper).unwrap();
     assert!(member.store.root().unwrap().is_some());
     let me = member.store.own_member(now()).unwrap().unwrap().member_id;
     let policy = member.store.policy().unwrap().unwrap();
@@ -307,7 +347,7 @@ fn given_the_paper_key_should_make_a_member_an_admin_in_a_new_epoch() {
     assert!(member.store.summary(&member.spki).unwrap().unwrap().admin);
     // A paper key for another mesh is refused.
     let (_, _, other) = mesh();
-    assert!(member.store.recover(&other, now()).is_err());
+    assert!(member.recover(&other).is_err());
 }
 
 #[test]
@@ -375,7 +415,7 @@ fn given_a_concurrent_revoke_and_sign_should_keep_both() {
 fn given_an_admin_should_revoke_it_only_with_the_paper_key() {
     let (admin, member, paper) = mesh();
     let admin_id = admin.store.own_member(now()).unwrap().unwrap().member_id;
-    member.store.recover(&paper, now()).unwrap();
+    member.recover(&paper).unwrap();
     admin
         .store
         .apply(&member.store.envelope().unwrap().unwrap())
@@ -385,10 +425,7 @@ fn given_an_admin_should_revoke_it_only_with_the_paper_key() {
         .revoke(&admin_id, "lost", None, now())
         .unwrap_err();
     assert!(matches!(error, MeshError::RecoveryKeyNeeded(_)), "{error}");
-    let (envelope, _) = member
-        .store
-        .revoke(&admin_id, "lost", Some(&paper), now())
-        .unwrap();
+    let (envelope, _) = member.revoke_with_key(&admin_id, &paper).unwrap();
     let policy = member.store.policy().unwrap().unwrap();
     assert_eq!(policy.admin_epoch, 3);
     assert!(policy.member(&admin_id).is_none());
@@ -408,10 +445,7 @@ fn given_an_admin_should_revoke_it_only_with_the_paper_key() {
 
     // The last admin cannot be removed.
     let me = member.store.own_member(now()).unwrap().unwrap().member_id;
-    let error = member
-        .store
-        .revoke(&me, "lost", Some(&paper), now())
-        .unwrap_err();
+    let error = member.revoke_with_key(&me, &paper).unwrap_err();
     assert!(error.to_string().contains("only admin"), "{error}");
 }
 
@@ -422,7 +456,7 @@ fn given_an_admin_should_revoke_it_only_with_the_paper_key() {
 #[test]
 fn given_a_policy_at_the_largest_version_should_still_let_the_paper_key_revoke_its_signer() {
     let (admin, rogue, paper) = mesh();
-    rogue.store.recover(&paper, now()).unwrap();
+    rogue.recover(&paper).unwrap();
     admin
         .store
         .apply(&rogue.store.envelope().unwrap().unwrap())
@@ -436,10 +470,7 @@ fn given_a_policy_at_the_largest_version_should_still_let_the_paper_key_revoke_i
 
     // Held anyway (a computer whose first policy it was).
     admin.store.write_envelope(&exhausted).unwrap();
-    let (envelope, _) = admin
-        .store
-        .revoke(&rogue_id, "compromised", Some(&paper), now())
-        .unwrap();
+    let (envelope, _) = admin.revoke_with_key(&rogue_id, &paper).unwrap();
     let policy = envelope
         .verify(
             &admin.store.pinned_root().unwrap().unwrap(),
@@ -514,7 +545,7 @@ fn given_a_create_or_join_that_stopped_part_way_should_run_again() {
     let (again, recovery_again) = admin.store.create("admin", None, now()).unwrap();
     assert_ne!(again.mesh_id, summary.mesh_id);
     assert_ne!(recovery_again, recovery);
-    assert!(admin.store.recover(&recovery_again, now()).is_ok());
+    assert!(admin.recover(&recovery_again).is_ok());
 
     // A join that stopped part-way left no marker, so it can run again.
     let member = computer();
@@ -1402,7 +1433,7 @@ fn revoked_entry(serial: &str) -> Revoked {
 fn given_a_revocation_raced_in_under_the_old_set_should_still_apply_the_new_set() {
     let (rogue, owner, paper) = mesh();
     let hub = join_third(&rogue, &[&owner], "hub");
-    owner.store.recover(&paper, now()).unwrap();
+    owner.recover(&paper).unwrap();
     let recovered = owner.store.envelope().unwrap().unwrap();
     rogue.store.apply(&recovered).unwrap();
     hub.store.apply(&recovered).unwrap();
@@ -1410,10 +1441,7 @@ fn given_a_revocation_raced_in_under_the_old_set_should_still_apply_the_new_set(
 
     // The owner has caught up and signs the removal; meanwhile the rogue
     // signs a revocation under the old set, and the hub takes it first.
-    let (removal, _) = owner
-        .store
-        .revoke(&rogue_id, "lost", Some(&paper), now())
-        .unwrap();
+    let (removal, _) = owner.revoke_with_key(&rogue_id, &paper).unwrap();
     let mut raced = rogue.store.policy().unwrap().unwrap().next(now());
     raced.revoked.push(revoked_entry("x1"));
     let raced = rogue.store.sign(&raced).unwrap();
@@ -1460,7 +1488,7 @@ fn given_an_offline_recover_from_a_stale_copy_should_apply_and_keep_the_revocati
         .revoke(&lost_member.member_id, "lost", None, now())
         .unwrap();
     // `offline` never sees the join or the revocation.
-    offline.store.recover(&paper, now()).unwrap();
+    offline.recover(&paper).unwrap();
     let recovered = offline.store.envelope().unwrap().unwrap();
     let offline_policy = offline.store.policy().unwrap().unwrap();
     assert!(!offline_policy.is_revoked(&lost_member.member_id, &lost_member.serial));
@@ -1522,7 +1550,7 @@ fn given_a_carried_revocation_of_a_new_admin_should_drop_it() {
         .unwrap();
     let _ = revocation;
     // The member, revoked where it was offline, recovers the mesh.
-    member.store.recover(&paper, now()).unwrap();
+    member.recover(&paper).unwrap();
     let recovered = member.store.envelope().unwrap().unwrap();
     admin.store.apply(&recovered).unwrap();
     let policy = admin.store.policy().unwrap().unwrap();
@@ -1669,7 +1697,7 @@ fn given_a_rename_on_a_member_should_refuse_and_keep_the_policy() {
 fn two_admins() -> (Computer, Computer, Computer) {
     let (first, second, paper) = mesh();
     let member = join_third(&first, &[&second], "member");
-    let recovered = second.store.recover(&paper, now()).unwrap();
+    let recovered = second.recover(&paper).unwrap();
     first.store.apply(&recovered).unwrap();
     member.store.apply(&recovered).unwrap();
     (first, second, member)
@@ -1759,7 +1787,7 @@ fn given_two_rival_policies_should_note_both_and_sign_past_them() {
     let (first, second, paper) = mesh();
     let third = join_third(&first, &[&second], "third");
     for (admin, others) in [(&second, [&first, &third]), (&third, [&first, &second])] {
-        let recovered = admin.store.recover(&paper, now()).unwrap();
+        let recovered = admin.recover(&paper).unwrap();
         for other in others {
             other.store.apply(&recovered).unwrap();
         }
@@ -1799,18 +1827,15 @@ fn given_two_rival_policies_should_note_both_and_sign_past_them() {
 fn given_a_rival_set_with_a_removed_admin_should_not_enforce_its_revocations() {
     let (first, removed, paper) = mesh();
     let unaware = join_third(&first, &[&removed], "unaware");
-    let recovered = removed.store.recover(&paper, now()).unwrap();
+    let recovered = removed.recover(&paper).unwrap();
     first.store.apply(&recovered).unwrap();
     unaware.store.apply(&recovered).unwrap();
     let x = join_third(&first, &[&removed, &unaware], "x");
     let x_id = id_of(&x);
 
     let gone = id_of(&removed);
-    first
-        .store
-        .revoke(&gone, "gone", Some(&paper), now())
-        .unwrap();
-    let rival = unaware.store.recover(&paper, now()).unwrap();
+    first.revoke_with_key(&gone, &paper).unwrap();
+    let rival = unaware.recover(&paper).unwrap();
     removed.store.apply(&rival).unwrap();
     let (rogue, _) = removed.store.revoke(&x_id, "spite", None, now()).unwrap();
 
@@ -1827,7 +1852,7 @@ fn given_a_rival_set_with_a_removed_admin_should_not_enforce_its_revocations() {
         policy.version + 1,
         "{known:?}"
     );
-    let settled = first.store.recover(&paper, now()).unwrap();
+    let settled = first.recover(&paper).unwrap();
     let settled: Policy = serde_json::from_value(settled.policy).unwrap();
     assert!(settled.member(&x_id).is_some() && !settled.is_revoked(&x_id, "-"));
 }
@@ -1839,18 +1864,15 @@ fn given_more_rivals_than_are_listed_should_still_enforce_an_admins_revocation()
     let (first, removed, paper) = mesh();
     let unaware = join_third(&first, &[&removed], "unaware");
     let member = join_third(&first, &[&removed, &unaware], "member");
-    let recovered = removed.store.recover(&paper, now()).unwrap();
+    let recovered = removed.recover(&paper).unwrap();
     for computer in [&first, &unaware, &member] {
         computer.store.apply(&recovered).unwrap();
     }
     let x = join_third(&first, &[&removed, &unaware, &member], "x");
     let y = join_third(&first, &[&removed, &unaware, &member, &x], "y");
     let gone = id_of(&removed);
-    first
-        .store
-        .revoke(&gone, "gone", Some(&paper), now())
-        .unwrap();
-    let rival = unaware.store.recover(&paper, now()).unwrap();
+    first.revoke_with_key(&gone, &paper).unwrap();
+    let rival = unaware.recover(&paper).unwrap();
     removed.store.apply(&rival).unwrap();
     let ours = first.store.envelope().unwrap().unwrap();
     member.store.apply(&ours).unwrap();

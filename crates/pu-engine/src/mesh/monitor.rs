@@ -37,8 +37,8 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt as _;
 use pu_core::mesh::reach::State;
 use pu_core::protocol::{
-    MeshDeviceSession, MeshFrame, MeshJoining, MeshMemberError, MeshMemberState, PendingMember,
-    ProjectSettings, Response,
+    MeshAdmins, MeshDeviceSession, MeshFrame, MeshJoining, MeshMemberError, MeshMemberState,
+    PendingMember, ProjectSettings, Response,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
@@ -72,6 +72,8 @@ struct Inner {
     names: Option<Vec<(String, String)>>,
     /// This computer's own join, as last told (V8).
     joining: Option<Box<MeshJoining>>,
+    /// The admins, and this computer's part, as last told (plan A24).
+    admins: MeshAdmins,
     subscribers: usize,
     /// When the last subscriber left.
     idle_since: Option<Instant>,
@@ -93,6 +95,8 @@ pub enum Change {
     ProjectSettings(Box<ProjectSettings>),
     /// This computer's own join, changed (V8).
     Joining(Option<Box<MeshJoining>>),
+    /// The admins, or this computer's part, changed (plan A24).
+    Admins(MeshAdmins),
 }
 
 /// The mesh monitor an engine keeps.
@@ -130,6 +134,8 @@ pub struct Subscription {
     pub project_settings: ProjectSettings,
     /// This computer's own join when it opened (V8).
     pub joining: Option<Box<MeshJoining>>,
+    /// The admins, and this computer's part, when it opened (plan A24).
+    pub admins: MeshAdmins,
     pub events: broadcast::Receiver<Change>,
     monitor: Arc<Monitor>,
 }
@@ -139,13 +145,14 @@ impl Subscription {
     /// computers were dropped.
     pub fn resnapshot(&mut self) -> MeshFrame {
         self.events = self.monitor.events.subscribe();
-        let (pending, device_sessions, project_settings, joining) = {
+        let (pending, device_sessions, project_settings, joining, admins) = {
             let inner = self.monitor.lock();
             (
                 inner.pending.clone(),
                 inner.device_sessions.clone(),
                 inner.project_settings.clone(),
                 inner.joining.clone(),
+                inner.admins.clone(),
             )
         };
         MeshFrame::Snapshot {
@@ -154,6 +161,7 @@ impl Subscription {
             device_sessions,
             project_settings,
             joining,
+            admins,
         }
     }
 
@@ -170,6 +178,7 @@ impl Subscription {
                 settings: *settings,
             }),
             Ok(Change::Joining(joining)) => Some(MeshFrame::Joining { joining }),
+            Ok(Change::Admins(admins)) => Some(MeshFrame::Admins(admins)),
             Ok(Change::Reset) | Err(RecvError::Lagged(_)) => Some(self.resnapshot()),
             Err(RecvError::Closed) => None,
         }
@@ -256,13 +265,14 @@ impl Monitor {
         // Listen before the snapshot is read, so no change falls between.
         let events = self.events.subscribe();
         let snapshot = self.snapshot();
-        let (pending, device_sessions, project_settings, joining) = {
+        let (pending, device_sessions, project_settings, joining, admins) = {
             let inner = self.lock();
             (
                 inner.pending.clone(),
                 inner.device_sessions.clone(),
                 inner.project_settings.clone(),
                 inner.joining.clone(),
+                inner.admins.clone(),
             )
         };
         if start {
@@ -278,6 +288,7 @@ impl Monitor {
             device_sessions,
             project_settings,
             joining,
+            admins,
             events,
             monitor: self.clone(),
         }
@@ -316,6 +327,17 @@ impl Monitor {
         let _ = self.events.send(Change::Joining(joining));
     }
 
+    /// The admins and this computer's part now: subscribers hear them when
+    /// they differ from the last ones told (plan A24).
+    pub fn set_admins(&self, admins: MeshAdmins) {
+        let mut inner = self.lock();
+        if inner.admins == admins {
+            return;
+        }
+        inner.admins = admins.clone();
+        let _ = self.events.send(Change::Admins(admins));
+    }
+
     /// The project settings now: subscribers hear the whole document when
     /// it differs from the last one told (MESH-PROJ.6).
     pub fn set_project_settings(&self, settings: &ProjectSettings) {
@@ -341,6 +363,10 @@ impl Monitor {
         };
         if old.state == entry.state {
             entry.since = old.since;
+        }
+        // What it last spoke with, while it doesn't answer (plan A25).
+        if entry.state.as_deref() != Some(State::Ok.as_str()) {
+            entry.needs_update = entry.needs_update.or(old.needs_update);
         }
         if *old == entry {
             return false;
@@ -537,6 +563,33 @@ pub(crate) async fn probe(engine: &Arc<Engine>, member: &str) -> MeshMemberState
     entry
 }
 
+/// `member`'s answer to `Health` over the router, and the session it came
+/// over: proof that it is there now, and of what its version can do.
+pub(crate) async fn ask_health(
+    engine: &Arc<Engine>,
+    member: &str,
+) -> Result<(Arc<super::route::Route>, String), super::peer::PeerError> {
+    let route = engine.mesh_route(member).await?;
+    let (read, mut write, _in_use) = route.open().await?;
+    let unreachable = |error: std::io::Error| {
+        super::peer::PeerError::new(
+            crate::engine_state::codes::PEER_UNREACHABLE,
+            error.to_string(),
+        )
+    };
+    write
+        .write_all(b"{\"type\":\"health\"}\n")
+        .await
+        .map_err(unreachable)?;
+    let mut line = String::new();
+    BufReader::new(read)
+        .take(1024 * 1024)
+        .read_line(&mut line)
+        .await
+        .map_err(unreachable)?;
+    Ok((route, line))
+}
+
 /// One computer's `Health`, over the router, within [`DEADLINE`].
 async fn health(engine: &Arc<Engine>, member: &str) -> MeshMemberState {
     let started = Instant::now();
@@ -550,28 +603,7 @@ async fn health(engine: &Arc<Engine>, member: &str) -> MeshMemberState {
         }),
         ..MeshMemberState::default()
     };
-    let asked = tokio::time::timeout(DEADLINE, async {
-        let route = engine.mesh_route(member).await?;
-        let (read, mut write, _in_use) = route.open().await?;
-        let unreachable = |error: std::io::Error| {
-            super::peer::PeerError::new(
-                crate::engine_state::codes::PEER_UNREACHABLE,
-                error.to_string(),
-            )
-        };
-        write
-            .write_all(b"{\"type\":\"health\"}\n")
-            .await
-            .map_err(unreachable)?;
-        let mut line = String::new();
-        BufReader::new(read)
-            .take(1024 * 1024)
-            .read_line(&mut line)
-            .await
-            .map_err(unreachable)?;
-        Ok::<_, super::peer::PeerError>((route, line))
-    })
-    .await;
+    let asked = tokio::time::timeout(DEADLINE, ask_health(engine, member)).await;
     let (route, line) = match asked {
         Err(_) => {
             let mut entry = failed(
@@ -608,6 +640,7 @@ async fn health(engine: &Arc<Engine>, member: &str) -> MeshMemberState {
                 since: now(),
                 daemon_version,
                 policy_version: Some(route.session.peer_policy.version),
+                needs_update: (!route.session.agreed.reads_added_admins()).then_some(true),
                 ..MeshMemberState::default()
             }
         }

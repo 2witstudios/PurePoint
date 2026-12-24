@@ -515,7 +515,8 @@ async fn given_a_hub_should_meet_c40() {
     // that is no longer the hub, turns it off, and every link ends.
     // B becomes an admin with the paper key (MESH-ISSUE.23).
     let recovered = b
-        .send(json!({"type": "mesh_recover", "recovery_key": paper}))
+        .send(json!({"type": "mesh_recover", "recovery_key": paper,
+                     "keep": [h.status().await["mesh"]["member_id"]]}))
         .await;
     assert_ne!(recovered["type"], "error", "{recovered}");
     let b_address = b.status().await["listening"][0]

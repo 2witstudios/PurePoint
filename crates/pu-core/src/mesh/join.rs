@@ -67,6 +67,12 @@ pub struct SignedJoinRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub se_sig: Option<String>,
+    /// What the joiner's PurePoint can do ([`super::admins::FEATURE`]). Left
+    /// out by an older one. Not signed: it says nothing about who joins, and
+    /// a machine that passes the request on without it only gets it refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub features: Vec<String>,
 }
 
 /// What the admin returns: the member's certificate, the root to pin and the
@@ -162,6 +168,7 @@ impl MeshJoinRequest {
             request: self,
             sig: b64().encode(sig),
             se_sig: None,
+            features: vec![super::admins::FEATURE.into()],
         })
     }
 
@@ -188,6 +195,11 @@ impl MeshJoinRequest {
 }
 
 impl SignedJoinRequest {
+    /// Whether the joiner can read a policy that names added admins.
+    pub fn reads_added_admins(&self) -> bool {
+        self.features.iter().any(|f| f == super::admins::FEATURE)
+    }
+
     /// The request and its key, if the ID is the key's, the signature holds
     /// and it was issued within ±10 minutes of `now`.
     pub fn verify(&self, now: i64) -> Result<(MeshJoinRequest, Vec<u8>), MeshError> {
@@ -301,6 +313,18 @@ mod tests {
         let signed = signed(&pair, request.clone());
         let (verified, key) = signed.verify(1_000 + SKEW_SECONDS).unwrap();
         assert_eq!((verified, key), (request, spki));
+        // What it can read is said beside the signature, so a machine from
+        // before that passes the request on without breaking it (plan A8).
+        assert!(signed.reads_added_admins());
+        let mut older = signed.clone();
+        older.features.clear();
+        assert!(!older.reads_added_admins() && older.verify(1_000).is_ok());
+        assert!(
+            serde_json::to_value(&older)
+                .unwrap()
+                .get("features")
+                .is_none()
+        );
         assert!(signed.verify(1_000 + SKEW_SECONDS + 1).is_err());
         assert!(signed.verify(1_000 - SKEW_SECONDS - 1).is_err());
     }
@@ -340,6 +364,7 @@ mod tests {
         SignedJoinRequest {
             sig: sign(tls),
             se_sig: Some(sign(se)),
+            features: Vec::new(),
             request,
         }
     }
@@ -382,6 +407,7 @@ mod tests {
         let computer = SignedJoinRequest {
             sig: b64().encode(tls.sign(&SystemRandom::new(), &bytes).unwrap().as_ref()),
             se_sig: Some(b64().encode(se.sign(&SystemRandom::new(), &bytes).unwrap().as_ref())),
+            features: Vec::new(),
             request: computer,
         };
         assert!(computer.verify(0).is_err());

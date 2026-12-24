@@ -26,6 +26,8 @@ import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { Item } from './Item';
 import type { MachineStats } from './MachineStats';
+import type { MeshAdmin } from './MeshAdmin';
+import type { MeshAdminError } from './MeshAdminError';
 import type { MeshDeviceAccess } from './MeshDeviceAccess';
 import type { MeshHubStatus } from './MeshHubStatus';
 import type { MeshJoining } from './MeshJoining';
@@ -46,6 +48,7 @@ import type { ReadRecord } from './ReadRecord';
 import type { ReadReport } from './ReadReport';
 import type { RecoveredRun } from './RecoveredRun';
 import type { ReviewSources } from './ReviewSources';
+import type { RootKey } from './RootKey';
 import type { RuntimeRequest } from './RuntimeRequest';
 import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { SkillConflict } from './SkillConflict';
@@ -505,6 +508,11 @@ export type Response =
        * (`MeshStatus` only, V9); left out when none does.
        */
       policy_conflict?: MeshPolicyConflict;
+      /**
+       * The admins in force here, in roster order (`MeshStatus` only, plan
+       * A24).
+       */
+      admins?: Array<MeshAdmin>;
     }
   | { type: 'mesh_invite_result'; payload: string; expires_at: number }
   | { type: 'mesh_pending_result'; pending: Array<PendingMember> }
@@ -526,7 +534,19 @@ export type Response =
   | ({ type: 'device_grants' } & DeviceGrantsReport)
   | { type: 'mesh_presence_result'; hub: string; members: Array<PresenceEntry> }
   | { type: 'mesh_peers_result'; peers: Array<PeerHint> }
-  | { type: 'mesh_policy_result'; envelope: Envelope; version: number; revoked: Array<string> }
+  | {
+      type: 'mesh_policy_result';
+      envelope: Envelope;
+      version: number;
+      revoked: Array<string>;
+      /**
+       * `MeshApprove` with `admin`: the machine joined, but isn't an
+       * admin yet, and why (plan A23).
+       */
+      admin_error?: MeshAdminError;
+    }
+  | { type: 'mesh_admin_check_result'; needs_update: Array<string>; unreachable: Array<string> }
+  | { type: 'mesh_root_key_result'; key: RootKey }
   | { type: 'recover_run_result'; agent_id: string; runs: Array<RecoveredRun> }
   | {
       type: 'error';

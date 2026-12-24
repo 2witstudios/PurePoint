@@ -107,6 +107,9 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_ungrant", "from": "m-x", "to": "m-y"}),
         json!({"type": "mesh_revoke", "member": "m-x"}),
         json!({"type": "mesh_rename", "member": "m-x", "name": "studio"}),
+        json!({"type": "mesh_stop_admin", "member": "m-x"}),
+        json!({"type": "mesh_add_admin", "member": "m-x"}),
+        json!({"type": "mesh_admin_check"}),
         json!({"type": "mesh_recover", "recovery_key": ""}),
         json!({"type": "mesh_policy_get"}),
         // Explicit peers and relayed calls (MESH-EDGE C23).
@@ -320,7 +323,11 @@ fn given_every_request_variant_should_be_classified_admin_or_peer_operation_exac
         admin.intersection(&operations).collect::<Vec<_>>()
     );
 
-    let classified: BTreeSet<&str> = admin.union(&operations).copied().collect();
+    // Between daemons, neither a client's nor any grant's (plan A7).
+    assert_eq!(DAEMON_REQUESTS, ["MeshRootKeyGet"]);
+    let mut classified: BTreeSet<&str> = admin.union(&operations).copied().collect();
+    assert!(classified.is_disjoint(&DAEMON_REQUESTS.iter().copied().collect()));
+    classified.extend(DAEMON_REQUESTS);
     assert_eq!(
         declared.difference(&classified).collect::<Vec<_>>(),
         Vec::<&&str>::new(),

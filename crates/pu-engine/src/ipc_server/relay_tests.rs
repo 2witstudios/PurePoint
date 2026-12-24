@@ -137,10 +137,7 @@ async fn given_an_admin_relaying_a_refusal_should_add_its_grant_hint() {
     // at once: neither takes the other's admin set (V9), so A's policy
     // still grants B nothing. A refuses, and B may sign the grant.
     for computer in [&a, &b] {
-        computer
-            .store
-            .recover(a.paper.as_deref().unwrap(), crate::mesh::unix_now())
-            .unwrap();
+        computer.recover(&a);
         computer.engine.invalidate_mesh_edge();
     }
     let listener = Listener::start(
@@ -212,6 +209,8 @@ async fn given_an_admin_or_nested_call_should_refuse_it_locally_before_dialling(
             member: b.member_id.clone(),
             reason: None,
             recovery_key: None,
+            keep: Vec::new(),
+            drop: Vec::new(),
         },
     )
     .await;

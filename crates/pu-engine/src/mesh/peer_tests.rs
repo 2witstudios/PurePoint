@@ -250,10 +250,8 @@ async fn given_the_recovery_key_should_end_a_founding_admins_open_attach() {
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
     let m = MeshComputer::join(&a, "m");
-    let paper = a.paper.clone().unwrap();
-    let at = crate::mesh::unix_now();
     b.learn(&a).await;
-    let recovered = b.store.recover(&paper, at).unwrap();
+    let recovered = b.recover(&a);
     for machine in [&a, &m] {
         machine.engine.apply_mesh_policy(&recovered).await.unwrap();
     }
@@ -284,9 +282,15 @@ async fn given_the_recovery_key_should_end_a_founding_admins_open_attach() {
     let revoked = m.engine.revocation_fence(&peer);
     assert!(!revoked());
 
+    let with_key = pu_core::mesh::store::WithRecoveryKey {
+        paper_key: a.paper.as_deref().unwrap(),
+        keep: &b.other_admins(Some(&a.member_id)),
+        drop: &[],
+    };
+    let at = crate::mesh::unix_now();
     let (removed, _) = b
         .store
-        .revoke(&a.member_id, "lost", Some(&paper), at)
+        .revoke(&a.member_id, "lost", Some(&with_key), at)
         .unwrap();
     m.engine.apply_mesh_policy(&removed).await.unwrap();
 

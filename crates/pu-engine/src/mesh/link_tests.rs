@@ -247,6 +247,8 @@ async fn given_a_revoked_member_should_close_its_link() {
             member: a.member_id.clone(),
             reason: None,
             recovery_key: None,
+            keep: Vec::new(),
+            drop: Vec::new(),
         })
         .await;
     assert!(
@@ -757,7 +759,6 @@ async fn given_no_link_to_the_hub_should_still_change_it() {
 /// opened, whether it is the hub or the member.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_conflict_noted_before_the_link_should_still_tell_the_higher_side() {
-    let now = crate::mesh::unix_now;
     for low_is_hub in [true, false] {
         let low = MeshComputer::create();
         let high = MeshComputer::join(&low, "high");
@@ -769,10 +770,7 @@ async fn given_a_conflict_noted_before_the_link_should_still_tell_the_higher_sid
         };
         let address = listen(hub).await;
         set_hub(&low, hub, address, &[&high]).await;
-        let both_admins = high
-            .store
-            .recover(low.paper.as_deref().unwrap(), now())
-            .unwrap();
+        let both_admins = high.recover(&low);
         high.engine.invalidate_mesh_edge();
         low.engine.apply_mesh_policy(&both_admins).await.unwrap();
 
@@ -782,6 +780,8 @@ async fn given_a_conflict_noted_before_the_link_should_still_tell_the_higher_sid
                 member: x.member_id.clone(),
                 reason: Some("lost".into()),
                 recovery_key: None,
+                keep: Vec::new(),
+                drop: Vec::new(),
             })
             .await;
         assert!(
@@ -1197,6 +1197,8 @@ async fn given_a_new_admin_epoch_below_the_hubs_version_should_still_reach_the_h
     });
     let recover = || Request::MeshRecover {
         recovery_key: hub.paper.clone().unwrap(),
+        keep: a.other_admins(None),
+        drop: Vec::new(),
     };
     let refused = a.engine.handle_request(recover()).await;
     assert!(
@@ -1260,8 +1262,11 @@ async fn given_the_hubs_policy_on_its_way_should_take_it_then_use_the_recovery_k
     let envelope = hub.engine.mesh_envelope().unwrap();
     let recovery_key = hub.paper.clone().unwrap();
     let (recovered, _) = tokio::join!(
-        a.engine
-            .handle_request(Request::MeshRecover { recovery_key }),
+        a.engine.handle_request(Request::MeshRecover {
+            recovery_key,
+            keep: a.other_admins(None),
+            drop: Vec::new(),
+        }),
         async {
             tokio::time::sleep(Duration::from_millis(200)).await;
             a.engine.learn_mesh_policy(&envelope).await
@@ -1276,6 +1281,55 @@ async fn given_the_hubs_policy_on_its_way_should_take_it_then_use_the_recovery_k
     assert_eq!(policy.member(&a.member_id).unwrap().name, "den");
 }
 
+/// Who stays an admin is compared with the policy the hub had on its way, not
+/// the one the person saw: an admin new in it is asked about (plan A26).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_an_admin_in_the_hubs_policy_on_its_way_should_ask_about_it() {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let b = MeshComputer::join(&hub, "bravo");
+    a.learn(&hub).await;
+    let key = b.engine.machine_identity().unwrap().unwrap();
+    let envelope = hub
+        .store
+        .add_admin(key.public_key_spki(), crate::mesh::unix_now())
+        .unwrap();
+    hub.engine.invalidate_mesh_edge();
+    a.engine.mesh_link().up(
+        &hub.member_id,
+        "127.0.0.1:9".parse().unwrap(),
+        [0; 32],
+        tokio::sync::mpsc::channel(1).0,
+        hub.engine.mesh_policy_rank(),
+    );
+    let recover = |key: &str, keep| Request::MeshRecover {
+        recovery_key: key.into(),
+        keep,
+        drop: Vec::new(),
+    };
+    let paper = hub.paper.clone().unwrap();
+    let seen = a.other_admins(None);
+    assert_eq!(seen, std::slice::from_ref(&hub.member_id));
+    // A wrong key answers before the hub is waited for.
+    let wrong = a.engine.handle_request(recover("AAAAA", vec![])).await;
+    assert!(
+        matches!(&wrong, Response::Error { code, .. } if code == "RECOVERY_KEY_INVALID"),
+        "{wrong:?}"
+    );
+    let (asked, _) = tokio::join!(a.engine.handle_request(recover(&paper, seen)), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        a.engine.learn_mesh_policy(&envelope).await
+    });
+    let Response::Error { code, detail, .. } = asked else {
+        panic!("{asked:?}")
+    };
+    assert_eq!(code, "CONFIRM_ADMINS");
+    let admins = detail.unwrap().admins.unwrap();
+    let ids: Vec<&String> = admins.iter().map(|admin| &admin.member_id).collect();
+    assert_eq!(ids, [&hub.member_id, &b.member_id]);
+    assert_eq!(a.engine.mesh_policy().unwrap().admin_epoch, 1);
+}
+
 /// `a`, an admin, and what another admin, `target`, made of the mesh
 /// without `a` hearing of it: `a` is removed, and `other` knows.
 async fn removed_unheard() -> (MeshComputer, MeshComputer, MeshComputer) {
@@ -1288,6 +1342,8 @@ async fn removed_unheard() -> (MeshComputer, MeshComputer, MeshComputer) {
         .engine
         .handle_request(Request::MeshRecover {
             recovery_key: a.paper.clone().unwrap(),
+            keep: target.other_admins(None),
+            drop: Vec::new(),
         })
         .await;
     assert!(
@@ -1311,6 +1367,8 @@ async fn remove(by: &MeshComputer, member: &MeshComputer, creator: &MeshComputer
             member: member.member_id.clone(),
             reason: Some("lost".into()),
             recovery_key: creator.paper.clone(),
+            keep: by.other_admins(Some(&member.member_id)),
+            drop: Vec::new(),
         })
         .await
 }
@@ -1332,6 +1390,8 @@ async fn given_only_the_machine_being_removed_answering_should_remove_it() {
         .unwrap();
     let recover = Request::MeshRecover {
         recovery_key: a.paper.clone().unwrap(),
+        keep: a.other_admins(None),
+        drop: Vec::new(),
     };
     let refused = a.engine.handle_request(recover).await;
     assert!(says_removed(&refused, &target), "{refused:?}");
@@ -1747,9 +1807,7 @@ async fn given_an_admin_behind_the_hub_should_sign_v017_grants_only_once_caught_
     let hub_address = listen(&a).await;
     set_hub(&a, &a, hub_address, &[&b]).await;
     // B becomes a second admin, and A learns it.
-    b.store
-        .recover(a.paper.as_deref().unwrap(), crate::mesh::unix_now())
-        .unwrap();
+    b.recover(&a);
     b.engine.invalidate_mesh_edge();
     a.learn(&b).await;
     // v5: a v0.17 View grant, which B holds.

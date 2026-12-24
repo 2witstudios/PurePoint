@@ -1,9 +1,7 @@
 //! Terminal input and output that more than one command uses: a prompt that reads a secret
 //! without echo, and a QR code drawn as text.
 
-#[cfg(unix)]
-use std::io::IsTerminal;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 
 use crate::error::CliError;
 
@@ -64,6 +62,20 @@ pub fn read_secret(prompt: &str) -> Result<String, CliError> {
     }
     result?;
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// Ask a yes-or-no question on stderr, no by default. `None` when stdin is no
+/// terminal, so nobody can answer.
+pub fn confirm(question: &str) -> Result<Option<bool>, CliError> {
+    if !std::io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    eprint!("{question} [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let answer = line.trim().to_lowercase();
+    Ok(Some(matches!(answer.as_str(), "y" | "yes")))
 }
 
 /// Render a QR as terminal text: explicit black-on-white so dark themes don't

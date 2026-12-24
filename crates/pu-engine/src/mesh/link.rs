@@ -102,6 +102,9 @@ pub enum Control {
         name: String,
         at: i64,
         expires_at: i64,
+        /// Its PurePoint can't read added admins (plan A25).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        needs_update: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         via: Option<String>,
     },
@@ -828,9 +831,10 @@ pub(crate) async fn member_handles(engine: &Arc<Engine>, control: Control) -> Op
             name,
             at,
             expires_at,
+            needs_update,
             via: Some(via),
         } => {
-            engine.join_announced(&member_id, &name, at, expires_at, &via);
+            engine.join_announced(&member_id, &name, at, expires_at, &via, needs_update);
             None
         }
         Control::JoinPending { via: None, .. }
@@ -1341,12 +1345,13 @@ async fn serve_hub_control(
                     // A join this member holds (ruling 23): to every linked
                     // admin, and to the hub itself when it is one. The
                     // holder is the link's member, never the line's word.
-                    Control::JoinPending { member_id, name, at, expires_at, .. } => {
+                    Control::JoinPending { member_id, name, at, expires_at, needs_update, .. } => {
                         let relayed = Control::JoinPending {
                             member_id: member_id.clone(),
                             name: name.clone(),
                             at,
                             expires_at,
+                            needs_update,
                             via: Some(member.clone()),
                         };
                         if let Some(policy) = engine.mesh_policy() {
@@ -1358,7 +1363,7 @@ async fn serve_hub_control(
                                 .collect();
                             links.send_to(&admins, &relayed);
                         }
-                        engine.join_announced(&member_id, &name, at, expires_at, &member);
+                        engine.join_announced(&member_id, &name, at, expires_at, &member, needs_update);
                         None
                     }
                     _ => None,

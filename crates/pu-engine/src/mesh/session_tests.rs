@@ -129,7 +129,10 @@ async fn given_a_hello_should_serve_default_reads_and_refuse_the_rest() {
         over_memory(&a, &b, cert_of(&b), hello_of(&b), Default::default()).await;
     let session = session.unwrap();
     assert_eq!(session.agreed.version, 2);
-    assert_eq!(session.agreed.features, vec!["ops", "attach"]);
+    assert_eq!(
+        session.agreed.features,
+        vec!["ops", "attach", "admins_added"]
+    );
     let project = tempfile::tempdir().unwrap();
 
     let read = call(&session, &status(project.path())).await.unwrap();

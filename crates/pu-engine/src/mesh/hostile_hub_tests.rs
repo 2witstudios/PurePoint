@@ -580,6 +580,8 @@ async fn given_bad_policies_from_the_hub_should_refuse_them() {
             member: m.b.member_id.clone(),
             reason: None,
             recovery_key: None,
+            keep: Vec::new(),
+            drop: Vec::new(),
         })
         .await;
     assert!(

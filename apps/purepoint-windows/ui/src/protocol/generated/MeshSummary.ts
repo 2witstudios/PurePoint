@@ -14,4 +14,13 @@ export type MeshSummary = {
    */
   cert_expires_at: number;
   root_fingerprint: string;
+  /**
+   * It is an admin the recovery key made, so it can make others.
+   */
+  founding: boolean;
+  /**
+   * It holds the root key, so it can approve joins. An admin another one
+   * made waits for the key until it reaches one that has it.
+   */
+  root_key: boolean;
 };
