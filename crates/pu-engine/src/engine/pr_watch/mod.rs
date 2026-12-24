@@ -3,6 +3,7 @@
 
 pub(crate) mod evaluate;
 pub(crate) mod gh;
+pub(crate) mod policy;
 pub(crate) mod untrusted;
 
 /// One reading of a pull request, as `gh` returned it. Every string in it came
