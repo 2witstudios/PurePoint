@@ -2214,6 +2214,59 @@ async fn given_executable_pu_definitions_should_refuse_fs_writes() {
     assert!(matches!(resp, Response::FsWriteResult { .. }), "{resp:?}");
 }
 
+/// Its own `.pu`, and what is inside, can be links to other folders of the
+/// project: the files there are its definitions all the same.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn given_definitions_reached_through_a_link_should_refuse_their_real_paths() {
+    use std::os::unix::fs::symlink;
+    let (engine, _tmp, root, _outside) = setup().await;
+    let _ = std::fs::remove_dir_all(root.join(".pu"));
+    for dir in ["settings/agents", "shared/swarms"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("shared/config.yaml"), "").unwrap();
+    symlink("settings", root.join(".pu")).unwrap();
+    symlink("../shared/swarms", root.join("settings/swarms")).unwrap();
+    symlink("../shared/config.yaml", root.join("settings/config.yaml")).unwrap();
+    let write = async |path: &str| {
+        let request = Request::FsWrite {
+            path: p(&root.join(path)),
+            data_base64: b64(b"x"),
+            expected_modified_ms: None,
+            create_dirs: true,
+        };
+        engine.handle_request(request).await
+    };
+    for path in [
+        "settings/agents/x.yaml",
+        "settings/manifest-v2.json",
+        "settings/triggers/x.yaml",
+        "shared/swarms/x.yaml",
+        "shared/config.yaml",
+        ".pu/agents/x.yaml",
+    ] {
+        assert_error(write(path).await, "path_not_allowed");
+    }
+    for path in [
+        "settings",
+        "settings/agents",
+        "shared",
+        "shared/config.yaml",
+    ] {
+        let path = p(&root.join(path));
+        let deleted = engine.handle_request(Request::FsDelete { path }).await;
+        assert_error(deleted, "path_not_allowed");
+    }
+    for path in ["settings/notes.txt", "shared/notes.txt"] {
+        let written = write(path).await;
+        assert!(
+            matches!(written, Response::FsWriteResult { .. }),
+            "{written:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn given_operand_symlink_pointing_outside_should_diff_the_link_itself() {

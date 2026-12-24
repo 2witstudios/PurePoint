@@ -12,7 +12,6 @@ describe('settings state', () => {
     expect(settings).toEqual({
       restoreProjectsOnLaunch: true,
       launchAtLogin: false,
-      usePointGuardNames: true,
       commandPaletteOrder: [],
       signalNotifications: { permission: true, question: true, error: true, completion: false },
       gridGap: 1,
@@ -25,28 +24,23 @@ describe('settings state', () => {
     const s = store.getState();
     s.setRestoreProjectsOnLaunch(false);
     s.setLaunchAtLogin(true);
-    s.setUsePointGuardNames(false);
     s.setCommandPaletteOrder(['codex', 'claude']);
     s.setGridGap(4);
     expect(storage.getItem('PP_restoreProjectsOnLaunch')).toBe('false');
     expect(storage.getItem('PP_launchAtLogin')).toBe('true');
-    expect(storage.getItem('PP_usePointGuardNames')).toBe('false');
     expect(storage.getItem('PP_commandPaletteOrder')).toBe('["codex","claude"]');
     expect(storage.getItem('PP_gridGap')).toBe('4');
     const reloaded = createSettingsStore({ storage }).getState();
     expect(reloaded.restoreProjectsOnLaunch).toBe(false);
     expect(reloaded.launchAtLogin).toBe(true);
-    expect(reloaded.usePointGuardNames).toBe(false);
     expect(reloaded.commandPaletteOrder).toEqual(['codex', 'claude']);
     expect(reloaded.gridGap).toBe(4);
   });
 
   test('given palette preferences, should share them with CommandPalettePreferences', () => {
     const storage = memoryStorage();
-    createSettingsStore({ storage }).getState().setUsePointGuardNames(false);
     createSettingsStore({ storage }).getState().setCommandPaletteOrder(['opencode']);
     const prefs = new CommandPalettePreferences(storage);
-    expect(prefs.usePointGuardNames).toBe(false);
     expect(prefs.commandPaletteOrder).toEqual(['opencode']);
   });
 

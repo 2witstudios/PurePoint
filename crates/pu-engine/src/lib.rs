@@ -29,6 +29,7 @@ mod heap_count;
 pub mod ipc_server;
 pub mod machine_stats;
 pub mod mesh;
+mod naming;
 pub mod opencode_route;
 pub mod opencode_sidecar;
 pub mod os;
@@ -50,6 +51,7 @@ pub mod test_isolation;
 pub(crate) mod push;
 pub mod service_unit;
 pub mod signals;
+mod title_session;
 
 #[cfg(windows)]
 pub(crate) mod win_env;

@@ -63,8 +63,6 @@ describe('General', () => {
     const app = makeTestApp();
     const store = createSettingsStore({ storage: memoryStorage() });
     render(<SettingsGeneralView app={app} store={store} />);
-    fireEvent.click(screen.getByRole('switch', { name: 'Name agents automatically' }));
-    expect(store.getState().usePointGuardNames).toBe(false);
     fireEvent.click(screen.getByRole('switch', { name: 'Completion notifications' }));
     expect(store.getState().signalNotifications.completion).toBe(true);
     fireEvent.click(screen.getByRole('switch', { name: 'Launch at login' }));

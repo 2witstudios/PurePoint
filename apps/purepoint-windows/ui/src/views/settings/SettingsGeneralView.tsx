@@ -87,15 +87,6 @@ export function SettingsGeneralView({
         />
         <hr className="settings-divider" />
         <SettingsToggle
-          label="Name agents automatically"
-          checked={settings.usePointGuardNames}
-          onChange={settings.setUsePointGuardNames}
-        />
-        <SettingsCaption>
-          Turn off to name each agent or terminal before launching it.
-        </SettingsCaption>
-        <hr className="settings-divider" />
-        <SettingsToggle
           label="Launch at login"
           checked={settings.launchAtLogin}
           onChange={settings.setLaunchAtLogin}

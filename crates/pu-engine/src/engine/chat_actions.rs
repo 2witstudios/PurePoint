@@ -20,13 +20,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pu_core::conversation::{
-    ActionReply, ActionResult, Capabilities, ConversationAction, SessionOrigin,
+    ActionReply, ActionResult, Capabilities, ConversationAction, NativeSession, SessionOrigin,
 };
+use pu_core::naming;
 use pu_core::protocol::Response;
+use pu_core::types::Naming;
 
 use super::Engine;
 use super::chat::chat_error;
 use crate::chat::{ACTION_TIMEOUT, ChatError, ChatSession};
+
+/// How long opening a past session waits to learn its title. Its picker
+/// listed the sessions a moment ago, so this is normally instant.
+const LIST_FOR_NAME: Duration = Duration::from_secs(3);
 
 /// What a route's answer resolves to.
 pub type ActionFuture = Pin<Box<dyn Future<Output = Result<ActionReply, ChatError>> + Send>>;
@@ -361,12 +367,29 @@ impl Engine {
             Ok(chat) => chat.snapshot().await.session.current_mode,
             Err(_) => None,
         };
+        let (agent_name, naming) = match &origin {
+            // Its parent's placeholder says nothing yet, nor does its own.
+            SessionOrigin::Fork { .. } => (
+                naming::fork(&entry.name),
+                entry.naming.filter(|naming| *naming == Naming::Pending),
+            ),
+            SessionOrigin::Open { session_id } => {
+                match self.session_name(agent_id, session_id).await {
+                    Some(name) => (name, None),
+                    None => (
+                        naming::placeholder(&entry.agent_type),
+                        Some(Naming::Pending),
+                    ),
+                }
+            }
+        };
         let response = self
             .spawn_chat(super::spawn::ChatSpawn {
                 project_root,
                 agent_cfg,
                 agent_id: pu_core::id::agent_id(),
-                agent_name: pu_core::id::root_agent_name(),
+                agent_name,
+                naming,
                 agent_type: entry.agent_type.clone(),
                 prompt: String::new(),
                 cwd,
@@ -388,6 +411,38 @@ impl Engine {
         match response {
             Response::SpawnResult { agent_id, .. } => Ok(agent_id),
             other => Err(other),
+        }
+    }
+
+    /// What `agent_id`'s own listing calls one of its past sessions.
+    async fn session_name(&self, agent_id: &str, session_id: &str) -> Option<String> {
+        let listed = tokio::time::timeout(LIST_FOR_NAME, self.native_sessions(agent_id)).await;
+        let sessions = listed.ok()?.ok()?;
+        let session = sessions.iter().find(|session| session.id == session_id)?;
+        naming::title(&session.label)
+    }
+
+    /// The agent's own sessions here, from its route or its driver.
+    async fn native_sessions(&self, agent_id: &str) -> Result<Vec<NativeSession>, ChatError> {
+        let gone = || ChatError::InvalidState("the agent is gone".into());
+        let session = self.chat(agent_id).await.map_err(|_| gone())?;
+        let action = ConversationAction::ListSessions;
+        let (project_root, entry, cwd, _) =
+            self.find_chat_entry(agent_id).await.ok_or_else(gone)?;
+        let Some(route) = self.action_route(&entry.agent_type, &action) else {
+            return session.list_native_sessions().await;
+        };
+        let context = ActionContext {
+            agent_id: agent_id.to_owned(),
+            agent_type: entry.agent_type,
+            project_root,
+            cwd,
+            native_session_id: session.native_session_id().await,
+            session,
+        };
+        match route.run(context, action).await? {
+            ActionReply::Result(ActionResult::Sessions { sessions }) => Ok(sessions),
+            _ => Err(ChatError::Unsupported("list_sessions")),
         }
     }
 
@@ -510,7 +565,8 @@ mod tests {
                 project_root: pr.into(),
                 prompt: String::new(),
                 agent: "fake".into(),
-                name: None,
+                // Named, so that no title session starts beside the chat.
+                name: Some("Fake".into()),
                 base: None,
                 root: true,
                 worktree: None,
@@ -905,7 +961,8 @@ done
                 project_root: pr.clone(),
                 agent_cfg,
                 agent_id: agent_id.clone(),
-                agent_name: pu_core::id::root_agent_name(),
+                agent_name: "New Fake".into(),
+                naming: None,
                 agent_type: "fake".into(),
                 prompt: String::new(),
                 cwd: pr.clone(),

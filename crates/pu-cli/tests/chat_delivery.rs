@@ -116,7 +116,7 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     let (status, spawned) = cli(
         &socket,
         &root,
-        &["spawn", "--root", "--agent", "test-agent"],
+        &["spawn", "--root", "--name", "Fake", "--agent", "test-agent"],
     )
     .await;
     assert_eq!(status, 0, "{spawned:?}");
@@ -546,7 +546,14 @@ done
     let (status, spawned) = cli(
         &socket,
         &root,
-        &["spawn", "--root", "--agent", "test-claude"],
+        &[
+            "spawn",
+            "--root",
+            "--name",
+            "Fake",
+            "--agent",
+            "test-claude",
+        ],
     )
     .await;
     assert_eq!(status, 0, "{spawned:?}");

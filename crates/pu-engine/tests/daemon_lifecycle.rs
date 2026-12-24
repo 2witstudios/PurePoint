@@ -182,7 +182,7 @@ done
     )).unwrap();
 
     let request: Request = serde_json::from_value(serde_json::json!({
-        "type": "spawn", "project_root": project_root, "agent": "fake",
+        "type": "spawn", "project_root": project_root, "agent": "fake", "name": "Fake",
         "prompt": "", "root": true, "mode": AgentMode::Chat
     }))
     .unwrap();
@@ -312,8 +312,13 @@ done
 }
 
 #[cfg(unix)]
-async fn wait_for(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+async fn wait_for(condition: impl FnMut() -> bool) {
+    wait_up_to(Duration::from_secs(10), condition).await;
+}
+
+#[cfg(unix)]
+async fn wait_up_to(limit: Duration, mut condition: impl FnMut() -> bool) {
+    tokio::time::timeout(limit, async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -419,7 +424,8 @@ async fn check_after(end: End) {
     assert!(!left, "the check outlived the daemon: {end:?}");
     if end == End::Restart {
         // The new daemon runs it again, and its own stop ends that one.
-        wait_for(|| {
+        // A loaded Mac has taken over 20 s to start it; this is not about speed.
+        wait_up_to(Duration::from_secs(60), || {
             std::fs::read_to_string(project.join("runs"))
                 .is_ok_and(|runs| runs.lines().count() == 2)
         })

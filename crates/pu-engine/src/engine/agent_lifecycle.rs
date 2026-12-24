@@ -104,6 +104,40 @@ impl Engine {
         }
     }
 
+    /// Tell the live terminal, the clients, then the agent's own note about a
+    /// name just written. Whether `manifest` has the agent.
+    pub(super) async fn publish_name(
+        &self,
+        project_root: &str,
+        agent_id: &str,
+        manifest: &pu_core::types::Manifest,
+    ) -> bool {
+        use pu_core::types::AgentLocation;
+        let Some(location) = manifest.find_agent(agent_id) else {
+            return false;
+        };
+        let name = match location {
+            AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. } => &agent.name,
+        };
+        if let Some(handle) = self.sessions.lock().await.get_mut(agent_id) {
+            handle.name.clone_from(name);
+        }
+        // Status comes from the manifest, so clients learn of the name as
+        // soon as it is written. The context note is fsync'd files and must
+        // not delay it.
+        self.notify_status_change(project_root).await;
+        let (agent, worktree, cwd) = match location {
+            AgentLocation::Root(agent) => (agent, None, self.root_agent_cwd(project_root)),
+            AgentLocation::Worktree { agent, worktree } => {
+                (agent, Some(worktree.id.as_str()), worktree.path.as_str())
+            }
+        };
+        self.workspace_context(project_root, agent_id, &agent.name, worktree, cwd)
+            .refresh()
+            .await;
+        true
+    }
+
     pub(super) async fn handle_rename(
         &self,
         project_root: &str,
@@ -119,6 +153,8 @@ impl Engine {
             manifest::update_manifest(Path::new(&pr), |mut m| {
                 if let Some(agent) = m.find_agent_mut(&aid) {
                     agent.name = new_name.clone();
+                    // Chosen, so a title still on its way leaves it alone.
+                    agent.naming = None;
                 }
                 m
             })
@@ -127,23 +163,7 @@ impl Engine {
 
         match result {
             Ok(Ok(updated)) => {
-                if let Some(location) = updated.find_agent(agent_id) {
-                    // Status comes from the manifest, so clients learn of the
-                    // rename as soon as it is written. The context note is
-                    // fsync'd files and must not delay it.
-                    self.notify_status_change(project_root).await;
-                    use pu_core::types::AgentLocation;
-                    let (agent, worktree, cwd) = match location {
-                        AgentLocation::Root(agent) => {
-                            (agent, None, self.root_agent_cwd(project_root))
-                        }
-                        AgentLocation::Worktree { agent, worktree } => {
-                            (agent, Some(worktree.id.as_str()), worktree.path.as_str())
-                        }
-                    };
-                    self.workspace_context(project_root, agent_id, &agent.name, worktree, cwd)
-                        .refresh()
-                        .await;
+                if self.publish_name(project_root, agent_id, &updated).await {
                     Response::RenameResult {
                         agent_id: agent_id.to_string(),
                         name: new_name2,

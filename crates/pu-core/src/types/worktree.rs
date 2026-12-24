@@ -68,6 +68,7 @@ mod tests {
                 mode: Default::default(),
                 id: "ag-1".into(),
                 name: "claude".into(),
+                naming: None,
                 agent_type: "claude".into(),
                 status: AgentStatus::Running,
                 prompt: Some("test".into()),

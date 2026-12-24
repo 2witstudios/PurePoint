@@ -98,6 +98,14 @@ impl Engine {
         format!("[PLAN MODE] {ask}\n\n{prompt}")
     }
 
+    /// What the person asked in a [`plan_prompt`](Self::plan_prompt).
+    pub(super) fn without_plan_ask(prompt: &str) -> &str {
+        prompt
+            .strip_prefix("[PLAN MODE] ")
+            .and_then(|asked| asked.split_once("\n\n"))
+            .map_or(prompt, |(_, prompt)| prompt)
+    }
+
     /// The flag that opens an agent's own screen with a prompt. `None` passes
     /// the prompt as the last argument.
     pub(super) fn resolved_prompt_flag(

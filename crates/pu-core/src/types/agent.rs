@@ -115,12 +115,27 @@ impl LaunchedBy {
     }
 }
 
+/// How far the daemon has got in naming an agent nobody named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Naming {
+    /// It has a placeholder.
+    Pending,
+    /// It has its first message's opening words, until there is a title.
+    Draft,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentEntry {
     pub id: String,
     pub name: String,
+    /// Absent once the name is final: chosen by a person or an agent, or
+    /// taken from the session's title. An automatic name never replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub naming: Option<Naming>,
     pub agent_type: String,
     pub status: AgentStatus,
     pub prompt: Option<String>,
@@ -248,6 +263,8 @@ impl<'de> Deserialize<'de> for AgentEntry {
         struct Raw {
             id: String,
             name: String,
+            #[serde(default)]
+            naming: Option<Naming>,
             agent_type: String,
             status: AgentStatus,
             prompt: Option<String>,
@@ -294,6 +311,7 @@ impl<'de> Deserialize<'de> for AgentEntry {
         Ok(AgentEntry {
             id: raw.id,
             name: raw.name,
+            naming: raw.naming,
             agent_type: raw.agent_type,
             status: raw.status,
             prompt: raw.prompt,
@@ -404,6 +422,7 @@ mod tests {
             mode: Default::default(),
             id: "ag-abc".into(),
             name: "claude".into(),
+            naming: None,
             agent_type: "claude".into(),
             status: AgentStatus::Running,
             prompt: Some("fix bug".into()),
@@ -483,6 +502,7 @@ mod tests {
             mode: Default::default(),
             id: "ag-plan".into(),
             name: "claude".into(),
+            naming: None,
             agent_type: "claude".into(),
             status: AgentStatus::Running,
             prompt: Some("research this".into()),

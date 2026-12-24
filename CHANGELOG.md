@@ -79,6 +79,16 @@ relaunch. If recovery already ran, you're done.
 
 - **Trigger files are now presets**: lists of triggers to add to a chat with `pu trigger add --preset` or `pu spawn --trigger`. The daemon converts your old `agent_idle` files, and chats part way through one, when it starts. A file it can't convert stays where it is, and `pu trigger preset list` says why.
 - **`pu trigger assign` and `pu spawn --no-trigger` are gone**, and `pu trigger list` now lists a chat's triggers. Use `pu trigger preset list` for the files.
+- **Starting an agent never asks for a name**, on the Mac, iPad and Windows. Choose an agent, type a prompt or leave it empty, and press Enter. New worktrees still ask for theirs.
+
+### Removed
+
+- The **Name agents automatically** setting. The app deletes its saved value at the next start.
+
+### Fixed
+
+- On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
+- **Restarting the daemon always starts it again.** If it was starting another program at that moment, it could stop and not come back.
 
 ## [0.18.6] — 2026-12-23
 

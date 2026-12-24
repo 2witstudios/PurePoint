@@ -84,6 +84,9 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     private var isStartingRename = false
     private var editingOriginalName: String?
     private var editingWorkspaceId: String?
+    /// The rebuild an inline rename held back, run once the rename ends: an agent's automatic
+    /// name can arrive while its row is being edited.
+    private var deferredRebuild: (() -> Void)?
 
     init(expansionStore: SidebarExpansionStore) {
         self.expansionStore = expansionStore
@@ -157,8 +160,16 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         showsHeadings: Bool = false
     ) {
         // Reloading mid-rename discards the cell holding the field editor, leaving it dead.
-        // `lastRenderState` is untouched, so the next update after the edit rebuilds.
-        guard editingTextField == nil else { return }
+        // The input is kept and applied once the rename ends.
+        guard editingTextField == nil else {
+            deferredRebuild = { [weak self] in
+                self?.rebuildNodes(
+                    projects: projects, machines: machines, localName: localName, localHome: localHome,
+                    order: order, localHealth: localHealth, showsHeadings: showsHeadings)
+            }
+            return
+        }
+        deferredRebuild = nil
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject,
@@ -566,6 +577,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         editingTextField = nil
         editingOriginalName = nil
         editingWorkspaceId = nil
+        // Next turn: this one is still taking the field editor down, and a rebuild may reload.
+        DispatchQueue.main.async { [weak self] in self?.deferredRebuild?() }
     }
 }
 

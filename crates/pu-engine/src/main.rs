@@ -141,7 +141,7 @@ async fn daemon_run() {
     // One daemon per socket, in every mode. Binding unlinks the socket file, so
     // a second daemon (a racing app launch, or the CLI auto-starting one) would
     // steal the path and strand every agent the first one is running.
-    let _daemon_lock = match daemon_lifecycle::try_acquire_daemon_lock(&socket) {
+    let daemon_lock = match daemon_lifecycle::try_acquire_daemon_lock(&socket) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             eprintln!(
@@ -269,6 +269,7 @@ async fn daemon_run() {
     // leaves it alone.
     if let Some(dir) = global_dir.filter(|dir| socket.parent() == Some(dir.as_path())) {
         server.engine().start_point_guard_removal(dir.clone());
+        server.engine().start_point_guard_renaming(&dir);
         server.engine().start_ssh_removal(dir);
         #[cfg(target_os = "linux")]
         pu_engine::service_unit::start_update();
@@ -280,6 +281,7 @@ async fn daemon_run() {
     server.engine().start_browser_profile_adoption();
     // The first spawn should not wait on the login shell or agent probes.
     server.engine().start_probe_warmup();
+    server.engine().start_terminal_naming();
 
     // Delete agent build caches nothing is using any more
     server.engine().start_build_cache_sweeper();
@@ -364,6 +366,12 @@ async fn daemon_run() {
         .await;
 
     daemon_lifecycle::cleanup_files(&pid_path, &socket);
+    // Explicitly, in this order: a restart keeps this process, and a child
+    // between fork and exec would still hold both for a daemon that exits.
+    if let Some(state) = engine.engine_state() {
+        state.release();
+    }
+    drop(daemon_lock);
 
     tracing::info!("pu-engine stopped");
 

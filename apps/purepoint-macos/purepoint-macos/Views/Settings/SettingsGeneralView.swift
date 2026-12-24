@@ -33,15 +33,6 @@ struct SettingsGeneralView: View {
                 Toggle("Restore projects on launch", isOn: $settings.restoreProjectsOnLaunch)
                     .padding(.vertical, 8)
 
-                Divider()
-
-                Toggle("Name agents automatically", isOn: $settings.usePointGuardNames)
-                    .padding(.vertical, 8)
-
-                Text("Turn off to name each agent or terminal before launching it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
                 // A login item is a Mac concept; the iPad hides the row (REQ-IPAD-040).
                 #if os(macOS)
                 Divider()

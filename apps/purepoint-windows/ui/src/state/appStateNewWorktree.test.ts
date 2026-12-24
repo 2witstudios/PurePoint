@@ -286,7 +286,7 @@ describe("The palette's Location (MESH-FOUNDATION)", () => {
     startAt(
       app,
       project,
-      { kind: 'spawnBuiltIn', variant: { ...variant, kind: 'agent' }, prompt: 'hi', name: null },
+      { kind: 'spawnBuiltIn', variant: { ...variant, kind: 'agent' }, prompt: 'hi' },
       's1',
     );
     await settle();

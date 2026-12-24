@@ -454,7 +454,7 @@ async fn given_a_stop_or_a_crash_should_leave_no_virtual_socket_behind() {
     let sockets = serve_sockets(&b);
     until_served("A's socket on B", &to_a, true).await;
     drop(sockets);
-    assert!(gone(&to_a).await, "a clean stop removes it");
+    until_served("A's socket after a clean stop", &to_a, false).await;
 
     // A crash: the socket A had, and one for a computer that has since
     // left, are still on disk at the next start.

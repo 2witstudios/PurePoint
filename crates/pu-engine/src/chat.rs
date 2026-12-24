@@ -795,6 +795,8 @@ pub struct ChatSession {
     /// Since when a loop of its is stuck, and why: it asks for the person like
     /// a question does.
     pub(crate) stuck: StdMutex<Option<(i64, String)>>,
+    /// Where a chat nobody named reports what it could be called.
+    pub(crate) name_hints: std::sync::OnceLock<mpsc::UnboundedSender<crate::naming::Hint>>,
     pub(crate) signal_launch_id: String,
     /// Makes each host process a durable run (C12, C14), when the daemon
     /// keeps state. Set once by the engine when it opens the chat.
@@ -1053,9 +1055,27 @@ impl ChatSession {
             trigger_send: Mutex::default(),
             stop_unsaved: AtomicBool::default(),
             stuck: StdMutex::default(),
+            name_hints: std::sync::OnceLock::new(),
             signal_launch_id: pu_core::id::session_id(),
             runs: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Say what this chat could be called. Nothing listens once its name is
+    /// final.
+    pub(crate) fn hint_name(&self, hint: crate::naming::Hint) {
+        if let Some(hints) = self.name_hints.get() {
+            let _ = hints.send(hint);
+        }
+    }
+
+    /// Its agent has a new name: tell the clients, then the agent's own note,
+    /// whose fsync must not delay them.
+    pub(crate) async fn renamed(&self) {
+        (self.on_change)();
+        if let Some(context) = &self.launch.workspace_context {
+            context.refresh().await;
+        }
     }
 
     /// The protocol family, for status evidence.
@@ -1293,7 +1313,9 @@ impl ChatSession {
         let mut entry = QueuedEntry::new(Work::Message(message));
         entry.prepared = Some(prepared);
         let ids = entry.ids.clone();
+        let text = entry.text().to_owned();
         self.enqueue(&mut inner, entry).await?;
+        self.hint_name(crate::naming::Hint::Message(text));
         Ok(ids)
     }
 
@@ -1493,6 +1515,7 @@ impl ChatSession {
         inner
             .fingerprints
             .insert(request_id.to_owned(), fingerprint);
+        let text = entry.text().to_owned();
         inner.queue.push_back(entry);
         self.run(
             &mut inner,
@@ -1516,6 +1539,9 @@ impl ChatSession {
             self.persist_delivery(&mut inner).await?;
         }
         let delivery = inner.conversation.snapshot().deliveries[request_id].clone();
+        if delivery.state != DeliveryState::Failed {
+            self.hint_name(crate::naming::Hint::Message(text));
+        }
         if !delivery.pending() || delivery.steer_outcome.is_some() {
             self.persist_delivery(&mut inner).await?;
         }
@@ -3474,6 +3500,7 @@ impl ChatSession {
                 allow_safety_checks: self.launch.allow_safety_checks,
                 auth_method: None,
                 approval_extension,
+                ephemeral: false,
             },
         );
         let mut args = self.launch.args.clone();
@@ -4109,6 +4136,11 @@ impl ChatSession {
                             self.write_recovery(inner);
                         }
                     }
+                    if let Event::SessionInfo { session } = &event
+                        && let Some(title) = &session.title
+                    {
+                        self.hint_name(crate::naming::Hint::Title(title.clone()));
+                    }
                     ended |= matches!(event, Event::TurnEnded { .. });
                     for delivery in Self::correlate_delivery(inner, &event) {
                         effects.push_front(delivery);
@@ -4619,7 +4651,7 @@ impl ChatSession {
 }
 
 /// Give an agent that supports deleting empty sessions a chance to commit it.
-async fn wait_for_delete(
+pub(crate) async fn wait_for_delete(
     stdout: &mut BufReader<AgentStdout>,
     line: &mut IncomingLine,
     id: serde_json::Value,
@@ -4660,15 +4692,15 @@ async fn write_stdin(mut stdin: AgentStdin, mut frames: mpsc::UnboundedReceiver<
 }
 
 #[derive(Default)]
-struct IncomingLine {
-    bytes: Vec<u8>,
+pub(crate) struct IncomingLine {
+    pub(crate) bytes: Vec<u8>,
     oversized: bool,
     complete: bool,
 }
 
 /// Read one line without its newline, dropping lines past the cap. Retain
 /// framing state when the supervisor selects a different ready branch.
-async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
+pub(crate) async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
     line: &mut IncomingLine,
 ) -> bool {
@@ -6677,6 +6709,25 @@ done
             Arc::new(|| {}),
             None,
         )
+    }
+
+    #[tokio::test]
+    async fn given_a_session_list_nobody_waits_for_any_more_should_let_the_chat_send_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // Slow to start, as a cold agent is
+        let launch = fake_launch(dir.path(), &format!("sleep 1\n{GOOSE}"));
+        let chat = stored_chat(dir.path(), &launch, None);
+
+        let listed =
+            tokio::time::timeout(Duration::from_millis(100), chat.list_native_sessions()).await;
+        assert!(listed.is_err(), "{listed:?}");
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while let Err(error) = chat.send("hello").await {
+            assert!(Instant::now() < deadline, "still refused: {error}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        chat.stop().await;
     }
 
     async fn snapshot_when(chat: &Arc<ChatSession>, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
