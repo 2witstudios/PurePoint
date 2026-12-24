@@ -775,7 +775,6 @@ mod real_daemon {
                 no_auto: false,
                 extra_args: vec![],
                 plan_mode: false,
-                no_trigger: true,
                 trigger: None,
                 placement: None,
                 fetch_base: false,

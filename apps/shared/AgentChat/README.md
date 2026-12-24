@@ -5,9 +5,9 @@ file here is an explicit file reference in both Xcode projects:
 
 | Target | Project | App sources | Tests |
 |---|---|---|---|
-| `purepoint-macos` | `apps/purepoint-macos/purepoint-macos.xcodeproj` | all but the `*Tests.swift` files | `AgentChatTests.swift`, `AgentChatControlsTests.swift`, and `AgentChatTranscriptTests.swift` in `purepoint-macosTests` |
-| `purepoint-ipad` | same project | same | all three test files in `purepoint-ipadTests` |
-| `PurePoint` (iPhone) | `apps/purepoint-mobile/PurePoint.xcodeproj` | same, plus `purepoint-macos/Models/Conversation.swift` in place | all three test files in `PurePointTests` |
+| `purepoint-macos` | `apps/purepoint-macos/purepoint-macos.xcodeproj` | all but the `*Tests.swift` files | `AgentChatTests.swift`, `AgentChatControlsTests.swift`, `AgentChatTranscriptTests.swift` and `AgentChatTriggersTests.swift` in `purepoint-macosTests` |
+| `purepoint-ipad` | same project | same | all four test files in `purepoint-ipadTests` |
+| `PurePoint` (iPhone) | `apps/purepoint-mobile/PurePoint.xcodeproj` | same, plus `purepoint-macos/Models/Conversation.swift` in place | all four test files in `PurePointTests` |
 
 A new file must be added to all three targets (and the iPhone project's file list), or one of
 the builds fails in CI.
@@ -48,6 +48,13 @@ the builds fails in CI.
   the share of the window in use, with a red mark at `usage.compact_at` when the agent reports
   it, never estimated. While the agent compacts, `AgentChatCompactionRow` replaces the typing
   dots; the divider shows `CompactionStats` (`AgentChatCompactionText`).
+- Triggers: `TriggerTypes.swift` is the daemon's wire shapes and `AgentChatTriggersModel.swift` the
+  words and the Add and Edit rules; the status words are checked against
+  `crates/pu-core/tests/fixtures/triggers/rows.json`, which every app reads. `AgentChatTriggers.swift`
+  is one chat's store: status brings the counts, and the list is read while the panel
+  (`AgentChatTriggersViews.swift`) is open. `CommitChecksModel.swift` is a project's commit checks.
+  Settings › Agents › Triggers uses the same fields and rows. Pull request events are behind
+  `TriggerCatalog.hasPullRequestEvents`.
 - `AgentChatSessionViews.swift` (CLI parity, round 1, `docs/design/mockups/cli-parity/cp02`):
   the header's ⋯ menu (Sessions…, Fork this chat, Rename…, Stats, Saved permissions; Review…
   waits for the round-2 picker), the background shells chip, and the Usage popover's Limits,

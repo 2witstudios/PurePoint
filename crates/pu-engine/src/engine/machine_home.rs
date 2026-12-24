@@ -175,7 +175,6 @@ impl Engine {
             worktree: None,
             base: None,
             trigger: None,
-            no_trigger,
             ..
         } = &mut launch
         else {
@@ -202,7 +201,6 @@ impl Engine {
         };
         *project_root = home.scope.clone();
         *root = true;
-        *no_trigger = true;
 
         let fingerprint = match serde_json::to_vec(&launch) {
             Ok(bytes) => base64::engine::general_purpose::STANDARD.encode(Sha256::digest(bytes)),

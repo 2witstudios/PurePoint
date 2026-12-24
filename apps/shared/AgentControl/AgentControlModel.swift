@@ -679,6 +679,7 @@ import UserNotifications
         if let granted = found.grants { apply(granted, on: found.id) }
         let shown = machines.first { $0.id == found.id }
         machines = Self.sorted(machines.filter { $0.id != found.id } + [merge(found, over: shown, in: round)])
+        if selected?.machine == found.id, let agent { conversation?.triggers?.show(agent.triggers) }
         if round.waiting == nil { storeInventoryCache() }
         resume(on: found, in: round)
         settle(round)

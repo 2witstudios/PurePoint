@@ -2,6 +2,7 @@
 import type { AgentMode } from './AgentMode';
 import type { AgentQueryState } from './AgentQueryState';
 import type { SignalSnapshot } from './SignalSnapshot';
+import type { TriggerSummary } from './TriggerSummary';
 
 export type AgentInventoryEntry = {
   /**
@@ -22,4 +23,8 @@ export type AgentInventoryEntry = {
   idle_seconds: number | null;
   started_at: string;
   mode?: AgentMode;
+  /**
+   * Its triggers in short, present for every chat.
+   */
+  triggers?: TriggerSummary | null;
 };

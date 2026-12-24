@@ -7,7 +7,7 @@ if (process.argv.includes('--version')) {
 
 const input = createInterface({ input: process.stdin });
 const threadId = 'fixture-thread';
-const turnId = 'fixture-turn';
+let turns = 0;
 const send = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
 input.on('line', (line) => {
   const { id, method } = JSON.parse(line);
@@ -20,7 +20,9 @@ input.on('line', (line) => {
     case 'account/read':
       send({ id, result: { account: { type: 'apiKey' } } });
       break;
-    case 'turn/start':
+    case 'turn/start': {
+      turns += 1;
+      const turnId = `fixture-turn-${turns}`;
       send({ id, result: { turn: { id: turnId, status: 'inProgress' } } });
       send({ method: 'turn/started', params: { threadId, turn: { id: turnId } } });
       send({
@@ -28,7 +30,11 @@ input.on('line', (line) => {
         params: {
           threadId,
           turnId,
-          item: { id: 'fixture-reply', type: 'agentMessage', text: 'Saved chat fixture reply' },
+          item: {
+            id: `fixture-reply-${turns}`,
+            type: 'agentMessage',
+            text: 'Saved chat fixture reply',
+          },
         },
       });
       send({
@@ -36,6 +42,7 @@ input.on('line', (line) => {
         params: { threadId, turn: { id: turnId, status: 'completed' } },
       });
       break;
+    }
     default:
       send({ id, result: { data: [] } });
   }

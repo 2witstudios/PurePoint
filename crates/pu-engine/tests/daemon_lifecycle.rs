@@ -312,12 +312,150 @@ done
 }
 
 #[cfg(unix)]
-async fn wait_for(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+async fn wait_for(condition: impl FnMut() -> bool) {
+    wait_up_to(Duration::from_secs(10), condition).await;
+}
+
+#[cfg(unix)]
+async fn wait_up_to(limit: Duration, mut condition: impl FnMut() -> bool) {
+    tokio::time::timeout(limit, async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("agent reached expected state");
+}
+
+/// How a daemon ends, for [`check_after`].
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum End {
+    Shutdown,
+    Restart,
+    ParentGone,
+    Crash,
+}
+
+/// Run the real daemon with a chat whose check is running, end the daemon,
+/// and require everything the check started to end too.
+#[cfg(unix)]
+async fn check_after(end: End) {
+    use pu_engine::engine_state::ProcessIdentity;
+
+    let home = TempDir::new().unwrap();
+    let socket = home.path().join(".pu").join("daemon.sock");
+    let project = home.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let root = project.display().to_string();
+    let mut parent = sleeper();
+    let mut command = engine(home.path(), &socket);
+    if end == End::ParentGone {
+        command.args(["--managed", "--parent-pid", &parent.id().to_string()]);
+    }
+    let mut daemon = command.spawn().unwrap();
+    wait_healthy(&socket, &mut daemon).await;
+    let ask = async |request: serde_json::Value| {
+        let request = serde_json::from_value(request).unwrap();
+        send(&socket, &request).await.unwrap()
+    };
+    ask(serde_json::json!({"type": "init", "project_root": root})).await;
+    std::fs::write(
+        project.join(".pu/config.yaml"),
+        "agents:\n  fake:\n    name: fake\n    command: cat\n    driver: acp\n    mode: chat\n",
+    )
+    .unwrap();
+    let spawned = ask(serde_json::json!({
+        "type": "spawn", "project_root": root, "agent": "fake", "prompt": "", "root": true,
+    }))
+    .await;
+    let Response::SpawnResult { agent_id, .. } = spawned else {
+        panic!("{spawned:?}");
+    };
+    let added = ask(serde_json::json!({
+        "type": "agent_trigger_add", "project_root": root, "agent_id": agent_id,
+        "triggers": [{"event": "turn_finished", "repeat": "until_passes", "action": {
+            "kind": "run",
+            "command": "sleep 90 & echo $! >> ids; echo $$ >> ids; echo run >> runs; wait",
+        }}],
+    }))
+    .await;
+    assert!(matches!(added, Response::AgentTriggers(_)), "{added:?}");
+    wait_for(|| project.join("runs").exists()).await;
+    let ids = std::fs::read_to_string(project.join("ids")).unwrap();
+    let started: Vec<_> = ids
+        .lines()
+        .filter_map(|id| ProcessIdentity::capture(id.parse().unwrap()))
+        .collect();
+    assert_eq!(started.len(), 2, "{ids}");
+    if end == End::Crash {
+        // The guardian reads what the daemon owns every 500 ms.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+    }
+
+    match end {
+        End::Shutdown => drop(send(&socket, &Request::Shutdown).await),
+        End::Restart => drop(send(&socket, &Request::DaemonRestart).await),
+        End::ParentGone => {
+            parent.kill().unwrap();
+            parent.wait().unwrap();
+        }
+        End::Crash => daemon.start_kill().unwrap(),
+    }
+    // A restarted daemon keeps its process.
+    if end != End::Restart {
+        let ended = tokio::time::timeout(Duration::from_secs(15), daemon.wait()).await;
+        ended.expect("the daemon ends").unwrap();
+    }
+    let alive = || started.iter().any(ProcessIdentity::is_alive);
+    let until = Instant::now() + Duration::from_secs(10);
+    while alive() && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let left = alive();
+    if left {
+        for id in &started {
+            unsafe { libc::kill(-(id.pid() as i32), libc::SIGKILL) };
+            unsafe { libc::kill(id.pid() as i32, libc::SIGKILL) };
+        }
+    }
+    let _ = parent.kill();
+    let _ = parent.wait();
+    assert!(!left, "the check outlived the daemon: {end:?}");
+    if end == End::Restart {
+        // The new daemon runs it again, and its own stop ends that one.
+        // A loaded Mac has taken over 20 s to start it; this is not about speed.
+        wait_up_to(Duration::from_secs(60), || {
+            std::fs::read_to_string(project.join("runs"))
+                .is_ok_and(|runs| runs.lines().count() == 2)
+        })
+        .await;
+        send(&socket, &Request::Shutdown).await.unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(15), daemon.wait()).await;
+        ended.expect("the daemon ends").unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_shutdown_should_end_a_running_check() {
+    check_after(End::Shutdown).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_restart_should_end_a_running_check_and_run_it_once_more() {
+    check_after(End::Restart).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_the_app_is_gone_should_end_a_running_check() {
+    check_after(End::ParentGone).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_crash_should_have_the_guardian_end_a_running_check() {
+    check_after(End::Crash).await;
 }

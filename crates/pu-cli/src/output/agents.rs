@@ -3,7 +3,7 @@ use pu_core::protocol::AgentStatusReport;
 use pu_core::signals::{SignalActivity, SignalSnapshot};
 use pu_core::types::{AgentMode, AgentStatus, WorktreeEntry, WorktreeStatus};
 
-use super::formatters::{status_colored, status_colored_with_suspended, trigger_progress};
+use super::formatters::{status_colored, status_colored_with_suspended, trigger_label};
 
 fn activity_label(
     mode: AgentMode,
@@ -58,7 +58,7 @@ pub(crate) fn print_status_report(worktrees: &[WorktreeEntry], agents: &[AgentSt
                 a.name,
                 status_colored_with_suspended(a.status, a.exit_code, a.suspended),
                 activity_label(a.mode, a.suspended, a.signal.as_deref()),
-                trigger_progress(a)
+                trigger_label(a.triggers.as_ref())
             );
         }
     }
@@ -84,11 +84,12 @@ pub(crate) fn print_status_report(worktrees: &[WorktreeEntry], agents: &[AgentSt
             );
             for a in wt.agents.values() {
                 println!(
-                    "  {:<14} {:<16} {}{}",
+                    "  {:<14} {:<16} {}{}{}",
                     a.id.dimmed(),
                     a.name,
                     status_colored_with_suspended(a.status, a.exit_code, a.suspended),
                     activity_label(a.mode, a.suspended, a.signal.as_ref()),
+                    trigger_label(a.trigger_summary.as_ref()),
                 );
             }
         }
@@ -102,7 +103,7 @@ pub(crate) fn print_agent_status(a: &AgentStatusReport) {
         a.name.bold(),
         status_colored_with_suspended(a.status, a.exit_code, a.suspended),
         activity_label(a.mode, a.suspended, a.signal.as_deref()),
-        trigger_progress(a)
+        trigger_label(a.triggers.as_ref())
     );
     if let Some(pid) = a.pid {
         println!("  PID:    {pid}");
@@ -115,16 +116,6 @@ pub(crate) fn print_agent_status(a: &AgentStatusReport) {
     }
     if let Some(ref wt) = a.worktree_id {
         println!("  Worktree: {wt}");
-    }
-    if let (Some(state), Some(idx), Some(total)) =
-        (a.trigger_state, a.trigger_seq_index, a.trigger_total)
-    {
-        let label = if a.trigger_unsupported {
-            "Unsupported".into()
-        } else {
-            format!("{state:?}")
-        };
-        println!("  Trigger: {idx}/{total} ({label})");
     }
 }
 
@@ -153,15 +144,6 @@ pub(crate) fn print_resume_result(agent_id: &str, status: AgentStatus) {
 
 pub(crate) fn print_rename_result(agent_id: &str, name: &str) {
     println!("Renamed agent {} to {}", agent_id.bold(), name.green());
-}
-
-pub(crate) fn print_assign_trigger_result(agent_id: &str, trigger_name: &str, sequence_len: u32) {
-    println!(
-        "Assigned trigger {} to agent {} ({} steps)",
-        trigger_name.green(),
-        agent_id.bold(),
-        sequence_len
-    );
 }
 
 pub(crate) fn print_logs_result(agent_id: &str, data: &str) {

@@ -35,7 +35,17 @@ final class AgentConversation {
     }
     @ObservationIgnored private var pendingSubmissions: [String: Submission] = [:]
     /// Where the agent works, for the composer's files, saved prompts and uploads.
-    @ObservationIgnored var workspace: AgentChatWorkspace?
+    @ObservationIgnored var workspace: AgentChatWorkspace? {
+        didSet {
+            guard workspace?.client.socketPath != oldValue?.client.socketPath
+                    || workspace?.projectRoot != oldValue?.projectRoot else { return }
+            triggers = workspace.map { place in
+                AgentChatTriggers(
+                    source: TriggerService(projectRoot: place.projectRoot, send: place.client.send).source(agentId: agentId))
+            }
+        }
+    }
+    private(set) var triggers: AgentChatTriggers?
 
     /// Newest items asked for; older ones are counted in `omittedItems`.
     static let itemLimit = 400

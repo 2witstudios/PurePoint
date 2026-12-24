@@ -46,7 +46,7 @@ export function senderLabel(
     case 'cli':
       return 'CLI';
     case 'trigger':
-      return 'Trigger';
+      return sender.name === undefined ? 'Trigger' : `Sent by trigger: ${sender.name}`;
     default:
       return undefined;
   }

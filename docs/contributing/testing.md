@@ -65,7 +65,7 @@ crates/pu-core/src/
   manifest.rs       # file I/O with tempdir
   config.rs         # YAML parsing, default generation
   template.rs       # parse, render, variable extraction
-  trigger_def.rs    # YAML parsing, event/action variants
+  trigger_preset.rs # preset files, invalid ones listed with the reason
   validation.rs     # name validation, path traversal protection
   id.rs             # ID generation format
 
@@ -165,7 +165,7 @@ Hand-written — no mocking libraries.
 
 **Rust**: Helper functions that build test data:
 ```rust
-fn make_gate_trigger(cmd: &str, inject: Option<&str>) -> TriggerAction { ... }
+fn check(command: &str, repeat: &str) -> Value { ... }
 ```
 
 **Swift**: Protocol-conforming mock structs:

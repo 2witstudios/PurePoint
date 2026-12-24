@@ -69,6 +69,18 @@ setup: bun install
 
 If it fails, or takes more than 10 minutes, the worktree is removed and you see the end of its output. It never runs in your own checkout. Like a package's install script, it runs with your permissions, so read the `config.yaml` of a project you don't trust before you spawn in it.
 
+## Checks before a commit or push
+
+`commitChecks` lists commands that must pass before Git commits or pushes:
+
+```yaml
+commitChecks:
+  beforeCommit: ["cargo fmt --check"]
+  beforePush: [{ run: "cargo clippy", timeout: 10m }]
+```
+
+They stay off on each machine until someone turns them on there. See [Commit checks](workflows/commit-checks.md).
+
 ## Customizing launch args
 
 `launchArgs` is one free-form string appended to the agent's command. It is

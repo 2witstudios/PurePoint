@@ -139,13 +139,7 @@ impl Engine {
             prompt: agent.prompt.clone(),
             command: agent.command.clone(),
             suspended: agent.suspended,
-            trigger_seq_index: agent.trigger_seq_index,
-            trigger_state: agent.trigger_state,
-            trigger_unsupported: matches!(
-                agent.trigger_checkpoint,
-                Some(pu_core::types::TriggerCheckpoint::Unsupported)
-            ),
-            trigger_total: agent.trigger_total,
+            triggers: agent.summarize_triggers(),
             placement: agent.placement.clone(),
             run: self.run_state(&agent.id),
         }

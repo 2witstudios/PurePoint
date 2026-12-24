@@ -1311,3 +1311,29 @@
     border-bottom: 1px solid var(--column-divider);
   }
 }
+
+/* Commit checks */
+.settings-commit-project {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-commit-project > h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-commit-check .settings-toggle > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--pp-font-mono);
+  font-size: 12px;
+}
+
+.settings-commit-check .settings-error {
+  margin: 0;
+  font-size: 11px;
+}
