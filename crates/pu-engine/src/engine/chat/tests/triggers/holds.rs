@@ -31,6 +31,19 @@ impl Chat {
         triggers(self.ask(remove).await);
     }
 
+    /// Turn a trigger off, remove it, or make it `other`.
+    async fn let_go(&self, id: &str, how: &str, other: &Value) {
+        match how {
+            "off" => self.set(id, TriggerSwitch::Off).await,
+            "removed" => self.remove(id).await,
+            _ => {
+                let update = json!({"type": "agent_trigger_update", "trigger_id": id,
+                                    "trigger": other});
+                triggers(self.ask(update).await);
+            }
+        }
+    }
+
     async fn holds(&self, id: &str) -> bool {
         self.trigger(id).await.paused.is_some_and(|p| p.holds)
     }
@@ -98,18 +111,41 @@ async fn given_a_held_message_should_send_it_once_the_check_is_resumed_and_passe
     chat.heard(&[FAILED, "one", FAILED, "push"]).await;
 }
 
+/// Letting go of a failing check must not send the "push" below it there and
+/// then: that waits for the next finished turn.
 #[tokio::test]
-async fn given_the_check_that_holds_switched_off_or_removed_should_let_the_message_go() {
-    for removed in [false, true] {
+async fn given_the_check_that_holds_let_go_should_run_the_ones_below_after_the_next_turn() {
+    let once = check("true", "once");
+    for how in ["off", "removed", "changed"] {
         let (chat, ids) = Chat::at_its_limit().await;
         chat.say("one").await;
         assert_eq!(chat.all().await, [FAILED, "one"]);
-        if removed {
-            chat.remove(&ids[0]).await;
-        } else {
-            chat.set(&ids[0], TriggerSwitch::Off).await;
-        }
-        chat.heard(&[FAILED, "one", "push"]).await;
+        chat.let_go(&ids[0], how, &once).await;
+        assert_eq!(chat.all().await, [FAILED, "one"], "{how}");
+        chat.say("two").await;
+        chat.heard(&[FAILED, "one", "two", "push"]).await;
+    }
+}
+
+#[tokio::test]
+async fn given_a_check_still_trying_let_go_should_not_send_what_is_below_either() {
+    let hold = check("echo HOLD; test -f fixed", "until_passes");
+    for how in ["off", "removed", "changed"] {
+        let chat = Chat::new().await;
+        chat.say("HOLD").await;
+        chat.running().await;
+        let ids = chat
+            .add(json!([hold.clone(), send("push", "once")]))
+            .await;
+        chat.touch("release");
+        chat.reaches(&ids[0], |t| t.round == 1).await;
+        chat.acknowledged().await;
+        chat.let_go(&ids[0], how, &check("true", "once")).await;
+        chat.touch("release");
+        assert_eq!(chat.all().await.len(), 2, "{how}");
+        chat.say("two").await;
+        let pushed = |s: &Snapshot| !s.is_running() && first_lines(s).last() == Some(&"push");
+        chat.until("the push", pushed).await;
     }
 }
 
@@ -124,7 +160,8 @@ async fn given_a_loop_whose_turn_failed_should_hold_the_ones_below_after_the_nex
     assert_eq!(chat.all().await, ["BOOM", "mine"]);
     assert!(chat.holds(&ids[0]).await);
     chat.set(&ids[0], TriggerSwitch::Off).await;
-    chat.heard(&["BOOM", "mine", "after"]).await;
+    chat.say("again").await;
+    chat.heard(&["BOOM", "mine", "again", "after"]).await;
 }
 
 #[tokio::test]
