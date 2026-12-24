@@ -9,6 +9,7 @@ import { agentRow } from '../fixtures/sidebar.ts';
 const fixture = DaemonFixture.existing();
 const chat = () => $('[data-testid="agent-chat"]');
 const chip = () => chat().$('.agent-chat-triggers-chip');
+const sidebarToggle = () => $('button[aria-label$="Workspace Sidebar"]');
 const offer = () => chat().$('[aria-label="PR #702 opened"]');
 
 async function triggerList(agentId: string): Promise<string> {
@@ -21,6 +22,11 @@ async function openChat(name: string): Promise<string> {
   await agentRow(agentId).waitForExist();
   await agentRow(agentId).click();
   await expect(chat()).toBeDisplayed();
+  // Beside the files sidebar the pane is too narrow for the chip, which is then in ⋯.
+  if ((await sidebarToggle().getAttribute('aria-label'))?.startsWith('Hide')) {
+    await sidebarToggle().click();
+  }
+  await expect(chip()).toBeDisplayed();
   await fixture.pu(['send', agentId, 'Start']);
   // The daemon looks every 15 s.
   await offer().waitForDisplayed({ timeout: 60_000 });
@@ -34,8 +40,6 @@ describe('A pull request’s offer', () => {
       url: 'https://github.com/e2e/project/pull/702',
       title: 'Fix tabs',
     });
-    // The chip is in the header, not its menu, once the chat has room.
-    await $('button[aria-label="Hide Workspace Sidebar"]').click();
   });
 
   it('adds nothing when dismissed', async () => {
