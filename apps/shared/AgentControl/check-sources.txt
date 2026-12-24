@@ -6,6 +6,7 @@ purepoint-macos/purepoint-macos/Services/DaemonConnection.swift
 purepoint-macos/purepoint-macos/Services/DaemonProtocol.swift
 purepoint-macos/purepoint-macos/Services/DaemonProtocol+Browser.swift
 purepoint-macos/purepoint-macos/Services/DaemonProtocol+Workspace.swift
+purepoint-macos/purepoint-macos/Services/DaemonProtocol+Triggers.swift
 purepoint-macos/purepoint-macos/Services/DaemonConversationSubscription.swift
 purepoint-macos/purepoint-macos/Services/DeviceMux.swift
 purepoint-macos/purepoint-macos/Services/ConversationEventCoalescer.swift
@@ -21,6 +22,9 @@ shared/Browser/BrowserInput.swift
 shared/AgentChat/AgentConversationControls.swift
 shared/AgentChat/KnownAgent.swift
 shared/AgentChat/AgentChatReviewModel.swift
+shared/AgentChat/TriggerTypes.swift
+shared/AgentChat/AgentChatTriggers.swift
+shared/AgentChat/CommitChecksModel.swift
 purepoint-macos/purepoint-macos/Models/UpstreamStatus.swift
 purepoint-macos/purepoint-macos/Models/AgentStatus.swift
 shared/AgentControl/AgentControlDomain.swift

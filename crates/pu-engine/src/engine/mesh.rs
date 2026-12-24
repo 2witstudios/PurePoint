@@ -2319,7 +2319,14 @@ fn addressed_agent(request: &Request) -> Option<&str> {
         }
         | Request::Resume { agent_id, .. }
         | Request::Rename { agent_id, .. }
-        | Request::AssignTrigger { agent_id, .. }
+        | Request::AgentTriggersGet { agent_id, .. }
+        | Request::AgentTriggerAdd { agent_id, .. }
+        | Request::AgentTriggerAddPreset { agent_id, .. }
+        | Request::AgentTriggerUpdate { agent_id, .. }
+        | Request::AgentTriggerSet { agent_id, .. }
+        | Request::AgentTriggerRemove { agent_id, .. }
+        | Request::AgentTriggerReport { agent_id, .. }
+        | Request::AgentPrOfferDismiss { agent_id, .. }
         | Request::Kill {
             target: KillTarget::Agent(agent_id),
             ..

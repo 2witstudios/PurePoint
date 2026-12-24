@@ -71,8 +71,14 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+
+- **A chat can act by itself when its turn finishes.** Add triggers to it from its header or with `pu trigger add`: send a message, or run a check and send its output back if it fails, once, every time, or in a loop until the check passes or the agent says it is done. A loop always has a limit, and pauses with a reason when it reaches it, when the agent is stuck, or when you press Stop. This replaces the Ralph Loop plugin. See [Triggers](docs/guide/workflows/triggers.md).
+
 ### Changed
 
+- **Trigger files are now presets**: lists of triggers to add to a chat with `pu trigger add --preset` or `pu spawn --trigger`. The daemon converts your old `agent_idle` files, and chats part way through one, when it starts. A file it can't convert stays where it is, and `pu trigger preset list` says why.
+- **`pu trigger assign` and `pu spawn --no-trigger` are gone**, and `pu trigger list` now lists a chat's triggers. Use `pu trigger preset list` for the files.
 - **Starting an agent never asks for a name**, on the Mac, iPad and Windows. Choose an agent, type a prompt or leave it empty, and press Enter. New worktrees still ask for theirs.
 
 ### Removed
@@ -83,6 +89,7 @@ relaunch. If recovery already ran, you're done.
 
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
 - A machine that joins a mesh with no hub and no discovery always keeps the address of the machine that invited it. It used to show as joined a moment before it kept that address, and a crash or failed write in that moment left it unable to reach any member.
+- **Restarting the daemon always starts it again.** If it was starting another program at that moment, it could stop and not come back.
 
 ## [0.18.6] — 2026-12-23
 

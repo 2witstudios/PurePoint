@@ -231,7 +231,7 @@ nonisolated struct ConversationSender: Decodable, Equatable, Sendable {
         case "managed_agent": return name ?? id
         case "unresolved_agent": return "Unresolved agent"
         case "cli": return "CLI"
-        case "trigger": return "Trigger"
+        case "trigger": return name.map { "Sent by trigger: \($0)" } ?? "Trigger"
         default: return nil
         }
     }

@@ -58,12 +58,9 @@ AgentEntry:
   suspended: bool (default false, inferred true when suspendedAt present)
   command: Option<String>  (terminal command, for terminal agents)
   planMode: bool (default false, read-only research mode)
-  triggerName: Option<String>  (bound trigger definition name)
-  triggerSeqIndex: Option<u32>  (current step in trigger sequence)
-  triggerState: Option<TriggerState> (Active, Gating, Completed, Failed)
-  triggerTotal: Option<u32>  (total steps in trigger sequence)
-  gateAttempts: Option<u32>  (number of gate evaluation attempts)
-  noTrigger: bool (default false, disable event triggers for this agent)
+  triggers: Vec<StoredTrigger>  (a chat's triggers, in the order they run)
+  triggerRevision: u64  (goes up with every change to them)
+  triggerTurn: Option<String>  (last turn they took into account)
 ```
 
 **ID generation (`pu-core/src/id.rs`):** nanoid with custom alphabet `[a-z0-9]` (36 chars), length 8:

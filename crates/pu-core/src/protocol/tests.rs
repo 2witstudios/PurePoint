@@ -353,7 +353,6 @@ fn given_spawn_request_with_all_fields_should_round_trip() {
         no_auto: false,
         extra_args: vec![],
         plan_mode: false,
-        no_trigger: false,
         trigger: None,
         placement: None,
         fetch_base: false,
@@ -411,7 +410,6 @@ fn given_spawn_request_with_no_auto_true_should_round_trip() {
         no_auto: true,
         extra_args: vec![],
         plan_mode: false,
-        no_trigger: false,
         trigger: None,
         placement: None,
         fetch_base: false,
@@ -453,7 +451,6 @@ fn given_spawn_request_with_extra_args_should_round_trip() {
         no_auto: false,
         extra_args: vec!["--model".into(), "opus".into()],
         plan_mode: false,
-        no_trigger: false,
         trigger: None,
         placement: None,
         fetch_base: false,
@@ -487,7 +484,6 @@ fn given_spawn_request_with_plan_mode_should_round_trip() {
         no_auto: false,
         extra_args: vec![],
         plan_mode: true,
-        no_trigger: false,
         trigger: None,
         placement: None,
         fetch_base: false,
@@ -859,7 +855,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 25);
+    assert_eq!(PROTOCOL_VERSION, 26);
 }
 
 #[test]
@@ -1221,52 +1217,46 @@ fn given_rename_result_should_round_trip() {
     }
 }
 
-// --- AssignTrigger round-trips ---
+// --- Chat triggers ---
 
 #[test]
-fn given_assign_trigger_request_should_round_trip() {
-    let req = Request::AssignTrigger {
-        project_root: "/test".into(),
-        agent_id: "ag-abc123".into(),
-        trigger_name: "review-bot".into(),
-    };
-    let json = serde_json::to_string(&req).unwrap();
-    let parsed: Request = serde_json::from_str(&json).unwrap();
-    match parsed {
-        Request::AssignTrigger {
-            project_root,
-            agent_id,
-            trigger_name,
-        } => {
-            assert_eq!(project_root, "/test");
-            assert_eq!(agent_id, "ag-abc123");
-            assert_eq!(trigger_name, "review-bot");
-        }
-        _ => panic!("expected AssignTrigger"),
-    }
-}
+fn given_trigger_requests_should_read_as_the_apps_write_them() {
+    use crate::types::{MessageDraft, TriggerAction, TriggerEvent, TriggerRepeat};
 
-#[test]
-fn given_assign_trigger_result_should_round_trip() {
-    let resp = Response::AssignTriggerResult {
-        agent_id: "ag-abc".into(),
-        trigger_name: "review-bot".into(),
-        sequence_len: 3,
+    let request: Request = serde_json::from_str(
+        r#"{"type":"agent_trigger_add","project_root":"/test","agent_id":"ag-1","triggers":[
+            {"event":"turn_finished","repeat":"until_passes","limit":5,"action":{"kind":"run",
+             "command":"cargo test","timeout_secs":900,"on_fail":{"prompt":"fix"}}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(request.project_root(), Some("/test"));
+    let Request::AgentTriggerAdd { triggers, .. } = request else {
+        panic!("expected AgentTriggerAdd");
     };
-    let json = serde_json::to_string(&resp).unwrap();
-    let parsed: Response = serde_json::from_str(&json).unwrap();
-    match parsed {
-        Response::AssignTriggerResult {
-            agent_id,
-            trigger_name,
-            sequence_len,
-        } => {
-            assert_eq!(agent_id, "ag-abc");
-            assert_eq!(trigger_name, "review-bot");
-            assert_eq!(sequence_len, 3);
+    assert_eq!(triggers[0].event, TriggerEvent::TurnFinished);
+    assert_eq!(triggers[0].repeat, TriggerRepeat::UntilPasses);
+    assert_eq!(triggers[0].command(), Some("cargo test"));
+    assert!(matches!(
+        &triggers[0].action,
+        TriggerAction::Run {
+            on_fail: Some(MessageDraft::Prompt { prompt, variables }),
+            ..
+        } if prompt == "fix" && variables.is_empty()
+    ));
+
+    let report: Request = serde_json::from_str(
+        r#"{"type":"agent_trigger_report","project_root":"","agent_id":"ag-1","report":"done"}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        report,
+        Request::AgentTriggerReport {
+            trigger_id: None,
+            report: TriggerReport::Done,
+            reason: None,
+            ..
         }
-        _ => panic!("expected AssignTriggerResult"),
-    }
+    ));
 }
 
 // --- DeleteWorktree round-trips ---

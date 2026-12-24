@@ -9,6 +9,7 @@ import type {
   AgentStatus,
   SignalSnapshot,
   SpawnPlacement,
+  TriggerSummary,
   WorktreeStatus,
 } from '../protocol';
 import {
@@ -35,6 +36,8 @@ export interface AgentModel {
    * no terminal to attach.
    */
   readonly isChat: boolean;
+  /** How many of its triggers are on and paused; null for a terminal. */
+  readonly triggers: TriggerSummary | null;
 }
 
 export interface WorktreeModel {
@@ -52,7 +55,7 @@ type Defaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 
 export type AgentModelInit = Defaulted<
   AgentModel,
-  'sessionId' | 'suspended' | 'command' | 'signal' | 'placement' | 'isChat'
+  'sessionId' | 'suspended' | 'command' | 'signal' | 'placement' | 'isChat' | 'triggers'
 >;
 
 export type WorktreeModelInit = Defaulted<WorktreeModel, 'baseBranch' | 'parentWorktreeId'>;
@@ -72,6 +75,7 @@ export function makeAgentModel(init: AgentModelInit): AgentModel {
     signal: init.signal ?? null,
     placement: init.placement ?? null,
     isChat: init.isChat ?? false,
+    triggers: init.triggers ?? null,
   };
 }
 
@@ -107,6 +111,7 @@ export function agentModelFromEntry(entry: AgentEntryInput): AgentModel {
     signal: entry.signal ?? null,
     placement: entry.placement ?? null,
     isChat: entry.mode === 'chat',
+    triggers: entry.triggerSummary ?? null,
   });
 }
 

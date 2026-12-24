@@ -1,67 +1,78 @@
+//! Runs chats' triggers. Each chat with triggers has one task, woken when its
+//! turn ends, a request is answered or its triggers change. While the chat is
+//! idle, the task takes one step at a time: settle the message it sent, note
+//! the turn that ended, then send the next message or run the next check.
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use pu_core::conversation::{Delivery, DeliveryState, Sender, SenderSource, UserMessage};
-use pu_core::manifest;
-use pu_core::signals::{
-    OutcomeKind, SignalActivity, SignalConfidence, SignalIdentity, SignalSnapshot,
+use pu_core::conversation::{
+    Delivery, DeliveryState, Sender, SenderSource, TurnStatus, UserMessage,
 };
-use pu_core::trigger_def::{TriggerDef, TriggerEvent, substitute_variables};
-use pu_core::types::{AgentEntry, AgentLocation, TriggerCheckpoint, TriggerState};
+use pu_core::error::PuError;
+use pu_core::manifest;
+use pu_core::types::{
+    AgentEntry, AgentLocation, PauseReason, StoredTrigger, TriggerAction, TriggerEvent,
+    TriggerOccurrence, TriggerOutcome, TriggerRepeat, TriggerSend,
+};
+use tokio::sync::mpsc::Receiver;
 
 use super::Engine;
-use crate::chat::{ChatError, ChatSession, SubmitMode};
+use super::trigger_state::{self as state, Next};
+use crate::chat::{ChatError, ChatSession, SubmitMode, TriggerView};
+use crate::gate::CheckRun;
 
-struct Candidate {
-    agent: AgentEntry,
-    cwd: PathBuf,
-    worktree_id: Option<String>,
-    name: String,
-    index: u32,
+/// How long a chat's check may run when it doesn't say.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// How soon a Stop that could not be saved is tried again.
+const STOP_RETRY: Duration = Duration::from_secs(1);
+
+/// The most of a failed check's output its message quotes.
+const QUOTED_OUTPUT: usize = 16 * 1024;
+
+/// Whether the task has more to do now, or waits to be woken.
+#[derive(PartialEq)]
+enum Step {
+    Again,
+    Wait,
 }
 
-struct IdleBasis {
-    identity: SignalIdentity,
-    completed_turn: Option<String>,
+/// Whether nothing a step depends on has changed since `seen` was read.
+fn is_same(agent: &AgentEntry, seen: &AgentEntry) -> bool {
+    agent.suspended == seen.suspended
+        && agent.triggers == seen.triggers
+        && agent.trigger_turn == seen.trigger_turn
 }
 
-enum Observation {
-    Idle(IdleBasis),
-    Waiting,
-    Unsupported,
-    Stopped,
+fn now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum InjectionProgress {
-    Pending,
-    Completed,
-    Failed,
-    Unsupported,
-}
-
-fn injection_progress(receipt: Option<&Delivery>) -> InjectionProgress {
-    match receipt {
-        Some(receipt) if receipt.native_inbox_accepted => InjectionProgress::Unsupported,
-        Some(receipt) if receipt.pending() => InjectionProgress::Pending,
-        Some(receipt) if receipt.state == DeliveryState::Completed => InjectionProgress::Completed,
-        _ => InjectionProgress::Failed,
+/// Whether a sent message's turn is over, and why its trigger must pause.
+/// `None` while the turn may still run.
+fn settled(receipt: Option<&Delivery>) -> Option<Option<(PauseReason, Option<String>)>> {
+    let Some(receipt) = receipt else {
+        return Some(Some((PauseReason::DeliveryUncertain, None)));
+    };
+    if receipt.pending() {
+        return None;
     }
-}
-
-fn is_authoritative_idle(signal: &SignalSnapshot, now: i64) -> bool {
-    signal.is_current(now)
-        && !signal.identity.native_session_id.is_empty()
-        && signal.activity == SignalActivity::Idle
-        && signal.pending_attention.is_empty()
-        && signal
-            .evidence
-            .as_ref()
-            .is_some_and(|evidence| evidence.confidence == SignalConfidence::Authoritative)
+    let error = receipt.error.clone();
+    Some(match receipt.state {
+        // The agent had it: the turn's own end says what it means for loops.
+        _ if receipt.acknowledged => None,
+        DeliveryState::Completed | DeliveryState::Interrupted => None,
+        DeliveryState::Failed => Some((PauseReason::TurnFailed, error)),
+        DeliveryState::Withdrawn => Some((PauseReason::Stopped, None)),
+        _ => Some((PauseReason::DeliveryUncertain, error)),
+    })
 }
 
 impl Engine {
+    /// Start running this chat's triggers, or look at them again.
     pub(super) fn watch_chat_triggers(&self, chat: &Arc<ChatSession>) {
         let Some(engine) = self.chat_trigger_engine.get().cloned() else {
             return;
@@ -81,10 +92,10 @@ impl Engine {
                     let (Some(engine), Some(chat)) = (engine.upgrade(), chat.upgrade()) else {
                         break;
                     };
-                    // Wake immediately to reconcile a checkpoint even if no provider is running.
-                    engine
-                        .evaluate_trigger(&chat.project_root, &chat.agent_id, Some(&chat))
-                        .await;
+                    let mut step = Step::Again;
+                    while step == Step::Again && !engine.chat_shutdown.load(Ordering::Acquire) {
+                        step = engine.trigger_step(&chat, &mut changed).await;
+                    }
                 }
                 if changed.recv().await.is_none() {
                     break;
@@ -93,618 +104,569 @@ impl Engine {
         });
     }
 
-    pub(super) async fn evaluate_idle_triggers(&self, project_root: &str) {
-        let Ok(manifest) = self.read_manifest_async(project_root).await else {
-            return;
-        };
-        for agent in manifest.all_agents() {
-            if agent.mode.is_terminal()
-                && matches!(
-                    agent.trigger_state,
-                    Some(TriggerState::Active | TriggerState::Gating)
-                )
-            {
-                self.evaluate_trigger(project_root, &agent.id, None).await;
-            }
-        }
-    }
-
-    async fn trigger_candidate(&self, project: &str, id: &str) -> Option<Candidate> {
-        let manifest = self.read_manifest_async(project).await.ok()?;
-        let (agent, worktree_id, cwd) = match manifest.find_agent(id)? {
-            AgentLocation::Root(agent) => (agent, None, PathBuf::from(project)),
-            AgentLocation::Worktree { agent, worktree } => (
-                agent,
-                Some(worktree.id.clone()),
-                PathBuf::from(&worktree.path),
-            ),
-        };
-        if agent.no_trigger
-            || agent.suspended
-            || !matches!(
-                agent.trigger_state,
-                Some(TriggerState::Active | TriggerState::Gating)
-            )
-        {
-            return None;
-        }
-        Some(Candidate {
-            agent: agent.clone(),
-            name: agent.trigger_name.clone()?,
-            index: agent.trigger_seq_index.unwrap_or(0),
-            cwd,
-            worktree_id,
-        })
-    }
-
-    async fn trigger_observation(
+    /// The one way in for everything triggers react to. An occurrence whose
+    /// key a trigger has already taken is ignored.
+    pub(super) async fn publish_trigger_event(
         &self,
-        project: &str,
-        candidate: &Candidate,
-        chat: Option<&Arc<ChatSession>>,
-    ) -> Observation {
-        let id = &candidate.agent.id;
-        let signal = if let Some(chat) = chat {
-            if !self
-                .live_chat(id)
-                .is_some_and(|current| Arc::ptr_eq(chat, &current))
-            {
-                return Observation::Stopped;
-            }
-            let Some(signal) = self.chat_signal(id, candidate.worktree_id.as_deref()) else {
-                return Observation::Waiting;
-            };
-            // Preserve the post-task boundary for chats opened before their first prompt.
-            if !signal
-                .outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.kind == OutcomeKind::Completed)
-            {
-                return Observation::Waiting;
-            }
-            signal
-        } else {
-            let sessions = self.sessions.lock().await;
-            let Some(handle) = sessions.get(id) else {
-                return Observation::Stopped;
-            };
-            if handle.exit_rx.borrow().is_some()
-                || handle.project_root.as_deref() != Some(project)
-                || handle.worktree_id != candidate.worktree_id
-                || candidate.agent.pid != Some(handle.pid)
-            {
-                return Observation::Stopped;
-            }
-            let Some(launch_id) = handle.signal_launch_id.as_deref() else {
-                return Observation::Unsupported;
-            };
-            let Some(signal) = self.signal_snapshot(id, candidate.worktree_id.as_deref()) else {
-                return Observation::Waiting;
-            };
-            if signal.identity.launch_id != launch_id {
-                return Observation::Waiting;
-            }
-            signal
+        project_root: &str,
+        agent_id: &str,
+        occurrence: TriggerOccurrence,
+    ) -> Result<(), PuError> {
+        let chat = self.live_chat(agent_id);
+        let _sending = match &chat {
+            Some(chat) => Some(chat.trigger_send.lock().await),
+            None => None,
         };
-        if signal.identity.agent_id == *id
-            && signal.identity.worktree_id == candidate.worktree_id
-            && is_authoritative_idle(&signal, chrono::Utc::now().timestamp_millis())
-        {
-            Observation::Idle(IdleBasis {
-                identity: signal.identity,
-                completed_turn: signal.outcome.and_then(|outcome| outcome.turn_id),
+        self.change_triggers(project_root, agent_id, move |agent| {
+            state::occurred(agent, &occurrence);
+        })
+        .await?;
+        if let Some(chat) = &chat {
+            self.watch_chat_triggers(chat);
+        }
+        Ok(())
+    }
+
+    /// The person pressed Stop. True when that stopped a loop or a check.
+    pub(super) async fn stop_chat_triggers(&self, chat: &Arc<ChatSession>) -> bool {
+        let _sending = chat.trigger_send.lock().await;
+        let has_triggers = match self.read_manifest_async(&chat.project_root).await {
+            Ok(manifest) => match manifest.find_agent(&chat.agent_id) {
+                Some(AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. }) => {
+                    !agent.triggers.is_empty()
+                }
+                None => false,
+            },
+            // One that has any is watched.
+            Err(_) => chat.trigger_changes.get().is_some(),
+        };
+        if !has_triggers {
+            return false;
+        }
+        let stopped = self
+            .change_triggers(&chat.project_root, &chat.agent_id, |agent| {
+                state::stopped(agent, now())
             })
-        } else {
-            Observation::Waiting
-        }
-    }
-
-    async fn idle_trigger_def(project: &str, name: &str) -> Option<TriggerDef> {
-        let project = project.to_owned();
-        let name = name.to_owned();
-        tokio::task::spawn_blocking(move || {
-            pu_core::trigger_def::triggers_for_event(Path::new(&project), &TriggerEvent::AgentIdle)
-                .into_iter()
-                .find(|trigger| trigger.name == name)
-        })
-        .await
-        .ok()
-        .flatten()
-    }
-
-    async fn evaluate_trigger(&self, project: &str, id: &str, chat: Option<&Arc<ChatSession>>) {
-        while !self.chat_shutdown.load(Ordering::Acquire) {
-            let Some(candidate) = self.trigger_candidate(project, id).await else {
-                return;
-            };
-            if candidate.agent.mode.is_chat() != chat.is_some() {
-                return;
+            .await;
+        let stopped = match stopped {
+            Ok(stopped) => stopped == Some(true),
+            Err(error) => {
+                tracing::warn!(agent = %chat.agent_id, %error, "could not pause triggers yet");
+                chat.stop_unsaved.store(true, Ordering::Release);
+                true
             }
-            match &candidate.agent.trigger_checkpoint {
-                Some(TriggerCheckpoint::Injection {
-                    request_id,
-                    advance,
-                }) => {
-                    let Some(chat) = chat else { return };
-                    let receipt = match chat.trigger_receipt(request_id).await {
-                        Ok(receipt) => receipt,
-                        Err(error) => {
-                            tracing::warn!(agent_id = id, %error, "trigger receipt could not be saved");
-                            return;
-                        }
-                    };
-                    match injection_progress(receipt.as_ref()) {
-                        InjectionProgress::Pending => return,
-                        InjectionProgress::Completed => {
-                            if self
-                                .finish_trigger_step(project, &candidate, *advance)
-                                .await
-                            {
-                                continue;
-                            }
-                        }
-                        InjectionProgress::Unsupported => {
-                            self.stop_unsupported_trigger(project, &candidate).await;
-                        }
-                        InjectionProgress::Failed => {
-                            self.stop_trigger(project, &candidate, TriggerState::Failed)
-                                .await;
-                        }
-                    }
-                    return;
-                }
-                Some(TriggerCheckpoint::Gate { owner }) if owner == &self.trigger_epoch => return,
-                Some(TriggerCheckpoint::Gate { .. }) | None
-                    if candidate.agent.trigger_state == Some(TriggerState::Gating) =>
-                {
-                    self.stop_trigger(project, &candidate, TriggerState::Failed)
-                        .await;
-                    return;
-                }
-                _ => {}
-            }
-
-            let signal = match self.trigger_observation(project, &candidate, chat).await {
-                Observation::Idle(signal) => signal,
-                Observation::Unsupported => {
-                    self.stop_unsupported_trigger(project, &candidate).await;
-                    return;
-                }
-                Observation::Stopped if candidate.agent.trigger_checkpoint.is_some() => {
-                    self.stop_trigger(project, &candidate, TriggerState::Failed)
-                        .await;
-                    return;
-                }
-                Observation::Stopped | Observation::Waiting => return,
-            };
-            if let Some(
-                ready @ TriggerCheckpoint::Ready {
-                    identity,
-                    text,
-                    advance,
-                },
-            ) = &candidate.agent.trigger_checkpoint
-            {
-                if signal.identity != *identity {
-                    self.stop_trigger(project, &candidate, TriggerState::Failed)
-                        .await;
-                    return;
-                }
-                let Some(text) = text else {
-                    if !self
-                        .finish_trigger_step(project, &candidate, *advance)
-                        .await
-                    {
-                        return;
-                    }
-                    continue;
-                };
-                let Some(chat) = chat else {
-                    self.stop_unsupported_trigger(project, &candidate).await;
-                    return;
-                };
-                let Some(idle_turn) = signal.completed_turn.as_deref() else {
-                    return;
-                };
-                let Ok(_activity) = self.lock_chat(chat).await else {
-                    return;
-                };
-                let request_id = format!("trigger:{}", pu_core::id::session_id());
-                let pending = TriggerCheckpoint::Injection {
-                    request_id: request_id.clone(),
-                    advance: *advance,
-                };
-                if !self
-                    .change_trigger(
-                        project,
-                        &candidate,
-                        TriggerState::Active,
-                        Some(pending.clone()),
-                        None,
-                        None,
-                    )
-                    .await
-                {
-                    return;
-                }
-                let message = UserMessage {
-                    text: text.clone(),
-                    sender: Some(Sender::from_source(SenderSource::Trigger)),
-                    ..Default::default()
-                };
-                let result = chat
-                    .submit_tracked(
-                        &request_id,
-                        message.submission_fingerprint(None, false),
-                        message,
-                        SubmitMode::Trigger {
-                            native_session: &identity.native_session_id,
-                            idle_turn,
-                        },
-                    )
-                    .await;
-                let ready = ready.clone();
-                let mut candidate = candidate;
-                candidate.agent.trigger_checkpoint = Some(pending);
-                match result {
-                    Ok(_) => continue,
-                    Err(ChatError::TriggerNotIdle) => {
-                        self.change_trigger(
-                            project,
-                            &candidate,
-                            TriggerState::Active,
-                            Some(ready),
-                            None,
-                            None,
-                        )
-                        .await;
-                    }
-                    Err(error) => {
-                        tracing::warn!(agent_id = id, %error, "trigger injection could not be confirmed");
-                        // Delivery may have reached the provider. Reconcile the receipt and never resubmit.
-                        continue;
-                    }
-                }
-                return;
-            }
-
-            let Some(trigger) = Self::idle_trigger_def(project, &candidate.name).await else {
-                self.stop_trigger(project, &candidate, TriggerState::Failed)
-                    .await;
-                return;
-            };
-            let Some(action) = trigger.sequence.get(candidate.index as usize) else {
-                self.stop_trigger(project, &candidate, TriggerState::Completed)
-                    .await;
-                return;
-            };
-
-            if chat.is_none() && action.inject.is_some() {
-                self.stop_unsupported_trigger(project, &candidate).await;
-                return;
-            }
-            if let Some(chat) = chat
-                && chat.has_untracked_trigger_input().await
-            {
-                self.stop_trigger(project, &candidate, TriggerState::Failed)
-                    .await;
-                return;
-            }
-
-            let mut candidate = candidate;
-            let mut text = action
-                .inject
-                .as_ref()
-                .map(|text| substitute_variables(text, &trigger.variables));
-            let mut advance = true;
-            let mut attempts = candidate.agent.gate_attempts.unwrap_or(0);
-            if let Some(gate) = &action.gate {
-                let claim = TriggerCheckpoint::Gate {
-                    owner: self.trigger_epoch.clone(),
-                };
-                if !self
-                    .change_trigger(
-                        project,
-                        &candidate,
-                        TriggerState::Gating,
-                        Some(claim.clone()),
-                        None,
-                        None,
-                    )
-                    .await
-                {
-                    return;
-                }
-                candidate.agent.trigger_state = Some(TriggerState::Gating);
-                candidate.agent.trigger_checkpoint = Some(claim);
-                let run = substitute_variables(&gate.run, &trigger.variables);
-                let expected = gate.expect_exit.unwrap_or(0);
-                match crate::gate::run_gate_command(&run, &candidate.cwd).await {
-                    Ok((code, _, _)) if code == expected => {}
-                    Ok((code, stdout, stderr))
-                        if attempts
-                            < action
-                                .max_retries
-                                .unwrap_or(crate::gate::DEFAULT_GATE_MAX_RETRIES) =>
-                    {
-                        if chat.is_none() {
-                            self.stop_unsupported_trigger(project, &candidate).await;
-                            return;
-                        }
-                        attempts += 1;
-                        advance = false;
-                        text = Some(format!(
-                            "\n\nGate '{run}' failed (exit {code}, expected {expected}):\n{stdout}{stderr}\nPlease fix the issues and try again.\n"
-                        ));
-                    }
-                    result => {
-                        tracing::warn!(agent_id = id, exit_code = ?result.as_ref().ok().map(|r| r.0), "idle trigger gate failed");
-                        self.stop_trigger(project, &candidate, TriggerState::Failed)
-                            .await;
-                        return;
-                    }
-                }
-            }
-            let ready = TriggerCheckpoint::Ready {
-                identity: signal.identity,
-                text,
-                advance,
-            };
-            if !self
-                .change_trigger(
-                    project,
-                    &candidate,
-                    TriggerState::Active,
-                    Some(ready),
-                    None,
-                    Some(attempts),
-                )
-                .await
-            {
-                return;
-            }
-            // Re-read liveness, attention and identity after the gate before using its result.
-        }
-    }
-
-    async fn finish_trigger_step(
-        &self,
-        project: &str,
-        candidate: &Candidate,
-        advance: bool,
-    ) -> bool {
-        let index = candidate.index + u32::from(advance);
-        let state = if advance
-            && candidate
-                .agent
-                .trigger_total
-                .is_some_and(|total| index >= total)
-        {
-            TriggerState::Completed
-        } else {
-            TriggerState::Active
         };
-        let changed = self
-            .change_trigger(
-                project,
-                candidate,
-                state,
-                None,
-                Some(index),
-                advance.then_some(0),
-            )
-            .await;
-        changed && state == TriggerState::Active
+        self.watch_chat_triggers(chat);
+        stopped
     }
 
-    async fn stop_trigger(&self, project: &str, candidate: &Candidate, state: TriggerState) {
-        self.change_trigger(project, candidate, state, None, None, None)
-            .await;
-    }
-
-    async fn stop_unsupported_trigger(&self, project: &str, candidate: &Candidate) {
-        self.change_trigger(
-            project,
-            candidate,
-            TriggerState::Failed,
-            Some(TriggerCheckpoint::Unsupported),
-            None,
-            None,
-        )
-        .await;
-    }
-
-    async fn change_trigger(
+    /// Change an agent's triggers under the manifest lock and tell clients.
+    /// `None` when there is no such agent. A Stop that could not be saved
+    /// before goes first, so no later change can carry a loop past it.
+    pub(super) async fn change_triggers<T: Send + 'static>(
         &self,
-        project: &str,
-        candidate: &Candidate,
-        state: TriggerState,
-        checkpoint: Option<TriggerCheckpoint>,
-        index: Option<u32>,
-        attempts: Option<u32>,
-    ) -> bool {
-        let expected = candidate.agent.clone();
-        let root = PathBuf::from(project);
+        project_root: &str,
+        agent_id: &str,
+        change: impl FnOnce(&mut AgentEntry) -> T + Send + 'static,
+    ) -> Result<Option<T>, PuError> {
+        let root = PathBuf::from(project_root);
+        let id = agent_id.to_owned();
+        let changed = self.live_chat(agent_id);
         let result = tokio::task::spawn_blocking(move || {
-            let mut changed = false;
+            let mut result = None;
+            let mut stop_saved = false;
+            let mut stuck = None;
             manifest::update_manifest(&root, |mut manifest| {
-                if let Some(agent) = manifest.find_agent_mut(&expected.id)
-                    && !agent.no_trigger
-                    && (!agent.suspended
-                        || matches!(
-                            expected.trigger_checkpoint,
-                            Some(TriggerCheckpoint::Gate { .. })
-                        ))
-                    && agent.trigger_name == expected.trigger_name
-                    && agent.trigger_state == expected.trigger_state
-                    && agent.trigger_seq_index == expected.trigger_seq_index
-                    && agent.trigger_checkpoint == expected.trigger_checkpoint
-                {
-                    agent.trigger_state = Some(state);
-                    agent.trigger_checkpoint = checkpoint;
-                    if let Some(index) = index {
-                        agent.trigger_seq_index = Some(index);
+                if let Some(agent) = manifest.find_agent_mut(&id) {
+                    let shown = |agent: &AgentEntry| -> Vec<_> {
+                        let triggers = agent.triggers.iter();
+                        triggers.map(|stored| stored.trigger.clone()).collect()
+                    };
+                    let before = shown(agent);
+                    stop_saved = changed
+                        .as_ref()
+                        .is_some_and(|chat| chat.stop_unsaved.load(Ordering::Acquire));
+                    if stop_saved {
+                        state::stopped(agent, now());
                     }
-                    if let Some(attempts) = attempts {
-                        agent.gate_attempts = Some(attempts);
+                    result = Some(change(agent));
+                    if shown(agent) != before {
+                        agent.trigger_revision += 1;
                     }
-                    changed = true;
+                    stuck = state::stuck(agent, now());
                 }
                 manifest
             })?;
-            Ok::<_, pu_core::error::PuError>(changed)
-        })
-        .await;
-        match result {
-            Ok(Ok(true)) => {
-                self.notify_status_change(project).await;
-                true
+            if let Some(chat) = changed {
+                if stop_saved {
+                    chat.stop_unsaved.store(false, Ordering::Release);
+                }
+                chat.set_stuck(stuck);
             }
-            Ok(Ok(false)) => false,
-            error => {
-                tracing::warn!(?error, "idle trigger state could not be saved");
-                false
+            Ok::<_, PuError>(result)
+        })
+        .await
+        .map_err(|error| PuError::Io(std::io::Error::other(error)))??;
+        self.notify_status_change(project_root).await;
+        Ok(result)
+    }
+
+    /// The chat's manifest entry and folder, while its triggers may act.
+    async fn triggered_agent(&self, chat: &Arc<ChatSession>) -> Option<(AgentEntry, PathBuf)> {
+        if !self
+            .live_chat(&chat.agent_id)
+            .is_some_and(|live| Arc::ptr_eq(&live, chat))
+        {
+            return None;
+        }
+        let manifest = self.read_manifest_async(&chat.project_root).await.ok()?;
+        let (agent, cwd) = match manifest.find_agent(&chat.agent_id)? {
+            AgentLocation::Root(agent) => (agent, PathBuf::from(&chat.project_root)),
+            AgentLocation::Worktree { agent, worktree } => (agent, PathBuf::from(&worktree.path)),
+        };
+        (!agent.triggers.is_empty()).then(|| (agent.clone(), cwd))
+    }
+
+    /// Record a step, unless the triggers changed since `seen`.
+    async fn record_step(
+        &self,
+        chat: &ChatSession,
+        seen: &AgentEntry,
+        change: impl FnOnce(&mut AgentEntry) + Send + 'static,
+    ) -> Step {
+        let seen = seen.clone();
+        let recorded = self
+            .change_triggers(&chat.project_root, &chat.agent_id, move |agent| {
+                if is_same(agent, &seen) {
+                    change(agent);
+                }
+            })
+            .await;
+        match recorded {
+            Ok(_) => Step::Again,
+            Err(error) => {
+                tracing::warn!(agent = %chat.agent_id, %error, "trigger state could not be saved");
+                Step::Wait
+            }
+        }
+    }
+
+    async fn trigger_step(&self, chat: &Arc<ChatSession>, changed: &mut Receiver<()>) -> Step {
+        if chat.stop_unsaved.load(Ordering::Acquire)
+            && let Err(error) = self
+                .change_triggers(&chat.project_root, &chat.agent_id, |_| ())
+                .await
+        {
+            tracing::warn!(agent = %chat.agent_id, %error, "could not pause triggers yet");
+            tokio::time::sleep(STOP_RETRY).await;
+            return Step::Again;
+        }
+        let Some((agent, cwd)) = self.triggered_agent(chat).await else {
+            return Step::Wait;
+        };
+        // A chat just loaded after a restart has yet to say its loop is stuck.
+        if chat.set_stuck(state::stuck(&agent, now())) {
+            self.notify_status_change(&chat.project_root).await;
+        }
+        if let Some(send) = agent.triggers.iter().find_map(|s| s.sending.clone()) {
+            // The chat saves a receipt before it does anything with a message.
+            let has_it = match chat.trigger_receipt(&send.request_id).await {
+                Ok(receipt) => receipt.is_some(),
+                Err(error) => {
+                    tracing::warn!(agent = %chat.agent_id, %error, "trigger receipt could not be saved");
+                    return Step::Wait;
+                }
+            };
+            return self
+                .record_step(chat, &agent, move |agent| {
+                    state::handed_over(agent, &send.request_id, has_it, now());
+                })
+                .await;
+        }
+        if let Some(request) = agent.triggers.iter().find_map(|stored| stored.sent.clone()) {
+            let receipt = match chat.trigger_receipt(&request).await {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    tracing::warn!(agent = %chat.agent_id, %error, "trigger receipt could not be saved");
+                    return Step::Wait;
+                }
+            };
+            let Some(undelivered) = settled(receipt.as_ref()) else {
+                return Step::Wait;
+            };
+            return self
+                .record_step(chat, &agent, move |agent| {
+                    state::settled(agent, &request, undelivered, now());
+                })
+                .await;
+        }
+
+        let view = chat.trigger_view().await;
+        if agent.trigger_turn.is_none() {
+            // What ended before its triggers looked is not news.
+            let seen = view.ended_turn();
+            return self
+                .record_step(chat, &agent, |agent| agent.trigger_turn = Some(seen))
+                .await;
+        }
+        if view.running || agent.suspended {
+            return Step::Wait;
+        }
+        let turn = view.turn.as_ref().map(|turn| turn.id.as_str());
+        if agent.trigger_turn.as_deref() != Some(turn.unwrap_or_default()) {
+            return self.note_turn_end(chat, &agent, &view).await;
+        }
+        if view.waiting {
+            return Step::Wait;
+        }
+        match state::next(&agent) {
+            None => Step::Wait,
+            Some(Next::GiveUp(at)) => {
+                self.record_step(chat, &agent, move |agent| {
+                    state::pause(&mut agent.triggers[at], PauseReason::Limit, None, now());
+                })
+                .await
+            }
+            Some(Next::Send(which)) => {
+                let text = which
+                    .iter()
+                    .map(|&at| sent_text(&agent.triggers[at]))
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                self.send_trigger_message(chat, agent, which, text, TriggerOutcome::Sent, &view)
+                    .await
+            }
+            Some(Next::Check(at)) => {
+                self.run_trigger_check(chat, agent, at, cwd, &view, changed)
+                    .await
+            }
+        }
+    }
+
+    /// Take the chat's last turn into account, once.
+    async fn note_turn_end(
+        &self,
+        chat: &Arc<ChatSession>,
+        agent: &AgentEntry,
+        view: &TriggerView,
+    ) -> Step {
+        let Some(turn) = view.turn.clone() else {
+            return self
+                .record_step(chat, agent, |agent| {
+                    agent.trigger_turn = Some(String::new());
+                })
+                .await;
+        };
+        match turn.status {
+            // Its end is old news: it came with the session just switched to.
+            _ if turn.came_with_session => {
+                self.record_step(chat, agent, move |agent| {
+                    agent.trigger_turn = Some(turn.id);
+                })
+                .await
+            }
+            TurnStatus::Completed if !turn.by_trigger => {
+                let finished = TriggerOccurrence {
+                    event: TriggerEvent::TurnFinished,
+                    key: turn.id,
+                    facts: String::new(),
+                };
+                match self
+                    .publish_trigger_event(&chat.project_root, &chat.agent_id, finished)
+                    .await
+                {
+                    Ok(()) => Step::Again,
+                    Err(error) => {
+                        tracing::warn!(agent = %chat.agent_id, %error, "trigger state could not be saved");
+                        Step::Wait
+                    }
+                }
+            }
+            TurnStatus::Failed => {
+                self.record_step(chat, agent, move |agent| {
+                    state::turn_failed(agent, &turn.id, turn.error.as_deref(), now());
+                })
+                .await
+            }
+            // A trigger's own turn: the pass goes on. So does one cut short by
+            // a suspension or a restart; Stop has already paused the loops.
+            _ => {
+                self.record_step(chat, agent, move |agent| {
+                    agent.trigger_turn = Some(turn.id);
+                })
+                .await
+            }
+        }
+    }
+
+    async fn run_trigger_check(
+        &self,
+        chat: &Arc<ChatSession>,
+        agent: AgentEntry,
+        at: usize,
+        cwd: PathBuf,
+        view: &TriggerView,
+        changed: &mut Receiver<()>,
+    ) -> Step {
+        let TriggerAction::Run {
+            command,
+            expect_exit,
+            timeout_secs,
+            ..
+        } = agent.triggers[at].trigger.spec.action.clone()
+        else {
+            return Step::Wait;
+        };
+        let expected = expect_exit.unwrap_or(0);
+        let timeout = timeout_secs.map_or(CHECK_TIMEOUT, Duration::from_secs);
+        let worktree = (cwd != Path::new(&chat.project_root)).then_some(cwd.as_path());
+        let env = self.check_env(worktree).await;
+        let owner = Some(chat.agent_id.as_str());
+        let started = self.checks.start(owner, &command, &cwd, &env, &[]);
+        // Looked at again once it is listed: a chat that stops from here on
+        // finds the check and kills it.
+        if !self.is_still_due(chat, &agent, view).await {
+            return Step::Again;
+        }
+        let result = {
+            let check = async { started?.finish(timeout).await };
+            tokio::pin!(check);
+            loop {
+                tokio::select! {
+                    result = &mut check => break result,
+                    // Stop the check if the person took over: its answer would
+                    // be about files that are changing, or to nobody.
+                    Some(()) = changed.recv() => {
+                        if !self.is_still_due(chat, &agent, view).await {
+                            return Step::Again;
+                        }
+                    }
+                }
+            }
+        };
+        // Nobody decided anything: the chat goes on when it is next woken.
+        if self.chat_shutdown.load(Ordering::Acquire) || matches!(&result, Ok(run) if run.stopped) {
+            return Step::Wait;
+        }
+        if !self.is_still_due(chat, &agent, view).await {
+            return Step::Again;
+        }
+        match result {
+            Ok(outcome) if outcome.exit_code == Some(expected) => {
+                self.record_step(chat, &agent, move |agent| {
+                    state::passed(&mut agent.triggers[at], now());
+                })
+                .await
+            }
+            Ok(outcome) => {
+                let failure = failure(&command, expected, timeout, &outcome);
+                if state::out_of_rounds(&agent.triggers[at]) {
+                    let summary = failure.lines().next().unwrap_or_default().to_owned();
+                    return self
+                        .record_step(chat, &agent, move |agent| {
+                            let stored = &mut agent.triggers[at];
+                            state::pause(stored, PauseReason::Limit, Some(summary), now());
+                        })
+                        .await;
+                }
+                let text = failed_text(&agent.triggers[at], &failure);
+                self.send_trigger_message(chat, agent, vec![at], text, TriggerOutcome::Failed, view)
+                    .await
+            }
+            Err(error) => {
+                self.record_step(chat, &agent, move |agent| {
+                    let stored = &mut agent.triggers[at];
+                    let detail = Some(error.to_string());
+                    state::pause(stored, PauseReason::CheckError, detail, now());
+                })
+                .await
+            }
+        }
+    }
+
+    /// Whether the chat is still as idle, and its triggers as they were.
+    async fn is_still_due(
+        &self,
+        chat: &Arc<ChatSession>,
+        seen: &AgentEntry,
+        view: &TriggerView,
+    ) -> bool {
+        !chat.stop_unsaved.load(Ordering::Acquire)
+            && chat.trigger_view().await == *view
+            && self
+                .triggered_agent(chat)
+                .await
+                .is_some_and(|(agent, _)| is_same(&agent, seen))
+    }
+
+    async fn send_trigger_message(
+        &self,
+        chat: &Arc<ChatSession>,
+        agent: AgentEntry,
+        which: Vec<usize>,
+        text: String,
+        outcome: TriggerOutcome,
+        view: &TriggerView,
+    ) -> Step {
+        let first = &agent.triggers[which[0]].trigger;
+        let message = UserMessage {
+            text,
+            sender: Some(Sender {
+                id: Some(first.id.clone()),
+                name: Some(first.spec.event.title().to_owned()),
+                ..Sender::from_source(SenderSource::Trigger)
+            }),
+            ..Default::default()
+        };
+        // Orders the message against a suspension or a removal, and against
+        // the person's edits and Stop.
+        let Ok(_activity) = self.lock_chat(chat).await else {
+            return Step::Wait;
+        };
+        let _sending = chat.trigger_send.lock().await;
+        let send = TriggerSend {
+            request_id: format!(
+                "{}{}",
+                crate::chat::TRIGGER_REQUEST,
+                pu_core::id::session_id()
+            ),
+            outcome,
+            events: 0,
+        };
+        let request = send.request_id.clone();
+        let mut sending = agent.clone();
+        for at in which {
+            let stored = &mut sending.triggers[at];
+            let events = stored.waiting.len();
+            stored.sending = Some(TriggerSend {
+                events,
+                ..send.clone()
+            });
+        }
+        let triggers = sending.triggers.clone();
+        if self
+            .record_step(chat, &agent, move |agent| agent.triggers = triggers)
+            .await
+            == Step::Wait
+        {
+            return Step::Wait;
+        }
+        // Someone else changed them first: look again.
+        match self.triggered_agent(chat).await {
+            Some((now, _)) if is_same(&now, &sending) => {}
+            _ => return Step::Again,
+        }
+        let sent = chat
+            .submit_tracked(
+                &request,
+                message.submission_fingerprint(None, false),
+                message,
+                SubmitMode::Trigger { idle: view },
+            )
+            .await;
+        // The next step reads from the receipt whether the chat has it.
+        match sent {
+            // Not idle: the chat moved on since it was looked at.
+            Ok(_) | Err(ChatError::TriggerNotIdle) => Step::Again,
+            Err(error) => {
+                tracing::warn!(agent = %chat.agent_id, %error, "trigger message was not taken");
+                match chat.trigger_receipt(&request).await {
+                    Ok(Some(_)) => Step::Again,
+                    // Trying again at once would only be refused again.
+                    _ => Step::Wait,
+                }
             }
         }
     }
 }
 
+/// The message a `send` trigger sends now: its text, what happened, and for a
+/// loop how to end it.
+fn sent_text(stored: &StoredTrigger) -> String {
+    let TriggerAction::Send { message } = &stored.trigger.spec.action else {
+        return String::new();
+    };
+    let facts = stored.waiting.iter().map(|occurrence| &occurrence.facts);
+    let mut parts = vec![message.text.clone()];
+    parts.extend(facts.filter(|facts| !facts.is_empty()).cloned());
+    parts.extend(loop_note(stored));
+    parts.join("\n\n")
+}
+
+/// The message a `run` trigger sends when its check fails.
+fn failed_text(stored: &StoredTrigger, failure: &str) -> String {
+    let TriggerAction::Run { on_fail, .. } = &stored.trigger.spec.action else {
+        return String::new();
+    };
+    let facts = stored.waiting.iter().map(|occurrence| &occurrence.facts);
+    let mut parts: Vec<String> = on_fail.iter().map(|message| message.text.clone()).collect();
+    parts.extend(facts.filter(|facts| !facts.is_empty()).cloned());
+    parts.push(failure.to_owned());
+    parts.extend(loop_note(stored));
+    parts.join("\n\n")
+}
+
+/// How the agent ends the loop, on every message the loop sends.
+fn loop_note(stored: &StoredTrigger) -> Option<String> {
+    let limit = stored.trigger.spec.round_limit()?;
+    let round = stored.trigger.round + 1;
+    let ending = match stored.trigger.spec.repeat {
+        TriggerRepeat::UntilPasses => "The check runs again when your turn ends.",
+        _ => {
+            "This message repeats when your turn ends. When all of the work is finished, run `pu trigger done`."
+        }
+    };
+    Some(format!(
+        "(Round {round} of {limit}. {ending} If you can't go on, run `pu trigger stuck \"<reason>\"`.)"
+    ))
+}
+
+/// What a failed check says: how it ended, then the end of its output.
+fn failure(command: &str, expected: i32, timeout: Duration, outcome: &CheckRun) -> String {
+    let ended = match outcome.exit_code {
+        None if outcome.timed_out => format!("timed out after {} s", timeout.as_secs()),
+        None => "was killed".into(),
+        Some(code) if expected == 0 => format!("failed with exit code {code}"),
+        Some(code) => format!("failed with exit code {code} (expected {expected})"),
+    };
+    let headline = format!("`{command}` {ended}.");
+    let output = outcome.output.trim_end();
+    if output.is_empty() {
+        return headline;
+    }
+    let mut start = output.len().saturating_sub(QUOTED_OUTPUT);
+    while !output.is_char_boundary(start) {
+        start += 1;
+    }
+    let (note, quoted) = match start {
+        0 => ("", output),
+        _ => ("The end of its output:\n\n", &output[start..]),
+    };
+    // Longer than any fence inside.
+    let fence = quoted
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .map_or(3, |longest| longest.max(2) + 1);
+    let fence = "`".repeat(fence);
+    format!("{headline}\n\n{note}{fence}\n{quoted}\n{fence}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pu_core::signals::{
-        ApplyResult, AttentionActionability, AttentionKind, ObservationState, PendingAttention,
-        SIGNAL_SCHEMA_VERSION, SignalEvent, SignalEventKind, SignalIdentity, SignalLimits,
-        SignalReducer,
-    };
 
     #[test]
-    fn given_accepted_receipts_should_wait_only_when_the_receiving_turn_is_tracked() {
+    fn given_a_message_the_agent_had_before_a_crash_should_not_call_it_lost() {
         let mut receipt: Delivery = serde_json::from_value(serde_json::json!({
-            "request_id": "trigger:test",
-            "message_id": "input",
-            "turn_id": "reserved",
-            "state": "accepted",
-            "acknowledged": true
+            "request_id": "trigger:1", "message_id": "m", "turn_id": "t",
+            "state": "uncertain", "acknowledged": true,
         }))
         .unwrap();
-        assert_eq!(
-            injection_progress(Some(&receipt)),
-            InjectionProgress::Pending
-        );
-        receipt.native_inbox_accepted = true;
-        assert_eq!(
-            injection_progress(Some(&receipt)),
-            InjectionProgress::Unsupported
-        );
-        receipt.native_inbox_accepted = false;
-        receipt.accepted_turn_id = Some("actual".into());
-        receipt.state = DeliveryState::Completed;
-        assert_eq!(
-            injection_progress(Some(&receipt)),
-            InjectionProgress::Completed
-        );
-    }
-
-    #[test]
-    fn given_root_turn_signals_should_distinguish_work_attention_idle_and_staleness() {
-        let identity = SignalIdentity {
-            agent_id: "agent".into(),
-            worktree_id: Some("worktree".into()),
-            launch_id: "launch".into(),
-            generation: 1,
-            native_session_id: "native-root".into(),
-        };
-        let mut reducer = SignalReducer::new(
-            identity.clone(),
-            SignalLimits {
-                freshness_ms: 100,
-                max_pending: 4,
-                max_event_ids: 16,
-            },
-        )
-        .unwrap();
-        let event = |sequence: u64, kind| SignalEvent {
-            schema_version: SIGNAL_SCHEMA_VERSION,
-            tool: "test".into(),
-            tool_version: "1".into(),
-            adapter_version: "1".into(),
-            identity: identity.clone(),
-            parent_session_id: None,
-            turn_id: Some("turn".into()),
-            event_id: format!("event-{sequence}"),
-            sequence,
-            occurred_at_ms: 1_000,
-            confidence: SignalConfidence::Authoritative,
-            kind,
-        };
-        assert_eq!(
-            reducer.apply(event(1, SignalEventKind::Start), 1_005),
-            ApplyResult::Applied
-        );
-        // A long silent tool still has a working turn. Freshness expiry also leaves it ineligible.
-        assert!(!is_authoritative_idle(&reducer.snapshot(1_090), 1_090));
-
-        let mut child = event(
-            2,
-            SignalEventKind::Outcome {
-                kind: OutcomeKind::Completed,
-            },
-        );
-        child.parent_session_id = Some("native-root".into());
-        assert_eq!(reducer.apply(child, 1_010), ApplyResult::Invalid);
-        assert!(!is_authoritative_idle(&reducer.snapshot(1_010), 1_010));
-
-        let request = PendingAttention {
-            request_id: "request".into(),
-            kind: AttentionKind::Permission,
-            event_id: "event-2".into(),
-            turn_id: Some("turn".into()),
-            confidence: SignalConfidence::Authoritative,
-            actionability: AttentionActionability::default(),
-        };
-        assert_eq!(
-            reducer.apply(
-                event(2, SignalEventKind::AttentionPending { request }),
-                1_020
-            ),
-            ApplyResult::Applied
-        );
-        let mut blocked = reducer.snapshot(1_020);
-        // An adapter may report idle independently of its pending attention.
-        blocked.activity = SignalActivity::Idle;
-        assert!(!is_authoritative_idle(&blocked, 1_020));
-        assert_eq!(
-            reducer.apply(
-                event(
-                    3,
-                    SignalEventKind::AttentionResolved {
-                        request_id: "request".into()
-                    }
-                ),
-                1_025
-            ),
-            ApplyResult::Applied
-        );
-        assert_eq!(
-            reducer.apply(
-                event(
-                    4,
-                    SignalEventKind::Outcome {
-                        kind: OutcomeKind::Completed
-                    }
-                ),
-                1_030
-            ),
-            ApplyResult::Applied
-        );
-        let idle = reducer.snapshot(1_030);
-        assert!(is_authoritative_idle(&idle, 1_030));
-        assert_eq!(idle.outcome.unwrap().kind, OutcomeKind::Completed);
-        assert!(!is_authoritative_idle(&reducer.snapshot(1_200), 1_200));
-        assert_eq!(
-            reducer.snapshot(1_200).observation.state,
-            ObservationState::Stale
-        );
+        assert_eq!(settled(Some(&receipt)), Some(None));
+        receipt.acknowledged = false;
+        let lost = Some(Some((PauseReason::DeliveryUncertain, None)));
+        assert_eq!(settled(Some(&receipt)), lost);
+        assert_eq!(settled(None), lost);
     }
 }

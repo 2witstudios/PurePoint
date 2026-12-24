@@ -1,132 +1,90 @@
-// Triggers (WIN-8.9) against the fixture daemon: create an `agent_idle` trigger in the Agents
-// hub, see it in `pu.exe trigger list --json` and in the hub's detail, assign it to the fixture's
-// `terminal` agent (checked in the project manifest), then delete it.
-
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { browser, $, expect } from '@wdio/globals';
-import { hubSheet as dialog, openAgentsHub } from '../fixtures/agentsHub.ts';
+// Triggers against the fixture daemon: a preset made in Settings › Agents › Triggers, then a chat's
+// own triggers from its header: added, fired by a finished turn, switched off and removed, each
+// checked with the CLI.
+import { $, browser, expect } from '@wdio/globals';
+import { hubSheet, openAgentsHub } from '../fixtures/agentsHub.ts';
+import { spawnCodexChat } from '../fixtures/codexChat.ts';
 import { DaemonFixture } from '../fixtures/daemon.ts';
-
-interface SpyWindow {
-  __PU_OPENER_SPY__?: string[];
-}
-
-interface ListedTrigger {
-  name: string;
-  on: string;
-  scope: string;
-  description: string | null;
-  sequence: { inject?: string | null; gate?: { run: string } | null }[];
-}
+import { agentRow } from '../fixtures/sidebar.ts';
 
 const fixture = DaemonFixture.existing();
+const chat = () => $('[data-testid="agent-chat"]');
+const chip = () => chat().$('.agent-chat-triggers-chip');
+const popover = () => $('[data-testid="agent-chat-triggers"]');
+const presetRow = () => $('[data-testid="hub-row"][data-id$=":e2e-tidy"]');
 
-async function listedTriggers(): Promise<ListedTrigger[]> {
-  const { stdout } = await fixture.pu(['trigger', 'list', '--json']);
-  const parsed = JSON.parse(stdout) as {
-    global?: ListedTrigger[];
-    triggers?: ListedTrigger[];
-    projects?: { triggers?: ListedTrigger[] }[];
-  };
-  return [...(parsed.global ?? []), ...(parsed.projects?.[0]?.triggers ?? [])];
+async function pu(...args: string[]): Promise<string> {
+  return (await fixture.pu(args)).stdout;
 }
 
-async function fill(label: string, value: string): Promise<void> {
-  const field = dialog().$(`[aria-label="${label}"]`);
-  await field.waitForDisplayed();
-  await field.setValue(value);
-}
-
-/** The trigger the manifest records for an agent, wherever the agent sits in it. */
-function manifestTrigger(agentId: string): string | null {
-  const manifest = JSON.parse(
-    readFileSync(join(fixture.projectRoot, '.pu', 'manifest-v2.json'), 'utf8'),
-  ) as unknown;
-  let found: string | null = null;
-  const visit = (value: unknown): void => {
-    if (found !== null || typeof value !== 'object' || value === null) return;
-    const record = value as Record<string, unknown>;
-    if (record.id === agentId && typeof record.triggerName === 'string') {
-      found = record.triggerName;
-      return;
-    }
-    Object.values(record).forEach(visit);
-  };
-  visit(manifest);
-  return found;
-}
-
-describe('Triggers', () => {
-  before(async () => {
-    await browser.execute(() => {
-      (window as unknown as SpyWindow).__PU_OPENER_SPY__ = [];
-    });
+describe('Trigger presets', () => {
+  it('creates a preset, lists it and deletes it', async () => {
     await openAgentsHub('Triggers');
-  });
+    await $('button[aria-label="New preset"]').click();
+    await hubSheet().$('[aria-label="Name"]').setValue('e2e-tidy');
+    await hubSheet().$('textarea').setValue('Tidy up.');
+    await hubSheet().$('button=Create').click();
+    await hubSheet().waitForExist({ reverse: true });
 
-  it('creates an agent_idle trigger and lists it', async () => {
-    await $('button[aria-label="New trigger"]').click();
-    await fill('Name', 'e2e-idle');
-    await fill('Description', 'Nudge an idle agent');
-    await dialog().$('button[role="radio"]=Agent Idle').click();
-    await dialog().$('select[aria-label="Scope"]').selectByAttribute('value', 'local');
-    await fill('Inject text 1', 'echo e2e-nudge');
-    await dialog().$('button=Add Step').click();
-    await fill('Gate command 2', 'git status');
-    await fill('Exit 2', '0');
-    await expect($('[data-testid="trigger-preview"]')).toHaveText(
-      'On Agent Idle → 2 steps (local)',
+    await expect(presetRow()).toHaveText(expect.stringContaining('1 trigger'));
+    expect(await pu('trigger', 'preset', 'list', '--json')).toContain('e2e-tidy');
+
+    await presetRow().click();
+    await expect($('[data-testid="trigger-preset"]')).toHaveText(
+      expect.stringContaining('Tidy up. · Until it’s done · 20 rounds'),
     );
-    await dialog().$('button=Create').click();
-    await dialog().waitForExist({ reverse: true });
-
-    const row = $('[data-testid="hub-row"][data-id="local:e2e-idle"]');
-    await expect(row).toBeDisplayed();
-    await expect(row).toHaveText(expect.stringContaining('Agent Idle · 2 steps'));
-
-    const listed = await listedTriggers();
-    const trigger = listed.find((t) => t.name === 'e2e-idle');
-    expect(trigger).toMatchObject({
-      on: 'agent_idle',
-      scope: 'local',
-      description: 'Nudge an idle agent',
-    });
-    expect(trigger?.sequence).toHaveLength(2);
-    expect(trigger?.sequence[0]?.inject).toBe('echo e2e-nudge');
-    expect(trigger?.sequence[1]?.gate?.run).toBe('git status');
-  });
-
-  it('shows the trigger and assigns it to an agent', async () => {
-    await $('[data-testid="hub-row"][data-id="local:e2e-idle"]').click();
-    const detail = $('[data-testid="trigger-detail"]');
-    await expect(detail).toHaveText(expect.stringContaining('Fires on Agent Idle'));
-    await expect(detail.$$('[data-testid="trigger-step-row"]')).toBeElementsArrayOfSize(2);
-
-    const picker = detail.$('select[aria-label="Agent"]');
-    await picker.waitForExist({ timeout: 30_000 });
-    const agentId = await picker.getValue();
-    expect(agentId).toMatch(/\S+/);
-    await detail.$('button=Assign').click();
-    await expect(detail.$('[data-testid="trigger-assigned"]')).toHaveText(
-      `Assigned to ${agentId} (2 steps)`,
-    );
-    await browser.waitUntil(() => manifestTrigger(agentId) === 'e2e-idle', {
-      timeout: 15_000,
-      timeoutMsg: `the manifest never recorded e2e-idle on ${agentId}`,
-    });
-  });
-
-  it('deletes the trigger', async () => {
-    await $('[data-testid="trigger-detail"]').$('button=Delete Trigger').click();
-    await $('[data-testid="hub-row"][data-id="local:e2e-idle"]').waitForExist({ reverse: true });
-    expect((await listedTriggers()).map((t) => t.name)).not.toContain('e2e-idle');
+    await $('button=Delete Preset').click();
+    await presetRow().waitForExist({ reverse: true });
+    expect(await pu('trigger', 'preset', 'list', '--json')).not.toContain('e2e-tidy');
   });
 
   after(async () => {
-    const opened = await browser.execute(
-      () => (window as unknown as SpyWindow).__PU_OPENER_SPY__ ?? [],
-    );
-    expect(opened).toEqual([]);
+    await browser.keys('Escape');
+    await $('[data-testid="settings-view"]').waitForExist({ reverse: true });
+  });
+});
+
+describe('A chat’s triggers', () => {
+  let agentId: string;
+
+  before(async () => {
+    ({ agentId } = await spawnCodexChat(fixture, 'trigger-fixture'));
+    await agentRow(agentId).waitForExist();
+    await agentRow(agentId).click();
+    await expect(chat()).toBeDisplayed();
+    // Beside the files sidebar the pane is too narrow for the chip, which is then in ⋯.
+    await $('button[aria-label="Hide Workspace Sidebar"]').click();
+    await expect(chip()).toBeDisplayed();
+  });
+
+  it('adds a trigger that the next finished turn fires', async () => {
+    await chip().click();
+    await expect(popover()).toHaveText(expect.stringContaining('No triggers yet'));
+    await popover().$('button=Add').click();
+    await popover().$('button=Turn finishes').click();
+    await popover().$('textarea').setValue('Tidy up.');
+    await popover().$('label*=Once').click();
+    await popover().$('button=Add trigger').click();
+    await expect(popover().$('[role="switch"]')).toHaveAttribute('aria-checked', 'true');
+    await expect(chip()).toHaveAttribute('aria-label', 'Triggers, 1 on');
+    expect(await pu('trigger', 'list', agentId, '--json')).toContain('Tidy up.');
+    await browser.keys('Escape');
+
+    await pu('send', agentId, 'Start');
+    await expect(chat()).toHaveText(expect.stringContaining('Sent by trigger: Turn finishes'), {
+      wait: 30_000,
+    });
+    // Once: it switched itself off.
+    await expect(chip()).toHaveAttribute('aria-label', 'Triggers, 0 on', { wait: 30_000 });
+  });
+
+  it('switches it on again and removes it', async () => {
+    await chip().click();
+    await popover().$('[role="switch"]').click();
+    await expect(chip()).toHaveAttribute('aria-label', 'Triggers, 1 on');
+    await popover().$('.trigger-row-open').click();
+    await popover().$('button=Remove').click();
+    await expect(popover()).toHaveText(expect.stringContaining('No triggers yet'));
+    expect(await pu('trigger', 'list', agentId, '--json')).not.toContain('Tidy up.');
   });
 });

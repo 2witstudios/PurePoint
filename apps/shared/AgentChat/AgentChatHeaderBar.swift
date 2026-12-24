@@ -22,6 +22,9 @@ struct AgentChatHeaderBar: View {
 
     @State private var showsUsage = false
     @State private var showsPlan = false
+    @State private var showsTriggers = false
+    /// Triggers from the ⋯ menu: presented from the title, since the chip is not in the row.
+    @State private var showsTriggersFromMenu = false
     /// Plan from the ⋯ menu: presented from the title, since the chip is not in the row.
     @State private var showsPlanFromMenu = false
     /// The Limit chip opened Usage: move focus to Limits.
@@ -59,6 +62,7 @@ struct AgentChatHeaderBar: View {
             .accessibilityElement(children: .combine)
             .frame(minWidth: 48, maxWidth: .infinity, alignment: .leading)
             .modifier(planFromMenu)
+            .modifier(triggersFromMenu)
             // Sized to their words on one line: the title gives way, never these.
             HStack(spacing: AgentChatTheme.space8) {
                 AgentChatStatusPill(
@@ -66,6 +70,7 @@ struct AgentChatHeaderBar: View {
                     activity: snapshot?.session.activity,
                     reviewing: snapshot.map { AgentChatReviewResult.isReviewing(items: $0.items, turn: $0.turn) } ?? false,
                     tier: tier)
+                if tier.showsSecondaryChips || isCompact, let triggersChip { triggersButton(triggersChip) }
                 if !isCompact, tier.showsSecondaryChips, let plan { planButton(plan) }
                 if !phoneLayout, let snapshot {
                     if tier.showsSecondaryChips {
@@ -87,6 +92,7 @@ struct AgentChatHeaderBar: View {
                         onOverflow: { kind in
                             switch kind {
                             case .usage, .shells: showsUsage = true
+                            case .triggers: showsTriggersFromMenu = true
                             case .plan: showsPlanFromMenu = true
                             }
                         })
@@ -100,7 +106,34 @@ struct AgentChatHeaderBar: View {
         AgentChatHeaderOverflow(
             tier: isCompact ? .full : tier, context: AgentChatContextUsage(usage: snapshot.session.usage),
             cost: AgentChatUsageSummary.cost(snapshot), plan: plan,
-            shells: AgentChatShells(snapshot: snapshot, nowMs: ConversationSnapshot.nowMs()))
+            shells: AgentChatShells(snapshot: snapshot, nowMs: ConversationSnapshot.nowMs()), triggers: triggersChip)
+    }
+
+    private var triggersChip: TriggersChip? { actions?.triggers?.summary.map(TriggersChip.init) }
+
+    /// "⚡ Triggers 2" with an amber dot while one is paused; opens the panel.
+    private func triggersButton(_ chip: TriggersChip) -> some View {
+        Button { showsTriggers = true } label: { TriggersChipLabel(chip: chip, tier: isCompact ? .compact : tier) }
+            .buttonStyle(AgentChatChipButtonStyle())
+            .modifier(AgentChatHeaderPresentation(isSheet: isCompact, isPresented: $showsTriggers) { triggersPanel })
+    }
+
+    private var triggersFromMenu: AgentChatHeaderPresentation<AnyView> {
+        AgentChatHeaderPresentation(isSheet: isCompact, isPresented: $showsTriggersFromMenu) { AnyView(triggersPanel) }
+    }
+
+    @ViewBuilder
+    private var triggersPanel: some View {
+        if let actions, let triggers = actions.triggers {
+            AgentChatTriggersPanel(
+                triggers: triggers, canAct: canAct, listSavedPrompts: actions.listSavedPrompts,
+                openCommitChecks: actions.openCommitChecks.map { open in
+                    {
+                        (showsTriggers, showsTriggersFromMenu) = (false, false)
+                        open()
+                    }
+                }, isSheet: isCompact)
+        }
     }
 
     /// The bottom border. With a context window it fills with the share in use, marks where the
