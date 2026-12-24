@@ -573,7 +573,7 @@ sleep 30
         std::fs::write(root.join(".pu/config.yaml"), format!("agents:\n  codex:\n    name: Codex\n    command: {}\n    interactive: true\n    launchArgs: []\n", serde_json::to_string(&format!("/bin/sh {}", script.display())).unwrap())).unwrap();
         let mut agents = Vec::new();
         for _ in 0..2 {
-            let req = serde_json::from_value(serde_json::json!({"type":"spawn","project_root":root_s,"prompt":"","agent":"codex","root":true,"no_trigger":true})).unwrap();
+            let req = serde_json::from_value(serde_json::json!({"type":"spawn","project_root":root_s,"prompt":"","agent":"codex","root":true})).unwrap();
             match engine.handle_request(req).await {
                 Response::SpawnResult { agent_id, .. } => agents.push(agent_id),
                 other => panic!("{other:?}"),
@@ -683,7 +683,7 @@ Start-Sleep 60
         .unwrap();
         let mut agents = Vec::new();
         for _ in 0..2 {
-            let req = serde_json::from_value(serde_json::json!({"type":"spawn","project_root":root_s,"prompt":"","agent":"codex","root":true,"no_trigger":true})).unwrap();
+            let req = serde_json::from_value(serde_json::json!({"type":"spawn","project_root":root_s,"prompt":"","agent":"codex","root":true})).unwrap();
             let id = match engine.handle_request(req).await {
                 Response::SpawnResult { agent_id, .. } => agent_id,
                 other => panic!("{other:?}"),

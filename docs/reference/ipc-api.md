@@ -727,7 +727,7 @@ Local-only success always reports `remote_deleted: false`. Failure to remove the
 
 `run_swarm` responds with `run_swarm_result` (all agents spawned) or `run_swarm_partial` (some agents spawned, includes `error_code` and `error_message`).
 
-## Trigger CRUD + gate evaluation
+## Trigger CRUD
 
 | Operation | Request type | Response type | Key fields |
 |---|---|---|---|
@@ -735,10 +735,18 @@ Local-only success always reports `remote_deleted: false`. Failure to remove the
 | Get | `get_trigger` | `trigger_detail` | `project_root`, `name` |
 | Save | `save_trigger` | `ok` | `project_root`, `name`, `description`, `on`, `sequence`, `variables`, `scope` |
 | Delete | `delete_trigger` | `ok` | `project_root`, `name`, `scope` |
-| Evaluate gate | `evaluate_gate` | `gate_result` | `event`, `project_root`, `worktree_path` |
 | Assign | `assign_trigger` | `assign_trigger_result` | `project_root`, `agent_id`, `trigger_name` |
 
-Gate evaluation timeouts: 60 seconds per command, 5 minutes total.
+## Commit checks
+
+| Operation | Request type | Response type | Key fields |
+|---|---|---|---|
+| List | `commit_checks_get` | `commit_checks` | `project_root` |
+| Turn on or off | `commit_check_set` | `commit_checks` | `project_root`, `phase`, `command`, `enabled` |
+| Run by hand | `evaluate_gate` | `gate_result` | `event` (`pre-commit` or `pre-push`), `project_root`, `worktree_path` |
+| Run for a Git hook | `evaluate_hook_gate` | `gate_result` | `project_root`, `worktree_path`, `git_dir`, `input` |
+
+`commit_checks` is `{hooks, checks}`. `hooks` is `installed`, `custom_hooks_path` or `not_installed`, which is normal while no check is on. A check is `{phase, command, timeout_secs, enabled, error?}` with `phase` `before_commit` or `before_push`. `error` says why the check can't run, and its `command` is empty when the config names none. Turning on a check that is missing or invalid answers `INVALID_ARGUMENT`. Each check runs for at most its `timeout_secs`; there is no limit for all of them together.
 
 `assign_trigger` binds a trigger to an agent. Response includes `sequence_len` (number of actions in trigger).
 

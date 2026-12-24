@@ -1,5 +1,6 @@
 use super::*;
 use pu_core::protocol::{AgentStatusReport, PROTOCOL_VERSION, WorkspaceCommand};
+use pu_core::types::{CommitCheck, CommitCheckPhase, CommitChecks, CommitHooks};
 
 fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
     AgentStatusReport {
@@ -18,11 +19,8 @@ fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
         prompt: None,
         command: None,
         suspended: false,
-        trigger_seq_index: None,
-        trigger_state: None,
-        trigger_unsupported: false,
-        trigger_total: None,
         placement: None,
+        triggers: None,
         run: Default::default(),
     }
 }
@@ -647,4 +645,43 @@ fn given_a_page_only_a_person_can_sign_in_to_should_tell_the_agent_what_to_ask()
     assert_eq!(sign_in_hint(&tab), None);
     tab.sign_in = true;
     assert!(browser_tab_line(&tab).contains("a person is signing in on this machine"));
+}
+
+#[test]
+fn given_commit_checks_should_show_what_is_on_what_is_invalid_and_missing_hooks() {
+    let check = |phase, command: &str, enabled, error: Option<&str>| CommitCheck {
+        phase,
+        command: command.into(),
+        timeout_secs: 300,
+        enabled,
+        error: error.map(Into::into),
+    };
+    let checks = CommitChecks {
+        hooks: CommitHooks::CustomHooksPath,
+        checks: vec![
+            check(
+                CommitCheckPhase::BeforeCommit,
+                "cargo fmt --check",
+                true,
+                None,
+            ),
+            check(
+                CommitCheckPhase::BeforePush,
+                "",
+                false,
+                Some("the command is empty"),
+            ),
+        ],
+    };
+    assert_eq!(
+        execution::commit_check_lines(&checks),
+        "not installed: core.hooksPath names your own hooks folder\n\
+         on   before-commit  cargo fmt --check\n\
+         off  before-push  invalid: the command is empty\n"
+    );
+    let none = CommitChecks {
+        hooks: CommitHooks::Installed,
+        checks: vec![],
+    };
+    assert_eq!(execution::commit_check_lines(&none), "no commit checks\n");
 }

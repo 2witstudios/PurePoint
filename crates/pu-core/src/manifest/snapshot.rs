@@ -271,8 +271,7 @@ mod tests {
         let mut tricky = agent(
             "ag-1",
             serde_json::json!({
-                "triggerState": "active",
-                "triggerCheckpoint": { "phase": "injection", "request_id": "r-1", "advance": true },
+                "triggerSummary": { "on": 1, "paused": 0, "revision": 1, "offer_pr_events": false },
             }),
         );
         tricky.suspended_at = Some(chrono::Utc::now());

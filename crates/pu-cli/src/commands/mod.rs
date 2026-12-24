@@ -8,6 +8,7 @@ pub mod conversation;
 pub mod daemon;
 pub mod diff;
 pub mod gate;
+pub mod gate_checks;
 pub mod health;
 pub mod init;
 pub mod inventory;

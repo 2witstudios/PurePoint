@@ -3,6 +3,7 @@ import type { AgentMode } from './AgentMode';
 import type { AgentQueryState } from './AgentQueryState';
 import type { Attachment } from './Attachment';
 import type { BrowserOp } from './BrowserOp';
+import type { CommitCheckPhase } from './CommitCheckPhase';
 import type { ConversationAction } from './ConversationAction';
 import type { Decision } from './Decision';
 import type { GitHookInput } from './GitHookInput';
@@ -12,6 +13,7 @@ import type { JoinBundle } from './JoinBundle';
 import type { KillTarget } from './KillTarget';
 import type { MemberKind } from './MemberKind';
 import type { Mention } from './Mention';
+import type { MessageDraft } from './MessageDraft';
 import type { ProjectSettings } from './ProjectSettings';
 import type { ProjectSettingsChange } from './ProjectSettingsChange';
 import type { PushDeviceRegistration } from './PushDeviceRegistration';
@@ -19,7 +21,9 @@ import type { Replay } from './Replay';
 import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
-import type { TriggerActionPayload } from './TriggerActionPayload';
+import type { TriggerReport } from './TriggerReport';
+import type { TriggerSpec } from './TriggerSpec';
+import type { TriggerSwitch } from './TriggerSwitch';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 
@@ -100,7 +104,9 @@ export type Request =
        */
       extra_args?: Array<string>;
       plan_mode?: boolean;
-      no_trigger?: boolean;
+      /**
+       * A trigger preset to add to the new chat.
+       */
       trigger?: string | null;
       /**
        * The app tab this agent is for; recorded on its manifest entry.
@@ -314,7 +320,38 @@ export type Request =
   | { type: 'browser'; project_root: string; op: BrowserOp }
   | { type: 'browser_attach'; project_root: string; tab_id?: string | null }
   | { type: 'rename'; project_root: string; agent_id: string; name: string }
-  | { type: 'assign_trigger'; project_root: string; agent_id: string; trigger_name: string }
+  | { type: 'agent_triggers_get'; project_root: string; agent_id: string }
+  | {
+      type: 'agent_trigger_add';
+      project_root: string;
+      agent_id: string;
+      triggers: Array<TriggerSpec<MessageDraft>>;
+    }
+  | { type: 'agent_trigger_add_preset'; project_root: string; agent_id: string; name: string }
+  | {
+      type: 'agent_trigger_update';
+      project_root: string;
+      agent_id: string;
+      trigger_id: string;
+      trigger: TriggerSpec<MessageDraft>;
+    }
+  | {
+      type: 'agent_trigger_set';
+      project_root: string;
+      agent_id: string;
+      trigger_id: string;
+      state: TriggerSwitch;
+    }
+  | { type: 'agent_trigger_remove'; project_root: string; agent_id: string; trigger_id: string }
+  | {
+      type: 'agent_trigger_report';
+      project_root: string;
+      agent_id: string;
+      trigger_id?: string | null;
+      report: TriggerReport;
+      reason?: string | null;
+    }
+  | { type: 'agent_pr_offer_dismiss'; project_root: string; agent_id: string }
   | {
       type: 'create_worktree';
       project_root: string;
@@ -443,19 +480,28 @@ export type Request =
        */
       remove?: boolean;
     }
-  | { type: 'list_triggers'; project_root: string }
-  | { type: 'get_trigger'; project_root: string; name: string }
+  | { type: 'list_trigger_presets'; project_root: string }
+  | { type: 'get_trigger_preset'; project_root: string; name: string }
   | {
-      type: 'save_trigger';
+      type: 'save_trigger_preset';
       project_root: string;
       name: string;
-      description?: string | null;
-      on: string;
-      sequence: Array<TriggerActionPayload>;
-      variables?: { [key in string]: string };
+      description?: string;
+      triggers: Array<TriggerSpec<MessageDraft>>;
+      /**
+       * `local` or `global`
+       */
       scope: string;
     }
-  | { type: 'delete_trigger'; project_root: string; name: string; scope: string }
+  | { type: 'delete_trigger_preset'; project_root: string; name: string; scope: string }
+  | { type: 'commit_checks_get'; project_root: string }
+  | {
+      type: 'commit_check_set';
+      project_root: string;
+      phase: CommitCheckPhase;
+      command: string;
+      enabled: boolean;
+    }
   | { type: 'evaluate_gate'; event: string; project_root: string; worktree_path: string }
   | {
       type: 'evaluate_hook_gate';

@@ -1,0 +1,253 @@
+//! What each thing that happens does to a chat's stored triggers. Nothing
+//! here reads the chat, runs a check or sends a message: `trigger_executor`
+//! does, and records the outcome through these.
+
+use pu_core::protocol::TriggerSwitch;
+use pu_core::types::{
+    AgentEntry, PauseReason, StoredTrigger, TriggerAction, TriggerEvent, TriggerOccurrence,
+    TriggerOutcome, TriggerPause, TriggerRepeat, TriggerResult, TriggerSpec,
+};
+
+/// Keys a trigger remembers, so an occurrence reaches it once.
+const REMEMBERED: usize = 256;
+
+fn is_loop(stored: &StoredTrigger) -> bool {
+    stored.trigger.spec.repeat.is_loop()
+}
+
+/// A loop that has started and has neither ended nor paused.
+fn is_running_loop(stored: &StoredTrigger) -> bool {
+    is_loop(stored) && stored.trigger.is_on() && (stored.trigger.round > 0 || stored.due)
+}
+
+pub(super) fn pause(
+    stored: &mut StoredTrigger,
+    reason: PauseReason,
+    detail: Option<String>,
+    at_ms: i64,
+) {
+    stored.due = false;
+    stored.trigger.paused = Some(TriggerPause {
+        reason,
+        detail,
+        at_ms,
+    });
+}
+
+fn finish(stored: &mut StoredTrigger, outcome: TriggerOutcome, at_ms: i64) {
+    stored.trigger.last = Some(TriggerResult { at_ms, outcome });
+    match stored.trigger.spec.repeat {
+        TriggerRepeat::Every => stored.due = false,
+        TriggerRepeat::Once => {
+            stored.due = false;
+            stored.trigger.enabled = false;
+        }
+        // A loop stays due, holding the triggers below it, until it ends.
+        TriggerRepeat::UntilPasses | TriggerRepeat::UntilDone => {
+            if matches!(outcome, TriggerOutcome::Passed | TriggerOutcome::Done) {
+                stored.due = false;
+                stored.trigger.enabled = false;
+            }
+        }
+    }
+}
+
+/// Add a trigger at the end of the list. A loop starts at once if the chat is
+/// idle; `starting` says the chat has yet to get its first message.
+pub(super) fn add(agent: &mut AgentEntry, spec: TriggerSpec, starting: bool) {
+    let mut stored = StoredTrigger::from(pu_core::types::Trigger::new(spec));
+    stored.due = is_loop(&stored) && !starting;
+    agent.triggers.push(stored);
+}
+
+/// New settings. One that now reacts to something else, or repeats another
+/// way, starts over.
+pub(super) fn update(stored: &mut StoredTrigger, spec: TriggerSpec) {
+    let old = std::mem::replace(&mut stored.trigger.spec, spec);
+    let new = &stored.trigger.spec;
+    if (old.event, old.repeat) != (new.event, new.repeat) {
+        stored.waiting.clear();
+        stored.trigger.round = 0;
+        stored.trigger.last = None;
+        stored.trigger.paused = None;
+        stored.due = stored.trigger.enabled && is_loop(stored);
+    }
+}
+
+pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
+    match state {
+        TriggerSwitch::On if stored.trigger.is_on() => {}
+        TriggerSwitch::On => {
+            stored.trigger.enabled = true;
+            stored.trigger.paused = None;
+            stored.trigger.round = 0;
+            stored.due = is_loop(stored);
+        }
+        TriggerSwitch::Off => {
+            stored.trigger.enabled = false;
+            stored.trigger.paused = None;
+            stored.trigger.round = 0;
+            // Switched off by a person, it has nothing to say.
+            stored.trigger.last = None;
+            stored.waiting.clear();
+            stored.due = false;
+        }
+        TriggerSwitch::Resume => {
+            let Some(pause) = stored.trigger.paused.take() else {
+                return;
+            };
+            if pause.reason == PauseReason::Limit {
+                stored.trigger.round = 0;
+            }
+            stored.due = is_loop(stored);
+        }
+    }
+}
+
+/// Something happened: each trigger on that event takes it, once. A finished
+/// turn starts a new pass from the top of the list.
+pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) {
+    if occurrence.event == TriggerEvent::TurnFinished {
+        if agent.trigger_turn.as_ref() == Some(&occurrence.key) {
+            return;
+        }
+        agent.trigger_turn = Some(occurrence.key.clone());
+    }
+    for stored in &mut agent.triggers {
+        if stored.trigger.spec.event != occurrence.event || !stored.trigger.is_on() {
+            continue;
+        }
+        if occurrence.event == TriggerEvent::TurnFinished {
+            stored.due = true;
+        } else if !stored.taken.contains(&occurrence.key) {
+            stored.taken.push(occurrence.key.clone());
+            if stored.taken.len() > REMEMBERED {
+                stored.taken.remove(0);
+            }
+            stored.waiting.push(occurrence.clone());
+        }
+    }
+}
+
+/// The person pressed Stop: running loops pause and the pass ends. False when
+/// there was nothing to stop.
+pub(super) fn stopped(agent: &mut AgentEntry, at_ms: i64) -> bool {
+    let mut any = false;
+    for stored in &mut agent.triggers {
+        if is_running_loop(stored) {
+            pause(stored, PauseReason::Stopped, None, at_ms);
+            any = true;
+        }
+        any |= std::mem::take(&mut stored.due);
+    }
+    any
+}
+
+/// A turn failed: running loops pause and the pass ends.
+pub(super) fn turn_failed(agent: &mut AgentEntry, turn_id: &str, error: Option<&str>, at_ms: i64) {
+    agent.trigger_turn = Some(turn_id.to_owned());
+    for stored in &mut agent.triggers {
+        if is_running_loop(stored) {
+            pause(
+                stored,
+                PauseReason::TurnFailed,
+                error.map(str::to_owned),
+                at_ms,
+            );
+        }
+        stored.due = false;
+    }
+}
+
+/// What the chat does next, now that it is idle.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Next {
+    /// Send the messages of these triggers as one, by position.
+    Send(Vec<usize>),
+    Check(usize),
+    /// This loop has used its rounds.
+    GiveUp(usize),
+}
+
+/// Waiting pull request events go first: a loop would hold them until it ends.
+pub(super) fn next(agent: &AgentEntry) -> Option<Next> {
+    let sends =
+        |stored: &StoredTrigger| matches!(stored.trigger.spec.action, TriggerAction::Send { .. });
+    let on = || {
+        agent
+            .triggers
+            .iter()
+            .enumerate()
+            .filter(|(_, stored)| stored.trigger.is_on())
+    };
+    let waiting: Vec<usize> = on()
+        .filter(|(_, stored)| !stored.waiting.is_empty() && sends(stored))
+        .map(|(at, _)| at)
+        .collect();
+    if !waiting.is_empty() {
+        return Some(Next::Send(waiting));
+    }
+    let (at, stored) = on()
+        .find(|(_, stored)| !stored.waiting.is_empty())
+        .or_else(|| on().find(|(_, stored)| stored.due))?;
+    Some(if !sends(stored) {
+        Next::Check(at)
+    } else if out_of_rounds(stored) {
+        Next::GiveUp(at)
+    } else {
+        Next::Send(vec![at])
+    })
+}
+
+pub(super) fn out_of_rounds(stored: &StoredTrigger) -> bool {
+    let limit = stored.trigger.spec.round_limit();
+    limit.is_some_and(|limit| stored.trigger.round >= limit)
+}
+
+/// Its message is about to be sent as `request_id`, saved first so that a
+/// restart can't send it again.
+pub(super) fn sending(
+    stored: &mut StoredTrigger,
+    request_id: &str,
+    outcome: TriggerOutcome,
+    at_ms: i64,
+) {
+    stored.sent = Some(request_id.to_owned());
+    stored.waiting.clear();
+    if is_loop(stored) {
+        stored.trigger.round += 1;
+    }
+    finish(stored, outcome, at_ms);
+}
+
+pub(super) fn passed(stored: &mut StoredTrigger, at_ms: i64) {
+    stored.waiting.clear();
+    finish(stored, TriggerOutcome::Passed, at_ms);
+}
+
+/// The agent says its loop is finished, or that it can't go on. Without an
+/// ID, it means the loop that is running.
+pub(super) fn reported(
+    agent: &mut AgentEntry,
+    trigger_id: Option<&str>,
+    stuck: Option<Option<String>>,
+    at_ms: i64,
+) -> Result<(), &'static str> {
+    let stored = agent
+        .triggers
+        .iter_mut()
+        .find(|stored| match trigger_id {
+            Some(id) => stored.trigger.id == id,
+            None => is_running_loop(stored),
+        })
+        .filter(|stored| is_running_loop(stored))
+        .ok_or("no loop is running in this chat")?;
+    match stuck {
+        Some(reason) => pause(stored, PauseReason::Stuck, reason, at_ms),
+        None if stored.trigger.spec.repeat == TriggerRepeat::UntilPasses => {
+            return Err("this loop ends when its check passes; use `pu trigger stuck` if it can't");
+        }
+        None => finish(stored, TriggerOutcome::Done, at_ms),
+    }
+    Ok(())
+}

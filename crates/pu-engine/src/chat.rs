@@ -129,12 +129,62 @@ pub struct Update {
     pub event: Event,
 }
 
+/// The start of the request ID of every message a trigger sends.
+pub(crate) const TRIGGER_REQUEST: &str = "trigger:";
+
+/// What a chat's triggers need to know about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TriggerView {
+    native_session: Option<String>,
+    /// The running turn, or the last one.
+    pub turn: Option<TriggerTurn>,
+    pub running: bool,
+    /// A person's answer or a queued message comes before any trigger.
+    pub waiting: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TriggerTurn {
+    pub id: String,
+    pub status: TurnStatus,
+    pub error: Option<String>,
+    /// A trigger's message started it.
+    pub by_trigger: bool,
+}
+
+impl TriggerView {
+    fn of(inner: &Inner) -> Self {
+        let snapshot = inner.conversation.snapshot();
+        Self {
+            native_session: snapshot.thread.native_session_id.clone(),
+            turn: snapshot.turn.as_ref().map(|turn| TriggerTurn {
+                id: turn.id.clone(),
+                status: turn.status,
+                error: turn.error.clone(),
+                by_trigger: snapshot.deliveries.iter().any(|(request, delivery)| {
+                    request.starts_with(TRIGGER_REQUEST) && delivery.effective_turn_id() == turn.id
+                }),
+            }),
+            running: snapshot.is_running(),
+            waiting: !snapshot.requests.is_empty() || !inner.queue.is_empty(),
+        }
+    }
+
+    /// The last turn that ended, or nothing: a running one is still to come.
+    pub fn ended_turn(&self) -> String {
+        match &self.turn {
+            Some(turn) if !self.running => turn.id.clone(),
+            _ => String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum SubmitMode<'a> {
     Fifo,
+    /// Only while the chat is still as `idle` says.
     Trigger {
-        native_session: &'a str,
-        idle_turn: &'a str,
+        idle: &'a TriggerView,
     },
     FollowUp {
         expected_turn: Option<&'a str>,
@@ -1125,24 +1175,8 @@ impl ChatSession {
         Ok(receipt)
     }
 
-    /// Old daemons didn't record the trigger's queue identity in the manifest.
-    pub(crate) async fn has_untracked_trigger_input(&self) -> bool {
-        let inner = self.inner.lock().await;
-        let snapshot = inner.conversation.snapshot();
-        let untracked = |id: &str, sender: Option<&pu_core::conversation::Sender>| {
-            sender
-                .is_some_and(|sender| sender.source == pu_core::conversation::SenderSource::Trigger)
-                && !snapshot
-                    .deliveries
-                    .values()
-                    .any(|receipt| receipt.message_id == id)
-        };
-        snapshot.queued.iter().any(|queued| untracked(&queued.id, queued.sender.as_ref()))
-            || snapshot.items.iter().any(|item| {
-                matches!(&item.body, ItemBody::UserMessage { .. }
-                    if item.turn_id.as_deref() == snapshot.turn.as_ref().map(|turn| turn.id.as_str())
-                        && untracked(&item.id, item.sender.as_ref()))
-            })
+    pub(crate) async fn trigger_view(&self) -> TriggerView {
+        TriggerView::of(&*self.inner.lock().await)
     }
 
     /// The current state and every change after it, with no gap between.
@@ -1354,20 +1388,10 @@ impl ChatSession {
             self.persist_delivery(&mut inner).await?;
             return Ok(inner.conversation.snapshot().deliveries[request_id].clone());
         }
-        if let SubmitMode::Trigger {
-            native_session,
-            idle_turn,
-        } = mode
+        if let SubmitMode::Trigger { idle } = mode
+            && (idle.running || idle.waiting || TriggerView::of(&inner) != *idle)
         {
-            let snapshot = inner.conversation.snapshot();
-            if snapshot.thread.native_session_id.as_deref() != Some(native_session)
-                || !snapshot.requests.is_empty()
-                || !snapshot.turn.as_ref().is_some_and(|turn| {
-                    turn.id == idle_turn && turn.status == TurnStatus::Completed
-                })
-            {
-                return Err(ChatError::TriggerNotIdle);
-            }
+            return Err(ChatError::TriggerNotIdle);
         }
         if message.text.trim().is_empty()
             && message.attachments.is_empty()
@@ -4057,7 +4081,10 @@ impl ChatSession {
                     }
                     if matches!(
                         &event,
-                        Event::TurnEnded { .. } | Event::Delivery { .. } | Event::Request { .. }
+                        Event::TurnEnded { .. }
+                            | Event::Delivery { .. }
+                            | Event::Request { .. }
+                            | Event::Unqueued { .. }
                     ) && inner.process.as_ref().is_none_or(|p| !p.background)
                     {
                         trigger_changed = true;

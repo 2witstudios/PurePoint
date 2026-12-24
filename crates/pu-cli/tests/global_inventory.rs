@@ -302,23 +302,32 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
             "--project",
             second_s,
             "trigger",
+            "preset",
             "create",
             "global-routing",
             "--on",
-            "agent_idle",
-            "--inject",
+            "turn-finished",
+            "--send",
             "continue",
             "--json",
         ],
     )
     .await;
-    let assigned = json(
+    let preset = json(
         &socket,
         &outside,
-        &["trigger", "assign", root_id, "global-routing", "--json"],
+        &[
+            "--project",
+            second_s,
+            "trigger",
+            "preset",
+            "show",
+            "global-routing",
+            "--json",
+        ],
     )
     .await;
-    assert_eq!(assigned["agent_id"], root_id);
+    assert_eq!(preset["preset"]["triggers"][0]["event"], "turn_finished");
     let bench = json(&socket, &outside, &["bench", root_id, "--json"]).await;
     assert_eq!(bench["suspended"][0], root_id);
     let after = json(&socket, &outside, &["agents", "list", "--json"]).await;

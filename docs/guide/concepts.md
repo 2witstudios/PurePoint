@@ -80,10 +80,10 @@ A trigger defines event-driven automation. When a trigger event fires, a sequenc
 | Event | When it fires |
 |---|---|
 | `agent_idle` | Agent finishes work and awaits input |
-| `pre_commit` | Git pre-commit hook runs |
-| `pre_push` | Git pre-push hook runs |
 
 Actions can **inject** text into an agent's terminal or run **gate** commands (shell commands that must pass before proceeding). Gates support retries.
+
+Commands that must pass before Git commits or pushes are [commit checks](workflows/commit-checks.md), set per project.
 
 Trigger defs live in `.pu/triggers/` (local) or `~/.pu/triggers/` (global).
 

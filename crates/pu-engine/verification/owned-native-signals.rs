@@ -485,7 +485,6 @@ fn main() {
                 no_auto: true,
                 extra_args: extra,
                 plan_mode: false,
-                no_trigger: true,
                 trigger: None,
                 placement: None,
                 fetch_base: false,
