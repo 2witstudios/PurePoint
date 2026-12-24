@@ -411,7 +411,7 @@ impl MeshComputer {
                 .approve_member(&request, Vec::new(), unix_now())
                 .unwrap();
             let member_id = store
-                .join(&bundle, key.public_key_spki(), unix_now())
+                .join(&bundle, key.public_key_spki(), None, unix_now())
                 .unwrap()
                 .member_id;
             (member_id, None)
