@@ -52,6 +52,9 @@ describe('A chat’s triggers', () => {
     await agentRow(agentId).waitForExist();
     await agentRow(agentId).click();
     await expect(chat()).toBeDisplayed();
+    // Beside the files sidebar the pane is too narrow for the chip, which is then in ⋯.
+    await $('button[aria-label="Hide Workspace Sidebar"]').click();
+    await expect(chip()).toBeDisplayed();
   });
 
   it('adds a trigger that the next finished turn fires', async () => {
