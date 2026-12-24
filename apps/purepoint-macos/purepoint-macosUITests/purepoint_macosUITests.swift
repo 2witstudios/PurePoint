@@ -80,6 +80,7 @@ final class purepoint_macosUITests: XCTestCase {
         let welcome = app.staticTexts["agent-chat-welcome-title"]
         XCTAssertTrue(welcome.waitForExistence(timeout: 12))
         let close = openSettings(app)
+        XCTAssertTrue(welcome.waitForNonExistence(timeout: 5), "the workspace is out of reach behind it")
         for section in ["general", "devices", "agents", "commitChecks", "hotkeys", "display", "about"] {
             let row = app.buttons["settings-section-\(section)"]
             XCTAssertTrue(row.exists, section)

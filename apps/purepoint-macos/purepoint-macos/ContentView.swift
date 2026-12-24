@@ -93,6 +93,7 @@ struct ContentView: View {
                 ZStack {
                     // Stays in place behind the page, as it does behind Settings.
                     DetailView(selection: $selection)
+                        .environment(\.isWorkspaceCovered, appState.isWorkspaceCovered)
                         .opacity(appState.showLibrary ? 0 : 1)
                         .allowsHitTesting(!appState.showLibrary)
                         .accessibilityHidden(appState.showLibrary)

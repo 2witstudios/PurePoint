@@ -33,8 +33,10 @@ struct DiffListView: View {
             Divider()
             HSplitView {
                 middle.frame(minWidth: 160, maxWidth: .infinity, maxHeight: .infinity).layoutPriority(1)
+                    .accessibilityHiddenWhileCovered()
                 if showSidebar {
                     navigator.frame(minWidth: 240, idealWidth: 300, maxWidth: 640, maxHeight: .infinity)
+                        .accessibilityHiddenWhileCovered()
                 }
             }
         }

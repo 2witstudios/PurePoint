@@ -25,11 +25,13 @@ struct WorkspaceFilesLayout<Content: View>: View {
                     .layoutPriority(1)
                     // While hidden, the top-right pane's tab bar carries the button that reopens it.
                     .environment(\.showsWorkspaceSidebarToggle, !showSidebar)
+                    .accessibilityHiddenWhileCovered()
                     .ignoresSafeArea(.container, edges: .top)
                 if showSidebar {
                     WorkspaceFilesSidebar(state: filesState)
                         .id(filesState.identity)
                         .frame(minWidth: 240, idealWidth: 360, maxWidth: 640, maxHeight: .infinity)
+                        .accessibilityHiddenWhileCovered()
                         .ignoresSafeArea(.container, edges: .top)
                 }
             }
