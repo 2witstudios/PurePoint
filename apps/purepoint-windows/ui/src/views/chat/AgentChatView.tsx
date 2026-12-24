@@ -201,6 +201,8 @@ export function AgentChatPane({
   const root = worktree?.path ?? projectRoot;
   const owner = workspaceId === undefined ? null : app.projectStateForWorkspace(workspaceId);
   const agentNames = useProjectAgentNames(owner === project ? project : null);
+  /** Whether the chat's project is one of those Settings and the Agents & skills page show. */
+  const isListed = useStore(app.store, () => project !== null && app.projects.includes(project));
   const host = useMemo((): AgentChatHost => {
     const listFiles = async (): Promise<PaletteFileEntry[]> => {
       if (root === null || project === null) return [];
@@ -224,12 +226,14 @@ export function AgentChatPane({
       root,
       projectRoot,
       triggers,
-      openCommitChecks: () => {
-        app.openSettings('commitChecks');
-      },
-      openPresets: () => {
-        app.openLibrary('preset');
-      },
+      ...(isListed && {
+        openCommitChecks: () => {
+          app.openSettings('commitChecks');
+        },
+        openPresets: () => {
+          app.openLibrary('preset');
+        },
+      }),
       listFiles,
       signIn: (command) => {
         project?.createAgent({ agent: 'terminal', prompt: '', command, selection: null });
@@ -265,6 +269,7 @@ export function AgentChatPane({
     workspaceId,
     leafId,
     agentNames,
+    isListed,
   ]);
   return (
     <AgentChatView

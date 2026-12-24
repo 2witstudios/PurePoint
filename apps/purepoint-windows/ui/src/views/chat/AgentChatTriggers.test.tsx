@@ -10,8 +10,13 @@ import type {
   TriggerPreset,
   TriggerSummary,
 } from '../../protocol';
+import { makeAgentModel } from '../../model/workspaceModel.ts';
+import type { MachineState } from '../../state/appState.ts';
+import { ProjectState } from '../../state/projectState.ts';
+import { AppStateContext } from '../shell/appContext.ts';
+import { makeTestApp } from '../shell/testApp.ts';
 import { chat, daemon } from './agentChatTestHarness.tsx';
-import { type AgentChatHost, AgentChatView } from './AgentChatView.tsx';
+import { type AgentChatHost, AgentChatPane, AgentChatView } from './AgentChatView.tsx';
 
 const realResizeObserver = globalThis.ResizeObserver;
 afterEach(() => {
@@ -356,6 +361,50 @@ describe('Add', () => {
     expect(opened).toBe(1);
     expect(screen.queryByRole('dialog', { name: 'Triggers' })).toBeNull();
   });
+
+  it.each([
+    ['this PC', null, true],
+    ['another machine', 'studio', false],
+  ] as const)(
+    'given a chat on %s, should lead to the presets and the commit checks only when they are shown there',
+    async (_place, machineId, shown) => {
+      const project = new ProjectState({
+        projectRoot: '/repo',
+        machineId,
+        client: triggerDaemon([]).client,
+      });
+      const agent = makeAgentModel({
+        id: 'ag-1',
+        name: 'Claude',
+        agentType: 'claude',
+        status: 'running',
+        prompt: '',
+        startedAt: '',
+        isChat: true,
+        triggers: summary(0),
+      });
+      project.store.setState({ rootAgents: [agent] });
+      const app = makeTestApp();
+      app.store.setState(
+        machineId === null
+          ? { projects: [project] }
+          : { machines: [{ projects: [project] } as unknown as MachineState] },
+      );
+      render(
+        <AppStateContext value={app}>
+          <AgentChatPane agentId="ag-1" />
+        </AppStateContext>,
+      );
+      await screen.findByText('Done.');
+      fireEvent.click(chip());
+      expect(await popover().findByText('No triggers yet')).toBeInTheDocument();
+      const link = (name: string) => popover().queryByRole('button', { name }) !== null;
+      expect(link('Commit checks in Settings')).toBe(shown);
+      fireEvent.click(button('Add'));
+      await popover().findByRole('heading', { name: 'Wake this chat when…' });
+      expect(link('Manage presets')).toBe(shown);
+    },
+  );
 
   it('should add a loop on the turn with a typed message and return to the list', async () => {
     const fake = triggerDaemon([]);
