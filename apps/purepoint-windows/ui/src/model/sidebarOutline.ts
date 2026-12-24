@@ -687,6 +687,7 @@ function workspaceGlyph(state: WorkspaceRenderState): SidebarGlyph {
       return 'error';
   }
   if (state.process === 'broken') return 'error';
+  if (state.process === 'done') return 'finished';
   switch (state.signal?.label) {
     case 'Working':
       return 'working';
@@ -712,7 +713,12 @@ function workspaceStatus(state: WorkspaceRenderState, glyph: SidebarGlyph): stri
     case 'unresolved':
       return 'Status unavailable';
     case 'error':
-      return attentionNote(state.signal)?.text ?? 'Broken';
+      return (
+        attentionNote(state.signal)?.text ??
+        (state.failedExitCode === null ? 'Broken' : `Failed (exit ${String(state.failedExitCode)})`)
+      );
+    case 'finished':
+      return state.process === 'done' ? 'Done' : (state.signal?.label ?? 'Finished');
     default:
       return state.signal?.label ?? 'Running';
   }

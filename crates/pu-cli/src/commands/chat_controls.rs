@@ -1,6 +1,6 @@
-//! Commands for a chat agent's controls: reasoning effort, the agent's own
-//! settings, and conversation actions (sessions, fork, rewind, redo and the
-//! rest through `pu action`).
+//! Commands for a chat agent's controls: reasoning effort, mode (its
+//! permission mode among them), the agent's own settings, and conversation
+//! actions (sessions, fork, rewind, redo and the rest through `pu action`).
 
 use std::path::Path;
 
@@ -9,7 +9,9 @@ use pu_core::protocol::{Request, Response};
 
 use super::conversation::request;
 use crate::error::CliError;
-use crate::output::controls::{format_action_result, format_efforts, format_settings};
+use crate::output::controls::{
+    format_action_result, format_efforts, format_modes, format_settings, mode_id,
+};
 
 async fn snapshot(socket: &Path, agent_id: &str, json: bool) -> Result<Snapshot, CliError> {
     match request(
@@ -84,6 +86,51 @@ pub async fn effort(
         "effort",
         &level,
         format!("Reasoning effort for {agent_id}: {level}"),
+    );
+    Ok(())
+}
+
+/// `pu mode <agent> [mode]`: show the modes offered, or choose one. The
+/// daemon asks the same grant of it as of the apps' mode picker
+/// (`conversation_set_mode`), whichever machine it is on.
+pub async fn mode(
+    socket: &Path,
+    agent_id: &str,
+    mode: Option<String>,
+    json: bool,
+) -> Result<(), CliError> {
+    let session = snapshot(socket, agent_id, json).await?.session;
+    let Some(mode) = mode else {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "agent_id": agent_id,
+                    "modes": session.modes,
+                    "current_mode": session.current_mode,
+                })
+            );
+        } else {
+            println!("{}", format_modes(&session));
+        }
+        return Ok(());
+    };
+    let mode = mode_id(&session, &mode).map_err(CliError::Other)?;
+    request(
+        socket,
+        &Request::ConversationSetMode {
+            agent_id: agent_id.to_owned(),
+            mode: mode.clone(),
+        },
+        json,
+    )
+    .await?;
+    done(
+        agent_id,
+        json,
+        "mode",
+        &mode,
+        format!("Mode for {agent_id}: {mode}"),
     );
     Ok(())
 }

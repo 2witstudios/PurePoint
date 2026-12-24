@@ -767,7 +767,7 @@ nonisolated extension ControlledAgent {
         self.init(id: entry.id, name: entry.name, agentType: entry.agentType, state: entry.state, projectRoot: entry.projectRoot,
                   worktreeId: entry.worktreeId, screenAware: entry.screenAware == true, phase: entry.phase, idleSeconds: entry.idleSeconds,
                   startedAt: entry.startedAt, signal: entry.signal, mode: entry.mode, cwd: entry.cwd,
-                  triggers: entry.triggers)
+                  exitCode: entry.exitCode, triggers: entry.triggers)
     }
 }
 

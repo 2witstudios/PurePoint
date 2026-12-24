@@ -74,6 +74,7 @@ relaunch. If recovery already ran, you're done.
 ### Added
 
 - **A chat can act by itself when its turn finishes.** Add triggers to it from its header or with `pu trigger add`: send a message, or run a check and send its output back if it fails, once, every time, or in a loop until the check passes or the agent says it is done. A loop always has a limit, and pauses with a reason when it reaches it, when the agent is stuck, or when you press Stop. This replaces the Ralph Loop plugin. See [Triggers](docs/guide/workflows/triggers.md).
+- **`pu mode <agent> [mode]` changes a chat agent's mode**, its permission mode among them, on this machine or another with `--machine`. An agent that asks before every command can be moved on in one step instead of a `pu approve` per prompt. Without a mode it lists the ones the agent offers.
 
 ### Changed
 
@@ -94,6 +95,9 @@ relaunch. If recovery already ran, you're done.
 - **Adding a project starts nothing by itself.** Messages that were waiting in its chats are not sent; their text stays in the chat. Its terminals show as ended, so removing a project and adding it again no longer resumes them. A project whose `.pu` folder, or a folder in it that adding changes, is a link is not added; the error names the folder.
 - Saving a project's settings, agents, swarms, templates or presets never writes through a link in its `.pu` folder: the link is replaced with a file.
 - Copying env files into a new worktree never writes through a link in the repository. A file is not copied where the repository has a link, or in a folder that is a link out of the worktree, and not read through a link the repository tracks. `pu spawn` says so; your own untracked links keep working.
+- **A finished command's output stays readable** with `pu read` until you remove its agent or worktree, after a daemon restart too. Before, it was gone about 30 seconds after the command ended. The last 1 MiB is kept, in a file only you can read.
+- **A command that ended with exit code 0 shows as done**, not broken, and one that ended with another code as failed with that code, in `pu status`, `pu watch` and the apps' sidebars. A very quick command could also lose its exit code entirely and show as broken.
+- **`pu --machine <name> projects add|clone|remove` takes that machine's own paths**: a `C:\...` path from macOS or Linux, and a `/home/...` path from Windows, were refused as not absolute.
 
 ## [0.18.6] — 2026-12-23
 

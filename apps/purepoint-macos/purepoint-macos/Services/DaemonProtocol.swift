@@ -1884,10 +1884,13 @@ nonisolated struct InventoryAgentPayload: Decodable, Sendable {
     let startedAt: String?
     let mode: String?
     let signal: AgentSignalSnapshot?
+    /// How its process ended, once it has (`state` is then `broken`).
+    let exitCode: Int?
     let triggers: TriggerSummary?
 
     enum CodingKeys: String, CodingKey {
         case id, name, state, cwd, phase, mode, signal, triggers
+        case exitCode = "exit_code"
         case agentType = "agent_type"
         case projectRoot = "project_root"
         case worktreeId = "worktree_id"

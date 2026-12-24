@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-//! `pu effort`, `pu setting`, `pu sessions`, `pu redo` and `pu action`
+//! `pu effort`, `pu mode`, `pu setting`, `pu sessions`, `pu redo` and `pu action`
 //! against an isolated daemon and a stand-in ACP agent.
 
 use std::path::Path;
@@ -20,7 +20,9 @@ while IFS= read -r line; do
     *'"session/list"'*)
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessions\":[{\"sessionId\":\"ses_here\",\"cwd\":\"$PWD\",\"title\":\"Fix the parser\"},{\"sessionId\":\"ses_away\",\"cwd\":\"/elsewhere\",\"title\":\"Other\"}]}}" ;;
     *'"session/new"'*)
-      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"ses_here\"}}" ;;
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"ses_here\",\"modes\":{\"currentModeId\":\"default\",\"availableModes\":[{\"id\":\"default\",\"name\":\"Ask\"},{\"id\":\"bypassPermissions\",\"name\":\"Bypass\"}]}}}" ;;
+    *'"session/set_mode"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
     *'"session/prompt"'*)
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
   esac
@@ -102,6 +104,29 @@ async fn given_a_chat_agent_should_drive_its_controls_from_the_cli() {
     let (status, efforts) = cli(&socket, &root, &["effort", agent]).await;
     assert_eq!(status, 0, "{efforts:?}");
     assert_eq!(efforts["efforts"], Value::Array(Vec::new()));
+
+    // A chat that asks before each command is moved on by
+    // changing its permission mode, not by approving one prompt at a time.
+    let (status, modes) = cli(&socket, &root, &["mode", agent]).await;
+    assert_eq!(status, 0, "{modes:?}");
+    assert_eq!(modes["current_mode"], "default", "{modes:?}");
+    assert_eq!(modes["modes"][1]["id"], "bypassPermissions", "{modes:?}");
+    let (status, set) = cli(&socket, &root, &["mode", agent, "bypassPermissions"]).await;
+    assert_eq!(status, 0, "{set:?}");
+    assert_eq!(set["mode"], "bypassPermissions", "{set:?}");
+    // The agent's answer sets it: asked again until it has.
+    let mut modes = Value::Null;
+    for _ in 0..50 {
+        modes = cli(&socket, &root, &["mode", agent]).await.1;
+        if modes["current_mode"] == "bypassPermissions" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(modes["current_mode"], "bypassPermissions", "{modes:?}");
+    let (status, _) = cli(&socket, &root, &["mode", agent, "teleport"]).await;
+    assert_ne!(status, 0, "a mode the agent does not offer is refused");
+
     let (status, settings) = cli(&socket, &root, &["setting", agent]).await;
     assert_eq!(status, 0, "{settings:?}");
     assert_eq!(settings["settings"], Value::Array(Vec::new()));

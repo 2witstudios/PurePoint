@@ -63,8 +63,9 @@ struct SidebarRenderState: Equatable {
     struct WorkspaceRenderState: Equatable {
         enum ProcessState: Equatable {
             /// `starting`: a spawn's placeholder, waiting for its agent; `stillStarting` once it
-            /// has waited `OptimisticAgents.slowAfter`.
-            case files, unresolved, starting, stillStarting, running, broken
+            /// has waited `OptimisticAgents.slowAfter`. `done`: every agent's process
+            /// ended with exit code 0; `broken`: one ended with another code, or none.
+            case files, unresolved, starting, stillStarting, running, done, broken
         }
 
         let id: String
@@ -75,6 +76,8 @@ struct SidebarRenderState: Equatable {
         let signal: AgentSignalPresentation?
         /// Its agents' status is the last session's, not yet the daemon's: drawn dimmed.
         var isProvisional = false
+        /// The exit code of the agent that failed with one, said beside `broken`.
+        var failedExitCode: Int? = nil
     }
 }
 
@@ -124,19 +127,26 @@ extension SidebarRenderState {
             signals.first { $0?.label == label } ?? nil
         }.first
         let process: WorkspaceRenderState.ProcessState
+        let ended = agents.compactMap { $0 }.filter { !$0.status.isAlive }
+        let failed = ended.first { !$0.isDone }
         if agentIds.isEmpty {
             process = .files
-        } else if agents.contains(where: { $0?.status.isAlive == false }) {
+        } else if failed != nil {
             process = .broken
+        } else if ended.count == agents.count {
+            process = .done
         } else if agents.contains(where: { $0 == nil }) {
             process = .unresolved
         } else {
             process = .running
         }
-        let signal = attention ?? (process == .broken ? .unknown : signals.first ?? nil)
+        // A live agent's signal, not one that ended beside it.
+        let live = agents.firstIndex { $0?.status.isAlive == true }.flatMap { signals[$0] } ?? (signals.first ?? nil)
+        let signal = attention ?? ([.broken, .done].contains(process) ? .unknown : live)
         return WorkspaceRenderState(
             id: workspace.id, title: title, paneCount: workspace.paneCount, tabCount: workspace.tabCount,
-            process: process, signal: signal, isProvisional: project.isProvisional)
+            process: process, signal: signal, isProvisional: project.isProvisional,
+            failedExitCode: failed?.exitCode)
     }
 
     private static func projectRenderState(_ project: ProjectState, workspaces: [Workspace], now: Date) -> ProjectRenderState {
@@ -640,6 +650,7 @@ extension SidebarRenderState.WorkspaceRenderState {
         case "Permission", "Question": return .attention
         case "Error": return .error
         case _ where process == .broken: return .error
+        case _ where process == .done: return .finished
         case "Working": return .working
         case "Finished": return .finished
         case "Idle": return .idle
@@ -676,7 +687,8 @@ extension SidebarRenderState.WorkspaceRenderState {
             case .stillStarting: word = "Still starting"
             default: word = "Status unavailable"
             }
-        case .error where attentionNote == nil: word = "Broken"
+        case .error where attentionNote == nil: word = failedExitCode.map { "Failed (exit \($0))" } ?? "Broken"
+        case .finished where process == .done: word = "Done"
         default: word = signal?.label ?? "Running"
         }
         let detail = signal?.detail ?? ""

@@ -50,7 +50,7 @@ enum WorkspaceSidebarPalette {
 private func statusColor(_ label: String) -> Color {
     switch label {
     case "Permission", "Question", "Dialog", "Working": Theme.accent
-    case "Finished", "Running": WorkspaceSidebarPalette.success
+    case "Finished", "Done", "Running": WorkspaceSidebarPalette.success
     case "Error": WorkspaceSidebarPalette.error
     default: WorkspaceSidebarPalette.icon
     }
@@ -86,7 +86,7 @@ private struct WorkspaceAgentStatus: View {
                     .frame(width: 10, height: 10)
                 case "Question", "Dialog": glyph("questionmark", color: color)
                 case "Permission": glyph("exclamationmark", color: color)
-                case "Finished": glyph("checkmark", color: color)
+                case "Finished", "Done": glyph("checkmark", color: color)
                 case "Error": glyph("xmark", color: color)
                 case "Idle": glyph("circle", color: color)
                 case "Suspended": glyph("pause.fill", color: color)

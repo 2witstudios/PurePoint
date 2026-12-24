@@ -177,14 +177,33 @@ fn resolve(path: Option<String>, default: RootDefault) -> Result<String, CliErro
         },
     };
     if crate::address::is_remote() {
-        if !Path::new(&path).is_absolute() {
-            return Err(CliError::Other(format!(
-                "{path} must be an absolute path on the machine"
-            )));
-        }
-        return Ok(path);
+        return remote_root(path);
     }
     Ok(std::path::absolute(&path)?.to_string_lossy().into_owned())
+}
+
+/// A root for another machine, which judges it: this machine's OS can't say
+/// what is absolute there (`C:\Users\x` is relative to macOS, `/home/x` to
+/// Windows). Only a path absolute on no OS is refused here.
+fn remote_root(path: String) -> Result<String, CliError> {
+    if absolute_on_some_os(&path) {
+        return Ok(path);
+    }
+    Err(CliError::Other(format!(
+        "{path} must be an absolute path on the machine"
+    )))
+}
+
+/// Absolute on Unix (`/…`) or on Windows (`C:\…`, `C:/…`, `\\server\share`).
+fn absolute_on_some_os(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let unix = bytes.first() == Some(&b'/');
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    let unc = path.starts_with(r"\\");
+    unix || drive || unc
 }
 
 /// `pu projects location <location>`: store `location` (`local`, or one of
@@ -273,4 +292,33 @@ pub fn location_lines(report: &pu_core::protocol::ProjectLocationsReport) -> Str
         ));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remote_root;
+
+    /// The machine a path is sent to judges it: a Windows path from macOS or
+    /// Linux, and a Unix path from Windows, both pass here, whatever this
+    /// machine's own OS makes of them.
+    #[test]
+    fn given_a_path_absolute_on_another_os_should_send_it_to_that_machine() {
+        for path in [
+            r"C:\Users\x\Dev\y",
+            "C:/Users/x/Dev/y",
+            r"\\server\share\y",
+            "/home/x/dev/y",
+            "/Users/x/Dev/y",
+        ] {
+            assert_eq!(remote_root(path.into()).unwrap(), path);
+        }
+    }
+
+    /// A path relative on every OS means nothing on another machine.
+    #[test]
+    fn given_a_path_relative_everywhere_should_refuse_it() {
+        for path in ["dev/y", r"Dev\y", "C:Dev", "y", ""] {
+            assert!(remote_root(path.into()).is_err(), "{path}");
+        }
+    }
 }

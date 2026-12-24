@@ -867,7 +867,8 @@ impl Engine {
         }
     }
 
-    /// Stop and forget chat agents, deleting their stored conversations.
+    /// Stop and forget chat agents, deleting their stored conversations, and
+    /// the output kept for terminal agents among them.
     pub(super) async fn remove_chats(&self, project_root: &str, agent_ids: &[String]) {
         let sessions: Vec<Arc<ChatSession>> = {
             let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
@@ -893,6 +894,7 @@ impl Engine {
         let project = PathBuf::from(project_root);
         let agent_ids = agent_ids.to_vec();
         tokio::task::spawn_blocking(move || {
+            Self::remove_finished_output(&project, &agent_ids);
             for id in agent_ids {
                 let _ = std::fs::remove_file(Self::chat_store(&project, &id));
                 let _ = std::fs::remove_file(Self::chat_args_path(&project, &id));

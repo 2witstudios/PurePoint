@@ -256,6 +256,40 @@ extension SidebarOutlineModelTests {
         #expect(running.description == "new-agent, Running")
     }
 
+    /// An agent whose command exited 0 is done, not broken; one that
+    /// failed says its exit code, and one that ended with none is broken.
+    @Test func givenAnEndedAgentShouldShowDoneForExitZeroAndFailedWithItsCodeOtherwise() {
+        let project = makeProject(root: "/tmp/sample", worktreeCount: 1)
+        let workspace = Workspace.adopting(agentId: "job", container: .worktree("wt-0"))
+        var job = AgentModel(id: "job", name: "job", agentType: "terminal", status: .broken, prompt: "", startedAt: "")
+        for (code, glyph, spoken) in [
+            (0, SidebarGlyph.finished, "Done"), (2, .error, "Failed (exit 2)"), (nil, .error, "Broken"),
+        ] as [(Int?, SidebarGlyph, String)] {
+            job.exitCode = code
+            project.worktrees[0].agents = [job]
+            let row = SidebarRenderState.workspace(workspace, in: project)
+            #expect(row.glyph == glyph)
+            #expect(row.description == "job, \(spoken)")
+        }
+        // Done only when every agent has ended with 0: with one still working, the row shows
+        // that one's status, whichever pane holds it. A failed one still wins.
+        let now = Date()
+        for (code, endedFirst, glyph, spoken) in [
+            (0, true, SidebarGlyph.working, "Working"), (0, false, .working, "Working"),
+            (2, true, .error, "Failed (exit 2)"), (2, false, .error, "Failed (exit 2)"),
+        ] as [(Int?, Bool, SidebarGlyph, String)] {
+            let (first, second) = endedFirst ? ("job", "live") : ("live", "job")
+            var split = Workspace.adopting(agentId: first, container: .worktree("wt-0"))
+            _ = split.split(leafId: 0, axis: .horizontal, content: .agent(second))
+            job.exitCode = code
+            project.worktrees[0].agents = [job, sidebarSignalAgent("live", state: "working", now: now)]
+            let row = SidebarRenderState.workspace(split, in: project, now: now)
+            #expect(row.glyph == glyph)
+            #expect(row.description.hasPrefix("\(first), \(spoken)"))
+            #expect(row.description.hasSuffix(", 2 panes"))
+        }
+    }
+
     @Test func givenMultiplePanesShouldShowTheHighestPriorityAttentionAndKeepTheFirstNameAndCounts() throws {
         let now = Date()
         let project = makeProject(root: "/tmp/sample", worktreeCount: 1)

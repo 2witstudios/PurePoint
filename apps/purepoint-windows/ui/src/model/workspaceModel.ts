@@ -36,6 +36,11 @@ export interface AgentModel {
    * no terminal to attach.
    */
   readonly isChat: boolean;
+  /**
+   * How its process ended, once it has: 0 is done, another code failed, none broken. The daemon
+   * reports all three as `broken`.
+   */
+  readonly exitCode: number | null;
   /** How many of its triggers are on and paused; null for a terminal. */
   readonly triggers: TriggerSummary | null;
 }
@@ -55,7 +60,14 @@ type Defaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 
 export type AgentModelInit = Defaulted<
   AgentModel,
-  'sessionId' | 'suspended' | 'command' | 'signal' | 'placement' | 'isChat' | 'triggers'
+  | 'sessionId'
+  | 'suspended'
+  | 'command'
+  | 'signal'
+  | 'placement'
+  | 'isChat'
+  | 'exitCode'
+  | 'triggers'
 >;
 
 export type WorktreeModelInit = Defaulted<WorktreeModel, 'baseBranch' | 'parentWorktreeId'>;
@@ -75,6 +87,7 @@ export function makeAgentModel(init: AgentModelInit): AgentModel {
     signal: init.signal ?? null,
     placement: init.placement ?? null,
     isChat: init.isChat ?? false,
+    exitCode: init.exitCode ?? null,
     triggers: init.triggers ?? null,
   };
 }
@@ -111,6 +124,7 @@ export function agentModelFromEntry(entry: AgentEntryInput): AgentModel {
     signal: entry.signal ?? null,
     placement: entry.placement ?? null,
     isChat: entry.mode === 'chat',
+    exitCode: entry.exitCode ?? null,
     triggers: entry.triggerSummary ?? null,
   });
 }
@@ -122,6 +136,11 @@ export function agentDisplayName(agent: AgentModel): string {
 /** Whether the agent's process is alive (Swift `AgentStatus.isAlive`, over the daemon's two states). */
 export function isAgentAlive(agent: AgentModel): boolean {
   return agent.status === 'running';
+}
+
+/** Its process ended with exit code 0: done, not broken. */
+export function isAgentDone(agent: AgentModel): boolean {
+  return !isAgentAlive(agent) && agent.exitCode === 0;
 }
 
 /**
