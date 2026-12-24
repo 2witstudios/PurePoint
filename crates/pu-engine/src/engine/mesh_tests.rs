@@ -955,7 +955,7 @@ async fn given_a_peer_with_projects_should_remove_one_as_this_machine_would() {
         assert_eq!(refused(asked), not_granted(op));
     }
     std::fs::remove_file(&local).unwrap();
-    assert_eq!(engine.registered_projects(), [root.clone()]);
+    assert_eq!(engine.registered_projects(), std::slice::from_ref(&root));
     assert!(engine.sessions.lock().await.contains_key(&agent));
 
     let removed = engine.handle_request_as(&phone, remove(&root, true)).await;
