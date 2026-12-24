@@ -122,17 +122,20 @@ fn ask_title(chat: &Arc<ChatSession>, message: String) -> Option<tokio::task::Jo
 async fn opened(chat: &Weak<ChatSession>) -> Option<Option<String>> {
     tokio::time::timeout(OPENS_WITHIN, async {
         loop {
-            let snapshot = chat.upgrade()?.snapshot().await;
-            if snapshot.thread.native_session_id.is_some() {
-                return Some(snapshot.session.current_model.clone());
+            let chat = chat.upgrade()?;
+            if let Some(model) = chat.open_model().await {
+                return Some(model);
             }
-            if snapshot
+            if chat
+                .snapshot()
+                .await
                 .turn
                 .as_ref()
                 .is_some_and(|turn| turn.status == TurnStatus::Failed)
             {
                 return None;
             }
+            drop(chat);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })

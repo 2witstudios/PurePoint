@@ -1839,6 +1839,18 @@ impl ChatSession {
             })
     }
 
+    /// The model of the session open in the agent's process, or `None` while
+    /// none is: a saved session's ID says nothing about this process.
+    pub(crate) async fn open_model(&self) -> Option<Option<String>> {
+        let inner = self.inner.lock().await;
+        if !*inner.process.as_ref()?.initialized.borrow() {
+            return None;
+        }
+        let snapshot = inner.conversation.snapshot();
+        snapshot.thread.native_session_id.as_ref()?;
+        Some(snapshot.session.current_model.clone())
+    }
+
     /// Hand a queued message to the agent now (CONV-028): into the running
     /// turn where the agent takes it, as the next turn where there is none.
     pub async fn steer(self: &Arc<Self>, queued_id: &str) -> Result<(), ChatError> {
