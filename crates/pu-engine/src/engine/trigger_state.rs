@@ -4,7 +4,7 @@
 
 use pu_core::protocol::TriggerSwitch;
 use pu_core::types::{
-    AgentEntry, MAX_WAITING, PauseReason, StoredTrigger, TriggerAction, TriggerEvent,
+    AgentEntry, MAX_WAITING, PauseReason, StoredTrigger, Trigger, TriggerAction, TriggerEvent,
     TriggerOccurrence, TriggerOutcome, TriggerPause, TriggerRepeat, TriggerResult, TriggerSpec,
 };
 
@@ -20,7 +20,12 @@ fn is_running_loop(stored: &StoredTrigger) -> bool {
     is_loop(stored) && stored.trigger.is_on() && (stored.trigger.round > 0 || stored.due)
 }
 
-/// Pause a trigger that is on. One that is done, off or already paused stays so.
+fn on_turn(stored: &StoredTrigger) -> bool {
+    stored.trigger.spec.event == TriggerEvent::TurnFinished
+}
+
+/// Pause a trigger that is on. One that is done, off or already paused stays
+/// so. A step it had to do stays due, for when the person resumes it.
 pub(super) fn pause(
     stored: &mut StoredTrigger,
     reason: PauseReason,
@@ -30,11 +35,11 @@ pub(super) fn pause(
     if !stored.trigger.is_on() {
         return;
     }
-    stored.due = false;
     stored.trigger.paused = Some(TriggerPause {
         reason,
         detail,
         at_ms,
+        holds: false,
     });
 }
 
@@ -59,7 +64,7 @@ fn finish(stored: &mut StoredTrigger, outcome: TriggerOutcome, at_ms: i64) {
 /// Add a trigger at the end of the list. A loop starts at once if the chat is
 /// idle; `starting` says the chat has yet to get its first message.
 pub(super) fn add(agent: &mut AgentEntry, spec: TriggerSpec, starting: bool) {
-    let mut stored = StoredTrigger::from(pu_core::types::Trigger::new(spec));
+    let mut stored = StoredTrigger::from(Trigger::new(spec));
     stored.due = is_loop(&stored) && !starting;
     agent.triggers.push(stored);
 }
@@ -99,7 +104,7 @@ pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
             stored.trigger.enabled = true;
             stored.trigger.paused = None;
             stored.trigger.round = 0;
-            stored.due = is_loop(stored);
+            stored.due |= is_loop(stored);
         }
         TriggerSwitch::Off => stored.switch_off(),
         TriggerSwitch::Resume => {
@@ -109,7 +114,35 @@ pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
             if pause.reason == PauseReason::Limit {
                 stored.trigger.round = 0;
             }
-            stored.due = is_loop(stored);
+            stored.due |= is_loop(stored);
+        }
+    }
+}
+
+/// The person edits the trigger at `at`: `change` answers whether it stays in
+/// the list. Let go before it finished its step, it takes the pass with it, as
+/// Stop does: the ones below act after the next finished turn, not now.
+pub(super) fn edit(
+    agent: &mut AgentEntry,
+    at: usize,
+    change: impl FnOnce(&mut StoredTrigger) -> bool,
+) {
+    let unfinished = |stored: &StoredTrigger| {
+        on_turn(stored) && (stored.trigger.holds() || (stored.trigger.is_on() && stored.due))
+    };
+    let stored = &mut agent.triggers[at];
+    let was_unfinished = unfinished(stored);
+    let stays = change(stored);
+    let let_go = was_unfinished && !(stays && unfinished(stored));
+    if !stays {
+        agent.triggers.remove(at);
+    }
+    if let_go {
+        for stored in agent.triggers.iter_mut().skip(at) {
+            // One that holds keeps its own step, for when it is resumed.
+            if on_turn(stored) && !stored.trigger.holds() {
+                stored.due = false;
+            }
         }
     }
 }
@@ -142,7 +175,8 @@ pub(super) fn subscribe(agent: &mut AgentEntry, specs: Vec<TriggerSpec>) {
 }
 
 /// Something happened: each trigger on that event takes it, once. A finished
-/// turn starts a new pass from the top of the list. A suspended chat keeps
+/// turn starts a new pass from the top of the list, also for one that holds
+/// the ones below: they wait for its step. A suspended chat keeps
 /// nothing (C3.4): false, and whoever told it gives it the state on resume.
 /// A trigger keeps the newest [`MAX_WAITING`] events not yet being sent, and
 /// counts the older ones it drops.
@@ -157,7 +191,8 @@ pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) -
         agent.trigger_turn = Some(occurrence.key.clone());
     }
     for stored in &mut agent.triggers {
-        if stored.trigger.spec.event != occurrence.event || !stored.trigger.is_on() {
+        let takes = stored.trigger.is_on() || stored.trigger.holds();
+        if stored.trigger.spec.event != occurrence.event || !takes {
             continue;
         }
         if occurrence.event == TriggerEvent::TurnFinished {
@@ -180,31 +215,37 @@ pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) -
     true
 }
 
-/// The person pressed Stop: running loops pause and the pass ends. False when
-/// there was nothing to stop.
+/// The person pressed Stop: running loops pause and the pass ends. One that
+/// holds the ones below goes on doing so. False when there was nothing to stop.
 pub(super) fn stopped(agent: &mut AgentEntry, at_ms: i64) -> bool {
     let mut any = false;
     for stored in &mut agent.triggers {
+        if stored.trigger.holds() {
+            continue;
+        }
         if is_running_loop(stored) {
             pause(stored, PauseReason::Stopped, None, at_ms);
             any = true;
+        } else if on_turn(stored) {
+            // The person ended its message's turn: nothing cut that short.
+            stored.sent = None;
         }
         any |= std::mem::take(&mut stored.due);
     }
     any
 }
 
-/// A turn failed: running loops pause and the pass ends.
+/// A turn failed: the running loop pauses, holding the ones below it, or
+/// else the pass ends.
 pub(super) fn turn_failed(agent: &mut AgentEntry, turn_id: &str, error: Option<&str>, at_ms: i64) {
     agent.trigger_turn = Some(turn_id.to_owned());
     for stored in &mut agent.triggers {
         if is_running_loop(stored) {
-            pause(
-                stored,
-                PauseReason::TurnFailed,
-                error.map(str::to_owned),
-                at_ms,
-            );
+            let error = error.map(str::to_owned);
+            pause(stored, PauseReason::TurnFailed, error, at_ms);
+        }
+        if stored.trigger.holds() {
+            break;
         }
         stored.due = false;
     }
@@ -221,6 +262,8 @@ pub(super) enum Next {
 }
 
 /// Waiting pull request events go first: a loop would hold them until it ends.
+/// Then the first turn-finished trigger with a step to do, unless one above it
+/// holds it.
 pub(super) fn next(agent: &AgentEntry) -> Option<Next> {
     let sends =
         |stored: &StoredTrigger| matches!(stored.trigger.spec.action, TriggerAction::Send { .. });
@@ -240,7 +283,12 @@ pub(super) fn next(agent: &AgentEntry) -> Option<Next> {
     }
     let (at, stored) = on()
         .find(|(_, stored)| !stored.waiting.is_empty())
-        .or_else(|| on().find(|(_, stored)| stored.due))?;
+        .or_else(|| {
+            let triggers = agent.triggers.iter().enumerate();
+            triggers
+                .take_while(|(_, stored)| !stored.trigger.holds())
+                .find(|(_, stored)| stored.trigger.is_on() && stored.due)
+        })?;
     Some(if !sends(stored) {
         Next::Check(at)
     } else if out_of_rounds(stored) {
@@ -265,7 +313,10 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
         if !has_it {
             continue;
         }
-        stored.sent = Some(send.request_id);
+        // One the person has stopped since doesn't wait for how its turn ends.
+        if stored.due || is_loop(stored) || !on_turn(stored) {
+            stored.sent = Some(send.request_id);
+        }
         // One that came after the message was written is still to be told.
         stored
             .waiting
@@ -286,24 +337,48 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
     }
 }
 
-/// The turn of the message sent as `request_id` is over. `undelivered` says
-/// why, when the message never got one.
+/// Why a message did not do its work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Unfinished {
+    pub reason: PauseReason,
+    pub detail: Option<String>,
+    /// The agent had the message: only its turn went wrong.
+    pub delivered: bool,
+}
+
+/// The turn of the message sent as `request_id` is over. `unfinished` says
+/// why, when the message did not do its work.
 pub(super) fn settled(
     agent: &mut AgentEntry,
     request_id: &str,
-    undelivered: Option<(PauseReason, Option<String>)>,
+    unfinished: Option<Unfinished>,
     at_ms: i64,
 ) {
     for stored in &mut agent.triggers {
         if stored.sent.take_if(|sent| sent == request_id).is_none() {
             continue;
         }
-        if let Some((reason, detail)) = &undelivered {
-            // It switched off when it was sent, but it has not done its work.
-            if stored.trigger.spec.repeat == TriggerRepeat::Once {
-                stored.trigger.enabled = true;
-            }
-            pause(stored, *reason, detail.clone(), at_ms);
+        let Some(unfinished) = &unfinished else {
+            continue;
+        };
+        // A loop goes on with its next round after a turn cut short. A pull
+        // request event has been told once the agent has the message.
+        let cut_short = unfinished.reason == PauseReason::CutShort;
+        let goes_on = if on_turn(stored) {
+            cut_short && is_loop(stored)
+        } else {
+            cut_short || unfinished.delivered
+        };
+        if goes_on {
+            continue;
+        }
+        // It switched off when it was sent, but it has not done its work.
+        if stored.trigger.spec.repeat == TriggerRepeat::Once {
+            stored.trigger.enabled = true;
+        }
+        if stored.trigger.is_on() {
+            stored.due = on_turn(stored);
+            pause(stored, unfinished.reason, unfinished.detail.clone(), at_ms);
         }
     }
 }
@@ -311,6 +386,27 @@ pub(super) fn settled(
 pub(super) fn passed(stored: &mut StoredTrigger, at_ms: i64) {
     clear_waiting(stored);
     finish(stored, TriggerOutcome::Passed, at_ms);
+}
+
+/// The chat's triggers as clients see them: one that others wait for says so.
+pub(super) fn shown(agent: &AgentEntry) -> Vec<Trigger> {
+    let mut below = false;
+    let mut triggers: Vec<_> = agent
+        .triggers
+        .iter()
+        .rev()
+        .map(|stored| {
+            let mut trigger = stored.trigger.clone();
+            let holds = below && trigger.holds();
+            if let Some(pause) = &mut trigger.paused {
+                pause.holds = holds;
+            }
+            below |= on_turn(stored) && trigger.is_on();
+            trigger
+        })
+        .collect();
+    triggers.reverse();
+    triggers
 }
 
 /// Since when a loop is stuck, and the words that say why.
@@ -435,6 +531,121 @@ mod tests {
         assert!(occurred(&mut agent, &review("r0")));
         assert_eq!(agent.triggers[0].left_out, 3);
         assert_eq!(keys(&agent.triggers[0]).first(), Some(&"r3"));
+    }
+
+    /// A chat with a check at its limit, then a message, both on `turn_finished`.
+    fn held() -> AgentEntry {
+        let mut agent = chat_with("turn_finished");
+        let check = json!({"event": "turn_finished", "repeat": "until_passes",
+                           "action": {"kind": "run", "command": "false"}});
+        add(&mut agent, serde_json::from_value(check).unwrap(), false);
+        agent.triggers.swap(0, 1);
+        pause(&mut agent.triggers[0], PauseReason::Limit, None, 1);
+        agent
+    }
+
+    fn turn(agent: &mut AgentEntry, key: &str) {
+        let finished = TriggerOccurrence {
+            event: TriggerEvent::TurnFinished,
+            key: key.into(),
+            facts: String::new(),
+        };
+        assert!(occurred(agent, &finished));
+    }
+
+    #[test]
+    fn given_the_list_reordered_should_hold_what_is_below_now() {
+        let mut agent = held();
+        turn(&mut agent, "t1");
+        assert_eq!(next(&agent), None);
+        agent.triggers.swap(0, 1);
+        assert_eq!(next(&agent), Some(Next::Send(vec![0])));
+        agent.triggers.swap(0, 1);
+        assert_eq!(next(&agent), None);
+    }
+
+    #[test]
+    fn given_every_pause_should_hold_unless_the_person_made_it() {
+        for (reason, holds) in [
+            (PauseReason::Limit, true),
+            (PauseReason::Stuck, true),
+            (PauseReason::TurnFailed, true),
+            (PauseReason::CheckError, true),
+            (PauseReason::DeliveryUncertain, true),
+            (PauseReason::CutShort, true),
+            (PauseReason::NoRetries, true),
+            (PauseReason::ManifestTracked, true),
+            (PauseReason::GitUnreadable, true),
+            (PauseReason::Stopped, false),
+        ] {
+            let mut agent = held();
+            agent.triggers[0].trigger.paused.as_mut().unwrap().reason = reason;
+            turn(&mut agent, "t1");
+            let below = (!holds).then(|| Next::Send(vec![1]));
+            assert_eq!(next(&agent), below, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn given_pull_request_triggers_should_neither_hold_nor_be_held() {
+        let mut agent = held();
+        agent.triggers.extend(chat_with("review").triggers);
+        turn(&mut agent, "t1");
+        assert!(occurred(&mut agent, &review("r1")));
+        assert_eq!(next(&agent), Some(Next::Send(vec![2])));
+
+        let mut agent = chat_with("review");
+        agent.triggers.extend(chat_with("turn_finished").triggers);
+        pause(&mut agent.triggers[0], PauseReason::GithubFailures, None, 1);
+        turn(&mut agent, "t1");
+        assert_eq!(next(&agent), Some(Next::Send(vec![1])));
+    }
+
+    #[test]
+    fn given_a_message_cut_short_should_pause_only_a_turn_finished_trigger() {
+        for (event, pauses) in [("turn_finished", true), ("review", false)] {
+            for delivered in [true, false] {
+                let mut agent = chat_with(event);
+                agent.triggers[0].sent = Some("trigger:1".into());
+                let cut = Unfinished {
+                    reason: PauseReason::CutShort,
+                    detail: None,
+                    delivered,
+                };
+                settled(&mut agent, "trigger:1", Some(cut), 1);
+                assert_eq!(!agent.triggers[0].trigger.is_on(), pauses, "{event}");
+            }
+        }
+    }
+
+    #[test]
+    fn given_a_failed_turn_below_a_hold_should_keep_what_is_held() {
+        let mut agent = held();
+        turn(&mut agent, "t1");
+        turn_failed(&mut agent, "t2", None, 1);
+        assert_eq!(next(&agent), None);
+        assert!(agent.triggers[1].due);
+    }
+
+    #[test]
+    fn given_stop_with_a_hold_should_end_what_was_held_and_say_so_once() {
+        let mut agent = held();
+        turn(&mut agent, "t1");
+        assert!(stopped(&mut agent, 1));
+        assert!(!stopped(&mut agent, 1));
+        assert!(agent.triggers[0].due);
+        switch(&mut agent.triggers[0], TriggerSwitch::Off);
+        assert_eq!(next(&agent), None);
+    }
+
+    #[test]
+    fn given_stop_as_a_message_is_handed_over_should_not_wait_for_how_its_turn_ends() {
+        let mut agent = chat_with("turn_finished");
+        turn(&mut agent, "t1");
+        sending(&mut agent, 0);
+        assert!(stopped(&mut agent, 1));
+        handed_over(&mut agent, "trigger:1", true, 1);
+        assert_eq!(agent.triggers[0].sent, None);
     }
 
     fn sending(agent: &mut AgentEntry, events: usize) {

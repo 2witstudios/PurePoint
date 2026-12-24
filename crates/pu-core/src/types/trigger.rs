@@ -285,6 +285,12 @@ pub enum PauseReason {
     TurnFailed,
     CheckError,
     DeliveryUncertain,
+    /// The daemon ended, or the chat was suspended, while the agent worked on
+    /// the message.
+    CutShort,
+    /// Converted from a trigger whose check had no retries: a loop has at
+    /// least one round, so the person decides.
+    NoRetries,
     /// The name it has in manifests is from when only comments counted.
     #[serde(rename = "comment_limit")]
     WakeLimit,
@@ -305,6 +311,10 @@ pub struct TriggerPause {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub detail: Option<String>,
     pub at_ms: i64,
+    /// Triggers below wait for it. Worked out for each answer, never stored.
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub holds: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,12 +351,28 @@ impl Trigger {
         self.enabled && self.paused.is_none()
     }
 
+    /// Something other than the person paused it, so its step isn't finished
+    /// and the turn-finished triggers below wait until a person resumes it,
+    /// turns it off or removes it (TRIG-003).
+    pub fn holds(&self) -> bool {
+        self.spec.event == TriggerEvent::TurnFinished
+            && self.enabled
+            && self
+                .paused
+                .as_ref()
+                .is_some_and(|pause| pause.reason != PauseReason::Stopped)
+    }
+
     /// The one short line under its title, or `None` when a person switched
     /// it off or it has not fired. `tests/fixtures/triggers/rows.json` has
     /// the words.
     pub fn status(&self, now_ms: i64) -> Option<String> {
         if let Some(pause) = &self.paused {
-            return Some(self.pause_words(pause));
+            let mut words = self.pause_words(pause);
+            if pause.holds {
+                words.push_str(" · those below wait for it");
+            }
+            return Some(words);
         }
         if let Some(limit) = self.spec.round_limit()
             && self.enabled
@@ -385,6 +411,8 @@ impl Trigger {
             PauseReason::TurnFailed => "the turn failed",
             PauseReason::CheckError => "the check couldn't start",
             PauseReason::DeliveryUncertain => "the message may not have arrived",
+            PauseReason::CutShort => "its turn was cut short",
+            PauseReason::NoRetries => "its old trigger allowed no retries",
             PauseReason::WakeLimit => "10 pull request updates in a row",
             PauseReason::GithubFailures => "can't read GitHub",
             PauseReason::GithubUnavailable => "gh is missing or signed out",

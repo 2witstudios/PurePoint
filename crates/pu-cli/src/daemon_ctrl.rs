@@ -278,11 +278,11 @@ fn health_verdict(probe: HealthProbe, socket: &Path) -> Result<bool, CliError> {
         HealthProbe::Incompatible { protocol_version }
             if protocol_version < PROTOCOL_VERSION && !is_virtual_machine_socket(socket) =>
         {
-            Err(CliError::Other(format!(
+            Err(CliError::Incompatible(format!(
                 "the running daemon is older than this pu and incompatible with it (protocol v{protocol_version}, not v{PROTOCOL_VERSION}) — restart it: pu daemon stop && pu daemon start (this stops running agents, so let them finish first)"
             )))
         }
-        HealthProbe::Incompatible { protocol_version } => Err(CliError::Other(format!(
+        HealthProbe::Incompatible { protocol_version } => Err(CliError::Incompatible(format!(
             "daemon protocol v{protocol_version} is incompatible with CLI protocol v{PROTOCOL_VERSION} at {} — update pu and pu-engine together and restart the daemon after saving active agent work",
             socket.display()
         ))),

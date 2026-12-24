@@ -40,7 +40,9 @@ Use `until-passes` whenever a command can prove the work. The agent can't end th
 
 ## Order
 
-When a turn finishes, the chat's triggers run from the top of the list, one at a time. The next one waits until the turn started by the one before is over, and a loop holds the ones below it until it ends or pauses. So "simplify, then tests, then review" is three triggers in that order.
+When a turn finishes, the chat's triggers run from the top of the list, one at a time. The next one waits until the turn started by the one before is over, and a loop holds the ones below it until it ends. So "simplify, then tests, then review" is three triggers in that order.
+
+If a trigger pauses before it has done its work (a check used up its rounds, a turn failed, PurePoint stopped in the middle), the ones below it wait, however many turns you have in between: nothing is pushed because a check gave up. Resume it to try again, or turn it off or remove it: the ones below then run after the next finished turn, not at once. One that you paused or stopped yourself holds nothing, and [pull request events](#pull-request-events) are never held.
 
 Your own messages go first, and a trigger never interrupts a turn. Triggers wait while the agent has a question or needs an approval.
 
@@ -57,7 +59,7 @@ pu trigger done                      # the work is finished
 pu trigger stuck "no API key here"   # it can't go on: pauses the loop and notifies you
 ```
 
-A loop pauses when it reaches its limit, when the agent is stuck, when you press Stop, or when a turn fails.
+A loop pauses when it reaches its limit, when the agent is stuck, when you press Stop, or when a turn fails. Unless it was you, the triggers below it wait.
 
 ## Pause, resume and remove
 
@@ -70,9 +72,9 @@ pu trigger remove ag-abc12345 tr-1a2b3c4d
 
 `list` without an agent shows your own chat's when an agent runs it. For a chat on another machine, add `--machine <name>`. That machine needs to have granted yours sending messages, and `spawn` for a trigger that runs a command.
 
-A trigger also pauses when its check can't start, or when PurePoint can't tell whether its message arrived. PurePoint doesn't send that message again: look at the chat, then resume.
+A trigger also pauses when its check can't start, or when PurePoint can't tell whether its message arrived. PurePoint doesn't send that message again by itself: look at the chat, then resume to send it, or turn the trigger off.
 
-Triggers survive a daemon restart. A suspended chat keeps its triggers and carries on when you resume it.
+Triggers survive a daemon restart. A loop goes on with its next round; any other trigger whose turn was cut short pauses. A suspended chat keeps its triggers and carries on when you resume it.
 
 ## Pull request events
 

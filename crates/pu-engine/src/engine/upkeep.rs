@@ -32,8 +32,18 @@ impl Engine {
     /// `global_pu_dir`. An agent reads the steps it has left from its file, so
     /// those wait until no project's agents may still need them.
     pub async fn migrate_all_triggers(&self, global_pu_dir: Option<&Path>) {
+        let roots = self.agent_storage_roots();
+        let mut folders: Vec<_> = roots
+            .iter()
+            .map(|root| paths::pu_dir(Path::new(root)))
+            .chain(global_pu_dir.map(Path::to_path_buf))
+            .collect();
+        folders.extend(folders.clone().iter().map(|dir| dir.join("triggers")));
+        for folder in folders {
+            pu_core::private_fs::remove_stale_temporaries(&folder);
+        }
         let mut all_converted = true;
-        for root in self.agent_storage_roots() {
+        for root in roots {
             if let Err(error) = self.migrate_triggers(&root).await {
                 tracing::warn!(root, %error, "could not convert triggers");
                 all_converted = false;
@@ -184,5 +194,33 @@ mod tests {
         let new = std::fs::read_to_string(&file).unwrap();
         assert!(new.contains("on: turn_finished"), "{new}");
         assert!(new.contains("/simplify"), "{new}");
+    }
+
+    #[tokio::test]
+    async fn given_old_leftovers_of_a_killed_write_should_remove_them_at_startup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let folders = [
+            project.join(".pu"),
+            project.join(".pu/triggers"),
+            tmp.path().join("triggers"),
+        ];
+        let name = "config.yaml.tmp.0b0e7a4c-7f0c-4e57-9d0c-3a1f6c1d2e3f";
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for folder in &folders {
+            std::fs::create_dir_all(folder).unwrap();
+            let file = std::fs::File::create(folder.join(name)).unwrap();
+            file.set_modified(old).unwrap();
+        }
+        let registry = tmp.path().join("projects.json");
+        let known = serde_json::json!({"registered": [project], "removed": []});
+        std::fs::write(&registry, known.to_string()).unwrap();
+        let engine = crate::engine::Engine::with_project_registry(registry).unwrap();
+
+        engine.migrate_all_triggers(Some(tmp.path())).await;
+
+        for folder in &folders {
+            assert!(!folder.join(name).exists(), "{}", folder.display());
+        }
     }
 }

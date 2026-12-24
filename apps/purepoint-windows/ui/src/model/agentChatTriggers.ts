@@ -49,6 +49,8 @@ const PAUSE_WORDS: Readonly<Record<Exclude<PauseReason, 'limit' | 'stuck'>, stri
   turn_failed: 'the turn failed',
   check_error: "the check couldn't start",
   delivery_uncertain: 'the message may not have arrived',
+  cut_short: 'its turn was cut short',
+  no_retries: 'its old trigger allowed no retries',
   comment_limit: '10 pull request updates in a row',
   github_failures: "can't read GitHub",
   github_unavailable: 'gh is missing or signed out',
@@ -86,10 +88,13 @@ function agoText(at: number, now: number): string {
   return hours < 24 ? `${String(hours)} h ago` : `${String(Math.floor(hours / 24))} d ago`;
 }
 
-function pauseText({ reason, detail }: TriggerPause, limit: number): string {
+function pauseWords({ reason, detail }: TriggerPause, limit: number): string {
   if (reason === 'stuck') return detail == null ? 'Stuck' : `Stuck: ${detail}`;
   return `Paused: ${reason === 'limit' ? `${roundsText(limit)} reached` : PAUSE_WORDS[reason]}`;
 }
+
+const pauseText = (pause: TriggerPause, limit: number): string =>
+  pauseWords(pause, limit) + (pause.holds === true ? ' · those below wait for it' : '');
 
 function statusText({ spec, enabled, round, last, paused }: Trigger, now: number): string | null {
   const { action, repeat } = spec;

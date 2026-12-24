@@ -20,7 +20,7 @@ use pu_core::types::{
 use tokio::sync::mpsc::Receiver;
 
 use super::Engine;
-use super::trigger_state::{self as state, Next};
+use super::trigger_state::{self as state, Next, Unfinished};
 use crate::chat::{ChatError, ChatSession, SubmitMode, TriggerView};
 use crate::gate::CheckRun;
 
@@ -80,24 +80,28 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// Whether a sent message's turn is over, and why its trigger must pause.
+/// Whether a sent message's turn is over, and why it did not do its work.
 /// `None` while the turn may still run.
-fn settled(receipt: Option<&Delivery>) -> Option<Option<(PauseReason, Option<String>)>> {
-    let Some(receipt) = receipt else {
-        return Some(Some((PauseReason::DeliveryUncertain, None)));
-    };
-    if receipt.pending() {
+fn settled(receipt: Option<&Delivery>) -> Option<Option<Unfinished>> {
+    if receipt.is_some_and(Delivery::pending) {
         return None;
     }
-    let error = receipt.error.clone();
-    Some(match receipt.state {
-        // The agent had it: the turn's own end says what it means for loops.
-        _ if receipt.acknowledged => None,
-        DeliveryState::Completed | DeliveryState::Interrupted => None,
-        DeliveryState::Failed => Some((PauseReason::TurnFailed, error)),
-        DeliveryState::Withdrawn => Some((PauseReason::Stopped, None)),
-        _ => Some((PauseReason::DeliveryUncertain, error)),
-    })
+    let delivered = receipt.is_some_and(|receipt| receipt.acknowledged);
+    let (reason, says_why) = match receipt.map(|receipt| receipt.state) {
+        Some(DeliveryState::Completed) => return Some(None),
+        Some(DeliveryState::Failed) => (PauseReason::TurnFailed, true),
+        Some(DeliveryState::Withdrawn) => (PauseReason::Stopped, false),
+        Some(DeliveryState::Interrupted) => (PauseReason::CutShort, false),
+        // The daemon died while the agent worked on it.
+        _ if delivered => (PauseReason::CutShort, false),
+        _ => (PauseReason::DeliveryUncertain, true),
+    };
+    let error = receipt.and_then(|receipt| receipt.error.clone());
+    Some(Some(Unfinished {
+        reason,
+        detail: error.filter(|_| says_why),
+        delivered,
+    }))
 }
 
 impl Engine {
@@ -341,12 +345,12 @@ impl Engine {
                     return Step::Wait;
                 }
             };
-            let Some(undelivered) = settled(receipt.as_ref()) else {
+            let Some(unfinished) = settled(receipt.as_ref()) else {
                 return Step::Wait;
             };
             return self
                 .record_step(chat, &agent, move |agent| {
-                    state::settled(agent, &request, undelivered, now());
+                    state::settled(agent, &request, unfinished, now());
                 })
                 .await;
         }
@@ -836,16 +840,38 @@ mod tests {
     }
 
     #[test]
-    fn given_a_message_the_agent_had_before_a_crash_should_not_call_it_lost() {
-        let mut receipt: Delivery = serde_json::from_value(serde_json::json!({
-            "request_id": "trigger:1", "message_id": "m", "turn_id": "t",
-            "state": "uncertain", "acknowledged": true,
-        }))
-        .unwrap();
-        assert_eq!(settled(Some(&receipt)), Some(None));
-        receipt.acknowledged = false;
-        let lost = Some(Some((PauseReason::DeliveryUncertain, None)));
-        assert_eq!(settled(Some(&receipt)), lost);
-        assert_eq!(settled(None), lost);
+    fn given_how_a_message_ended_should_say_why_it_did_not_do_its_work() {
+        let ended = |state: &str, acknowledged: bool| {
+            let receipt: Delivery = serde_json::from_value(serde_json::json!({
+                "request_id": "trigger:1", "message_id": "m", "turn_id": "t",
+                "state": state, "acknowledged": acknowledged,
+            }))
+            .unwrap();
+            settled(Some(&receipt)).unwrap()
+        };
+        let because = |reason, delivered| {
+            Some(Unfinished {
+                reason,
+                detail: None,
+                delivered,
+            })
+        };
+        // The agent had it before the daemon died: it is not lost.
+        assert_eq!(
+            ended("uncertain", true),
+            because(PauseReason::CutShort, true)
+        );
+        assert_eq!(
+            ended("interrupted", true),
+            because(PauseReason::CutShort, true)
+        );
+        assert_eq!(
+            ended("failed", true),
+            because(PauseReason::TurnFailed, true)
+        );
+        assert_eq!(ended("completed", true), None);
+        let lost = because(PauseReason::DeliveryUncertain, false);
+        assert_eq!(ended("uncertain", false), lost);
+        assert_eq!(settled(None), Some(lost));
     }
 }

@@ -4,8 +4,7 @@ use std::path::Path;
 
 use pu_core::protocol::{AgentTriggers, Request, Response, TriggerReport, TriggerSwitch};
 use pu_core::types::{
-    AgentEntry, AgentLocation, MessageDraft, StoredTrigger, TriggerDraft, TriggerMessage,
-    TriggerSpec,
+    AgentEntry, AgentLocation, MessageDraft, TriggerDraft, TriggerMessage, TriggerSpec,
 };
 use pu_core::{template, trigger_preset};
 
@@ -28,21 +27,21 @@ fn no_such_trigger(id: &str) -> Refused {
     refuse("NOT_FOUND", format!("this chat has no trigger {id}"))
 }
 
-fn stored<'a>(agent: &'a mut AgentEntry, id: &str) -> Result<&'a mut StoredTrigger, Refused> {
-    let mut triggers = agent.triggers.iter_mut();
+/// Where in the chat's list a trigger is.
+fn position(agent: &AgentEntry, id: &str) -> Result<usize, Refused> {
+    let mut triggers = agent.triggers.iter();
     triggers
-        .find(|stored| stored.trigger.id == id)
+        .position(|stored| stored.trigger.id == id)
         .ok_or_else(|| no_such_trigger(id))
 }
 
 fn listed(agent: &AgentEntry) -> Response {
-    let triggers = agent.triggers.iter();
     Response::AgentTriggers(AgentTriggers {
         agent_id: agent.id.clone(),
         revision: agent.trigger_revision,
         pull_request: agent.pull_request.as_ref().map(|pr| pr.link.clone()),
         offer_pr_events: agent.offers_pr_events(),
-        triggers: triggers.map(|stored| stored.trigger.clone()).collect(),
+        triggers: state::shown(agent),
     })
 }
 
@@ -127,7 +126,11 @@ impl Engine {
                 self.may_run(principal, &project_root, &specs).await?;
                 let spec = specs.remove(0);
                 self.edit(&project_root, &agent_id, move |agent| {
-                    state::update(stored(agent, &trigger_id)?, spec);
+                    let at = position(agent, &trigger_id)?;
+                    state::edit(agent, at, |stored| {
+                        state::update(stored, spec);
+                        true
+                    });
                     Ok(())
                 })
                 .await
@@ -140,12 +143,16 @@ impl Engine {
             } => {
                 let may_spawn = self.may_spawn(principal, &project_root).await;
                 self.edit(&project_root, &agent_id, move |agent| {
-                    let stored = stored(agent, &trigger_id)?;
+                    let at = position(agent, &trigger_id)?;
                     // Asked of what is stored now, whatever it was before.
-                    if switch != TriggerSwitch::Off && stored.trigger.spec.command().is_some() {
+                    let spec = &agent.triggers[at].trigger.spec;
+                    if switch != TriggerSwitch::Off && spec.command().is_some() {
                         may_spawn?;
                     }
-                    state::switch(stored, switch);
+                    state::edit(agent, at, |stored| {
+                        state::switch(stored, switch);
+                        true
+                    });
                     Ok(())
                 })
                 .await
@@ -156,10 +163,8 @@ impl Engine {
                 trigger_id,
             } => {
                 self.edit(&project_root, &agent_id, move |agent| {
-                    stored(agent, &trigger_id)?;
-                    agent
-                        .triggers
-                        .retain(|stored| stored.trigger.id != trigger_id);
+                    let at = position(agent, &trigger_id)?;
+                    state::edit(agent, at, |_| false);
                     if agent.triggers.is_empty() {
                         agent.trigger_turn = None;
                     }

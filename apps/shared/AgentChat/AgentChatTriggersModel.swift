@@ -122,6 +122,11 @@ nonisolated enum TriggerWords {
     }
 
     private static func pause(_ pause: TriggerPause, limit: Int) -> String {
+        let words = pauseWords(pause, limit: limit)
+        return pause.holds == true ? words + " · those below wait for it" : words
+    }
+
+    private static func pauseWords(_ pause: TriggerPause, limit: Int) -> String {
         switch pause.reason {
         case .limit: "Paused: \(rounds(limit)) reached"
         case .stuck: pause.detail.map { "Stuck: \($0)" } ?? "Stuck"
@@ -129,6 +134,8 @@ nonisolated enum TriggerWords {
         case .turnFailed: "Paused: the turn failed"
         case .checkError: "Paused: the check couldn't start"
         case .deliveryUncertain: "Paused: the message may not have arrived"
+        case .cutShort: "Paused: its turn was cut short"
+        case .noRetries: "Paused: its old trigger allowed no retries"
         case .commentLimit: "Paused: 10 pull request updates in a row"
         case .githubFailures: "Paused: can't read GitHub"
         case .githubUnavailable: "Paused: gh is missing or signed out"

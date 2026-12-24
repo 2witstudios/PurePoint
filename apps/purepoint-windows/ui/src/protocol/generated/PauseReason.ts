@@ -7,6 +7,8 @@ export type PauseReason =
   | 'turn_failed'
   | 'check_error'
   | 'delivery_uncertain'
+  | 'cut_short'
+  | 'no_retries'
   | 'comment_limit'
   | 'github_failures'
   | 'github_unavailable'

@@ -15,6 +15,7 @@ use crate::engine_state::ProcessIdentity;
 use crate::push::events::Kind;
 
 mod checks;
+mod holds;
 mod tracked;
 
 /// Answers any number of prompts. `HOLD` waits for the file `release`, `BOOM`
@@ -622,13 +623,13 @@ async fn given_a_restart_while_its_message_is_with_the_agent_should_not_send_it_
         .count();
     assert_eq!(sent, 1);
     assert_eq!(chat.lines("prompts"), 2);
-    assert!(!chat.trigger(id).await.enabled);
+    chat.paused(id, PauseReason::CutShort).await;
     chat.touch("release");
 }
 
 /// What the daemon that kept one trigger per agent left mid-message.
 #[tokio::test]
-async fn given_an_old_trigger_with_its_message_in_flight_should_go_on_without_resending() {
+async fn given_an_old_trigger_with_its_message_in_flight_should_pause_it_and_hold_the_check() {
     let mut chat = Chat::new().await;
     let id = &chat.add(json!([send("HOLD", "once")])).await[0];
     chat.say("start").await;
@@ -672,11 +673,57 @@ async fn given_an_old_trigger_with_its_message_in_flight_should_go_on_without_re
 
     let list = chat.list().await.triggers;
     assert_eq!(list.len(), 2);
+    chat.paused(&list[0].id, PauseReason::CutShort).await;
+    chat.settle().await;
+    assert_eq!((chat.lines("prompts"), chat.lines("runs")), (2, 0));
+    chat.touch("release");
+    chat.set(&list[0].id, TriggerSwitch::Resume).await;
     let passed = chat.reaches(&list[1].id, |t| !t.enabled).await;
     assert_eq!(passed.last.unwrap().outcome, TriggerOutcome::Passed);
+    assert_eq!((chat.lines("prompts"), chat.lines("runs")), (3, 1));
+}
+
+/// v0.18.6 was killed while its failed check's message was on its way.
+#[tokio::test]
+async fn given_an_old_failed_checks_message_in_flight_should_pause_it_and_send_nothing_below() {
+    let mut chat = Chat::new().await;
+    chat.engine.stop_all_chats(Duration::from_secs(5)).await;
+    let path = pu_core::paths::manifest_path(&chat.root);
+    let mut manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let old = json!({
+        "triggerName": "old", "triggerState": "gating", "triggerSeqIndex": 0, "triggerTotal": 1,
+        "gateAttempts": 1,
+        "triggerCheckpoint": {"phase": "injection", "request_id": "trigger:lost", "advance": false},
+    });
+    let agent = manifest["agents"][&chat.id].as_object_mut().unwrap();
+    agent.extend(old.as_object().unwrap().clone());
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    let folder = pu_core::paths::triggers_dir(&chat.root);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("old.yaml"),
+        "name: old\non: agent_idle\nsequence:\n  - gate: { run: 'echo run >> runs; test -f fixed' }\n    inject: PUSH IT\n",
+    )
+    .unwrap();
+
+    chat.restart().await;
+
+    let list = chat.list().await.triggers;
+    assert_eq!(list.len(), 2);
+    chat.paused(&list[0].id, PauseReason::DeliveryUncertain)
+        .await;
     chat.settle().await;
-    assert_eq!((chat.lines("prompts"), chat.lines("runs")), (2, 1));
-    chat.touch("release");
+    assert_eq!((chat.lines("prompts"), chat.lines("runs")), (0, 0));
+    chat.say("mine").await;
+    chat.heard(&["mine"]).await;
+    chat.settle().await;
+    chat.heard(&["mine"]).await;
+    // Resumed, it checks again before the message goes.
+    chat.touch("fixed");
+    chat.set(&list[0].id, TriggerSwitch::Resume).await;
+    chat.heard(&["mine", "PUSH IT"]).await;
+    assert_eq!(chat.lines("runs"), 1);
 }
 
 #[tokio::test]
@@ -704,6 +751,58 @@ async fn given_a_message_that_may_not_have_arrived_should_pause_and_never_resend
     chat.paused(id, PauseReason::DeliveryUncertain).await;
     chat.settle().await;
     assert_eq!(chat.lines("prompts"), 0);
+}
+
+/// The agent takes the message and says nothing before the daemon stops.
+#[tokio::test]
+async fn given_a_restart_with_a_loops_message_on_its_way_should_pause_it_and_send_nothing_below() {
+    let silent = AGENT.replace(
+        "echo prompt >> prompts",
+        "echo prompt >> prompts; while [ -f silent ]; do sleep 0.02; done",
+    );
+    for spec in [send("work", "until_done"), check("false", "until_passes")] {
+        let mut chat = Chat::with("acp", &silent).await;
+        chat.touch("silent");
+        let ids = chat.add(json!([spec, send("push", "once")])).await;
+        chat.reaches(&ids[0], |t| t.round == 1).await;
+        chat.file("prompts").await;
+        chat.restart().await;
+        std::fs::remove_file(chat.root.join("silent")).unwrap();
+        chat.paused(&ids[0], PauseReason::DeliveryUncertain).await;
+        chat.say("mine").await;
+        let mine = |s: &Snapshot| !s.is_running() && first_lines(s).last() == Some(&"mine");
+        chat.until("the person's turn", mine).await;
+        chat.settle().await;
+        let snapshot = conversation(&chat.engine, &chat.id).await;
+        assert_eq!(first_lines(&snapshot)[1..], ["mine"]);
+    }
+}
+
+/// As a killed daemon left it: the check failed, and its message may not have
+/// arrived. The next daemon must not send the "push" below it.
+#[tokio::test]
+async fn given_a_failed_checks_message_that_may_not_have_arrived_should_not_send_what_is_below() {
+    let mut chat = Chat::new().await;
+    let ids = chat
+        .add(json!([
+            check("echo run >> runs; false", "until_passes"),
+            send("push", "once")
+        ]))
+        .await;
+    chat.reaches(&ids[0], |t| t.round == 1).await;
+    left_behind(&mut chat, |triggers| {
+        triggers[0].trigger.round = 1;
+        triggers[0].trigger.paused = None;
+        triggers[0].sent = Some("trigger:lost".into());
+        triggers[1].due = true;
+    })
+    .await;
+    chat.paused(&ids[0], PauseReason::DeliveryUncertain).await;
+    let (runs, prompts) = (chat.lines("runs"), chat.lines("prompts"));
+    chat.settle().await;
+    assert_eq!((chat.lines("runs"), chat.lines("prompts")), (runs, prompts));
+    let below = chat.trigger(&ids[1]).await;
+    assert!(below.is_on() && below.last.is_none(), "{below:?}");
 }
 
 /// Change the stored triggers as a daemon that died would have left them.
@@ -765,7 +864,7 @@ async fn given_edits_while_a_loop_sends_should_never_call_a_message_lost() {
 }
 
 #[tokio::test]
-async fn given_a_once_message_that_failed_should_stay_on_and_resume_for_the_next_event() {
+async fn given_a_once_message_that_failed_should_stay_on_and_be_sent_when_it_is_resumed() {
     let mut chat = Chat::new().await;
     let ids = chat
         .add(json!([
@@ -785,6 +884,7 @@ async fn given_a_once_message_that_failed_should_stay_on_and_resume_for_the_next
             reason: PauseReason::CheckError,
             detail: None,
             at_ms: 1,
+            holds: false,
         });
     })
     .await;
@@ -795,11 +895,10 @@ async fn given_a_once_message_that_failed_should_stay_on_and_resume_for_the_next
     assert!(!off.enabled && off.paused.is_none(), "{off:?}");
     chat.paused(&ids[2], PauseReason::CheckError).await;
 
-    chat.set(&ids[0], TriggerSwitch::Resume).await;
     chat.settle().await;
     assert_eq!(chat.lines("prompts"), 0);
-    chat.say("start").await;
-    chat.heard(&["start", "tidy"]).await;
+    chat.set(&ids[0], TriggerSwitch::Resume).await;
+    chat.heard(&["tidy"]).await;
 }
 
 #[tokio::test]
