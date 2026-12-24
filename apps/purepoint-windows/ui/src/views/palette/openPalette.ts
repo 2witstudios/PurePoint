@@ -4,13 +4,13 @@
 //   SidebarOutlineView+Callbacks.swift `onShowCommandPalette` (the sidebar's New and add buttons);
 // - `openEmptyTabPalette` — PaneCellView.swift `EmptyTabView.openCommandPalette` (an empty tab, and
 //   the tab a split or New Tab creates).
-// Each loads the agents hub's definitions (and, for a tab, the files under its root), builds the
+// Each loads the saved agents and swarms (and, for a tab, the files under its root), builds the
 // items in the user's order and shows the palette; the choice spawns through the project.
 //
 // Differences from Swift:
 // - The agents added in Settings › Agents (Swift `AgentVariant.addedAgents`) are the window's
 //   `agentConfigStateFor(app).addedAgents` (WIN-8.11), passed to `allVariants`.
-// - The hub keeps `AgentDefinition` / `SwarmDefinition`; the palette items take the daemon's
+// - The app keeps `AgentDefinition` / `SwarmDefinition`; the palette items take the daemon's
 //   `AgentDefInfo` / `SwarmDefInfo`, which these are converted back to.
 import {
   type CommandPaletteItem,
@@ -25,13 +25,13 @@ import {
   allVariants,
   variantsWithWorktree,
 } from '../../model/agentVariant.ts';
-import type { AgentDefinition, SwarmDefinition } from '../../model/agentsHubModels.ts';
+import type { AgentDefinition, SwarmDefinition } from '../../model/library.ts';
 import { canOpenProjectBrowser } from '../../model/browser.ts';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import { leafIdOfSurface } from '../../model/workspace.ts';
 import type { AgentDefInfo, SwarmDefInfo } from '../../protocol';
 import { entriesFromListing, fileIndex, remoteListingLimit } from '../../services/fileIndex.ts';
-import { type AgentsHubState, agentsHubStateFor } from '../../state/agentsHubState.ts';
+import { type DefinitionsState, definitionsStateFor } from '../../state/definitionsState.ts';
 import type { AppState } from '../../state/appState.ts';
 import { agentConfigStateFor } from '../../state/agentConfigState.ts';
 import { type SettingsFields, settingsStore } from '../../state/settingsState.ts';
@@ -86,17 +86,11 @@ export function swarmDefInfo(swarm: SwarmDefinition): SwarmDefInfo {
   };
 }
 
+/** What the palette lists of the saved definitions. */
+const PALETTE_KINDS = ['agent', 'swarm'] as const;
+
 /** Swift `AgentVariant.addedAgents`: the agents added in Settings › Agents. */
 const added = (app: AppState) => agentConfigStateFor(app).addedAgents;
-
-async function loadHub(hub: AgentsHubState, projectRoots: readonly string[]): Promise<void> {
-  try {
-    await hub.loadAll(projectRoots);
-  } catch (error) {
-    // The palette still offers the built-ins.
-    console.error('PurePoint: palette definitions failed to load', error);
-  }
-}
 
 /** Swift `ProjectState.worktreePaletteDestination`: where the palette's worktree actions create. */
 interface WorktreePaletteDestination {
@@ -108,7 +102,7 @@ interface WorktreePaletteDestination {
 
 function projectItems(
   app: AppState,
-  hub: AgentsHubState,
+  definitions: DefinitionsState,
   includeWorktree: boolean,
   includeSwarms: boolean,
   worktreeDestination: WorktreePaletteDestination,
@@ -118,8 +112,8 @@ function projectItems(
     builtInVariants: variants,
     worktreeSubtitle: worktreeDestination.subtitle,
     childWorktreeSubtitle: worktreeDestination.childSubtitle,
-    agents: hub.agents.map(agentDefInfo),
-    swarms: includeSwarms ? hub.swarms.map(swarmDefInfo) : [],
+    agents: definitions.items.agent.map(agentDefInfo),
+    swarms: includeSwarms ? definitions.items.swarm.map(swarmDefInfo) : [],
     preferredOrder: palettePreferences().commandPaletteOrder,
   });
 }
@@ -221,7 +215,7 @@ function showForProject(
   includeWorktree: boolean,
   includeSwarms: boolean,
 ): void {
-  const hub = agentsHubStateFor(app);
+  const definitions = definitionsStateFor(app);
   const parent = project.worktreeParentForSelection(selection);
   // Worktree always creates at the project level; only Child Worktree uses the selected worktree.
   const branch = project.worktrees.find(({ id }) => id === parent)?.branch;
@@ -230,10 +224,10 @@ function showForProject(
     childSubtitle: parent === null ? null : `Create under ${branch ?? parent}`,
   };
   void requestPaletteOpen(async () => {
-    await loadHub(hub, app.libraryProjectRoots);
+    await definitions.loadAll(app.libraryProjectRoots, PALETTE_KINDS);
     const location = app.spawnLocationChoice(project.projectId);
     showPalette({
-      items: projectItems(app, hub, includeWorktree, includeSwarms, destination),
+      items: projectItems(app, definitions, includeWorktree, includeSwarms, destination),
       location,
       onSelect: (result, locationId) => {
         // On the computer the Location chose (MESH-FOUNDATION): here with the selection, else at
@@ -243,7 +237,8 @@ function showForProject(
             result,
             here ? selection : null,
             async (root, name) => {
-              await hub.runSwarm(root, name);
+              const { error } = await definitions.runSwarm(root, name);
+              if (error !== null) app.showError(error);
             },
             here ? parent : null,
           );
@@ -335,12 +330,8 @@ export function fillSurface(
       });
       break;
     case 'spawnAgentDef':
-      project.spawnAgentForSurface({
-        agent: result.def.agent_type,
-        prompt: result.prompt ?? result.def.inline_prompt ?? '',
-        workspaceId,
-        surfaceId,
-        command: result.def.command ?? null,
+      project.withAgentLaunch(result.def, result.prompt, (launch) => {
+        project.spawnAgentForSurface({ ...launch, workspaceId, surfaceId });
       });
       break;
     case 'runSwarm':
@@ -359,18 +350,18 @@ export function fillSurface(
 
 /** Swift `EmptyTabView.openCommandPalette`: fill a tab with an agent, files, or a browser. */
 export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceId: number): void {
-  const hub = agentsHubStateFor(app);
+  const definitions = definitionsStateFor(app);
   const rootPath = app.fileRoot(workspaceId);
   const project = app.projectStateForWorkspace(workspaceId);
   void requestPaletteOpen(async () => {
     const [, files] = await Promise.all([
-      loadHub(hub, app.paletteProjectRoots(workspaceId)),
+      definitions.loadAll(app.paletteProjectRoots(workspaceId), PALETTE_KINDS),
       listFiles(rootPath, project),
     ]);
     showPalette({
       items: buildItems({
         builtInVariants: allVariants(added(app)),
-        agents: hub.agents.map(agentDefInfo),
+        agents: definitions.items.agent.map(agentDefInfo),
         swarms: [],
         includeFiles: project?.isMachineHome !== true,
         includeBrowser: canOpenProjectBrowser(project),

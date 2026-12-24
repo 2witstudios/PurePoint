@@ -1,7 +1,7 @@
 //! Agent skills for every harness ([`pu_core::skills`]): the daemon that owns
 //! this user's home merges the harness folders once, installs PurePoint's
 //! built-ins and links skills for Claude when it starts, does a project's
-//! share when it opens the project, and answers the Agents hub.
+//! share when it opens the project, and answers the Agents & skills page.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

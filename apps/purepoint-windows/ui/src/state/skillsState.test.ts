@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import type { Request, Response, SkillConflict, SkillInfo } from '../protocol';
 import type { DaemonRequester } from '../services/daemonConnection';
 import {
-  duplicateSkillName,
   showsFirstRunOf,
   skillGroups,
   skillImportNotice,
@@ -60,11 +59,6 @@ describe('SkillsStateTests (Swift)', () => {
     expect(skillGroups([]).map((g) => g.title)).toEqual(['Yours']);
   });
 
-  it('names a duplicate with a free name', () => {
-    expect(duplicateSkillName('pu', new Set(['pu']))).toBe('pu-copy');
-    expect(duplicateSkillName('pu', new Set(['pu', 'pu-copy', 'pu-copy-2']))).toBe('pu-copy-3');
-  });
-
   it('describes an import', () => {
     expect(skillImportNotice([], [])).toBe('No new skills to bring in.');
     expect(skillImportNotice(['a', 'b'], ['c'])).toBe(
@@ -74,10 +68,9 @@ describe('SkillsStateTests (Swift)', () => {
   });
 
   it('says who gets a skill', () => {
-    expect(skillReach(PU)).toBe(
-      'Every agent · Claude, Codex and OpenCode all get it · Built in, read-only',
-    );
-    expect(skillReach(TASK)).toBe('Agents in zeta · Claude, Codex and OpenCode all get it');
+    expect(skillReach(PU)).toBe('Built into PurePoint, updates with the app');
+    expect(skillReach(REVIEW)).toBe('Every agent on this computer can use it');
+    expect(skillReach(TASK)).toBe('Agents in zeta can use it');
   });
 });
 
@@ -140,19 +133,16 @@ describe('SkillsState', () => {
     await state.load(['C:\\repos\\zeta', 'C:\\repos\\gone']);
     expect(state.skills.map((s) => s.name)).toEqual(['pu', 'review', 'task']);
     expect(state.conflicts).toHaveLength(1);
-    // The person's first skill is selected, not a built-in.
-    expect(state.selectedSkill?.name).toBe('review');
     expect(state.store.getState().hasLoaded).toBe(true);
     expect(state.error).toBeNull();
   });
 
-  it('selects a created skill, and shows the refusal of a taken name', async () => {
+  it('gives the folder of a created skill, and shows the refusal of a taken name', async () => {
     const { client } = fakeDaemon();
     const state = new SkillsState(client);
     await state.load([]);
-    expect(await state.create('deploy', 'Ship it', null, [])).toBe(true);
-    expect(state.selectedSkill?.name).toBe('deploy');
-    expect(await state.create('deploy', '', null, [])).toBe(false);
+    expect(await state.create('deploy', 'Ship it', null, [])).toBe(skill('deploy', 'user').dir);
+    expect(await state.create('deploy', '', null, [])).toBeNull();
     expect(state.error).toBe('a skill named "deploy" already exists');
   });
 
@@ -210,17 +200,5 @@ describe('SkillsState', () => {
       id: 'orchestrate',
       keep: 'purepoint',
     });
-  });
-
-  it('drops a deleted skill and its editor session', async () => {
-    const { client } = fakeDaemon();
-    const state = new SkillsState(client);
-    await state.load([]);
-    const session = state.session(REVIEW);
-    expect(state.session(REVIEW)).toBe(session);
-    await state.delete(REVIEW, []);
-    expect(state.skills.map((s) => s.name)).toEqual(['pu']);
-    expect(state.selectedSkill?.name).toBe('pu');
-    expect(state.session(REVIEW)).not.toBe(session);
   });
 });

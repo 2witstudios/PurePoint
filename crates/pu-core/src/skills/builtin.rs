@@ -15,7 +15,7 @@ pub struct Builtin {
     pub files: &'static [(&'static str, &'static str)],
 }
 
-/// The built-in skills, in the order the Agents hub lists them.
+/// The built-in skills, in the order the Agents & skills page lists them.
 pub const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "pu",

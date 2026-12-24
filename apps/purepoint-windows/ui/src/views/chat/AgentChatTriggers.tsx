@@ -25,6 +25,8 @@ export interface TriggersProps {
   readonly triggers: ChatTriggers;
   /** Show the project's commit checks in Settings. */
   readonly openCommitChecks?: (() => void) | undefined;
+  /** Show the trigger presets on the Agents & skills page. */
+  readonly openPresets?: (() => void) | undefined;
   readonly announce: (text: string) => void;
 }
 
@@ -119,6 +121,7 @@ function Row({
 function TriggersPanel({
   triggers: state,
   openCommitChecks,
+  openPresets,
   announce,
   close,
 }: TriggersProps & { close: () => void }) {
@@ -268,7 +271,7 @@ function TriggersPanel({
               </div>
             </section>
           ))}
-          {presets.length > 0 && (
+          {(presets.length > 0 || openPresets !== undefined) && (
             <section className="trigger-group" aria-label="Presets">
               <h3>Presets</h3>
               <div className="trigger-options">
@@ -288,6 +291,18 @@ function TriggersPanel({
                   </button>
                 ))}
               </div>
+              {openPresets !== undefined && (
+                <button
+                  type="button"
+                  className="trigger-link"
+                  onClick={() => {
+                    close();
+                    openPresets();
+                  }}
+                >
+                  Manage presets
+                </button>
+              )}
             </section>
           )}
         </>

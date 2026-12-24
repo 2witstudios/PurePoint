@@ -1,7 +1,6 @@
 /*
- * Triggers: the chat's popover (views/chat/AgentChatTriggers.tsx), the fields it shares with
- * Settings › New preset, and the Triggers tab. Colours are the chat's shared tokens, which both
- * appearances define; the hub's own styles are in views/agents/agents.css.
+ * Triggers: the chat's popover (views/chat/AgentChatTriggers.tsx) and the fields it shares with
+ * the Agents & skills page. Colours are the chat's shared tokens, which both appearances define.
  */
 .trigger-panel,
 .trigger-fields {
@@ -70,6 +69,7 @@
 }
 
 .agent-chat .trigger-link {
+  align-self: flex-start;
   padding: 0;
   border: 0;
   background: none;
@@ -330,24 +330,4 @@ textarea.trigger-input {
 
 .trigger-remove {
   margin-right: auto;
-}
-
-/* Settings › Agents › Triggers */
-.trigger-preset-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.trigger-preset-text {
-  margin: 0;
-}
-
-.trigger-preset-entry {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--pp-agent-chat-border);
-  border-radius: 10px;
 }

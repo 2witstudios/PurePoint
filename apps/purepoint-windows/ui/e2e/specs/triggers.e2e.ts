@@ -1,8 +1,16 @@
-// Triggers against the fixture daemon: a preset made in Settings › Agents › Triggers, then a chat's
+// Triggers against the fixture daemon: a preset made on the Agents & skills page, then a chat's
 // own triggers from its header: added, fired by a finished turn, switched off and removed, each
 // checked with the CLI.
 import { $, browser, expect } from '@wdio/globals';
-import { hubSheet, openAgentsHub } from '../fixtures/agentsHub.ts';
+import {
+  closeLibrary,
+  libraryDetail,
+  libraryRow,
+  librarySheet,
+  newItem,
+  openLibrary,
+  saveItem,
+} from '../fixtures/library.ts';
 import { spawnCodexChat } from '../fixtures/codexChat.ts';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { agentRow } from '../fixtures/sidebar.ts';
@@ -11,7 +19,6 @@ const fixture = DaemonFixture.existing();
 const chat = () => $('[data-testid="agent-chat"]');
 const chip = () => chat().$('.agent-chat-triggers-chip');
 const popover = () => $('[data-testid="agent-chat-triggers"]');
-const presetRow = () => $('[data-testid="hub-row"][data-id$=":e2e-tidy"]');
 
 async function pu(...args: string[]): Promise<string> {
   return (await fixture.pu(args)).stdout;
@@ -19,29 +26,19 @@ async function pu(...args: string[]): Promise<string> {
 
 describe('Trigger presets', () => {
   it('creates a preset, lists it and deletes it', async () => {
-    await openAgentsHub('Triggers');
-    await $('button[aria-label="New preset"]').click();
-    await hubSheet().$('[aria-label="Name"]').setValue('e2e-tidy');
-    await hubSheet().$('textarea').setValue('Tidy up.');
-    await hubSheet().$('button=Create').click();
-    await hubSheet().waitForExist({ reverse: true });
+    await openLibrary();
+    await newItem('Trigger preset', 'e2e-tidy');
+    await libraryDetail().$('textarea').setValue('Tidy up.');
+    await saveItem();
+    expect(await pu('trigger', 'preset', 'list', '--json')).toContain('Tidy up.');
 
-    await expect(presetRow()).toHaveText(expect.stringContaining('1 trigger'));
-    expect(await pu('trigger', 'preset', 'list', '--json')).toContain('e2e-tidy');
-
-    await presetRow().click();
-    await expect($('[data-testid="trigger-preset"]')).toHaveText(
-      expect.stringContaining('Tidy up. · Until it’s done · 20 rounds'),
-    );
-    await $('button=Delete Preset').click();
-    await presetRow().waitForExist({ reverse: true });
+    await libraryDetail().$('button=Delete').click();
+    await librarySheet().$('button=Delete').click();
+    await libraryRow('e2e-tidy').waitForExist({ reverse: true });
     expect(await pu('trigger', 'preset', 'list', '--json')).not.toContain('e2e-tidy');
   });
 
-  after(async () => {
-    await browser.keys('Escape');
-    await $('[data-testid="settings-view"]').waitForExist({ reverse: true });
-  });
+  after(closeLibrary);
 });
 
 describe('A chat’s triggers', () => {

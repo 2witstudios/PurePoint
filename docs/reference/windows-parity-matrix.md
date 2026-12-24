@@ -507,6 +507,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `arrow.uturn.backward` | `undo-2` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `bolt` | `zap` | — |
 | `bolt.fill` | `zap` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift`, `apps/shared/AgentChat/AgentChatTriggersViews.swift` |
+| `book` | `book-open` | `Views/Sidebar/SidebarFooter.swift` |
 | `bubble.left` | `message-circle` | `Views/Settings/SettingsAgentsView.swift` |
 | `bubble.left.and.bubble.right` | `messages-square` | — |
 | `bubble.left.and.bubble.right.fill` | `messages-square` | `Models/SidebarItem.swift` |

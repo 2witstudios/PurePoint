@@ -343,7 +343,7 @@
   flex: none;
   display: grid;
   grid-template-columns: auto auto 1fr auto auto;
-  grid-template-areas: 'settings machine . open new';
+  grid-template-areas: 'settings library . open new';
   align-items: center;
   gap: 4px;
   min-height: var(--pp-footer-height);
@@ -379,6 +379,11 @@
   background: var(--pp-sidebar-selection);
 }
 
+.sidebar-footer-button[aria-current='page'] {
+  background: var(--pp-sidebar-destination-selection);
+  color: var(--pp-sidebar-accent-text);
+}
+
 .sidebar-footer-shortcut {
   font-size: 11px;
 }
@@ -386,8 +391,8 @@
 .sidebar-footer [data-action='settings'] {
   grid-area: settings;
 }
-.sidebar-footer [data-action='machine'] {
-  grid-area: machine;
+.sidebar-footer [data-action='library'] {
+  grid-area: library;
 }
 .sidebar-footer [data-action='open'] {
   grid-area: open;
@@ -450,7 +455,7 @@
 @container sidebar (width < 170px) {
   .sidebar-footer {
     grid-template-columns: 1fr 1fr;
-    grid-template-areas: 'settings machine' 'open new';
+    grid-template-areas: 'settings library' 'open new';
   }
   .sidebar-row {
     --sidebar-indent: 7px;
@@ -490,7 +495,7 @@
 @container sidebar (width < 72px) {
   .sidebar-footer {
     grid-template-columns: 1fr;
-    grid-template-areas: 'settings' 'machine' 'open' 'new';
+    grid-template-areas: 'settings' 'library' 'open' 'new';
   }
 }
 
@@ -529,6 +534,11 @@
 
   .sidebar-outline:focus-visible .sidebar-row[aria-selected='true'],
   .sidebar-view button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .sidebar-footer-button[aria-current='page'] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

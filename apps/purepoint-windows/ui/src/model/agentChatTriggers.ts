@@ -265,7 +265,21 @@ export function newTriggerForm(event: TriggerEvent): TriggerForm {
   };
 }
 
-export function triggerForm({ spec }: Trigger): TriggerForm {
+/** A stored message in the form: typed text, the copy a chat keeps, or a preset's saved prompt. */
+function storedMessage(form: MessageForm, message: TriggerMessage | MessageDraft): MessageForm {
+  if (!('text' in message)) {
+    const { prompt, variables = {} } = message;
+    return { ...form, choice: PROMPT_CHOICE + prompt, variables };
+  }
+  return message.prompt == null
+    ? textMessage(message.text)
+    : { ...form, choice: KEPT_CHOICE, kept: message };
+}
+
+export const triggerForm = ({ spec }: Trigger): TriggerForm => specForm(spec);
+
+/** The form of a chat's trigger, or of one a preset holds. */
+export function specForm(spec: TriggerSpec<TriggerMessage | MessageDraft>): TriggerForm {
   const { event, action, repeat } = spec;
   const form: TriggerForm = {
     ...newTriggerForm(event),
@@ -274,22 +288,18 @@ export function triggerForm({ spec }: Trigger): TriggerForm {
     limit: spec.limit ?? DEFAULT_LIMITS[loopFor(action.kind)],
   };
   if (action.kind === 'send') {
-    const { message } = action;
-    return {
-      ...form,
-      message:
-        message.prompt == null
-          ? textMessage(message.text)
-          : { ...form.message, choice: KEPT_CHOICE, kept: message },
-    };
+    return { ...form, message: storedMessage(form.message, action.message) };
   }
+  const onFail = action.on_fail;
   return {
     ...form,
     command: action.command,
     onFail:
-      action.on_fail == null
+      onFail == null
         ? form.onFail
-        : { ...form.onFail, choice: KEPT_CHOICE, kept: action.on_fail },
+        : 'text' in onFail
+          ? { ...form.onFail, choice: KEPT_CHOICE, kept: onFail }
+          : storedMessage(form.onFail, onFail),
     checkOptions: {
       ...(action.expect_exit !== undefined && { expect_exit: action.expect_exit }),
       ...(action.timeout_secs !== undefined && { timeout_secs: action.timeout_secs }),
@@ -328,11 +338,13 @@ export interface PromptOption {
 
 /** The message picker: `textTitle` first, then the stored copy, then the saved prompts. */
 export function promptOptions(
-  { kept }: MessageForm,
+  { kept, choice }: MessageForm,
   prompts: readonly PromptInfo[],
   textTitle: string,
 ): PromptOption[] {
   const names = new Set(prompts.map((prompt) => prompt.name));
+  // The prompt a preset names stays its choice, listed here or not.
+  if (choice.startsWith(PROMPT_CHOICE)) names.add(choice.slice(PROMPT_CHOICE.length));
   if (kept?.prompt != null) names.delete(kept.prompt);
   return [
     { value: TEXT_CHOICE, title: textTitle },
@@ -343,10 +355,14 @@ export function promptOptions(
 
 /** The variables the chosen saved prompt asks for. */
 export function promptVariables(
-  { choice }: MessageForm,
+  { choice, variables }: MessageForm,
   prompts: readonly PromptInfo[],
 ): readonly string[] {
-  return prompts.find((prompt) => PROMPT_CHOICE + prompt.name === choice)?.variables ?? [];
+  if (!choice.startsWith(PROMPT_CHOICE)) return [];
+  return (
+    prompts.find((prompt) => PROMPT_CHOICE + prompt.name === choice)?.variables ??
+    Object.keys(variables)
+  );
 }
 
 /** The message to store; null when only the output is sent. */

@@ -344,6 +344,19 @@ describe('the list', () => {
 });
 
 describe('Add', () => {
+  it('should lead to the presets, also when there are none', async () => {
+    let opened = 0;
+    await open(triggerDaemon([]), summary(0), {
+      openPresets: () => {
+        opened += 1;
+      },
+    });
+    fireEvent.click(button('Add'));
+    fireEvent.click(await popover().findByRole('button', { name: 'Manage presets' }));
+    expect(opened).toBe(1);
+    expect(screen.queryByRole('dialog', { name: 'Triggers' })).toBeNull();
+  });
+
   it('should add a loop on the turn with a typed message and return to the list', async () => {
     const fake = triggerDaemon([]);
     await openAdd(fake);

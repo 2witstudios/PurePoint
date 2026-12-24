@@ -1,4 +1,4 @@
-// A preset's triggers in order, as shown before it is added and in the hub.
+// A preset's triggers in order, as shown before it is added.
 import { presetLine } from '../../model/agentChatTriggers.ts';
 import type { TriggerPreset } from '../../protocol';
 

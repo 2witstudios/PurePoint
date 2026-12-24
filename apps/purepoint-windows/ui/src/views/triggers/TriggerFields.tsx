@@ -1,5 +1,5 @@
-// What a trigger does and how often: the fields the chat's Triggers popover and Settings › New
-// preset share. The form and its rules are pure in model/agentChatTriggers.ts.
+// What a trigger does and how often: the fields the chat's Triggers popover and the
+// Agents & skills page share. The form and its rules are pure in model/agentChatTriggers.ts.
 import { useId } from 'react';
 import {
   type ActionKind,

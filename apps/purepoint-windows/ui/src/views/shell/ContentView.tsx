@@ -3,8 +3,9 @@
 // The window: a flush sidebar column and the detail, both running the full window height under a
 // transparent title bar band (WindowChrome) that holds the menu bar, the sidebar toggle and the
 // caption buttons. The sidebar is resizable (its width persists, sidebarWidth.ts); the banners
-// overlay the top; Settings is a dialog over the window, which stays mounted (and inert) under it,
-// so terminals keep their size and state and never take its focus. Layout is CSS (layout.css), which
+// overlay the top; Settings is a dialog over the window, and the Agents & skills page is drawn over
+// the detail. What they cover stays mounted (and inert), so terminals keep their size and state and
+// never take the focus. Layout is CSS (layout.css), which
 // replaces the Mac's Auto Layout helper (Services/NSView+Constraints.swift).
 //
 // Differences from Swift:
@@ -27,6 +28,7 @@ import { runWindowAction } from '../../services/windowChrome.ts';
 import { DetailView } from '../detail/DetailView.tsx';
 import { RecoveryKeySheet } from '../settings/MeshJoinSheets.tsx';
 import { sharedMeshFollower } from '../../services/meshStream.ts';
+import { LibraryPageView } from '../library/LibraryPageView.tsx';
 import { SettingsView } from '../settings/SettingsView.tsx';
 import { SidebarView } from '../sidebar/SidebarView.tsx';
 import { NewWorktreeLocationDialog } from '../sidebar/NewWorktreeLocationDialog.tsx';
@@ -233,10 +235,12 @@ export function ContentView() {
     };
   }, []);
   const showSettings = useStore(app.store, (state) => state.showSettings);
+  const showLibrary = useStore(app.store, (state) => state.showLibrary);
   const updatesCanCheck = useUpdaterStore((state) => canCheckForUpdates(state.status));
   const [selection, setSelection] = useState<SidebarSelection | null>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const detailRef = useRef<HTMLElement>(null);
+  const libraryRef = useRef<HTMLElement>(null);
   /** A focus request that arrived while the sidebar was hidden. */
   const sidebarFocusPending = useRef(false);
 
@@ -292,6 +296,25 @@ export function ContentView() {
     [app],
   );
 
+  // Choosing in the sidebar leaves the Agents & skills page, the row selected behind it included.
+  const choose = useCallback(
+    (next: SidebarSelection | null) => {
+      if (next !== null) app.closeLibrary();
+      select(next);
+    },
+    [app, select],
+  );
+
+  // The page takes the keyboard from the workspaces it covers and gives it back to them. Opened
+  // from the sidebar, it leaves the keyboard there, on the icon that closes it.
+  const libraryWasShown = useRef(showLibrary);
+  useEffect(() => {
+    if (libraryWasShown.current === showLibrary) return;
+    libraryWasShown.current = showLibrary;
+    if (sidebarRef.current?.contains(document.activeElement) === true) return;
+    (showLibrary ? libraryRef : detailRef).current?.focus();
+  }, [showLibrary]);
+
   // A workspace that closed (its last tab went) leaves nothing selected, as the Mac's
   // `workspacesByProject` observer does.
   useEffect(() => {
@@ -326,6 +349,7 @@ export function ContentView() {
       // Cleared first: each store change below runs this again.
       app.setPendingWorktreeDestination(null);
       app.closeSettings();
+      app.closeLibrary();
     };
     const unsubscribe = app.store.subscribe(selectPending);
     selectPending();
@@ -345,6 +369,7 @@ export function ContentView() {
       app.setPendingSelectAgentId(null);
       app.setPendingFocusAgentId(agentId);
       app.closeSettings();
+      app.closeLibrary();
       select(sidebarSelection.workspace(workspaceId));
       clearTimeout(clearFocus);
       clearFocus = setTimeout(() => {
@@ -369,6 +394,7 @@ export function ContentView() {
         const target = app.takeSignalDestination();
         if (target === null) return;
         app.closeSettings();
+        app.closeLibrary();
         // takeSignalDestination already selected the agent's tab and focused its pane.
         select(sidebarSelection.workspace(target.workspaceId));
       }),
@@ -377,9 +403,10 @@ export function ContentView() {
 
   const runCommand = useCallback(
     (command: AppCommand) => {
+      const { showLibrary: libraryShown, showSettings: settingsShown } = app.store.getState();
       const actions = createAppActions({
         showAgents: () => {
-          app.openSettings('agents');
+          app.openLibrary();
         },
         toggleSidebar: (action) => {
           useSidebarVisibilityStore.getState().toggleFor(action);
@@ -401,7 +428,7 @@ export function ContentView() {
           }
         },
         focusContent: () => {
-          detailRef.current?.focus();
+          (libraryShown ? libraryRef : detailRef).current?.focus();
         },
         closeWindow,
         newAgent: () => {
@@ -410,10 +437,15 @@ export function ContentView() {
         checkForUpdates: () => {
           void checkForUpdates();
         },
-        ...(app.registry === null
+        // The workspaces behind the page are out of reach; Close Tab closes the page itself.
+        ...(app.registry === null || libraryShown
           ? {}
           : { pane: createPaneActions(app.registry, closeConfirmationSource(app)) }),
       });
+      if (command === 'closeAgent' && libraryShown) {
+        if (!settingsShown) app.closeLibrary();
+        return;
+      }
       actions[command]();
     },
     [app, focusSidebar],
@@ -448,7 +480,8 @@ export function ContentView() {
             <aside className="sidebar-column" ref={sidebarRef} tabIndex={-1} inert={covered}>
               <SidebarView
                 selection={selection}
-                onSelectionChange={select}
+                libraryShown={showLibrary}
+                onSelectionChange={choose}
                 rail={sidebarRail}
                 onOpenProjects={openProjects}
               />
@@ -456,9 +489,27 @@ export function ContentView() {
             <SidebarResizer maximum={maximum} inert={covered} />
           </>
         )}
-        <main className="detail-column" ref={detailRef} tabIndex={-1} inert={covered}>
-          <DetailView selection={selection} />
-        </main>
+        <div className="content-column">
+          <main
+            className="detail-column"
+            ref={detailRef}
+            tabIndex={-1}
+            inert={covered || showLibrary}
+          >
+            <DetailView selection={selection} />
+          </main>
+          {showLibrary && (
+            <main
+              className="library-column"
+              ref={libraryRef}
+              tabIndex={-1}
+              inert={covered}
+              aria-label="Agents &amp; skills"
+            >
+              <LibraryPageView app={app} />
+            </main>
+          )}
+        </div>
         <WindowChrome covered={covered}>
           <MenuBar
             onCommand={runCommand}

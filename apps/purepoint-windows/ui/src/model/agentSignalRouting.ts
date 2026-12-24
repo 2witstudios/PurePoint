@@ -87,7 +87,8 @@ export interface SignalPresence {
   readonly appActive: boolean;
   /** Its window is the key window (Windows: the same focus). */
   readonly keyWindow: boolean;
-  readonly settingsVisible: boolean;
+  /** Settings or the Agents & skills page is over the workspaces. */
+  readonly covered: boolean;
   readonly selectedWorkspaceId: string | null;
   readonly activeWorkspaceId: string | null;
   readonly focusedAgentId: string | null;
@@ -102,7 +103,7 @@ export function isSignalVisible(
   return (
     presence.appActive &&
     presence.keyWindow &&
-    !presence.settingsVisible &&
+    !presence.covered &&
     presence.selectedWorkspaceId !== null &&
     presence.selectedWorkspaceId === presence.activeWorkspaceId &&
     presence.focusedAgentId === destination.agentId &&

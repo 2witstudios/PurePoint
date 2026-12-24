@@ -8,7 +8,6 @@ import { createKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { createSettingsStore } from '../../state/settingsState.ts';
 import { useThemeStore } from '../../theme/themeStore.ts';
 import { createTerminalFontStore } from '../terminal/terminalFontStore.ts';
-import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp, memoryStorage } from '../shell/testApp.ts';
 import { SettingsAboutView } from './SettingsAboutView.tsx';
 import { AgentChats, SettingsAgentsView } from './SettingsAgentsView.tsx';
@@ -209,30 +208,15 @@ describe('Agents', () => {
     expect(screen.getByText('No Project Open')).toBeInTheDocument();
   });
 
-  test('given a tab, should show the agent settings or that part of the hub', () => {
+  test('should show the agent settings, and open the Agents & skills page', () => {
     const app = makeTestApp();
-    render(
-      <AppStateContext.Provider value={app}>
-        <SettingsAgentsView app={app} config={fakeDaemon().config} />
-      </AppStateContext.Provider>,
-    );
-    const tabs = screen.getAllByRole('tab');
-    expect(tabs.map((tab) => tab.textContent)).toEqual([
-      'General',
-      'Skills',
-      'Prompts',
-      'Agents',
-      'Swarms',
-      'Triggers',
-    ]);
+    app.openSettings();
+    render(<SettingsAgentsView app={app} config={fakeDaemon().config} />);
+    expect(screen.queryByRole('tab')).toBeNull();
     expect(screen.getByRole('switch', { name: 'Agent status tracking' })).toBeInTheDocument();
-    expect(screen.queryByTestId('agents-hub')).toBeNull();
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Skills' }));
-    expect(screen.getByTestId('agents-hub')).toBeInTheDocument();
-    expect(screen.queryByRole('switch', { name: 'Agent status tracking' })).toBeNull();
-    fireEvent.click(screen.getByRole('tab', { name: 'General' }));
-    expect(screen.queryByTestId('agents-hub')).toBeNull();
+    expect(screen.getByText('Skills, prompts, agents, swarms and triggers')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(app.store.getState()).toMatchObject({ showSettings: false, showLibrary: true });
   });
 });
 

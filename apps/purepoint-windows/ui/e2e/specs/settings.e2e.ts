@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { browser, $, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
+import { closeLibrary, libraryPage } from '../fixtures/library.ts';
 
 interface HookWindow {
   __puTerminals: { list(): { agentId: string; fontSize: number | null }[] };
@@ -114,9 +115,22 @@ describe('Settings', () => {
     );
     await closeSettings();
 
-    await expect($('[data-testid="settings-agents"]')).not.toBeExisting();
+    await expect(libraryPage()).not.toBeExisting();
     await browser.keys(['Control', 'Shift', 'y']);
-    await expect($('[data-testid="settings-agents"]')).toBeDisplayed();
+    await expect(libraryPage()).toBeDisplayed();
+    await closeLibrary();
+  });
+
+  it('gives a section that fits nothing to scroll', async () => {
+    await openSettings();
+    // Agents has to scroll in this window; About, shown after it, does not.
+    await section('agents');
+    await section('about');
+    const spare = await browser.execute(() => {
+      const content = document.querySelector('.settings-content');
+      return content === null ? -1 : content.scrollHeight - content.clientHeight;
+    });
+    expect(spare).toBe(0);
     await closeSettings();
   });
 

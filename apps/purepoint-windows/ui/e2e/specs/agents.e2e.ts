@@ -1,10 +1,21 @@
-// Agents hub (WIN-8.7) against the fixture daemon: create a prompt and spawn from it, create a
+// The Agents & skills page against the fixture daemon: create a prompt and spawn from it, create a
 // `terminal` agent definition, and run a two-agent swarm of it. Only `terminal` agents run, so
 // nothing calls a real AI. Each step is checked in the UI and in `pu.exe --json` listings.
 
 import { browser, $, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
-import { hubSheet as dialog, openAgentsHub } from '../fixtures/agentsHub.ts';
+import {
+  closeLibrary,
+  field,
+  libraryDetail,
+  libraryPage,
+  libraryRow,
+  newItem,
+  openLibrary,
+  otherScrollers,
+  saveItem,
+  writeText,
+} from '../fixtures/library.ts';
 import { agentRow } from '../fixtures/sidebar.ts';
 
 interface SpyWindow {
@@ -33,25 +44,14 @@ function names(list: unknown, key: string): string[] {
   return Array.isArray(items) ? items.map((item) => (item as { name: string }).name) : [];
 }
 
-async function fill(label: string, value: string): Promise<void> {
-  const field = dialog().$(`[aria-label="${label}"]`);
-  await field.waitForDisplayed();
-  await field.setValue(value);
-}
-
-async function clickButton(scope: ReturnType<typeof $>, name: string): Promise<void> {
-  const button = scope.$(`button=${name}`);
+/** Click Spawn or Run and return the agent ids the page reports starting. */
+async function launch(title: string): Promise<string[]> {
+  const button = libraryDetail().$(`button=${title}`);
   await button.waitForClickable();
   await button.click();
-}
-
-/** Click the hub's Spawn / Run button and return the agent ids it reports starting. */
-async function launch(detailTestId: string, title: string): Promise<string[]> {
-  const detail = $(`[data-testid="${detailTestId}"]`);
-  await clickButton(detail, title);
-  const spawned = detail.$('[data-testid="hub-spawned"]');
-  await spawned.waitForDisplayed({ timeout: 60_000 });
-  const text = await spawned.getText();
+  const notice = libraryDetail().$('.library-notice > span');
+  await notice.waitForDisplayed({ timeout: 60_000 });
+  const text = await notice.getText();
   return text
     .replace(/^Started\s+/, '')
     .split(',')
@@ -63,7 +63,7 @@ async function statusText(): Promise<string> {
   return JSON.stringify(await puJson(['status']));
 }
 
-describe('Agents hub', () => {
+describe('Agents & skills page', () => {
   before(async () => {
     // Nothing here should open a URL; the spy keeps any that does inside the test.
     await browser.execute(() => {
@@ -71,26 +71,44 @@ describe('Agents hub', () => {
     });
   });
 
-  it('creates a prompt and spawns a terminal agent from it', async () => {
-    await openAgentsHub('Prompts');
-    await $('button[aria-label="New prompt"]').click();
-    await fill('Name', 'e2e-prompt');
-    await fill('Description', 'Echo from a prompt');
-    await clickButton(dialog(), 'Project');
-    await dialog().$('select[aria-label="Agent type"]').selectByAttribute('value', 'terminal');
-    await fill('Prompt body', 'echo from-e2e-prompt');
-    await clickButton(dialog(), 'Create');
-    await dialog().waitForExist({ reverse: true });
+  it('opens and closes by its icon, in the place of the workspaces', async () => {
+    const icon = $('[data-action="library"]');
+    await openLibrary();
+    await expect(icon).toHaveAttribute('aria-current', 'page');
+    await expect(libraryRow('pu')).toBeDisplayed({ wait: 30_000 });
+    await browser.keys('Escape');
+    await expect(libraryPage()).toBeDisplayed();
+    await closeLibrary();
+    await expect(icon).not.toHaveAttribute('aria-current');
+    await expect($('main.detail-column')).toBeDisplayed();
+    await openLibrary();
+  });
 
-    const row = $('[data-testid="hub-row"][data-id="local:e2e-prompt"]');
-    await expect(row).toBeDisplayed();
-    await expect(row).toHaveText(expect.stringContaining('e2e-project'));
-    await expect($('[data-testid="prompt-detail"] textarea')).toHaveValue('echo from-e2e-prompt');
+  it('opens a built-in skill read-only, where only the list and the editor scroll', async () => {
+    await libraryRow('pu').click();
+    await expect(libraryDetail().$('.library-strip-state')).toHaveText('Read only');
+    await expect(libraryDetail().$('button=Duplicate to edit')).toBeDisplayed();
+    await expect(libraryDetail().$('.cm-content')).toHaveText(expect.stringContaining('name: pu'));
+    expect(await otherScrollers()).toEqual([]);
+  });
+
+  it('creates a prompt and spawns a terminal agent from it', async () => {
+    await openLibrary();
+    await newItem('Prompt', 'e2e-prompt', 'e2e-project');
+    await field(libraryDetail(), 'Description').setValue('Echo from a prompt');
+    await field(libraryDetail(), 'Agent').selectByAttribute('value', 'terminal');
+    await writeText('echo from-e2e-prompt');
+    await expect(libraryRow('e2e-prompt').$('[aria-label="Unsaved changes"]')).toBeDisplayed();
+    await expect(libraryDetail().$('button=Spawn')).toBeDisabled();
+    await saveItem();
+    await expect(libraryRow('e2e-prompt').$('[aria-label="Unsaved changes"]')).not.toBeExisting();
+    await expect(libraryRow('e2e-prompt')).toHaveText(expect.stringContaining('e2e-project'));
+    expect(await otherScrollers()).toEqual([]);
 
     const listed = await puJson(['prompt', 'list']);
     expect(names(listed, 'templates')).toContain('e2e-prompt');
 
-    const [agentId] = await launch('prompt-detail', 'Spawn');
+    const [agentId] = await launch('Spawn');
     expect(agentId).toMatch(/\S+/);
     await browser.waitUntil(async () => (await statusText()).includes(String(agentId)), {
       timeout: 30_000,
@@ -100,47 +118,36 @@ describe('Agents hub', () => {
   });
 
   it('creates a terminal agent definition', async () => {
-    await openAgentsHub('Agents');
-    await $('button[aria-label="New agent"]').click();
-    await fill('Name', 'e2e-term');
-    await dialog().$('select[aria-label="Agent type"]').selectByAttribute('value', 'terminal');
-    await expect(dialog().$('[aria-label="Prompt source"]')).not.toBeExisting();
-    await fill('Tags', 'e2e');
-    await clickButton(dialog(), 'Create');
-    await dialog().waitForExist({ reverse: true });
-
-    await expect($('[data-testid="hub-row"][data-id="global:e2e-term"]')).toBeDisplayed();
-    await expect($('[data-testid="agent-detail"]')).toHaveText(
-      expect.stringContaining('terminal agent. Scope: global.'),
-    );
+    await openLibrary();
+    await newItem('Agent', 'e2e-term');
+    await field(libraryDetail(), 'Agent type').selectByAttribute('value', 'terminal');
+    await expect(field(libraryDetail(), 'Prompt')).not.toBeExisting();
+    await field(libraryDetail(), 'Tags').setValue('e2e');
+    await saveItem();
+    await expect(libraryRow('e2e-term')).toHaveText(expect.stringContaining('Global'));
     const listed = await puJson(['agent', 'list']);
     expect(names(listed, 'agent_defs')).toContain('e2e-term');
   });
 
   it('runs a two-agent swarm of terminal agents', async () => {
-    await openAgentsHub('Swarms');
-    await $('button[aria-label="New swarm"]').click();
-    await fill('Name', 'e2e-pair');
-    await dialog().$('button[aria-label="Decrease Worktrees"]').click(); // 2 -> 1
-    await expect(dialog().$('[aria-label="Worktrees"]')).toHaveValue('1');
-    await clickButton(dialog(), 'Add Agent');
-    await fill('Agent def 1', 'e2e-term');
-    await fill('Role 1', 'shell');
-    await dialog().$('button[aria-label="Increase Quantity 1"]').click();
-    await expect(dialog().$('[aria-label="Quantity 1"]')).toHaveValue('2');
-    // Just the roster: no extra terminal per worktree.
-    await dialog().$('label=Include terminal').click();
-    await expect(dialog().$('input[role="switch"]')).not.toBeSelected();
-    await clickButton(dialog(), 'Create');
-    await dialog().waitForExist({ reverse: true });
-
-    const detail = $('[data-testid="swarm-detail"]');
-    await expect(detail).toHaveText(expect.stringContaining('1 worktrees · 2 agents total'));
-    await expect(detail).toHaveText(expect.stringContaining('No terminal'));
+    await openLibrary();
+    await newItem('Swarm', 'e2e-pair');
+    await field(libraryDetail(), 'Worktrees').click();
+    await browser.keys('ArrowDown'); // 2 -> 1
+    await expect(field(libraryDetail(), 'Worktrees')).toHaveValue('1');
+    await libraryDetail().$('button=Add agent').click();
+    await field(libraryDetail(), 'Agent').setValue('e2e-term');
+    await field(libraryDetail(), 'Role').setValue('shell');
+    await field(libraryDetail(), 'Quantity').click();
+    await browser.keys('ArrowUp');
+    await expect(field(libraryDetail(), 'Quantity')).toHaveValue('2');
+    // Just the roster: a new swarm has no extra terminal per worktree.
+    await expect(libraryDetail().$('input[type="checkbox"]')).not.toBeSelected();
+    await saveItem();
     const listed = await puJson(['swarm', 'list']);
     expect(names(listed, 'swarm_defs')).toContain('e2e-pair');
 
-    const started = await launch('swarm-detail', 'Run');
+    const started = await launch('Run');
     expect(started).toHaveLength(2);
     await browser.waitUntil(
       async () => {
@@ -161,6 +168,7 @@ describe('Agents hub', () => {
   });
 
   after(async () => {
+    await closeLibrary();
     const opened = await browser.execute(
       () => (window as unknown as SpyWindow).__PU_OPENER_SPY__ ?? [],
     );
