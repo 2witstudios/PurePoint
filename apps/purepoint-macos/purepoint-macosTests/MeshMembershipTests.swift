@@ -274,11 +274,14 @@ final class MeshMembershipTests: XCTestCase {
 
         let stopped = try held.adopting(policy: policy(10, added: false, stopped: true), now: now).get()
         for (name, next) in [("its own policy", try policy(11, added: true, by: addedID)),
-                             ("a policy that lists it again", try policy(11, added: true)),
-                             ("a policy that leaves out that it was stopped", try policy(11, added: false))] {
+                             ("a policy that lists it again", try policy(11, added: true))] {
             XCTAssertThrowsError(try stopped.adopting(policy: next, now: now).get(), name)
         }
         XCTAssertNoThrow(try stopped.adopting(policy: policy(11, added: false, stopped: true), now: now).get())
+
+        let unaware = try stopped.adopting(policy: policy(11, added: false), now: now).get()
+        XCTAssertThrowsError(try unaware.adopting(policy: policy(12, added: true, by: addedID), now: now).get(),
+                             "a founding admin's policy that leaves out the withdrawal doesn't undo it")
     }
 
     @MainActor func testGivenPresenceTheDeviceShouldDialOnlyRuleCheckedReportedAddresses() {

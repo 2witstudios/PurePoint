@@ -70,11 +70,49 @@ final class MeshAdminFixtureTests: XCTestCase {
         .deletingLastPathComponent()  // repository root
         .appendingPathComponent("docs/reference/fixtures/mesh-admins/policies.json")
 
-    func testGivenTheSharedPoliciesShouldJudgeEachAsTheDaemonDoes() throws {
+    private func fixture(_ list: String) throws -> [[String: Any]] {
         try XCTSkipUnless(FileManager.default.isReadableFile(atPath: Self.fixtureURL.path),
                           "the shared fixture is only readable from the source tree (simulator)")
         let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
-        let cases = try XCTUnwrap(fixture["policies"] as? [[String: Any]])
+        return try XCTUnwrap(fixture[list] as? [[String: Any]])
+    }
+
+    func testGivenOnePolicyAfterAnotherShouldHoldWhatTheDaemonHolds() throws {
+        let stories = try fixture("stories")
+        XCTAssertGreaterThan(stories.count, 10)
+        for story in stories {
+            let name = try XCTUnwrap(story["name"] as? String)
+            let meshID = try XCTUnwrap(story["mesh_id"] as? String)
+            let root = try XCTUnwrap((story["root_cert_der_b64"] as? String).flatMap { Data(base64Encoded: $0) })
+            let cert = try XCTUnwrap((story["device_cert_der_b64"] as? String).flatMap { Data(base64Encoded: $0) })
+            let now = try XCTUnwrap(story["now"] as? NSNumber).int64Value
+            let steps = try XCTUnwrap(story["steps"] as? [[String: Any]])
+            let member = try MeshCertificates.verifySessionMember(root: root, member: cert, meshID: meshID, now: now).get()
+            var held: MeshMembership?
+            for (index, step) in steps.enumerated() {
+                let envelope = try JSONSerialization.data(withJSONObject: XCTUnwrap(step["envelope"]))
+                let taken: Bool
+                if let known = held {
+                    let next = try? known.adopting(policy: envelope, now: now).get()
+                    taken = next != nil
+                    held = next ?? known
+                } else {
+                    let rank = try MeshCertificates.verifyPolicy(envelope, rootDER: root, meshID: meshID, member: member).get()
+                    let enrollment = MeshEnrollment(meshID: meshID, memberID: member.memberID, memberCertDER: cert,
+                                                    rootCertDER: root, policyEnvelope: envelope, policy: rank)
+                    let invite = MeshInvite(meshID: meshID, rootSHA256: "", computer: "m-x", name: "x", endpoints: [], hub: [],
+                                            token: "", expiresAt: 0)
+                    held = MeshMembership(enrollment: enrollment, invite: invite)
+                    taken = true
+                }
+                XCTAssertEqual(taken, step["taken"] as? Bool, "\(name), step \(index)")
+                XCTAssertEqual(held?.trust.revokedMembers, Set(try XCTUnwrap(step["removed"] as? [String])), "\(name), step \(index)")
+            }
+        }
+    }
+
+    func testGivenTheSharedPoliciesShouldJudgeEachAsTheDaemonDoes() throws {
+        let cases = try fixture("policies")
         XCTAssertGreaterThan(cases.count, 30)
         for entry in cases {
             let name = try XCTUnwrap(entry["name"] as? String)

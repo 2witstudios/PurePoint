@@ -1073,9 +1073,18 @@ impl MeshStore {
             self.audit(now, &format!("upgrade v0.17 preset grants {upgraded:?}"));
         }
         let key = self.key()?;
-        Founders::of(admins)?.settle(&mut policy, key.as_ref())?;
-        let envelope = policy.sign(key.as_ref(), admins)?;
-        Founders::of(admins)?.fits(&policy, &envelope.policy, &envelope.signer)?;
+        let founders = Founders::of(admins)?;
+        founders.settle(&mut policy, key.as_ref())?;
+        let me = super::root::member_id_from_spki(
+            super::root::MemberKind::Computer,
+            key.public_key_spki(),
+        );
+        let beside = founders.leave_out(&mut policy, &me)?;
+        let envelope = Envelope {
+            beside,
+            ..policy.sign(key.as_ref(), admins)?
+        };
+        founders.fits(&policy, &envelope.policy, &envelope.signer)?;
         self.write_envelope(&envelope)?;
         Ok(envelope)
     }

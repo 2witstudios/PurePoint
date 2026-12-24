@@ -760,14 +760,52 @@ impl Founders {
         Ok(())
     }
 
-    /// Whether a policy of these bytes is one `signer` may ask others to
-    /// hold, in a mesh with added admins.
-    pub(super) fn fits(&self, policy: &Policy, raw: &Value, signer: &str) -> Result<(), MeshError> {
-        let most = if self.contains(signer) {
+    /// The largest policy `signer` may ask others to hold, in a mesh with
+    /// added admins.
+    fn largest(&self, signer: &str) -> usize {
+        if self.contains(signer) {
             MAX_FOUNDING_POLICY
         } else {
             MAX_ADDED_POLICY
+        }
+    }
+
+    /// Take from `policy`, settled for `signer`, the oldest removals until it
+    /// is no larger than it may be, and say what to hold beside it instead:
+    /// each stays in force on its own word, and no number of them keeps an
+    /// admin from making the next.
+    pub(super) fn leave_out(
+        &self,
+        policy: &mut Policy,
+        signer: &str,
+    ) -> Result<Entries, MeshError> {
+        let size = |value: Result<String, serde_json::Error>| {
+            let value = value.map_err(|error| MeshError::Policy(error.to_string()));
+            value.map(|text| text.len())
         };
+        let mut over = size(serde_json::to_string(policy))?.saturating_sub(self.largest(signer));
+        if over == 0 || !policy.names_added_admins() {
+            return Ok(Entries::default());
+        }
+        let mut count = 0;
+        // The last is the one being made.
+        for entry in policy.revoked.iter().rev().skip(1).rev() {
+            if over == 0 {
+                break;
+            }
+            over = over.saturating_sub(size(serde_json::to_string(entry))? + 1);
+            count += 1;
+        }
+        let mut all = Entries::of(policy);
+        all.revoked = policy.revoked.drain(..count).collect();
+        let (pool, taken) = self.merge(&all, &Entries::default());
+        Ok(self.beyond(&pool, &taken, policy))
+    }
+
+    /// Whether a policy of these bytes is one `signer` may ask others to
+    /// hold, in a mesh with added admins.
+    pub(super) fn fits(&self, policy: &Policy, raw: &Value, signer: &str) -> Result<(), MeshError> {
+        let most = self.largest(signer);
         if policy.names_added_admins() && raw.to_string().len() > most {
             return Err(MeshError::Policy(format!(
                 "the policy is larger than {} KiB: a founding admin has to sign the next one",

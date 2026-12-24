@@ -353,7 +353,6 @@ fn given_a_revoked_or_unknown_certificate_should_refuse_mutations() {
     );
     // A reissued certificate for a known ID is not the rostered one, but a
     // founding admin's key is in the admin set: any certificate for it will do.
-    let mut policy = policy;
     policy.revoked.clear();
     for (id, decision) in [
         ("m-two", Decision::NotGranted),

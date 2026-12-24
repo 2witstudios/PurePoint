@@ -1416,3 +1416,31 @@ async fn given_a_removal_that_ends_with_its_maker_should_let_the_member_in_again
     assert!(m.engine.admit_peer(&cert).is_ok());
     assert_eq!(m.store.envelope().unwrap(), a.store.envelope().unwrap());
 }
+
+/// A founding admin is let in by its key: whatever an added admin's roster
+/// says of its certificate, it keeps its sessions.
+#[tokio::test]
+async fn given_a_changed_roster_entry_should_still_let_a_founding_admin_in() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let m = MeshComputer::join(&a, "m");
+    let at = crate::mesh::unix_now();
+    let key = b.engine.machine_identity().unwrap().unwrap();
+    let added = a.store.add_admin(key.public_key_spki(), at).unwrap();
+    for machine in [&b, &m] {
+        machine.engine.apply_mesh_policy(&added).await.unwrap();
+    }
+    let mut policy = b.store.policy().unwrap().unwrap().next(at);
+    let entry = policy.members.iter_mut().find(|e| e.id == a.member_id);
+    entry.unwrap().cert_serial = "00".repeat(16);
+    let changed = policy.sign(key.as_ref(), &added.admins).unwrap();
+    m.engine.apply_mesh_policy(&changed).await.unwrap();
+
+    let cert = a.store.own_member(at).unwrap().unwrap();
+    assert!(m.engine.admit_peer(&cert).is_ok());
+    // Revoked by its certificate, as an entry held from before might be.
+    let revoked = Revoked::new(None, Some("00".repeat(16)), at, "held");
+    let policy = m.store.policy().unwrap().unwrap();
+    assert!(super::revoked_members(&[revoked], &[&policy]).is_empty());
+}

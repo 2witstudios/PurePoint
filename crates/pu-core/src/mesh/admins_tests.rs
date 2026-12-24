@@ -18,6 +18,7 @@ struct Mesh {
     admins: SignedAdminSet,
     founders: Founders,
     policy: Policy,
+    device: Vec<u8>,
 }
 
 fn entry(id: String, kind: MemberKind, serial: &str, admin: bool) -> RosterEntry {
@@ -30,8 +31,6 @@ fn entry(id: String, kind: MemberKind, serial: &str, admin: bool) -> RosterEntry
         cert_not_after: None,
     }
 }
-
-const DEVICE: &str = "d-aaaaaaaaaaaaaaaa";
 
 impl Mesh {
     fn new() -> Self {
@@ -56,14 +55,22 @@ impl Mesh {
             let member = entry(id, MemberKind::Computer, &format!("0{n}"), false);
             policy.members.push(member);
         }
-        let device = entry(DEVICE.into(), MemberKind::Device, "d0", false);
-        policy.members.push(device);
+        let phone = MemoryKey::generate();
+        let device = root
+            .issue(MemberKind::Device, phone.public_key_spki())
+            .unwrap();
+        let serial = crate::mesh::root::serial_of(&device).unwrap();
+        let id = member_id_from_spki(MemberKind::Device, phone.public_key_spki());
+        policy
+            .members
+            .push(entry(id, MemberKind::Device, &serial, false));
         Self {
             founders: Founders::of(&admins).unwrap(),
             root,
             keys,
             admins,
             policy,
+            device,
         }
     }
 
@@ -624,6 +631,296 @@ fn given_the_shared_policies_should_judge_each_as_the_fixture_says() {
     }
 }
 
+fn device_of(mesh: &Mesh) -> Value {
+    let mut members = mesh.policy.members.iter().rev();
+    let device = members.find(|m| m.kind == MemberKind::Device).unwrap();
+    json!({ "id": device.id, "cert_serial": device.cert_serial })
+}
+
+type Story = fn(&mut Mesh) -> Vec<(Envelope, bool)>;
+
+impl Mesh {
+    /// The next policy, `by` signing it ready for others.
+    fn next(&mut self, by: usize) -> Envelope {
+        self.policy.version += 1;
+        self.settle(by);
+        self.sign(by)
+    }
+
+    fn stop_role(&mut self, member: usize, by: usize) {
+        let (id, key) = (self.id(member), self.keys[by].clone());
+        self.founders
+            .withdraw(&mut self.policy, &id, key.as_ref())
+            .unwrap();
+    }
+
+    /// `change` made from the policy as it is, which stays as it was.
+    fn aside<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let policy = self.policy.clone();
+        let made = change(self);
+        self.policy = policy;
+        made
+    }
+}
+
+/// What a machine or phone is given one after another, from the policy it
+/// joined with, and whether it takes each.
+const STORIES: &[(&str, Story)] = &[
+    ("an added admin's policy, and an older one", |m| {
+        let first = m.next(0);
+        m.add(0, 1);
+        let added = m.next(0);
+        let signed = m.next(1);
+        vec![
+            (first.clone(), true),
+            (added.clone(), true),
+            (signed, true),
+            (added, false),
+            (first, false),
+        ]
+    }),
+    (
+        "a founding admin's lower policy that stops the one ahead",
+        |m| {
+            m.add(0, 1);
+            let first = m.next(0);
+            let ahead = m.aside(|m| {
+                m.policy.version += 500;
+                m.next(1)
+            });
+            let old = m.next(0);
+            m.stop_role(1, 0);
+            let stopped = m.next(0);
+            let mut replayed = old.clone();
+            replayed.beside.admins_withdrawn = m.policy.admins_withdrawn.clone();
+            vec![
+                (first, true),
+                (ahead, true),
+                (old, false),
+                (replayed, false),
+                (stopped, true),
+            ]
+        },
+    ),
+    (
+        "a stopped admin removed for good, and its policies after",
+        |m| {
+            m.add(0, 1);
+            m.add(0, 2);
+            let first = m.next(0);
+            let late = m.aside(|m| {
+                m.policy.version += 9;
+                m.next(1)
+            });
+            m.stop_role(1, 0);
+            let stopped = m.next(0);
+            m.revoke(1);
+            let removed = m.next(0);
+            vec![
+                (first, true),
+                (stopped, true),
+                (late, false),
+                (removed, true),
+            ]
+        },
+    ),
+    (
+        "one stopped and made one again while nobody listened",
+        |m| {
+            m.add(0, 1);
+            m.add(0, 2);
+            m.stop_role(2, 1);
+            let first = m.next(1);
+            m.stop_role(1, 0);
+            m.add(0, 1);
+            m.add(0, 2);
+            m.policy.version += 3;
+            let again = m.next(0);
+            let signed = m.next(1);
+            vec![(first, true), (again, true), (signed, true)]
+        },
+    ),
+    (
+        "a removal held beside, that the next policy doesn't know",
+        |m| {
+            m.add(0, 1);
+            m.add(0, 2);
+            let mut first = m.next(0);
+            first.beside.revoked = m.aside(|m| {
+                m.revoke(4);
+                m.next(1);
+                m.policy.revoked.clone()
+            });
+            let unaware = m.next(2);
+            m.revoke(4);
+            let settled = m.next(0);
+            vec![(first, true), (unaware, true), (settled, true)]
+        },
+    ),
+    (
+        "a removal two admins vouch for, and one of them removed",
+        |m| {
+            m.add(0, 1);
+            m.add(0, 2);
+            let mut first = m.next(0);
+            for by in [1, 2] {
+                let id = m.id(4);
+                let revoked = m.aside(|m| {
+                    m.sign_removal(by, Some(id), None, "lost");
+                    m.policy.revoked.clone()
+                });
+                first.beside.revoked.extend(revoked);
+            }
+            m.revoke(1);
+            let one = m.next(0);
+            vec![(first, true), (one, true)]
+        },
+    ),
+    (
+        "a removal by an admin a founding one then stops, unaware",
+        |m| {
+            m.add(0, 1);
+            let first = m.next(0);
+            let removed = m.aside(|m| {
+                m.revoke(4);
+                m.next(1)
+            });
+            m.stop_role(1, 0);
+            m.policy.version += 1;
+            let stopped = m.next(0);
+            vec![(first, true), (removed, true), (stopped, true)]
+        },
+    ),
+    (
+        "entries beside that name a founding admin or nobody's addition",
+        |m| {
+            m.add(0, 1);
+            let mut first = m.next(0);
+            let (founder, other) = (m.id(0), m.id(4));
+            m.aside(|m| {
+                m.sign_removal(1, Some(founder), None, "mine");
+                m.sign_removal(1, None, Some("00"), "mine");
+                m.sign_removal(1, Some(other), Some("00"), "mine");
+                m.forge(2, 3);
+                let made_up = m.policy.admins_added.pop().unwrap();
+                m.stop_by(made_up, 1);
+                first.beside.revoked = m.policy.revoked.clone();
+                first.beside.admins_withdrawn = m.policy.admins_withdrawn.clone();
+            });
+            let next = m.next(0);
+            vec![(first, true), (next, true)]
+        },
+    ),
+    ("versions far ahead", |m| {
+        m.add(0, 1);
+        let first = m.next(0);
+        m.policy.version += MAX_VERSION_STEP;
+        let added = m.next(1);
+        m.policy.version += MAX_VERSION_STEP;
+        let founding = m.next(0);
+        vec![(first, true), (added, false), (founding, true)]
+    }),
+    ("an admin that stops itself, and signs again", |m| {
+        m.add(0, 1);
+        m.revoke(4);
+        let first = m.next(1);
+        m.stop_role(1, 1);
+        let stopped = m.next(1);
+        m.policy.version += 1;
+        let later = m.sign(1);
+        let founding = m.next(0);
+        vec![
+            (first, true),
+            (stopped, true),
+            (later, false),
+            (founding, true),
+        ]
+    }),
+    ("no added admin: a policy that drops a removal", |m| {
+        let first = m.next(0);
+        let without = m.aside(|m| {
+            m.policy.version += 5;
+            m.next(0)
+        });
+        m.revoke(4);
+        let removed = m.next(0);
+        m.add(0, 1);
+        let added = m.next(0);
+        vec![
+            (first, true),
+            (removed, true),
+            (without, false),
+            (added, true),
+        ]
+    }),
+];
+
+/// What a machine holds, admins and removed, as `store.rs` reads it.
+fn in_force_of(mesh: &Mesh, held: &Envelope) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut policy = held
+        .verify(mesh.root.cert_der(), mesh.root.mesh_id())
+        .unwrap();
+    mesh.founders.in_force(&mut policy, &held.beside);
+    let gone = policy.revoked.iter().filter_map(|r| r.id.clone());
+    (admins_of(&policy), gone.collect())
+}
+
+/// Each step of a story, checked: the envelope, whether it was taken, and
+/// what is in force after it.
+fn told(what: &str, mesh: &Mesh, steps: Vec<(Envelope, bool)>) -> Vec<Value> {
+    let (root, id) = (mesh.root.cert_der(), mesh.root.mesh_id());
+    let mut steps = steps.into_iter();
+    let (mut held, _) = steps.next().unwrap();
+    let mut told = Vec::new();
+    let mut tell = |envelope: &Envelope, taken: bool, held: &Envelope| {
+        let (admins, removed) = in_force_of(mesh, held);
+        assert!(admins.contains(&mesh.id(0)) && !removed.contains(&mesh.id(0)));
+        told.push(json!({
+            "envelope": envelope, "taken": taken, "admins": admins, "removed": removed,
+        }));
+    };
+    let first = held.clone();
+    tell(&first, true, &held);
+    for (n, (envelope, expected)) in steps.enumerate() {
+        let taken = take(root, id, &held, &envelope);
+        assert_eq!(taken.is_ok(), expected, "{what}, step {}: {taken:?}", n + 1);
+        if let Ok((next, _)) = taken {
+            held = next;
+        }
+        tell(&envelope, expected, &held);
+    }
+    told
+}
+
+#[test]
+fn given_one_policy_after_another_should_take_each_as_the_story_says() {
+    for (what, story) in STORIES {
+        let mut mesh = Mesh::new();
+        let steps = story(&mut mesh);
+        told(what, &mesh, steps);
+    }
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    let stories = fixture["stories"].as_array().unwrap();
+    assert_eq!(stories.len(), STORIES.len());
+    for story in stories {
+        let what = story["name"].as_str().unwrap();
+        let root = base64::engine::general_purpose::STANDARD
+            .decode(story["root_cert_der_b64"].as_str().unwrap())
+            .unwrap();
+        let mut held: Option<Envelope> = None;
+        for step in story["steps"].as_array().unwrap() {
+            let next: Envelope = serde_json::from_value(step["envelope"].clone()).unwrap();
+            let taken = match &held {
+                Some(held) => take(&root, story["mesh_id"].as_str().unwrap(), held, &next)
+                    .map(|(taken, _)| taken),
+                None => Ok(next),
+            };
+            assert_eq!(json!(taken.is_ok()), step["taken"], "{what}");
+            held = taken.ok().or(held);
+        }
+    }
+}
+
 /// Writes `docs/reference/fixtures/mesh-admins/policies.json` afresh:
 /// `cargo test -p pu-core --lib -- --ignored write_admins_fixture`.
 #[test]
@@ -635,7 +932,7 @@ fn write_admins_fixture() {
             "root_cert_der_b64":
                 base64::engine::general_purpose::STANDARD.encode(mesh.root.cert_der()),
             "mesh_id": mesh.root.mesh_id(),
-            "device": { "id": DEVICE, "cert_serial": "d0" },
+            "device": device_of(mesh),
             "envelope": envelope,
             "admins": admins,
         })
@@ -646,6 +943,23 @@ fn write_admins_fixture() {
         let admins = admins.map(|admins| admins.iter().map(|&n| mesh.id(n)).collect());
         entry(what, &mesh, mesh.sign(signer), admins)
     };
+    let stories = STORIES.iter().map(|(what, story)| {
+        let mut mesh = Mesh::new();
+        let steps = story(&mut mesh);
+        let cert = &mesh.device;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let member =
+            crate::mesh::root::verify_member(mesh.root.cert_der(), cert, mesh.root.mesh_id(), now);
+        json!({
+            "name": what,
+            "root_cert_der_b64":
+                base64::engine::general_purpose::STANDARD.encode(mesh.root.cert_der()),
+            "mesh_id": mesh.root.mesh_id(),
+            "device_cert_der_b64": base64::engine::general_purpose::STANDARD.encode(cert),
+            "now": member.map(|_| now).unwrap(),
+            "steps": told(what, &mesh, steps),
+        })
+    });
     let nulls = REFUSED_NULLS.iter().map(|field| {
         let mesh = Mesh::new();
         entry(
@@ -662,7 +976,8 @@ fn write_admins_fixture() {
         .iter()
         .map(|(what, change, signer)| case(what, change, *signer, None));
     let fixture = json!({
-        "about": "Policies with admins another admin added, stopped or removed. Loaded by pu-core (crates/pu-core/src/mesh/admins_tests.rs) and the iPhone and iPad apps (MeshEnrollmentTests.swift). Each case is its own mesh, with test keys only. `admins` lists the admins of a policy every machine accepts; null is one every machine refuses. `device` is the device each roster lists.",
+        "about": "Policies with admins another admin added, stopped or removed. Loaded by pu-core (crates/pu-core/src/mesh/admins_tests.rs) and the iPhone and iPad apps (MeshEnrollmentTests.swift). Each case is its own mesh, with test keys only. `stories` are policies one after another, the first held already: whether each is taken, and the admins and removed machines in force after it. `admins` lists the admins of a policy every machine accepts; null is one every machine refuses. `device` is the device each roster lists.",
+        "stories": stories.collect::<Vec<_>>(),
         "policies": accepted.chain(refused).chain(nulls).collect::<Vec<_>>(),
     });
     let path = concat!(

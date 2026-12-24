@@ -64,13 +64,10 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
     /// computer first, then by name.
     var computers: [MeshComputer] {
         let policy = signedPolicy
-        let revoked = (policy["revoked"] as? [[String: Any]] ?? [])
-            + carried.compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
-        let revokedIDs = Set(revoked.compactMap { $0["id"] as? String })
-        let revokedSerials = Set(revoked.compactMap { $0["cert_serial"] as? String })
+        let revoked = MeshRevocations(envelope: policyEnvelope, carried: carried)
         let roster = (policy["members"] as? [[String: Any]] ?? []).compactMap { entry -> MeshComputer? in
-            guard entry["kind"] as? String == "computer", let id = entry["id"] as? String, !revokedIDs.contains(id),
-                  !revokedSerials.contains(entry["cert_serial"] as? String ?? "")
+            guard entry["kind"] as? String == "computer", let id = entry["id"] as? String,
+                  !revoked.contains(member: id, serial: entry["cert_serial"] as? String ?? "")
             else { return nil }
             let name = (entry["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id
             return MeshComputer(id: id, name: name)
@@ -100,13 +97,15 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
     }
 
     /// This membership holding `envelope` instead, when it passes C19 for this device: signed under
-    /// the mesh's admin set for this mesh, listing this device unrevoked, and newer than the policy
-    /// held by rank (C46 "After joining"; MESH-ISSUE.23), as `pu_core`'s `verify_newer` and store
-    /// apply it. Within an admin set the version rises by at most `maxVersionStep` and every signed
-    /// revocation stays, and so does every admin that was stopped, unless its machine is revoked too:
-    /// a policy signed by one that was stopped or removed here is refused. A newer admin set, which the recovery key signed, starts at most at that
-    /// step and is held even when it lacks revocations held here: those are carried and stay in
-    /// force, except one naming a member of the new set's admins (delta review N1).
+    /// the mesh's admin set for this mesh, listing this device unrevoked, and next after the one held
+    /// (C46 "After joining"; MESH-ISSUE.23), as `pu_core`'s `admins::take` and store apply it.
+    ///
+    /// Within an admin set the version rises, by at most `maxVersionStep` unless a founding admin
+    /// signed it, and the signer is an admin with everything known here. Only when the policy itself
+    /// ends the role of the one that signed the held policy does the version not matter. What the held
+    /// one knew and this one doesn't is kept beside it. A newer admin set, which the recovery key
+    /// signed, starts at most at that step and is held even when it lacks revocations held here: those
+    /// are carried and stay in force, except one naming its admins (delta review N1).
     func adopting(policy envelope: Data, now: Int64) -> Result<MeshMembership, MeshCertificateFailure> {
         if case let .failure(failure) = MeshCertificates.verifyRoot(rootCertDER, meshID: meshID) { return .failure(failure) }
         let member: MeshMemberCertificate
@@ -119,77 +118,72 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
         case let .success(checked): rank = checked
         case let .failure(failure): return .failure(failure)
         }
-        guard rank > policy else { return .failure(.policy("it isn't newer than the policy this device holds")) }
-        let kept = Self.revocations(in: envelope)
-        let carrying: Set<Data>
+        func object(_ data: Data) -> [String: Any] { (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:] }
+        var incoming = object(envelope)
+        let held = object(policyEnvelope)
+        guard let rules = MeshAdminRules(envelope: envelope), let next = incoming["policy"] as? [String: Any],
+              let signer = incoming["signer"] as? String, let theirs = try? rules.held(incoming),
+              let own = try? rules.entries(of: next)
+        else { return .failure(.policy("malformed envelope")) }
+        guard rules.fits(next, signer: signer) else { return .failure(.policy("it is too large")) }
+        guard rank.adminEpoch >= policy.adminEpoch else {
+            return .failure(.policy("it isn't newer than the policy this device holds"))
+        }
+        let before = MeshRevocations(envelope: policyEnvelope, carried: carried).removals
+        let merged: (pool: MeshAdminRules.Pool, taken: MeshAdminRules.Entries)
+        let carrying: [MeshAdminRules.Removal]
         if rank.adminEpoch > policy.adminEpoch {
             guard rank.version <= MeshPolicyRank.maxVersionStep else {
                 return .failure(.policy("a new admin set starts at version 1"))
             }
-            let admins = Self.admins(in: envelope)
-            carrying = Self.revocations(in: policyEnvelope).union(carried).subtracting(kept).filter { entry in
-                guard let object = (try? JSONSerialization.jsonObject(with: entry)) as? [String: Any] else { return false }
-                return !admins.contains { admin in
-                    object["id"] as? String == admin.id || object["cert_serial"] as? String == admin.serial
-                }
+            merged = rules.merge(theirs, MeshAdminRules.Entries())
+            let admins = Self.admins(in: next)
+            carrying = before.filter { entry in
+                !MeshAdminRules.lists(own.revoked, entry) && !admins.contains { $0.id == entry.id || $0.serial == entry.serial }
             }
         } else {
-            guard rank.version - policy.version <= MeshPolicyRank.maxVersionStep else {
+            guard MeshAdminRules(envelope: policyEnvelope)?.setHash == rules.setHash, let ours = try? rules.held(held),
+                  let heldPolicy = held["policy"] as? [String: Any], let listed = try? rules.entries(of: heldPolicy).revoked
+            else { return .failure(.policy("its admin set differs from the one this device holds")) }
+            merged = rules.merge(ours, theirs)
+            // The policy in which a machine ends its own role is the last it signs.
+            let leftBefore = ours.withdrawn.contains { $0.by == signer && $0.addition.admin == signer }
+                && rules.founders[signer] == nil
+                && !rules.counting(merged.pool, merged.taken.ended).contains { merged.pool[$0]?.admin == signer }
+            guard !leftBefore, rules.maySign(merged.pool, merged.taken, signer) else {
+                return .failure(.policy("\(signer) is no admin any more"))
+            }
+            if rules.maySign(merged.pool, own, held["signer"] as? String ?? "") {
+                guard rank > policy else { return .failure(.policy("it isn't newer than the policy this device holds")) }
+                // Signed ones are kept beside the policy; one that isn't proves nothing there.
+                guard listed.filter({ $0.by == nil }).allSatisfy({ MeshAdminRules.lists(own.revoked, $0) }) else {
+                    return .failure(.policy("it drops a revocation"))
+                }
+            }
+            let reached = rules.founders[signer] != nil && !(own.added.isEmpty && own.withdrawn.isEmpty)
+                && rank.version <= MeshAdminRules.foundingReach
+            guard reached || rank.version - policy.version <= MeshPolicyRank.maxVersionStep else {
                 return .failure(.policy("its version jumps too far"))
             }
-            guard Self.revocations(in: policyEnvelope).isSubset(of: kept) else { return .failure(.policy("it drops a revocation")) }
-            guard Self.keepsStopped(from: policyEnvelope, in: envelope) else {
-                return .failure(.policy("it brings back an admin that was stopped"))
-            }
-            carrying = Set(carried).subtracting(kept)
+            carrying = carried.compactMap { try? MeshAdminRules.Removal(object($0)) }
+                .filter { !MeshAdminRules.lists(own.revoked, $0) }
         }
-        var next = self
-        next.policyEnvelope = envelope
-        next.policy = rank
-        next.carried = carrying.sorted { $0.lexicographicallyPrecedes($1) }
-        return .success(next)
+        guard let beside = try? rules.beyond(merged.pool, merged.taken, policy: next) else {
+            return .failure(.policy("malformed envelope"))
+        }
+        incoming["beside"] = beside.isEmpty ? nil : beside
+        guard let bytes = try? JSONSerialization.data(withJSONObject: incoming) else { return .failure(.policy("malformed envelope")) }
+        var adopted = self
+        adopted.policyEnvelope = bytes
+        adopted.policy = rank
+        adopted.carried = carrying.compactMap { try? MeshJSON.canonical($0.unsigned) }.sorted { $0.lexicographicallyPrecedes($1) }
+        return .success(adopted)
     }
 
-    /// The admins `envelope`'s roster names, with their certificate serials.
-    private static func admins(in envelope: Data) -> [(id: String, serial: String)] {
-        let policy = ((try? JSONSerialization.jsonObject(with: envelope)) as? [String: Any])?["policy"] as? [String: Any]
-        return (policy?["members"] as? [[String: Any]] ?? []).compactMap { entry in
-            guard entry["admin"] as? Bool == true, let id = entry["id"] as? String else { return nil }
-            return (id, entry["cert_serial"] as? String ?? "")
-        }
-    }
-
-    /// Each revocation in `envelope`'s policy, canonical so the same entry compares equal, whichever
-    /// admin vouches for it.
-    private static func revocations(in envelope: Data) -> Set<Data> {
-        Set(entries("revoked", in: envelope).compactMap { entry in
-            try? MeshJSON.canonical(entry.filter { !["by", "via", "sig"].contains($0.key) })
-        })
-    }
-
-    /// Whether every addition `held` lists as withdrawn still is in `next`, or can't count there: its
-    /// machine is revoked, or the admin that made it is one no more. And whether `next`'s signer was an
-    /// admin before it: the policy in which a machine stops being one is the last it signs.
-    private static func keepsStopped(from held: Data, in next: Data) -> Bool {
-        func additions(_ envelope: Data) -> [[String: Any]] {
-            entries("admins_withdrawn", in: envelope).compactMap { $0["addition"] as? [String: Any] }
-        }
-        let still = Set(additions(next).compactMap { try? MeshJSON.canonical($0) })
-        let revoked = Set(entries("revoked", in: next).compactMap { $0["id"] as? String })
-        let admins = Set(admins(in: next).map(\.id))
-        let signer = ((try? JSONSerialization.jsonObject(with: next)) as? [String: Any])?["signer"] as? String ?? ""
-        guard admins.union(Self.admins(in: held).map(\.id)).contains(signer) else { return false }
-        return additions(held).allSatisfy { addition in
-            if let bytes = try? MeshJSON.canonical(addition), still.contains(bytes) { return true }
-            guard let id = (addition["admin"] as? [String: Any])?["id"] as? String, let by = addition["by"] as? String
-            else { return false }
-            return revoked.contains(id) || !admins.contains(by)
-        }
-    }
-
-    private static func entries(_ list: String, in envelope: Data) -> [[String: Any]] {
-        let policy = ((try? JSONSerialization.jsonObject(with: envelope)) as? [String: Any])?["policy"] as? [String: Any]
-        return policy?[list] as? [[String: Any]] ?? []
+    /// The admins `policy`'s roster names, with their certificate serials.
+    private static func admins(in policy: [String: Any]) -> [(id: String?, serial: String?)] {
+        (policy["members"] as? [[String: Any]] ?? []).filter { $0["admin"] as? Bool == true }
+            .map { ($0["id"] as? String, $0["cert_serial"] as? String) }
     }
 }
 

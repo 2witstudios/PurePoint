@@ -336,3 +336,60 @@ fn given_a_policy_it_would_refuse_should_not_write_it() {
     assert!(all[0].store.publish(wrong, now()).is_err());
     assert_eq!(all[0].envelope(), before);
 }
+
+/// However many removals a mesh has, an admin can still make one: the oldest
+/// stay beside the policy when it would be too large to sign.
+#[test]
+fn given_more_removals_than_fit_an_admin_should_still_remove_one() {
+    let (all, _) = fleet(5);
+    for n in [1, 2] {
+        add(&all[0], &all[n], &all);
+    }
+    let via = role(&all[1]);
+    // The next policy of `by`, listing 8 more removals and as large as it may be.
+    let full = |by: &Computer, via: Option<&str>, kib: usize| {
+        let mut policy = by.policy().next(now());
+        policy.revoked.extend((0..8).map(|n| {
+            let id = format!("m-{kib:08}{n:08}");
+            let entry = Revoked::new(Some(id), None, now(), &"x".repeat(200));
+            removal(by, via, entry)
+        }));
+        policy.name = String::new();
+        let size = serde_json::to_string(&policy).unwrap().len();
+        policy.name = "x".repeat(kib * 1024 - size);
+        signed(by, &policy)
+    };
+    let hostile = full(&all[1], Some(&via), 512);
+    for machine in [&all[0], &all[2], &all[3]] {
+        machine.store.apply(&hostile).unwrap();
+    }
+    // An added admin removes one more, then the one that filled it up.
+    let other = all[2].copy();
+    for n in [4, 1] {
+        let (removed, _) = other
+            .store
+            .revoke(&all[n].id(), "out", None, now())
+            .unwrap();
+        let heard = all[3].copy();
+        heard.hear(&removed);
+        for machine in [&heard, &other] {
+            assert!(!trusts(machine, &all[n]), "{n}");
+            assert!(machine.policy().is_revoked("m-0000051200000000", "-"));
+        }
+    }
+    // So does a founding one, at its own limit.
+    let first = &all[0];
+    let own = full(first, None, 832);
+    for machine in [first, &all[2], &all[3]] {
+        machine.hear(&own);
+    }
+    let (removed, _) = first
+        .store
+        .revoke(&all[1].id(), "out", None, now())
+        .unwrap();
+    for machine in [first, &all[2], &all[3]] {
+        machine.hear(&removed);
+        assert!(!trusts(machine, &all[1]));
+        assert!(machine.policy().is_revoked("m-0000083200000000", "-"));
+    }
+}
