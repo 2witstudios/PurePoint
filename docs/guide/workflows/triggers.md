@@ -86,7 +86,7 @@ A chat in a worktree can follow the pull request of its branch:
 | `conflict` | The pull request can no longer merge cleanly |
 | `closed` | It is merged or closed. Its triggers then stop |
 
-When a chat opens a pull request, it offers **Subscribe to PR events** once, above the composer. That adds Checks fail, Review or comment and Merge conflict, each every time. Nothing is added unless you accept. From a terminal:
+When a chat opens a pull request, it offers **Subscribe to PR events** once, above the composer. Accepting makes sure Checks fail, Review or comment and Merge conflict each have a trigger that is on: one you switched off is switched back on, and missing ones are added, each every time. Your chat then hears what is already true, such as a check that has failed. Nothing is added unless you accept. From a terminal:
 
 ```sh
 pu trigger list ag-abc12345          # the pull request heads the list
@@ -94,7 +94,7 @@ pu trigger subscribe ag-abc12345     # accept the offer
 pu trigger dismiss ag-abc12345       # don't offer it again
 ```
 
-PurePoint finds the pull request when a turn ends, then reads it through `gh` about every 2 minutes while a trigger needs it. Run `gh auth login` on the machine that owns the chat. Events that arrive while the chat is busy go in one message when its turn ends: up to the 20 newest, with a note of how many earlier ones were left out. Text from GitHub arrives fenced and marked as written by others. A suspended chat keeps no events; when it resumes, it hears what is true then.
+PurePoint finds the pull request when a turn ends, then reads it through `gh` about every 2 minutes while a trigger needs it. Run `gh auth login` on the machine that owns the chat; if `gh` is missing or signed out, the chat's pull request triggers pause and say so. Events that arrive while the chat is busy go in one message when its turn ends: up to the 20 newest, with a note of how many earlier ones were left out. Text from GitHub arrives fenced and marked as written by others. A suspended chat keeps no events; when it resumes, it hears what is true then.
 
 A comment's text is quoted only when its author can write to the repository. Comments from anyone else arrive as the author and a link. To quote a review bot as well, name it in `~/.pu/agent-settings.yaml`:
 

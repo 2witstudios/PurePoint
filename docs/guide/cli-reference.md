@@ -568,7 +568,7 @@ pu trigger done [--json]
 pu trigger stuck "<reason>" [--json]
 ```
 
-`list` shows your own chat's triggers when an agent runs it without one, headed by its pull request. `subscribe` accepts the offer to follow that pull request (Checks fail, Review or comment and Merge conflict, each every time), and `dismiss` declines it. An agent runs `done` and `stuck` about the loop running in its own chat (`PU_AGENT_ID`).
+`list` shows your own chat's triggers when an agent runs it without one, headed by its pull request. `subscribe` accepts the offer to follow that pull request: the daemon makes sure Checks fail, Review or comment and Merge conflict each have a trigger that is on, switching on its own or adding them (each every time), so running it twice changes nothing. `dismiss` declines it. An agent runs `done` and `stuck` about the loop running in its own chat (`PU_AGENT_ID`).
 
 | Flag of `add` | Description |
 |---|---|
