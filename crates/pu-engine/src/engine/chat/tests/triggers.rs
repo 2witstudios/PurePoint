@@ -589,7 +589,7 @@ async fn given_a_restart_while_its_message_is_with_the_agent_should_not_send_it_
 #[tokio::test]
 async fn given_an_old_trigger_with_its_message_in_flight_should_go_on_without_resending() {
     let mut chat = Chat::new().await;
-    chat.add(json!([send("HOLD", "once")])).await;
+    let id = &chat.add(json!([send("HOLD", "once")])).await[0];
     chat.say("start").await;
     within("the second prompt", async {
         while chat.lines("prompts") < 2 {
@@ -598,6 +598,8 @@ async fn given_an_old_trigger_with_its_message_in_flight_should_go_on_without_re
     })
     .await;
     chat.acknowledged().await;
+    // The agent can answer before the trigger's own record says it was sent.
+    chat.reaches(id, |t| !t.enabled).await;
     chat.engine.stop_all_chats(Duration::from_secs(5)).await;
     let path = pu_core::paths::manifest_path(&chat.root);
     let mut manifest: Value =
