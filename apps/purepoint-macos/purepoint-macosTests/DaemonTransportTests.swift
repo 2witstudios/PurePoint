@@ -234,7 +234,7 @@ struct DaemonTransportTests {
             #expect(request["root"] as? Bool == true)
             #expect(request["worktree"] == nil)
             #expect(request["agent"] as? String == "terminal")
-            #expect(request["name"] as? String == "Fix Auth")
+            #expect(request["name"] == nil)
             #expect(request["command"] as? String == "my-custom-agent")
             let reply = #"{"type":"spawn_result","agent_id":"ag-custom","status":"running"}"#
             try await server.send(Data(reply.utf8) + [0x0A])
@@ -246,7 +246,7 @@ struct DaemonTransportTests {
         }
         let surfaceId = try #require(registry.newTab(workspaceId: id, leafId: split.focusedLeafId))
         project.spawnAgentForSurface(
-            agent: "terminal", prompt: "hello", workspaceId: id, surfaceId: surfaceId, name: "Fix Auth",
+            agent: "terminal", prompt: "hello", workspaceId: id, surfaceId: surfaceId,
             command: "my-custom-agent")
 
         let placements = Observations { registry.workspaceId(forAgent: "ag-custom") }

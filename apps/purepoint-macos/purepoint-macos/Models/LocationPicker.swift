@@ -205,7 +205,7 @@ enum WorktreeLocationPicker {
 /// What New worktree creates once a location is chosen.
 enum NewWorktreeKind: Equatable {
     case worktree(name: String?)
-    case agent(agent: String, prompt: String, name: String?, command: String?)
+    case agent(agent: String, prompt: String, command: String?)
 }
 
 /// The New worktree sheet (MESH-PROJ.5): a fetch failure's message and its explicit "Use local

@@ -132,14 +132,6 @@ enum CommandPaletteItem: Identifiable {
         }
     }
 
-    var isIndividualLaunch: Bool {
-        switch self {
-        case .builtIn(let variant): !variant.createsWorktree
-        case .agentDef: true
-        case .swarm, .files, .browser, .file, .addProject: false
-        }
-    }
-
     /// Only shown when the user has typed a query (one per file would flood the default list).
     var isQueryOnly: Bool {
         if case .file = self { return true }
@@ -210,8 +202,8 @@ enum CommandPaletteItem: Identifiable {
 // MARK: - CommandPaletteResult
 
 enum CommandPaletteResult {
-    case spawnBuiltIn(variant: AgentVariant, prompt: String?, name: String?)
-    case spawnAgentDef(def: AgentDefinition, prompt: String?, name: String?)
+    case spawnBuiltIn(variant: AgentVariant, prompt: String?)
+    case spawnAgentDef(def: AgentDefinition, prompt: String?)
     case runSwarm(def: SwarmDefinition)
     /// `nested` creates the worktree under the worktree the palette captured when it opened.
     /// Otherwise the worktree is created at the project level.

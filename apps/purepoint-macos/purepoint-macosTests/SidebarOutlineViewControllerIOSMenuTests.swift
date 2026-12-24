@@ -154,5 +154,26 @@ struct SidebarOutlineViewControllerIOSMenuTests {
         let cell = try #require(controller.outlineView.cellForItem(at: IndexPath(item: 2, section: 0)) as? SidebarRowCell)
         #expect(cell.nameLabel?.text == "agent-0")
     }
+
+    @Test func givenAnAutomaticNameArrivingMidRenameShouldShowItWhenTheRenameIsEscaped() throws {
+        let (controller, _) = try makeController()
+        let project = makeProject(root: "/tmp/ios-auto-name-\(UUID().uuidString)", worktreeCount: 1)
+        let workspace = Workspace.adopting(agentId: "agent-0", container: .worktree("0"))
+        controller.workspacesByProject = [project.projectId: [workspace]]
+        controller.rebuildNodes(projects: [project])
+        controller.beginRename(controller.projectNodes[0].children[0].children[0])
+        let field = try #require(controller.editingTextField)
+
+        project.worktrees[0].agents = [
+            AgentModel(
+                id: "agent-0", name: "Login page redirect loop", agentType: "claude", status: .running, prompt: "",
+                startedAt: "")
+        ]
+        controller.rebuildNodes(projects: [project])
+        field.onCancel?()
+
+        let cell = try #require(controller.outlineView.cellForItem(at: IndexPath(item: 2, section: 0)) as? SidebarRowCell)
+        #expect(cell.nameLabel?.text == "Login page redirect loop")
+    }
 }
 #endif

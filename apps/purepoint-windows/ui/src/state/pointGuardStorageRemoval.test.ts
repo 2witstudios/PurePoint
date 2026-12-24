@@ -23,10 +23,7 @@ describe('removePointGuardStorage', () => {
     removePointGuardStorage(localStorage);
     removePointGuardStorage(localStorage);
 
-    expect(Object.keys(localStorage).sort()).toEqual([
-      'PP_usePointGuardNames',
-      'PurePointOpenProjects',
-    ]);
+    expect(Object.keys(localStorage)).toEqual(['PurePointOpenProjects']);
   });
 
   it('does nothing without storage', () => {

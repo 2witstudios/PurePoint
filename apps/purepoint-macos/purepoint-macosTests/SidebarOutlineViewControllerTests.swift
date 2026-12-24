@@ -487,6 +487,57 @@ extension SidebarOutlineViewControllerTests {
         #expect(selected?.id == workspaces[1].id)
     }
 
+    /// The name a workspace row draws.
+    private func rowName(_ controller: SidebarOutlineViewController, _ node: SidebarNode) throws -> NSTextField {
+        func find(_ view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.identifier == SidebarOutlineViewController.workspaceNameLabelId {
+                return field
+            }
+            return view.subviews.lazy.compactMap { find($0) }.first
+        }
+        let row = controller.outlineView.row(forItem: node)
+        try #require(row >= 0)
+        return try #require(
+            controller.outlineView.view(atColumn: 0, row: row, makeIfNecessary: true).flatMap { find($0) })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func givenAnAutomaticNameShouldRedrawTheRowEvenWhenItArrivesMidRename() async throws {
+        let (controller, suite) = try makeSidebarController()
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        controller.view.frame = NSRect(x: 0, y: 0, width: 260, height: 300)
+        controller.view.layoutSubtreeIfNeeded()
+        let (project, _) = signalSidebar(controller, count: 1, now: Date())
+        let node = controller.projectNodes[0].children[0].children[0]
+        _ = try rowName(controller, node)
+        let reloads = controller.outlineView.fullReloadCount
+        func arrive(_ title: String) {
+            project.worktrees[0].agents = [
+                AgentModel(
+                    id: "agent-0", name: title, agentType: "claude", status: .running, prompt: "", startedAt: "")
+            ]
+            controller.rebuildNodes(projects: [project])
+        }
+
+        arrive("My login page redirects")
+        #expect(try rowName(controller, node).stringValue == "My login page redirects")
+
+        // The title lands while the person is editing the name, who then presses Escape.
+        controller.beginRename(node)
+        let field = try rowName(controller, node)
+        #expect(field.isEditable)
+        arrive("Login page redirect loop")
+        #expect(try rowName(controller, node) === field)
+        _ = controller.control(
+            field, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        while try rowName(controller, node).stringValue != "Login page redirect loop" {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(try !rowName(controller, node).isEditable)
+        #expect(controller.outlineView.fullReloadCount == reloads)
+    }
+
     @Test func givenOneAgentsSignalChangeShouldRedrawOnlyItsRowAndKeepScrollAndExpansion() throws {
         let (controller, suite) = try makeSidebarController()
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
