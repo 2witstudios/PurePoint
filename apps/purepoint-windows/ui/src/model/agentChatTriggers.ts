@@ -53,6 +53,7 @@ const PAUSE_WORDS: Readonly<Record<Exclude<PauseReason, 'limit' | 'stuck'>, stri
   github_failures: "can't read GitHub",
   github_unavailable: 'gh is missing or signed out',
   manifest_tracked: '.pu/manifest-v2.json is in Git',
+  git_unreadable: "can't read Git",
 };
 
 export const eventTitle = (event: TriggerEvent): string => EVENT_TITLES[event];

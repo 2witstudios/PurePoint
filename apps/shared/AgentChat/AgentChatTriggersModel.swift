@@ -133,6 +133,7 @@ nonisolated enum TriggerWords {
         case .githubFailures: "Paused: can't read GitHub"
         case .githubUnavailable: "Paused: gh is missing or signed out"
         case .manifestTracked: "Paused: .pu/manifest-v2.json is in Git"
+        case .gitUnreadable: "Paused: can't read Git"
         }
     }
 

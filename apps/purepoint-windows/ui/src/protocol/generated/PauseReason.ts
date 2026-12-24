@@ -10,4 +10,5 @@ export type PauseReason =
   | 'comment_limit'
   | 'github_failures'
   | 'github_unavailable'
-  | 'manifest_tracked';
+  | 'manifest_tracked'
+  | 'git_unreadable';

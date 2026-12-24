@@ -710,5 +710,30 @@
     "title": "Review or comment",
     "status": "Paused: .pu/manifest-v2.json is in Git",
     "paused": true
+  },
+  {
+    "trigger": {
+      "id": "tr-git-unreadable",
+      "spec": {
+        "event": "review",
+        "action": {
+          "kind": "send",
+          "message": {
+            "text": "Go on."
+          }
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "paused": {
+        "reason": "git_unreadable",
+        "at_ms": 1766499940000
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Review or comment",
+    "status": "Paused: can't read Git",
+    "paused": true
   }
 ]

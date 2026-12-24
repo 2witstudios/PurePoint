@@ -61,3 +61,36 @@ async fn given_a_due_trigger_in_a_tracked_manifest_should_not_run_it_when_the_da
         chat.reaches(&id, |t| t.last.is_some()).await;
     }
 }
+
+#[tokio::test]
+async fn given_git_failing_should_try_again_and_pause_only_if_it_goes_on() {
+    for recovers in [true, false] {
+        let chat = Chat::new().await;
+        let id = chat
+            .add(json!([check("touch ran", "every")]))
+            .await
+            .remove(0);
+        // It names a repository that isn't there.
+        let git = chat.root.join(".git");
+        std::fs::write(&git, "gitdir: gone").unwrap();
+        chat.say("hello").await;
+        if recovers {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert!(!chat.root.join("ran").exists());
+            std::fs::remove_file(&git).unwrap();
+            chat.file("ran").await;
+            let trigger = chat.reaches(&id, |t| t.last.is_some()).await;
+            assert_eq!(trigger.paused, None);
+            continue;
+        }
+        let paused = chat.paused(&id, PauseReason::GitUnreadable).await;
+        let detail = paused.paused.unwrap().detail.unwrap();
+        assert!(detail.contains("not a git repository"), "{detail}");
+        assert!(!chat.root.join("ran").exists());
+
+        std::fs::remove_file(&git).unwrap();
+        chat.set(&id, TriggerSwitch::Resume).await;
+        chat.say("again").await;
+        chat.file("ran").await;
+    }
+}

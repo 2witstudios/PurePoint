@@ -64,6 +64,7 @@ Each has a reason the apps and `pu trigger list` show, and can be resumed. Only 
 | `github_failures` | Eight reads of the pull request in a row failed (every pull request trigger) |
 | `github_unavailable` | `gh` is missing or signed out (every pull request trigger) |
 | `manifest_tracked` | The project's `.pu/manifest-v2.json` is in Git, so a checkout can write triggers (every trigger of the chat). Resuming works once it is out of Git |
+| `git_unreadable` | Git failed five times in a row, a second apart, to say whether `.pu/manifest-v2.json` is in it (every trigger of the chat) |
 
 ## Pull request events
 

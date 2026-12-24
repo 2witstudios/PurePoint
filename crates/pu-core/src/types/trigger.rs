@@ -293,6 +293,8 @@ pub enum PauseReason {
     /// The project's manifest is in Git, so whoever wrote the branch may have
     /// written the trigger.
     ManifestTracked,
+    /// Git can't say whether the manifest is in it.
+    GitUnreadable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,6 +389,7 @@ impl Trigger {
             PauseReason::GithubFailures => "can't read GitHub",
             PauseReason::GithubUnavailable => "gh is missing or signed out",
             PauseReason::ManifestTracked => ".pu/manifest-v2.json is in Git",
+            PauseReason::GitUnreadable => "can't read Git",
         };
         format!("Paused: {why}")
     }
