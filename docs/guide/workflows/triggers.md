@@ -106,7 +106,7 @@ The chat's pull request triggers pause after its pull request has woken it ten t
 
 ## A project that arrives with triggers
 
-Triggers are kept in `.pu/manifest-v2.json`, which belongs to this computer. If that file is in Git, anyone who can change the repository could set a trigger, so the chat's triggers pause instead of acting. Take it out with `git rm --cached .pu/manifest-v2.json`, [ignore it](../configuration.md#sharing-the-config), and resume them. The same goes for a chat whose file in `.pu/conversations/` is in Git: messages waiting in it aren't sent, and it isn't reopened by itself.
+Triggers are kept in `.pu/manifest-v2.json`, which belongs to this computer. If that file is in Git, anyone who can change the repository could set a trigger, so the chat's triggers pause instead of acting. Take it out with `git rm --cached .pu/manifest-v2.json`, [ignore it](../configuration.md#sharing-the-config), and resume them. While that file, or a chat's own file in `.pu/conversations/`, is in Git, the chat isn't reopened by itself either, and messages waiting in it aren't sent when PurePoint restarts.
 
 ## Presets
 

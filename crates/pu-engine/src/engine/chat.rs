@@ -604,8 +604,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Make a chat inert before startup restores it, if its files are in the
-    /// project's repository. Whether they were.
+    /// Make a chat inert before startup restores it, if a checkout can write
+    /// it. Whether one can.
     async fn quiet_tracked_chat(&self, agent_id: &str) -> Result<bool, PuError> {
         let Some(root) = self.find_chat_project(agent_id).await else {
             return Ok(false);
@@ -618,13 +618,15 @@ impl Engine {
         Self::make_tracked_chat_inert(&root, agent_id).await
     }
 
-    /// Whoever wrote the branch may have written a chat that is in Git.
+    /// Whoever wrote the branch may have written a chat that is in Git, or how
+    /// it runs, which the manifest says.
     async fn make_tracked_chat_inert(root: &str, agent_id: &str) -> Result<bool, PuError> {
-        const REASON: &str = "This chat's file is in Git, so someone else may have written it.";
-        let files =
-            ["json", "running.json"].map(|ext| format!(".pu/conversations/{agent_id}.{ext}"));
+        const REASON: &str = "This chat's file or .pu/manifest-v2.json is in Git, so someone else may have changed it.";
+        let chat = format!(".pu/conversations/{agent_id}.json");
+        let running = format!(".pu/conversations/{agent_id}.running.json");
+        let files = [".pu/manifest-v2.json", &chat, &running];
         let root = PathBuf::from(root);
-        if !crate::git::any_tracked(&root, &files.each_ref().map(String::as_str)).await? {
+        if !crate::git::any_tracked(&root, &files).await? {
             return Ok(false);
         }
         let agent_id = agent_id.to_owned();
@@ -5507,10 +5509,17 @@ done
         .await;
     }
 
-    /// Its chats' files came later, with a checkout.
+    /// Its chats, or what the manifest says of them, came later with a checkout.
     #[cfg(unix)]
     #[tokio::test]
     async fn given_a_known_project_whose_chats_are_in_git_should_not_act_for_them() {
+        for tracked in [".pu/conversations", ".pu/manifest-v2.json"] {
+            assert_inert_when_tracked(tracked).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn assert_inert_when_tracked(tracked: &str) {
         let (theirs, project, tmp) = project_with_pi().await;
         let env = theirs.login_env.get().unwrap().clone();
         let registry = tmp.path().join("projects.json");
@@ -5526,10 +5535,15 @@ done
             .await;
         assert!(matches!(known, Response::InitResult { .. }), "{known:?}");
         let agent_id = left_waiting(&theirs, &project, "pi").await;
-        for args in [
-            &["init", "-q"][..],
-            &["add", "--force", ".pu/conversations"],
-        ] {
+        // It may change how a chat runs, in ways its record doesn't hold.
+        if tracked.ends_with("manifest-v2.json") {
+            pu_core::manifest::update_manifest(Path::new(&project), |mut manifest| {
+                manifest.find_agent_mut(&agent_id).unwrap().bare_launch = true;
+                manifest
+            })
+            .unwrap();
+        }
+        for args in [&["init", "-q"][..], &["add", "--force", tracked]] {
             let mut git = crate::test_isolation::git();
             let output = git.args(args).current_dir(&project).output().unwrap();
             assert!(output.status.success(), "{output:?}");
