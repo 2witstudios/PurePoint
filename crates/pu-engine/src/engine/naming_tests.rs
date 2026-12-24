@@ -462,27 +462,96 @@ done
 async fn given_a_session_called_by_its_message_should_still_take_a_title() {
     use std::os::unix::fs::PermissionsExt;
 
-    let f = Fixture::new().await;
-    let program = f._tmp.path().join("kimi");
     let echo = r#"echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_known","update":{"sessionUpdate":"session_info_update","title":"Fix the login"}}}'; text=ok"#;
     let script = KNOWN_ACP.replace("*) text=ok ;;", &format!("*) {echo} ;;"));
     assert!(script.contains(echo));
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for agent in ["kimi", "copilot"] {
+        let f = Fixture::new().await;
+        let program = f._tmp.path().join(agent);
+        std::fs::write(&program, &script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            Path::new(&f.root).join(".pu/config.yaml"),
+            format!(
+                "agents:\n  {agent}:\n    name: {agent}\n    command: {}\n    mode: chat\n",
+                program.display()
+            ),
+        )
+        .unwrap();
+
+        let id = f
+            .spawn(json!({"agent": agent, "prompt": "Fix the login"}))
+            .await;
+
+        f.becomes(&id, "Login redirect loop", None).await;
+        f.engine.stop_all_chats(Duration::from_secs(5)).await;
+    }
+}
+
+/// Vibe's own title comes after the message it first calls the session by.
+#[tokio::test]
+async fn given_an_echoed_title_then_a_real_one_should_take_the_real_one() {
+    let f = Fixture::new().await;
+    let real = r#"echo '{"jsonrpc":"2.0","method":"session/update""#;
+    let echo = r#"echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_titles","update":{"sessionUpdate":"session_info_update","title":"This one is titled"}}}'"#;
+    let script = TITLING.replacen(real, &format!("{echo}\n        {real}"), 1);
+    assert!(script.contains(echo));
+    std::fs::write(f._tmp.path().join("agent.sh"), script).unwrap();
+
+    let id = f.spawn(json!({"prompt": "This one is titled"})).await;
+
+    f.becomes(&id, "Login redirect loop", None).await;
+    f.engine.stop_all_chats(Duration::from_secs(5)).await;
+}
+
+/// Claude is asked for one title, and says a short message back as it is.
+/// No better one follows, so it is the name.
+#[tokio::test]
+async fn given_claude_titles_a_chat_by_its_message_should_take_it() {
+    let f = Fixture::new().await;
+    let script = r#"
+case "$*" in *--help*) echo stream-json; exit ;; esac
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"generate_session_title"'*) reply='{"title":"Fix the login"}' ;;
+    *'"control_request"'*) reply='{}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"ses_claude"}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"ses_claude"}'
+      continue ;;
+    *) continue ;;
+  esac
+  echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":$reply}}"
+done
+"#;
+    let agent = f._tmp.path().join("agent.sh");
+    std::fs::write(&agent, script).unwrap();
     std::fs::write(
         Path::new(&f.root).join(".pu/config.yaml"),
         format!(
-            "agents:\n  kimi:\n    name: kimi\n    command: {}\n    mode: chat\n",
-            program.display()
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: claude\n    mode: chat\n",
+            agent.display()
         ),
     )
     .unwrap();
 
-    let id = f
-        .spawn(json!({"agent": "kimi", "prompt": "Fix the login"}))
-        .await;
+    let id = f.spawn(json!({"prompt": "Fix the login"})).await;
+    f.settle(&id).await;
+    let chat = f.engine.chat(&id).await.unwrap();
+    for _ in 0..500 {
+        if chat.snapshot().await.session.title.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        chat.snapshot().await.session.title.as_deref(),
+        Some("Fix the login")
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
 
-    f.becomes(&id, "Login redirect loop", None).await;
+    assert_eq!(f.named(&id), ("Fix the login".into(), None));
     f.engine.stop_all_chats(Duration::from_secs(5)).await;
 }
 

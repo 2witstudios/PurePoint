@@ -637,6 +637,36 @@ done
 
     /// Nobody waits for it, so an agent slower than a closing chat allows
     /// still gets to forget the session.
+    /// It asks again each time it is told no, and never ends its turn.
+    #[tokio::test]
+    async fn given_a_turn_that_never_ends_should_allow_nothing_and_still_forget_the_session() {
+        let tool = r#"say '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"ls","kind":"execute","status":"pending"}'"#;
+        let script = AGENT
+            .replace("OPEN", OPENS)
+            .replace("ANSWER", tool)
+            .replace(
+                "  case \"$line\" in\n",
+                r#"  case "$line" in
+    *'"session/cancel"'*|*'"cancelled"'*)
+      n=$((n + 1)); sleep 0.2
+      echo "{\"jsonrpc\":\"2.0\",\"id\":\"perm-$n\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"ses_t\",\"toolCall\":{\"toolCallId\":\"t1\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"always\",\"name\":\"Always\",\"kind\":\"allow_always\"}]}}" ;;
+"#,
+            );
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let mut launch = fake_launch(dir.path(), &script);
+        launch.env.push(("LOG".into(), log.display().to_string()));
+        let started = std::time::Instant::now();
+
+        assert_eq!(ask(&launch, None, "Fix the login").await, None);
+
+        assert!(started.elapsed() < WITHIN, "{:?}", started.elapsed());
+        let log = std::fs::read_to_string(log).unwrap();
+        assert!(log.matches(r#""cancelled""#).count() > 1, "{log}");
+        assert!(!log.contains("optionId"), "{log}");
+        assert!(log.contains("session/delete"), "{log}");
+    }
+
     #[tokio::test]
     async fn given_an_agent_slow_to_forget_should_wait_for_it() {
         let dir = tempfile::tempdir().unwrap();

@@ -56,10 +56,13 @@ pub(crate) fn watch(chat: &Arc<ChatSession>, title: Option<String>) {
         while let Some(hint) = hinted.recv().await {
             if let Hint::SessionTitle(title) = &hint {
                 let Some(chat) = chat.upgrade() else { return };
-                if chat.snapshot().await.items.iter().any(|item| {
-                    matches!(&item.body, ItemBody::UserMessage { text, .. }
-                        if pu_core::naming::repeats(title, text))
-                }) {
+                // Claude gives one title: a short message can be the best one.
+                let echoes = chat.launch().kind != DriverKind::Claude
+                    && chat.snapshot().await.items.iter().any(|item| {
+                        matches!(&item.body, ItemBody::UserMessage { text, .. }
+                            if pu_core::naming::repeats(title, text))
+                    });
+                if echoes {
                     continue;
                 }
             }
