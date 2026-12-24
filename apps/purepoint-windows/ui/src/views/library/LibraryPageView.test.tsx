@@ -515,6 +515,26 @@ describe('trigger presets', () => {
     ]);
   });
 
+  it('should move a trigger, since they run in order', async () => {
+    const [first] = storedPreset('loop').triggers;
+    if (first === undefined) throw new Error('no trigger');
+    const says = (text: string) => ({
+      ...first,
+      action: { kind: 'send' as const, message: { text } },
+    });
+    const { daemon } = await open({
+      presets: { [ATLAS]: [storedPreset('loop', { triggers: [says('One'), says('Two')] })] },
+    });
+    expect(button('Move trigger 1 up')).toBeDisabled();
+    expect(button('Move trigger 2 down')).toBeDisabled();
+    fireEvent.click(button('Move trigger 2 up'));
+    await save(daemon, 'save_trigger_preset');
+    expect(daemon.of('save_trigger_preset')[0]?.triggers).toMatchObject([
+      { action: { message: { text: 'Two' } } },
+      { action: { message: { text: 'One' } } },
+    ]);
+  });
+
   it('given a save from a trigger, should keep the focus there', async () => {
     const { daemon } = await open({ presets: { [ATLAS]: [storedPreset('loop')] } });
     const field = detail().getByDisplayValue('Keep going');

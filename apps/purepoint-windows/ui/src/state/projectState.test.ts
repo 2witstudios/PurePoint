@@ -656,7 +656,7 @@ describe('ProjectState', () => {
     const gone = { ...def, template: 'gone' };
     project.handlePaletteResult({ kind: 'spawnAgentDef', def: gone, prompt: null }, null);
     await until(() => o.toasts.length > 0);
-    expect(o.toasts).toEqual(["Could not start reviewer: Saved prompt 'gone' not found"]);
+    expect(o.toasts).toEqual(['Could not start reviewer: its saved prompt gone was not found.']);
     expect(prompts()).toHaveLength(3);
   });
 

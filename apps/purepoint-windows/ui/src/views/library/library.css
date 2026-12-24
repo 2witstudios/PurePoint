@@ -473,8 +473,12 @@
   color: inherit;
 }
 
-.library-icon-button:hover {
+.library-icon-button:hover:enabled {
   background: var(--control-hover);
+}
+
+.library-icon-button:disabled {
+  opacity: 0.4;
 }
 
 .library-link {

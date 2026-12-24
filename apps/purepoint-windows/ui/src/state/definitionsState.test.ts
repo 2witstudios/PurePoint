@@ -139,7 +139,7 @@ describe('launching', () => {
     if (agent === undefined) throw new Error('no agent');
     expect(await state.launch(agent, ATLAS)).toEqual({
       started: [],
-      error: "Could not start reviewer: Saved prompt 'review' not found",
+      error: 'Could not start reviewer: its saved prompt review was not found.',
     });
     expect(daemon.of('spawn')).toEqual([]);
   });

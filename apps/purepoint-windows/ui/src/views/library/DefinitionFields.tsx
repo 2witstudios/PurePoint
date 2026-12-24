@@ -28,6 +28,7 @@ import { agentConfigStateFor } from '../../state/agentConfigState.ts';
 import type { AppState } from '../../state/appState.ts';
 import type { DefinitionSession } from '../../state/definitionSession.ts';
 import type { LibraryState } from '../../state/libraryState.ts';
+import type { SfSymbolName } from '../../theme/icons.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { TriggerFields } from '../triggers/TriggerFields.tsx';
 import { Checkbox, NumberInput, Select, TextInput } from './libraryControls.tsx';
@@ -295,6 +296,12 @@ export function PresetFields({
       ),
     });
   };
+  /** Swap a trigger with the one before or after it: they run in order. */
+  const move = (index: number, by: -1 | 1) => {
+    const moved = triggers.toSpliced(index, 1);
+    const trigger = triggers[index];
+    if (trigger !== undefined) session.edit({ triggers: moved.toSpliced(index + by, 0, trigger) });
+  };
   return (
     <>
       <div className="library-fields">
@@ -316,17 +323,31 @@ export function PresetFields({
               <div className="library-trigger-title">
                 <h3>{label}</h3>
                 {triggers.length > 1 && (
-                  <button
-                    type="button"
-                    className="library-icon-button"
-                    aria-label={`Remove trigger ${String(index + 1)}`}
-                    title={`Remove trigger ${String(index + 1)}`}
-                    onClick={() => {
-                      session.edit({ triggers: triggers.filter((other) => other.key !== key) });
-                    }}
-                  >
-                    <Icon name="minus.circle" size={14} />
-                  </button>
+                  <div>
+                    <TriggerButton
+                      label={`Move trigger ${String(index + 1)} up`}
+                      icon="arrow.up"
+                      disabled={index === 0}
+                      onClick={() => {
+                        move(index, -1);
+                      }}
+                    />
+                    <TriggerButton
+                      label={`Move trigger ${String(index + 1)} down`}
+                      icon="arrow.down"
+                      disabled={index === triggers.length - 1}
+                      onClick={() => {
+                        move(index, 1);
+                      }}
+                    />
+                    <TriggerButton
+                      label={`Remove trigger ${String(index + 1)}`}
+                      icon="minus.circle"
+                      onClick={() => {
+                        session.edit({ triggers: triggers.filter((other) => other.key !== key) });
+                      }}
+                    />
+                  </div>
                 )}
               </div>
               <Select
@@ -358,5 +379,30 @@ export function PresetFields({
         </button>
       </div>
     </>
+  );
+}
+
+function TriggerButton({
+  label,
+  icon,
+  disabled = false,
+  onClick,
+}: {
+  label: string;
+  icon: SfSymbolName;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="library-icon-button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <Icon name={icon} size={14} />
+    </button>
   );
 }

@@ -112,7 +112,7 @@ export async function agentLaunch(
     return { prompt: def.inlinePrompt ?? '', command: def.command };
   }
   const prompt = await savedPromptNamed(client, root, def.template);
-  if (prompt === null) throw new Error(`Saved prompt '${def.template}' not found`);
+  if (prompt === null) throw new Error(`its saved prompt ${def.template} was not found.`);
   return { prompt: prompt.body, command: def.command ?? prompt.command };
 }
 
