@@ -986,7 +986,7 @@ impl ChatSession {
 
     /// Say what this chat could be called. Nothing listens once its name is
     /// final.
-    fn hint_name(&self, hint: crate::naming::Hint) {
+    pub(crate) fn hint_name(&self, hint: crate::naming::Hint) {
         if let Some(hints) = self.name_hints.get() {
             let _ = hints.send(hint);
         }
@@ -3442,6 +3442,7 @@ impl ChatSession {
                 allow_safety_checks: self.launch.allow_safety_checks,
                 auth_method: None,
                 approval_extension,
+                ephemeral: false,
             },
         );
         let mut args = self.launch.args.clone();
@@ -4587,7 +4588,7 @@ impl ChatSession {
 }
 
 /// Give an agent that supports deleting empty sessions a chance to commit it.
-async fn wait_for_delete(
+pub(crate) async fn wait_for_delete(
     stdout: &mut BufReader<AgentStdout>,
     line: &mut IncomingLine,
     id: serde_json::Value,
@@ -4628,15 +4629,15 @@ async fn write_stdin(mut stdin: AgentStdin, mut frames: mpsc::UnboundedReceiver<
 }
 
 #[derive(Default)]
-struct IncomingLine {
-    bytes: Vec<u8>,
+pub(crate) struct IncomingLine {
+    pub(crate) bytes: Vec<u8>,
     oversized: bool,
     complete: bool,
 }
 
 /// Read one line without its newline, dropping lines past the cap. Retain
 /// framing state when the supervisor selects a different ready branch.
-async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
+pub(crate) async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
     line: &mut IncomingLine,
 ) -> bool {

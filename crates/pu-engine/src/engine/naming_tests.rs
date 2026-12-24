@@ -1,5 +1,5 @@
 //! Agents nobody named, against a stand-in ACP agent that titles its session
-//! when a message says `titled`.
+//! when a message says `titled`, and fails any title session.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -21,6 +21,8 @@ while IFS= read -r line; do
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
     *'"session/new"'*|*'"session/load"'*)
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"ses_titles\"}}" ;;
+    *'"session/prompt"'*'<message>'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"no titles\"}}" ;;
     *'"session/prompt"'*)
       case "$line" in *titled*)
         echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_titles","update":{"sessionUpdate":"session_info_update","title":"\"Login redirect loop.\""}}}' ;;
@@ -32,7 +34,7 @@ done
 "#;
 
 struct Fixture {
-    engine: Engine,
+    engine: Arc<Engine>,
     root: String,
     _tmp: tempfile::TempDir,
 }
@@ -40,10 +42,11 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let tmp = tempfile::TempDir::new().unwrap();
-        let project = tmp.path().join("project");
+        // As a shell in it says: a transcript is found by its folder.
+        let project = tmp.path().canonicalize().unwrap().join("project");
         std::fs::create_dir_all(&project).unwrap();
         let root = project.to_string_lossy().to_string();
-        let engine = Engine::new();
+        let engine = Arc::new(Engine::new());
         engine
             .handle_request(Request::Init {
                 project_root: root.clone(),
@@ -394,4 +397,197 @@ async fn given_point_guard_names_should_replace_them_once_where_a_title_was_save
     f.rename(&titled, "Chris Paul").await;
     f.engine.replace_point_guard_names(marker).await;
     assert_eq!(f.named(&titled), ("Chris Paul".into(), None));
+}
+
+/// A stand-in for any known ACP agent. It has every mode an agent may be
+/// asked for, and titles a conversation only in a title session.
+const KNOWN_ACP: &str = r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 99.0.0; exit 0; fi
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    *'"session/new"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"ses_known\",\"modes\":{\"currentModeId\":\"other\",\"availableModes\":[{\"id\":\"other\",\"name\":\"Other\"},{\"id\":\"default\",\"name\":\"Default\"},{\"id\":\"approve\",\"name\":\"Approve\"},{\"id\":\"ask\",\"name\":\"Ask\"}]}}}" ;;
+    *'"session/prompt"'*)
+      case "$line" in *'<message>'*) text='Login redirect loop' ;; *) text=ok ;; esac
+      echo "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_known\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$text\"}}}}"
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+    *) [ -z "$id" ] || echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+
+const KNOWN_CODEX: &str = r#"#!/bin/sh
+if [ "$1" = --version ]; then echo codex-cli 99.0.0; exit 0; fi
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"thread"},"model":"fixture"}}\n' "$id" ;;
+    *'"turn/start"'*)
+      case "$line" in *'<message>'*) text='Login redirect loop' ;; *) text=ok ;; esac
+      printf '{"id":%s,"result":{"turn":{"id":"turn-1"}}}\n' "$id"
+      printf '{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn-1"}}}\n'
+      printf '{"method":"item/completed","params":{"threadId":"thread","turnId":"turn-1","item":{"type":"agentMessage","id":"reply","text":"%s"}}}\n' "$text"
+      printf '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn-1","status":"completed"}}}\n' ;;
+    *) [ -z "$id" ] || printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#;
+
+/// Every agent the kit knows, so that one added there cannot be left out: a
+/// new driver does not compile here, and a new agent has to pass.
+#[tokio::test]
+async fn given_any_known_agent_should_title_its_chat_through_that_agent() {
+    use pu_core::conversation::{AGENTS, DriverKind};
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new().await;
+    let bin = Path::new(&f.root).join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let mut config = String::from("agents:\n");
+    let mut asked = Vec::new();
+    for agent in AGENTS {
+        let script = match agent.driver {
+            // It titles its own session: `given_a_session_title_...`.
+            DriverKind::Claude => continue,
+            DriverKind::Codex => KNOWN_CODEX.to_owned(),
+            DriverKind::Pi => crate::chat::FAKE_PI.replace("hi there", "Login redirect loop"),
+            DriverKind::Acp => KNOWN_ACP.to_owned(),
+        };
+        // Its own program's name, or it is not run as the agent it is.
+        let program = bin.join(agent.programs[0]);
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        config += &format!(
+            "  {id}:\n    name: {id}\n    command: {}\n    mode: chat\n",
+            program.display(),
+            id = agent.id
+        );
+        asked.push(agent.id);
+    }
+    std::fs::write(Path::new(&f.root).join(".pu/config.yaml"), config).unwrap();
+
+    let mut chats = Vec::new();
+    for agent in asked {
+        let id = f
+            .spawn(json!({"agent": agent, "prompt": "Fix the login"}))
+            .await;
+        chats.push((agent, id));
+    }
+
+    let wanted = ("Login redirect loop".to_owned(), None);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    let mut left = Vec::new();
+    while tokio::time::Instant::now() < deadline {
+        left = chats
+            .iter()
+            .filter(|(_, id)| f.named(id) != wanted)
+            .map(|(agent, id)| (*agent, f.named(id)))
+            .collect();
+        if left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(left.is_empty(), "not titled: {left:?}");
+    f.engine.stop_all_chats(Duration::from_secs(5)).await;
+}
+
+#[tokio::test]
+async fn given_an_agent_in_a_terminal_should_name_it_from_its_prompt_then_title_it() {
+    let f = Fixture::new().await;
+    let script = f._tmp.path().join("agent.sh");
+    std::fs::write(&script, KNOWN_ACP).unwrap();
+    let id = f
+        .spawn(json!({"mode": "terminal", "prompt": "Fix the login", "plan_mode": true}))
+        .await;
+    let silent = f.spawn(json!({"mode": "terminal"})).await;
+    let chosen = f
+        .spawn(json!({"mode": "terminal", "prompt": "Fix the login", "name": "Mine"}))
+        .await;
+    let pending = Some(Naming::Pending);
+    assert_eq!(f.named(&id), ("New Fake".into(), pending));
+
+    let mut reads = super::terminal_names::Reads::default();
+    f.engine.name_terminals(&f.root, &mut reads).await;
+
+    assert_eq!(f.entry(&id).name, "Fix the login");
+    f.becomes(&id, "Login redirect loop", None).await;
+    assert_eq!(f.named(&silent), ("New Fake".into(), pending));
+    assert_eq!(f.named(&chosen), ("Mine".into(), None));
+    f.engine
+        .handle_request(Request::Kill {
+            project_root: f.root.clone(),
+            target: pu_core::protocol::KillTarget::All,
+            exclude: vec![],
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_started_in_a_terminal_without_a_prompt_should_name_it_from_its_transcript()
+{
+    let f = Fixture::new().await;
+    let home = f._tmp.path().canonicalize().unwrap();
+    f.engine
+        .login_env
+        .set(vec![
+            ("HOME".into(), home.to_string_lossy().into_owned()),
+            ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+        ])
+        .unwrap();
+    // Asked for a title, it answers as Codex does; in a terminal, it keeps
+    // the transcript that names it.
+    let script = home.join("worker.sh");
+    std::fs::write(
+        &script,
+        r#"case "$*" in *app-server*) exec sh "$HOME/codex.sh" ;; esac
+mkdir -p "$HOME/.codex/sessions"
+source="$HOME/.codex/sessions/rollout-$PU_AGENT_ID.jsonl"
+printf '{"type":"session_meta","payload":{"id":"%s","source":"cli","cwd":"%s"}}\n' "$PU_AGENT_ID" "$PWD" > "$source"
+for text in hey 'Fix the logout'; do
+  printf '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"%s"}]}}\n' "$text" >> "$source"
+done
+exec 3< "$source"
+sleep 30
+"#,
+    )
+    .unwrap();
+    std::fs::write(home.join("codex.sh"), KNOWN_CODEX).unwrap();
+    std::fs::write(
+        Path::new(&f.root).join(".pu/config.yaml"),
+        format!(
+            "agents:\n  codex:\n    name: codex\n    command: /bin/sh {}\n    launchArgs: []\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+    let id = f
+        .spawn(json!({"agent": "codex", "mode": "terminal", "no_trigger": true}))
+        .await;
+
+    for _ in 0..500 {
+        // A new one each time, so that no wait is left between reads.
+        let mut reads = super::terminal_names::Reads::default();
+        f.engine.name_terminals(&f.root, &mut reads).await;
+        if f.named(&id).1 != Some(Naming::Pending) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let read = f
+        .engine
+        .handle_read(&f.root, &id, 200, None, None, None)
+        .await;
+    assert_ne!(
+        f.named(&id).1,
+        Some(Naming::Pending),
+        "it was never named: {read:?}"
+    );
+    f.becomes(&id, "Login redirect loop", None).await;
+    f.engine.kill_agents(&[id]).await;
 }

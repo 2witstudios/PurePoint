@@ -433,6 +433,8 @@ async fn given_no_engine_state_should_spawn_as_before_without_run_fields() {
     ] {
         assert!(json.get(field).is_none(), "{field} in {json}");
     }
+    // Left running, it keeps its output reader, and so this test, waiting.
+    project.engine.kill_agents(&[agent_id]).await;
 }
 
 #[cfg(unix)]

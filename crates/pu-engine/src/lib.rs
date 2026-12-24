@@ -51,6 +51,7 @@ pub mod test_isolation;
 pub(crate) mod push;
 pub mod service_unit;
 pub mod signals;
+mod title_session;
 
 #[cfg(windows)]
 pub(crate) mod win_env;

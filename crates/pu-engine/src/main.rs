@@ -274,6 +274,7 @@ async fn daemon_run() {
     server.engine().start_browser_profile_adoption();
     // The first spawn should not wait on the login shell or agent probes.
     server.engine().start_probe_warmup();
+    server.engine().start_terminal_naming();
 
     // Delete agent build caches nothing is using any more
     server.engine().start_build_cache_sweeper();

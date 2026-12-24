@@ -51,6 +51,7 @@ mod spawn;
 mod status;
 mod status_feed;
 mod subscriptions;
+mod terminal_names;
 pub use subscriptions::WorkspaceRequest;
 mod trigger_executor;
 mod upkeep;

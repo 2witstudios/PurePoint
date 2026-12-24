@@ -101,6 +101,62 @@ pub fn title(title: &str) -> Option<String> {
     shorten(line.strip_suffix('.').unwrap_or(&line))
 }
 
+/// What an agent asked for a title replied, as a name. `None` when it
+/// answered or failed instead.
+pub fn reply_title(reply: &str) -> Option<String> {
+    const LONGEST_REPLY: usize = 100;
+    const ANSWERS: &[&str] = &[
+        "i ",
+        "i'm ",
+        "i'll ",
+        "i've ",
+        "sorry",
+        "sure ",
+        "sure,",
+        "sure!",
+        "sure.",
+        "certainly",
+        "of course",
+        "okay",
+        "ok,",
+        "here is",
+        "here's",
+        "here are",
+        "let me",
+        "error:",
+        "api error",
+        "failed to",
+        "you've ",
+        "your ",
+        "please ",
+        "unable to",
+        "not logged in",
+        "usage limit",
+        "rate limit",
+        "invalid api key",
+        "unauthorized",
+    ];
+    const REMARKS: &[&str] = &["ok", "okay", "done", "yes", "no", "understood", "untitled"];
+    let line = reply.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let line = line
+        .trim_start_matches(|c: char| c.is_whitespace() || "#*\"'`“”‘’".contains(c))
+        .replace('’', "'");
+    let line = match line.get(..6) {
+        Some(label) if label.eq_ignore_ascii_case("title:") => &line[6..],
+        _ => &line,
+    };
+    let lower = line.trim_start().to_lowercase();
+    let bare = lower.trim_end_matches(|c: char| c.is_whitespace() || "*\"'`".contains(c));
+    if line.chars().count() > LONGEST_REPLY
+        || bare.ends_with([':', '?', '!'])
+        || REMARKS.contains(&bare.trim_end_matches('.'))
+        || ANSWERS.iter().any(|answer| lower.starts_with(answer))
+    {
+        return None;
+    }
+    title(line)
+}
+
 /// At most [`LONGEST`] characters, cut between words where there are any.
 fn shorten(text: &str) -> Option<String> {
     let cut = match text.char_indices().nth(LONGEST) {
@@ -210,6 +266,45 @@ mod tests {
             ("\"...\"", None),
         ] {
             assert_eq!(title(text).as_deref(), name, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn given_an_agents_reply_should_take_a_title_and_drop_an_answer() {
+        for (reply, name) in [
+            ("Login redirect loop.", Some("Login redirect loop")),
+            (
+                "\n**Title: Login redirect loop**\nIt loops.",
+                Some("Login redirect loop"),
+            ),
+            (
+                "Cannot log in after update",
+                Some("Cannot log in after update"),
+            ),
+            (
+                "Error handling in the parser",
+                Some("Error handling in the parser"),
+            ),
+            (
+                "Iterator bug in the parser",
+                Some("Iterator bug in the parser"),
+            ),
+            ("登录重定向循环", Some("登录重定向循环")),
+            ("", None),
+            ("I'll look at the login page first.", None),
+            ("I’m sorry, I can't do that", None),
+            ("OK.", None),
+            ("Sure! Here is a title:", None),
+            ("Which login page do you mean?", None),
+            ("Error: 401 unauthorized", None),
+            ("You've hit your usage limit", None),
+            ("Your access token could not be refreshed", None),
+            (
+                "The login page loops because the session cookie is dropped when the browser follows the redirect back",
+                None,
+            ),
+        ] {
+            assert_eq!(reply_title(reply).as_deref(), name, "{reply:?}");
         }
     }
 
