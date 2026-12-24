@@ -737,9 +737,9 @@ enum AgentChatCommands {
 nonisolated enum AgentChatHeaderTier: Int, Comparable, Sendable, CaseIterable {
     /// Below 320: the Limit chip is its icon alone.
     case minimal
-    /// Below 440: status is its dot; cost, plan and shells move into ⋯.
+    /// Below 440: status is its dot; cost, plan, shells and Triggers move into ⋯.
     case tight
-    /// Below 600: status keeps only its timer, "Limit 87%" becomes "87%", plan and shells shorten.
+    /// Below 600: status keeps only its timer, "Limit 87%" becomes "87%", plan, shells and Triggers shorten.
     case compact
     /// 600 and up: every item with its words.
     case full
@@ -757,7 +757,7 @@ nonisolated enum AgentChatHeaderTier: Int, Comparable, Sendable, CaseIterable {
 
     static func < (a: AgentChatHeaderTier, b: AgentChatHeaderTier) -> Bool { a.rawValue < b.rawValue }
 
-    /// Cost, the plan chip and the shells chip stay in the row; below, they are ⋯ menu items.
+    /// Cost and the plan, shells and Triggers chips stay in the row; below, they are ⋯ menu items.
     var showsSecondaryChips: Bool { self >= .compact }
 }
 
@@ -861,7 +861,7 @@ nonisolated struct AgentChatContextLine: Equatable, Sendable {
 
 /// What the ⋯ menu adds at the tight width, for the items the row no longer has room for.
 nonisolated struct AgentChatHeaderOverflow: Equatable, Sendable {
-    nonisolated enum Kind: String, Equatable, Sendable { case usage, plan, shells }
+    nonisolated enum Kind: String, Equatable, Sendable { case usage, triggers, plan, shells }
 
     nonisolated struct Item: Equatable, Sendable, Identifiable {
         let kind: Kind
@@ -876,7 +876,7 @@ nonisolated struct AgentChatHeaderOverflow: Equatable, Sendable {
 
     init(
         tier: AgentChatHeaderTier, context: AgentChatContextUsage?, cost: String?, plan: AgentChatPlanProgress?,
-        shells: AgentChatShells?
+        shells: AgentChatShells?, triggers: TriggersChip? = nil
     ) {
         guard !tier.showsSecondaryChips else {
             items = []
@@ -885,6 +885,7 @@ nonisolated struct AgentChatHeaderOverflow: Equatable, Sendable {
         var items = [Item]()
         let usage = [context?.percent.map { "\($0)%" }, cost].compactMap { $0 }.joined(separator: " · ")
         items.append(Item(kind: .usage, title: "Usage…", detail: usage.isEmpty ? nil : usage))
+        if let triggers { items.append(Item(kind: .triggers, title: "Triggers", detail: triggers.detail)) }
         if let plan { items.append(Item(kind: .plan, title: "Plan", detail: plan.countText)) }
         if let count = shells?.shortChipText { items.append(Item(kind: .shells, title: "Background shells", detail: count)) }
         self.items = items

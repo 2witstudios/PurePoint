@@ -31,11 +31,8 @@ struct AgentsHubView: View {
         appState.agentsHubState
     }
 
-    private var triggersState: TriggersState {
-        appState.triggersState
-    }
+    private var activeTab: AgentsHubTab { appState.agentsHubTab }
 
-    @State private var activeTab: AgentsHubTab = .general
     @State private var promptDraft = ""
     @State private var promptScope: PromptScopeChoice = .project
     @State private var promptAgent = ""
@@ -65,7 +62,6 @@ struct AgentsHubView: View {
             await appState.skillsState.load(projectRoots: projectRoots)
             #endif
             await hubState.loadAll(projectRoots: projectRoots)
-            await triggersState.loadTriggers(projectRoots: projectRoots)
         }
         .onChange(of: appState.projects.count) { _, _ in
             Task {
@@ -73,7 +69,6 @@ struct AgentsHubView: View {
                 await appState.skillsState.load(projectRoots: projectRoots)
                 #endif
                 await hubState.loadAll(projectRoots: projectRoots)
-                await triggersState.loadTriggers(projectRoots: projectRoots)
             }
         }
         #if os(iOS)
@@ -81,7 +76,6 @@ struct AgentsHubView: View {
         .onChange(of: appState.libraryProjectRoots) { _, _ in
             Task {
                 await hubState.loadAll(projectRoots: projectRoots)
-                await triggersState.loadTriggers(projectRoots: projectRoots)
             }
         }
         #endif
@@ -100,16 +94,12 @@ struct AgentsHubView: View {
             SwarmCreationSheet(hubState: hubState)
                 .presentedControlDefaults()
         }
-        .sheet(isPresented: Bindable(triggersState).showingCreationSheet) {
-            TriggerCreationSheet(state: triggersState)
-                .presentedControlDefaults()
-        }
     }
 
     // MARK: - Tab Bar
 
     private var tabBar: some View {
-        Picker("", selection: $activeTab) {
+        Picker("", selection: Bindable(appState).agentsHubTab) {
             ForEach(AgentsHubTab.allCases) { tab in
                 Text(tab.title)
                     .tag(tab)
@@ -130,6 +120,8 @@ struct AgentsHubView: View {
                     .padding(24)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+        } else if activeTab == .triggers {
+            TriggerSettingsView(state: appState.triggerSettingsState, projectRoots: projectRoots)
         } else if hubState.isLoading {
             VStack {
                 Spacer()
@@ -146,7 +138,7 @@ struct AgentsHubView: View {
                 }
 
                 switch activeTab {
-                case .general:
+                case .general, .triggers:
                     EmptyView()
                 case .skills:
                     #if os(macOS)
@@ -160,8 +152,6 @@ struct AgentsHubView: View {
                     agentsContent
                 case .swarms:
                     swarmsContent
-                case .triggers:
-                    triggersContent
                 }
             }
         }
@@ -513,29 +503,6 @@ struct AgentsHubView: View {
         }
     }
 
-    // MARK: - Triggers
-
-    private var triggersContent: some View {
-        masterDetail(
-            list: listPanel(
-                title: "Triggers",
-                items: triggersState.triggers,
-                selectedId: triggersState.selectedTriggerId,
-                onSelect: { triggersState.selectedTriggerId = $0 },
-                onCreate: { triggersState.showingCreationSheet = true },
-                emptyMessage: "No triggers yet"
-            ) { trigger, isSelected in
-                TriggerListRow(trigger: trigger, isSelected: isSelected)
-            },
-            hasSelection: triggersState.selectedTrigger != nil,
-            emptyMessage: "Select a trigger or create one to get started."
-        ) {
-            if let trigger = triggersState.selectedTrigger {
-                TriggerDetailView(trigger: trigger, state: triggersState)
-            }
-        }
-    }
-
     // MARK: - Reusable Layout Helpers
 
     private func masterDetail<List: View, Detail: View>(
@@ -804,40 +771,6 @@ private struct SwarmListRow: View {
             Text("\(swarm.worktreeCount) worktrees \u{00B7} \(swarm.totalAgents) agents")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-        }
-        .selectableRow(isSelected: isSelected)
-    }
-}
-
-private struct TriggerListRow: View {
-    let trigger: TriggerItem
-    let isSelected: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: trigger.event.icon)
-                    .font(.system(size: 12))
-                    .foregroundStyle(trigger.event.color)
-                Text(trigger.name)
-                    .font(.system(size: 13, weight: .medium))
-                Spacer()
-                MockBadge(
-                    text: trigger.scope == "global" ? "Global" : (trigger.projectName ?? "Project"),
-                    tint: trigger.scope == "global" ? .blue : .green
-                )
-            }
-
-            HStack(spacing: 6) {
-                Text(trigger.event.label)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                Text("\u{00B7}")
-                    .foregroundStyle(.tertiary)
-                Text("\(trigger.sequence.count) step\(trigger.sequence.count == 1 ? "" : "s")")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
         }
         .selectableRow(isSelected: isSelected)
     }

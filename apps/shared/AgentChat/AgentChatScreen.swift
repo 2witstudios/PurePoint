@@ -33,6 +33,10 @@ struct AgentChatActions {
     var openAgent: ((String) -> Void)?
     /// What Review… lists: the recorded base, branches, this branch's commits, uncommitted counts.
     var reviewSource: (() async -> AgentChatReviewSource?)?
+    /// The chat's triggers; nil hides their control.
+    var triggers: AgentChatTriggers?
+    /// Opens Settings at the commit checks; nil shows them in the Triggers panel.
+    var openCommitChecks: (() -> Void)?
 
     init(
         send: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool,
@@ -48,7 +52,8 @@ struct AgentChatActions {
         setEffort: ((String) -> Void)? = nil, setSetting: ((String, String) -> Void)? = nil,
         perform: ((ConversationAction) async -> ConversationActionResult?)? = nil,
         openAgent: ((String) -> Void)? = nil,
-        reviewSource: (() async -> AgentChatReviewSource?)? = nil
+        reviewSource: (() async -> AgentChatReviewSource?)? = nil,
+        triggers: AgentChatTriggers? = nil, openCommitChecks: (() -> Void)? = nil
     ) {
         self.send = send
         self.queueNextTurn = queueNextTurn
@@ -69,11 +74,14 @@ struct AgentChatActions {
         self.perform = perform
         self.openAgent = openAgent
         self.reviewSource = reviewSource
+        self.triggers = triggers
+        self.openCommitChecks = openCommitChecks
     }
 
     /// Every action, from the conversation.
     init(
-        controls: some AgentConversationControls, allowRetry: Bool = true, openAgent: ((String) -> Void)? = nil
+        controls: some AgentConversationControls, allowRetry: Bool = true, openAgent: ((String) -> Void)? = nil,
+        openCommitChecks: (() -> Void)? = nil
     ) {
         self.init(
             send: { [weak controls] in await controls?.send(text: $0, attachments: $1, mentions: $2) ?? false },
@@ -101,7 +109,8 @@ struct AgentChatActions {
             setSetting: { [weak controls] in controls?.setSetting($0, value: $1) },
             perform: { [weak controls] in await controls?.perform($0) },
             openAgent: openAgent,
-            reviewSource: { [weak controls] in await controls?.reviewSource() })
+            reviewSource: { [weak controls] in await controls?.reviewSource() },
+            triggers: controls.triggers, openCommitChecks: openCommitChecks)
     }
 }
 
@@ -154,6 +163,8 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var onSignIn: (() -> Void)? = nil
     /// Opens a chat the daemon started for Sessions… Open or Fork; nil hides those actions.
     var openAgent: ((String) -> Void)? = nil
+    /// Opens Settings at the commit checks; nil shows them in the Triggers panel.
+    var openCommitChecks: (() -> Void)? = nil
     @ViewBuilder var transcript: () -> Transcript
 
     var body: some View {
@@ -164,7 +175,8 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             steeringFeedback: controls.steeringFeedback,
             answering: controls.answering,
             canAct: controls.canAct,
-            actions: AgentChatActions(controls: controls, allowRetry: allowRetry, openAgent: openAgent),
+            actions: AgentChatActions(
+                controls: controls, allowRetry: allowRetry, openAgent: openAgent, openCommitChecks: openCommitChecks),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
             isFocused: isFocused, phoneLayout: phoneLayout, showsHeader: showsHeader, fallbackTitle: fallbackTitle,
             welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
