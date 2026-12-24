@@ -2,7 +2,6 @@
 use super::Engine;
 use crate::push::{OwnerGrant, events::Observed};
 use pu_core::protocol::{PushDeviceRegistration, Response};
-use pu_core::signals::{AttentionKind, PendingAttention, SignalConfidence};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -156,22 +155,14 @@ impl Engine {
             if observed.iter().any(|o| o.agent_id == chat.agent_id) {
                 continue;
             }
-            let Some(mut snapshot) = self.chat_signal(&chat.agent_id, None) else {
+            let Some(snapshot) = self.chat_signal(&chat.agent_id, None) else {
                 continue;
             };
             let mut previews: HashMap<_, _> = chat.summary().previews.into_iter().collect();
             let stuck = chat.stuck.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some((at_ms, words)) = stuck {
-                let request_id = format!("stuck:{at_ms}");
-                previews.insert(request_id.clone(), crate::signals::preview_text(&words));
-                snapshot.pending_attention.push(PendingAttention {
-                    event_id: request_id.clone(),
-                    request_id,
-                    kind: AttentionKind::Question,
-                    turn_id: None,
-                    confidence: SignalConfidence::Authoritative,
-                    actionability: Default::default(),
-                });
+                let request_id = super::chat::stuck_request(at_ms);
+                previews.insert(request_id, crate::signals::preview_text(&words));
             }
             observed.push(Observed {
                 agent_id: chat.agent_id.clone(),

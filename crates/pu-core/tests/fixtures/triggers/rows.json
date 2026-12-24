@@ -258,6 +258,29 @@
   },
   {
     "trigger": {
+      "id": "tr-padded",
+      "spec": {
+        "event": "turn_finished",
+        "action": {
+          "kind": "run",
+          "command": "  cargo  test "
+        },
+        "repeat": "every"
+      },
+      "enabled": true,
+      "round": 0,
+      "last": {
+        "at_ms": 1766499940000,
+        "outcome": "passed"
+      }
+    },
+    "now_ms": 1766500000000,
+    "title": "Turn finishes",
+    "status": "cargo test passed 1 min ago",
+    "paused": false
+  },
+  {
+    "trigger": {
       "id": "tr-loop",
       "spec": {
         "event": "turn_finished",

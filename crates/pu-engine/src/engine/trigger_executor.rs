@@ -158,10 +158,11 @@ impl Engine {
     ) -> Result<Option<T>, PuError> {
         let root = PathBuf::from(project_root);
         let id = agent_id.to_owned();
-        let stopping = self.live_chat(agent_id);
+        let changed = self.live_chat(agent_id);
         let result = tokio::task::spawn_blocking(move || {
             let mut result = None;
             let mut stop_saved = false;
+            let mut stuck = None;
             manifest::update_manifest(&root, |mut manifest| {
                 if let Some(agent) = manifest.find_agent_mut(&id) {
                     let shown = |agent: &AgentEntry| -> Vec<_> {
@@ -169,7 +170,7 @@ impl Engine {
                         triggers.map(|stored| stored.trigger.clone()).collect()
                     };
                     let before = shown(agent);
-                    stop_saved = stopping
+                    stop_saved = changed
                         .as_ref()
                         .is_some_and(|chat| chat.stop_unsaved.load(Ordering::Acquire));
                     if stop_saved {
@@ -179,11 +180,15 @@ impl Engine {
                     if shown(agent) != before {
                         agent.trigger_revision += 1;
                     }
+                    stuck = state::stuck(agent, now());
                 }
                 manifest
             })?;
-            if let Some(chat) = stopping.filter(|_| stop_saved) {
-                chat.stop_unsaved.store(false, Ordering::Release);
+            if let Some(chat) = changed {
+                if stop_saved {
+                    chat.stop_unsaved.store(false, Ordering::Release);
+                }
+                chat.set_stuck(stuck);
             }
             Ok::<_, PuError>(result)
         })
@@ -246,6 +251,10 @@ impl Engine {
         let Some((agent, cwd)) = self.triggered_agent(chat).await else {
             return Step::Wait;
         };
+        // A chat just loaded after a restart has yet to say its loop is stuck.
+        if chat.set_stuck(state::stuck(&agent, now())) {
+            self.notify_status_change(&chat.project_root).await;
+        }
         if let Some(send) = agent.triggers.iter().find_map(|s| s.sending.clone()) {
             // The chat saves a receipt before it does anything with a message.
             let has_it = match chat.trigger_receipt(&send.request_id).await {
@@ -509,11 +518,17 @@ impl Engine {
                 pu_core::id::session_id()
             ),
             outcome,
+            events: 0,
         };
         let request = send.request_id.clone();
         let mut sending = agent.clone();
         for at in which {
-            sending.triggers[at].sending = Some(send.clone());
+            let stored = &mut sending.triggers[at];
+            let events = stored.waiting.len();
+            stored.sending = Some(TriggerSend {
+                events,
+                ..send.clone()
+            });
         }
         let triggers = sending.triggers.clone();
         if self

@@ -142,6 +142,11 @@ fn managed_agent_sender(root: &Path, id: &str) -> Option<pu_core::conversation::
     })
 }
 
+/// The ID a loop stuck since `at_ms` asks for the person under.
+pub(super) fn stuck_request(at_ms: i64) -> String {
+    format!("stuck:{at_ms}")
+}
+
 impl Engine {
     fn chat_store(project_root: &Path, agent_id: &str) -> PathBuf {
         paths::pu_dir(project_root)
@@ -883,6 +888,15 @@ impl Engine {
         let summary = session.summary();
         let now = chrono::Utc::now().timestamp_millis();
         let event_id = format!("chat-{}", summary.revision);
+        let stuck = session.stuck.lock().unwrap_or_else(|e| e.into_inner());
+        let stuck = stuck.as_ref().map(|(at_ms, _)| PendingAttention {
+            request_id: stuck_request(*at_ms),
+            kind: AttentionKind::Question,
+            event_id: stuck_request(*at_ms),
+            turn_id: None,
+            confidence: SignalConfidence::Authoritative,
+            actionability: AttentionActionability::default(),
+        });
         Some(SignalSnapshot {
             schema_version: SIGNAL_SCHEMA_VERSION,
             identity: SignalIdentity {
@@ -914,6 +928,7 @@ impl Engine {
                     confidence: SignalConfidence::Authoritative,
                     actionability: AttentionActionability::default(),
                 })
+                .chain(stuck)
                 .collect(),
             outcome: summary.outcome.map(|status| SignalOutcome {
                 kind: match status {

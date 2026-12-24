@@ -792,7 +792,8 @@ pub struct ChatSession {
     pub(crate) trigger_send: Mutex<()>,
     /// Stop was pressed, but the pause it means could not be saved yet.
     pub(crate) stop_unsaved: AtomicBool,
-    /// When its agent last said a loop is stuck, and why: pushed like a question.
+    /// Since when a loop of its is stuck, and why: it asks for the person like
+    /// a question does.
     pub(crate) stuck: StdMutex<Option<(i64, String)>>,
     pub(crate) signal_launch_id: String,
     /// Makes each host process a durable run (C12, C14), when the daemon
@@ -1199,6 +1200,12 @@ impl ChatSession {
             self.persist_delivery(&mut inner).await?;
         }
         Ok(receipt)
+    }
+
+    /// Since when a loop of its is stuck, and why. True when that is news.
+    pub(crate) fn set_stuck(&self, stuck: Option<(i64, String)>) -> bool {
+        let mut known = self.stuck.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *known, stuck.clone()) != stuck
     }
 
     pub(crate) async fn trigger_view(&self) -> TriggerView {
