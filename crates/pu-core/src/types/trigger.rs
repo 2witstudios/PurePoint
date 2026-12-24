@@ -588,6 +588,34 @@ mod tests {
     }
 
     #[test]
+    fn given_a_trigger_with_events_left_out_switched_off_should_have_nothing_left_to_say() {
+        let mut stored = StoredTrigger::from(Trigger::new(spec(json!({
+            "event": "review", "repeat": "every",
+            "action": {"kind": "send", "message": {"text": "look"}},
+        }))));
+        stored.waiting.push(TriggerOccurrence {
+            event: TriggerEvent::Review,
+            key: "review:1".into(),
+            facts: "> hi".into(),
+        });
+        stored.left_out = 3;
+        // As a project newly added to this computer has it: read, then saved.
+        let mut stored: StoredTrigger =
+            serde_json::from_value(serde_json::to_value(&stored).unwrap()).unwrap();
+        assert_eq!(stored.left_out, 3);
+        stored.switch_off();
+        assert!(!stored.trigger.enabled);
+        assert!(stored.waiting.is_empty());
+        assert_eq!(stored.left_out, 0);
+        assert!(
+            serde_json::to_value(&stored)
+                .unwrap()
+                .get("left_out")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn given_the_pr_event_subscription_should_use_the_starter_words_every_app_shows() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
