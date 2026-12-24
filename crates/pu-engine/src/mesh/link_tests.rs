@@ -1203,6 +1203,7 @@ async fn given_a_new_admin_epoch_below_the_hubs_version_should_still_reach_the_h
         matches!(&refused, Response::Error { code, message, detail: Some(detail) }
             if code == "RECOVERY_KEY_BEHIND"
                 && message.contains("turn a off")
+                && message.contains("then lost")
                 && detail.member_id.as_ref() == Some(&hub.member_id)),
         "{refused:?}"
     );

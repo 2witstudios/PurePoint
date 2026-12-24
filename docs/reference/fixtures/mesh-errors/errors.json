@@ -135,7 +135,7 @@
     {
       "code": "RECOVERY_KEY_BEHIND",
       "title": "<name> has newer changes to the mesh",
-      "message": "They haven't reached this machine. Try again, or turn <name> off and use the key without it.",
+      "message": "They haven't reached this machine. Try again, or turn <name> off and use the key without it. Those changes are then lost.",
       "offline": false,
       "retry": "none",
       "action": null
@@ -579,11 +579,11 @@
       },
       "expect": {
         "title": "Studio has newer changes to the mesh",
-        "message": "They haven't reached this machine. Try again, or turn Studio off and use the key without it.",
+        "message": "They haven't reached this machine. Try again, or turn Studio off and use the key without it. Those changes are then lost.",
         "action": null,
         "offline": false,
         "retry": "none",
-        "line": "Studio has newer changes to the mesh. They haven't reached this machine. Try again, or turn Studio off and use the key without it."
+        "line": "Studio has newer changes to the mesh. They haven't reached this machine. Try again, or turn Studio off and use the key without it. Those changes are then lost."
       }
     },
     {
