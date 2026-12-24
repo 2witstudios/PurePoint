@@ -104,6 +104,10 @@ struct MeshAdminsTests {
         #expect(added.canStopAdmin("m-studio") && !added.canStopAdmin("m-attic"), "itself, never a founding one")
         let none = try roster(me: "m-den")
         #expect(!none.canMakeAdmin("m-studio") && !none.canStopAdmin("m-studio"))
+        // Where it can't, the page says where it can.
+        #expect(added.makeAdminElsewhere("m-den")
+            == "Only attic can make another machine an admin. Open this page there.")
+        #expect(founding.makeAdminElsewhere("m-den") == nil && added.makeAdminElsewhere("m-attic") == nil)
     }
 
     @Test func givenAnAdminsFrameShouldReadTheRosterAgain() throws {

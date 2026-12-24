@@ -90,6 +90,25 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
     /// The computer the signed policy names the mesh's hub, which keeps the project order.
     var hub: String? { signedPolicy["hub"] as? String }
 
+    /// The admins in force, in roster order, as a machine's `mesh_status` lists them: with everything
+    /// held beside the policy counted, whatever its roster marks.
+    var admins: [MeshAdmin] {
+        guard let rules = MeshAdminRules(envelope: policyEnvelope),
+              let envelope = (try? JSONSerialization.jsonObject(with: policyEnvelope)) as? [String: Any],
+              let held = try? rules.held(envelope)
+        else { return [] }
+        let (pool, taken) = rules.merge(held, MeshAdminRules.Entries())
+        let counting = rules.counting(pool, taken.ended)
+        let added = Dictionary(held.added.filter { counting.contains($0.hash) }.map { ($0.admin, $0.by) },
+                               uniquingKeysWith: { first, _ in first })
+        let listed = Set(computers.map(\.id))
+        return (signedPolicy["members"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+            .filter(listed.contains).compactMap { id in
+                if rules.founders[id] != nil { return MeshAdmin(memberId: id, founding: true) }
+                return added[id].map { MeshAdmin(memberId: id, addedBy: $0) }
+            }
+    }
+
     /// The hub addresses the signed policy names (C33), then the invite's, without repeats.
     var hubAddresses: [String] {
         var seen = Set<String>()

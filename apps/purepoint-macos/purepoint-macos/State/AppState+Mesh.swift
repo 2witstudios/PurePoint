@@ -43,12 +43,15 @@ extension AppState {
     private func applyMembership() {
         let membership = deviceMesh.membership.membership
         let roster = membership.map { membership in
-            MeshRoster(
+            let admins = membership.admins
+            return MeshRoster(
                 thisMember: membership.memberID,
-                members: membership.computers.map {
-                    MeshDeviceCatalog.RosterMember(id: $0.id, kind: "computer", name: $0.name, admin: false)
+                members: membership.computers.map { computer in
+                    MeshDeviceCatalog.RosterMember(
+                        id: computer.id, kind: "computer", name: computer.name,
+                        admin: admins.contains { $0.memberId == computer.id })
                 },
-                revoked: [])
+                revoked: [], admins: admins)
         } ?? .none
         meshMemberNames = membership?.memberNames ?? [:]
         defer { meshProjectOrder.follow(membership?.hub) }

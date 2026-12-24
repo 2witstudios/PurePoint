@@ -52,6 +52,12 @@ nonisolated extension MeshRoster {
     /// Whether this machine may make `member` an admin.
     func canMakeAdmin(_ member: String) -> Bool { founding && adminEntry(member) == nil }
 
+    /// Where `member` can be made an admin, when that isn't here; nil when it is one, or it can be.
+    func makeAdminElsewhere(_ member: String) -> String? {
+        guard adminEntry(member) == nil, !founding, !foundingNames.isEmpty else { return nil }
+        return Words.text(Words.adminOnly, admins: foundingNames)
+    }
+
     /// Whether this machine may end `member`'s role: only the recovery key ends a founding one.
     func canStopAdmin(_ member: String) -> Bool { isAdmin && adminEntry(member)?.founding == false }
 

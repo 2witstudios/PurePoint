@@ -81,7 +81,8 @@ private struct MachinesPageView: View {
         ForEach(machines) { item in
             MachinesListRow(
                 name: item.name, line: item.line, symbol: "desktopcomputer", color: appState.machineColor(item.name),
-                tone: item.status.tone, selected: item.id == selection
+                tone: item.status.tone, isAdmin: appState.meshRoster.adminEntry(item.id) != nil,
+                selected: item.id == selection
             ) { selected = item.id }
                 .accessibilityIdentifier("machines-row-\(item.id)")
         }
@@ -126,6 +127,9 @@ private struct MachinesPageView: View {
             }
         }
         SettingsCard(title: "About") {
+            let roster = appState.meshRoster
+            SettingsCardRow(name: MachinesPage.Words.role, value: roster.roleLine(item.id), detail: roster.makeAdminElsewhere(item.id))
+                .accessibilityIdentifier("machines-role")
             SettingsCardRow(name: MachinesPage.Words.memberID, value: item.id, monospaced: true) { SettingsCopyButton(text: item.id) }
         }
     }

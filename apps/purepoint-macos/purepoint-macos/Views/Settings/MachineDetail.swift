@@ -39,17 +39,10 @@ struct MachineDetail: View {
                     Text(MachinesPage.Words.text(MachinesPage.Words.machineCanDo, name: item.name))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                RoleRow(member: item.id, note: roleNote, page: page)
+                RoleRow(member: item.id, note: appState.meshRoster.makeAdminElsewhere(item.id), page: page)
             }
             if let row = item.row { MemberCard(row: row, mine: appState.meshRoster.policyVersion) }
         }
-    }
-
-    /// Where it can be made an admin, when that isn't here.
-    private var roleNote: String? {
-        let roster = appState.meshRoster
-        guard roster.adminEntry(item.id) == nil, !roster.founding, !roster.foundingNames.isEmpty else { return nil }
-        return MachinesPage.Words.text(MachinesPage.Words.adminOnly, admins: roster.foundingNames)
     }
 
     private var subtitle: String {
