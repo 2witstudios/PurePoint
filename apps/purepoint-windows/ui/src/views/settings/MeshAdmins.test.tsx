@@ -425,7 +425,7 @@ describe('who may make or stop one', () => {
     const mesh = daemon();
     const studio = await openDetail('m-studio');
     mesh.status.mockResolvedValue(rosterReply({ admins: [added('m-studio', 'm-this')] }));
-    mesh.send({ type: 'admins', admins: [], founding: true, root_key: true });
+    mesh.send({ type: 'admins', admins: [], founding: true, root_key: true, added_admins: true });
     await waitFor(() => {
       expect(studio).toHaveTextContent('Admin, added by this PC');
     });
@@ -633,7 +633,7 @@ describe('approving a join', () => {
     mesh.status.mockResolvedValue(
       rosterReply({ addedBy: 'm-attic', admins: [founding('m-attic')] }),
     );
-    mesh.send({ type: 'admins', admins: [], founding: false, root_key: true });
+    mesh.send({ type: 'admins', admins: [], founding: false, root_key: true, added_admins: true });
     await waitFor(() => {
       expect(within(sheet).queryByRole('checkbox')).toBeNull();
     });
@@ -801,11 +801,30 @@ describe('a machine that needs an update', () => {
   });
 
   it('given every added admin was stopped since, should still warn', async () => {
-    const mesh = daemon({ withdrawn: true });
+    const mesh = daemon({ addedAdmins: true });
     await openDetail('m-studio');
     mesh.send(meshSnapshot({ members: [OLD] }));
     expect(screen.getByTestId('machines-row-m-studio')).toHaveTextContent('Needs an update');
     expect(screen.getByTestId('machines-needs-update')).toHaveTextContent('It misses changes');
+  });
+
+  it('given the daemon says none is missed, should not go by the list of admins', async () => {
+    const mesh = daemon({ admins: [added('m-attic', 'm-this')], addedAdmins: false });
+    const detail = await openDetail('m-studio');
+    mesh.send(meshSnapshot({ members: [OLD] }));
+    expect(screen.getByTestId('machines-row-m-studio')).toHaveTextContent('Connected');
+    expect(within(detail).getByTestId('machines-needs-update')).not.toHaveTextContent('misses');
+  });
+
+  it('given only that changes, should start to warn', async () => {
+    const mesh = daemon();
+    await openDetail('m-studio');
+    mesh.send(meshSnapshot({ members: [OLD] }));
+    mesh.status.mockResolvedValue(rosterReply({ addedAdmins: true }));
+    mesh.send({ type: 'admins', admins: [], founding: true, root_key: true, added_admins: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('machines-row-m-studio')).toHaveTextContent('Needs an update');
+    });
   });
 
   it('given no admin was ever added, should only say on its page what it stands in the way of', async () => {

@@ -62,8 +62,8 @@ export interface RosterOptions {
   readonly admins?: readonly MeshAdmin[];
   /** Who added this PC; without it, an admin here is a founding one. */
   readonly addedBy?: string;
-  /** Admins were added and all stopped since. */
-  readonly withdrawn?: boolean;
+  /** What the daemon says of the policy; without it, whether anyone here was added. */
+  readonly addedAdmins?: boolean;
   /** Whether this PC can approve joins. */
   readonly rootKey?: boolean;
 }
@@ -82,7 +82,7 @@ export function rosterReply({
   members = MEMBERS,
   admins = [],
   addedBy,
-  withdrawn = false,
+  addedAdmins = addedBy !== undefined || admins.some(({ added_by }) => added_by !== undefined),
   rootKey = admin,
 }: RosterOptions = {}): Response {
   return {
@@ -97,7 +97,7 @@ export function rosterReply({
       root_fingerprint: 'aa',
       founding: admin && addedBy === undefined,
       root_key: rootKey,
-      added_admins: false,
+      added_admins: addedAdmins,
     },
     admins: [
       ...(admin
@@ -122,13 +122,6 @@ export function rosterReply({
         { id: 'm-this', kind: 'computer', name: 'laptop', cert_serial: '1', admin },
         ...members,
       ],
-      admins_added: [
-        ...(addedBy === undefined ? [] : [{ admin: { id: 'm-this' }, by: addedBy }]),
-        ...admins.flatMap(({ member_id, added_by }) =>
-          added_by === undefined ? [] : [{ admin: { id: member_id }, by: added_by }],
-        ),
-      ],
-      admins_withdrawn: withdrawn ? [{ addition: { admin: { id: 'm-x' } }, by: 'm-this' }] : [],
       revoked: [],
       grants,
     },

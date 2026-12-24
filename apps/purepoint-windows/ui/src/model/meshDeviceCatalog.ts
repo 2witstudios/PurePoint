@@ -88,7 +88,7 @@ export interface MeshDeviceInputs {
   readonly roster: readonly MeshRosterMember[];
   /** Entries by member ID, from `applyMeshStream`. */
   readonly entries: ReadonlyMap<string, MeshMemberEntry>;
-  /** The mesh has or had added admins (`MeshRoster.addedAdmins`). */
+  /** Whether a machine that needs an update misses changes (`MeshRoster.addedAdmins`). */
   readonly addedAdmins?: boolean;
 }
 

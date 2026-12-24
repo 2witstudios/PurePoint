@@ -38,7 +38,7 @@ const fixture = JSON.parse(fixtureText) as {
   machines: {
     name: string;
     row: Pick<MeshComputerRow, 'state' | 'route' | 'rttMs' | 'lastSeen'>;
-    /** With `needsUpdate`: whether the mesh has added admins. */
+    /** With `needsUpdate`: the daemon's `added_admins`. */
     addedAdmins?: boolean;
     disconnected: boolean;
     expect: { line: string; tone: string };
