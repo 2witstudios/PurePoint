@@ -203,6 +203,19 @@ struct LibraryStateTests {
         #expect(library.section(.presets).error == "Could not load trigger presets: not now")
     }
 
+    @Test func givenAMachineTooOldForAListShouldSayToUpdateIt() async {
+        let unknown = "unknown variant `list`, expected one of `health`, `status`"
+        let lists = ["list_templates", "list_agent_defs", "list_swarm_defs", "list_trigger_presets"]
+        for type in lists { daemon.refuse(type, code: "PARSE_ERROR", unknown) }
+        let library = library()
+        await library.load(projectRoots: roots)
+        let sentence = "That machine needs a newer PurePoint to work with this machine."
+        #expect(library.section(.prompts).error == "Could not load prompts: \(sentence)")
+        #expect(library.section(.agents).error == "Could not load agents: \(sentence)")
+        #expect(library.section(.swarms).error == "Could not load swarms: \(sentence)")
+        #expect(library.section(.presets).error == "Could not load trigger presets: \(sentence)")
+    }
+
     /// Its project closed, or someone else deleted it.
     @Test func givenUnsavedEditsShouldKeepAnItemThatLeavesTheListUntilTheyAreSaved() async throws {
         daemon.prompt("tidy", root: "/p/app", body: "Tidy it.")

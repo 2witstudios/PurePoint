@@ -83,7 +83,7 @@ final class DefinitionsState {
 
     func listPrompts(root: String) async throws -> [SavedPrompt] {
         let response = try await client.send(.listTemplates(projectRoot: root))
-        guard case .templateList(let templates) = response else { throw Self.failure(response) }
+        guard case .templateList(let templates) = response else { throw AgentControlFailure(response) }
         return templates.map { info in
             var prompt = SavedPrompt(from: info)
             prompt.root = root
@@ -94,7 +94,7 @@ final class DefinitionsState {
 
     func listAgents(root: String) async throws -> [AgentDefinition] {
         let response = try await client.send(.listAgentDefs(projectRoot: root))
-        guard case .agentDefList(let defs) = response else { throw Self.failure(response) }
+        guard case .agentDefList(let defs) = response else { throw AgentControlFailure(response) }
         return defs.map { info in
             var def = AgentDefinition(from: info)
             def.root = root
@@ -105,7 +105,7 @@ final class DefinitionsState {
 
     func listSwarms(root: String) async throws -> [SwarmDefinition] {
         let response = try await client.send(.listSwarmDefs(projectRoot: root))
-        guard case .swarmDefList(let defs) = response else { throw Self.failure(response) }
+        guard case .swarmDefList(let defs) = response else { throw AgentControlFailure(response) }
         return defs.map { info in
             var def = SwarmDefinition(from: info)
             def.root = root
@@ -123,7 +123,7 @@ final class DefinitionsState {
         else { return nil }
         let response = try await client.send(.getTemplate(projectRoot: root, name: prompt.name))
         guard case .templateDetail(_, let description, let agent, let body, _, let variables, let command) = response
-        else { throw Self.failure(response) }
+        else { throw AgentControlFailure(response) }
         var stored = listed
         (stored.description, stored.agent, stored.body) = (description, agent, body)
         (stored.variables, stored.command) = (variables, command)
@@ -198,7 +198,7 @@ final class DefinitionsState {
 
     private func change(_ request: DaemonRequest) async throws {
         let response = try await client.send(request)
-        guard case .ok = response else { throw Self.failure(response) }
+        guard case .ok = response else { throw AgentControlFailure(response) }
     }
 
     // MARK: - Starting them
@@ -238,18 +238,11 @@ final class DefinitionsState {
     @discardableResult
     func runSwarm(projectRoot: String, name: String, vars: [String: String] = [:]) async throws -> [String] {
         let response = try await client.send(.runSwarm(projectRoot: projectRoot, swarmName: name, vars: vars))
-        guard case .runSwarmResult(let agents) = response else { throw Self.failure(response) }
+        guard case .runSwarmResult(let agents) = response else { throw AgentControlFailure(response) }
         return agents
     }
 
     // MARK: - Words
 
     private static func projectName(_ root: String) -> String { URL(fileURLWithPath: root).lastPathComponent }
-
-    private static func failure(_ response: DaemonResponse) -> AgentControlFailure {
-        guard case .error(let code, let message, _) = response else {
-            return AgentControlFailure(message: "The machine answered in a way this app can't read.")
-        }
-        return AgentControlFailure(message: message, code: code)
-    }
 }
