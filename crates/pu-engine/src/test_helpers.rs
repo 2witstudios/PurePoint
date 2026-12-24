@@ -584,3 +584,20 @@ impl crate::pty_manager::PtyHandle for Tap {
         self.inner.pid()
     }
 }
+
+/// Make `link` a link to the folder `target`: a junction on Windows, which
+/// needs no privilege.
+pub(crate) fn link_folder(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}

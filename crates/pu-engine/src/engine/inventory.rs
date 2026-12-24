@@ -380,6 +380,8 @@ impl Engine {
         Ok(())
     }
 
+    /// Looks the path up afresh: whether a project is new here decides what
+    /// adding it may start.
     pub(super) async fn is_registered(&self, root: &str) -> bool {
         let path = PathBuf::from(root);
         let root = match tokio::task::spawn_blocking(move || path.canonical()).await {
@@ -388,6 +390,15 @@ impl Engine {
         };
         let registry = self.project_registry.lock().unwrap();
         registry.registered.iter().any(|r| same_path(r, &root))
+    }
+
+    /// [`Self::is_registered`] for a root that is canonical already, as
+    /// dispatch hands it on: no path lookup, which every status would wait
+    /// for (MESH-ISSUE.52).
+    pub(super) fn is_registered_root(&self, root: &str) -> bool {
+        let key = project_key(root);
+        let registry = self.project_registry.lock().unwrap();
+        registry.registered.iter().any(|r| project_key(r) == key)
     }
 
     /// Only explicit reopen may clear a tombstone, including inside the writer.
