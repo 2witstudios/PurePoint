@@ -159,6 +159,8 @@ export interface AdminChoice {
   readonly unknownHere: boolean;
   /** The other side of a conflict removed it: it leaves the mesh unless the person keeps it. */
   readonly removedThere: boolean;
+  /** This machine, which is asked about only when `removedThere`: the key can't drop it. */
+  readonly thisMachine: boolean;
 }
 
 /** The admins to ask about as a recovery key dialog opens, both sides' in a conflict it settles. */
@@ -176,7 +178,10 @@ export function adminsForKey(roster: MeshRoster | null): readonly MeshAdminEntry
   ];
 }
 
-/** Every admin the key's use must name: all but this machine and the one it removes. */
+/**
+ * Every admin the key's use must name: all but the one it removes, and this machine, unless the other
+ * side removed it. That one comes first.
+ */
 export function adminChoices(
   admins: readonly MeshAdminEntry[],
   roster: MeshRoster | null,
@@ -188,8 +193,22 @@ export function adminChoices(
       ? null
       : (admins.find(({ memberId }) => memberId === id)?.rivalName ?? null);
   const named = (id: string) => nameThere(id) ?? nameOf(roster, id);
-  return admins
-    .filter(({ memberId }) => memberId !== roster?.thisMember && memberId !== removed)
+  const isThis = (id: string) => id === roster?.thisMember;
+  const asked = admins.filter(
+    ({ memberId, removedThere }) => (removedThere || !isThis(memberId)) && memberId !== removed,
+  );
+  const own = asked
+    .filter(({ memberId }) => isThis(memberId))
+    .map(({ memberId, removedThere }) => ({
+      id: memberId,
+      name: pageWords('<this>'),
+      how: PAGE_WORDS.keepHere,
+      unknownHere: false,
+      removedThere,
+      thisMachine: true,
+    }));
+  const others = asked
+    .filter(({ memberId }) => !isThis(memberId))
     .map(({ memberId, addedBy, removedThere }) => ({
       id: memberId,
       name: named(memberId),
@@ -199,12 +218,14 @@ export function adminChoices(
           : pageWords(PAGE_WORDS.keepAdded, { admin: named(addedBy) }),
       unknownHere: nameThere(memberId) !== null,
       removedThere,
+      thisMachine: false,
     }));
+  return [...own, ...others];
 }
 
 /** What a row says under its name: a note, and what happens to one the other side removed. */
 export function choiceText(
-  { name, how, unknownHere, removedThere }: AdminChoice,
+  { name, how, unknownHere, removedThere, thisMachine }: AdminChoice,
   isNew: boolean,
 ): { readonly note: string; readonly warning: string | null } {
   return {
@@ -213,7 +234,11 @@ export function choiceText(
       ...(unknownHere && !removedThere ? [pageWords(PAGE_WORDS.keepOther)] : []),
       ...(isNew ? [PAGE_WORDS.keepNew] : []),
     ].join(' · '),
-    warning: removedThere ? pageWords(PAGE_WORDS.keepRemovedThere, { name }) : null,
+    warning: !removedThere
+      ? null
+      : thisMachine
+        ? PAGE_WORDS.keepRemovedHere
+        : pageWords(PAGE_WORDS.keepRemovedThere, { name }),
   };
 }
 

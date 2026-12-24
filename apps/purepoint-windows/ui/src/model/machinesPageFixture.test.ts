@@ -161,7 +161,9 @@ describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
           ticked: !dropped.includes(choice.id),
           ...choiceText(choice, false),
         })),
-      ).toEqual(want.map((row) => ({ ...row, note: pageWords(row.note) })));
+      ).toEqual(
+        want.map((row) => ({ ...row, name: pageWords(row.name), note: pageWords(row.note) })),
+      );
     },
   );
 

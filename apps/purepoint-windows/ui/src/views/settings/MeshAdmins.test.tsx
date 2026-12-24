@@ -917,6 +917,57 @@ describe('the recovery key and who stays an admin', () => {
       expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-attic'], drop: [] });
     });
 
+    describe('and the other side removed this PC', () => {
+      const THIS = { ...founding('m-this'), removed_there: true };
+      const HERE =
+        'This machine was removed on the other side. Keep it, or use the recovery key on another admin.';
+      const thisRow = (dialog: HTMLElement) =>
+        within(stays(dialog)).getByRole('checkbox', { name: /^This PC/ });
+
+      it('should not go on, by button or Enter, until the person keeps it', async () => {
+        const mesh = daemon({ admins: [founding('m-attic')], status: conflict(THIS) });
+        fireEvent.click(button(await screen.findByTestId('machines-conflict'), /recovery key/));
+        const dialog = screen.getByRole('dialog');
+        expect(within(dialog).getByText(HERE)).toBeVisible();
+        expect(thisRow(dialog)).toBeEnabled();
+        expect(thisRow(dialog)).not.toBeChecked();
+        enter(dialog);
+        expect(button(dialog, 'Settle')).toBeDisabled();
+        fireEvent.keyDown(within(dialog).getByLabelText('Recovery key'), { key: 'Enter' });
+        expect(mesh.sent()).toEqual([]);
+        fireEvent.click(thisRow(dialog));
+        fireEvent.click(button(dialog, 'Settle'));
+        await gone();
+        expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-this', 'm-attic'], drop: [] });
+      });
+
+      it('given only the refusal says so as an admin is removed, should ask then', async () => {
+        const mesh = daemon(
+          { admins: [founding('m-studio')], status: conflict() },
+          {
+            mesh_revoke: [
+              refused('RECOVERY_KEY_NEEDED'),
+              refused('CONFIRM_ADMINS', { admins: [THIS] }),
+              DONE,
+            ],
+          },
+        );
+        const detail = await openDetail('m-studio');
+        fireEvent.click(button(detail, /^More actions/));
+        fireEvent.click(within(detail).getByRole('menuitem', { name: 'Remove from mesh…' }));
+        fireEvent.click(button(screen.getByRole('alertdialog'), 'Remove'));
+        const dialog = await screen.findByRole('dialog', { name: /recovery key to remove studio/ });
+        enter(dialog);
+        fireEvent.click(button(dialog, 'Remove'));
+        expect(await within(dialog).findByText(HERE)).toBeVisible();
+        expect(button(dialog, 'Remove')).toBeDisabled();
+        fireEvent.click(thisRow(dialog));
+        fireEvent.click(button(dialog, 'Remove'));
+        await gone();
+        expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-this'], drop: [] });
+      });
+    });
+
     it('given an admin to remove with the key, should ask about them too', async () => {
       const mesh = daemon(
         { admins: [founding('m-studio')], status: conflict(FAR) },

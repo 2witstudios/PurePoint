@@ -414,6 +414,8 @@ export const PAGE_WORDS = {
   keepOther: "<here> doesn't know it: if you untick it, it leaves the mesh",
   keepRemovedThere:
     "<name> was removed on the other side. If you don't keep it, it leaves the mesh.",
+  keepRemovedHere:
+    'This machine was removed on the other side. Keep it, or use the recovery key on another admin.',
   recoveryKeyTitle: 'Save your recovery key',
   recoveryKeyWhy:
     "You need this key to remove <here> from the mesh if it is lost or stolen, or to manage the mesh when no admin machine is left. PurePoint shows it once and doesn't keep it. Write it down, or put it in a password manager.",

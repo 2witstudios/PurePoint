@@ -136,8 +136,11 @@ export function RecoveryKeyDialog({
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const trimmed = key.trim();
+  // The key can't remove the machine it is typed on, so this one has to be kept to go on.
+  const ready =
+    trimmed !== '' && !admins.some(({ id, thisMachine }) => thisMachine && dropped.has(id));
   const submit = () => {
-    if (sending || trimmed === '') return;
+    if (sending || !ready) return;
     setSending(true);
     setRefusal(null);
     void onSubmit(trimmed, keepAndDrop(admins, dropped)).then((refused) => {
@@ -194,7 +197,7 @@ export function RecoveryKeyDialog({
       <DialogButtons
         confirm={sending ? PAGE_WORDS.recoveryWorking : confirm}
         busy={sending}
-        disabled={trimmed === ''}
+        disabled={!ready}
         onConfirm={submit}
         onCancel={sending ? null : onCancel}
       />
@@ -202,7 +205,10 @@ export function RecoveryKeyDialog({
   );
 }
 
-/** Every machine that is still an admin once the key is used, this PC first. */
+/**
+ * Every machine that is still an admin once the key is used, this PC first: it always is, and is only
+ * asked about when the other side of a conflict removed it.
+ */
 function StayingAdmins({
   admins,
   dropped,
@@ -224,13 +230,15 @@ function StayingAdmins({
       <p id={help} className="settings-caption">
         {PAGE_WORDS.keepText}
       </p>
-      <label>
-        <input type="checkbox" checked disabled />
-        <span>
-          {pageWords('<this>')}
-          <small>{PAGE_WORDS.keepHere}</small>
-        </span>
-      </label>
+      {!admins.some(({ thisMachine }) => thisMachine) && (
+        <label>
+          <input type="checkbox" checked disabled />
+          <span>
+            {pageWords('<this>')}
+            <small>{PAGE_WORDS.keepHere}</small>
+          </span>
+        </label>
+      )}
       {admins
         .map((admin) => ({ ...admin, ...choiceText(admin, added.has(admin.id)) }))
         .map(({ id, name, note, warning }) => (
