@@ -68,6 +68,16 @@ fn watch_path(root: &str) -> std::path::PathBuf {
     pu_core::paths::pu_dir(Path::new(root)).join(WATCH_FILE)
 }
 
+/// Delete the watches of a project only now added to this computer: whoever
+/// wrote them could hide reviews behind a watermark, or say a chat was told
+/// what it wasn't (C3.5).
+pub(crate) fn discard_watches(root: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(pu_core::paths::pu_dir(root).join(WATCH_FILE)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
 impl WatchFile {
     async fn load(root: &str) -> Self {
         let path = watch_path(root);
@@ -253,6 +263,10 @@ impl<R: Runner> Host for ProjectHost<'_, R> {
     fn save(&self, pr: &PrRef, watch: &StoredWatch) {
         let mut file = self.file.lock().expect("watch file");
         file.watches.insert(watch_key(pr), watch.clone());
+    }
+
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc::now()
     }
 }
 

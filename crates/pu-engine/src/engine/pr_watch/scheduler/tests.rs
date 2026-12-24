@@ -1,7 +1,7 @@
 use super::*;
 use crate::engine::pr_watch::policy::{COMMENT_WAKES_LIMIT, FAILED_READS_LIMIT, READ_INTERVAL};
 use crate::engine::pr_watch::{Author, Check, CheckOutcome, Comment, Mergeable, PrState};
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -19,6 +19,8 @@ struct Fake {
     refusing: Mutex<BTreeSet<String>>,
     paused: Mutex<Vec<(String, Pause)>>,
     stored: Mutex<HashMap<PrRef, StoredWatch>>,
+    /// The wall clock, in minutes after the readings' base time.
+    minute: Mutex<i64>,
 }
 
 impl Host for Fake {
@@ -60,6 +62,10 @@ impl Host for Fake {
             .unwrap()
             .insert(pr.clone(), watch.clone());
     }
+
+    fn now(&self) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000 + *self.minute.lock().unwrap() * 60, 0).unwrap()
+    }
 }
 
 impl Fake {
@@ -90,6 +96,11 @@ impl Fake {
             active,
             follows: events.iter().copied().collect(),
         });
+    }
+
+    /// Set the wall clock to `minute` after the readings' base time.
+    fn at(&self, minute: i64) {
+        *self.minute.lock().unwrap() = minute;
     }
 
     fn answer(&self, number: u64, answer: Result<PrReading, GhError>) {
@@ -392,8 +403,9 @@ async fn given_a_sole_follower_resumed_should_get_the_current_state_not_what_it_
     scheduler.tick(&host, start).await;
     host.follow("a", 1, true);
     scheduler.tick(&host, start + READ_INTERVAL).await;
-    // While nobody reads: a comment and a failure arrive.
+    // While nobody reads: a comment and a failure arrive. a is resumed after.
     host.answer(1, Ok(with_comment(failing(1), "c1", 1)));
+    host.at(2);
     host.follow("a", 1, false);
     scheduler.tick(&host, start + READ_INTERVAL * 2).await;
     assert_eq!(host.reads(), [1, 1]);
@@ -525,4 +537,79 @@ async fn given_a_chat_resumed_after_another_chat_saw_the_merge_should_hear_it_cl
     // Told: the closed pull request isn't read again.
     scheduler.tick(&host, start + READ_INTERVAL * 3).await;
     assert_eq!(host.reads(), [1, 1, 1]);
+}
+
+#[tokio::test]
+async fn given_a_chat_that_follows_one_more_event_should_still_hear_a_new_review() {
+    let host = Fake::default();
+    host.follow_only("a", 1, &[TriggerEvent::Review], true);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    host.follow_only(
+        "a",
+        1,
+        &[TriggerEvent::Review, TriggerEvent::Conflict],
+        true,
+    );
+    host.answer(1, Ok(with_comment(failing(1), "c1", 1)));
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(
+        host.published(),
+        [wake("a", &["checks_failed:lint:abc", "review:c1"])]
+    );
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert!(host.published().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_review_between_a_resume_and_the_first_reading_should_reach_the_resumed_chat() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.follow("b", 1, true);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    // b is resumed at minute 2, between two readings.
+    host.at(2);
+    host.follow("b", 1, false);
+    scheduler.tick(&host, start + Duration::from_secs(15)).await;
+    assert_eq!(host.reads(), [1]);
+    // One comment made while b was suspended, one after it was resumed.
+    let r = with_comment(with_comment(reading(1), "c1", 1), "c3", 3);
+    host.answer(1, Ok(r));
+    host.at(4);
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(
+        host.published(),
+        [
+            wake("a", &["review:c1", "review:c3"]),
+            wake("b", &["review:c3"])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn given_a_newcomer_while_mergeable_is_unknown_should_hear_the_conflict_once() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    let mut conflicting = reading(1);
+    conflicting.mergeable = Mergeable::Conflicting;
+    host.answer(1, Ok(conflicting.clone()));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    let key = "conflict:abc:1800000000";
+    assert_eq!(host.published(), [wake("a", &[key])]);
+    host.follow("b", 1, false);
+    let mut unknown = conflicting.clone();
+    unknown.mergeable = Mergeable::Unknown;
+    host.answer(1, Ok(unknown));
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(host.published(), [wake("b", &[key])]);
+    host.answer(1, Ok(conflicting));
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert!(host.published().is_empty());
 }

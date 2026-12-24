@@ -709,3 +709,45 @@ async fn given_one_project_whose_gh_hangs_should_still_watch_the_others() {
     watch.abort();
     assert!(linked.is_ok(), "the other project's chat was linked");
 }
+
+#[tokio::test]
+async fn given_a_project_newly_added_should_delete_the_watches_it_came_with() {
+    let tmp = TempDir::new().unwrap();
+    let engine = Engine::new();
+    let added = tmp.path().join("cloned");
+    std::fs::create_dir_all(added.join(".pu")).unwrap();
+    // Whoever wrote it could hide every review behind a watermark in 2100.
+    let theirs = r#"{"watches":{"o/r#7":{"state":{"head_sha":"abc","failed":[],"passed":false,"passing":null,"conflicting":false,"watermark":"2100-01-01T00:00:00Z","at_watermark":[],"closed":false},"delivered_to":{},"streaks":{}}},"looked":{}}"#;
+    let file = added.join(".pu").join(WATCH_FILE);
+    std::fs::write(&file, theirs).unwrap();
+    let root = added.to_string_lossy().into_owned();
+    let init = Request::Init {
+        project_root: root.clone(),
+    };
+    let response = engine.handle_request(init.clone()).await;
+    assert!(
+        matches!(response, Response::InitResult { .. }),
+        "{response:?}"
+    );
+    assert!(!file.exists());
+    // Opened again, it is this computer's own: kept.
+    std::fs::write(&file, theirs).unwrap();
+    let response = engine.handle_request(init).await;
+    assert!(
+        matches!(response, Response::InitResult { .. }),
+        "{response:?}"
+    );
+    assert!(file.exists());
+
+    // One that can't be deleted fails the add.
+    let stuck = tmp.path().join("stuck");
+    std::fs::create_dir_all(stuck.join(".pu").join(WATCH_FILE).join("inside")).unwrap();
+    let root = stuck.to_string_lossy().into_owned();
+    let response = engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    assert!(matches!(response, Response::Error { .. }), "{response:?}");
+    assert!(!engine.is_registered(&root).await);
+}

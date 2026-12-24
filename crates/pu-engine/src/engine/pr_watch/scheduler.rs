@@ -6,6 +6,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use chrono::{DateTime, Utc};
 use pu_core::types::TriggerEvent;
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +53,8 @@ pub(crate) trait Host: Send + Sync {
     fn pause(&self, agent_id: &str, pause: Pause) -> impl Future<Output = ()> + Send;
     fn load(&self, pr: &PrRef) -> Option<StoredWatch>;
     fn save(&self, pr: &PrRef, watch: &StoredWatch);
+    /// The wall clock, comparable with GitHub's times.
+    fn now(&self) -> DateTime<Utc>;
 }
 
 /// A pull request's watch as persisted, so a restart repeats nothing.
@@ -63,6 +66,11 @@ pub(crate) struct StoredWatch {
     /// that follows an event it didn't then, gets the current state once
     /// instead of changes (C3.5).
     delivered_to: BTreeMap<String, BTreeSet<TriggerEvent>>,
+    /// When each chat that isn't told was first seen following (resumed, or
+    /// newly following): reviews and comments made since reach it, but not
+    /// those made before, while it was away (C3.5).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    joined: BTreeMap<String, DateTime<Utc>>,
     streaks: BTreeMap<String, CommentStreak>,
 }
 
@@ -86,11 +94,29 @@ impl StoredWatch {
     /// Stop counting `chats` as up to date, so each gets the current state
     /// when it follows again. Whether anything changed.
     fn forget(&mut self, chats: &[&str]) -> bool {
-        let before = self.delivered_to.len();
+        let before = (self.delivered_to.len(), self.joined.len());
         self.delivered_to
             .retain(|id, _| !chats.contains(&id.as_str()));
+        self.joined.retain(|id, _| !chats.contains(&id.as_str()));
         self.streaks.retain(|id, _| !chats.contains(&id.as_str()));
-        self.delivered_to.len() != before
+        (self.delivered_to.len(), self.joined.len()) != before
+    }
+
+    /// Note when each chat in `chats` that isn't told was first seen
+    /// following. Whether anything changed.
+    fn note_joined(&mut self, chats: &[Follower], now: DateTime<Utc>) -> bool {
+        let mut changed = false;
+        for chat in chats {
+            if !chat.follows.is_empty()
+                && !self.told(chat)
+                && !self.delivered_to.contains_key(&chat.agent_id)
+                && !self.joined.contains_key(&chat.agent_id)
+            {
+                self.joined.insert(chat.agent_id.clone(), now);
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
@@ -158,18 +184,17 @@ impl Scheduler {
         self.health.retain(|pr, _| wanted(pr));
 
         for (pr, (chats, idle)) in &groups {
-            if !idle.is_empty() {
-                let idle: Vec<&str> = idle.iter().map(String::as_str).collect();
-                if let Some(mut stored) = host.load(pr)
-                    && stored.forget(&idle)
-                {
-                    host.save(pr, &stored);
-                }
+            let mut stored = host.load(pr).unwrap_or_default();
+            let idle: Vec<&str> = idle.iter().map(String::as_str).collect();
+            let forgot = stored.forget(&idle);
+            // Every tick, not only when a read is due: the time a chat came
+            // back is what keeps out reviews made while it was away.
+            if forgot | stored.note_joined(chats, host.now()) {
+                host.save(pr, &stored);
             }
             if chats.is_empty() || self.due.get(pr).is_some_and(|due| *due > now) {
                 continue;
             }
-            let mut stored = host.load(pr).unwrap_or_default();
             // Closed: read once more only for a chat that must still hear it.
             let untold = chats
                 .iter()
@@ -217,9 +242,25 @@ async fn deliver(
         let wake = if stored.told(chat) {
             changes.clone()
         } else {
-            current
+            let mut wake = current
                 .get_or_insert_with(|| evaluate::current(&state, reading))
-                .clone()
+                .clone();
+            // And what changed since: all of it for a chat told last time
+            // (it follows one event more); for one that is back, or new,
+            // only reviews and comments made since it came.
+            let told_before = stored.delivered_to.contains_key(id);
+            let joined = stored.joined.get(id);
+            for change in &changes {
+                let since = match change.made {
+                    None => true,
+                    Some(_) if told_before => true,
+                    Some(made) => joined.is_some_and(|joined| made >= *joined),
+                };
+                if since && !wake.iter().any(|had| had.key == change.key) {
+                    wake.push(change.clone());
+                }
+            }
+            wake
         };
         if !wake.is_empty() && !host.publish(id, wake.clone()).await {
             continue;
@@ -232,6 +273,9 @@ async fn deliver(
     }
     stored.state = Some(state);
     stored.delivered_to = delivered_to;
+    stored
+        .joined
+        .retain(|id, _| !stored.delivered_to.contains_key(id));
     stored
         .streaks
         .retain(|id, _| stored.delivered_to.contains_key(id));

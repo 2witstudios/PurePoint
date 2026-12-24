@@ -350,6 +350,29 @@ fn given_a_chat_resumed_during_a_conflict_should_get_the_key_the_others_got() {
 }
 
 #[test]
+fn given_mergeable_unknown_on_a_newcomers_reading_should_still_tell_the_known_conflict() {
+    let mut conflicting = reading();
+    conflicting.mergeable = Mergeable::Conflicting;
+    let (_, state) = evaluate(None, &conflicting);
+    // GitHub hasn't worked it out again on this reading.
+    let mut unknown = conflicting.clone();
+    unknown.mergeable = Mergeable::Unknown;
+    unknown.read_at = t(30);
+    let (changes, state) = evaluate(Some(&state), &unknown);
+    assert!(changes.is_empty());
+    let keys: Vec<String> = current(&state, &unknown)
+        .into_iter()
+        .map(|o| o.key)
+        .collect();
+    assert_eq!(keys, [format!("conflict:{SHA}:{T0}")]);
+    // Nor on a new commit, where the old conflict means nothing.
+    let mut moved = unknown.clone();
+    moved.head_sha = SHA2.into();
+    let (_, state) = evaluate(Some(&state), &moved);
+    assert!(current(&state, &moved).is_empty());
+}
+
+#[test]
 fn given_a_pull_request_closed_again_after_a_reopen_should_be_another_close() {
     let mut closed = reading();
     closed.state = PrState::Closed;

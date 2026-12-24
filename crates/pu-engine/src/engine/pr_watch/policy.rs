@@ -184,6 +184,7 @@ mod tests {
             key: "review:x".into(),
             facts: String::new(),
             comment,
+            made: None,
         }]
     }
 

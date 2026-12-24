@@ -53,7 +53,11 @@ impl Engine {
     ) -> Result<(), PuError> {
         let root = std::path::PathBuf::from(project_root);
         migrate(project_root, move || {
-            trigger_migration::migrate_project(&root, added)
+            let migration = trigger_migration::migrate_project(&root, added)?;
+            if added {
+                super::pr_watch::discard_watches(&root)?;
+            }
+            Ok(migration)
         })
         .await
     }

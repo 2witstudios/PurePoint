@@ -6,6 +6,7 @@ pub(crate) mod gh;
 pub(crate) mod policy;
 pub(crate) mod scheduler;
 mod service;
+pub(crate) use service::discard_watches;
 pub(crate) mod untrusted;
 
 use chrono::{DateTime, Utc};

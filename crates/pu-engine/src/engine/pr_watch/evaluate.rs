@@ -23,6 +23,8 @@ pub(crate) struct Occurrence {
     /// A plain comment (or a review that only comments): wakes made only of
     /// these are counted towards the comment limit.
     pub comment: bool,
+    /// When a review or comment was made; none for the pull request's state.
+    pub made: Option<DateTime<Utc>>,
 }
 
 impl From<Occurrence> for TriggerOccurrence {
@@ -136,6 +138,7 @@ pub(crate) fn evaluate(
                 key: closed_key(reading),
                 facts: format!("{pr} was {what}."),
                 comment: false,
+                made: None,
             });
         }
         return (out, next);
@@ -155,6 +158,7 @@ pub(crate) fn evaluate(
                     check.url.as_deref(),
                 ),
                 comment: false,
+                made: None,
             });
         }
     }
@@ -201,22 +205,24 @@ fn conflict(reading: &PrReading, pr: &str, since: Option<DateTime<Utc>>) -> Occu
             short_sha(&reading.head_sha)
         ),
         comment: false,
+        made: None,
     }
 }
 
 /// The current state for a chat that wasn't following: what `evaluate` gives
-/// with no history, plus checks passed when `watch` (the state after this
-/// reading) has already settled it on this commit.
+/// with no history, but checks passed and the conflict as `watch` (the state
+/// after this reading) has them on this commit: settled over two readings,
+/// and still known while GitHub hasn't worked out mergeability again.
 pub(crate) fn current(watch: &WatchState, reading: &PrReading) -> Vec<Occurrence> {
     let mut out = evaluate(None, reading).0;
-    // The conflict the others heard of, under the same key.
-    for occurrence in &mut out {
-        if occurrence.event == TriggerEvent::Conflict {
-            *occurrence = conflict(reading, &pr_line(reading), watch.conflict_since);
-        }
-    }
-    if watch.passed && reading.state == PrState::Open && watch.head_sha == reading.head_sha {
+    out.retain(|occurrence| occurrence.event != TriggerEvent::Conflict);
+    let open = reading.state == PrState::Open && watch.head_sha == reading.head_sha;
+    if open && watch.passed {
         out.push(checks_passed(reading));
+    }
+    // The conflict the others heard of, under the same key.
+    if open && watch.conflicting {
+        out.push(conflict(reading, &pr_line(reading), watch.conflict_since));
     }
     out
 }
@@ -231,6 +237,7 @@ fn checks_passed(reading: &PrReading) -> Occurrence {
             short_sha(&reading.head_sha)
         ),
         comment: false,
+        made: None,
     }
 }
 
@@ -341,6 +348,7 @@ fn review_occurrence(pr: &str, review: &Review) -> Occurrence {
         key: format!("review:{}", review.id),
         facts,
         comment: review.verdict == ReviewVerdict::Commented,
+        made: Some(review.at),
     }
 }
 
@@ -360,6 +368,7 @@ fn comment_occurrence(pr: &str, comment: &Comment) -> Occurrence {
         key: format!("review:{}", comment.id),
         facts,
         comment: true,
+        made: Some(comment.at),
     }
 }
 
