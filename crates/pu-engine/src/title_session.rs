@@ -98,6 +98,13 @@ fn program(launch: &Launch) -> Option<&'static str> {
         .map(|agent| agent.id)
 }
 
+/// Whether a session of this agent may open a browser when nobody is signed
+/// in. By its type too: a wrapper of it does the same.
+pub(crate) fn may_open_browser(launch: &Launch, agent_type: &str) -> bool {
+    const OPENS: [&str; 2] = ["antigravity", "qoder"];
+    OPENS.contains(&agent_type) || program(launch).is_some_and(|agent| OPENS.contains(&agent))
+}
+
 /// An empty private folder, gone when dropped. An agent keeps something for
 /// every folder it was ever started in (Gemini and Kimi list them), so each
 /// known agent has one, used by one title session at a time.
@@ -386,7 +393,8 @@ fn command(launch: &Launch, args: &[String], folder: &Folder) -> std::io::Result
 /// process is gone.
 async fn forget(launch: &Launch, folder: &Folder, session: &str) {
     let agent = launch.known_agent.as_deref().unwrap_or_default();
-    let Some(forget) = forget_args(agent, session) else {
+    let known = AGENTS.iter().find(|known| known.id == agent);
+    let Some(forget) = known.and_then(|known| known.delete_session(session)) else {
         return;
     };
     let protocol = DriverKind::default_protocol_args(agent);
@@ -410,17 +418,6 @@ async fn forget(launch: &Launch, folder: &Folder, session: &str) {
     if !matches!(forgot, Ok(true)) {
         tracing::warn!(agent, ?forgot, "kept a title session");
     }
-}
-
-/// How an agent without `session/delete` forgets a session. Copilot has no
-/// way to.
-fn forget_args(agent: &str, session: &str) -> Option<Vec<String>> {
-    let args: &[&str] = match agent {
-        "gemini" => &["--delete-session", session],
-        "opencode" | "kilo" => &["session", "delete", session],
-        _ => return None,
-    };
-    Some(args.iter().map(ToString::to_string).collect())
 }
 
 /// Flags that leave the agent only its answer to give.

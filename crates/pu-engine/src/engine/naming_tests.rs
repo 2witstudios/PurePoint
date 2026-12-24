@@ -730,6 +730,59 @@ async fn given_any_known_agent_should_title_its_chat_through_that_agent() {
     f.engine.stop_all_chats(Duration::from_secs(5)).await;
 }
 
+/// Qoder and Antigravity open one when nobody is signed in, and a terminal
+/// does not say whether anybody is.
+#[tokio::test]
+async fn given_a_terminal_agent_that_may_open_a_browser_should_keep_its_opening_words() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new().await;
+    let log = f._tmp.path().join("folders");
+    let script = KNOWN_ACP.replacen("while", &format!("pwd >> \"{}\"\nwhile", log.display()), 1);
+    let mut config = String::from("agents:\n");
+    // The last is Qoder under a name of the person's own.
+    let agents = [
+        ("qoder", "qodercli"),
+        ("antigravity", "agy"),
+        ("mine", "qodercli"),
+    ];
+    for (agent, program) in agents {
+        let folder = f._tmp.path().join(agent);
+        std::fs::create_dir(&folder).unwrap();
+        let program = folder.join(program);
+        std::fs::write(&program, &script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        config += &format!(
+            "  {agent}:\n    name: {agent}\n    command: {}\n    driver: acp\n",
+            program.display()
+        );
+    }
+    std::fs::write(Path::new(&f.root).join(".pu/config.yaml"), config).unwrap();
+    let mut ids = Vec::new();
+    for (agent, _) in agents {
+        let spawn = json!({"agent": agent, "mode": "terminal", "prompt": "Fix the login"});
+        ids.push(f.spawn(spawn).await);
+    }
+
+    let mut reads = super::terminal_names::Reads::default();
+    f.engine.name_terminals(&f.root, &mut reads).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    for id in &ids {
+        let named = f.named(id);
+        assert_eq!(named, ("Fix the login".into(), Some(Naming::Draft)));
+    }
+    let folders = std::fs::read_to_string(&log).unwrap();
+    assert!(!folders.contains("pu-title-"), "{folders}");
+    f.engine
+        .handle_request(Request::Kill {
+            project_root: f.root.clone(),
+            target: pu_core::protocol::KillTarget::All,
+            exclude: vec![],
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn given_an_agent_in_a_terminal_should_name_it_from_its_prompt_then_title_it() {
     let f = Fixture::new().await;
