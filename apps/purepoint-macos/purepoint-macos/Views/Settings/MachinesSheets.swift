@@ -44,7 +44,7 @@ struct MachinesSheetView: View {
                 title: MeshGrants.Text.named(MeshGrants.Text.recoveryTitle, name),
                 message: MeshGrants.Text.named(MeshGrants.Text.recoveryMessage, name),
                 confirm: MeshGrants.Text.recoveryConfirm, isDestructive: true,
-                admins: appState.meshRoster.adminChoices(appState.meshRoster.admins, removing: member)
+                admins: appState.meshRoster.adminChoices(removing: member)
             ) { await appState.meshRemoveAdmin(member, recoveryKey: $0, others: $1) }
         case .becomeAdmin(let settle):
             let makers = appState.meshRoster.foundingNames
@@ -53,7 +53,7 @@ struct MachinesSheetView: View {
                 message: Words.text(
                     settle ? Words.settleText : Words.adminText, admins: makers.isEmpty ? "an admin machine" : makers),
                 confirm: settle ? Words.settleConfirm : Words.adminConfirm,
-                admins: appState.meshRoster.adminChoices(appState.meshRoster.admins, removing: nil)
+                admins: appState.meshRoster.adminChoices(removing: nil)
             ) { await page.becomeAdmin(recoveryKey: $0, others: $1, settle: settle, appState: appState) }
         case .connectionLog(let machine):
             MachineConnectionLogView(machine: machine) { dismiss() }

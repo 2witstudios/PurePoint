@@ -100,11 +100,12 @@ nonisolated extension MeshRoster {
         return adminRefusal(code: code, message: message, detail: detail, about: name(of: member), newAdmin: member)
     }
 
-    /// Why a machine that joined wasn't made an admin too: an `admin_error`, which names no machines.
-    func joinedWithoutAdmin(name: String, code: String, message: String) -> String {
+    /// Why a machine that joined wasn't made an admin too. The daemon's own words name the machines in
+    /// the way.
+    func joinedWithoutAdmin(name: String, code: String, message: String, detail: MeshErrors.Detail?) -> String {
         let reason = code == "OP_CONFLICT" ? Words.adminOvertaken
             : Self.machineCodes.contains(code) ? message
-            : refusalLine(code: code, message: message, detail: nil, about: name)
+            : refusalLine(code: code, message: message, detail: detail, about: name)
         return Self.joinedWithoutAdmin(name: name, reason: reason)
     }
 
@@ -142,12 +143,21 @@ nonisolated extension MeshRoster {
         let how: String
     }
 
-    /// Those of `admins` the key's use must name: all but this machine and the one it removes.
-    func adminChoices(_ admins: [MeshAdmin], removing removed: String?) -> [AdminChoice] {
-        admins.filter { $0.memberId != thisMember && $0.memberId != removed }.map { admin in
+    /// The admins the key's use must name: all but this machine and the one it removes, with those only
+    /// the other side of a conflict has.
+    func adminChoices(removing removed: String?) -> [AdminChoice] {
+        adminChoices(admins + (conflict?.admins ?? []), removing: removed)
+    }
+
+    private func adminChoices(_ admins: [MeshAdmin], removing removed: String?) -> [AdminChoice] {
+        func shown(_ member: String) -> String {
+            let rival = members.contains { $0.id == member } ? nil : admins.first { $0.memberId == member }?.rivalName
+            return rival ?? named(member)
+        }
+        return admins.filter { $0.memberId != thisMember && $0.memberId != removed }.map { admin in
             AdminChoice(
-                id: admin.memberId, name: named(admin.memberId),
-                how: admin.addedBy.map { Words.text(Words.keepAdded, admin: named($0)) } ?? Words.keepFounding)
+                id: admin.memberId, name: shown(admin.memberId),
+                how: admin.addedBy.map { Words.text(Words.keepAdded, admin: shown($0)) } ?? Words.keepFounding)
         }
     }
 

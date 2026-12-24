@@ -136,6 +136,23 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         let message: String
         /// Settling it takes the recovery key, not just signing again.
         let recovery: Bool
+        /// With `recovery`: the admins only the other side has, which the key's use asks about too.
+        var admins: [MeshAdmin] = []
+
+        private enum CodingKeys: String, CodingKey { case message, recovery, admins }
+
+        init(message: String, recovery: Bool, admins: [MeshAdmin] = []) {
+            self.message = message
+            self.recovery = recovery
+            self.admins = admins
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(
+                message: try c.decode(String.self, forKey: .message), recovery: try c.decode(Bool.self, forKey: .recovery),
+                admins: ((try? c.decode([Lossy<MeshAdmin>].self, forKey: .admins)) ?? []).compactMap(\.value))
+        }
     }
 
     /// Whether this computer is an admin of the mesh: its own roster entry says so (C19).

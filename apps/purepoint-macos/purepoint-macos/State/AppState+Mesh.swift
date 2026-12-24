@@ -340,13 +340,13 @@ extension AppState {
                 code: code, message: message, detail: detail, about: row.via ?? localMachineName))
         }
         struct Reply: Decodable {
-            struct Failure: Decodable { let code: String; let message: String }
+            struct Failure: Decodable { let code: String; let message: String; let detail: Lossy<MeshErrors.Detail>? }
             let admin_error: Failure?
         }
         await meshAdminDone()
         if let failure = (try? JSONDecoder().decode(Reply.self, from: line))?.admin_error {
             return .joined(withoutAdmin: meshRoster.joinedWithoutAdmin(
-                name: row.name, code: failure.code, message: failure.message))
+                name: row.name, code: failure.code, message: failure.message, detail: failure.detail?.value))
         }
         #endif
         return .joined(withoutAdmin: nil)

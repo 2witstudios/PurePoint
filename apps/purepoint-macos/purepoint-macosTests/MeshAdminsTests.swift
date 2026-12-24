@@ -251,6 +251,20 @@ struct MeshAdminsTests {
             == .joined(withoutAdmin: MeshRoster.joinedWithoutAdmin(name: row().name, reason: reason)))
     }
 
+    @Test func givenTheAdminStepsRefusalNamesMachinesShouldNameThem() async throws {
+        let app = try app()
+        _ = record(app, reply: #"""
+            {"type":"mesh_policy_result","admin_error":{"code":"FOUNDING_ADMIN_NEEDED","message":"The daemon's words.",
+              "detail":{"admins":[{"member_id":"m-studio","founding":true}]}}}
+            """#)
+        guard case .joined(let line?) = await app.meshApprove(row(), preset: .manage, target: "*computers", admin: true)
+        else {
+            Issue.record("no line")
+            return
+        }
+        #expect(line.contains("Only studio can."))
+    }
+
     // MARK: - Approving one
 
     @Test func givenAMachineApprovedAsAnAdminShouldAskForItAndOnlyForAMachine() throws {
@@ -317,7 +331,7 @@ struct MeshAdminsTests {
 
     @Test func givenTheRecoveryKeyShouldListWhoStaysAndSendWhatWasChosen() async throws {
         let app = try app(me: "m-den")
-        let choices = app.meshRoster.adminChoices(app.meshRoster.admins, removing: nil)
+        let choices = app.meshRoster.adminChoices(removing: nil)
         #expect(choices == [
             .init(id: "m-attic", name: "attic", how: Words.keepFounding),
             .init(id: "m-studio", name: "studio", how: "Added by attic"),
@@ -329,7 +343,7 @@ struct MeshAdminsTests {
         #expect(await app.meshBecomeAdmin(recoveryKey: "PAPER", others: staying.others) == nil)
         // The one it removes is neither kept nor dropped, and with no other admin neither is sent.
         app.meshRoster = try roster(me: "m-studio")
-        let others = app.meshRoster.adminChoices(app.meshRoster.admins, removing: "m-attic")
+        let others = app.meshRoster.adminChoices(removing: "m-attic")
         #expect(others.isEmpty)
         #expect(await app.meshRemoveAdmin(
             "m-attic", recoveryKey: "PAPER", others: StayingAdmins(admins: others).others) == nil)
@@ -337,6 +351,35 @@ struct MeshAdminsTests {
             ["type": "mesh_recover", "recovery_key": "PAPER", "keep": ["m-studio"], "drop": ["m-attic"]],
             ["type": "mesh_revoke", "member": "m-attic", "recovery_key": "PAPER"],
         ])
+    }
+
+    /// In a conflict the key settles, admins only the other side has are asked about too.
+    @Test func givenAnAdminOnlyTheOtherSideHasShouldNameItAsThatSideDoes() async throws {
+        let app = try app(me: "m-den")
+        _ = record(app, reply: Self.error("CONFIRM_ADMINS", detail: #"""
+            {"admins":[{"member_id":"m-attic","founding":true},{"member_id":"m-loft","founding":true,"rival_name":"loft"},
+             {"member_id":"m-shed","added_by":"m-loft","rival_name":"shed"},
+             {"member_id":"m-studio","added_by":"m-loft","rival_name":"old studio"}]}
+            """#))
+        let refusal = try #require(await app.meshBecomeAdmin(recoveryKey: "PAPER", others: .init()))
+        #expect(refusal.admins == [
+            .init(id: "m-attic", name: "attic", how: Words.keepFounding),
+            .init(id: "m-loft", name: "loft", how: Words.keepFounding),
+            .init(id: "m-shed", name: "shed", how: "Added by loft"),
+            // One this roster has keeps the name the person knows.
+            .init(id: "m-studio", name: "studio", how: "Added by loft"),
+        ])
+
+        // `mesh_status` names them up front, so the dialog can list them at once.
+        var status = try #require(
+            JSONSerialization.jsonObject(with: Self.status(me: "m-den")) as? [String: Any])
+        status["policy_conflict"] = [
+            "message": "Two sides.", "recovery": true,
+            "admins": [["member_id": "m-loft", "founding": true, "rival_name": "loft"], 7],
+        ] as [String: Any]
+        let roster = try #require(MeshRoster.decode(JSONSerialization.data(withJSONObject: status)))
+        #expect(roster.admins.map(\.memberId) == ["m-attic", "m-studio"], "this side's only")
+        #expect(roster.adminChoices(removing: "m-attic").map(\.name) == ["studio", "loft"])
     }
 
     @Test func givenTheAdminsChangedMeanwhileShouldListThemAgainAndMarkTheNewOne() async throws {
