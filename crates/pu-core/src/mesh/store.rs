@@ -503,12 +503,14 @@ impl MeshStore {
         let Some((envelope, mut policy)) = self.signed()? else {
             return Ok(None);
         };
-        Founders::of(&envelope.admins)?.in_force(&mut policy, &envelope.beside);
+        let founders = Founders::of(&envelope.admins)?;
+        founders.in_force(&mut policy, &envelope.beside);
         for entry in self.carried()? {
             if !lists_revocation(&policy.revoked, &entry) {
                 policy.revoked.push(entry);
             }
         }
+        founders.end_revoked(&mut policy);
         self.cache().policy = Some((key, policy.clone()));
         Ok(Some(policy))
     }
@@ -906,9 +908,9 @@ impl MeshStore {
     /// the policy held (A4). It is also noted as a conflict when neither
     /// policy replaces the other. In a mesh without added admins entries
     /// don't prove themselves, so its revocations take effect only when its
-    /// signer is an admin here, and never one naming an admin (that takes
-    /// the recovery key): a rival admin set of this epoch may still list an
-    /// admin that was removed. Notes add up until a signature settles them.
+    /// signer is an admin here, and never one naming a founding admin (that
+    /// takes the recovery key), nor any admin when the admin sets differ: a
+    /// rival set of this epoch may still list one that was removed. Notes add up until a signature settles them.
     ///
     /// Returns the revocations new here, or `None` when it is no conflict and
     /// says nothing new, is already noted, or adds nothing to a full list
@@ -930,7 +932,8 @@ impl MeshStore {
             .is_some_and(|m| m.admin && !in_force.is_revoked(&m.id, &m.cert_serial));
         let mut learned = false;
         if !recovery {
-            let (heard, signer_is_admin) = admins::hear(&own, &signed, envelope, &theirs)?;
+            let (heard, signer_is_admin) =
+                admins::hear(&own, &self.carried()?, &signed, envelope, &theirs)?;
             trusted = signer_is_admin;
             learned = heard.digest()? != own.digest()?;
             if learned {
@@ -964,7 +967,7 @@ impl MeshStore {
         let revoked: Vec<Revoked> = theirs
             .revoked
             .iter()
-            .filter(|entry| trusted && !names_an_admin(&signed, entry))
+            .filter(|entry| trusted && !names_an_admin(&signed, entry, !recovery))
             .filter(|entry| recovery || entry.by.is_none())
             .map(Revoked::unsigned)
             .collect();
@@ -1079,7 +1082,11 @@ impl MeshStore {
         }
         let key = self.key()?;
         let founders = Founders::of(admins)?;
-        let left = founders.settle(&mut policy, key.as_ref())?;
+        let known = self
+            .signed()?
+            .map(|(held, cached)| admins::held(&cached, &held.beside))
+            .unwrap_or_default();
+        let left = founders.settle(&mut policy, &known, key.as_ref())?;
         let mut envelope = policy.sign(key.as_ref(), admins)?;
         match founders.fits(&policy, &envelope.policy, &envelope.signer) {
             Ok(()) => envelope.beside = founders.left_out(&policy, left),
@@ -1224,13 +1231,13 @@ impl MeshStore {
             .envelope()?
             .ok_or_else(|| MeshError::Policy("this machine has no mesh policy".into()))?;
         let before = self.policy()?.map(|p| p.revoked).unwrap_or_default();
-        let (envelope, policy) = admins::take(&root, &mesh_id, &own, envelope)?;
+        let (envelope, policy) = admins::take(&root, &mesh_id, &own, &self.carried()?, envelope)?;
         let new_set = policy.admin_epoch > own.standing()?.rank.admin_epoch;
         let carried: Vec<Revoked> = if new_set {
             before
                 .iter()
                 .filter(|entry| !lists_revocation(&policy.revoked, entry))
-                .filter(|entry| !names_an_admin(&policy, entry))
+                .filter(|entry| !names_an_admin(&policy, entry, false))
                 .map(Revoked::unsigned)
                 .collect()
         } else {
@@ -1490,7 +1497,9 @@ impl MeshStore {
     }
 
     /// `pu mesh revoke` on an admin: the next policy, with the member's
-    /// certificate revoked, applied here. Returns the envelope to distribute
+    /// certificate revoked and its role ended, applied here. The room a
+    /// founding admin's word for others' revocations takes is never freed
+    /// within an epoch (`admins::settle`). Returns the envelope to distribute
     /// and the revocation. `member` is an ID or a name only one member has.
     /// Revoking a founding admin also takes it out of the admin set, which
     /// needs the paper recovery key (`paper_key`); the mesh keeps at least
@@ -1531,6 +1540,10 @@ impl MeshStore {
             }
             admins = self.sign_admins(paper_key, &set)?;
             policy.set_admins(&set);
+        } else {
+            // Its role ends with it, on a word of its own.
+            let key = self.key()?;
+            Founders::of(&admins)?.withdraw(&mut policy, &entry.id, key.as_ref())?;
         }
         let revoked = Revoked::new(
             Some(entry.id.clone()),
@@ -1859,9 +1872,12 @@ pub fn name_holder<'a>(policy: &'a Policy, name: &str, member_id: &str) -> Optio
         .find(|m| m.id != member_id && m.name.eq_ignore_ascii_case(name))
 }
 
-/// Whether `entry` revokes a member of `policy`'s admin set.
-fn names_an_admin(policy: &Policy, entry: &Revoked) -> bool {
-    policy.members.iter().filter(|m| m.admin).any(|admin| {
+/// Whether `entry` revokes one of `policy`'s admins, or of its `founding`
+/// ones alone.
+fn names_an_admin(policy: &Policy, entry: &Revoked, founding: bool) -> bool {
+    let admins = policy.members.iter().filter(|m| m.admin);
+    let mut admins = admins.filter(|m| !founding || policy.is_founding(&m.id));
+    admins.any(|admin| {
         entry.id.as_deref() == Some(admin.id.as_str())
             || entry.cert_serial.as_deref() == Some(admin.cert_serial.as_str())
     })

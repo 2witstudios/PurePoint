@@ -152,7 +152,8 @@ nonisolated final class MeshFleet: @unchecked Sendable {
         let serial = X509(der: F.deviceCert)?.serialHex ?? ""
         return try F.envelope(policy: [
             "mesh_id": F.meshId, "version": version, "admin_epoch": 1, "name": "home",
-            "hub": studio, "hub_addresses": ["hub.example.net:7443"], "revoked": revoked.map { ["id": $0] },
+            "hub": studio, "hub_addresses": ["hub.example.net:7443"],
+            "revoked": revoked.map { ["id": $0, "at": 1, "reason": "lost"] },
             "members": [
                 ["id": studio, "kind": "computer", "name": "studio", "cert_serial": "0a", "admin": true],
                 ["id": laptop, "kind": "computer", "name": "laptop", "cert_serial": "0b"],

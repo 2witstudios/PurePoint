@@ -516,10 +516,11 @@ nonisolated enum MeshCertificates {
 nonisolated struct MeshAdminRules {
     enum Failure: Error { case malformed, unfounded, unvouched, notAnAdmin }
 
-    /// As `pu_core`'s: entries of each kind kept beside a policy, revocations of one added admin in a
-    /// policy and as many beside it, the longest reason and ID of one, and the largest policy an added
-    /// and a founding admin may sign.
-    private static let besideLimit = 512, eachLimit = 128, reasonLimit = 256, idLimit = 64
+    /// As `pu_core`'s: additions, withdrawals and revocations kept beside a policy, revocations of one
+    /// added admin in a policy and as many beside it, the longest reason and ID of one, and the largest
+    /// policy an added and a founding admin may sign.
+    private static let addedBeside = 128, withdrawnBeside = 192, revokedBeside = 512
+    private static let eachLimit = 128, reasonLimit = 256, idLimit = 64
     private static let addedPolicyLimit = 256 * 1024, foundingPolicyLimit = 512 * 1024
     /// How high a founding admin may set the version past a device that is further behind.
     static let foundingReach: Int64 = 1 << 40
@@ -556,9 +557,9 @@ nonisolated struct MeshAdminRules {
         init(_ entry: [String: Any]) throws {
             id = try MeshAdminRules.optionalText(entry["id"])
             serial = try MeshAdminRules.optionalText(entry["cert_serial"])
-            guard let at = MeshJSON.integer(entry["at"] ?? 0) else { throw Failure.malformed }
+            guard let at = entry["at"].flatMap(MeshJSON.integer) else { throw Failure.malformed }
             self.at = at
-            reason = try MeshAdminRules.optionalText(entry["reason"]) ?? ""
+            reason = try MeshAdminRules.text(entry["reason"])
             by = try MeshAdminRules.optionalText(entry["by"])
             via = try MeshAdminRules.optionalText(entry["via"])
             sig = try MeshAdminRules.optionalText(entry["sig"])
@@ -770,7 +771,7 @@ nonisolated struct MeshAdminRules {
             !gone.contains(entry.addition.admin) && !base.withdrawn.contains {
                 $0.addition.hash == entry.addition.hash && ($0.via == nil || ($0.by == entry.by && $0.via == entry.via))
             }
-        }.sorted { Self.before([$0.via, $0.addition.hash, $0.by], [$1.via, $1.addition.hash, $1.by]) }) { $0.via }.prefix(Self.besideLimit)
+        }.sorted { Self.before([$0.via, $0.addition.hash, $0.by], [$1.via, $1.addition.hash, $1.by]) }) { $0.via }.prefix(Self.withdrawnBeside)
         var each: [String: Int] = [:]
         let revoked = Self.byTurns(taken.revoked.filter { entry in
             entry.by != nil && !base.revoked.contains {
@@ -783,15 +784,18 @@ nonisolated struct MeshAdminRules {
             guard let via = entry.via else { return true }
             each[via, default: 0] += 1
             return each[via, default: 0] <= Self.eachLimit
-        }) { $0.via }.prefix(Self.besideLimit)
+        }) { $0.via }.prefix(Self.revokedBeside)
         let roster = Set(((policy["members"] as? [[String: Any]]) ?? []).filter { $0["kind"] as? String == "computer" }
             .compactMap { $0["id"] as? String })
         let ended = taken.ended
+        // Those that count, those the removals here are made by, and those only an added admin's
+        // removal ended: whoever signs that removal again has to know it ended a role.
         let wanted = counting(pool, ended).filter { pool[$0].map { roster.contains($0.admin) } ?? false }
+            .union(pool.filter { ended.revoked.contains($0.value.admin) && !gone.contains($0.value.admin) }.keys)
             .union(withdrawn.compactMap(\.via)).union(revoked.compactMap(\.via))
         let listed = Set(base.added.map(\.hash))
         let added = pool.keys.sorted().filter { wanted.contains($0) && !ended.withdrawn.contains($0) && !listed.contains($0) }
-            .prefix(Self.besideLimit).compactMap { pool[$0]?.entry }
+            .prefix(Self.addedBeside).compactMap { pool[$0]?.entry }
         var beside: [String: Any] = [:]
         if !added.isEmpty { beside["admins_added"] = added }
         if !withdrawn.isEmpty { beside["admins_withdrawn"] = withdrawn.map(\.entry) }
@@ -805,9 +809,9 @@ nonisolated struct MeshAdminRules {
         guard let object = envelope["beside"] else { return all }
         guard let object = object as? [String: Any] else { throw Failure.malformed }
         let beside = try entries(of: object)
-        all.added += beside.added.prefix(Self.besideLimit)
-        all.withdrawn += beside.withdrawn.prefix(Self.besideLimit)
-        all.revoked += beside.revoked.filter { $0.by != nil }.prefix(Self.besideLimit)
+        all.added += beside.added.prefix(Self.addedBeside)
+        all.withdrawn += beside.withdrawn.prefix(Self.withdrawnBeside)
+        all.revoked += beside.revoked.filter { $0.by != nil }.prefix(Self.revokedBeside)
         return all
     }
 
@@ -823,10 +827,10 @@ nonisolated struct MeshAdminRules {
             && ((try? MeshJSON.canonical(policy))?.count).map { $0 <= most } ?? false
     }
 
-    /// Whether `list` revokes the same as `entry`. A signed one is of the machine for good, whatever
-    /// its certificate.
+    /// Whether `list` revokes the same as `entry`. One that names a machine and no certificate is of the
+    /// machine for good, so it covers every other of that machine, signed or not.
     static func lists(_ list: [Removal], _ entry: Removal) -> Bool {
-        list.contains { $0.same(entry) || ($0.by != nil && $0.id != nil && $0.id == entry.id) }
+        list.contains { $0.same(entry) || ($0.id != nil && $0.serial == nil && $0.id == entry.id) }
     }
 
     private func addition(_ entry: [String: Any]) throws -> Addition {

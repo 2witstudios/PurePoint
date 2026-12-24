@@ -14,10 +14,16 @@ private nonisolated enum Fixture {
 
     static func policy(members: [[String: Any]], revoked: [[String: Any]] = [], hubAddresses: [String] = [hub],
                        name: String? = "home") -> Data {
-        var policy: [String: Any] = ["mesh_id": F.meshId, "version": 7, "members": members, "revoked": revoked,
+        var policy: [String: Any] = ["mesh_id": F.meshId, "version": 7, "members": members,
+                                     "revoked": revoked.map(removal),
                                      "hub_addresses": hubAddresses]
         if let name { policy["name"] = name }
         return try! JSONSerialization.data(withJSONObject: ["format": 2, "alg": "ES256", "policy": policy, "sig": "x"])
+    }
+
+    /// `entry` with the time and reason every revocation has.
+    static func removal(_ entry: [String: Any]) -> [String: Any] {
+        entry.merging(["at": 1, "reason": "lost"]) { stated, _ in stated }
     }
 
     static let roster: [[String: Any]] = [
@@ -168,7 +174,7 @@ final class MeshMembershipTests: XCTestCase {
             return entry
         } + [["id": F.device, "kind": "device", "name": "phone", "cert_serial": serial]]
         let policy: [String: Any] = ["mesh_id": meshID, "version": version, "admin_epoch": epoch, "members": roster,
-                                     "revoked": revoked]
+                                     "revoked": revoked.map(Fixture.removal)]
         return try F.envelope(policy: policy, epoch: epoch)
     }
 

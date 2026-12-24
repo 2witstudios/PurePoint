@@ -99,7 +99,7 @@ impl Mesh {
     fn settle(&mut self, by: usize) {
         let key = self.keys[by].clone();
         self.founders
-            .settle(&mut self.policy, key.as_ref())
+            .settle(&mut self.policy, &Entries::default(), key.as_ref())
             .unwrap();
     }
 
@@ -489,9 +489,28 @@ const REFUSED: &[(&str, Change, usize)] = &[
 /// Fields no policy may spell out as nothing: signed so by a founding admin.
 const REFUSED_NULLS: &[&str] = &["admins_added", "admins_withdrawn", "revoked"];
 
-fn with_null(mesh: &Mesh, field: &str) -> Envelope {
+/// What no revocation may leave out: signed so by a founding admin.
+const REFUSED_GAPS: &[&str] = &["at", "reason"];
+
+fn with_null(field: &str) -> (Mesh, Envelope) {
+    let mesh = Mesh::new();
+    let envelope = changed(&mesh, |policy| policy[field] = Value::Null);
+    (mesh, envelope)
+}
+
+fn with_gap(field: &str) -> (Mesh, Envelope) {
+    let mut mesh = Mesh::new();
+    mesh.revoke(4);
+    let envelope = changed(&mesh, |policy| {
+        let entry = policy["revoked"][0].as_object_mut().unwrap();
+        entry.remove(field).unwrap();
+    });
+    (mesh, envelope)
+}
+
+fn changed(mesh: &Mesh, change: impl FnOnce(&mut Value)) -> Envelope {
     let mut envelope = mesh.sign(0);
-    envelope.policy[field] = Value::Null;
+    change(&mut envelope.policy);
     envelope.sig = sign(mesh.keys[0].as_ref(), &envelope.policy).unwrap();
     envelope
 }
@@ -612,7 +631,7 @@ fn given_the_shared_policies_should_judge_each_as_the_fixture_says() {
     let cases = fixture["policies"].as_array().unwrap();
     assert_eq!(
         cases.len(),
-        ACCEPTED.len() + REFUSED.len() + REFUSED_NULLS.len()
+        ACCEPTED.len() + REFUSED.len() + REFUSED_NULLS.len() + REFUSED_GAPS.len()
     );
     for case in cases {
         let what = case["name"].as_str().unwrap();
@@ -911,6 +930,15 @@ const STORIES: &[(&str, Story)] = &[
         let next = m.next(0);
         vec![(first, true), (next, true)]
     }),
+    ("a removal from before the added admins, since gone", |m| {
+        m.revoke(4);
+        let first = m.next(0);
+        m.add(0, 1);
+        m.next(0);
+        m.revoke(1);
+        let removed = m.next(0);
+        vec![(first, true), (removed, true)]
+    }),
     ("no added admin: a policy that drops a removal", |m| {
         let first = m.next(0);
         let without = m.aside(|m| {
@@ -963,7 +991,7 @@ fn told(what: &str, mesh: &Mesh, steps: Vec<(Envelope, bool)>) -> Vec<Value> {
     let first = held.clone();
     tell(&first, true, &held);
     for (n, (envelope, expected)) in steps.enumerate() {
-        let taken = take(root, id, &held, &envelope);
+        let taken = take(root, id, &held, &[], &envelope);
         assert_eq!(taken.is_ok(), expected, "{what}, step {}: {taken:?}", n + 1);
         if let Ok((next, _)) = taken {
             held = next;
@@ -992,7 +1020,7 @@ fn given_one_policy_after_another_should_take_each_as_the_story_says() {
         for step in story["steps"].as_array().unwrap() {
             let next: Envelope = serde_json::from_value(step["envelope"].clone()).unwrap();
             let taken = match &held {
-                Some(held) => take(&root, story["mesh_id"].as_str().unwrap(), held, &next)
+                Some(held) => take(&root, story["mesh_id"].as_str().unwrap(), held, &[], &next)
                     .map(|(taken, _)| taken),
                 None => Ok(next),
             };
@@ -1042,13 +1070,12 @@ fn write_admins_fixture() {
         })
     });
     let nulls = REFUSED_NULLS.iter().map(|field| {
-        let mesh = Mesh::new();
-        entry(
-            &format!("{field} is null"),
-            &mesh,
-            with_null(&mesh, field),
-            None,
-        )
+        let (mesh, envelope) = with_null(field);
+        entry(&format!("{field} is null"), &mesh, envelope, None)
+    });
+    let gaps = REFUSED_GAPS.iter().map(|field| {
+        let (mesh, envelope) = with_gap(field);
+        entry(&format!("a removal with no {field}"), &mesh, envelope, None)
     });
     let accepted = ACCEPTED
         .iter()
@@ -1059,7 +1086,7 @@ fn write_admins_fixture() {
     let fixture = json!({
         "about": "Policies with admins another admin added, stopped or removed. Loaded by pu-core (crates/pu-core/src/mesh/admins_tests.rs) and the iPhone and iPad apps (MeshEnrollmentTests.swift). Each case is its own mesh, with test keys only. `stories` are policies one after another, the first held already: whether each is taken, and the admins and removed machines in force after it. `admins` lists the admins of a policy every machine accepts; null is one every machine refuses. `device` is the device each roster lists.",
         "stories": stories.collect::<Vec<_>>(),
-        "policies": accepted.chain(refused).chain(nulls).collect::<Vec<_>>(),
+        "policies": accepted.chain(refused).chain(nulls).chain(gaps).collect::<Vec<_>>(),
     });
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),

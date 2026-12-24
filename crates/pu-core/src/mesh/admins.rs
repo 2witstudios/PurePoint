@@ -46,8 +46,11 @@ use crate::identity::MachineIdentity;
 /// at it: nothing that ends a role or removes a machine ever is.
 pub const MAX_ADMINS_ADDED: usize = 64;
 
-/// The most entries of each kind kept beside a policy.
-const MAX_BESIDE: usize = 512;
+/// The most entries of each kind kept beside a policy: all of them and the
+/// largest policy fit one message.
+const MAX_ADDED_BESIDE: usize = 128;
+const MAX_WITHDRAWN_BESIDE: usize = 192;
+const MAX_REVOKED_BESIDE: usize = 512;
 
 /// The most revocations of one added admin in a policy, and as many beside
 /// it: what one makes takes none of another's room.
@@ -250,11 +253,13 @@ impl Removals {
     }
 }
 
-/// Whether `list` revokes the same as `entry`, whoever vouches for it. A
-/// signed one is of the machine for good, whatever its certificate.
+/// Whether `list` revokes the same as `entry`, whoever vouches for it. One
+/// that names a machine and no certificate is of the machine for good, so it
+/// covers every other of that machine, signed or not.
 pub fn lists_revocation(list: &[Revoked], entry: &Revoked) -> bool {
     list.iter().any(|listed| {
-        listed.same(entry) || (listed.by.is_some() && listed.id.is_some() && listed.id == entry.id)
+        listed.same(entry)
+            || (listed.id.is_some() && listed.cert_serial.is_none() && listed.id == entry.id)
     })
 }
 
@@ -617,7 +622,7 @@ impl Founders {
             .collect();
         withdrawn.sort_by_key(|(hash, w)| (w.via.clone(), hash.clone(), w.by.clone()));
         let mut withdrawn = by_turns(withdrawn, |(_, w)| w.via.clone());
-        withdrawn.truncate(MAX_BESIDE);
+        withdrawn.truncate(MAX_WITHDRAWN_BESIDE);
         let mut revoked: Vec<&Revoked> = taken
             .revoked
             .iter()
@@ -644,11 +649,16 @@ impl Founders {
             })
         });
         let mut revoked = by_turns(revoked, |r| r.via.clone());
-        revoked.truncate(MAX_BESIDE);
-        // The additions that count, and those the removals here are made by.
+        revoked.truncate(MAX_REVOKED_BESIDE);
+        // The additions that count, those the removals here are made by, and
+        // those only an added admin's removal ended: whoever signs that
+        // removal again has to know it ended a role ([`Self::settle`]).
         let ended = taken.ended();
         let mut wanted = pool.counting(&ended);
         wanted.retain(|hash| on_roster(policy, &pool.0[hash].admin.id));
+        let removed = |id: &String| ended.revoked.contains(id) && !gone.contains(id);
+        let removed = pool.0.iter().filter(|(_, a)| removed(&a.admin.id));
+        wanted.extend(removed.map(|(hash, _)| hash.clone()));
         let makers = withdrawn.iter().filter_map(|(_, entry)| entry.via.clone());
         wanted.extend(makers.chain(revoked.iter().filter_map(|entry| entry.via.clone())));
         let added = pool.0.iter().filter(|(hash, addition)| {
@@ -657,7 +667,10 @@ impl Founders {
                 && !base.admins_added.contains(addition)
         });
         Entries {
-            admins_added: added.map(|(_, a)| a.clone()).take(MAX_BESIDE).collect(),
+            admins_added: added
+                .map(|(_, a)| a.clone())
+                .take(MAX_ADDED_BESIDE)
+                .collect(),
             admins_withdrawn: withdrawn.into_iter().map(|(_, w)| w.clone()).collect(),
             revoked: revoked.into_iter().cloned().collect(),
         }
@@ -681,6 +694,15 @@ impl Founders {
         self.mark(policy);
     }
 
+    /// End the role of every added admin `policy` revokes: a carried
+    /// revocation is in force with no signature of its own.
+    pub(super) fn end_revoked(&self, policy: &mut Policy) {
+        let revoked = &policy.revoked;
+        let gone = |id: &String| revoked.iter().any(|r| r.id.as_ref() == Some(id));
+        policy.admins_added.retain(|a| !gone(&a.admin.id));
+        self.mark(policy);
+    }
+
     /// Mark the founding admins and those `admins_added` names, all of which
     /// count, as the roster's.
     fn mark(&self, policy: &mut Policy) {
@@ -701,10 +723,13 @@ impl Founders {
     /// until it has made [`FOUNDING_VOUCHES`] or [`ADDED_VOUCHES`], so nobody
     /// can take the room it needs for its own. The rest are what to hold
     /// beside the policy instead ([`Self::left_out`]): they stay in force for
-    /// as long as their maker's word does.
+    /// as long as their maker's word does. One that ended the role of an
+    /// admin `policy` or `known`, what this machine held before, names is
+    /// always vouched for.
     pub(super) fn settle(
         &self,
         policy: &mut Policy,
+        known: &Entries,
         key: &dyn MachineIdentity,
     ) -> Result<Entries, MeshError> {
         let entries = Entries::of(policy);
@@ -786,8 +811,9 @@ impl Founders {
         let mut left = Vec::new();
         // One that ended an admin's role always stays, so the role does not
         // come back: there are no more than additions.
+        let everyone = self.pool(entries.additions().chain(known.additions()));
         let ends_a_role = |r: &Revoked| {
-            let mut admins = pool.0.values().map(|addition| &addition.admin.id);
+            let mut admins = everyone.0.values().map(|addition| &addition.admin.id);
             admins.any(|id| r.id.as_ref() == Some(id))
         };
         for mut entry in by_turns(others, |r| r.via.clone()) {
@@ -813,8 +839,9 @@ impl Founders {
             }
         }
         Ok(Entries {
-            // Their makers' roles, which this policy may end.
-            admins_added: entries.admins_added,
+            // Their makers' roles, which this policy may end, and those a
+            // removal here ended.
+            admins_added: everyone.0.into_values().collect(),
             revoked: left,
             ..Entries::default()
         })
@@ -839,9 +866,6 @@ impl Founders {
     /// What to hold beside `policy`, just settled: of what it `left` out, all
     /// whose maker's word still holds.
     pub(super) fn left_out(&self, policy: &Policy, left: Entries) -> Entries {
-        if left.revoked.is_empty() {
-            return Entries::default();
-        }
         let (pool, taken) = self.merge(&held(policy, &left), &Entries::default());
         self.beyond(&pool, &taken, policy)
     }
@@ -1003,14 +1027,14 @@ fn not_an_admin() -> MeshError {
 
 /// The entries in force with a policy and what is held beside it. Beside it,
 /// one without a maker proves nothing.
-fn held(policy: &Policy, beside: &Entries) -> Entries {
+pub(super) fn held(policy: &Policy, beside: &Entries) -> Entries {
     let mut all = Entries::of(policy);
-    let added = beside.admins_added.iter().take(MAX_BESIDE);
+    let added = beside.admins_added.iter().take(MAX_ADDED_BESIDE);
     all.admins_added.extend(added.cloned());
-    let withdrawn = beside.admins_withdrawn.iter().take(MAX_BESIDE);
+    let withdrawn = beside.admins_withdrawn.iter().take(MAX_WITHDRAWN_BESIDE);
     all.admins_withdrawn.extend(withdrawn.cloned());
     let named = beside.revoked.iter().filter(|entry| entry.by.is_some());
-    all.revoked.extend(named.take(MAX_BESIDE).cloned());
+    all.revoked.extend(named.take(MAX_REVOKED_BESIDE).cloned());
     all
 }
 
@@ -1024,11 +1048,13 @@ fn held(policy: &Policy, beside: &Entries) -> Entries {
 /// same, the version rises, by at most that step, and the signer is an admin
 /// with everything known here. Only when the policy itself ends the role of
 /// the held one's signer does the version not matter: an admin being removed
-/// can't keep its removal out by counting up.
+/// can't keep its removal out by counting up. The revocations `carried` here
+/// end their machines' roles too ([`Founders::end_revoked`]).
 pub(super) fn take(
     root: &[u8],
     mesh_id: &str,
     held_envelope: &Envelope,
+    carried: &[Revoked],
     incoming: &Envelope,
 ) -> Result<(Envelope, Policy), MeshError> {
     let refuse = |why: String| Err(MeshError::Policy(why));
@@ -1066,7 +1092,8 @@ pub(super) fn take(
             policy.admin_epoch
         ));
     }
-    let ours = held(&cached, &held_envelope.beside);
+    let mut ours = held(&cached, &held_envelope.beside);
+    ours.revoked.extend(carried.iter().map(Revoked::unsigned));
     let merged = founders.merge(&ours, &theirs);
     let (pool, known) = (&merged.0, merged.1.entries());
     // The policy in which a machine ends its own role is the last it signs.
@@ -1115,16 +1142,18 @@ pub(super) fn take(
 
 /// The `held` envelope with what `incoming`'s entries add to it, its policy
 /// unchanged, and whether `incoming`'s signer is an admin with all of it.
-/// Both verified, and of one founding set.
+/// Both verified, and of one founding set; `carried` as in [`take`].
 pub(super) fn hear(
     held_envelope: &Envelope,
+    carried: &[Revoked],
     cached: &Policy,
     incoming: &Envelope,
     policy: &Policy,
 ) -> Result<(Envelope, bool), MeshError> {
     let founders = Founders::of(&held_envelope.admins)?;
     founders.fits(policy, &incoming.policy, &incoming.signer)?;
-    let ours = held(cached, &held_envelope.beside);
+    let mut ours = held(cached, &held_envelope.beside);
+    ours.revoked.extend(carried.iter().map(Revoked::unsigned));
     // One without a maker is the policy's own: it proves nothing here.
     let mut theirs = held(policy, &incoming.beside);
     theirs.revoked.retain(|entry| entry.by.is_some());

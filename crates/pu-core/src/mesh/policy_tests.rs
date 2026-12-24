@@ -55,7 +55,7 @@ impl Signer {
             admins = set.sign(self.root.recovery().unwrap()).unwrap();
         }
         let held = cached.sign(self.key.as_ref(), &admins).unwrap();
-        crate::mesh::admins::take(self.der(), self.mesh_id(), &held, envelope)
+        crate::mesh::admins::take(self.der(), self.mesh_id(), &held, &[], envelope)
             .map(|(_, policy)| policy)
     }
 
