@@ -134,9 +134,7 @@ async fn given_a_check_still_trying_let_go_should_not_send_what_is_below_either(
         let chat = Chat::new().await;
         chat.say("HOLD").await;
         chat.running().await;
-        let ids = chat
-            .add(json!([hold.clone(), send("push", "once")]))
-            .await;
+        let ids = chat.add(json!([hold.clone(), send("push", "once")])).await;
         chat.touch("release");
         chat.reaches(&ids[0], |t| t.round == 1).await;
         chat.acknowledged().await;

@@ -119,6 +119,34 @@ pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
     }
 }
 
+/// The person edits the trigger at `at`: `change` answers whether it stays in
+/// the list. Let go before it finished its step, it takes the pass with it, as
+/// Stop does: the ones below act after the next finished turn, not now.
+pub(super) fn edit(
+    agent: &mut AgentEntry,
+    at: usize,
+    change: impl FnOnce(&mut StoredTrigger) -> bool,
+) {
+    let unfinished = |stored: &StoredTrigger| {
+        on_turn(stored) && (stored.trigger.holds() || (stored.trigger.is_on() && stored.due))
+    };
+    let stored = &mut agent.triggers[at];
+    let was_unfinished = unfinished(stored);
+    let stays = change(stored);
+    let let_go = was_unfinished && !(stays && unfinished(stored));
+    if !stays {
+        agent.triggers.remove(at);
+    }
+    if let_go {
+        for stored in agent.triggers.iter_mut().skip(at) {
+            // One that holds keeps its own step, for when it is resumed.
+            if on_turn(stored) && !stored.trigger.holds() {
+                stored.due = false;
+            }
+        }
+    }
+}
+
 /// Follow the chat's pull request (C2.5). For each of `specs`, in order: a
 /// trigger on its event that is on is left alone; else one with exactly its
 /// action and repeat is switched on or resumed; else it is added. A trigger
@@ -596,8 +624,7 @@ mod tests {
         turn(&mut agent, "t1");
         turn_failed(&mut agent, "t2", None, 1);
         assert_eq!(next(&agent), None);
-        switch(&mut agent.triggers[0], TriggerSwitch::Off);
-        assert_eq!(next(&agent), Some(Next::Send(vec![1])));
+        assert!(agent.triggers[1].due);
     }
 
     #[test]

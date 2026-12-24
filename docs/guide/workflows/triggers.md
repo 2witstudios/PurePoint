@@ -42,7 +42,7 @@ Use `until-passes` whenever a command can prove the work. The agent can't end th
 
 When a turn finishes, the chat's triggers run from the top of the list, one at a time. The next one waits until the turn started by the one before is over, and a loop holds the ones below it until it ends. So "simplify, then tests, then review" is three triggers in that order.
 
-If a trigger pauses before it has done its work (a check used up its rounds, a turn failed, PurePoint stopped in the middle), the ones below it wait, however many turns you have in between: nothing is pushed because a check gave up. Resume it to try again, or turn it off or remove it to let the rest go. One that you paused or stopped yourself holds nothing, and [pull request events](#pull-request-events) are never held.
+If a trigger pauses before it has done its work (a check used up its rounds, a turn failed, PurePoint stopped in the middle), the ones below it wait, however many turns you have in between: nothing is pushed because a check gave up. Resume it to try again, or turn it off or remove it: the ones below then run after the next finished turn, not at once. One that you paused or stopped yourself holds nothing, and [pull request events](#pull-request-events) are never held.
 
 Your own messages go first, and a trigger never interrupts a turn. Triggers wait while the agent has a question or needs an approval.
 
