@@ -496,3 +496,22 @@ async fn given_gh_signed_out_when_looking_should_wait_for_another_turn() {
     assert_eq!(p.gh.counts().0, 2);
     assert!(p.list("a").await.pull_request.is_some());
 }
+
+async fn stored_watches(root: &str) -> Vec<String> {
+    WatchFile::load(root).await.watches.into_keys().collect()
+}
+
+#[tokio::test]
+async fn given_no_chat_linked_any_more_should_delete_the_stored_watch() {
+    let mut p = Project::new().await;
+    p.turns.end("a", "turn-1");
+    p.round().await;
+    assert_eq!(stored_watches(&p.root).await, ["o/r#7"]);
+    pu_core::manifest::update_manifest(Path::new(&p.root), |mut manifest| {
+        manifest.worktrees.shift_remove("wt-1");
+        manifest
+    })
+    .unwrap();
+    p.round().await;
+    assert!(stored_watches(&p.root).await.is_empty());
+}
