@@ -73,7 +73,7 @@ Async daemon. Depends on pu-core + tokio + nix + tracing + libc + indexmap.
 | `agent_monitor.rs` | Effective status computation |
 | `attach_handler.rs` | APC escape parsing for terminal resize |
 | `git.rs` | Worktree creation, hook installation |
-| `gate.rs` | Gate evaluation with timeouts and retries |
+| `gate.rs` | Runs checks: a command with a time limit that stops its whole process tree, and the commit checks of a Git hook |
 | `daemon_lifecycle.rs` | PID file management, cleanup |
 
 **`engine/` submodules:** `agent_lifecycle.rs`, `definitions/` (CRUD handlers for templates, agents, swarms, triggers), `helpers.rs`, `pty_operations.rs`, `session_repair.rs`, `spawn.rs`, `status.rs`, `subscriptions.rs`, `trigger_executor.rs`, `worktree_ops.rs`

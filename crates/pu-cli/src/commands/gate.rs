@@ -48,7 +48,7 @@ pub async fn run(
                 eprint!("{output}");
             }
             if !passed {
-                return Err(CliError::Other("gate check failed".into()));
+                return Err(CliError::Other("commit check failed".into()));
             }
             if let Request::EvaluateHookGate {
                 input:
@@ -61,7 +61,7 @@ pub async fn run(
                 && git_hook::capture_index(Path::new(index_path), std::io::sink())? != *index_digest
             {
                 return Err(CliError::Other(
-                    "Git index changed during the pre-commit gate".into(),
+                    "Git index changed during the commit checks".into(),
                 ));
             }
             Ok(())

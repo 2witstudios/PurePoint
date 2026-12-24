@@ -5,6 +5,7 @@ mod build_cache;
 mod channel_removal;
 mod chat;
 mod chat_actions;
+mod commit_checks;
 pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
 #[cfg(all(test, windows))]
 mod conpty_tests;
@@ -2004,6 +2005,7 @@ impl Engine {
                 return error;
             }
             self.unshare_agent_settings(root).await;
+            self.migrate_hook_triggers(root).await;
             self.sync_project_skills(root);
         }
         response

@@ -18,6 +18,7 @@ impl Engine {
             remove_schedule_definitions(global_pu_dir).await;
             for root in migrator.registered_projects() {
                 remove_schedule_definitions(Some(paths::pu_dir(Path::new(&root)))).await;
+                migrator.migrate_hook_triggers(&root).await;
                 migrator.refresh_git_hooks(&root).await;
             }
         });

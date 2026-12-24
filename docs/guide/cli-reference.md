@@ -34,7 +34,7 @@
 | [`pu pane`](#workspace-pane-tab) / [`pu tab`](#workspace-pane-tab) | Arrange panes and tabs in your workspace |
 | [`pu browser`](#browser) | Drive the project's tabs in the machine's browser |
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
-| [`pu gate`](#gate) | Evaluate git hook gates |
+| [`pu gate`](#gate) | List, switch and run commit checks |
 | [`pu push`](#push) | List, test and remove the devices this machine sends push notifications to |
 | [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat, and warn about JS lockfiles above the project |
 
@@ -587,13 +587,15 @@ pu trigger assign <agent_id> <trigger_name> [--json]
 
 ## gate
 
-Evaluate git hook gates. Called by git hooks installed in worktrees.
+List a project's [commit checks](workflows/commit-checks.md), turn them on or off on this machine, or run them.
 
 ```sh
-pu gate <event> [--project-root <path>]
+pu gate list [--json]
+pu gate on|off <before-commit|before-push> <command> [--json]
+pu gate pre-commit|pre-push [--project-root <path>]
 ```
 
-Events: `pre-commit`, `pre-push`.
+`pre-commit` and `pre-push` run the checks that are on and exit 1 if one fails. The Git hooks PurePoint installs call them.
 
 ## Working on another machine
 
@@ -608,7 +610,7 @@ pu --machine studio attach ag-xxx
 - Your own daemon carries the request to that machine, and that machine decides whether the mesh policy allows it.
 - It never starts a daemon on the other machine.
 - Project commands need `--project` with the project's path on that machine; your current directory is not used. `spawn` and `swarm run` start a new worktree at the commit that machine's checkout is at. To start `spawn` from another commit, pass `--base` with a full commit ID. `spawn --template` uses that machine's template and needs a `get_template` or `conversation_submit` grant there (Control and Manage include it). Agent commands find the agent by ID on that machine.
-- Commands that work with files on this machine, such as `init`, `gate` and `mesh`, cannot be used with `--machine`.
+- Commands that work with files on this machine, such as `init`, `gate pre-commit` and `mesh`, cannot be used with `--machine`.
 
 See [Reliable machine connections](reliable-machine-connections.md) if a machine keeps going offline.
 

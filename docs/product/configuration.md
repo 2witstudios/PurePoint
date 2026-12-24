@@ -34,7 +34,18 @@ Config domains:
 
 ! [CFG-005] Machine-level launch args in `~/.pu/agent-settings.yaml` let the owner set a personal default (e.g. auto mode) for every project without making it the product default. Precedence: `pu spawn --no-auto` (bare) > project `launchArgs` when set > machine `launchArgs.<agent>` > none. They are read on each config resolution like CFG-002.
 
+! [CFG-006] Commit checks (`commitChecks` in `.pu/config.yaml`) travel with the project, but which are on is kept per machine in `~/.pu/commit-checks.json`, by project, phase and exact command. A command that arrives or changes with a pull is off until a person turns it on, so a repository can't run commands by itself. PurePoint reads the project checkout's file, never a worktree's copy. An invalid check can't be turned on; one that is on and becomes invalid refuses the commit or push.
+
 ## Requirements and Interfaces
+
+- Given old `pre_commit` or `pre_push` trigger files, daemon start should add
+  their commands to `commitChecks`, turned off, keep every other line of
+  `config.yaml` as written, and delete the files. A file that can't be
+  converted stays in place.
+- Given `core.hooksPath` naming the default hooks folder, relative or through
+  symlinks, the commit and push hooks should be installed there and run in
+  linked worktrees. Given any other folder, it is left alone and
+  `commit_checks` reports `custom_hooks_path`.
 
 - Given no project or machine launch args, Claude, Codex, OpenCode and the
   terminal should spawn and resume with their bare command and no extra flags.

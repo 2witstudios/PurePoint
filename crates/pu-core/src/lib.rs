@@ -10,7 +10,9 @@ pub const VERSION: &str = match option_env!("PU_RELEASE_VERSION") {
 
 pub mod agent_def;
 pub mod canon;
+pub mod commit_checks;
 pub mod config;
+pub mod duration;
 pub mod env_path;
 pub mod error;
 pub mod fs_retry;

@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use pu_core::git_hook::GitHookInput;
 use pu_core::protocol::{Batches, Request, Response};
+use pu_core::types::CommitCheckPhase;
 
 use crate::error::CliError;
 
@@ -70,13 +72,33 @@ fn setups(request: &Request) -> u32 {
     }
 }
 
+/// Every commit check may use all its time, and the daemon stops each at its
+/// own limit.
+fn gate_timeout(project_root: &str, push: bool) -> Duration {
+    let phase = if push {
+        CommitCheckPhase::BeforePush
+    } else {
+        CommitCheckPhase::BeforeCommit
+    };
+    pu_core::commit_checks::time_limit(Path::new(project_root), phase) + REQUEST_TIMEOUT
+}
+
 fn timeout_for(request: &Request) -> Duration {
     let setup = pu_core::config::SETUP_TIMEOUT * setups(request);
     setup
         + match request {
             Request::SpawnMachineHome { launch, .. } => timeout_for(launch),
             Request::Input { submit: true, .. } => DELIVERY_TIMEOUT,
-            Request::EvaluateHookGate { .. } => Duration::from_secs(315),
+            Request::EvaluateGate {
+                event,
+                project_root,
+                ..
+            } => gate_timeout(project_root, event == "pre-push"),
+            Request::EvaluateHookGate {
+                project_root,
+                input,
+                ..
+            } => gate_timeout(project_root, matches!(input, GitHookInput::PrePush { .. })),
             // Plan mode prefixes its own instructions, so even a blank prompt is
             // delivered (the engine only rejects a literally empty one).
             Request::Spawn {
@@ -331,6 +353,35 @@ mod tests {
             timeout_for(&spawn("review", false, false)),
             pu_core::config::SETUP_TIMEOUT + DELIVERY_TIMEOUT
         );
+    }
+
+    #[test]
+    fn given_commit_checks_should_wait_for_all_of_the_phases_time_limits() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join(".pu")).unwrap();
+        std::fs::write(
+            pu_core::paths::config_path(tmp.path()),
+            "commitChecks:\n  beforeCommit: [a]\n  beforePush: [b, { run: c, timeout: 20m }]\n",
+        )
+        .unwrap();
+        let project_root = tmp.path().to_string_lossy().into_owned();
+        let push = Request::EvaluateHookGate {
+            project_root: project_root.clone(),
+            worktree_path: project_root.clone(),
+            git_dir: String::new(),
+            input: GitHookInput::PrePush {
+                remote_name: None,
+                updates: String::new(),
+            },
+        };
+        let commit = Request::EvaluateGate {
+            event: "pre-commit".into(),
+            worktree_path: project_root.clone(),
+            project_root,
+        };
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60) + REQUEST_TIMEOUT;
+        assert_eq!(timeout_for(&push), minutes(25));
+        assert_eq!(timeout_for(&commit), minutes(5));
     }
 
     #[tokio::test(flavor = "current_thread")]

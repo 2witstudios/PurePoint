@@ -6,7 +6,9 @@ use std::process::Output;
 use std::time::Duration;
 
 use pu_core::canon::CanonicalPath;
+use pu_core::commit_checks;
 use pu_core::protocol::{Request, Response};
+use pu_core::types::CommitCheckPhase::{self, BeforeCommit, BeforePush};
 use pu_engine::test_isolation;
 use pu_engine::{engine::Engine, ipc_server::IpcServer};
 use tempfile::TempDir;
@@ -105,12 +107,24 @@ impl Fixture {
         std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn gate(&self, event: &str, command: &str) {
-        let dir = pu_core::paths::triggers_dir(&self.root);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("{event}.yaml")), format!(
-            "name: {event}\non: {event}\nsequence:\n  - gate:\n      run: |\n        {command}\n"
-        )).unwrap();
+    /// Make `command` the phase's only check, turned on.
+    fn check(&self, phase: CommitCheckPhase, command: &str) {
+        self.config(phase, &serde_json::to_string(command).unwrap());
+        let switches = self.root.join("commit-checks.json");
+        commit_checks::set(&self.root, &switches, phase, command, true).unwrap();
+    }
+
+    /// Make `entry` the project's only check, as it is in `config.yaml`.
+    fn config(&self, phase: CommitCheckPhase, entry: &str) {
+        let list = match phase {
+            BeforeCommit => "beforeCommit",
+            BeforePush => "beforePush",
+        };
+        std::fs::write(
+            pu_core::paths::config_path(&self.root),
+            format!("commitChecks:\n  {list}: [{entry}]\n"),
+        )
+        .unwrap();
     }
 }
 
@@ -135,7 +149,7 @@ async fn given_commit_all_should_check_the_index_git_selected_in_fresh_and_legac
     let fixture = Fixture::new().await;
     for (fresh, content) in [(false, "legacy"), (true, "fresh")] {
         fixture.hook("pre-commit", fresh);
-        fixture.gate("pre_commit", &format!(
+        fixture.check(BeforeCommit, &format!(
             "test \"$PU_GIT_HOOK\" = pre-commit && test \"$(git show :tracked)\" = '{content}' && git write-tree"
         ));
         // A commit with a conventional index would see the previous content.
@@ -153,8 +167,8 @@ async fn given_commit_all_should_check_the_index_git_selected_in_fresh_and_legac
 async fn given_staged_state_changes_during_gate_should_refuse_the_invocation() {
     let fixture = Fixture::new().await;
     fixture.hook("pre-commit", true);
-    fixture.gate(
-        "pre_commit",
+    fixture.check(
+        BeforeCommit,
         "touch checking; while [ ! -f release ]; do sleep 0.02; done",
     );
     std::fs::write(fixture.root.join("tracked"), "staged\n").unwrap();
@@ -191,7 +205,7 @@ async fn given_push_should_check_git_ref_updates_per_invocation_and_refuse_wrong
     let head = fixture.git_ok(&["rev-parse", "HEAD"]).await;
     let head = head.trim();
     let zero = "0".repeat(head.len());
-    fixture.gate("pre_push", &format!(
+    fixture.check(BeforePush, &format!(
         "test \"$PU_GIT_HOOK\" = pre-push && test \"$PU_GIT_REMOTE_NAME\" = origin && test \"$(cat \"$PU_GIT_PUSH_UPDATES_FILE\")\" = 'HEAD {head} refs/heads/exact {zero}'"
     ));
     fixture
@@ -201,10 +215,10 @@ async fn given_push_should_check_git_ref_updates_per_invocation_and_refuse_wrong
         .git(&["push", "-q", "origin", "HEAD:refs/heads/wrong"])
         .await;
     assert!(!failed.status.success());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("gate check failed"));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("commit check failed"));
 
     fixture.hook("pre-push", false);
-    fixture.gate("pre_push", &format!(
+    fixture.check(BeforePush, &format!(
         "test -z \"$PU_GIT_REMOTE_NAME\" && test \"$(cat \"$PU_GIT_PUSH_UPDATES_FILE\")\" = 'HEAD {head} refs/heads/legacy {zero}'"
     ));
     fixture
@@ -232,7 +246,7 @@ async fn given_remote_branch_deletion_should_check_its_git_tuple_and_skip_local_
     let head = fixture.git_ok(&["rev-parse", "HEAD"]).await;
     let head = head.trim();
     let zero = "0".repeat(head.len());
-    fixture.gate("pre_push", &format!(
+    fixture.check(BeforePush, &format!(
         "test \"$(cat \"$PU_GIT_PUSH_UPDATES_FILE\")\" = '(delete) {zero} refs/heads/remove-remotely {head}' && touch pre-push-ran"
     ));
     pu_engine::git::delete_local_branch(&fixture.root, "remove-locally")
@@ -271,7 +285,7 @@ async fn given_overlapping_pushes_should_keep_separate_hook_inputs() {
             .await;
     }
     fixture.hook("pre-push", true);
-    fixture.gate("pre_push",
+    fixture.check(BeforePush,
         r#"if [ "$PU_GIT_REMOTE_NAME" = one ]; then touch first-push; while [ ! -f release ]; do sleep 0.02; done; fi; test "$(cut -d' ' -f3 "$PU_GIT_PUSH_UPDATES_FILE")" = "refs/heads/$PU_GIT_REMOTE_NAME""#,
     );
     let mut first = fixture.git_command();
@@ -297,7 +311,7 @@ async fn given_overlapping_pushes_should_keep_separate_hook_inputs() {
 async fn given_a_hook_for_an_unrelated_repository_should_refuse_the_project_gate() {
     let fixture = Fixture::new().await;
     fixture.hook("pre-commit", true);
-    fixture.gate("pre_commit", "touch mismatched");
+    fixture.check(BeforeCommit, "touch mismatched");
     let unrelated = fixture.root.join("unrelated");
     std::fs::create_dir(&unrelated).unwrap();
     fixture.git_ok(&["init", "-q", "unrelated"]).await;
@@ -323,8 +337,7 @@ async fn given_a_hook_for_an_unrelated_repository_should_refuse_the_project_gate
 #[tokio::test]
 async fn given_manual_gate_should_preserve_phase_and_exit_status_without_hook_context() {
     let fixture = Fixture::new().await;
-    fixture.gate("pre_commit", "test -z \"$PU_GIT_HOOK\"");
-    fixture.gate("pre_push", "exit 9");
+    fixture.check(BeforeCommit, "test -z \"$PU_GIT_HOOK\"");
     let run = |phase: &str| {
         let mut command = Command::from(test_isolation::program(
             env!("CARGO_BIN_EXE_pu"),
@@ -340,7 +353,59 @@ async fn given_manual_gate_should_preserve_phase_and_exit_status_without_hook_co
         command
     };
     assert!(run("pre-commit").output().await.unwrap().status.success());
+    fixture.check(BeforePush, "exit 9");
     let denied = run("pre-push").output().await.unwrap();
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("exited 9"));
+}
+
+#[tokio::test]
+async fn given_a_check_nobody_turned_on_should_let_the_commit_through_without_running_it() {
+    let fixture = Fixture::new().await;
+    fixture.hook("pre-commit", true);
+    fixture.check(BeforeCommit, "touch ran; exit 1");
+    // Editing the command turns it off again.
+    fixture.config(BeforeCommit, "\"touch ran; exit 2\"");
+    fixture
+        .git_ok(&["commit", "--allow-empty", "-qm", "allowed"])
+        .await;
+    assert!(!fixture.root.join("ran").exists());
+}
+
+#[tokio::test]
+async fn given_an_invalid_check_that_is_on_should_refuse_the_commit_and_say_how_to_fix_it() {
+    let fixture = Fixture::new().await;
+    fixture.hook("pre-commit", true);
+    fixture.check(BeforeCommit, "true");
+    fixture.config(BeforeCommit, "{ run: 'true', timeout: soon }");
+    let refused = fixture
+        .git(&["commit", "--allow-empty", "-qm", "refused"])
+        .await;
+    assert!(!refused.status.success());
+    let message = String::from_utf8_lossy(&refused.stderr);
+    for part in [
+        "commit check `true` can't run",
+        "timeout: `soon`",
+        ".pu/config.yaml",
+        "pu gate off before-commit 'true'",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn given_a_check_past_its_time_limit_should_refuse_the_commit_with_the_output_so_far() {
+    let fixture = Fixture::new().await;
+    fixture.hook("pre-commit", true);
+    fixture.check(BeforeCommit, "echo started; sleep 30");
+    fixture.config(
+        BeforeCommit,
+        "{ run: 'echo started; sleep 30', timeout: 1s }",
+    );
+    let refused = fixture
+        .git(&["commit", "--allow-empty", "-qm", "refused"])
+        .await;
+    assert!(!refused.status.success());
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(message.contains("timed out after 1s\nstarted"), "{message}");
 }
