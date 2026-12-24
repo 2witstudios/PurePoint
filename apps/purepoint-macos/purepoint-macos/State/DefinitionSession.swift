@@ -105,7 +105,7 @@ enum LibraryItem: Equatable {
 /// reload of the library, until its item is deleted.
 @Observable
 @MainActor
-final class LibraryDraft: Identifiable {
+final class DefinitionSession: Identifiable {
     /// How the draft reaches its item. Every one throws the daemon's reason when it refuses.
     struct Store {
         /// The item as the daemon holds it now; nil when it is gone.

@@ -974,7 +974,7 @@ final class ProjectState: Identifiable {
     }
 
     func handlePaletteResult(
-        _ result: CommandPaletteResult, selection: SidebarSelection?, parentWorktreeId: String?, hub: AgentsHubState
+        _ result: CommandPaletteResult, selection: SidebarSelection?, parentWorktreeId: String?, definitions: DefinitionsState
     ) {
         switch result {
         case .spawnBuiltIn(let variant, let prompt):
@@ -982,7 +982,7 @@ final class ProjectState: Identifiable {
                 agent: variant.id, prompt: prompt ?? "", isWorktree: variant.createsWorktree,
                 selection: selection)
         case .spawnAgentDef(let def, let prompt):
-            hub.launch(def, typed: prompt, root: projectRoot, failed: { [weak self] in self?.appState?.showError($0) }) {
+            definitions.launch(def, typed: prompt, root: projectRoot, failed: { [weak self] in self?.appState?.showError($0) }) {
                 [weak self] in
                 self?.createAgent(agent: $0.agent, prompt: $0.prompt, selection: selection, command: $0.command)
             }
@@ -996,7 +996,7 @@ final class ProjectState: Identifiable {
                 }
             } else {
                 Task {
-                    do { try await hub.runSwarm(projectRoot: root, name: def.name) } catch {
+                    do { try await definitions.runSwarm(projectRoot: root, name: def.name) } catch {
                         appState?.showError("Could not run \(def.name): \(error.localizedDescription)")
                     }
                 }

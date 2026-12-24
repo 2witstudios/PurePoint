@@ -5,7 +5,7 @@ import Observation
 /// page lists and the palettes offer. Each list loads and fails on its own.
 @Observable
 @MainActor
-final class AgentsHubState {
+final class DefinitionsState {
     enum List: CaseIterable, Hashable { case prompts, agents, swarms }
 
     var prompts: [SavedPrompt] = []
@@ -140,11 +140,11 @@ final class AgentsHubState {
         return try await listSwarms(root: root).first { $0.id == def.id }
     }
 
-    /// Templates as listed from one root, without touching the hub's own list.
+    /// Templates as listed from one root, without touching the lists here.
     /// Nil when the daemon can't be reached.
     func listTemplates(root: String) async -> [SavedPrompt]? { try? await listPrompts(root: root) }
 
-    /// One template with its body, as resolved from `root`, without touching the hub's own list.
+    /// One template with its body, as resolved from `root`, without touching the lists here.
     func template(root: String, name: String) async -> SavedPrompt? {
         guard
             case .templateDetail(

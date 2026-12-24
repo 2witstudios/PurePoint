@@ -6,7 +6,7 @@ import Observation
 @Observable
 @MainActor
 final class LibraryState {
-    let hub: AgentsHubState
+    let definitions: DefinitionsState
     let triggers: TriggerSettingsState
     let skills: SkillsState
 
@@ -18,12 +18,12 @@ final class LibraryState {
     var revealing: LibraryKind?
 
     /// Items opened, by ID: the one shown, and the ones with unsaved edits.
-    private(set) var drafts: [LibraryItemID: LibraryDraft] = [:]
+    private(set) var drafts: [LibraryItemID: DefinitionSession] = [:]
     /// The section whose first item is selected once it has loaded.
     @ObservationIgnored private var selecting: LibraryKind?
 
-    init(hub: AgentsHubState, triggers: TriggerSettingsState, skills: SkillsState) {
-        (self.hub, self.triggers, self.skills) = (hub, triggers, skills)
+    init(definitions: DefinitionsState, triggers: TriggerSettingsState, skills: SkillsState) {
+        (self.definitions, self.triggers, self.skills) = (definitions, triggers, skills)
     }
 
     // MARK: - Loading
@@ -39,9 +39,9 @@ final class LibraryState {
     func load(_ kind: LibraryKind, projectRoots: [String]) async {
         switch kind {
         case .skills: await skills.load(projectRoots: projectRoots)
-        case .prompts: await hub.loadTemplates(projectRoots: projectRoots)
-        case .agents: await hub.loadAgentDefs(projectRoots: projectRoots)
-        case .swarms: await hub.loadSwarmDefs(projectRoots: projectRoots)
+        case .prompts: await definitions.loadTemplates(projectRoots: projectRoots)
+        case .agents: await definitions.loadAgentDefs(projectRoots: projectRoots)
+        case .swarms: await definitions.loadSwarmDefs(projectRoots: projectRoots)
         case .presets: await triggers.load(projectRoots: projectRoots)
         }
         await reconcile(kind)
@@ -103,7 +103,7 @@ final class LibraryState {
             return
         }
         guard drafts[id] == nil, let item = item(id) else { return }
-        drafts[id] = LibraryDraft(item, store: store(for: item))
+        drafts[id] = DefinitionSession(item, store: store(for: item))
     }
 
     private func exists(_ id: LibraryItemID) -> Bool {
@@ -122,9 +122,9 @@ final class LibraryState {
     func item(_ id: LibraryItemID) -> LibraryItem? {
         switch id {
         case .skill, .skillFile: nil
-        case .prompt(let id): hub.prompts.first { $0.id == id }.map(LibraryItem.prompt)
-        case .agent(let id): hub.agents.first { $0.id == id }.map(LibraryItem.agent)
-        case .swarm(let id): hub.swarms.first { $0.id == id }.map(LibraryItem.swarm)
+        case .prompt(let id): definitions.prompts.first { $0.id == id }.map(LibraryItem.prompt)
+        case .agent(let id): definitions.agents.first { $0.id == id }.map(LibraryItem.agent)
+        case .swarm(let id): definitions.swarms.first { $0.id == id }.map(LibraryItem.swarm)
         case .preset(let id): triggers.presets.first { $0.id == id }.map(LibraryItem.preset)
         }
     }
@@ -160,21 +160,23 @@ final class LibraryState {
         return drafts[id]?.isDirty == true
     }
 
-    private func store(for item: LibraryItem) -> LibraryDraft.Store {
+    private func store(for item: LibraryItem) -> DefinitionSession.Store {
         let hostIdentity = skills.host.identity
-        let (hub, triggers) = (hub, triggers)
+        let (definitions, triggers) = (definitions, triggers)
         switch item {
         case .prompt(let prompt):
             return .init(
-                read: { try await hub.stored(prompt).map(LibraryItem.prompt) }, write: write, hostIdentity: hostIdentity
+                read: { try await definitions.stored(prompt).map(LibraryItem.prompt) }, write: write,
+                hostIdentity: hostIdentity
             )
         case .agent(let def):
             return .init(
-                read: { try await hub.stored(def).map(LibraryItem.agent) }, write: write,
-                prompt: { await hub.template(root: def.root ?? "", name: $0) }, hostIdentity: hostIdentity)
+                read: { try await definitions.stored(def).map(LibraryItem.agent) }, write: write,
+                prompt: { await definitions.template(root: def.root ?? "", name: $0) }, hostIdentity: hostIdentity)
         case .swarm(let def):
             return .init(
-                read: { try await hub.stored(def).map(LibraryItem.swarm) }, write: write, hostIdentity: hostIdentity)
+                read: { try await definitions.stored(def).map(LibraryItem.swarm) }, write: write,
+                hostIdentity: hostIdentity)
         case .preset(let saved):
             return .init(
                 read: { try await triggers.stored(saved).map(LibraryItem.preset) }, write: write,
@@ -184,9 +186,9 @@ final class LibraryState {
 
     private func write(_ item: LibraryItem) async throws {
         switch item {
-        case .prompt(let prompt): try await hub.save(prompt)
-        case .agent(let def): try await hub.save(def)
-        case .swarm(let def): try await hub.save(def)
+        case .prompt(let prompt): try await definitions.save(prompt)
+        case .agent(let def): try await definitions.save(def)
+        case .swarm(let def): try await definitions.save(def)
         case .preset(let saved): try await triggers.save(saved.preset, root: saved.root)
         }
     }
@@ -208,9 +210,9 @@ final class LibraryState {
                 skills.skills.map { ($0.name, $0.projectRoot) }.filter {
                     $0.projectRoot == (reach.isGlobal ? nil : reach.root)
                 }
-            case .prompts: hub.prompts.map { ($0.name, $0.projectRoot) }
-            case .agents: hub.agents.map { ($0.name, $0.projectRoot) }
-            case .swarms: hub.swarms.map { ($0.name, $0.projectRoot) }
+            case .prompts: definitions.prompts.map { ($0.name, $0.projectRoot) }
+            case .agents: definitions.agents.map { ($0.name, $0.projectRoot) }
+            case .swarms: definitions.swarms.map { ($0.name, $0.projectRoot) }
             case .presets: triggers.presets.map { ($0.preset.name, $0.projectName == nil ? nil : $0.root) }
             }
         return Self.isTaken(name, among: items, reach: reach)
@@ -230,9 +232,9 @@ final class LibraryState {
     private func places(_ kind: LibraryKind, root: String) async throws -> [Place] {
         switch kind {
         case .skills: []
-        case .prompts: try await hub.listPrompts(root: root).map { ($0.name, $0.projectRoot) }
-        case .agents: try await hub.listAgents(root: root).map { ($0.name, $0.projectRoot) }
-        case .swarms: try await hub.listSwarms(root: root).map { ($0.name, $0.projectRoot) }
+        case .prompts: try await definitions.listPrompts(root: root).map { ($0.name, $0.projectRoot) }
+        case .agents: try await definitions.listAgents(root: root).map { ($0.name, $0.projectRoot) }
+        case .swarms: try await definitions.listSwarms(root: root).map { ($0.name, $0.projectRoot) }
         case .presets:
             try await triggers.list(root).map { ($0.preset.name, $0.projectName == nil ? nil : $0.root) }
         }
@@ -300,9 +302,9 @@ final class LibraryState {
         }
         guard let item = item(id) else { return }
         switch item {
-        case .prompt(let prompt): try await hub.delete(prompt)
-        case .agent(let def): try await hub.delete(def)
-        case .swarm(let def): try await hub.delete(def)
+        case .prompt(let prompt): try await definitions.delete(prompt)
+        case .agent(let def): try await definitions.delete(def)
+        case .swarm(let def): try await definitions.delete(def)
         case .preset(let saved): try await triggers.delete(saved)
         }
         // Dropped with its item, even when the list can't be read again.
@@ -315,12 +317,12 @@ final class LibraryState {
 
     /// The saved prompts an agent can run: its project's and every project's, a project's own first.
     func prompts(for def: AgentDefinition) -> [SavedPrompt] {
-        reachable(hub.prompts, from: def.projectRoot, \.projectRoot, \.name)
+        reachable(definitions.prompts, from: def.projectRoot, \.projectRoot, \.name)
     }
 
     /// The agents a swarm can start, by name.
     func agents(for def: SwarmDefinition) -> [String] {
-        reachable(hub.agents, from: def.projectRoot, \.projectRoot, \.name).map(\.name)
+        reachable(definitions.agents, from: def.projectRoot, \.projectRoot, \.name).map(\.name)
     }
 
     /// As the daemon finds a name: in the project first, then among those of every project.
@@ -338,9 +340,9 @@ final class LibraryState {
     func isLoaded(_ kind: LibraryKind) -> Bool {
         switch kind {
         case .skills: skills.hasLoaded
-        case .prompts: hub.loaded.contains(.prompts)
-        case .agents: hub.loaded.contains(.agents)
-        case .swarms: hub.loaded.contains(.swarms)
+        case .prompts: definitions.loaded.contains(.prompts)
+        case .agents: definitions.loaded.contains(.agents)
+        case .swarms: definitions.loaded.contains(.swarms)
         case .presets: triggers.hasLoaded
         }
     }
@@ -358,31 +360,33 @@ final class LibraryState {
             section.groups = !skills.hasLoaded ? [] : skills.groups.map(skillGroup)
             return section
         case .prompts:
-            section.error = hub.errors[.prompts]
+            section.error = definitions.errors[.prompts]
             section.groups = [
                 .init(
                     id: kind.id,
-                    rows: hub.prompts.map {
+                    rows: definitions.prompts.map {
                         .init(
                             id: .prompt($0.id), title: $0.name, description: $0.description,
                             note: $0.projectName ?? "Global")
                     })
             ]
         case .agents:
-            section.error = hub.errors[.agents]
+            section.error = definitions.errors[.agents]
             section.groups = [
                 .init(
                     id: kind.id,
-                    rows: hub.agents.map {
+                    rows: definitions.agents.map {
                         .init(id: .agent($0.id), title: $0.name, note: $0.projectName ?? "Global")
                     })
             ]
         case .swarms:
-            section.error = hub.errors[.swarms]
+            section.error = definitions.errors[.swarms]
             section.groups = [
                 .init(
                     id: kind.id,
-                    rows: hub.swarms.map { .init(id: .swarm($0.id), title: $0.name, note: $0.projectName ?? "Global") })
+                    rows: definitions.swarms.map {
+                        .init(id: .swarm($0.id), title: $0.name, note: $0.projectName ?? "Global")
+                    })
             ]
         case .presets:
             section.error = triggers.error

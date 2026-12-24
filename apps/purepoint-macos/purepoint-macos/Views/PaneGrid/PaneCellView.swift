@@ -169,7 +169,7 @@ struct PaneCellView: View {
             project.spawnAgentForSurface(
                 agent: variant.id, prompt: prompt ?? "", workspaceId: workspaceId, surfaceId: surfaceId)
         case .spawnAgentDef(let def, let prompt):
-            appState.agentsHubState.launch(
+            appState.definitionsState.launch(
                 def, typed: prompt, root: project.projectRoot, failed: { appState.showError($0) }
             ) {
                 project.spawnAgentForSurface(
@@ -296,16 +296,16 @@ private struct EmptyTabView: View {
         let reg = registry
         let wsId = workspaceId
         let sid = surfaceId
-        let hub = state.agentsHubState
+        let definitions = state.definitionsState
         let rootPath = state.fileRoot(forWorkspace: wsId, registry: reg)
         let host = state.host(forWorkspace: wsId, registry: reg)
         let window = NSApp.keyWindow
         CommandPalettePanel.requestOpen {
-            await hub.loadAll(projectRoots: state.paletteProjectRoots(forWorkspace: wsId))
+            await definitions.loadAll(projectRoots: state.paletteProjectRoots(forWorkspace: wsId))
             let files = await HostIO.value { rootPath.map { FileIndex.list(root: $0, host: host) } ?? [] }
             let items = CommandPaletteItem.buildItems(
                 builtInVariants: AgentVariant.allVariants,
-                agents: hub.agents,
+                agents: definitions.agents,
                 swarms: [],
                 includeFiles: state.projectState(forWorkspace: wsId, registry: reg)?.isMachineHome != true,
                 files: files,

@@ -176,14 +176,14 @@ struct SidebarFooter: View {
         guard pinnedReason == nil, let project = activeProject else { return }
         let sel = selection
         let destination = project.worktreePaletteDestination(selection: sel)
-        let hub = appState.agentsHubState
+        let definitions = appState.definitionsState
         let window = NSApp.keyWindow
         CommandPalettePanel.requestOpen {
-            await hub.loadAll(projectRoots: appState.libraryProjectRoots)
+            await definitions.loadAll(projectRoots: appState.libraryProjectRoots)
             let items = CommandPaletteItem.buildItems(
                 builtInVariants: AgentVariant.variantsWithWorktree,
-                agents: hub.agents,
-                swarms: hub.swarms,
+                agents: definitions.agents,
+                swarms: definitions.swarms,
                 preferredOrder: settingsState.commandPaletteOrder,
                 worktreeSubtitle: destination.subtitle,
                 childWorktreeSubtitle: destination.childSubtitle
@@ -195,7 +195,7 @@ struct SidebarFooter: View {
             ) { result in
                 appState.handlePaletteResult(
                     result, from: project, at: location, selection: sel, parentWorktreeId: destination.parentId,
-                    hub: hub)
+                    definitions: definitions)
             }
         }
     }

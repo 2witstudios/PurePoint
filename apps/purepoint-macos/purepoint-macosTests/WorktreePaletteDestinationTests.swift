@@ -113,7 +113,7 @@ struct WorktreePaletteDestinationTests {
         project.handlePaletteResult(
             .createWorktree(name: "slice", nested: false),
             selection: .worktree("wt-parent", projectId: root), parentWorktreeId: "wt-parent",
-            hub: app.agentsHubState)
+            definitions: app.definitionsState)
 
         await waitUntil { !transport.requests.isEmpty }
         let request = try request(transport)
@@ -130,7 +130,7 @@ struct WorktreePaletteDestinationTests {
         project.handlePaletteResult(
             .createWorktree(name: "slice", nested: true),
             selection: .worktree("wt-parent", projectId: root), parentWorktreeId: "wt-parent",
-            hub: app.agentsHubState)
+            definitions: app.definitionsState)
 
         await waitUntil { !transport.requests.isEmpty }
         let request = try request(transport)

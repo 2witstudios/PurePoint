@@ -4,26 +4,26 @@ import Testing
 
 /// The saved prompts, agents and swarms, and what starting one sends.
 @MainActor
-struct AgentsHubStateTests {
+struct DefinitionsStateTests {
     private let daemon = LibraryDaemon()
 
-    private func hub() -> AgentsHubState { AgentsHubState(client: daemon.client) }
+    private func definitions() -> DefinitionsState { DefinitionsState(client: daemon.client) }
 
     @Test func givenTwoProjectsShouldListEachOnesAndThoseOfEveryProjectOnce() async {
         daemon.prompt("tidy", root: "/a", body: "")
         daemon.prompt("tidy", root: "/b", body: "")
         daemon.prompt("ship", root: nil, body: "")
-        let hub = hub()
-        await hub.loadAll(projectRoots: ["/a", "/b"])
-        #expect(hub.prompts.map(\.id).sorted() == ["/a:tidy", "/b:tidy", "global:ship"])
-        #expect(hub.loaded == Set(AgentsHubState.List.allCases))
-        #expect(hub.errors.isEmpty)
+        let definitions = definitions()
+        await definitions.loadAll(projectRoots: ["/a", "/b"])
+        #expect(definitions.prompts.map(\.id).sorted() == ["/a:tidy", "/b:tidy", "global:ship"])
+        #expect(definitions.loaded == Set(DefinitionsState.List.allCases))
+        #expect(definitions.errors.isEmpty)
     }
 
     /// What `launch` starts, or why it didn't.
-    private func launch(_ def: AgentDefinition, typed: String? = nil) async -> (AgentsHubState.Launch?, String?) {
+    private func launch(_ def: AgentDefinition, typed: String? = nil) async -> (DefinitionsState.Launch?, String?) {
         await withCheckedContinuation { continuation in
-            hub().launch(
+            definitions().launch(
                 def, typed: typed, root: "/a", failed: { continuation.resume(returning: (nil, $0)) },
                 start: { continuation.resume(returning: ($0, nil)) })
         }
@@ -45,7 +45,7 @@ struct AgentsHubStateTests {
 
     @Test func aPromptWithoutAnAgentShouldStartClaude() {
         let prompt = SavedPrompt(name: "p", description: "", agent: "", body: "Go", source: "local", variables: [])
-        #expect(AgentsHubState.launch(prompt) == .init(agent: "claude", prompt: "Go"))
+        #expect(DefinitionsState.launch(prompt) == .init(agent: "claude", prompt: "Go"))
     }
 
     @Test func aSwarmStartedOnlyInPartShouldSayWhatFailed() {

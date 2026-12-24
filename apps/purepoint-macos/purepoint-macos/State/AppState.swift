@@ -166,13 +166,13 @@ final class AppState {
     @ObservationIgnored let worktreeReviews = WorktreeReviewCache()
 
     #if os(macOS)
-    var agentsHubState = AgentsHubState()
+    var definitionsState = DefinitionsState()
     var skillsState = SkillsState()
     var agentConfigState = AgentConfigState()
     var triggerSettingsState = TriggerSettingsState()
     /// What the Agents & skills page shows: its selected item and unsaved edits.
     @ObservationIgnored private(set) lazy var libraryState = LibraryState(
-        hub: agentsHubState, triggers: triggerSettingsState, skills: skillsState)
+        definitions: definitionsState, triggers: triggerSettingsState, skills: skillsState)
     #else
     /// The machine the library screens use when the selection names none (IPAD-012).
     var pickedLibraryMachineId: UUID?
@@ -1036,20 +1036,20 @@ final class AppState {
     /// else that is not a spawn, stays with `checkout`.
     func handlePaletteResult(
         _ result: CommandPaletteResult, from checkout: ProjectState, at location: SpawnLocationChoice?,
-        selection: SidebarSelection?, parentWorktreeId: String?, hub: AgentsHubState
+        selection: SidebarSelection?, parentWorktreeId: String?, definitions: DefinitionsState
     ) {
         guard let location, let chosen = location.selected, result.startsAtLocation else {
-            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, hub: hub)
+            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, definitions: definitions)
             return
         }
         updateProjectSettings(.lastLocation(projectId: location.projectId, location: storedLocation(of: chosen.id)))
         if chosen.checkoutId == checkout.projectId {
-            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, hub: hub)
+            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, definitions: definitions)
         } else if let id = chosen.checkoutId {
-            projectState(forId: id)?.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, hub: hub)
+            projectState(forId: id)?.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, definitions: definitions)
         } else if let group = projectGroups.first(where: { $0.id == location.projectId }) {
             beginOpenAt(group, machineId: chosen.machineId, startsAtOnce: true) { cloned in
-                cloned.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, hub: hub)
+                cloned.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, definitions: definitions)
             }
         }
     }

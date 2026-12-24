@@ -318,7 +318,7 @@ struct LocationPickerTests {
         app.handlePaletteResult(
             .createWorktree(name: "feature", nested: false), from: local, at: choice,
             selection: .worktree("wt-1", projectId: local.projectId), parentWorktreeId: "wt-1",
-            hub: app.agentsHubState)
+            definitions: app.definitionsState)
 
         await waitUntil { !studioTransport.requests.isEmpty }
         #expect(studioTransport.requests == ["create_worktree"])
@@ -340,7 +340,7 @@ struct LocationPickerTests {
         app.handlePaletteResult(
             .createWorktree(name: "child", nested: true), from: local, at: choice,
             selection: .worktree("wt-1", projectId: local.projectId), parentWorktreeId: "wt-1",
-            hub: app.agentsHubState)
+            definitions: app.definitionsState)
 
         await waitUntil { !localTransport.requests.isEmpty }
         #expect(localTransport.requests == ["nested_worktree"])

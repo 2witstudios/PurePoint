@@ -28,7 +28,7 @@ extension AppState {
     /// Identifies the library's daemon, so screens reload when it changes.
     var libraryScopeId: UUID? { libraryMachine?.machine.id }
 
-    var agentsHubState: AgentsHubState { libraryStates.hub }
+    var definitionsState: DefinitionsState { libraryStates.definitions }
     var agentConfigState: AgentConfigState { libraryStates.agentConfig }
     var triggerSettingsState: TriggerSettingsState { libraryStates.triggers }
     /// What the Agents & skills page shows of that machine: each keeps its own item and unsaved edits.
@@ -46,7 +46,7 @@ extension AppState {
 /// One machine's library states, each talking to that machine's daemon.
 @MainActor
 final class LibraryStates {
-    let hub: AgentsHubState
+    let definitions: DefinitionsState
     let agentConfig: AgentConfigState
     let triggers: TriggerSettingsState
     let library: LibraryState
@@ -54,7 +54,7 @@ final class LibraryStates {
     /// `endpoint` nil: no machine is registered, and every request reports no daemon.
     init(endpoint: DaemonEndpoint?) {
         let client = endpoint?.makeClient() ?? DaemonClient(transport: NoMachineTransport())
-        hub = AgentsHubState(client: client)
+        definitions = DefinitionsState(client: client)
         agentConfig = AgentConfigState(ensureDaemon: {}, sendRequest: { try await client.send($0) })
         triggers = TriggerSettingsState(client: client)
         let host: any ProjectHost =
@@ -63,7 +63,7 @@ final class LibraryStates {
             } else {
                 UnavailableProjectHost()
             }
-        library = LibraryState(hub: hub, triggers: triggers, skills: SkillsState(client: client, host: host))
+        library = LibraryState(definitions: definitions, triggers: triggers, skills: SkillsState(client: client, host: host))
     }
 }
 

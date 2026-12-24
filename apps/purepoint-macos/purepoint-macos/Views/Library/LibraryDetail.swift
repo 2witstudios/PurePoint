@@ -160,7 +160,7 @@ struct LibraryDetail: View {
     // MARK: - Prompts, agents, swarms and presets
 
     @ViewBuilder
-    private func itemContent(_ draft: LibraryDraft) -> some View {
+    private func itemContent(_ draft: DefinitionSession) -> some View {
         VStack(spacing: 0) {
             header(draft.saved.name, reach: draft.saved.reachText) { narrow in
                 if draft.isDirty {
@@ -194,12 +194,12 @@ struct LibraryDetail: View {
     }
 
     /// Why its file can't be used. It is fixed in the file, or deleted here.
-    private func invalidReason(_ draft: LibraryDraft) -> String? {
+    private func invalidReason(_ draft: DefinitionSession) -> String? {
         if case .preset(let saved) = draft.saved { saved.preset.error } else { nil }
     }
 
     @ViewBuilder
-    private func fields(_ draft: LibraryDraft) -> some View {
+    private func fields(_ draft: DefinitionSession) -> some View {
         @Bindable var draft = draft
         switch draft.item {
         case .prompt(let prompt):
@@ -239,7 +239,7 @@ struct LibraryDetail: View {
                         prompts: draft.prompts)
                 }
                 .task {
-                    draft.prompts = (await library.hub.listTemplates(root: saved.root) ?? []).map {
+                    draft.prompts = (await library.definitions.listTemplates(root: saved.root) ?? []).map {
                         ConversationSavedPrompt(
                             name: $0.name, description: $0.description, body: $0.body, file: "\($0.name).md",
                             variables: $0.variables)
@@ -250,7 +250,7 @@ struct LibraryDetail: View {
     }
 
     @ViewBuilder
-    private func ownText(_ draft: LibraryDraft) -> some View {
+    private func ownText(_ draft: DefinitionSession) -> some View {
         if let editor = draft.editor {
             text(
                 editor,
@@ -265,7 +265,7 @@ struct LibraryDetail: View {
 
     /// The saved prompt an agent runs, to read here and change where it is.
     @ViewBuilder
-    private func savedPrompt(_ name: String, of def: AgentDefinition, draft: LibraryDraft) -> some View {
+    private func savedPrompt(_ name: String, of def: AgentDefinition, draft: DefinitionSession) -> some View {
         Group {
             if let editor = draft.savedPromptEditor {
                 let target = library.prompts(for: def).first { $0.name == name }
@@ -305,7 +305,7 @@ struct LibraryDetail: View {
     }
 
     /// For an item saved without its text: the text's editor says the same itself.
-    private func conflict(_ draft: LibraryDraft) -> some View {
+    private func conflict(_ draft: DefinitionSession) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow).accessibilityHidden(true)
             Text("\(draft.saved.name) changed on disk since it was opened.").font(.caption).lineLimit(2)
@@ -324,7 +324,7 @@ struct LibraryDetail: View {
 
     // MARK: - Actions
 
-    private func save(_ draft: LibraryDraft) {
+    private func save(_ draft: DefinitionSession) {
         Task {
             await draft.save()
             await reload(draft)
@@ -332,7 +332,7 @@ struct LibraryDetail: View {
     }
 
     /// A save can change what the list shows. Nothing to do while it was refused.
-    private func reload(_ draft: LibraryDraft) async {
+    private func reload(_ draft: DefinitionSession) async {
         if !draft.isDirty { await library.load(draft.id.kind, projectRoots: projectRoots) }
     }
 
@@ -356,19 +356,19 @@ struct LibraryDetail: View {
 
     /// Spawn for a prompt or an agent, Run for a swarm: what is saved is what starts.
     @ViewBuilder
-    private func startButton(_ draft: LibraryDraft) -> some View {
+    private func startButton(_ draft: DefinitionSession) -> some View {
         let project = appState.libraryProject(at: draft.saved.projectRoot)
         let reason = draft.isDirty ? "Save your changes first" : project == nil ? "Open a project first" : nil
         switch draft.saved {
         case .prompt(let prompt):
             startButton("Spawn", reason: reason) {
                 guard let project else { return }
-                start(AgentsHubState.launch(prompt), in: project)
+                start(DefinitionsState.launch(prompt), in: project)
             }
         case .agent(let def):
             startButton("Spawn", reason: reason) {
                 guard let project else { return }
-                library.hub.launch(def, typed: nil, root: project.projectRoot, failed: { failure = $0 }) {
+                library.definitions.launch(def, typed: nil, root: project.projectRoot, failed: { failure = $0 }) {
                     start($0, in: project)
                 }
             }
@@ -390,16 +390,16 @@ struct LibraryDetail: View {
     }
 
     /// Its chat opens in the workspace area, which closes the page.
-    private func start(_ launch: AgentsHubState.Launch, in project: ProjectState) {
+    private func start(_ launch: DefinitionsState.Launch, in project: ProjectState) {
         project.createAgent(agent: launch.agent, prompt: launch.prompt, selection: nil, command: launch.command)
     }
 
-    private func run(_ def: SwarmDefinition, in project: ProjectState, draft: LibraryDraft) {
+    private func run(_ def: SwarmDefinition, in project: ProjectState, draft: DefinitionSession) {
         isRunning = true
         Task {
             defer { isRunning = false }
             do {
-                let started = try await library.hub.runSwarm(projectRoot: project.projectRoot, name: def.name)
+                let started = try await library.definitions.runSwarm(projectRoot: project.projectRoot, name: def.name)
                 draft.notice = "Started \(started.joined(separator: ", "))"
             } catch {
                 draft.error = "Could not run \(def.name): \(error.localizedDescription)"

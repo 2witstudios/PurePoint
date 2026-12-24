@@ -22,7 +22,7 @@ let package = Package(name: "PaletteNamingChecks", platforms: [.macOS(.v15)], ta
 ], swiftLanguageModes: [.v5])
 ''')
     for name in [
-        "Models/CommandPaletteItem.swift", "Models/AgentVariant.swift", "Models/AgentsHubModels.swift",
+        "Models/CommandPaletteItem.swift", "Models/AgentVariant.swift", "Models/Definitions.swift",
         "Models/EditorTab.swift", "State/SettingsState.swift", "State/CommandPaletteOpenCoordinator.swift",
         "Utilities/WorktreeNameNormalizer.swift", "Views/CommandPalette/CommandPalettePanel.swift",
         "Views/CommandPalette/CommandPaletteRowView.swift"

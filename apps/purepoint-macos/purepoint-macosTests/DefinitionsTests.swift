@@ -2,7 +2,7 @@ import Testing
 import Foundation
 @testable import PurePoint
 
-struct AgentsHubModelsTests {
+struct DefinitionsTests {
 
     // MARK: - SavedPrompt
 

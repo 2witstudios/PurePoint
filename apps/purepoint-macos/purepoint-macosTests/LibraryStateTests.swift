@@ -9,8 +9,10 @@ struct LibraryStateTests {
     private let roots = ["/p/app"]
 
     private func library() -> LibraryState {
-        let (hub, triggers) = (AgentsHubState(client: daemon.client), TriggerSettingsState(client: daemon.client))
-        return LibraryState(hub: hub, triggers: triggers, skills: SkillsState(client: daemon.client))
+        let (definitions, triggers) = (
+            DefinitionsState(client: daemon.client), TriggerSettingsState(client: daemon.client)
+        )
+        return LibraryState(definitions: definitions, triggers: triggers, skills: SkillsState(client: daemon.client))
     }
 
     private func until(_ what: Comment, _ done: () -> Bool) async throws {
@@ -19,7 +21,7 @@ struct LibraryStateTests {
     }
 
     /// Selects an item and waits for its text, which the editor reads off the main thread.
-    private func open(_ id: LibraryItemID, in library: LibraryState) async throws -> LibraryDraft {
+    private func open(_ id: LibraryItemID, in library: LibraryState) async throws -> DefinitionSession {
         library.select(id)
         let draft = try #require(library.drafts[id])
         if let editor = draft.editor { try await until("its text opens") { editor.currentFile != nil } }

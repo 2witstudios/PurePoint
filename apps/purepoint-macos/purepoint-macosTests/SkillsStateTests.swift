@@ -194,7 +194,7 @@ struct SkillsStateTests {
         let state = SkillsState(client: daemon.client)
         await state.load(projectRoots: [])
         let library = LibraryState(
-            hub: AgentsHubState(client: daemon.client), triggers: TriggerSettingsState(client: daemon.client),
+            definitions: DefinitionsState(client: daemon.client), triggers: TriggerSettingsState(client: daemon.client),
             skills: state)
         let aidd = try #require(state.skills.first { $0.name == "aidd" })
         let review = try #require(state.skills.first { $0.name == "review" })
