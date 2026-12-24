@@ -203,7 +203,7 @@
     {
       "code": "ADMIN_LIMIT",
       "title": "The mesh can't take another admin now",
-      "message": "64 were made since the recovery key was last used. Remove one that is no longer needed from the mesh, or use the recovery key.",
+      "message": "Machines were made admins 64 times since the recovery key was last used. To make room, remove one of them from the mesh; ending its admin role isn't enough. Using the recovery key also starts the count again.",
       "offline": false,
       "retry": "none",
       "action": null
@@ -878,11 +878,11 @@
       "detail": null,
       "expect": {
         "title": "The mesh can't take another admin now",
-        "message": "64 were made since the recovery key was last used. Remove one that is no longer needed from the mesh, or use the recovery key.",
+        "message": "Machines were made admins 64 times since the recovery key was last used. To make room, remove one of them from the mesh; ending its admin role isn't enough. Using the recovery key also starts the count again.",
         "action": null,
         "offline": false,
         "retry": "none",
-        "line": "The mesh can't take another admin now. 64 were made since the recovery key was last used. Remove one that is no longer needed from the mesh, or use the recovery key."
+        "line": "The mesh can't take another admin now. Machines were made admins 64 times since the recovery key was last used. To make room, remove one of them from the mesh; ending its admin role isn't enough. Using the recovery key also starts the count again."
       }
     },
     {

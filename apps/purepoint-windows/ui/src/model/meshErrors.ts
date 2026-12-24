@@ -258,7 +258,7 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     code: 'ADMIN_LIMIT',
     title: "The mesh can't take another admin now",
     message:
-      '64 were made since the recovery key was last used. Remove one that is no longer needed from the mesh, or use the recovery key.',
+      "Machines were made admins 64 times since the recovery key was last used. To make room, remove one of them from the mesh; ending its admin role isn't enough. Using the recovery key also starts the count again.",
     offline: false,
     retry: 'none',
     action: null,
