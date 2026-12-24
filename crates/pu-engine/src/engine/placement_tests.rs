@@ -804,10 +804,16 @@ async fn given_fetch_base_a_new_worktree_should_start_at_the_remote_tip_not_the_
         .handle_request(create(&root, "plain", false, false))
         .await;
 
-    let Response::CreateWorktreeResult { worktree_id: fresh } = fetched else {
+    let Response::CreateWorktreeResult {
+        worktree_id: fresh, ..
+    } = fetched
+    else {
         panic!("{fetched:?}")
     };
-    let Response::CreateWorktreeResult { worktree_id: plain } = plain else {
+    let Response::CreateWorktreeResult {
+        worktree_id: plain, ..
+    } = plain
+    else {
         panic!("{plain:?}")
     };
     assert_eq!(worktree_head(&root, &fresh), tip);
@@ -875,7 +881,7 @@ async fn given_allow_local_base_should_use_the_local_tip_without_fetching_even_w
         let response = engine
             .handle_request(create(&root, name, fetch, true))
             .await;
-        let Response::CreateWorktreeResult { worktree_id } = response else {
+        let Response::CreateWorktreeResult { worktree_id, .. } = response else {
             panic!("{response:?}")
         };
         assert_eq!(worktree_head(&root, &worktree_id), local);
@@ -910,6 +916,7 @@ async fn given_a_nested_worktree_the_fetch_flags_are_ignored() {
         .await;
     let Response::CreateWorktreeResult {
         worktree_id: parent,
+        ..
     } = parent
     else {
         panic!("{parent:?}")
@@ -1001,6 +1008,7 @@ async fn given_a_nested_spawn_the_fetch_flags_are_ignored_and_never_fail_it() {
         .await;
     let Response::CreateWorktreeResult {
         worktree_id: parent,
+        ..
     } = parent
     else {
         panic!("{parent:?}")
@@ -1036,7 +1044,7 @@ async fn given_allow_local_base_with_a_reachable_newer_remote_should_use_the_sho
     let created = engine
         .handle_request(create(&root, "use-local", false, true))
         .await;
-    let Response::CreateWorktreeResult { worktree_id } = created else {
+    let Response::CreateWorktreeResult { worktree_id, .. } = created else {
         panic!("{created:?}")
     };
     assert_eq!(worktree_head(&root, &worktree_id), shown);
@@ -1056,7 +1064,7 @@ async fn given_allow_local_base_with_a_reachable_newer_remote_should_use_the_sho
     let both = engine
         .handle_request(create(&root, "use-local-both", true, true))
         .await;
-    let Response::CreateWorktreeResult { worktree_id } = both else {
+    let Response::CreateWorktreeResult { worktree_id, .. } = both else {
         panic!("{both:?}")
     };
     assert_eq!(worktree_head(&root, &worktree_id), shown);
@@ -1147,7 +1155,7 @@ async fn given_fetch_base_the_new_branch_should_not_track_the_base() {
     let created = engine
         .handle_request(create(&root, "fresh", true, false))
         .await;
-    let Response::CreateWorktreeResult { worktree_id } = created else {
+    let Response::CreateWorktreeResult { worktree_id, .. } = created else {
         panic!("{created:?}")
     };
     let spawned = engine
@@ -1328,7 +1336,7 @@ async fn given_two_concurrent_fetch_first_creates_both_should_start_at_the_remot
         .collect();
     for run in runs {
         let response = run.await.unwrap();
-        let Response::CreateWorktreeResult { worktree_id } = response else {
+        let Response::CreateWorktreeResult { worktree_id, .. } = response else {
             panic!("{response:?}")
         };
         assert_eq!(worktree_head(&root, &worktree_id), tip);
@@ -1353,7 +1361,7 @@ async fn given_another_git_holding_the_ref_lock_a_fetch_first_create_should_retr
         .await;
 
     release.await.unwrap();
-    let Response::CreateWorktreeResult { worktree_id } = response else {
+    let Response::CreateWorktreeResult { worktree_id, .. } = response else {
         panic!("{response:?}")
     };
     assert_eq!(worktree_head(&root, &worktree_id), tip);

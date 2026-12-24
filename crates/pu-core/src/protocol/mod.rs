@@ -1824,6 +1824,10 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
         missing_env: Vec<String>,
+        /// The project's env files a new worktree did not get.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+        env_files_not_copied: Vec<String>,
     },
     StatusReport {
         worktrees: Vec<WorktreeEntry>,
@@ -2025,6 +2029,10 @@ pub enum Response {
     AgentTriggers(AgentTriggers),
     CreateWorktreeResult {
         worktree_id: String,
+        /// The project's env files a new worktree did not get.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+        env_files_not_copied: Vec<String>,
     },
     DeleteWorktreeResult {
         worktree_id: String,

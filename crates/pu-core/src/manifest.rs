@@ -149,34 +149,9 @@ fn persist_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), PuEr
     Ok(())
 }
 
-/// Returns the stamp of the file renamed into place, taken before the rename
-/// so no later writer's file can be mistaken for it.
+/// Returns the stamp of the file renamed into place.
 fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<Option<snapshot::Stamp>> {
-    use std::io::Write;
-
-    // Atomic write: write to a temp file unique to this writer, fsync, then
-    // rename. A shared temp path would let two writers interleave into it.
-    static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
-    let write = || -> std::io::Result<Option<snapshot::Stamp>> {
-        let file = std::fs::File::create(&tmp_path)?;
-        let mut writer = std::io::BufWriter::new(file);
-        writer.write_all(content)?;
-        let file = writer
-            .into_inner()
-            .map_err(std::io::IntoInnerError::into_error)?;
-        file.sync_all()?;
-        let stamp = snapshot::Stamp::of(&file);
-        drop(file);
-        crate::fs_retry::rename(&tmp_path, path)?;
-        Ok(stamp)
-    };
-    // The temp name is unique per write, so a failed write must clean up after
-    // itself or every failure leaves another file in .pu/.
-    write().inspect_err(|_| {
-        let _ = crate::fs_retry::remove_file(&tmp_path);
-    })
+    crate::private_fs::write_file_with(path, content, snapshot::Stamp::of)
 }
 
 /// Drop what only a status report carries.
@@ -261,21 +236,8 @@ pub(crate) fn rewrite_agents(
     Ok(())
 }
 
-fn lock_manifest(project_root: &Path) -> Result<std::fs::File, PuError> {
-    // Lock the manifest during update. The lock file is never deleted: unlinking
-    // it while another writer waits on it would let a third writer lock a fresh
-    // file, and two writers would then both "hold" the lock.
-    use fs4::FileExt;
-    let lock_path = paths::manifest_lock_path(project_root);
-    let lock_file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)?;
-    // Fully qualified: std's inherent `File::lock` would otherwise shadow the trait.
-    FileExt::lock(&lock_file).map_err(|_| PuError::ManifestLocked)?;
-
-    Ok(lock_file)
+fn lock_manifest(project_root: &Path) -> std::io::Result<std::fs::File> {
+    crate::private_fs::lock_file(&paths::manifest_lock_path(project_root))
 }
 
 #[cfg(test)]
@@ -343,6 +305,36 @@ mod tests {
         assert!(path.exists());
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(content.contains("projectRoot")); // camelCase key
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_links_at_the_lock_and_temporary_names_should_save_and_leave_their_targets() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(crate::paths::pu_dir(&root)).unwrap();
+        write_manifest(&root, &Manifest::new("before".into())).unwrap();
+        let target = tmp.path().join("target");
+        std::fs::write(&target, "kept").unwrap();
+        let lock = crate::paths::manifest_lock_path(&root);
+        std::os::unix::fs::symlink(&target, &lock).unwrap();
+        // The names temporary files had: a process ID and a count.
+        let current = crate::paths::manifest_path(&root);
+        for count in 0..1000 {
+            let old = current.with_extension(format!("json.tmp.{}.{count}", std::process::id()));
+            std::os::unix::fs::symlink(&target, old).unwrap();
+        }
+
+        update_manifest(&root, |mut manifest| {
+            manifest.project_root = "after".into();
+            manifest
+        })
+        .unwrap();
+
+        assert_eq!(read_manifest(&root).unwrap().project_root, "after");
+        assert!(current.symlink_metadata().unwrap().is_file());
+        assert!(lock.symlink_metadata().unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
     }
 
     #[test]

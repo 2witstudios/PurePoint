@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use pu_core::canon::CanonicalPath;
 use pu_core::error::PuError;
 use pu_core::paths;
 use pu_core::trigger_migration::{self, Migration};
@@ -31,7 +32,7 @@ impl Engine {
     /// `global_pu_dir`, which agents in any project may be using.
     pub async fn migrate_all_triggers(&self, global_pu_dir: Option<&Path>) {
         for root in self.agent_storage_roots() {
-            if let Err(error) = self.migrate_triggers(&root, false).await {
+            if let Err(error) = self.migrate_triggers(&root).await {
                 tracing::warn!(root, %error, "could not convert triggers");
             }
         }
@@ -45,22 +46,59 @@ impl Engine {
         }
     }
 
-    /// `added` says the project is only now being added to this computer.
-    pub(super) async fn migrate_triggers(
-        &self,
-        project_root: &str,
-        added: bool,
-    ) -> Result<(), PuError> {
+    pub(super) async fn migrate_triggers(&self, project_root: &str) -> Result<(), PuError> {
         let root = std::path::PathBuf::from(project_root);
         migrate(project_root, move || {
-            let migration = trigger_migration::migrate_project(&root, added)?;
-            if added {
-                super::pr_watch::discard_watches(&root)?;
-            }
+            trigger_migration::migrate_project(&root, false)
+        })
+        .await
+    }
+
+    /// Nothing a project brings along acts by itself on a computer it is only
+    /// now being added to: no trigger, terminal, running chat, waiting message
+    /// or watched pull request. For before anything of it is loaded; after an
+    /// error the project may not be added.
+    pub(super) async fn make_inert(&self, project_root: &str) -> Result<(), PuError> {
+        let root = std::path::PathBuf::from(project_root);
+        migrate(project_root, move || {
+            refuse_folders_elsewhere(&root)?;
+            let migration = trigger_migration::migrate_project(&root, true)?;
+            Self::make_chats_inert(&root)?;
+            super::pr_watch::discard_watches(&root)?;
             Ok(migration)
         })
         .await
     }
+}
+
+/// Adding a project, and running agents in it, writes to its own folders only:
+/// through a link it would change another project.
+fn refuse_folders_elsewhere(root: &Path) -> Result<(), PuError> {
+    let project = root.canonical()?;
+    let pu = paths::pu_dir(&project);
+    let written = [
+        Engine::chats_dir(&project),
+        paths::triggers_dir(&project),
+        pu.join("agent-context"),
+        Engine::finished_output_dir(&project),
+    ];
+    for folder in std::iter::once(pu).chain(written) {
+        let in_place = match folder.canonical() {
+            Ok(real) => real == folder,
+            // A link to a folder that isn't there (yet) is an entry too.
+            Err(_) => matches!(
+                folder.symlink_metadata(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            ),
+        };
+        if !in_place {
+            return Err(PuError::InvalidArgument(format!(
+                "{} must be a folder, not a link; replace it, then add the project again",
+                folder.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 async fn migrate(

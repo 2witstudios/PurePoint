@@ -72,7 +72,9 @@ impl Engine {
         // CLI; agents it does not own must be retired or have their orphaned
         // process stopped either way. Awaited, so this very response already
         // reflects it: a `send` right after must not see a stale Running entry.
-        let should_reconcile = {
+        // A project this computer doesn't have may name any process as its own.
+        let ours = self.is_machine_home(project_root) || self.is_registered(project_root).await;
+        let should_reconcile = ours && {
             let mut reaped = self.reaped_projects.lock().unwrap();
             reaped.insert(project_root.to_string())
         }; // MutexGuard dropped here — before any .await

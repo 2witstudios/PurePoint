@@ -157,7 +157,7 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
             Response::InitResult { created: true }
         ));
         keep_worktrees_in(&root, &home.join("worktrees").join(name));
-        let Response::CreateWorktreeResult { worktree_id } = send(
+        let Response::CreateWorktreeResult { worktree_id, .. } = send(
             &socket,
             &Request::CreateWorktree {
                 project_root,
@@ -392,6 +392,7 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
     };
     let Response::CreateWorktreeResult {
         worktree_id: parent_id,
+        ..
     } = send(&socket, &create("integration")).await
     else {
         panic!("integration worktree was not created");
@@ -449,7 +450,7 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
             request: Box::new(create(name)),
         };
         let response = send(&socket, &request).await;
-        let Response::CreateWorktreeResult { worktree_id } = response else {
+        let Response::CreateWorktreeResult { worktree_id, .. } = response else {
             panic!("child was not created: {response:?}");
         };
         let checkout = pu_core::worktree_layout::new_worktree_path(&root, &worktree_id).unwrap();

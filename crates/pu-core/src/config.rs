@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use crate::error::PuError;
-use crate::paths;
 use crate::types::{AgentConfig, Config, LaunchArgs};
+use crate::{paths, private_fs};
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -335,25 +335,11 @@ fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, P
     }
 }
 
-/// Temp file, fsync, rename: a plain truncating write can leave a torn file
-/// that fails every later load.
-pub(crate) fn write_atomically(path: &Path, content: &str) -> Result<(), PuError> {
-    let tmp_path = path.with_extension("yaml.tmp");
-    let mut tmp = std::fs::File::create(&tmp_path)?;
-    std::io::Write::write_all(&mut tmp, content.as_bytes())?;
-    tmp.sync_all()?;
-    crate::fs_retry::rename(&tmp_path, path)?;
-    Ok(())
-}
-
 /// Held across a read-modify-write of a project's settings, so overlapping
 /// updates (the daemon serves each request on its own blocking thread) can't
-/// lose or interleave writes. The lock file is left in place: unlinking it on
-/// release would let a waiter and a new caller lock different inodes.
-pub(crate) fn lock_config(project_root: &Path) -> Result<std::fs::File, PuError> {
-    let lock = std::fs::File::create(paths::config_path(project_root).with_extension("yaml.lock"))?;
-    fs4::FileExt::lock(&lock)?;
-    Ok(lock)
+/// lose or interleave writes.
+pub(crate) fn lock_config(project_root: &Path) -> std::io::Result<std::fs::File> {
+    private_fs::lock_file(&paths::config_path(project_root).with_extension("yaml.lock"))
 }
 
 /// Move the agents of a `config.yaml` that isn't shared yet into this
@@ -377,8 +363,9 @@ pub fn move_agents_to_local_config(project_root: &Path) -> Result<bool, PuError>
         return Ok(false);
     }
     // The copy first: stopped in between, both files say the same.
-    write_atomically(&local, &serde_yaml_ng::to_string(&agents)?)?;
-    let rest = without_agents(&content).and_then(|rest| write_atomically(&shared, &rest));
+    private_fs::write_file(&local, serde_yaml_ng::to_string(&agents)?.as_bytes())?;
+    let rest = without_agents(&content)
+        .and_then(|rest| Ok(private_fs::write_file(&shared, rest.as_bytes())?));
     if rest.is_err() {
         // As it was, so the next opening tries again.
         let _ = std::fs::remove_file(&local);
@@ -427,7 +414,8 @@ pub fn missing_env(
     let files: Vec<String> = config
         .env_files
         .iter()
-        .filter_map(|file| std::fs::read_to_string(project_root.join(file)).ok())
+        .filter_map(|file| private_fs::open_regular(&project_root.join(file)).ok())
+        .filter_map(|file| std::io::read_to_string(file).ok())
         .collect();
     let in_files = |name: &str| {
         files.iter().flat_map(|file| file.lines()).any(|line| {
@@ -539,7 +527,7 @@ pub fn update_agent_config(
         }
         agent.launch_args = update.launch_args;
     }
-    write_atomically(&path, &serde_yaml_ng::to_string(&local)?)?;
+    private_fs::write_file(&path, serde_yaml_ng::to_string(&local)?.as_bytes())?;
     drop(lock);
 
     // Return fully merged config (with code defaults filled in)
@@ -1313,6 +1301,46 @@ agents:
         let missing = missing_env(&config, project.path(), |name| name == "IN_LOGIN");
 
         assert_eq!(missing, ["EMPTY", "ABSENT"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_links_at_the_lock_and_temporary_names_should_save_and_leave_their_targets() {
+        let _home = TestHome::new();
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("project");
+        let pu = paths::pu_dir(&root);
+        std::fs::create_dir_all(&pu).unwrap();
+        let target = tmp.path().join("target");
+        std::fs::write(&target, "kept").unwrap();
+        let link = |name: &str| std::os::unix::fs::symlink(&target, pu.join(name)).unwrap();
+        for name in [
+            "config.yaml.lock",
+            "config.yaml.tmp",
+            "config.local.yaml.tmp",
+        ] {
+            link(name);
+        }
+        let shared = "envFiles: []\nagents:\n  mine:\n    name: mine\n    command: mine\n";
+        std::fs::write(paths::config_path(&root), shared).unwrap();
+
+        assert!(move_agents_to_local_config(&root).unwrap());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
+        let local = std::fs::read_to_string(paths::local_config_path(&root)).unwrap();
+        assert!(local.contains("command: mine"), "{local}");
+        let shared = std::fs::read_to_string(paths::config_path(&root)).unwrap();
+        assert!(!shared.contains("mine"), "{shared}");
+
+        std::fs::remove_file(pu.join("config.yaml.lock")).unwrap();
+        link("config.yaml.lock");
+        let update = AgentConfigUpdate {
+            command: Some("other".into()),
+            launch_args: None,
+            remove: false,
+        };
+        let saved = update_agent_config(&root, "mine", update).unwrap();
+        assert_eq!(saved.agents["mine"].command, "other");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
     }
 
     #[test]

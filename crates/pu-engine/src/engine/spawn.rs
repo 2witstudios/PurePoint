@@ -405,6 +405,7 @@ impl Engine {
             agent_id,
             status: AgentStatus::Running,
             missing_env: Vec::new(),
+            env_files_not_copied: Vec::new(),
         }
     }
 
@@ -458,6 +459,7 @@ impl Engine {
             agent_id,
             status: AgentStatus::Running,
             missing_env: Vec::new(),
+            env_files_not_copied: Vec::new(),
         }
     }
 
@@ -953,6 +955,7 @@ impl Engine {
         };
 
         // Determine working directory
+        let mut env_files_not_copied = Vec::new();
         let (cwd, worktree_id) = if root || worktree.is_some() {
             // Spawn in project root or existing worktree
             let wt_id = worktree.clone();
@@ -1000,7 +1003,7 @@ impl Engine {
                 };
             }
 
-            self.furnish_worktree(root_path, &wt_path, &cfg).await;
+            env_files_not_copied = self.furnish_worktree(root_path, &wt_path, &cfg).await;
             if let Err(error) = self.set_up_worktree(&wt_path, &cfg).await {
                 let removed = self
                     .rollback_worktree(root_path, Some(&wt_id), Some(&branch))
@@ -1057,8 +1060,14 @@ impl Engine {
                     launched_by,
                 })
                 .await;
-            if let Response::SpawnResult { missing_env: m, .. } = &mut response {
-                *m = missing_env;
+            if let Response::SpawnResult {
+                missing_env: missing,
+                env_files_not_copied: not_copied,
+                ..
+            } = &mut response
+            {
+                *missing = missing_env;
+                *not_copied = env_files_not_copied;
             }
             return response;
         }
@@ -1477,6 +1486,7 @@ impl Engine {
             agent_id,
             status: AgentStatus::Running,
             missing_env,
+            env_files_not_copied,
         }
     }
 

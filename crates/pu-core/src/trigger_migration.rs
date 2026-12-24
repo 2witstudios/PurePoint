@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 
 use crate::error::PuError;
 use crate::types::{
-    AgentEntry, AgentMode, MessageDraft, StoredTrigger, Trigger, TriggerAction, TriggerDraft,
-    TriggerEvent, TriggerMessage, TriggerOutcome, TriggerRepeat, TriggerResult, TriggerSpec,
+    AgentEntry, AgentMode, AgentStatus, MessageDraft, StoredTrigger, Trigger, TriggerAction,
+    TriggerDraft, TriggerEvent, TriggerMessage, TriggerOutcome, TriggerRepeat, TriggerResult,
+    TriggerSpec,
 };
 use crate::{manifest, paths, trigger_preset};
 
@@ -24,8 +25,8 @@ pub struct Migration {
     pub left: Vec<(String, String)>,
 }
 
-/// Convert a project's agents, then its own files. One that is only now being
-/// `added` to this computer has its triggers switched off as well: whoever
+/// Convert a project's agents, then its own files. The agents of one that is
+/// only now being `added` to this computer are made inert as well: whoever
 /// wrote its manifest may not run commands or start agents here. An error
 /// means its agents are as they were.
 pub fn migrate_project(project_root: &Path, added: bool) -> Result<Migration, PuError> {
@@ -33,7 +34,7 @@ pub fn migrate_project(project_root: &Path, added: bool) -> Result<Migration, Pu
     manifest::rewrite_agents(
         project_root,
         |agent| convert_agent(project_root, agent, &mut left),
-        added.then_some(switch_off),
+        added.then_some(make_inert),
     )?;
     let dir = paths::triggers_dir(project_root);
     let mut migration = migrate_files(&dir).unwrap_or_else(|error| Migration {
@@ -42,6 +43,27 @@ pub fn migrate_project(project_root: &Path, added: bool) -> Result<Migration, Pu
     });
     migration.left.append(&mut left);
     Ok(migration)
+}
+
+/// Leave `agent` nothing that acts before a person does. False when that
+/// changes nothing.
+fn make_inert(agent: &mut AgentEntry) -> bool {
+    let mut changed = switch_off(agent);
+    if agent.mode.is_chat() {
+        return changed;
+    }
+    // A suspended terminal is resumed when its project opens, and what is said
+    // to be the process of a running one is stopped first.
+    if agent.status.is_alive() || agent.suspended || agent.pid.is_some() {
+        agent.status = AgentStatus::Broken;
+        agent.completed_at.get_or_insert_with(chrono::Utc::now);
+        agent.suspended = false;
+        agent.suspended_at = None;
+        agent.pid = None;
+        changed = true;
+    }
+    // Its program would be asked for a name.
+    agent.naming.take().is_some() || changed
 }
 
 /// Convert an agent, and switch its triggers off. False when that changes
@@ -684,5 +706,37 @@ variables: { WHAT: "src" }
             assert!(migrate_project(project.root(), true).is_err(), "{manifest}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), manifest);
         }
+    }
+
+    /// Opening a project stops the recorded process of a terminal, resumes it
+    /// and asks its program for a name.
+    #[test]
+    fn given_an_added_project_should_leave_its_terminals_ended() {
+        let naming = json!({"mode": "terminal", "naming": "pending", "prompt": "fix the login"});
+        for state in [
+            json!({"status": "running", "pid": 4242, "sessionId": "s1"}),
+            json!({"status": "running", "suspended": true, "suspendedAt": "2026-01-01T00:00:00Z"}),
+            json!({"status": "broken", "suspended": true, "pid": 4242}),
+        ] {
+            let mut old = naming.clone();
+            old.as_object_mut()
+                .unwrap()
+                .extend(state.as_object().unwrap().clone());
+            let project = Project::new(old);
+            let before = project.agent();
+            migrate_project(project.root(), false).unwrap();
+            assert_eq!(json!(project.agent()), json!(before), "a restart keeps it");
+
+            migrate_project(project.root(), true).unwrap();
+            let agent = project.agent();
+            assert_eq!(agent.status, AgentStatus::Broken, "{state}");
+            assert!(!agent.suspended && agent.pid.is_none(), "{state}");
+            assert!(agent.completed_at.is_some() && agent.naming.is_none());
+            assert_eq!(agent.prompt.as_deref(), Some("fix the login"));
+        }
+        let chat = Project::new(json!({"naming": "pending"}));
+        let before = chat.agent();
+        migrate_project(chat.root(), true).unwrap();
+        assert_eq!(json!(chat.agent()), json!(before), "a chat waits by itself");
     }
 }

@@ -206,7 +206,7 @@ pub fn save_template_with_command(
     })
     .map_err(std::io::Error::other)?;
     let content = format!("---\n{fm}---\n{body}");
-    std::fs::write(dir.join(format!("{name}.md")), content)
+    crate::private_fs::write_file(&dir.join(format!("{name}.md")), content.as_bytes())
 }
 
 /// Delete a template file. Returns true if the file existed.
@@ -410,6 +410,23 @@ mod tests {
         assert!(content.contains("description: Code review"));
         assert!(content.contains("agent: claude"));
         assert!(content.contains("---\nReview the code.\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_link_named_like_a_template_should_save_and_leave_its_target() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join("target");
+        std::fs::write(&target, "kept").unwrap();
+        let dir = tmp.path().join("defs");
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("mine.md")).unwrap();
+
+        save_template(&dir, "mine", "", "claude", "Body.").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
+        let saved = std::fs::read_to_string(dir.join("mine.md")).unwrap();
+        assert!(saved.contains("mine"), "{saved}");
     }
 
     #[test]

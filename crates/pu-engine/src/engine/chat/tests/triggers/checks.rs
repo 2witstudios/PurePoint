@@ -125,7 +125,7 @@ async fn given_a_deleted_worktree_should_end_its_chats_checks() {
     }
     let create = json!({"type": "create_worktree", "project_root": chat.pr(), "name": "w"});
     let created = chat.request(serde_json::from_value(create).unwrap()).await;
-    let Response::CreateWorktreeResult { worktree_id } = created else {
+    let Response::CreateWorktreeResult { worktree_id, .. } = created else {
         panic!("{created:?}");
     };
     let spawn = json!({"type": "spawn", "project_root": chat.pr(), "agent": "fake",

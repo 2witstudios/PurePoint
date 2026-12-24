@@ -474,6 +474,7 @@ Chat redesign (protocol 17):
 | Steer races the end of the turn | If the observed turn has already changed or Codex rejects the stale `expectedTurnId`, the original submission stays in FIFO. A delayed acknowledgement for the same native turn records the actual receiving turn. |
 | Unqueue races the start of the message | Whichever the daemon sees first wins: a started message is not removed (`NOT_FOUND`). |
 | The process exits with messages still queued | Each is failed with the reason, as today (CONV-007, REQ-CONV-006), and removed from `queued`. |
+| A project added to a computer that didn't have it, with messages queued in its chats | None is sent. Each leaves the queue and stays in its chat as a "Not sent" notice with its text. |
 | A daemon restart with messages queued | The queue is saved with the conversation (CONV-008). After startup reopens the session, held messages are delivered in order. An interrupted turn is not sent again. If a project-configured launch changed, the queue stays held for explicit action. |
 | A Codex sub-agent asks for approval | The request arrives on the child thread and is shown and answered in the parent conversation like any other. |
 | A Claude subagent runs in the background | Its `subagent` item stays running after the parent turn ends and completes on `task_notification`. |

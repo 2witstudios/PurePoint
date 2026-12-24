@@ -855,6 +855,7 @@ export const responseOutputs: Response[] = [
     agent_id: 'ag-1',
     status: 'running',
     missing_env: ['DATABASE_URL'],
+    env_files_not_copied: ['config/.env'],
   },
   {
     type: 'publish_project_result',

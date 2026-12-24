@@ -189,6 +189,202 @@ async fn given_a_variable_this_machine_lacks_a_spawn_should_name_it() {
     engine.kill_all_sessions(Duration::from_millis(10)).await;
 }
 
+#[cfg(unix)]
+fn link(target: &Path, at: &Path) {
+    let _ = std::fs::remove_file(at);
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+/// The repository has `.env` as a link: to the file the checkout reads its
+/// own from, then to one that is not the checkout's.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_an_env_file_tracked_as_a_link_should_leave_the_link_and_say_so() {
+    for own in [false, true] {
+        let (engine, tmp, root) = project("").await;
+        let target = tmp.path().join("target");
+        std::fs::write(&target, "KEY=target\n").unwrap();
+        let env = root.join(".env");
+        link(&target, &env);
+        git(&root, &["add", "-f", ".env"]);
+        git(&root, &["commit", "-q", "-m", "a link"]);
+        if own {
+            std::fs::remove_file(&env).unwrap();
+            std::fs::write(&env, "KEY=own\n").unwrap();
+        }
+
+        let reply = engine
+            .handle_request(spawn(&root, serde_json::json!({"command": "sleep 60"})))
+            .await;
+
+        let Response::SpawnResult {
+            env_files_not_copied,
+            ..
+        } = reply
+        else {
+            panic!("expected SpawnResult, got {reply:?}");
+        };
+        assert_eq!(env_files_not_copied, [".env"]);
+        let worktree = worktrees(&root).remove(0);
+        assert_eq!(std::fs::read_link(worktree.join(".env")).unwrap(), target);
+        assert_eq!(git(&worktree, &["status", "--porcelain", ".env"]), "");
+        let source = if own { "KEY=own\n" } else { "KEY=target\n" };
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), source);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "KEY=target\n");
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_an_env_file_in_a_folder_tracked_as_a_link_should_not_copy_it_and_say_so() {
+    let (engine, tmp, root) = project("envFiles: [config/.env, .env]\n").await;
+    let target = tmp.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join(".env"), "KEY=target\n").unwrap();
+    let config = root.join("config");
+    link(&target, &config);
+    git(&root, &["add", "config"]);
+    git(&root, &["commit", "-q", "-m", "a link"]);
+    // The checkout has a folder of its own there.
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join(".env"), "KEY=own\n").unwrap();
+    std::fs::write(root.join(".env"), "KEY=root\n").unwrap();
+    let create = Request::CreateWorktree {
+        project_root: root.to_string_lossy().into_owned(),
+        name: Some("bare".into()),
+        base: None,
+        fetch_base: false,
+        allow_local_base: false,
+        base_commit: None,
+    };
+
+    for request in [
+        spawn(&root, serde_json::json!({"command": "sleep 60"})),
+        create,
+    ] {
+        let reply = engine.handle_request(request).await;
+
+        let (Response::SpawnResult {
+            env_files_not_copied,
+            ..
+        }
+        | Response::CreateWorktreeResult {
+            env_files_not_copied,
+            ..
+        }) = reply
+        else {
+            panic!("expected a worktree, got {reply:?}");
+        };
+        assert_eq!(env_files_not_copied, ["config/.env"]);
+    }
+
+    let made = worktrees(&root);
+    assert_eq!(made.len(), 2);
+    for worktree in made {
+        let env = std::fs::read_to_string(worktree.join(".env")).unwrap();
+        assert_eq!(env, "KEY=root\n");
+    }
+    let names: Vec<_> = std::fs::read_dir(&target)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, [".env"]);
+    let kept = std::fs::read_to_string(target.join(".env")).unwrap();
+    assert_eq!(kept, "KEY=target\n");
+    engine.kill_all_sessions(Duration::from_millis(10)).await;
+}
+
+/// The checkout tracks links the new worktree's base does not have.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_env_files_behind_links_should_copy_only_through_the_persons_own() {
+    let config = "envFiles: [.env.own, ./.env.tracked, folder/.env, .env.pipe]\nenv: [ABSENT]\n";
+    let (engine, tmp, root) = project(config).await;
+    git(&root, &["branch", "before"]);
+    let target = tmp.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join(".env"), "KEY=target\n").unwrap();
+    link(&target.join(".env"), &root.join(".env.tracked"));
+    link(&target, &root.join("folder"));
+    git(&root, &["add", "-f", ".env.tracked", "folder"]);
+    link(&target.join(".env"), &root.join(".env.own"));
+    let pipe = std::process::Command::new("mkfifo")
+        .arg(root.join(".env.pipe"))
+        .status();
+    assert!(pipe.unwrap().success());
+
+    let request = spawn(
+        &root,
+        serde_json::json!({"command": "sleep 60", "base": "before"}),
+    );
+    let reply = tokio::time::timeout(Duration::from_secs(20), engine.handle_request(request))
+        .await
+        .expect("the pipe is not waited for");
+
+    let Response::SpawnResult {
+        env_files_not_copied,
+        missing_env,
+        ..
+    } = reply
+    else {
+        panic!("expected SpawnResult, got {reply:?}");
+    };
+    assert_eq!(
+        env_files_not_copied,
+        ["./.env.tracked", "folder/.env", ".env.pipe"]
+    );
+    assert_eq!(missing_env, ["ABSENT"]);
+    let worktree = worktrees(&root).remove(0);
+    let own = worktree.join(".env.own");
+    assert!(own.symlink_metadata().unwrap().is_file());
+    assert_eq!(std::fs::read_to_string(own).unwrap(), "KEY=target\n");
+    for name in [".env.tracked", "folder", ".env.pipe"] {
+        assert!(worktree.join(name).symlink_metadata().is_err(), "{name}");
+    }
+    let kept = std::fs::read_to_string(target.join(".env")).unwrap();
+    assert_eq!(kept, "KEY=target\n");
+    engine.kill_all_sessions(Duration::from_millis(10)).await;
+}
+
+/// One spelling of a tracked link's name is as good as another where the
+/// file system takes both, and a folder may have a repository of its own.
+#[cfg(unix)]
+#[test]
+fn given_a_tracked_link_should_be_known_by_any_spelling_and_in_a_nested_repository() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("project");
+    let nested = root.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let target = tmp.path().join("target");
+    std::fs::write(&target, "").unwrap();
+    for repository in [&root, &nested] {
+        git(repository, &["init", "-q"]);
+        link(&target, &repository.join(".env"));
+        git(repository, &["add", "-f", ".env"]);
+        link(&target, &repository.join(".env.own"));
+    }
+
+    for file in [".env", "nested/.env", "./nested/../.env"] {
+        assert!(
+            through_tracked_link(&root, &root.join(file)).unwrap(),
+            "{file}"
+        );
+    }
+    let shouted = root.join(".ENV");
+    assert_eq!(
+        through_tracked_link(&root, &shouted).unwrap(),
+        shouted.is_symlink()
+    );
+    for file in [".env.own", "nested/.env.own", "nested/absent"] {
+        assert!(
+            !through_tracked_link(&root, &root.join(file)).unwrap(),
+            "{file}"
+        );
+    }
+}
+
 /// Opening a project moves its agents out of a config nobody shares yet, and
 /// leaves one that is in git as the project wrote it.
 #[tokio::test]

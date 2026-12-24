@@ -65,7 +65,6 @@ An `error` may come in place of the closing reply; the batches before it are the
 | `DAEMON_NOT_RUNNING` | Daemon is not running |
 | `DAEMON_CONNECTION_FAILED` | Connection to daemon failed |
 | `PROTOCOL_MISMATCH` | Client/daemon protocol version mismatch |
-| `MANIFEST_LOCKED` | Another process is writing to manifest |
 | `IO_ERROR` | File I/O failure |
 | `JSON_ERROR` | JSON parse/serialization error |
 | `YAML_ERROR` | YAML parse/serialization error |
@@ -662,6 +661,8 @@ The client sends `browser` requests on the same connection. They act as the pers
 **Request**: `{"type": "create_worktree", "project_root": "/path", "name": "feature", "base": "main"}`
 
 **Response**: `{"type": "create_worktree_result", "worktree_id": "wt-abc12345"}`
+
+`env_files_not_copied` here and in `spawn_result` names the project's `envFiles` a new worktree did not get, for one because the repository tracks them as a link or has one there, or their folder is a link out of the worktree. Left out when there are none.
 
 ### NestedWorktree
 
