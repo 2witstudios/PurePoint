@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -129,6 +130,36 @@ class TrimTests(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"PU_TRIM_WORKTREES": str(self.worktrees)}):
             os.environ.pop("PU_TRIM_HOMES", None)
             self.assertEqual(trim_targets.worktree_dirs(), [(self.worktrees, "")])
+
+    def run_script(self, *args):
+        """Runs it on this test's worktrees; returns the result and whether it trimmed."""
+        incremental = write(self.target / "debug/incremental/q.bin")
+        env = {**os.environ, "PU_TRIM_WORKTREES": str(self.worktrees)}
+        env.pop("PU_TRIM_HOMES", None)
+        done = subprocess.run(
+            [sys.executable, trim_targets.__file__, *args], env=env, capture_output=True, text=True
+        )
+        return done, not incremental.exists()
+
+    def test_given_help_should_print_it_and_trim_nothing(self):
+        for flag in ("--help", "-h"):
+            done, trimmed = self.run_script(flag)
+            self.assertEqual(done.returncode, 0)
+            self.assertIn("usage:", done.stdout)
+            self.assertFalse(trimmed)
+
+    def test_given_unknown_arguments_should_fail_and_trim_nothing(self):
+        for args in (["--dry-run"], ["heavy-build", "--force"], ["heavy-build", "extra"]):
+            done, trimmed = self.run_script(*args)
+            self.assertEqual(done.returncode, 2, args)
+            self.assertFalse(trimmed, args)
+
+    def test_given_a_label_or_none_should_trim_and_start_each_line_with_it(self):
+        for args, label in ((["heavy-build"], "heavy-build"), ([], "trim-targets")):
+            done, trimmed = self.run_script(*args)
+            self.assertEqual(done.returncode, 0)
+            self.assertTrue(trimmed)
+            self.assertIn(f"{label}: trimmed wt-a/target", done.stderr)
 
 
 if __name__ == "__main__":
