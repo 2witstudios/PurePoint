@@ -93,12 +93,11 @@ impl Fixture {
         String::from_utf8(output.stdout).unwrap()
     }
 
-    fn hook(&self, phase: &str, fresh: bool) {
+    fn hook(&self, phase: &str) {
         let hook = self.root.join(".git/hooks").join(phase);
-        let args = match (fresh, phase) {
-            (true, "pre-push") => " --git-hook --remote-name=\"$1\"",
-            (true, _) => " --git-hook",
-            (false, _) => "",
+        let args = match phase {
+            "pre-push" => " --git-hook --remote-name=\"$1\"",
+            _ => " --git-hook",
         };
         let executable = env!("CARGO_BIN_EXE_pu");
         std::fs::write(&hook, format!(
@@ -160,28 +159,27 @@ async fn wait_for_file(path: &Path) {
 }
 
 #[tokio::test]
-async fn given_commit_all_should_check_the_index_git_selected_in_fresh_and_legacy_hooks() {
+async fn given_commit_all_should_check_the_index_git_selected() {
     let fixture = Fixture::new().await;
-    for (fresh, content) in [(false, "legacy"), (true, "fresh")] {
-        fixture.hook("pre-commit", fresh);
-        fixture.check(BeforeCommit, &format!(
-            "test \"$PU_GIT_HOOK\" = pre-commit && test \"$(git show :tracked)\" = '{content}' && git write-tree"
-        ));
-        // A commit with a conventional index would see the previous content.
-        assert_ne!(fixture.git_ok(&["show", ":tracked"]).await.trim(), content);
-        std::fs::write(fixture.root.join("tracked"), format!("{content}\n")).unwrap();
-        fixture.git_ok(&["commit", "-qam", content]).await;
-        assert_eq!(
-            fixture.git_ok(&["show", "HEAD:tracked"]).await.trim(),
-            content
-        );
-    }
+    fixture.hook("pre-commit");
+    fixture.check(
+        BeforeCommit,
+        "test \"$PU_GIT_HOOK\" = pre-commit && test \"$(git show :tracked)\" = work && git write-tree",
+    );
+    // A commit with a conventional index would see the previous content.
+    std::fs::write(fixture.root.join("tracked"), "work\n").unwrap();
+    assert_eq!(fixture.git_ok(&["show", ":tracked"]).await.trim(), "base");
+    fixture.git_ok(&["commit", "-qam", "work"]).await;
+    assert_eq!(
+        fixture.git_ok(&["show", "HEAD:tracked"]).await.trim(),
+        "work"
+    );
 }
 
 #[tokio::test]
 async fn given_staged_state_changes_during_gate_should_refuse_the_invocation() {
     let fixture = Fixture::new().await;
-    fixture.hook("pre-commit", true);
+    fixture.hook("pre-commit");
     fixture.check(
         BeforeCommit,
         "touch checking; while [ ! -f release ]; do sleep 0.02; done",
@@ -213,7 +211,7 @@ async fn given_push_should_check_git_ref_updates_per_invocation_and_refuse_wrong
     fixture
         .git_ok(&["remote", "add", "origin", remote.to_str().unwrap()])
         .await;
-    fixture.hook("pre-push", true);
+    fixture.hook("pre-push");
     let head = fixture.git_ok(&["rev-parse", "HEAD"]).await;
     let head = head.trim();
     let zero = "0".repeat(head.len());
@@ -228,14 +226,6 @@ async fn given_push_should_check_git_ref_updates_per_invocation_and_refuse_wrong
         .await;
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("commit check failed"));
-
-    fixture.hook("pre-push", false);
-    fixture.check(BeforePush, &format!(
-        "test -z \"$PU_GIT_REMOTE_NAME\" && test \"$(cat \"$PU_GIT_PUSH_UPDATES_FILE\")\" = 'HEAD {head} refs/heads/legacy {zero}'"
-    ));
-    fixture
-        .git_ok(&["push", "-q", "origin", "HEAD:refs/heads/legacy"])
-        .await;
 }
 
 #[tokio::test]
@@ -254,7 +244,7 @@ async fn given_remote_branch_deletion_should_check_its_git_tuple_and_skip_local_
     fixture
         .git_ok(&["push", "-q", "origin", "HEAD:refs/heads/remove-remotely"])
         .await;
-    fixture.hook("pre-push", true);
+    fixture.hook("pre-push");
     let head = fixture.git_ok(&["rev-parse", "HEAD"]).await;
     let head = head.trim();
     let zero = "0".repeat(head.len());
@@ -296,7 +286,7 @@ async fn given_overlapping_pushes_should_keep_separate_hook_inputs() {
             ])
             .await;
     }
-    fixture.hook("pre-push", true);
+    fixture.hook("pre-push");
     fixture.check(BeforePush,
         r#"if [ "$PU_GIT_REMOTE_NAME" = one ]; then touch first-push; while [ ! -f release ]; do sleep 0.02; done; fi; test "$(cut -d' ' -f3 "$PU_GIT_PUSH_UPDATES_FILE")" = "refs/heads/$PU_GIT_REMOTE_NAME""#,
     );
@@ -319,7 +309,7 @@ async fn given_overlapping_pushes_should_keep_separate_hook_inputs() {
 #[tokio::test]
 async fn given_a_hook_for_an_unrelated_repository_should_refuse_the_project_gate() {
     let fixture = Fixture::new().await;
-    fixture.hook("pre-commit", true);
+    fixture.hook("pre-commit");
     fixture.check(BeforeCommit, "touch mismatched");
     let unrelated = fixture.root.join("unrelated");
     std::fs::create_dir(&unrelated).unwrap();
@@ -365,7 +355,7 @@ async fn given_manual_gate_should_preserve_phase_and_exit_status_without_hook_co
 #[tokio::test]
 async fn given_a_check_nobody_turned_on_should_let_the_commit_through_without_running_it() {
     let fixture = Fixture::new().await;
-    fixture.hook("pre-commit", true);
+    fixture.hook("pre-commit");
     fixture.check(BeforeCommit, "touch ran; exit 1");
     // Editing the command turns it off again.
     fixture.config(BeforeCommit, "\"touch ran; exit 2\"");
@@ -378,7 +368,7 @@ async fn given_a_check_nobody_turned_on_should_let_the_commit_through_without_ru
 #[tokio::test]
 async fn given_an_invalid_check_that_is_on_should_refuse_the_commit_and_say_how_to_fix_it() {
     let fixture = Fixture::new().await;
-    fixture.hook("pre-commit", true);
+    fixture.hook("pre-commit");
     fixture.check(BeforeCommit, "true");
     fixture.config(BeforeCommit, "{ run: 'true', timeout: soon }");
     let refused = fixture
@@ -399,7 +389,7 @@ async fn given_an_invalid_check_that_is_on_should_refuse_the_commit_and_say_how_
 #[tokio::test]
 async fn given_a_check_past_its_time_limit_should_refuse_the_commit_with_the_output_so_far() {
     let fixture = Fixture::new().await;
-    fixture.hook("pre-commit", true);
+    fixture.hook("pre-commit");
     fixture.check(BeforeCommit, "echo started; sleep 30");
     fixture.config(
         BeforeCommit,
@@ -418,7 +408,7 @@ async fn given_a_check_switched_with_the_cli_should_decide_whether_git_commits()
     let fixture = Fixture::new().await;
     fixture.config(BeforeCommit, "exit 7");
     // Installed for the test's daemon, where `on` would leave them alone.
-    fixture.hook("pre-commit", true);
+    fixture.hook("pre-commit");
     let root = fixture.root.to_str().unwrap();
     let gate = async |args: &[&str]| {
         let args = [&["--project", root, "gate"], args].concat();

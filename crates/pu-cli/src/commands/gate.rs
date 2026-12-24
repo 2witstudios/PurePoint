@@ -32,19 +32,13 @@ async fn run(socket: &Path, event: &str, gate: Gate) -> Result<(), CliError> {
         git_hook,
         remote_name,
     } = gate;
-    // Shipped hook scripts named the phase and project but had no hook flag.
-    // Git still supplies their index environment and pre-push stdin.
-    let legacy_hook = project_root.is_some()
-        && std::env::var_os("GIT_PREFIX").is_some()
-        && std::env::var_os("GIT_EXEC_PATH").is_some()
-        && matches!(event, "pre-commit" | "pre-push");
     let project_root = match project_root {
         Some(pr) => pr,
         None => commands::project_root_string()?,
     };
 
     let worktree_path = commands::cwd_string()?;
-    let request = if git_hook || legacy_hook {
+    let request = if git_hook {
         Request::EvaluateHookGate {
             input: hook_input(event, Path::new(&worktree_path), remote_name)?,
             git_dir: hook_git_dir(Path::new(&worktree_path))?,
