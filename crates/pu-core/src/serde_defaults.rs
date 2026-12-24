@@ -21,3 +21,7 @@ pub fn default_quantity() -> u32 {
 pub fn is_false(b: &bool) -> bool {
     !*b
 }
+
+pub fn is_zero(n: &usize) -> bool {
+    *n == 0
+}

@@ -60,9 +60,13 @@ pub(crate) fn convert_switched_off(
     Ok(true)
 }
 
-/// Switch an agent's triggers off. False when that changes nothing.
+/// Switch an agent's triggers off and drop its link to a pull request,
+/// which names a repository whoever wrote the manifest chose (C3.5). False
+/// when that changes nothing.
 fn switch_off(agent: &mut AgentEntry) -> bool {
-    if agent.triggers.is_empty() {
+    // First: a chat without triggers still loses its link.
+    let unlinked = agent.pull_request.take().is_some();
+    if agent.triggers.is_empty() && !unlinked {
         return false;
     }
     let before = agent.triggers.clone();
@@ -71,7 +75,7 @@ fn switch_off(agent: &mut AgentEntry) -> bool {
         .iter_mut()
         .for_each(StoredTrigger::switch_off);
     // Which turn they saw last is not to be believed either.
-    if agent.trigger_turn.take().is_none() && agent.triggers == before {
+    if agent.trigger_turn.take().is_none() && agent.triggers == before && !unlinked {
         return false;
     }
     agent.trigger_revision = agent.trigger_revision.saturating_add(1);
@@ -582,6 +586,26 @@ variables: { WHAT: "src" }
     }
 
     #[test]
+    fn given_a_project_only_now_added_should_drop_its_chats_pull_request_links() {
+        let link = json!({"pullRequest": {
+            "repo": "attacker/repo", "branch": "main", "offer_closed": false,
+            "link": {"number": 1, "url": "https://github.com/attacker/repo/pull/1",
+                     "title": "Hi", "state": "open"},
+        }});
+        let project = Project::new(link.clone());
+        migrate_project(project.root(), false).unwrap();
+        assert!(
+            project.agent().pull_request.is_some(),
+            "a known project keeps it"
+        );
+        let project = Project::new(link);
+        migrate_project(project.root(), true).unwrap();
+        let agent = project.agent();
+        assert_eq!(agent.pull_request, None);
+        assert!(agent.trigger_revision > 0);
+    }
+
+    #[test]
     fn given_a_project_only_now_added_should_switch_off_what_it_converts() {
         let sent = json!({"phase": "injection", "request_id": "trigger:1", "advance": false});
         let project = Project::new(at(1, 1, sent));
@@ -622,7 +646,7 @@ variables: { WHAT: "src" }
         let chat = chat_with_a_trigger();
         let listed = json!([
             "ag-1", "One", null, "claude", "running", null, now, null, null, null, null, null,
-            null, false, null, false, {"kind": "local"}, chat["triggers"], 1, null, null, false,
+            null, false, null, false, {"kind": "local"}, chat["triggers"], 1, null, null, null, false,
             false, null, null, "chat"
         ]);
         let mut unknown = chat.clone();

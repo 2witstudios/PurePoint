@@ -31,6 +31,7 @@ pub(crate) use mesh::computer_name;
 mod naming_tests;
 mod point_guard_names;
 mod point_guard_removal;
+mod pr_watch;
 mod project_settings;
 mod projects_push;
 mod pty_operations;
@@ -1137,7 +1138,8 @@ impl Engine {
             | Request::AgentTriggerSet { .. }
             | Request::AgentTriggerRemove { .. }
             | Request::AgentTriggerReport { .. }
-            | Request::AgentPrOfferDismiss { .. }) => {
+            | Request::AgentPrOfferDismiss { .. }
+            | Request::AgentPrSubscribe { .. }) => {
                 Box::pin(self.handle_trigger_request(principal, request)).await
             }
             Request::GetConfig { project_root } => self.handle_get_config(&project_root).await,

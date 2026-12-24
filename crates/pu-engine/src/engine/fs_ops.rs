@@ -1023,7 +1023,11 @@ fn is_executable_pu_config(path: &Path) -> bool {
                 || name == "config.local.yaml"
                 // It holds the commands chat triggers run. Every version of
                 // it, its lock, backup and half-written copies.
-                || name.starts_with("manifest"))
+                || name.starts_with("manifest")
+                // What each pull request's watch has seen and told: changed,
+                // it would replay GitHub text into chats or lift the
+                // comment limit (C3.5).
+                || name.starts_with("pr-watches"))
     })
 }
 

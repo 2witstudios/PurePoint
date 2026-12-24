@@ -391,7 +391,7 @@ mod tests {
         original["agents"]["ag-list"] = json!([
             "ag-list", "ag-list", null, "claude", "waiting", null, "2026-01-01T00:00:00Z", null,
             null, null, null, null, null, false, null, false, {"kind": "local"},
-            original["agents"]["ag-on"]["triggers"], 1, "", null, false, false, null, null, "chat"
+            original["agents"]["ag-on"]["triggers"], 1, "", null, null, false, false, null, null, "chat"
         ]);
         std::fs::write(paths::legacy_manifest_path(path), original.to_string()).unwrap();
         std::fs::create_dir_all(paths::triggers_dir(path)).unwrap();

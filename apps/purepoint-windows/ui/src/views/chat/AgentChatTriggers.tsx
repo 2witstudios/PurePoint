@@ -5,6 +5,7 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import {
   eventGroups,
+  followsPullRequest,
   eventTitle,
   newTriggerForm,
   triggerDraft,
@@ -237,6 +238,21 @@ function TriggersPanel({
             <section key={group.title} className="trigger-group" aria-label={group.title}>
               <h3>{group.title}</h3>
               <div className="trigger-options">
+                {group.events.includes('review') && !followsPullRequest(triggers ?? []) && (
+                  <button
+                    type="button"
+                    className="trigger-option"
+                    onClick={() => {
+                      void apply(
+                        { type: 'agent_pr_subscribe' },
+                        'Subscribed to PR events',
+                        ADD_BUTTON,
+                      );
+                    }}
+                  >
+                    Subscribe to PR events
+                  </button>
+                )}
                 {group.events.map((event) => (
                   <button
                     key={event}

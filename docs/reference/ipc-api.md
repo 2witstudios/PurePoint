@@ -740,6 +740,7 @@ Requests about one chat's triggers. Each also takes `project_root` and `agent_id
 | Remove | `agent_trigger_remove` | `trigger_id` |
 | Report on a loop | `agent_trigger_report` | `trigger_id?` (default: the running one), `report` (`done` or `stuck`), `reason?` |
 | Stop offering pull request events | `agent_pr_offer_dismiss` | |
+| Follow a chat's pull request: failed checks, reviews and conflicts each get a trigger that is on, and the offer closes | `agent_pr_subscribe` | |
 
 `agent_triggers` is `{agent_id, revision, pull_request, offer_pr_events, triggers}`, in the order they run. `pull_request` is `null` and `offer_pr_events` is `false` until there are pull request events. A trigger is:
 

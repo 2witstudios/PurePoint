@@ -86,6 +86,7 @@ mod tests {
                 trigger_revision: 0,
                 trigger_turn: None,
                 trigger_summary: None,
+                pull_request: None,
                 signal: None,
                 bare_launch: false,
                 has_chat_launch_args: false,

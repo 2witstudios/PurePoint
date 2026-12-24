@@ -33,7 +33,7 @@
 | [`pu workspace`](#workspace-pane-tab) | See your workspace in the app |
 | [`pu pane`](#workspace-pane-tab) / [`pu tab`](#workspace-pane-tab) | Arrange panes and tabs in your workspace |
 | [`pu browser`](#browser) | Drive the project's tabs in the machine's browser |
-| [`pu trigger`](#trigger) | Make a chat react when its turn ends |
+| [`pu trigger`](#trigger) | Make a chat react when its turn ends or its pull request changes |
 | [`pu gate`](#gate) | List, switch and run commit checks |
 | [`pu push`](#push) | List, test and remove the devices this machine sends push notifications to |
 | [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat, and warn about JS lockfiles above the project |
@@ -556,22 +556,23 @@ The browser is Chrome, Chromium, Edge or Brave on the daemon's machine; set `PU_
 
 ## trigger
 
-Make a chat react when its turn ends. How they work is in [Triggers](workflows/triggers.md).
+Make a chat react when its turn ends or its pull request changes. How they work is in [Triggers](workflows/triggers.md).
 
 ```sh
 pu trigger list [<agent>] [--json]
 pu trigger add <agent> --on <event> (--send <text> | --prompt <name> | --run <command>) [options] [--json]
 pu trigger add <agent> --preset <name> [--json]
 pu trigger pause|resume|remove <agent> <trigger> [--json]
+pu trigger subscribe|dismiss [<agent>] [--json]
 pu trigger done [--json]
 pu trigger stuck "<reason>" [--json]
 ```
 
-`list` shows your own chat's triggers when an agent runs it without one. An agent runs `done` and `stuck` about the loop running in its own chat (`PU_AGENT_ID`).
+`list` shows your own chat's triggers when an agent runs it without one, headed by its pull request. `subscribe` accepts the offer to follow that pull request: the daemon makes sure Checks fail, Review or comment and Merge conflict each have a trigger that is on, switching on its own or adding them (each every time), so running it twice changes nothing. `dismiss` declines it. An agent runs `done` and `stuck` about the loop running in its own chat (`PU_AGENT_ID`).
 
 | Flag of `add` | Description |
 |---|---|
-| `--on <event>` | `turn-finished`. The pull request events (`checks-failed`, `checks-passed`, `review`, `conflict`, `closed`) are refused for now |
+| `--on <event>` | `turn-finished`, or a [pull request event](workflows/triggers.md#pull-request-events): `checks-failed`, `checks-passed`, `review`, `conflict`, `closed` |
 | `--send <text>` | Send this text |
 | `--prompt <name>` | Send a saved prompt, copied now. Fill it in with `--var KEY=VALUE` (repeatable) |
 | `--run <command>` | Run a command; its output is sent if it fails |

@@ -45,6 +45,23 @@ pub enum Command {
         #[command(flatten)]
         which: Which,
     },
+    /// Follow the chat's pull request: add Checks fail, Review or comment
+    /// and Merge conflict, each every time
+    Subscribe {
+        /// Agent ID (default: your own)
+        agent: Option<String>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Don't offer to subscribe to the chat's pull request again
+    Dismiss {
+        /// Agent ID (default: your own)
+        agent: Option<String>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Say that your running loop's work is finished
     Done {
         /// Output as JSON
@@ -260,6 +277,20 @@ pub async fn run(socket: &Path, command: Command) -> Result<(), CliError> {
             };
             send(socket, &request, which.json).await
         }
+        Command::Subscribe { agent, json } => {
+            let request = Request::AgentPrSubscribe {
+                project_root,
+                agent_id: agent.map_or_else(own_agent, Ok)?,
+            };
+            send(socket, &request, json).await
+        }
+        Command::Dismiss { agent, json } => {
+            let request = Request::AgentPrOfferDismiss {
+                project_root,
+                agent_id: agent.map_or_else(own_agent, Ok)?,
+            };
+            send(socket, &request, json).await
+        }
         Command::Done { json } => report(socket, TriggerReport::Done, None, json).await,
         Command::Stuck { reason, json } => {
             report(socket, TriggerReport::Stuck, Some(reason), json).await
@@ -450,6 +481,22 @@ mod tests {
                 }
             }
         );
+    }
+
+    #[test]
+    fn given_subscribe_or_dismiss_should_default_to_your_own_chat() {
+        for (args, expected) in [
+            (&["pu", "subscribe"][..], None),
+            (&["pu", "subscribe", "ag-2"], Some("ag-2")),
+            (&["pu", "dismiss"], None),
+            (&["pu", "dismiss", "ag-3"], Some("ag-3")),
+        ] {
+            let agent = match Cli::try_parse_from(args).unwrap().command {
+                Command::Subscribe { agent, .. } | Command::Dismiss { agent, .. } => agent,
+                _ => panic!("{args:?}"),
+            };
+            assert_eq!(agent.as_deref(), expected, "{args:?}");
+        }
     }
 
     #[test]

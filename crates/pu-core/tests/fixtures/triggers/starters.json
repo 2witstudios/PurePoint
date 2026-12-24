@@ -1,0 +1,8 @@
+{
+  "turn_finished": "Review your changes, then commit.",
+  "checks_failed": "Fix the failing checks, then push.",
+  "checks_passed": "Checks are green. Mark the pull request ready.",
+  "review": "Address the new feedback, then push.",
+  "conflict": "Merge the base branch and resolve the conflicts.",
+  "closed": "Summarize what shipped."
+}

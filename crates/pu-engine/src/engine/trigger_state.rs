@@ -4,8 +4,8 @@
 
 use pu_core::protocol::TriggerSwitch;
 use pu_core::types::{
-    AgentEntry, PauseReason, StoredTrigger, TriggerAction, TriggerEvent, TriggerOccurrence,
-    TriggerOutcome, TriggerPause, TriggerRepeat, TriggerResult, TriggerSpec,
+    AgentEntry, MAX_WAITING, PauseReason, StoredTrigger, TriggerAction, TriggerEvent,
+    TriggerOccurrence, TriggerOutcome, TriggerPause, TriggerRepeat, TriggerResult, TriggerSpec,
 };
 
 /// Keys a trigger remembers, so an occurrence reaches it once.
@@ -71,7 +71,7 @@ pub(super) fn update(stored: &mut StoredTrigger, spec: TriggerSpec) {
     let new = &stored.trigger.spec;
     if (old.event, old.repeat) != (new.event, new.repeat) {
         forget_message(stored);
-        stored.waiting.clear();
+        clear_waiting(stored);
         stored.trigger.round = 0;
         stored.trigger.last = None;
         stored.trigger.paused = None;
@@ -83,6 +83,12 @@ pub(super) fn update(stored: &mut StoredTrigger, spec: TriggerSpec) {
 fn forget_message(stored: &mut StoredTrigger) {
     stored.sending = None;
     stored.sent = None;
+}
+
+/// It has nothing left to tell.
+fn clear_waiting(stored: &mut StoredTrigger) {
+    stored.waiting.clear();
+    stored.left_out = 0;
 }
 
 pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
@@ -108,12 +114,45 @@ pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
     }
 }
 
+/// Follow the chat's pull request (C2.5). For each of `specs`, in order: a
+/// trigger on its event that is on is left alone; else one with exactly its
+/// action and repeat is switched on or resumed; else it is added. A trigger
+/// with another action is never touched.
+pub(super) fn subscribe(agent: &mut AgentEntry, specs: Vec<TriggerSpec>) {
+    for spec in specs {
+        let same_event = |stored: &StoredTrigger| stored.trigger.spec.event == spec.event;
+        if agent
+            .triggers
+            .iter()
+            .any(|stored| same_event(stored) && stored.trigger.is_on())
+        {
+            continue;
+        }
+        let same = agent.triggers.iter_mut().find(|stored| {
+            same_event(stored)
+                && stored.trigger.spec.action == spec.action
+                && stored.trigger.spec.repeat == spec.repeat
+        });
+        match same {
+            Some(stored) if !stored.trigger.enabled => switch(stored, TriggerSwitch::On),
+            Some(stored) => switch(stored, TriggerSwitch::Resume),
+            None => add(agent, spec, false),
+        }
+    }
+}
+
 /// Something happened: each trigger on that event takes it, once. A finished
-/// turn starts a new pass from the top of the list.
-pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) {
+/// turn starts a new pass from the top of the list. A suspended chat keeps
+/// nothing (C3.4): false, and whoever told it gives it the state on resume.
+/// A trigger keeps the newest [`MAX_WAITING`] events not yet being sent, and
+/// counts the older ones it drops.
+pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) -> bool {
+    if agent.suspended {
+        return false;
+    }
     if occurrence.event == TriggerEvent::TurnFinished {
         if agent.trigger_turn.as_ref() == Some(&occurrence.key) {
-            return;
+            return true;
         }
         agent.trigger_turn = Some(occurrence.key.clone());
     }
@@ -129,8 +168,16 @@ pub(super) fn occurred(agent: &mut AgentEntry, occurrence: &TriggerOccurrence) {
                 stored.taken.remove(0);
             }
             stored.waiting.push(occurrence.clone());
+            // Those a message is being handed over with stay, in front.
+            let sending = stored.sending.as_ref().map_or(0, |send| send.events);
+            let sending = sending.min(stored.waiting.len());
+            if stored.waiting.len() - sending > MAX_WAITING {
+                stored.waiting.remove(sending);
+                stored.left_out += 1;
+            }
         }
     }
+    true
 }
 
 /// The person pressed Stop: running loops pause and the pass ends. False when
@@ -223,6 +270,9 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
         stored
             .waiting
             .drain(..send.events.min(stored.waiting.len()));
+        // The message said how many were left out; any dropped since are
+        // still to be said.
+        stored.left_out -= send.left_out.min(stored.left_out);
         if is_loop(stored) {
             stored.trigger.round += 1;
         }
@@ -231,7 +281,7 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
             finish(stored, send.outcome, at_ms);
         }
         if !stored.trigger.enabled {
-            stored.waiting.clear();
+            clear_waiting(stored);
         }
     }
 }
@@ -259,7 +309,7 @@ pub(super) fn settled(
 }
 
 pub(super) fn passed(stored: &mut StoredTrigger, at_ms: i64) {
-    stored.waiting.clear();
+    clear_waiting(stored);
     finish(stored, TriggerOutcome::Passed, at_ms);
 }
 
@@ -304,6 +354,148 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn chat_with(event: &str) -> AgentEntry {
+        let spec = json!({"event": event, "repeat": "every",
+                          "action": {"kind": "send", "message": {"text": "look"}}});
+        let mut agent: AgentEntry = serde_json::from_value(json!({
+            "id": "ag-1", "name": "a", "agentType": "claude", "status": "running",
+            "startedAt": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        add(&mut agent, serde_json::from_value(spec).unwrap(), false);
+        agent
+    }
+
+    fn review(key: impl Into<String>) -> TriggerOccurrence {
+        TriggerOccurrence {
+            event: TriggerEvent::Review,
+            key: key.into(),
+            facts: "> hi".into(),
+        }
+    }
+
+    fn keys(stored: &StoredTrigger) -> Vec<&str> {
+        stored.waiting.iter().map(|e| e.key.as_str()).collect()
+    }
+
+    #[test]
+    fn given_a_subscription_should_resume_a_paused_trigger_and_leave_one_that_is_on() {
+        let mut agent = chat_with("review");
+        let specs = pu_core::types::pr_event_subscription();
+        // A review trigger with other words is on: review is left alone.
+        let review = agent.triggers[0].trigger.id.clone();
+        // A paused copy of the subscription's checks_failed trigger.
+        add(&mut agent, specs[0].clone(), false);
+        pause(&mut agent.triggers[1], PauseReason::GithubFailures, None, 1);
+        subscribe(&mut agent, specs.clone());
+        let events: Vec<_> = agent
+            .triggers
+            .iter()
+            .map(|stored| (stored.trigger.spec.event, stored.trigger.is_on()))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (TriggerEvent::Review, true),
+                (TriggerEvent::ChecksFailed, true),
+                (TriggerEvent::Conflict, true),
+            ]
+        );
+        assert_eq!(agent.triggers[0].trigger.id, review);
+        let before = agent.triggers.clone();
+        subscribe(&mut agent, specs);
+        assert_eq!(agent.triggers, before);
+    }
+
+    #[test]
+    fn given_a_suspended_chat_should_keep_nothing_and_say_so() {
+        let mut agent = chat_with("review");
+        agent.suspended = true;
+        assert!(!occurred(&mut agent, &review("r1")));
+        let stored = &agent.triggers[0];
+        assert!(stored.waiting.is_empty() && stored.taken.is_empty());
+        // Resumed, the same event is new to it.
+        agent.suspended = false;
+        assert!(occurred(&mut agent, &review("r1")));
+        assert_eq!(keys(&agent.triggers[0]), ["r1"]);
+    }
+
+    #[test]
+    fn given_more_than_twenty_waiting_events_should_keep_the_newest_twenty_and_count_the_rest() {
+        let mut agent = chat_with("review");
+        for n in 0..MAX_WAITING + 3 {
+            assert!(occurred(&mut agent, &review(format!("r{n}"))));
+        }
+        let stored = &agent.triggers[0];
+        assert_eq!(stored.waiting.len(), MAX_WAITING);
+        assert_eq!(keys(stored).first(), Some(&"r3"));
+        assert_eq!(keys(stored).last(), Some(&"r22"));
+        assert_eq!(stored.left_out, 3);
+        // A dropped event is still taken: it never comes back.
+        assert!(occurred(&mut agent, &review("r0")));
+        assert_eq!(agent.triggers[0].left_out, 3);
+        assert_eq!(keys(&agent.triggers[0]).first(), Some(&"r3"));
+    }
+
+    fn sending(agent: &mut AgentEntry, events: usize) {
+        let left_out = agent.triggers[0].left_out;
+        agent.triggers[0].sending = Some(pu_core::types::TriggerSend {
+            request_id: "trigger:1".into(),
+            outcome: TriggerOutcome::Sent,
+            events,
+            left_out,
+        });
+    }
+
+    #[test]
+    fn given_a_message_handed_over_should_keep_the_later_events_and_count_only_those_dropped_since()
+    {
+        let mut agent = chat_with("review");
+        for n in 0..MAX_WAITING + 2 {
+            occurred(&mut agent, &review(format!("r{n}")));
+        }
+        sending(&mut agent, MAX_WAITING);
+        // While it is handed over, the twenty in it stay and don't count.
+        for n in 0..MAX_WAITING + 1 {
+            occurred(&mut agent, &review(format!("late{n}")));
+        }
+        let stored = &agent.triggers[0];
+        assert_eq!(stored.waiting.len(), MAX_WAITING * 2);
+        assert_eq!(keys(stored).first(), Some(&"r2"));
+        assert_eq!(keys(stored)[MAX_WAITING], "late1");
+        assert_eq!(stored.left_out, 3);
+        handed_over(&mut agent, "trigger:1", true, 1);
+        let stored = &agent.triggers[0];
+        assert_eq!(keys(stored).first(), Some(&"late1"));
+        assert_eq!(stored.waiting.len(), MAX_WAITING);
+        // The message said 2; late0, dropped while it was handed over, is next.
+        assert_eq!(stored.left_out, 1);
+    }
+
+    #[test]
+    fn given_a_message_the_chat_never_got_should_keep_the_count() {
+        let mut agent = chat_with("review");
+        for n in 0..MAX_WAITING + 2 {
+            occurred(&mut agent, &review(format!("r{n}")));
+        }
+        sending(&mut agent, MAX_WAITING);
+        handed_over(&mut agent, "trigger:1", false, 1);
+        let stored = &agent.triggers[0];
+        assert_eq!(stored.left_out, 2);
+        assert_eq!(stored.waiting.len(), MAX_WAITING);
+    }
+
+    #[test]
+    fn given_a_trigger_switched_off_should_forget_its_left_out_count() {
+        let mut agent = chat_with("review");
+        for n in 0..MAX_WAITING + 1 {
+            occurred(&mut agent, &review(format!("r{n}")));
+        }
+        switch(&mut agent.triggers[0], TriggerSwitch::Off);
+        assert_eq!(agent.triggers[0].left_out, 0);
+        assert!(agent.triggers[0].waiting.is_empty());
+    }
+
     #[test]
     fn given_an_event_after_the_message_was_written_should_keep_it_unless_once_is_done() {
         for (repeat, left) in [("every", vec!["second"]), ("once", vec![])] {
@@ -316,6 +508,7 @@ mod tests {
                 request_id: "trigger:1".into(),
                 outcome: TriggerOutcome::Sent,
                 events: 1,
+                left_out: 0,
             });
             stored.waiting = ["first", "second"]
                 .map(|key| TriggerOccurrence {

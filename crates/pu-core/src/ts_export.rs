@@ -101,6 +101,7 @@ const REQUEST_INPUTS: &[&str] = &[
     r#"{"type":"agent_trigger_remove","project_root":"/test","agent_id":"ag-1","trigger_id":"tr-1"}"#,
     r#"{"type":"agent_trigger_report","project_root":"/test","agent_id":"ag-1","report":"stuck","reason":"no key"}"#,
     r#"{"type":"agent_pr_offer_dismiss","project_root":"/test","agent_id":"ag-1"}"#,
+    r#"{"type":"agent_pr_subscribe","project_root":"/test","agent_id":"ag-1"}"#,
     r#"{"type":"list_trigger_presets","project_root":"/test"}"#,
     r#"{"type":"save_trigger_preset","project_root":"/test","name":"t","triggers":[{"event":"checks_failed","action":{"kind":"send","message":{"text":"Fix the checks."}},"repeat":"every"}],"scope":"local"}"#,
     r#"{"type":"commit_checks_get","project_root":"/test"}"#,

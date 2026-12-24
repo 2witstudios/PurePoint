@@ -2,7 +2,8 @@ import Foundation
 import Observation
 
 /// One chat's triggers as the header and its panel show them. Status brings the counts; the list is
-/// read while the panel is open, again whenever its revision changes.
+/// read while the panel is open, again whenever its revision changes, and when a pull request's
+/// events are offered.
 @MainActor
 @Observable
 final class AgentChatTriggers {
@@ -39,6 +40,14 @@ final class AgentChatTriggers {
         if let summary, let shown = self.summary, summary.revision < shown.revision { return }
         self.summary = summary
         if summary == nil { list = nil }
+        if summary?.offerPrEvents == true { Task { await load() } }
+    }
+
+    /// The pull request whose events are offered. The list has the last word: status may be from
+    /// before the offer was answered.
+    var offer: PullRequestLink? {
+        guard summary?.offerPrEvents == true, let list, list.offerPrEvents else { return nil }
+        return list.pullRequest
     }
 
     /// Reads the list again.

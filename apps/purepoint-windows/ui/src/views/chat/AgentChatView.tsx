@@ -109,6 +109,7 @@ import { ReviewDialog, type ReviewSources } from './AgentChatReview.tsx';
 import { clearHandedDraft, handDraftTo, handedDraft } from '../../state/chatDraftHandoff.ts';
 import { ForkFromHereButton, RewindButton, UndoRow } from './AgentChatRewind.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
+import { AgentChatPrOffer } from './AgentChatPrOffer.tsx';
 import type { PlanCardActions } from './AgentChatItems.tsx';
 import {
   AgentChatCompactionRow,
@@ -1060,6 +1061,15 @@ export function AgentChatView({
           <div className="agent-chat-footer-column">
             {welcome && bannerViews}
             {error}
+            {triggers !== null && (
+              <AgentChatPrOffer
+                triggers={triggers}
+                onAnswered={(announcement) => {
+                  announce(announcement);
+                  setComposerFocus((serial) => serial + 1);
+                }}
+              />
+            )}
             {composer}
           </div>
         </footer>

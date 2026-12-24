@@ -16,9 +16,6 @@ import type {
 /** A trigger as the app writes it: its message may name a saved prompt to copy. */
 export type TriggerDraft = TriggerSpec<MessageDraft>;
 
-/** Whether Add offers pull request events. The daemon refuses them until it watches GitHub. */
-export const OFFERS_PULL_REQUEST_EVENTS = false;
-
 // MARK: - Words
 
 const EVENT_TITLES: Readonly<Record<TriggerEvent, string>> = {
@@ -37,6 +34,8 @@ const PULL_REQUEST_EVENTS: readonly TriggerEvent[] = [
   'conflict',
   'closed',
 ];
+
+const SUBSCRIBED_EVENTS: readonly TriggerEvent[] = ['checks_failed', 'review', 'conflict'];
 
 const REPEAT_TITLES: Readonly<Record<TriggerRepeat, string>> = {
   once: 'Once',
@@ -125,9 +124,11 @@ export function triggerRow(trigger: Trigger, now: number): TriggerRow {
 /** What the header shows: how many are on and how many of the chat's triggers are paused. */
 export type TriggerCounts = Pick<TriggerSummary, 'on' | 'paused'>;
 
+const isOn = ({ enabled, paused }: Trigger) => enabled && paused == null;
+
 export function triggerCounts(triggers: readonly Trigger[]): TriggerCounts {
   const paused = triggers.filter((trigger) => trigger.paused != null).length;
-  const on = triggers.filter((trigger) => trigger.enabled && trigger.paused == null).length;
+  const on = triggers.filter(isOn).length;
   return { on, paused };
 }
 
@@ -148,14 +149,12 @@ export interface EventGroup {
 }
 
 /** The events Add offers, by group. Pull request events are listed before a pull request exists. */
-export function eventGroups(
-  pullRequest: number | null,
-  offersPullRequestEvents = OFFERS_PULL_REQUEST_EVENTS,
-): EventGroup[] {
-  const chat: EventGroup = { title: 'This chat', events: ['turn_finished'] };
-  if (!offersPullRequestEvents) return [chat];
+export function eventGroups(pullRequest: number | null): EventGroup[] {
   const title = pullRequest === null ? 'Pull request' : `Pull request #${String(pullRequest)}`;
-  return [chat, { title, events: PULL_REQUEST_EVENTS }];
+  return [
+    { title: 'This chat', events: ['turn_finished'] },
+    { title, events: PULL_REQUEST_EVENTS },
+  ];
 }
 
 /** What a message draft sends: its saved prompt's name, or its text. */
@@ -195,12 +194,13 @@ export const MIN_LIMIT = 1;
 export const MAX_LIMIT = 100;
 const DEFAULT_LIMITS = { until_passes: 3, until_done: 20 } as const;
 
+/** What a new trigger says first, shared through the fixture folder's starters.json. */
 const STARTER_TEXT: Readonly<Record<TriggerEvent, string>> = {
   turn_finished: 'Review your changes, then commit.',
   checks_failed: 'Fix the failing checks, then push.',
   checks_passed: 'Checks are green. Mark the pull request ready.',
   review: 'Address the new feedback, then push.',
-  conflict: 'Merge main and resolve the conflicts.',
+  conflict: 'Merge the base branch and resolve the conflicts.',
   closed: 'Summarize what shipped.',
 };
 
@@ -288,6 +288,13 @@ export function triggerForm({ spec }: Trigger): TriggerForm {
       ...(action.timeout_secs !== undefined && { timeout_secs: action.timeout_secs }),
     },
   };
+}
+
+/** Whether every event Subscribe to PR events is about has a trigger that is on. */
+export function followsPullRequest(triggers: readonly Trigger[]): boolean {
+  return SUBSCRIBED_EVENTS.every((event) =>
+    triggers.some((trigger) => trigger.spec.event === event && isOn(trigger)),
+  );
 }
 
 /** Send a message or run a check; a loop stays a loop, of the other kind. */

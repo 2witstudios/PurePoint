@@ -260,6 +260,8 @@ async fn daemon_run() {
         .engine()
         .start_project_upkeep(paths::global_pu_dir().ok());
     server.engine().start_chat_recovery();
+    // Watch chats' pull requests through gh (TRIG-2)
+    server.engine().start_pr_watch();
     // Delete the removed project channel's files
     server.engine().start_channel_removal();
     // Delete what Point Guard, its bridge and SSH machines left. Only the

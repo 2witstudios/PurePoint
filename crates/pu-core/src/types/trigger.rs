@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 /// Something that happened to a chat or to its pull request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerEvent {
@@ -18,6 +18,11 @@ pub enum TriggerEvent {
 }
 
 impl TriggerEvent {
+    /// An event of the chat's pull request.
+    pub fn is_pull_request(self) -> bool {
+        self != Self::TurnFinished
+    }
+
     /// What every app calls a trigger on this event.
     pub fn title(self) -> &'static str {
         match self {
@@ -407,7 +412,14 @@ pub struct TriggerSend {
     pub outcome: TriggerOutcome,
     /// How many of the waiting events, oldest first, it tells the agent about.
     pub events: usize,
+    /// How many earlier events it says were left out.
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_zero")]
+    pub left_out: usize,
 }
+
+/// The most occurrences a trigger keeps waiting for one message (C3.4), so
+/// the manifest stays small.
+pub const MAX_WAITING: usize = 20;
 
 /// A trigger with what only the daemon needs to run it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -424,9 +436,15 @@ pub struct StoredTrigger {
     /// The request ID of its message whose turn has not ended yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<String>,
-    /// Occurrences to act on once the chat is idle.
+    /// Occurrences to act on once the chat is idle: the newest
+    /// [`MAX_WAITING`], besides those a message is being handed over with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<TriggerOccurrence>,
+    /// Older occurrences dropped to keep `waiting` within [`MAX_WAITING`]:
+    /// the next message says how many; handing it over takes off what it
+    /// said, so any dropped meanwhile are said next time (C3.5).
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_zero")]
+    pub left_out: usize,
     /// Keys of the occurrences it has taken, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taken: Vec<String>,
@@ -446,6 +464,7 @@ impl StoredTrigger {
         self.sending = None;
         self.sent = None;
         self.waiting.clear();
+        self.left_out = 0;
     }
 }
 
@@ -457,6 +476,7 @@ impl From<Trigger> for StoredTrigger {
             sending: None,
             sent: None,
             waiting: Vec::new(),
+            left_out: 0,
             taken: Vec::new(),
         }
     }
@@ -493,10 +513,121 @@ pub struct PullRequestLink {
     pub state: PullRequestState,
 }
 
+/// What subscribing to a chat's pull request events stands for (TRIG-2.7,
+/// C2.5): checks fail, review or comment and merge conflict, in that order,
+/// each every time, with the starter words of contract C4
+/// (`tests/fixtures/triggers/starters.json`). Only the daemon subscribes.
+pub fn pr_event_subscription() -> Vec<TriggerSpec> {
+    [
+        (
+            TriggerEvent::ChecksFailed,
+            "Fix the failing checks, then push.",
+        ),
+        (TriggerEvent::Review, "Address the new feedback, then push."),
+        (
+            TriggerEvent::Conflict,
+            "Merge the base branch and resolve the conflicts.",
+        ),
+    ]
+    .into_iter()
+    .map(|(event, text)| TriggerSpec {
+        event,
+        action: TriggerAction::Send {
+            message: TriggerMessage {
+                text: text.into(),
+                prompt: None,
+            },
+        },
+        repeat: TriggerRepeat::Every,
+        limit: None,
+    })
+    .collect()
+}
+
+/// A chat's pull request as the daemon last read it (TRIG-2.1), stored on
+/// the chat. Clients see it only through `agent_triggers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatPullRequest {
+    /// The base repository, `owner/name`.
+    pub repo: String,
+    /// The worktree branch it was found for.
+    pub branch: String,
+    pub link: PullRequestLink,
+    /// The offer to subscribe was answered, or the chat already followed it:
+    /// it is made once per pull request (TRIG-2.7).
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+    pub offer_closed: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn given_the_pr_event_subscription_should_be_three_valid_triggers_firing_every_time() {
+        let drafts = pr_event_subscription();
+        let events: Vec<TriggerEvent> = drafts.iter().map(|draft| draft.event).collect();
+        assert_eq!(
+            events,
+            [
+                TriggerEvent::ChecksFailed,
+                TriggerEvent::Review,
+                TriggerEvent::Conflict
+            ]
+        );
+        for spec in drafts {
+            assert_eq!(spec.repeat, TriggerRepeat::Every);
+            assert!(spec.validate().is_ok(), "{spec:?}");
+        }
+    }
+
+    #[test]
+    fn given_a_trigger_with_events_left_out_switched_off_should_have_nothing_left_to_say() {
+        let mut stored = StoredTrigger::from(Trigger::new(spec(json!({
+            "event": "review", "repeat": "every",
+            "action": {"kind": "send", "message": {"text": "look"}},
+        }))));
+        stored.waiting.push(TriggerOccurrence {
+            event: TriggerEvent::Review,
+            key: "review:1".into(),
+            facts: "> hi".into(),
+        });
+        stored.left_out = 3;
+        // As a project newly added to this computer has it: read, then saved.
+        let mut stored: StoredTrigger =
+            serde_json::from_value(serde_json::to_value(&stored).unwrap()).unwrap();
+        assert_eq!(stored.left_out, 3);
+        stored.switch_off();
+        assert!(!stored.trigger.enabled);
+        assert!(stored.waiting.is_empty());
+        assert_eq!(stored.left_out, 0);
+        assert!(
+            serde_json::to_value(&stored)
+                .unwrap()
+                .get("left_out")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn given_the_pr_event_subscription_should_use_the_starter_words_every_app_shows() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/triggers/starters.json"
+        );
+        let starters: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for spec in pr_event_subscription() {
+            let event = serde_json::to_value(spec.event).unwrap();
+            let event = event.as_str().unwrap();
+            let TriggerAction::Send { message } = &spec.action else {
+                panic!("{spec:?} should send a text");
+            };
+            let text = &message.text;
+            assert_eq!(Some(text), starters.get(event), "{event}");
+        }
+    }
 
     fn spec(value: serde_json::Value) -> TriggerSpec {
         serde_json::from_value(value).unwrap()

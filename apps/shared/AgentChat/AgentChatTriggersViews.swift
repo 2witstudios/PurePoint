@@ -105,7 +105,10 @@ struct AgentChatTriggersPanel: View {
                 openCommitChecks: openCommitChecks ?? { show(.commitChecks) })
         case .add:
             TriggersAdd(
-                presets: triggers.presets, pick: { show(.edit(TriggerEditor(event: $0))) },
+                presets: triggers.presets, pullRequest: TriggerCatalog.pullRequest(triggers.list?.pullRequest),
+                subscribe: TriggerCatalog.canSubscribe(beside: triggers.list?.triggers ?? [])
+                    ? { change(.subscribe) } : nil,
+                pick: { show(.edit(TriggerEditor(event: $0))) },
                 pickPreset: { show(.preset($0)) },
                 cancel: { show(.list) }
             )
@@ -243,6 +246,9 @@ private struct TriggersList: View {
 
 private struct TriggersAdd: View {
     let presets: [TriggerPreset]
+    let pullRequest: TriggerCatalog.Group
+    /// Follows the pull request events people want most; nil once the chat does.
+    let subscribe: (() -> Void)?
     let pick: (TriggerEvent) -> Void
     let pickPreset: (TriggerPreset) -> Void
     let cancel: () -> Void
@@ -253,12 +259,10 @@ private struct TriggersAdd: View {
             Button("Cancel", action: cancel).buttonStyle(TriggersButtonStyle(role: .secondary))
                 .keyboardShortcut(.cancelAction)
         }
-        ForEach(TriggerCatalog.groups()) { group in
-            TriggersGroup(title: group.title) {
-                ForEach(group.events, id: \.self) { event in
-                    TriggersOption(title: event.title, isLast: event == group.events.last) { pick(event) }
-                }
-            }
+        TriggersGroup(title: TriggerCatalog.chat.title) { events(TriggerCatalog.chat) }
+        TriggersGroup(title: pullRequest.title) {
+            if let subscribe { TriggersOption(title: "Subscribe to PR events", isLast: false, action: subscribe) }
+            events(pullRequest)
         }
         if !presets.isEmpty {
             TriggersGroup(title: "Presets") {
@@ -269,6 +273,12 @@ private struct TriggersAdd: View {
                     .disabled(preset.error != nil)
                 }
             }
+        }
+    }
+
+    private func events(_ group: TriggerCatalog.Group) -> some View {
+        ForEach(group.events, id: \.self) { event in
+            TriggersOption(title: event.title, isLast: event == group.events.last) { pick(event) }
         }
     }
 }
@@ -469,6 +479,73 @@ struct TriggerEditorFields: View {
 
     private func note(_ text: String) -> some View {
         Text(text).font(metrics.noteFont).foregroundStyle(AgentChatTheme.textTertiary)
+    }
+}
+
+// MARK: - Offer
+
+/// Above the composer once a chat opens a pull request: follow its events, or don't ask again.
+struct PullRequestOfferBar: View {
+    let triggers: AgentChatTriggers
+    let pullRequest: PullRequestLink
+    /// Touch sizes, for the iPhone and a compact iPad.
+    var touch = false
+
+    private var metrics: TriggersPanelMetrics { TriggersPanelMetrics(touch: touch) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AgentChatTheme.space4) {
+            ViewThatFits(in: .horizontal) {
+                row("PR #\(pullRequest.number) opened")
+                row("PR #\(pullRequest.number)")
+                VStack(alignment: .leading, spacing: AgentChatTheme.space4) {
+                    HStack {
+                        title("PR #\(pullRequest.number) opened")
+                        Spacer(minLength: 0)
+                        dismiss
+                    }
+                    subscribe
+                }
+            }
+            if let error = triggers.error { TriggersErrorLine(text: error) }
+        }
+        .disabled(triggers.isChanging)
+        .padding(.leading, 14).padding([.vertical, .trailing], AgentChatTheme.space6)
+        .background(AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(AgentChatTheme.borderStrong) }
+        .environment(\.triggersMetrics, metrics)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pull-request-offer")
+    }
+
+    private func row(_ text: String) -> some View {
+        HStack(spacing: AgentChatTheme.space8) {
+            title(text)
+            Spacer(minLength: 0)
+            subscribe
+            dismiss
+        }
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text).font(metrics.bodyFont).foregroundStyle(AgentChatTheme.textPrimary).lineLimit(1)
+            .accessibilityLabel("Pull request \(pullRequest.number) opened")
+    }
+
+    private var subscribe: some View {
+        Button("Subscribe to PR events") { Task { await triggers.change(.subscribe) } }
+            .buttonStyle(TriggersButtonStyle(role: .primary)).fixedSize()
+    }
+
+    private var dismiss: some View {
+        Button {
+            Task { await triggers.change(.dismissOffer) }
+        } label: {
+            Image(systemName: "xmark").font(metrics.noteFont.weight(.semibold))
+                .foregroundStyle(AgentChatTheme.textSecondary)
+                .frame(width: metrics.control, height: metrics.control).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel("Dismiss")
     }
 }
 

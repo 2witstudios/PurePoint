@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::{StoredTrigger, Trigger, TriggerSummary};
+use super::{ChatPullRequest, PullRequestState, StoredTrigger, Trigger, TriggerSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -193,6 +193,11 @@ pub struct AgentEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub trigger_summary: Option<TriggerSummary>,
+    /// The pull request its worktree branch has, kept by the pull request
+    /// watch. Not in status reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub pull_request: Option<ChatPullRequest>,
     /// Spawned with `--no-auto`: resume also launches the bare command,
     /// ignoring configured launch args.
     #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
@@ -221,8 +226,23 @@ impl AgentEntry {
             on: count(Trigger::is_on),
             paused: count(|trigger| trigger.enabled && trigger.paused.is_some()),
             revision: self.trigger_revision,
-            offer_pr_events: false,
+            offer_pr_events: self.offers_pr_events(),
         })
+    }
+
+    /// It has a pull request trigger switched on.
+    pub fn follows_pull_request(&self) -> bool {
+        let mut triggers = self.triggers.iter();
+        triggers.any(|stored| stored.trigger.enabled && stored.trigger.spec.event.is_pull_request())
+    }
+
+    /// Show "Subscribe to PR events": its pull request is open, the offer is
+    /// unanswered, and it doesn't already follow it.
+    pub fn offers_pr_events(&self) -> bool {
+        self.pull_request
+            .as_ref()
+            .is_some_and(|pr| pr.link.state == PullRequestState::Open && !pr.offer_closed)
+            && !self.follows_pull_request()
     }
 
     /// Turn an entry read from the manifest into one a client may see: the
@@ -232,6 +252,7 @@ impl AgentEntry {
         self.triggers.clear();
         self.trigger_revision = 0;
         self.trigger_turn = None;
+        self.pull_request = None;
     }
 }
 
@@ -271,6 +292,8 @@ impl<'de> Deserialize<'de> for AgentEntry {
             #[serde(default)]
             trigger_summary: Option<TriggerSummary>,
             #[serde(default)]
+            pull_request: Option<ChatPullRequest>,
+            #[serde(default)]
             bare_launch: bool,
             #[serde(default)]
             has_chat_launch_args: bool,
@@ -307,6 +330,7 @@ impl<'de> Deserialize<'de> for AgentEntry {
             trigger_revision: raw.trigger_revision,
             trigger_turn: raw.trigger_turn,
             trigger_summary: raw.trigger_summary,
+            pull_request: raw.pull_request,
             bare_launch: raw.bare_launch,
             has_chat_launch_args: raw.has_chat_launch_args,
             signal: raw.signal,
@@ -416,6 +440,7 @@ mod tests {
             trigger_revision: 0,
             trigger_turn: None,
             trigger_summary: None,
+            pull_request: None,
             signal: None,
             bare_launch: false,
             has_chat_launch_args: false,
@@ -495,6 +520,7 @@ mod tests {
             trigger_revision: 0,
             trigger_turn: None,
             trigger_summary: None,
+            pull_request: None,
             signal: None,
             bare_launch: false,
             has_chat_launch_args: false,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MessageDraft, Trigger, TriggerAction, TriggerRepeat, TriggerSpec } from '../protocol';
 import {
   eventGroups,
+  followsPullRequest,
   KEPT_CHOICE,
   newTriggerForm,
   presetLine,
@@ -55,16 +56,28 @@ describe('the header count', () => {
 });
 
 describe('Add', () => {
-  it('should leave pull request events out until they are switched on', () => {
-    expect(eventGroups(702)).toEqual([{ title: 'This chat', events: ['turn_finished'] }]);
+  it('should list pull request events before and after a pull request exists', () => {
+    expect(eventGroups(null)).toEqual([
+      { title: 'This chat', events: ['turn_finished'] },
+      {
+        title: 'Pull request',
+        events: ['checks_failed', 'checks_passed', 'review', 'conflict', 'closed'],
+      },
+    ]);
+    expect(eventGroups(702)[1]?.title).toBe('Pull request #702');
   });
 
-  it('given the switch, should list them before and after a pull request exists', () => {
-    expect(eventGroups(null, true)[1]).toEqual({
-      title: 'Pull request',
-      events: ['checks_failed', 'checks_passed', 'review', 'conflict', 'closed'],
-    });
-    expect(eventGroups(702, true)[1]?.title).toBe('Pull request #702');
+  it('should count the pull request as followed only while all three events have a trigger that is on', () => {
+    const [failed, review, conflict] = (['checks_failed', 'review', 'conflict'] as const).map(
+      (event) => trigger({ event }),
+    ) as [Trigger, Trigger, Trigger];
+    const paused = { ...conflict, paused: { reason: 'github_failures', at_ms: 0 } } as const;
+    const off = { ...conflict, enabled: false };
+    expect(followsPullRequest([])).toBe(false);
+    expect(followsPullRequest([failed, review])).toBe(false);
+    expect(followsPullRequest([failed, review, off])).toBe(false);
+    expect(followsPullRequest([failed, review, paused])).toBe(false);
+    expect(followsPullRequest([failed, review, off, conflict])).toBe(true);
   });
 });
 

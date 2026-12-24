@@ -8,7 +8,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, realpathSync, rmSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { killTree, waitForExit } from './processes.ts';
@@ -108,6 +108,10 @@ export class DaemonFixture {
       PU_INSTALLER_SANDBOX: '1',
       // Keep WebView2's profile (localStorage included) out of %LOCALAPPDATA%.
       WEBVIEW2_USER_DATA_FOLDER: join(this.root, 'webview2'),
+      // Debug builds only: the pull request watch finds `gh` here first, the stand-in
+      // ui/e2e/run.mjs staged.
+      PU_PR_WATCH_PATH: [workspace.ghDir, process.env.PATH].join(delimiter),
+      NODE_OPTIONS: `--require "${workspace.fakeGh.replaceAll('\\', '/')}"`,
       GIT_CONFIG_NOSYSTEM: '1',
       GIT_AUTHOR_NAME: 'PurePoint E2E',
       GIT_AUTHOR_EMAIL: 'e2e@purepoint.invalid',
@@ -123,6 +127,15 @@ export class DaemonFixture {
             PU_MESH_DISCOVERY: 'off',
           }),
     };
+  }
+
+  /** Every branch of this fixture has this open pull request from now on (fake-gh.cjs). */
+  async openPullRequest(pullRequest: {
+    number: number;
+    url: string;
+    title: string;
+  }): Promise<void> {
+    await writeFile(join(this.home, 'fake-gh.json'), JSON.stringify(pullRequest));
   }
 
   /** Run git in the project, or in `cwd` (a worktree). */
