@@ -73,7 +73,7 @@ nonisolated enum MachinesPage {
         static let approveWorking = "Approving…"
         static let joinNeedsUpdate = "It runs an older PurePoint. Update PurePoint on it, then use a new code."
         static let adminWaiting =
-            "<this> is an admin, but can't approve joins yet. It is waiting for a key from <admins>, and gets it by itself once it reaches one of them."
+            "<this> can't approve joins yet. It is waiting for a key from <admins>, and gets it by itself."
         static let adminWaitingShort = "Approve it on <admins>. <this> is still waiting for its key."
         static let machineNeedsUpdate =
             "<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it."
