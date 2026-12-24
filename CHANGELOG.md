@@ -95,6 +95,10 @@ relaunch. If recovery already ran, you're done.
 
 - **Messages that had to wait reach a chat together.** When a chat becomes free, the first plain message starts a turn and the ones right behind it join it, instead of each taking a turn. An agent that takes no input while it works still gets them one turn at a time. Messages sent with **Queue for next turn** or `--queue`, commands and triggers keep a turn of their own, and the order never changes.
 
+### Fixed
+
+- **A change on another machine whose answer is lost says so**: "<machine> may have done this: the connection ended before it answered. Check before trying again." The connection used to just close, or the machine was called unreachable although it may have made the change. It is never sent again by itself.
+
 ## [0.19.1] — 2026-12-24
 
 ### Fixed

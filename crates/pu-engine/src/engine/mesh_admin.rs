@@ -17,7 +17,7 @@ use std::time::Duration;
 use pu_core::mesh::policy::{OP_DAEMON_RESTART, OP_DAEMON_UPDATE, OP_WAKE};
 use pu_core::mesh::wake::{Network, WakeTarget, reaches};
 use pu_core::protocol::{Request, Response};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 use super::Engine;
 use crate::engine_state::codes::{NO_WAKE_ADDRESS, NOT_ON_LAN, UPDATE_UNSUPPORTED, WAKE_FAILED};
@@ -180,21 +180,15 @@ impl Engine {
         let asked = tokio::time::timeout(CALL_DEADLINE, async {
             let route = engine.mesh_route(member).await?;
             let (read, mut write, _in_use) = route.open().await?;
-            let unreachable = |e: std::io::Error| {
-                crate::mesh::peer::PeerError::new(
-                    crate::engine_state::codes::PEER_UNREACHABLE,
-                    e.to_string(),
-                )
-            };
             let mut line = serde_json::to_vec(request).unwrap_or_default();
             line.push(b'\n');
-            write.write_all(&line).await.map_err(unreachable)?;
+            crate::mesh::peer::send_request_line(&mut write, &line, member).await?;
             let mut answer = String::new();
             BufReader::new(read)
                 .take(1024 * 1024)
                 .read_line(&mut answer)
                 .await
-                .map_err(unreachable)?;
+                .map_err(|_| crate::mesh::peer::PeerError::answer_lost(member))?;
             Ok::<_, crate::mesh::peer::PeerError>(answer)
         })
         .await;
@@ -208,10 +202,7 @@ impl Engine {
             ),
             Ok(Err(e)) => error(&e.code, e.message),
             Ok(Ok(line)) => serde_json::from_str(line.trim()).unwrap_or_else(|_| {
-                error(
-                    crate::engine_state::codes::PEER_UNREACHABLE,
-                    format!("{member} sent no answer"),
-                )
+                crate::mesh::peer::PeerError::answer_lost(member).into_response()
             }),
         }
     }

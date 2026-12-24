@@ -42,7 +42,7 @@ impl State {
     /// The state an error code puts a computer in (C25, C26).
     pub fn of_code(code: &str) -> Self {
         match code {
-            "PEER_UNREACHABLE" => Self::Unreachable,
+            "PEER_UNREACHABLE" | "ANSWER_LOST" => Self::Unreachable,
             "not_granted" => Self::NotGranted,
             "REVOKED" => Self::Revoked,
             "PEER_IDENTITY" => Self::Identity,

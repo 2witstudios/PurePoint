@@ -752,5 +752,49 @@ fn resolve_prompt(
     }
 }
 
-#[cfg(test)]
-mod tests {}
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    /// The one repeat after a lost answer names the same launch, which the
+    /// target then answers from its receipt instead of starting another.
+    #[tokio::test]
+    async fn given_a_lost_answer_should_ask_once_more_for_the_same_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("daemon.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let server = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for _ in 0..2 {
+                let (client, _) = listener.accept().await.unwrap();
+                let (read, mut write) = client.into_split();
+                let mut line = String::new();
+                BufReader::new(read).read_line(&mut line).await.unwrap();
+                asked.push(line);
+                write
+                    .write_all(
+                        b"{\"type\":\"error\",\"code\":\"ANSWER_LOST\",\"message\":\"lost\"}\n",
+                    )
+                    .await
+                    .unwrap();
+            }
+            // A third would wait here.
+            let third = listener.accept();
+            let third = tokio::time::timeout(std::time::Duration::from_secs(3), third).await;
+            (asked, third.is_ok())
+        });
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "type": "spawn", "project_root": "/repo", "prompt": "go", "op_id": "o-one",
+        }))
+        .unwrap();
+
+        let answer = send_once(&socket, &request, "--op-id o-one").await.unwrap();
+
+        assert!(matches!(answer, Response::Error { code, .. } if code == "ANSWER_LOST"));
+        let (asked, third) = server.await.unwrap();
+        assert!(asked[0].contains("o-one"), "{asked:?}");
+        assert_eq!(asked[0], asked[1]);
+        assert!(!third, "asked a third time");
+    }
+}
