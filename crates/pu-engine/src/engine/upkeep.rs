@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use pu_core::error::PuError;
 use pu_core::paths;
+use pu_core::trigger_migration::{self, Migration};
 
 use super::Engine;
 
@@ -21,6 +23,46 @@ impl Engine {
                 migrator.sync_project_hooks(&root).await;
             }
         });
+    }
+}
+
+impl Engine {
+    /// Convert every project's old triggers, and the global files in
+    /// `global_pu_dir`, which agents in any project may be using.
+    pub async fn migrate_all_triggers(&self, global_pu_dir: Option<&Path>) {
+        for root in self.agent_storage_roots() {
+            self.migrate_triggers(&root).await;
+        }
+        if let Some(dir) = global_pu_dir.map(|dir| dir.join("triggers")) {
+            let shown = dir.display().to_string();
+            migrate(&shown, move || trigger_migration::migrate_files(&dir)).await;
+        }
+    }
+
+    pub(super) async fn migrate_triggers(&self, project_root: &str) {
+        let root = std::path::PathBuf::from(project_root);
+        migrate(project_root, move || {
+            trigger_migration::migrate_project(&root)
+        })
+        .await;
+    }
+}
+
+async fn migrate(
+    place: &str,
+    migration: impl FnOnce() -> Result<Migration, PuError> + Send + 'static,
+) {
+    match tokio::task::spawn_blocking(migration).await {
+        Ok(Ok(migration)) => {
+            for file in migration.converted {
+                tracing::info!(file = %file.display(), "converted a trigger to a preset");
+            }
+            for (what, reason) in migration.left {
+                tracing::warn!(place, what, reason, "could not convert a trigger");
+            }
+        }
+        Ok(Err(error)) => tracing::warn!(place, %error, "could not convert triggers"),
+        Err(_) => {}
     }
 }
 
@@ -54,5 +96,21 @@ mod tests {
 
         assert!(!pu.join("schedules").exists());
         assert!(pu.join("triggers").is_dir());
+    }
+
+    #[tokio::test]
+    async fn given_an_old_global_trigger_should_become_a_preset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("triggers/tidy.yaml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let old = "name: tidy\non: agent_idle\nsequence:\n  - inject: /simplify\n";
+        std::fs::write(&file, old).unwrap();
+
+        let engine = crate::engine::Engine::new();
+        engine.migrate_all_triggers(Some(tmp.path())).await;
+
+        let new = std::fs::read_to_string(&file).unwrap();
+        assert!(new.contains("on: turn_finished"), "{new}");
+        assert!(new.contains("/simplify"), "{new}");
     }
 }

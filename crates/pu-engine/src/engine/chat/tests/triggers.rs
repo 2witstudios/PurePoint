@@ -8,6 +8,7 @@ use pu_core::types::{PauseReason, Trigger, TriggerOutcome};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::push::events::Kind;
 
 /// Answers any number of prompts. `HOLD` waits for the file `release`, `BOOM`
 /// fails, `ASK` asks for permission first. Every prompt is counted in `prompts`.
@@ -315,6 +316,14 @@ async fn given_the_agent_reports_on_its_loop_should_end_or_pause_it() {
     triggers(chat.ask(report("stuck")).await);
     let stuck = chat.trigger(id).await;
     assert_eq!(stuck.paused.unwrap().detail.as_deref(), Some("no key"));
+    let observed = chat.engine.push_observations().await;
+    let events = crate::push::events::current(&observed, chrono::Utc::now().timestamp_millis());
+    let question = events.iter().find(|event| event.kind == Kind::Question);
+    assert_eq!(
+        question.unwrap().preview.as_deref(),
+        Some("Stuck: no key"),
+        "{events:?}"
+    );
     chat.touch("release");
     chat.heard(&["HOLD"]).await;
     chat.settle().await;
@@ -477,6 +486,56 @@ async fn given_a_restart_while_its_message_is_with_the_agent_should_not_send_it_
     assert_eq!(sent, 1);
     assert_eq!(chat.lines("prompts"), 2);
     assert!(!chat.trigger(id).await.enabled);
+    chat.touch("release");
+}
+
+/// What the daemon that kept one trigger per agent left mid-message.
+#[tokio::test]
+async fn given_an_old_trigger_with_its_message_in_flight_should_go_on_without_resending() {
+    let mut chat = Chat::new().await;
+    chat.add(json!([send("HOLD", "once")])).await;
+    chat.say("start").await;
+    within("the second prompt", async {
+        while chat.lines("prompts") < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    chat.engine.stop_all_chats(Duration::from_secs(5)).await;
+    let path = pu_core::paths::manifest_path(&chat.root);
+    let mut manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let agent = &mut manifest["agents"][&chat.id];
+    let sent = agent["triggers"][0]["sent"].clone();
+    assert!(sent.is_string());
+    let fields = agent.as_object_mut().unwrap();
+    fields.retain(|field, _| !field.starts_with("trigger"));
+    fields.extend(
+        json!({
+            "triggerName": "old", "triggerState": "active", "triggerSeqIndex": 0,
+            "triggerCheckpoint": {"phase": "injection", "request_id": sent, "advance": true},
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    let triggers = pu_core::paths::triggers_dir(&chat.root);
+    std::fs::create_dir_all(&triggers).unwrap();
+    std::fs::write(
+        triggers.join("old.yaml"),
+        "name: old\non: agent_idle\nsequence:\n  - inject: HOLD\n  - gate: { run: 'echo run >> runs' }\n",
+    )
+    .unwrap();
+
+    chat.restart().await;
+
+    let list = chat.list().await.triggers;
+    assert_eq!(list.len(), 2);
+    let passed = chat.reaches(&list[1].id, |t| !t.enabled).await;
+    assert_eq!(passed.last.unwrap().outcome, TriggerOutcome::Passed);
+    chat.settle().await;
+    assert_eq!((chat.lines("prompts"), chat.lines("runs")), (2, 1));
     chat.touch("release");
 }
 

@@ -208,6 +208,44 @@ pub fn update_manifest(
     Ok(updated)
 }
 
+/// Change agents' entries as JSON, for fields [`AgentEntry`] no longer has.
+/// `rewrite` says whether it changed the entry. No manifest is no agents.
+pub(crate) fn rewrite_agents(
+    project_root: &Path,
+    mut rewrite: impl FnMut(&mut serde_json::Value) -> bool,
+) -> Result<(), PuError> {
+    if !paths::pu_dir(project_root).try_exists()? {
+        return Ok(());
+    }
+    let _lock = lock_manifest(project_root)?;
+    let content = match read_manifest_text(project_root) {
+        Ok((content, _)) => content,
+        Err(PuError::NotInitialized) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut manifest: serde_json::Value = serde_json::from_str(&content)?;
+    let mut changed = false;
+    let mut rewrite_all = |owner: &mut serde_json::Value| {
+        let agents = owner.get_mut("agents").and_then(|a| a.as_object_mut());
+        for agent in agents.into_iter().flat_map(|agents| agents.values_mut()) {
+            changed |= rewrite(agent);
+        }
+    };
+    rewrite_all(&mut manifest);
+    let worktrees = manifest.get_mut("worktreesById");
+    for worktree in worktrees
+        .and_then(|worktrees| worktrees.as_object_mut())
+        .into_iter()
+        .flat_map(|worktrees| worktrees.values_mut())
+    {
+        rewrite_all(worktree);
+    }
+    if changed {
+        write_manifest(project_root, &serde_json::from_value(manifest)?)?;
+    }
+    Ok(())
+}
+
 fn lock_manifest(project_root: &Path) -> Result<std::fs::File, PuError> {
     // Lock the manifest during update. The lock file is never deleted: unlinking
     // it while another writer waits on it would let a third writer lock a fresh

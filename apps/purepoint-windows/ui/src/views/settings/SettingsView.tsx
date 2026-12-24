@@ -16,6 +16,7 @@ import {
 import { SettingsAboutView, useAppVersion } from './SettingsAboutView.tsx';
 import { SettingsAgentsView } from './SettingsAgentsView.tsx';
 import { MachinesView } from './MachinesView.tsx';
+import { SettingsCommitChecksView } from './SettingsCommitChecksView.tsx';
 import { SettingsDisplayView } from './SettingsDisplayView.tsx';
 import { SettingsGeneralView } from './SettingsGeneralView.tsx';
 import { SettingsHotkeysView } from './SettingsHotkeysView.tsx';
@@ -134,6 +135,7 @@ export function SettingsView({
               <QuietScrollLayer axis="y" />
               {section === 'general' && <SettingsGeneralView app={app} />}
               {section === 'agents' && <SettingsAgentsView app={app} config={config} />}
+              {section === 'commitChecks' && <SettingsCommitChecksView app={app} />}
               {section === 'hotkeys' && <SettingsHotkeysView />}
               {section === 'display' && <SettingsDisplayView />}
               {section === 'about' && <SettingsAboutView version={version} />}

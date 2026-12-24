@@ -50,7 +50,8 @@ type IconName =
   | 'sliders'
   | 'dots'
   | 'rewind'
-  | 'fork';
+  | 'fork'
+  | 'bolt';
 
 const PATHS: Record<IconName, ReactNode> = {
   bulb: (
@@ -152,6 +153,7 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M12 11v6" />
     </>
   ),
+  bolt: <path d="M13 2L5 13.5h6L10 22l9-12h-7z" fill="currentColor" stroke="none" />,
 };
 
 /** One of the design's line icons, decorative (the control it sits in carries the label). */

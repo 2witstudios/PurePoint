@@ -17,6 +17,7 @@ import type {
   Response,
   SignalSnapshot,
   SpawnPlacement,
+  TriggerSummary,
   SwarmDefInfo,
   TemplateInfo,
   WorktreeEntry,
@@ -112,6 +113,15 @@ export function isDaemonClientError(
   code?: DaemonClientErrorCode,
 ): error is DaemonClientError {
   return error instanceof DaemonClientError && (code === undefined || error.code === code);
+}
+
+/** What to show for a failed request: the backend rejects with a plain object, not an `Error`. */
+export function describeRequestError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    return String(error.message);
+  }
+  return String(error);
 }
 
 // MARK: - Hex
@@ -264,6 +274,16 @@ const signal: Decoder<SignalSnapshot> = (v, p) => object(v, p) as unknown as Sig
 /** Swift accepts every raw status and normalizes legacy ones (`AgentStatus.normalized`). */
 const agentStatus: Decoder<AgentEntry['status']> = (v, p) => normalizeAgentStatus(string(v, p));
 
+const triggerSummary: Decoder<TriggerSummary> = (v, p) => {
+  const o = object(v, p);
+  return {
+    on: at(o, 'on', number, p),
+    paused: at(o, 'paused', number, p),
+    revision: at(o, 'revision', number, p),
+    offer_pr_events: at(o, 'offer_pr_events', optional(boolean, false), p),
+  };
+};
+
 const WORKTREE_STATUSES: readonly WorktreeStatus[] = [
   'active',
   'merging',
@@ -294,6 +314,8 @@ export const decodeAgentStatusReport: Decoder<AgentStatusReport> = (v, p) => {
   if (sessionId !== undefined) report.session_id = sessionId;
   if (prompt !== undefined) report.prompt = prompt;
   if (o.mode === 'chat') report.mode = 'chat';
+  const triggers = at(o, 'triggers', lenient(triggerSummary), p);
+  if (triggers !== null) report.triggers = triggers;
   return report;
 };
 
@@ -326,6 +348,8 @@ export const decodeAgentEntry: Decoder<AgentEntry> = (v, p) => {
     if (value !== undefined) Object.assign(entry, { [key]: value });
   }
   if (o.mode === 'chat') entry.mode = 'chat';
+  const summary = at(o, 'triggerSummary', lenient(triggerSummary), p);
+  if (summary !== null) entry.triggerSummary = summary;
   return entry;
 };
 
@@ -683,7 +707,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   status_subscribed: () => ({ type: 'status_subscribed' }),
   status_event: (o) => ({ type: 'status_event', ...statusPayload(o) }),
   rename_result: passthrough(),
-  assign_trigger_result: passthrough(),
+  agent_triggers: passthrough(),
   create_worktree_result: (o) => ({
     type: 'create_worktree_result',
     worktree_id: at(o, 'worktree_id', string, '$'),
@@ -724,8 +748,9 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   run_swarm_partial: passthrough(),
   global_agent_settings_report: passthrough(),
   config_report: passthrough(),
-  trigger_list: passthrough(),
-  trigger_detail: passthrough(),
+  trigger_presets: passthrough(),
+  trigger_preset: passthrough(),
+  commit_checks: passthrough(),
   gate_result: passthrough(),
   diff_result: passthrough(),
   pulse_report: passthrough(),

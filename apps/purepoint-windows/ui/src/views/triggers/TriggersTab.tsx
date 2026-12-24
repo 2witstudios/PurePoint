@@ -1,32 +1,32 @@
-// The Agents hub's Triggers tab (WIN-8.9): Swift `AgentsHubView.triggersContent` and
-// `TriggerListRow`, with the creation sheet it presents.
+// The Agents hub's Triggers tab: trigger presets, each with its triggers and, for a file that can't
+// be used, the reason.
 import { useStore } from 'zustand';
+import { triggersCountText } from '../../model/agentChatTriggers.ts';
 import { scopeBadge } from '../../model/agentsHubModels.ts';
-import { stepCountLabel, TriggerEvents, type TriggerItem } from '../../model/triggerItem.ts';
-import { selectedTriggerOf, type TriggersState } from '../../state/triggersState.ts';
-import { Icon } from '../../theme/Icon.tsx';
-import { Badge, MasterDetail } from '../agents/hubComponents.tsx';
-import { InlineErrorBanner } from '../shell/DaemonErrorBanner.tsx';
-import { TriggerCreationSheet } from './TriggerCreationSheet.tsx';
-import { TriggerDetailView } from './TriggerDetailView.tsx';
+import {
+  selectedPresetOf,
+  type PlacedPreset,
+  type TriggerPresetsState,
+} from '../../state/triggerPresetsState.ts';
+import { Badge, MasterDetail, SectionLabel } from '../agents/hubComponents.tsx';
 import { QuietScroll } from '../scrollbar/QuietScroll.tsx';
+import { InlineErrorBanner } from '../shell/DaemonErrorBanner.tsx';
+import { PresetCreationSheet } from './PresetCreationSheet.tsx';
+import { PresetTriggers } from './PresetTriggers.tsx';
 import './triggers.css';
 
 export function TriggersTab({
   state,
   projectRoots,
 }: {
-  state: TriggersState;
+  state: TriggerPresetsState;
   projectRoots: readonly string[];
 }) {
-  const triggers = useStore(state.store, (s) => s.triggers);
-  const selectedId = useStore(state.store, (s) => s.selectedTriggerId);
-  const selected = useStore(state.store, selectedTriggerOf);
-  const showingSheet = useStore(state.store, (s) => s.showingCreationSheet);
-  const error = useStore(state.store, (s) => s.error);
+  const { presets, selectedId, creating, error } = useStore(state.store);
+  const selected = useStore(state.store, selectedPresetOf);
   return (
     <>
-      {error !== null && (
+      {error !== null && !creating && (
         <InlineErrorBanner
           message={error}
           onDismiss={() => {
@@ -35,57 +35,74 @@ export function TriggersTab({
         />
       )}
       <MasterDetail
-        title="Triggers"
-        items={triggers}
+        title="Trigger presets"
+        items={presets}
         selectedId={selectedId}
         onSelect={(id) => {
           state.select(id);
         }}
         onCreate={() => {
-          state.setShowingCreationSheet(true);
+          state.setCreating(true);
         }}
-        createLabel="New trigger"
-        emptyListMessage="No triggers yet"
-        emptyDetailMessage="Select a trigger or create one to get started."
-        row={(trigger) => <TriggerListRow trigger={trigger} />}
+        createLabel="New preset"
+        emptyListMessage="No presets yet"
+        emptyDetailMessage="Select a preset or create one."
+        row={(preset) => (
+          <>
+            <span className="hub-row-line">
+              <span className="hub-row-name">{preset.name}</span>
+              <Badge
+                text={scopeBadge(preset.scope, preset.projectName)}
+                tint={preset.scope === 'global' ? 'blue' : 'green'}
+              />
+            </span>
+            <span className="hub-row-subtitle">
+              {preset.error == null ? triggersCountText(preset.triggers.length) : 'Invalid'}
+            </span>
+          </>
+        )}
         detail={
           selected === null ? null : (
             <QuietScroll className="hub-detail-scroll-host" axis="y">
-              <TriggerDetailView trigger={selected} state={state} projectRoots={projectRoots} />
+              <PresetDetail
+                preset={selected}
+                onDelete={() => {
+                  void state.delete(projectRoots, selected);
+                }}
+              />
             </QuietScroll>
           )
         }
       />
-      {showingSheet && (
-        <TriggerCreationSheet
-          state={state}
-          onDismiss={() => {
-            state.setShowingCreationSheet(false);
-          }}
-        />
-      )}
+      {creating && <PresetCreationSheet state={state} />}
     </>
   );
 }
 
-function TriggerListRow({ trigger }: { trigger: TriggerItem }) {
+function PresetDetail({ preset, onDelete }: { preset: PlacedPreset; onDelete: () => void }) {
   return (
-    <>
-      <span className="hub-row-line">
-        <Icon
-          name={TriggerEvents.icon(trigger.event)}
-          size={12}
-          className={`trigger-tint-${TriggerEvents.tint(trigger.event)}`}
-        />
-        <span className="hub-row-name">{trigger.name}</span>
-        <Badge
-          text={scopeBadge(trigger.scope, trigger.projectName)}
-          tint={trigger.scope === 'global' ? 'blue' : 'green'}
-        />
-      </span>
-      <span className="hub-row-subtitle">
-        {TriggerEvents.label(trigger.event)} · {stepCountLabel(trigger.sequence.length)}
-      </span>
-    </>
+    <div className="hub-detail-scroll" data-testid="trigger-preset">
+      <h3 className="trigger-preset-title">{preset.name}</h3>
+      {preset.description !== '' && (
+        <p className="hub-secondary trigger-preset-text">{preset.description}</p>
+      )}
+      {preset.error != null && (
+        <p className="trigger-error" role="alert">
+          {preset.error}
+        </p>
+      )}
+      {preset.triggers.length > 0 && (
+        <section className="hub-code-section" aria-label="Triggers">
+          <SectionLabel>Triggers</SectionLabel>
+          <PresetTriggers preset={preset} />
+        </section>
+      )}
+      <div className="hub-actions">
+        <span className="hub-spacer" />
+        <button type="button" className="hub-button hub-destructive" onClick={onDelete}>
+          Delete Preset
+        </button>
+      </div>
+    </div>
   );
 }

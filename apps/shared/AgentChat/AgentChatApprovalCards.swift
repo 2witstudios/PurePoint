@@ -699,15 +699,16 @@ struct AgentChatRequestList: View {
 struct AgentChatButtonStyle: ButtonStyle {
     var role: AgentChatApproval.Role
     var height: CGFloat = 36
+    var font = AgentChatControlsStyle.buttonFont
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(role == .primary ? AgentChatControlsStyle.buttonFont.weight(.semibold) : AgentChatControlsStyle.buttonFont)
+            .font(role == .primary ? font.weight(.semibold) : font)
             .lineLimit(1)
             .foregroundStyle(foreground)
             .padding(.horizontal, role == .primary ? 16 : 14)
-            .frame(height: height)
+            .frame(minHeight: height)
             .background(background(pressed: configuration.isPressed), in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
             .overlay {
                 if role == .secondary {

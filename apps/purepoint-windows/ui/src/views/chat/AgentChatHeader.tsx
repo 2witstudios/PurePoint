@@ -1,6 +1,6 @@
 // The agent chat header and usage popover (Conversation.dc.html, States.dc.html; CHAT-4.2): the
 // title and "Claude · project · branch", the status pill ("Ready" / "Working · 0:48"), the limit
-// and shells chips, the cost and ⋯, on one row at every width: items shorten by the header's own
+// and shells chips, the cost, Triggers and ⋯, on one row at every width: items shorten by the header's own
 // width and then move into ⋯, and only the title truncates (Swift `AgentChatHeaderBar`). Under
 // the row, the context line: the bottom border, filled with the share of the context in use and
 // marked where the agent compacts; it opens Usage. Each appears only with its data and capability
@@ -28,6 +28,7 @@ import {
 } from '../../model/agentChatSession.ts';
 import { type ChatMenuItem, ChatIcon } from './agentChatParts.tsx';
 import { AgentChatShells, type ShellsProps, ShellsList } from './AgentChatShells.tsx';
+import { AgentChatTriggers, type TriggersProps } from './AgentChatTriggers.tsx';
 
 /** The ring of a share of the context, `size` across. */
 function ContextRing({
@@ -521,6 +522,7 @@ export function AgentChatHeader({
   cost,
   contextLine,
   shells,
+  triggers = null,
   more,
 }: {
   title: string;
@@ -532,6 +534,8 @@ export function AgentChatHeader({
   contextLine: ContextLine | null;
   /** The running background shells, when any run. */
   shells?: ShellsProps | null;
+  /** The chat's triggers; null when they can't be read (no project). */
+  triggers?: TriggersProps | null;
   /**
    * The ⋯ menu, given the items the row has no room for (first in the menu); null when there is
    * nothing to offer.
@@ -563,6 +567,7 @@ export function AgentChatHeader({
     // The plan chip sits above the composer on Windows at every width, never in the header.
     plan: null,
     shellCount: runningShells?.shells.length ?? 0,
+    triggers: triggers?.triggers.counts ?? null,
   })
     .filter((item) => item.kind !== 'usage' || usage !== null)
     .map((item) => ({
@@ -571,11 +576,13 @@ export function AgentChatHeader({
       ...(item.detail === null ? {} : { detail: item.detail }),
       accessibleLabel: item.accessibleLabel,
       onSelect: () => {
-        // ⋯ has taken focus back by now: Esc in Usage returns to it.
-        openFrom(
-          'usage',
-          document.activeElement instanceof HTMLElement ? document.activeElement : null,
-        );
+        // ⋯ has taken focus back by now: Esc in what opens returns to it.
+        const opener =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (item.kind === 'triggers') {
+          trigger.current = opener;
+          triggers?.triggers.setOpen(true);
+        } else openFrom('usage', opener);
       },
     }));
   return (
@@ -608,6 +615,14 @@ export function AgentChatHeader({
           />
         )}
         {secondary && cost !== null && <span className="agent-chat-cost">{cost}</span>}
+        {triggers !== null && (
+          <AgentChatTriggers
+            {...triggers}
+            chip={secondary}
+            short={tier !== 'full'}
+            returnFocus={trigger}
+          />
+        )}
         {more?.(overflow)}
       </div>
       {contextLine !== null && (

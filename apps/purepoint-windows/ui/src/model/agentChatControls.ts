@@ -20,6 +20,7 @@ import type {
 } from '../protocol';
 import { isConversationRunning, mostConstrained } from './conversation.ts';
 import { ageText, formatTokens } from './agentChatFormat.ts';
+import type { TriggerCounts } from './agentChatTriggers.ts';
 import { type HeaderTier, showsSecondaryChips } from './agentChatSession.ts';
 
 // MARK: - Effort (REQ-CHATUI-061)
@@ -325,7 +326,7 @@ export function mcpRows(servers: readonly McpServer[], actions: boolean): McpRow
 
 // MARK: - Header overflow
 
-export type HeaderOverflowKind = 'usage' | 'plan' | 'shells';
+export type HeaderOverflowKind = 'usage' | 'triggers' | 'plan' | 'shells';
 
 export interface HeaderOverflowItem {
   readonly kind: HeaderOverflowKind;
@@ -338,8 +339,8 @@ export interface HeaderOverflowItem {
 
 /**
  * What the ⋯ menu adds below the compact width, for the items the row no longer has room for
- * (Swift `AgentChatHeaderOverflow`): Usage… (context percent and cost), Plan and Background
- * shells. Empty while the row still shows them.
+ * (Swift `AgentChatHeaderOverflow`): Usage… (context percent and cost), Triggers…, Plan and
+ * Background shells. Empty while the row still shows them.
  */
 export function headerOverflow(options: {
   readonly tier: HeaderTier;
@@ -348,6 +349,8 @@ export function headerOverflow(options: {
   readonly cost: string | null;
   readonly plan: { readonly done: number; readonly total: number } | null;
   readonly shellCount: number;
+  /** Null for a chat with no triggers to show. */
+  readonly triggers: TriggerCounts | null;
 }): HeaderOverflowItem[] {
   if (showsSecondaryChips(options.tier)) return [];
   const item = (kind: HeaderOverflowKind, title: string, detail: string | null) => ({
@@ -363,7 +366,17 @@ export function headerOverflow(options: {
     .filter((part): part is string => part !== null)
     .join(' · ');
   const items = [item('usage', 'Usage…', usage === '' ? null : usage)];
-  const { plan } = options;
+  const { plan, triggers } = options;
+  if (triggers !== null) {
+    const { on, paused } = triggers;
+    const detail = [
+      on > 0 ? `${String(on)} on` : null,
+      paused > 0 ? `${String(paused)} paused` : null,
+    ]
+      .filter((part) => part !== null)
+      .join(', ');
+    items.push(item('triggers', 'Triggers…', detail === '' ? null : detail));
+  }
   if (plan !== null) {
     items.push(item('plan', 'Plan', `${String(plan.done)} of ${String(plan.total)}`));
   }

@@ -18,8 +18,8 @@ struct AgentChatView<Header: View, Transcript: View, Composer: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // The context line hangs over the header's bottom edge: in front, or the transcript's
-            // opaque rows (the user's bubbles) cover it as they scroll past.
+            // The context line's compaction mark hangs below the header: in front, or the
+            // transcript's opaque rows (the user's bubbles) cover it as they scroll past.
             header()
                 .zIndex(1)
             if isEmpty {

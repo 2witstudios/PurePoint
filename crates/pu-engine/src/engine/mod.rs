@@ -1990,6 +1990,7 @@ impl Engine {
         {
             return Self::inventory_error("GIT_INIT_FAILED", error.to_string());
         }
+        self.migrate_triggers(root).await;
         let response = self.handle_init(root).await;
         if matches!(response, Response::InitResult { .. }) {
             if let Err(error) = self.register_project(root, explicit).await {

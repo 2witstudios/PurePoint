@@ -18,6 +18,7 @@ use crate::types::{CommitCheck, CommitCheckPhase};
 use crate::{config, duration, paths};
 
 mod migration;
+pub(crate) use migration::trigger_files;
 pub use migration::{Migration, migrate_triggers};
 
 /// How long a check may take when it sets no `timeout`.

@@ -101,7 +101,7 @@ pub fn migrate_triggers(project_root: &Path) -> Result<Migration, PuError> {
     Ok(migration)
 }
 
-fn trigger_files(dir: &Path) -> Result<Vec<PathBuf>, PuError> {
+pub(crate) fn trigger_files(dir: &Path) -> Result<Vec<PathBuf>, PuError> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

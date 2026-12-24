@@ -81,12 +81,13 @@ nonisolated struct AgentEntry: Codable, Sendable {
     var placement: SpawnPlacement? = nil
     /// `chat` when the daemon drives the agent; absent for terminal agents.
     var mode: String? = nil
+    var triggerSummary: TriggerSummary? = nil
 
     // Explicit CodingKeys document the camelCase wire format
     // matching Rust's #[serde(rename_all = "camelCase")] on types::AgentEntry.
     private enum CodingKeys: String, CodingKey {
         case id, name, status, prompt, error, pid, suspended, command, signal, placement, mode
-        case agentType, startedAt, completedAt, exitCode, sessionId, suspendedAt
+        case agentType, startedAt, completedAt, exitCode, sessionId, suspendedAt, triggerSummary
     }
 }
 
@@ -110,6 +111,7 @@ extension AgentEntry {
         signal = try? c.decodeIfPresent(AgentSignalSnapshot.self, forKey: .signal)
         placement = try? c.decodeIfPresent(SpawnPlacement.self, forKey: .placement)
         mode = try? c.decodeIfPresent(String.self, forKey: .mode)
+        triggerSummary = try? c.decodeIfPresent(TriggerSummary.self, forKey: .triggerSummary)
     }
 }
 
@@ -138,9 +140,11 @@ nonisolated struct AgentStatusReport: Decodable {
     let placement: SpawnPlacement?
     /// `chat` when the daemon drives the agent; absent for terminal agents.
     let mode: String?
+    /// Present for every chat, absent for a terminal and from a daemon without triggers.
+    let triggers: TriggerSummary?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, status, pid, prompt, suspended, signal, placement, mode
+        case id, name, status, pid, prompt, suspended, signal, placement, mode, triggers
         case agentType = "agent_type"
         case exitCode = "exit_code"
         case idleSeconds = "idle_seconds"
@@ -166,6 +170,7 @@ nonisolated struct AgentStatusReport: Decodable {
         suspended = try container.decodeIfPresent(Bool.self, forKey: .suspended) ?? false
         placement = try? container.decodeIfPresent(SpawnPlacement.self, forKey: .placement)
         mode = try? container.decodeIfPresent(String.self, forKey: .mode)
+        triggers = try? container.decodeIfPresent(TriggerSummary.self, forKey: .triggers)
     }
 }
 

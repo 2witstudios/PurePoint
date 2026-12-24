@@ -25,7 +25,7 @@ Desktop App
     Project + Worktree detail views (inline diff viewer)
   Conversation sidebar (session search, timeline grouping)
   Agents Hub (prompt library, agent definitions, swarm definitions)
-  Triggers (event-driven automation: agent_idle)
+  Triggers, in a chat's header (what wakes that chat); presets and commit checks are in Settings › Agents › Triggers
   Settings, a dialog over the workspace (general, machines & devices, agents (with the Agents Hub), hotkeys, display, about)
   Command palette (agent spawning — built-in variants, agent defs, swarms)
   Hotkey system (31 shortcuts across 5 categories, customizable)
@@ -67,7 +67,7 @@ Removing a project updates the registry of its daemon for all connected clients.
 
 ! [APP-005] Hotkey system: HotkeyMonitor registers OS-level shortcuts. KeyBindingState maps HotkeyAction → key equivalent. 31 actions across 5 categories (application: 3, navigation: 6, panes: 7, tabs: 14, chat: 1 — counted from `HotkeyAction.category`). Tabs: ⌘T new tab, ⌘W close tab (the `closeAgent` action; it closed the whole pane before tabs), ⇧⌘] / ⇧⌘[ next/previous, ⌘1–8 go to tab N, ⌘9 last tab, ⌥⌘D move tab to a new pane. ⌘1–9 are therefore taken; project switching (multi-project gap) should use ⌃⌘1–9. Customizable via Settings. On the Mac ⌘W closes what is in front: another window of the app (About, Check for Updates, the command palette), or in the main window Settings when it is open, else the current tab. With a sheet or an alert up it closes nothing.
 
-! [APP-007] Triggers: Event-driven automation via TriggersState. Supports agent_idle events. Each trigger defines a sequence of actions (inject prompts, run gates). Managed via daemon IPC.
+! [APP-007] Triggers belong to one chat and are set from its header ([triggers.md](triggers.md)). The header shows how many are on, with an amber dot when one is paused, from the summary in agent status; the list is fetched when its revision changes. A narrow header moves the control into ⋯. Terminals, and daemons that don't report triggers, show no control. The model, words and views are shared by Mac, iPad and iPhone (`apps/shared/AgentChat/AgentChatTriggers*.swift`). Settings › Agents › Triggers edits trigger presets and switches each project's commit checks on this computer.
 
 ! [APP-010] Command palette order is a user preference in Settings → General. Up/down controls reorder built-in variants, visible agent definitions (including custom commands), and swarms together. Preferences persist in UserDefaults using palette item IDs, apply to all agent palettes, and retain positions for temporarily unavailable entries. Unranked entries follow in their default order. Reset restores the default order. Palettes load definitions before constructing the list so custom entries are available on the first open. All entry points share an open coordinator: retries during a pending load coalesce into one open, while invoking an already visible palette dismisses it immediately.
 

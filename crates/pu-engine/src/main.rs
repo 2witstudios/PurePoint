@@ -197,6 +197,11 @@ async fn daemon_run() {
             }
         }
     }
+    // Before anything writes a manifest: that would drop the old fields.
+    let owned_home = global_dir
+        .as_deref()
+        .filter(|dir| socket.parent() == Some(*dir));
+    engine.migrate_all_triggers(owned_home).await;
     // Which runs disclaim macOS responsibility (C14 Rev 2.2.6), and the
     // trampoline chats and sidecars start through when they do.
     pu_engine::run_responsibility::set(pu_engine::run_responsibility::configured());

@@ -1,36 +1,35 @@
-// The Agents hub's Triggers tab (WIN-8.9) against an in-memory daemon.
+// The Agents hub's Triggers tab against an in-memory daemon.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Request, Response, TriggerInfo } from '../../protocol';
+import type { Request, Response, TriggerPreset } from '../../protocol';
 import { AgentsHubView } from '../agents/AgentsHubView.tsx';
 import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp } from '../shell/testApp.ts';
 
 const sent: Request[] = [];
-let triggers: TriggerInfo[] = [];
+let presets: TriggerPreset[] = [];
+let refusal: string | null = null;
 
 function reply(request: Request): Response {
   switch (request.type) {
-    case 'list_triggers':
-      return { type: 'trigger_list', triggers };
-    case 'save_trigger':
-      triggers = [
-        ...triggers,
-        {
-          name: request.name,
-          description: request.description ?? null,
-          on: request.on,
-          sequence: request.sequence,
-          variables: request.variables ?? {},
-          scope: request.scope,
-        },
-      ];
+    case 'list_trigger_presets':
+      return { type: 'trigger_presets', presets };
+    case 'save_trigger_preset': {
+      if (refusal !== null) return { type: 'error', code: 'INVALID', message: refusal };
+      const { name, description = '', scope, triggers } = request;
+      presets = [...presets, { name, description, scope, triggers, error: null }];
       return { type: 'ok' };
-    case 'delete_trigger':
-      triggers = triggers.filter((t) => t.name !== request.name);
+    }
+    case 'delete_trigger_preset':
+      presets = presets.filter((preset) => preset.name !== request.name);
       return { type: 'ok' };
     case 'list_templates':
-      return { type: 'template_list', templates: [] };
+      return {
+        type: 'template_list',
+        templates: [
+          { name: 'fix', description: '', agent: 'claude', source: 'local', variables: ['BUG'] },
+        ],
+      };
     case 'list_agent_defs':
       return { type: 'agent_def_list', agent_defs: [] };
     case 'list_swarm_defs':
@@ -58,67 +57,114 @@ function renderTriggers() {
   );
 }
 
+async function openSheet() {
+  renderTriggers();
+  fireEvent.click(await screen.findByRole('button', { name: 'New preset' }));
+  return within(screen.getByRole('dialog'));
+}
+
 beforeEach(() => {
   sent.length = 0;
-  triggers = [];
+  presets = [];
+  refusal = null;
 });
 
 describe('TriggersTab', () => {
-  it('creates a project trigger with a gated step and shows it', async () => {
-    renderTriggers();
-    fireEvent.click(await screen.findByRole('button', { name: 'New trigger' }));
-    const dialog = within(screen.getByRole('dialog'));
+  it('should create a project preset of two triggers, show it and delete it', async () => {
+    const dialog = await openSheet();
     const create = dialog.getByRole('button', { name: 'Create' });
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'ship-it' } });
+    fireEvent.click(dialog.getByRole('radio', { name: 'One project' }));
+    fireEvent.change(dialog.getByLabelText('Message'), { target: { value: '/simplify' } });
+    fireEvent.click(dialog.getByRole('radio', { name: 'Once' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Add trigger' }));
+    const second = within(dialog.getByRole('region', { name: 'Trigger 2' }));
+    fireEvent.click(second.getByRole('button', { name: 'Run a check' }));
     expect(create).toBeDisabled();
-    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'idle-nudge' } });
-    fireEvent.click(dialog.getByRole('radio', { name: 'Pre-Push' }));
-    fireEvent.change(dialog.getByLabelText('Scope'), { target: { value: 'local' } });
-    fireEvent.change(dialog.getByLabelText('Inject text 1'), { target: { value: 'continue' } });
-    fireEvent.click(dialog.getByRole('button', { name: 'Add Step' }));
-    fireEvent.change(dialog.getByLabelText('Gate command 2'), { target: { value: 'npm test' } });
-    fireEvent.change(dialog.getByLabelText('Exit 2'), { target: { value: '0' } });
-    fireEvent.change(dialog.getByLabelText('Retries 2'), { target: { value: '2' } });
-    expect(screen.getByTestId('trigger-preview')).toHaveTextContent(
-      'On Pre-Push → 2 steps (local)',
-    );
+    fireEvent.change(second.getByLabelText('Command'), { target: { value: 'npm test' } });
+    fireEvent.change(second.getByLabelText('If it fails, send'), {
+      target: { value: 'prompt:fix' },
+    });
+    expect(create).toBeDisabled();
+    fireEvent.change(second.getByLabelText('BUG'), { target: { value: 'the tests' } });
     fireEvent.click(create);
 
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).toBeNull();
-    });
-    expect(sent.find((r) => r.type === 'save_trigger')).toEqual({
-      type: 'save_trigger',
+    const row = await screen.findByRole('option', { name: /ship-it/ });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(sent.find((request) => request.type === 'save_trigger_preset')).toEqual({
+      type: 'save_trigger_preset',
       project_root: 'C:\\repos\\demo',
-      name: 'idle-nudge',
-      description: null,
-      on: 'pre_push',
-      sequence: [
-        { inject: 'continue', gate: null, max_retries: null },
-        { inject: null, gate: { run: 'npm test', expect_exit: 0 }, max_retries: 2 },
-      ],
-      variables: {},
+      name: 'ship-it',
+      description: '',
       scope: 'local',
+      triggers: [
+        {
+          event: 'turn_finished',
+          action: { kind: 'send', message: { text: '/simplify' } },
+          repeat: 'once',
+        },
+        {
+          event: 'turn_finished',
+          action: {
+            kind: 'run',
+            command: 'npm test',
+            on_fail: { prompt: 'fix', variables: { BUG: 'the tests' } },
+          },
+          repeat: 'until_passes',
+          limit: 3,
+        },
+      ],
     });
-    const row = await screen.findByRole('option', { name: /idle-nudge/ });
-    expect(row).toHaveTextContent('Pre-Push · 2 steps');
+    expect(row).toHaveTextContent('2 triggers');
     expect(row).toHaveTextContent('demo');
 
     fireEvent.click(row);
-    const detail = await screen.findByTestId('trigger-detail');
-    expect(detail).toHaveTextContent('Fires on Pre-Push');
-    expect(within(detail).getAllByTestId('trigger-step-row')).toHaveLength(2);
-    expect(detail).toHaveTextContent('exit=0');
-    expect(detail).toHaveTextContent('max retries: 2');
-    expect(detail).toHaveTextContent('No running agents to assign this trigger to.');
-
-    fireEvent.click(within(detail).getByRole('button', { name: 'Delete Trigger' }));
+    const detail = within(await screen.findByTestId('trigger-preset'));
+    expect(detail.getByText('/simplify · Once')).toBeInTheDocument();
+    expect(detail.getByText('If it fails: fix · Until it passes · 3 rounds')).toBeInTheDocument();
+    fireEvent.click(detail.getByRole('button', { name: 'Delete Preset' }));
     await waitFor(() => {
-      expect(screen.queryByRole('option', { name: /idle-nudge/ })).toBeNull();
+      expect(screen.queryByRole('option', { name: /ship-it/ })).toBeNull();
     });
-    expect(sent.find((r) => r.type === 'delete_trigger')).toMatchObject({
-      name: 'idle-nudge',
-      scope: 'local',
+    expect(sent.find((request) => request.type === 'delete_trigger_preset')).toMatchObject({
       project_root: 'C:\\repos\\demo',
+      name: 'ship-it',
+      scope: 'local',
     });
+  });
+
+  it('given a file that can’t be used, should list it with the reason', async () => {
+    presets = [
+      {
+        name: 'gate',
+        description: '',
+        scope: 'global',
+        triggers: [],
+        error: 'triggers[0]: unknown field `spawn`',
+      },
+    ];
+    renderTriggers();
+    const row = await screen.findByRole('option', { name: /gate/ });
+    expect(row).toHaveTextContent('Invalid');
+    fireEvent.click(row);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'triggers[0]: unknown field `spawn`',
+    );
+  });
+
+  it('given a refused save, should keep the sheet open with the reason', async () => {
+    refusal = 'a preset named ship-it exists';
+    const dialog = await openSheet();
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'ship-it' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Create' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('a preset named ship-it exists');
+    expect(dialog.getByLabelText('Name')).toHaveValue('ship-it');
+  });
+
+  it('given a global preset, should offer no project’s own prompts', async () => {
+    const dialog = await openSheet();
+    expect(dialog.queryByRole('option', { name: 'fix' })).toBeNull();
+    fireEvent.click(dialog.getByRole('radio', { name: 'One project' }));
+    expect(dialog.getByRole('option', { name: 'fix' })).toBeInTheDocument();
   });
 });

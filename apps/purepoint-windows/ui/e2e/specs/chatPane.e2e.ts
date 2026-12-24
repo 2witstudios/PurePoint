@@ -1,7 +1,7 @@
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { $, $$, browser, expect } from '@wdio/globals';
+import { spawnCodexChat } from '../fixtures/codexChat.ts';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { agentRow } from '../fixtures/sidebar.ts';
 import { workspace } from '../fixtures/paths.ts';
@@ -91,46 +91,7 @@ describe('pane controls above a Codex chat', () => {
   let worktreeId: string;
 
   before(async () => {
-    const script = fileURLToPath(new URL('../fixtures/codex-chat.mjs', import.meta.url));
-    separateId = await fixture().spawnWorktreeTerminal('chat-pane-fixture');
-    const peer = await fixture().pu(['status', '--agent', separateId, '--json']);
-    const worktree = /"worktree_id"\s*:\s*"([^"]+)"/.exec(peer.stdout)?.[1];
-    if (!worktree) throw new Error('Expected the worktree of the separate fixture agent');
-    worktreeId = worktree;
-    // The worktree is where the daemon put it, in its worktree home: read the manifest's path.
-    const manifest = JSON.parse(
-      await readFile(join(fixture().projectRoot, '.pu', 'manifest-v2.json'), 'utf8'),
-    ) as { worktreesById: Record<string, { path: string }> };
-    const worktreePath = manifest.worktreesById[worktreeId]?.path;
-    if (!worktreePath) throw new Error(`Expected ${worktreeId} in the manifest`);
-    const fixtureDirectory = join(worktreePath, '.pu');
-    await mkdir(fixtureDirectory, { recursive: true });
-    await copyFile(script, join(fixtureDirectory, 'codex-chat.mjs'));
-    // The command parser accepts a quoted Windows executable and whitespace-delimited arguments.
-    const command = `"${process.execPath.replaceAll('\\', '/')}" .pu/codex-chat.mjs`;
-    await writeFile(
-      join(fixture().projectRoot, '.pu', 'config.yaml'),
-      [
-        'agents:',
-        '  fixture-codex:',
-        '    name: Fixture Codex',
-        `    command: ${JSON.stringify(command)}`,
-        '    driver: codex',
-        '    mode: chat',
-      ].join('\n'),
-    );
-    const { stdout } = await fixture().pu([
-      'spawn',
-      '--worktree',
-      worktreeId,
-      '--agent',
-      'fixture-codex',
-      '--chat',
-      '--json',
-    ]);
-    const match = /"(?:agent_id|id)"\s*:\s*"([^"]+)"/.exec(stdout);
-    if (!match?.[1]) throw new Error(`Expected a fixture agent ID: ${stdout}`);
-    agentId = match[1];
+    ({ agentId, separateId, worktreeId } = await spawnCodexChat(fixture(), 'chat-pane-fixture'));
     await agentRow(agentId).waitForExist();
     await agentRow(agentId).click();
   });

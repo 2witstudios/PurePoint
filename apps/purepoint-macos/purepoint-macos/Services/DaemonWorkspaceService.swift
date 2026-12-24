@@ -17,22 +17,7 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
         switch response {
         case .statusReport(let worktrees, let agents):
             let worktreeModels = Self.parseWorktrees(worktrees)
-            let rootAgents = agents.map { report in
-                var model = AgentModel(
-                    id: report.id,
-                    name: report.name,
-                    agentType: report.agentType,
-                    status: AgentStatus(rawValue: report.status) ?? .lost,
-                    prompt: report.prompt ?? "",
-                    startedAt: report.startedAt ?? "",
-                    sessionId: report.sessionId,
-                    suspended: report.suspended,
-                    signal: report.signal.flatMap { $0.identity.worktree_id == nil ? $0 : nil },
-                    placement: report.placement
-                )
-                model.isChat = report.mode == "chat"
-                return model
-            }
+            let rootAgents = agents.map(AgentModel.init(from:))
             return WorkspaceSnapshot(worktrees: worktreeModels, rootAgents: rootAgents)
         case .error("MANIFEST_MIGRATION_REQUIRED", let message, _):
             throw DaemonWorkspaceError.manifestMigrationRequired(message)

@@ -90,12 +90,13 @@ extension AgentConversation {
         var prompts: [ConversationSavedPrompt] = []
         for template in templates {
             guard
-                case .templateDetail(_, _, _, let body, _, _, _)? = try? await client.send(
+                case .templateDetail(_, _, _, let body, _, let variables, _)? = try? await client.send(
                     .getTemplate(projectRoot: root, name: template.name))
             else { continue }
             prompts.append(
                 ConversationSavedPrompt(
-                    name: template.name, description: template.description, body: body, file: "\(template.name).md"))
+                    name: template.name, description: template.description, body: body, file: "\(template.name).md",
+                    variables: variables))
         }
         return prompts
     }

@@ -194,6 +194,73 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertTrue(PhoneBrowserSession.passes(DaemonClientError.eof))
     }
 
+    // MARK: Triggers
+
+    static func triggers(_ revision: Int, _ rows: String = "") -> String {
+        #"{"type":"agent_triggers","agent_id":"ag-chat","revision":\#(revision),"pull_request":null,"offer_pr_events":false,"triggers":[\#(rows)]}"#
+    }
+
+    func testGivenTheChatsTriggersShouldAskItsMachineAndShowWhatItAnswers() async throws {
+        let machine = machine()
+        let row = #"{"id":"tr-1","spec":{"event":"turn_finished","action":{"kind":"send","message":{"text":"Go"}},"repeat":"every"},"enabled":true,"round":0}"#
+        machine.always("agent_triggers_get", Self.triggers(1, row))
+        for kind in ["add", "add_preset", "update", "set", "remove"] { machine.always("agent_trigger_" + kind, Self.triggers(2)) }
+        let triggers = try XCTUnwrap(conversation(machine).triggers)
+        XCTAssertNil(triggers.summary, "a machine that counts none has no triggers")
+        await triggers.load()
+        XCTAssertEqual(triggers.summary, TriggerSummary(on: 1, paused: 0, revision: 1))
+        let draft = TriggerDraft(
+            event: .turnFinished, action: .send(.prompt("fix", variables: ["BUG": "it"])), repeat: .untilDone, limit: 5)
+        for request: AgentTriggersRequest in [
+            .add([draft]), .addPreset(name: "ship-it"), .update(id: "tr-1", draft), .set(id: "tr-1", .resume), .remove(id: "tr-1"),
+        ] {
+            let changed = await triggers.change(request)
+            XCTAssertTrue(changed)
+        }
+        let common = ["project_root": "/w", "agent_id": "ag-chat"]
+        let sent: [String: Any] = [
+            "event": "turn_finished", "repeat": "until_done", "limit": 5,
+            "action": ["kind": "send", "message": ["prompt": "fix", "variables": ["BUG": "it"]]],
+        ]
+        let expected: [[String: Any]] = [
+            ["type": "agent_triggers_get"], ["type": "agent_trigger_add", "triggers": [sent]],
+            ["type": "agent_trigger_add_preset", "name": "ship-it"],
+            ["type": "agent_trigger_update", "trigger_id": "tr-1", "trigger": sent],
+            ["type": "agent_trigger_set", "trigger_id": "tr-1", "state": "resume"],
+            ["type": "agent_trigger_remove", "trigger_id": "tr-1"],
+        ]
+        XCTAssertEqual(
+            machine.requests.map { $0 as NSDictionary }, expected.map { $0.merging(common) { own, _ in own } as NSDictionary })
+    }
+
+    func testGivenTheMachineRefusesATriggerShouldSayWhyInItsWords() async throws {
+        let machine = machine()
+        machine.fail("agent_trigger_add", "No saved prompt named fix")
+        let triggers = try XCTUnwrap(conversation(machine).triggers)
+        let changed = await triggers.change(.add([]))
+        XCTAssertFalse(changed)
+        XCTAssertEqual(triggers.error, "No saved prompt named fix")
+    }
+
+    func testGivenPresetsAndCommitChecksShouldReadThemFromTheChatsProject() async throws {
+        let machine = machine()
+        machine.always("list_trigger_presets", #"{"type":"trigger_presets","presets":[{"name":"x","description":"","scope":"local","triggers":[],"error":"unknown field"}]}"#)
+        machine.always("commit_checks_get", #"{"type":"commit_checks","hooks":"installed","checks":[{"phase":"before_push","command":"make","timeout_secs":300,"enabled":true}]}"#)
+        let triggers = try XCTUnwrap(conversation(machine).triggers)
+        await triggers.loadPresets()
+        XCTAssertEqual(triggers.presets.map(\.error), ["unknown field"])
+        await triggers.checks.load()
+        XCTAssertEqual(triggers.checks.checks?.checks.map(\.command), ["make"])
+        XCTAssertEqual(machine.requests.map { $0["project_root"] as? String }, ["/w", "/w"])
+    }
+
+    func testGivenTheGrantIsTurnedOffShouldHideTheTriggers() throws {
+        let conversation = conversation(machine())
+        conversation.triggers?.show(TriggerSummary(on: 1, paused: 0, revision: 3))
+        conversation.setAccess(.off)
+        XCTAssertNil(conversation.triggers?.summary)
+    }
+
     // MARK: Browser sign-in (BSI-8)
 
     /// The window opens on the machine's own screen, so the phone says where to go and offers no

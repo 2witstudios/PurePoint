@@ -81,6 +81,7 @@ import type {
   RuntimeRequest,
   Snapshot,
   TemplateInfo,
+  TriggerSummary,
 } from '../../protocol';
 import { openExternal } from '../../services/opener.ts';
 import { importImage } from '../../services/attachmentImport.ts';
@@ -90,6 +91,7 @@ import { readConversationImage } from '../../services/conversationImage.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import { entriesFromListing, fileIndex, remoteListingLimit } from '../../services/fileIndex.ts';
 import { type AgentConversation, useAgentConversation } from '../../state/agentConversation.ts';
+import { useChatTriggers } from '../../state/chatTriggers.ts';
 import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { useAppState } from '../shell/appContext.ts';
@@ -132,6 +134,10 @@ export interface AgentChatHost {
   readonly root?: string | null;
   /** The project's root, for saved prompts and the agent's sign-in state. */
   readonly projectRoot?: string | null;
+  /** The chat's triggers as its status counts them; null until a status arrives. */
+  readonly triggers?: TriggerSummary | null;
+  /** Show the project's commit checks in Settings. */
+  readonly openCommitChecks?: () => void;
   /** Project files for the `@` menu. */
   readonly listFiles?: () => Promise<PaletteFileEntry[]>;
   /** Open a terminal running the agent's login command. */
@@ -188,6 +194,7 @@ export function AgentChatPane({
   const worktree =
     project?.worktrees.find((candidate) => candidate.agents.some((a) => a.id === agentId)) ?? null;
   const projectRoot = project?.projectRoot ?? null;
+  const triggers = agent?.triggers ?? null;
   const root = worktree?.path ?? projectRoot;
   const owner = workspaceId === undefined ? null : app.projectStateForWorkspace(workspaceId);
   const agentNames = useProjectAgentNames(owner === project ? project : null);
@@ -213,6 +220,10 @@ export function AgentChatPane({
       baseBranch: worktree?.baseBranch ?? null,
       root,
       projectRoot,
+      triggers,
+      openCommitChecks: () => {
+        app.openSettings('commitChecks');
+      },
       listFiles,
       signIn: (command) => {
         project?.createAgent({ agent: 'terminal', prompt: '', command, selection: null });
@@ -237,7 +248,9 @@ export function AgentChatPane({
           }),
     };
   }, [
+    app,
     project,
+    triggers,
     worktree?.branch,
     worktree?.baseBranch,
     root,
@@ -363,6 +376,7 @@ export function AgentChatView({
   const projectRoot = host.projectRoot ?? null;
   const root = host.root ?? projectRoot;
   const reminders = host.reminders ?? chatReminders;
+  const triggers = useChatTriggers(agentId, client, projectRoot, host.triggers ?? null);
 
   const turn = snapshot?.turn;
   const authFailureId = turn?.status === 'failed' && turn.failure === 'auth' ? turn.id : null;
@@ -932,6 +946,9 @@ export function AgentChatView({
                 runAction,
                 announce,
               }
+        }
+        triggers={
+          triggers === null ? null : { triggers, openCommitChecks: host.openCommitChecks, announce }
         }
         more={(overflow) =>
           moreItems.length === 0 && overflow.length === 0 ? null : (

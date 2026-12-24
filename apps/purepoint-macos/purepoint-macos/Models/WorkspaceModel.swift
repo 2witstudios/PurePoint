@@ -30,6 +30,8 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
     /// The daemon drives this agent over a structured protocol: it has a
     /// conversation to render and no terminal to attach.
     var isChat = false
+    /// How many of its triggers are on and paused; nil when it can't have any.
+    var triggers: TriggerSummary? = nil
 
     var displayName: String {
         name.isEmpty ? id : name
@@ -74,5 +76,24 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
         )
         signal = entry.signal
         isChat = entry.mode == "chat"
+        triggers = entry.triggerSummary
+    }
+
+    /// An agent in the project's own folder.
+    init(from report: AgentStatusReport) {
+        self.init(
+            id: report.id,
+            name: report.name,
+            agentType: report.agentType,
+            status: AgentStatus(rawValue: report.status) ?? .lost,
+            prompt: report.prompt ?? "",
+            startedAt: report.startedAt ?? "",
+            sessionId: report.sessionId,
+            suspended: report.suspended,
+            signal: report.signal.flatMap { $0.identity.worktree_id == nil ? $0 : nil },
+            placement: report.placement
+        )
+        isChat = report.mode == "chat"
+        triggers = report.triggers
     }
 }
