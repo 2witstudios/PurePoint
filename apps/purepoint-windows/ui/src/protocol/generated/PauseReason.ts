@@ -9,4 +9,5 @@ export type PauseReason =
   | 'delivery_uncertain'
   | 'comment_limit'
   | 'github_failures'
-  | 'github_unavailable';
+  | 'github_unavailable'
+  | 'manifest_tracked';

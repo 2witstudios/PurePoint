@@ -129,9 +129,10 @@ nonisolated enum TriggerWords {
         case .turnFailed: "Paused: the turn failed"
         case .checkError: "Paused: the check couldn't start"
         case .deliveryUncertain: "Paused: the message may not have arrived"
-        case .commentLimit: "Paused: 10 comments in a row"
+        case .commentLimit: "Paused: 10 pull request updates in a row"
         case .githubFailures: "Paused: can't read GitHub"
         case .githubUnavailable: "Paused: gh is missing or signed out"
+        case .manifestTracked: "Paused: .pu/manifest-v2.json is in Git"
         }
     }
 

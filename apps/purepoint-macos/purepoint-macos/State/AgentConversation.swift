@@ -235,7 +235,7 @@ final class AgentConversation {
                 if code == "INVALID_STATE", message == "This chat has switched sessions. Send again from the current session." {
                     pendingSubmissions.removeValue(forKey: requestId)
                 }
-                error = message
+                error = MeshErrors.refusalText(code: code, message: message)
             default:
                 error = "PurePoint sent an unexpected chat receipt."
             }
@@ -347,8 +347,8 @@ final class AgentConversation {
     private func transmit(_ request: DaemonRequest, via client: DaemonClient) async -> DaemonResponse? {
         do {
             let response = try await client.send(request)
-            if case .error(_, let message, _) = response {
-                error = message
+            if case .error(let code, let message, _) = response {
+                error = MeshErrors.refusalText(code: code, message: message)
                 return nil
             }
             error = nil

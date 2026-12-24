@@ -176,6 +176,13 @@ nonisolated enum MeshErrors {
             title: fill(row.title), message: fill(message), action: action, offline: row.offline, retry: row.retry)
     }
 
+    /// What an error site shows for a daemon's refusal. One too old to know the request answers with
+    /// its parser's words, which say nothing to a person.
+    static func refusalText(code: String, message: String) -> String {
+        guard code == "PARSE_ERROR", message.hasPrefix("unknown variant `") else { return message }
+        return present(code: "PEER_VERSION", computerName: "That machine", detail: nil)?.message ?? message
+    }
+
     /// The one sentence an error site shows for a refusal (the fixture's `line`): the title, the
     /// message, then what to do. Nil for a code not in the table and for a Devices-only one, where
     /// the site shows the daemon's own message.

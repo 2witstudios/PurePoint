@@ -4,6 +4,7 @@
 // runs by itself. The active project is listed read-only when it is on another machine.
 import { useEffect, useState } from 'react';
 import { useStore } from 'zustand';
+import { refusalText } from '../../model/meshErrors.ts';
 import type { CommitCheck, Response } from '../../protocol';
 import { type DaemonRequester, describeRequestError } from '../../services/daemonConnection.ts';
 import type { AppState } from '../../state/appState.ts';
@@ -38,7 +39,7 @@ async function askCommitChecks(
 ): Promise<CommitChecks> {
   const response = await client.send({ ...request, project_root: projectRoot });
   if (response.type === 'commit_checks') return response;
-  throw new Error(response.type === 'error' ? response.message : 'Unexpected reply');
+  throw new Error(response.type === 'error' ? refusalText(response) : 'Unexpected reply');
 }
 
 export function CommitChecksPane({

@@ -113,6 +113,6 @@ struct TriggerService {
         guard case .error(let code, let message, _) = response else {
             return AgentControlFailure(message: "The machine answered in a way this app can't read.")
         }
-        return AgentControlFailure(message: message, code: code)
+        return AgentControlFailure(message: MeshErrors.refusalText(code: code, message: message), code: code)
     }
 }

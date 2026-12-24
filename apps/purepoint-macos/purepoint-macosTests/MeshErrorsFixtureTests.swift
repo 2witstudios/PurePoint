@@ -43,6 +43,14 @@ struct MeshErrorsFixtureTests {
         }
     }
 
+    @Test func givenAMachineTooOldForARequestShouldSayItNeedsANewerPurePoint() {
+        let unknown = "unknown variant `agent_triggers_get`, expected one of `health`"
+        #expect(MeshErrors.refusalText(code: "PARSE_ERROR", message: unknown)
+            == "That machine needs a newer PurePoint to work with this machine.")
+        #expect(MeshErrors.refusalText(code: "PARSE_ERROR", message: "missing field `id`") == "missing field `id`")
+        #expect(MeshErrors.refusalText(code: "IO_ERROR", message: unknown) == unknown)
+    }
+
     @Test func givenTheSharedCasesShouldPresentThemLikeWindows() throws {
         let cases = try #require(try Self.fixture()["cases"] as? [[String: Any]])
         #expect(!cases.isEmpty)
