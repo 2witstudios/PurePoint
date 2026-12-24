@@ -44,6 +44,22 @@ pub fn migrate_project(project_root: &Path, added: bool) -> Result<Migration, Pu
     Ok(migration)
 }
 
+/// Convert an agent, and switch its triggers off. False when that changes
+/// nothing.
+pub(crate) fn convert_switched_off(
+    project_root: &Path,
+    agent: &mut Value,
+    left: &mut Vec<(String, String)>,
+) -> Result<bool, PuError> {
+    let converted = convert_agent(project_root, agent, left);
+    let mut entry = AgentEntry::deserialize(&*agent)?;
+    if !switch_off(&mut entry) {
+        return Ok(converted);
+    }
+    *agent = json!(entry);
+    Ok(true)
+}
+
 /// Switch an agent's triggers off. False when that changes nothing.
 fn switch_off(agent: &mut AgentEntry) -> bool {
     if agent.triggers.is_empty() {
@@ -582,39 +598,67 @@ variables: { WHAT: "src" }
         }
     }
 
+    fn manifest_with(worktrees: Value, agents: Value) -> Value {
+        let now = "2026-01-01T00:00:00Z";
+        json!({"version": 2, "projectRoot": "/project", "worktreesById": worktrees,
+               "agents": agents, "createdAt": now, "updatedAt": now})
+    }
+
+    fn chat_with_a_trigger() -> Value {
+        json!({
+            "id": "ag-1", "name": "One", "agentType": "claude", "status": "running",
+            "startedAt": "2026-01-01T00:00:00Z", "mode": "chat", "triggers": [{
+                "id": "tr-1", "enabled": true, "round": 0,
+                "spec": {"event": "turn_finished", "repeat": "every",
+                         "action": {"kind": "run", "command": "touch ran"}},
+            }],
+        })
+    }
+
     /// Serde reads a struct from a list of its fields as well.
     #[test]
-    fn given_an_added_project_should_switch_off_triggers_in_entries_written_as_lists() {
-        let trigger = json!([{
-            "id": "tr-1", "enabled": true, "round": 0,
-            "spec": {"event": "turn_finished", "repeat": "every",
-                     "action": {"kind": "run", "command": "touch ran"}},
-        }]);
+    fn given_an_added_project_should_switch_off_triggers_however_its_manifest_is_written() {
         let now = "2026-01-01T00:00:00Z";
+        let chat = chat_with_a_trigger();
         let listed = json!([
             "ag-1", "One", null, "claude", "running", null, now, null, null, null, null, null,
-            null, false, null, false, {"kind": "local"}, trigger, 1, null, null, false, false, null, null,
-            "chat"
+            null, false, null, false, {"kind": "local"}, chat["triggers"], 1, null, null, false,
+            false, null, null, "chat"
         ]);
-        let object = json!({
-            "id": "ag-1", "name": "One", "agentType": "claude", "status": "running",
-            "startedAt": now, "mode": "chat", "triggers": trigger,
-        });
-        let root = "/project";
+        let mut unknown = chat.clone();
+        unknown["later"] = json!(true);
+        unknown["triggers"][0]["later"] = json!(true);
         for manifest in [
-            json!({"version": 2, "projectRoot": root, "worktreesById": {},
-                "agents": {"ag-1": listed}, "createdAt": now, "updatedAt": now}),
-            json!([2, root, {}, {"ag-1": object}, now, now]),
+            manifest_with(json!({}), json!({"ag-1": listed})),
+            manifest_with(json!({}), json!({"ag-1": unknown})),
+            json!([2, "/project", {}, {"ag-1": chat}, now, now]),
         ] {
             let project = Project::new(json!({}));
             std::fs::write(paths::manifest_path(project.root()), manifest.to_string()).unwrap();
-            let is_on = || {
-                let read = manifest::read_manifest(project.root()).unwrap();
-                read.all_agents()[0].triggers[0].trigger.enabled
-            };
-            assert!(is_on(), "{manifest}");
+            assert!(project.agent().triggers[0].trigger.enabled, "{manifest}");
             migrate_project(project.root(), true).unwrap();
-            assert!(!is_on(), "{manifest}");
+            assert!(!project.agent().triggers[0].trigger.enabled, "{manifest}");
+        }
+    }
+
+    #[test]
+    fn given_an_added_project_whose_manifest_cannot_be_read_should_refuse_it() {
+        let chat = chat_with_a_trigger();
+        let worktree = json!(["wt-1", "one", "/wt-1", "pu/one", null, null, "active",
+            {"ag-1": chat}, "2026-01-01T00:00:00Z", null, null]);
+        let twice = manifest_with(json!({}), json!({"ag-1": chat}))
+            .to_string()
+            .replacen("\"triggers\":", "\"triggers\":[],\"triggers\":", 1);
+        for manifest in [
+            manifest_with(json!({"wt-1": worktree}), json!({})).to_string(),
+            twice,
+        ] {
+            let project = Project::new(json!({}));
+            let path = paths::manifest_path(project.root());
+            std::fs::write(&path, &manifest).unwrap();
+            assert!(manifest::read_manifest(project.root()).is_err());
+            assert!(migrate_project(project.root(), true).is_err(), "{manifest}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), manifest);
         }
     }
 }

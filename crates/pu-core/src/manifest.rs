@@ -210,7 +210,8 @@ pub fn update_manifest(
 
 /// Change agents' entries as JSON, for fields [`AgentEntry`] no longer has.
 /// `rewrite` says whether it changed the entry, and so does `settle`, which
-/// then sees every entry as a reader does. No manifest is no agents.
+/// then sees every entry as a reader does: a manifest that can't be read is
+/// an error. No manifest is no agents.
 pub(crate) fn rewrite_agents(
     project_root: &Path,
     mut rewrite: impl FnMut(&mut serde_json::Value) -> bool,
@@ -225,6 +226,9 @@ pub(crate) fn rewrite_agents(
         Err(PuError::NotInitialized) => return Ok(()),
         Err(error) => return Err(error),
     };
+    if settle.is_some() {
+        serde_json::from_str::<Manifest>(&content)?;
+    }
     let mut manifest: serde_json::Value = serde_json::from_str(&content)?;
     let mut changed = false;
     let mut rewrite_all = |owner: &mut serde_json::Value| {
