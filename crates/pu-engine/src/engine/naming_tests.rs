@@ -116,7 +116,9 @@ impl Fixture {
 
     async fn becomes(&self, agent_id: &str, name: &str, naming: Option<Naming>) {
         let wanted = (name.to_owned(), naming);
-        for _ in 0..500 {
+        // Every test here shares the title sessions that may run at once, and
+        // one test keeps its own for as long as a title may take.
+        for _ in 0..4_500 {
             if self.named(agent_id) == wanted {
                 return;
             }

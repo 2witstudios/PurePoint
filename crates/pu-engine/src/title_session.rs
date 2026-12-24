@@ -2,7 +2,8 @@
 //! session of the same program, sign-in and model, asked only for a title and
 //! closed. It is not an agent: nothing records, shows or signals it.
 //!
-//! It runs in an empty private folder, never the project. Whatever it asks
+//! It runs in an empty private folder, never the project, and the agent is
+//! then told to forget it. Whatever it asks
 //! to do ends it, as do a failed turn and [`WITHIN`]; the caller then keeps
 //! the name it has.
 
@@ -14,7 +15,8 @@ use pu_core::conversation::{
     PermissionMode, SendIds, Thread, TurnStatus,
 };
 use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::sync::Semaphore;
+use tokio::process::Command;
+use tokio::sync::{Semaphore, oneshot};
 
 use crate::chat::{
     AgentStdin, AgentStdout, AgentStream, IncomingLine, Launch, agent_command, read_line,
@@ -28,6 +30,9 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// to forget the session. Nobody is waiting for either.
 const INTERRUPT_WITHIN: Duration = Duration::from_secs(3);
 const DELETE_WITHIN: Duration = Duration::from_secs(5);
+
+/// The same for an agent that forgets a session only from its command line.
+const FORGET_WITHIN: Duration = Duration::from_secs(20);
 
 /// At most this many title sessions run on this computer.
 static RUNNING: Semaphore = Semaphore::const_new(2);
@@ -45,35 +50,92 @@ const IDENTITY: [&str; 4] = [
 ];
 
 /// Ask `launch`'s agent for a title for a conversation opening with
-/// `message`. `None` when it gives none it could be called.
+/// `message`. `None` when it gives none it could be called. The session is
+/// ended and forgotten after, which the title does not wait for.
 pub(crate) async fn ask(launch: &Launch, model: Option<String>, message: &str) -> Option<String> {
-    let _permit = RUNNING.acquire().await.ok()?;
-    let folder = Folder::new()
-        .inspect_err(|error| tracing::warn!(%error, "no folder for a title session"))
-        .ok()?;
-    match Session::start(launch, model, folder) {
-        Ok(session) => session.title(message).await,
+    let (give, given) = oneshot::channel();
+    let (launch, message) = (launch.clone(), message.to_owned());
+    tokio::spawn(async move { run(&launch, model, &message, give).await });
+    given.await.ok().flatten()
+}
+
+async fn run(
+    launch: &Launch,
+    model: Option<String>,
+    message: &str,
+    give: oneshot::Sender<Option<String>>,
+) {
+    let folder = match Folder::claim(launch.known_agent.as_deref()).await {
+        Ok(folder) => folder,
         Err(error) => {
-            tracing::debug!(agent = launch.command, %error, "no title session");
-            None
+            tracing::warn!(%error, "no folder for a title session");
+            return;
         }
+    };
+    let Ok(_permit) = RUNNING.acquire().await else {
+        return;
+    };
+    match Session::start(launch, model, folder) {
+        Ok(session) => session.title(message, give).await,
+        Err(error) => tracing::debug!(agent = launch.command, %error, "no title session"),
     }
 }
 
-/// An empty private folder, gone when dropped.
-struct Folder(PathBuf);
+/// An empty private folder, gone when dropped. An agent keeps something for
+/// every folder it was ever started in (Gemini and Kimi list them), so each
+/// known agent has one, used by one title session at a time.
+struct Folder {
+    path: PathBuf,
+    /// Held on a file, as another daemon may run here. After the folder goes.
+    _lock: Option<Lock>,
+}
+
+struct Lock(std::fs::File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs4::FileExt::unlock(&self.0);
+    }
+}
 
 impl Folder {
-    fn new() -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("pu-title-{}", pu_core::id::session_id()));
+    async fn claim(agent: Option<&str>) -> std::io::Result<Self> {
+        let Some(agent) = agent else {
+            return Self::create(&pu_core::id::session_id(), None);
+        };
+        // The system's folder may be shared by everyone on the computer.
+        #[cfg(unix)]
+        let name = format!("{agent}-{}", nix::unistd::geteuid());
+        #[cfg(not(unix))]
+        let name = agent.to_owned();
+        let path = Self::path(&format!("{name}.lock"));
+        let lock = tokio::task::spawn_blocking(move || {
+            let file = pu_core::private_fs::open_private_file(&path)?;
+            pu_core::private_fs::check_private_file(&file, &path)?;
+            fs4::FileExt::lock(&file)?;
+            Ok::<_, std::io::Error>(Lock(file))
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        // Left by a daemon that stopped. A link is removed, not followed.
+        let _ = std::fs::remove_dir_all(Self::path(&name));
+        Self::create(&name, Some(lock))
+    }
+
+    fn path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("pu-title-{name}"))
+    }
+
+    fn create(name: &str, lock: Option<Lock>) -> std::io::Result<Self> {
+        let path = Self::path(name);
         pu_core::private_fs::create_new_private_dir(&path)?;
-        Ok(Self(path))
+        Ok(Self { path, _lock: lock })
     }
 }
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -86,13 +148,14 @@ struct Session {
     stdout: BufReader<AgentStdout>,
     line: IncomingLine,
     _containment: crate::chat::Containment,
+    launch: Launch,
     /// After the process, which may hold it open.
-    _folder: Folder,
+    folder: Folder,
 }
 
 impl Session {
     fn start(launch: &Launch, model: Option<String>, folder: Folder) -> std::io::Result<Self> {
-        let cwd = folder.0.to_string_lossy().into_owned();
+        let cwd = folder.path.to_string_lossy().into_owned();
         let driver = launch.kind.open(OpenOptions {
             agent: launch.known_agent.clone(),
             cwd: cwd.clone(),
@@ -107,7 +170,8 @@ impl Session {
         let mut args = launch.args.clone();
         args.extend(driver.launch_args());
         args.extend(quiet_args(launch.kind).iter().map(ToString::to_string));
-        let mut env = launch.env.clone();
+        let mut launch = launch.clone();
+        let env = &mut launch.env;
         env.retain(|(key, _)| !IDENTITY.contains(&key.as_str()));
         // These run most tools without asking.
         let permissions = match launch.known_agent.as_deref() {
@@ -119,22 +183,11 @@ impl Session {
             env.retain(|(key, _)| key != permissions);
             env.push((permissions.into(), r#"{"*":"deny"}"#.into()));
         }
-        // Found from the chat's folder, as its own process is.
-        let mut command = agent_command(
-            &launch.command,
-            &args,
-            &env,
-            Path::new(&launch.cwd),
-            launch.disclaim,
-        )?;
-        command
-            .current_dir(&cwd)
-            .env_clear()
-            .envs(env.iter().cloned())
-            .kill_on_drop(true);
-        for key in &launch.env_remove {
-            command.env_remove(key);
+        if launch.known_agent.as_deref() == Some("qwen") {
+            // What it learns here goes with the folder.
+            env.push(("QWEN_CODE_MEMORY_BASE_DIR".into(), cwd.clone()));
         }
+        let mut command = command(&launch, &args, &folder)?;
         let (mut child, containment) = spawn_contained(
             &mut command,
             [AgentStream::Piped, AgentStream::Piped, AgentStream::Null],
@@ -154,15 +207,17 @@ impl Session {
             child,
             line: IncomingLine::default(),
             _containment: containment,
-            _folder: folder,
+            launch,
+            folder,
         })
     }
 
-    async fn title(mut self, message: &str) -> Option<String> {
+    async fn title(mut self, message: &str, give: oneshot::Sender<Option<String>>) {
         let answer = tokio::time::timeout(WITHIN, self.answer(&prompt(message)))
             .await
             .ok()
             .flatten();
+        let _ = give.send(answer.as_deref().and_then(pu_core::naming::reply_title));
         // An ACP agent saved the session. Where it can, it forgets it.
         if let Some(frame) = self.driver.discard_unused_session() {
             let id = frame["id"].clone();
@@ -172,7 +227,15 @@ impl Session {
             }
         }
         terminate(&mut self.child, self.pid).await;
-        pu_core::naming::reply_title(&answer?)
+        let id = self
+            .conversation
+            .snapshot()
+            .thread
+            .native_session_id
+            .clone();
+        if let Some(id) = id {
+            forget(&self.launch, &self.folder, &id).await;
+        }
     }
 
     /// End a turn that was cut short: an agent may save a session again, or
@@ -281,6 +344,68 @@ impl Session {
     }
 }
 
+/// `launch`'s program in `folder`, found from the chat's folder as the chat's
+/// own process is.
+fn command(launch: &Launch, args: &[String], folder: &Folder) -> std::io::Result<Command> {
+    let mut command = agent_command(
+        &launch.command,
+        args,
+        &launch.env,
+        Path::new(&launch.cwd),
+        launch.disclaim,
+    )?;
+    command
+        .current_dir(&folder.path)
+        .env_clear()
+        .envs(launch.env.iter().cloned())
+        .kill_on_drop(true);
+    for key in &launch.env_remove {
+        command.env_remove(key);
+    }
+    Ok(command)
+}
+
+/// Have an agent that cannot be told in the session forget it, now that its
+/// process is gone.
+async fn forget(launch: &Launch, folder: &Folder, session: &str) {
+    let agent = launch.known_agent.as_deref().unwrap_or_default();
+    let Some(forget) = forget_args(agent, session) else {
+        return;
+    };
+    let protocol = DriverKind::default_protocol_args(agent);
+    let mut args = launch.args.clone();
+    args.retain(|arg| !protocol.contains(&arg.as_str()));
+    args.extend(forget);
+    let run = async {
+        let mut command = command(launch, &args, folder)?;
+        let nothing = [AgentStream::Null, AgentStream::Null, AgentStream::Null];
+        let (mut child, _containment) = spawn_contained(&mut command, nothing)?;
+        let pid = child.id().unwrap_or(0);
+        match tokio::time::timeout(FORGET_WITHIN, child.wait()).await {
+            Ok(status) => status.map(|status| status.success()),
+            Err(_) => {
+                terminate(&mut child, pid).await;
+                Ok(false)
+            }
+        }
+    };
+    let forgot = run.await;
+    if !matches!(forgot, Ok(true)) {
+        tracing::warn!(agent, ?forgot, "kept a title session");
+    }
+}
+
+/// How an agent without `session/delete` forgets a session. Copilot has no
+/// way to.
+fn forget_args(agent: &str, session: &str) -> Option<Vec<String>> {
+    let args: &[&str] = match agent {
+        "gemini" => &["--delete-session", session],
+        "kilo" => &["session", "delete", session],
+        _ => return None,
+    };
+    Some(args.iter().map(ToString::to_string).collect())
+}
+
 /// Flags that leave the agent only its answer to give.
 fn quiet_args(kind: DriverKind) -> &'static [&'static str] {
     match kind {
@@ -343,6 +468,13 @@ fn prompt(message: &str) -> String {
 mod tests {
     use super::*;
     use crate::chat::fake_launch;
+
+    /// The title, once the session is over.
+    async fn ask(launch: &Launch, model: Option<String>, message: &str) -> Option<String> {
+        let (give, given) = oneshot::channel();
+        run(launch, model, message, give).await;
+        given.await.ok().flatten()
+    }
 
     /// A stand-in ACP agent that offers `session/delete`, logs what it is
     /// sent, and answers a prompt with `ANSWER`.
@@ -531,6 +663,74 @@ done
             let set = format!(r#"{variable}={{"*":"deny"}}"#);
             assert!(env.lines().any(|line| line == set), "{agent}: {env}");
         }
+    }
+
+    /// Gemini and Kilo delete a session only from their command line.
+    #[tokio::test]
+    async fn given_two_titles_at_once_should_run_and_forget_one_at_a_time_in_one_folder() {
+        // Gemini is asked for its mode that asks.
+        let opens = r#"reply '"result":{"sessionId":"ses_t","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}'"#;
+        for (agent, protocol, forget) in [
+            ("gemini", "--acp", "--delete-session ses_t"),
+            ("kilo", "acp", "session delete ses_t"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let script = AGENT
+                .replace("OPEN", opens)
+                .replace("ANSWER", &format!("sleep 0.2; text 'Login loop'; {ENDS}"));
+            // `$0` is the first argument after the script.
+            let script = format!(
+                r#"case "$*" in *ses_t*) echo "ran $0 $* in $(pwd)" >> "$LOG.runs"; exit ;; esac
+echo "ran $0 in $(pwd)" >> "$LOG.runs"
+{script}"#
+            )
+            .replace(r#""sessionCapabilities":{"delete":{}}"#, r#""x":1"#)
+            .replace(
+                "  esac\ndone",
+                "    *) reply '\"result\":{}' ;;\n  esac\ndone",
+            );
+            let mut launch = fake_launch(dir.path(), &script);
+            launch.known_agent = Some(agent.into());
+            launch.args.push(protocol.into());
+            launch.env.push(("LOG".into(), log.display().to_string()));
+
+            let (one, two) = tokio::join!(
+                ask(&launch, None, "Fix the login"),
+                ask(&launch, None, "Fix the login")
+            );
+
+            assert_eq!(one.as_deref(), Some("Login loop"), "{agent}");
+            assert_eq!(two.as_deref(), Some("Login loop"), "{agent}");
+            let runs = std::fs::read_to_string(dir.path().join("log.runs")).unwrap();
+            let folder = std::fs::read_to_string(dir.path().join("log.cwd")).unwrap();
+            let title = format!("ran {protocol} in {folder}");
+            let forgotten = format!("ran {forget} in {folder}");
+            assert_eq!(runs, format!("{title}{forgotten}{title}{forgotten}"));
+            assert!(!Path::new(folder.trim()).exists(), "{folder} is left");
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_link_where_its_folder_goes_should_not_follow_it() {
+        let theirs = tempfile::tempdir().unwrap();
+        std::fs::write(theirs.path().join("keep"), "theirs").unwrap();
+        let agent = format!("test-{}", pu_core::id::session_id());
+        let path = Folder::path(&format!("{agent}-{}", nix::unistd::geteuid()));
+        std::os::unix::fs::symlink(theirs.path(), &path).unwrap();
+
+        let folder = Folder::claim(Some(&agent)).await.unwrap();
+
+        assert_eq!(folder.path, path);
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_dir());
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+        drop(folder);
+        assert!(!path.exists());
+        assert!(theirs.path().join("keep").exists());
+        let _ = std::fs::remove_file(Folder::path(&format!(
+            "{agent}-{}.lock",
+            nix::unistd::geteuid()
+        )));
     }
 
     #[test]
