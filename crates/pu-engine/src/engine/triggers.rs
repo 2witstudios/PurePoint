@@ -191,6 +191,29 @@ impl Engine {
                 self.close_pr_offer(&project_root, &agent_id).await;
                 Ok(listed(&self.chat_entry(&project_root, &agent_id).await?))
             }
+            Request::AgentPrSubscribe {
+                project_root,
+                agent_id,
+            } => {
+                self.chat_entry(&project_root, &agent_id).await?;
+                let specs = pu_core::types::pr_event_subscription();
+                self.may_run(principal, &project_root, &specs).await?;
+                // The turn that is last now is not news to them.
+                let turn = self
+                    .chat(&agent_id)
+                    .await?
+                    .trigger_view()
+                    .await
+                    .ended_turn();
+                self.edit(&project_root, &agent_id, move |agent| {
+                    agent.trigger_turn.get_or_insert(turn);
+                    state::subscribe(agent, specs);
+                    Ok(())
+                })
+                .await?;
+                self.close_pr_offer(&project_root, &agent_id).await;
+                Ok(listed(&self.chat_entry(&project_root, &agent_id).await?))
+            }
             _ => unreachable!("dispatch sends only trigger requests here"),
         }
     }

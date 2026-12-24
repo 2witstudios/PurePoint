@@ -509,11 +509,11 @@ pub struct PullRequestLink {
     pub state: PullRequestState,
 }
 
-/// What "Subscribe to PR events" adds (TRIG-2.7): checks fail, review or
-/// comment and merge conflict, each every time, with the starter words of
-/// contract C4 (`tests/fixtures/triggers/starters.json`, which the apps read
-/// too). Every app and the CLI add exactly these.
-pub fn pr_event_subscription() -> Vec<TriggerDraft> {
+/// What subscribing to a chat's pull request events stands for (TRIG-2.7,
+/// C2.5): checks fail, review or comment and merge conflict, in that order,
+/// each every time, with the starter words of contract C4
+/// (`tests/fixtures/triggers/starters.json`). Only the daemon subscribes.
+pub fn pr_event_subscription() -> Vec<TriggerSpec> {
     [
         (
             TriggerEvent::ChecksFailed,
@@ -529,7 +529,7 @@ pub fn pr_event_subscription() -> Vec<TriggerDraft> {
     .map(|(event, text)| TriggerSpec {
         event,
         action: TriggerAction::Send {
-            message: MessageDraft::Text {
+            message: TriggerMessage {
                 text: text.into(),
                 prompt: None,
             },
@@ -572,18 +572,9 @@ mod tests {
                 TriggerEvent::Conflict
             ]
         );
-        for draft in drafts {
-            assert_eq!(draft.repeat, TriggerRepeat::Every);
-            let spec = draft
-                .clone()
-                .try_map(|message| match message {
-                    MessageDraft::Text { text, prompt } => {
-                        Ok::<_, ()>(TriggerMessage { text, prompt })
-                    }
-                    MessageDraft::Prompt { .. } => Err(()),
-                })
-                .unwrap();
-            assert!(spec.validate().is_ok(), "{draft:?}");
+        for spec in drafts {
+            assert_eq!(spec.repeat, TriggerRepeat::Every);
+            assert!(spec.validate().is_ok(), "{spec:?}");
         }
     }
 
@@ -623,15 +614,13 @@ mod tests {
         );
         let starters: std::collections::BTreeMap<String, String> =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        for draft in pr_event_subscription() {
-            let event = serde_json::to_value(draft.event).unwrap();
+        for spec in pr_event_subscription() {
+            let event = serde_json::to_value(spec.event).unwrap();
             let event = event.as_str().unwrap();
-            let TriggerAction::Send {
-                message: MessageDraft::Text { text, .. },
-            } = &draft.action
-            else {
-                panic!("{draft:?} should send a text");
+            let TriggerAction::Send { message } = &spec.action else {
+                panic!("{spec:?} should send a text");
             };
+            let text = &message.text;
             assert_eq!(Some(text), starters.get(event), "{event}");
         }
     }

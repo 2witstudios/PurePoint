@@ -1275,3 +1275,41 @@ async fn given_a_worktree_chat_should_report_a_summary_and_never_its_triggers() 
         );
     }
 }
+
+#[tokio::test]
+async fn given_a_subscription_should_switch_on_or_add_one_trigger_per_event_and_touch_no_other() {
+    let chat = Chat::new().await;
+    let pr_trigger = |event: &str, text: &str| {
+        json!({"event": event, "repeat": "every",
+               "action": {"kind": "send", "message": {"text": text}}})
+    };
+    let ids = chat
+        .add(json!([
+            pr_trigger("checks_failed", "Fix the failing checks, then push."),
+            pr_trigger("review", "My own words."),
+        ]))
+        .await;
+    for id in &ids {
+        chat.set(id, TriggerSwitch::Off).await;
+    }
+    let subscribe = json!({"type": "agent_pr_subscribe"});
+    let first = triggers(chat.ask(subscribe.clone()).await).triggers;
+    let on = |event: &str| -> Vec<String> {
+        let mut matching = first
+            .iter()
+            .filter(|t| serde_json::to_value(t.spec.event).unwrap() == event && t.is_on());
+        matching.by_ref().map(|t| t.id.clone()).collect()
+    };
+    // The same trigger, switched on again.
+    assert_eq!(on("checks_failed"), [ids[0].clone()]);
+    // One with other words is left off; the subscription's is added.
+    let review = on("review");
+    assert_eq!(review.len(), 1);
+    assert_ne!(review[0], ids[1]);
+    assert!(!first.iter().find(|t| t.id == ids[1]).unwrap().is_on());
+    assert_eq!(on("conflict").len(), 1);
+    assert_eq!(first.len(), 4);
+    // Subscribing again changes nothing.
+    let again = triggers(chat.ask(subscribe).await).triggers;
+    assert_eq!(again, first);
+}

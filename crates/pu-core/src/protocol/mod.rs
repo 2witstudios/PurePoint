@@ -622,6 +622,13 @@ pub enum Request {
         project_root: String,
         agent_id: String,
     },
+    /// Follow this chat's pull request (C2.5): the daemon makes sure failed
+    /// checks, reviews and conflicts each have a trigger that is on, and
+    /// closes the offer. Answers `AgentTriggers`.
+    AgentPrSubscribe {
+        project_root: String,
+        agent_id: String,
+    },
     CreateWorktree {
         project_root: String,
         #[serde(default)]
@@ -2515,6 +2522,10 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::AgentPrOfferDismiss {
+                project_root: $root,
+                ..
+            }
+            | Self::AgentPrSubscribe {
                 project_root: $root,
                 ..
             }

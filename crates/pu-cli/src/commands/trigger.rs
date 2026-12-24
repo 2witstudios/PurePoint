@@ -1,9 +1,7 @@
 use std::path::Path;
 
 use pu_core::protocol::{Request, Response, TriggerReport, TriggerSwitch};
-use pu_core::types::{
-    MessageDraft, TriggerAction, TriggerDraft, TriggerEvent, TriggerRepeat, pr_event_subscription,
-};
+use pu_core::types::{MessageDraft, TriggerAction, TriggerDraft, TriggerEvent, TriggerRepeat};
 
 use crate::commands::{self, machine_view};
 use crate::error::CliError;
@@ -280,10 +278,9 @@ pub async fn run(socket: &Path, command: Command) -> Result<(), CliError> {
             send(socket, &request, which.json).await
         }
         Command::Subscribe { agent, json } => {
-            let request = Request::AgentTriggerAdd {
+            let request = Request::AgentPrSubscribe {
                 project_root,
                 agent_id: agent.map_or_else(own_agent, Ok)?,
-                triggers: pr_event_subscription(),
             };
             send(socket, &request, json).await
         }

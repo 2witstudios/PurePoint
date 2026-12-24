@@ -1134,7 +1134,8 @@ impl Engine {
             | Request::AgentTriggerSet { .. }
             | Request::AgentTriggerRemove { .. }
             | Request::AgentTriggerReport { .. }
-            | Request::AgentPrOfferDismiss { .. }) => {
+            | Request::AgentPrOfferDismiss { .. }
+            | Request::AgentPrSubscribe { .. }) => {
                 Box::pin(self.handle_trigger_request(principal, request)).await
             }
             Request::GetConfig { project_root } => self.handle_get_config(&project_root).await,

@@ -2332,6 +2332,7 @@ fn addressed_agent(request: &Request) -> Option<&str> {
         | Request::AgentTriggerRemove { agent_id, .. }
         | Request::AgentTriggerReport { agent_id, .. }
         | Request::AgentPrOfferDismiss { agent_id, .. }
+        | Request::AgentPrSubscribe { agent_id, .. }
         | Request::Kill {
             target: KillTarget::Agent(agent_id),
             ..

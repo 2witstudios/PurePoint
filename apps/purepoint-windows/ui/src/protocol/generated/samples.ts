@@ -213,6 +213,7 @@ export const requestInputs: Request[] = [
     reason: 'no key',
   },
   { type: 'agent_pr_offer_dismiss', project_root: '/test', agent_id: 'ag-1' },
+  { type: 'agent_pr_subscribe', project_root: '/test', agent_id: 'ag-1' },
   { type: 'list_trigger_presets', project_root: '/test' },
   {
     type: 'save_trigger_preset',
@@ -604,6 +605,7 @@ export const requestOutputs: Request[] = [
     reason: 'no key',
   },
   { type: 'agent_pr_offer_dismiss', project_root: '/test', agent_id: 'ag-1' },
+  { type: 'agent_pr_subscribe', project_root: '/test', agent_id: 'ag-1' },
   { type: 'list_trigger_presets', project_root: '/test' },
   {
     type: 'save_trigger_preset',

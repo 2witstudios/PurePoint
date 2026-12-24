@@ -114,6 +114,33 @@ pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
     }
 }
 
+/// Follow the chat's pull request (C2.5). For each of `specs`, in order: a
+/// trigger on its event that is on is left alone; else one with exactly its
+/// action and repeat is switched on or resumed; else it is added. A trigger
+/// with another action is never touched.
+pub(super) fn subscribe(agent: &mut AgentEntry, specs: Vec<TriggerSpec>) {
+    for spec in specs {
+        let same_event = |stored: &StoredTrigger| stored.trigger.spec.event == spec.event;
+        if agent
+            .triggers
+            .iter()
+            .any(|stored| same_event(stored) && stored.trigger.is_on())
+        {
+            continue;
+        }
+        let same = agent.triggers.iter_mut().find(|stored| {
+            same_event(stored)
+                && stored.trigger.spec.action == spec.action
+                && stored.trigger.spec.repeat == spec.repeat
+        });
+        match same {
+            Some(stored) if !stored.trigger.enabled => switch(stored, TriggerSwitch::On),
+            Some(stored) => switch(stored, TriggerSwitch::Resume),
+            None => add(agent, spec, false),
+        }
+    }
+}
+
 /// Something happened: each trigger on that event takes it, once. A finished
 /// turn starts a new pass from the top of the list. A suspended chat keeps
 /// nothing (C3.4): false, and whoever told it gives it the state on resume.
@@ -348,6 +375,35 @@ mod tests {
 
     fn keys(stored: &StoredTrigger) -> Vec<&str> {
         stored.waiting.iter().map(|e| e.key.as_str()).collect()
+    }
+
+    #[test]
+    fn given_a_subscription_should_resume_a_paused_trigger_and_leave_one_that_is_on() {
+        let mut agent = chat_with("review");
+        let specs = pu_core::types::pr_event_subscription();
+        // A review trigger with other words is on: review is left alone.
+        let review = agent.triggers[0].trigger.id.clone();
+        // A paused copy of the subscription's checks_failed trigger.
+        add(&mut agent, specs[0].clone(), false);
+        pause(&mut agent.triggers[1], PauseReason::GithubFailures, None, 1);
+        subscribe(&mut agent, specs.clone());
+        let events: Vec<_> = agent
+            .triggers
+            .iter()
+            .map(|stored| (stored.trigger.spec.event, stored.trigger.is_on()))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (TriggerEvent::Review, true),
+                (TriggerEvent::ChecksFailed, true),
+                (TriggerEvent::Conflict, true),
+            ]
+        );
+        assert_eq!(agent.triggers[0].trigger.id, review);
+        let before = agent.triggers.clone();
+        subscribe(&mut agent, specs);
+        assert_eq!(agent.triggers, before);
     }
 
     #[test]

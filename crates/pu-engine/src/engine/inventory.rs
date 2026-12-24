@@ -774,6 +774,7 @@ impl Engine {
             | Request::AgentTriggerRemove { agent_id: id, .. }
             | Request::AgentTriggerReport { agent_id: id, .. }
             | Request::AgentPrOfferDismiss { agent_id: id, .. }
+            | Request::AgentPrSubscribe { agent_id: id, .. }
             | Request::Kill {
                 target: KillTarget::Agent(id),
                 ..

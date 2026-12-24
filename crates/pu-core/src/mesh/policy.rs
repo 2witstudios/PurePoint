@@ -172,6 +172,7 @@ const IMPLIED: &[(&str, &[&str])] = &[
             "agent_trigger_remove",
             "agent_trigger_report",
             "agent_pr_offer_dismiss",
+            "agent_pr_subscribe",
             "list_trigger_presets",
             "get_trigger_preset",
             "commit_checks_get",

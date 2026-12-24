@@ -448,6 +448,7 @@ request_classes! {
         AgentTriggerRemove,
         AgentTriggerReport,
         AgentPrOfferDismiss,
+        AgentPrSubscribe,
         Logs,
         Read,
         AgentHealth,

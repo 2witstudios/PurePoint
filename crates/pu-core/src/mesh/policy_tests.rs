@@ -1224,6 +1224,7 @@ fn given_a_granted_action_should_allow_what_comes_with_it_and_nothing_else() {
                 "agent_trigger_remove",
                 "agent_trigger_report",
                 "agent_pr_offer_dismiss",
+                "agent_pr_subscribe",
                 "list_trigger_presets",
                 "get_trigger_preset",
                 "commit_checks_get",

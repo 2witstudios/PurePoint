@@ -352,6 +352,7 @@ export type Request =
       reason?: string | null;
     }
   | { type: 'agent_pr_offer_dismiss'; project_root: string; agent_id: string }
+  | { type: 'agent_pr_subscribe'; project_root: string; agent_id: string }
   | {
       type: 'create_worktree';
       project_root: string;
