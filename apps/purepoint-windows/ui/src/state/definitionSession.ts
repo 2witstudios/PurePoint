@@ -10,6 +10,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
   definitionText,
   isComplete,
+  keepRowKeys,
   saveRequest,
   withDefinitionText,
   type Definition,
@@ -70,8 +71,9 @@ export class DefinitionSession {
     this.editor.setHost(
       textHost(item.id, {
         read: async () => {
-          const now = await this.definitions.read(this.saved);
-          if (now === null) throw new FileNotFoundError(this.saved.name);
+          const read = await this.definitions.read(this.saved);
+          if (read === null) throw new FileNotFoundError(this.saved.name);
+          const now = keepRowKeys(read, this.draft);
           // Reload gives up the fields with the text; reading a clean item again finds none.
           const { saveConflict } = this.editor.store.getState();
           this.store.setState({ saved: now, ...(saveConflict && { edits: {} }) });
@@ -145,7 +147,8 @@ export class DefinitionSession {
     const item = withDefinitionText(this.draft, text);
     await this.definitions.save(item);
     // The daemon may keep it in its own form (a prompt's leading blank lines go).
-    const saved = (await this.definitions.read(item).catch(() => null)) ?? item;
+    const read = await this.definitions.read(item).catch(() => null);
+    const saved = read === null ? item : keepRowKeys(read, item);
     this.store.setState(({ edits }) => ({
       saved,
       // A field changed while the save was in flight stays unsaved.

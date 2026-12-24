@@ -1,7 +1,7 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/SidebarFooter.swift (WIN-7.2).
 //
-// The bar under the outline: Settings, Agents & skills (the page), Open (a project folder) and New (the command palette),
-// each with its accelerator from the key binding store.
+// The bar under the outline: Settings, Agents & skills (the page), Open (a project folder) and New
+// (the command palette), each with its accelerator from the key binding store.
 //
 // Differences from Swift:
 // - New opens the command palette (views/palette/openPalette.ts) for the active project. Open runs

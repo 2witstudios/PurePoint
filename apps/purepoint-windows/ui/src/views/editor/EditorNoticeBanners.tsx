@@ -1,8 +1,8 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Editor/EditorNoticeBanners.swift (WIN-8.5): the
 // notices an editor needs whatever view hosts it: a file that could not be opened, a remote file
 // opened read-only, a save that failed, one refused because the file changed since it was opened
-// (Reload or Overwrite), and unsaved edits to a file that changed on disk. The Mac's refused save is remote-only; every save is conditional here, so a local
-// file reads "changed on disk".
+// (Reload or Overwrite), and unsaved edits to a file that changed on disk. The Mac's refused save is
+// remote-only; every save is conditional here, so a local file reads "changed on disk".
 import type { ReactNode } from 'react';
 import { useStore } from 'zustand';
 import type { EditorState } from '../../state/editorState';

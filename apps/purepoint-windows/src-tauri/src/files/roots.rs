@@ -17,8 +17,8 @@
 //! marker names an allowed project that resolves its home to that folder, and the worktree
 //! folder is then the root for that path (so the home itself and its `.trash` never are).
 //!
-//! The Agents & skills page edits the person's skills: the skills folder
-//! (`~\.agents\skills`, set at startup) is a root, and so is each folder a skill in it links to, when that folder is
+//! The Agents & skills page edits the person's skills: the skills folder (`~\.agents\skills`,
+//! set at startup) is a root, and so is each folder a skill in it links to, when that folder is
 //! a skill (it holds a `SKILL.md`), is not too broad and is not in a dot-folder of the profile.
 //! PurePoint's built-in skills in it are read-only: only an update of the app changes them.
 

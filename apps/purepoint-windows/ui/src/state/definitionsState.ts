@@ -146,6 +146,11 @@ export class DefinitionsState {
     await Promise.all(kinds.map((kind) => this.load(kind, roots)));
   }
 
+  /** A project's items of `kind` as they are now, with those of every project it does not hide. */
+  async list(kind: DefinitionKind, root: string): Promise<readonly Definition[]> {
+    return listedItems(await send(this.client, listRequest(kind, root)), root);
+  }
+
   /** An item of every project is listed from each: the first to list it wins. */
   async load(kind: DefinitionKind, roots: readonly string[]): Promise<void> {
     const load = ++this.loads[kind];
@@ -153,7 +158,7 @@ export class DefinitionsState {
     const lists = await Promise.all(
       roots.map(async (root) => {
         try {
-          return listedItems(await send(this.client, listRequest(kind, root)), root);
+          return await this.list(kind, root);
         } catch (error) {
           failure ??= describeRequestError(error);
           return this.items[kind].filter((item) => item.root === root);
@@ -177,8 +182,8 @@ export class DefinitionsState {
       const prompt = await savedPromptNamed(this.client, item.root, item.name);
       return prompt?.id === item.id ? prompt : null;
     }
-    const response = await send(this.client, listRequest(item.kind, item.root));
-    return listedItems(response, item.root).find(({ id }) => id === item.id) ?? null;
+    const listed = await this.list(item.kind, item.root);
+    return listed.find(({ id }) => id === item.id) ?? null;
   }
 
   async save(item: Definition): Promise<void> {

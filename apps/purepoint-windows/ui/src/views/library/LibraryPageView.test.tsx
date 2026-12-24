@@ -465,6 +465,26 @@ describe('swarms', () => {
     expect(await detail().findByText('Started ag-2, ag-3')).toBeInTheDocument();
   });
 
+  it('given Ctrl+S in a roster field, should keep the focus there, also for the next one', async () => {
+    const roster = [{ agent_def: 'reviewer', role: 'review', quantity: 1 }];
+    const { daemon } = await open({ swarms: { [ATLAS]: [storedSwarm('team', { roster })] } });
+    const field = detail().getByLabelText('Role');
+    field.focus();
+    for (const [count, value] of [
+      [1, 'docs'],
+      [2, 'tests'],
+    ] as const) {
+      fireEvent.change(field, { target: { value } });
+      fireEvent.keyDown(field, { key: 's', code: 'KeyS', ctrlKey: true });
+      await waitFor(() => {
+        expect(daemon.of('save_swarm_def')).toHaveLength(count);
+        expect(detail().queryByRole('button', { name: 'Save' })).toBeNull();
+      });
+      expect(document.activeElement).toBe(field);
+      expect(field).toHaveValue(value);
+    }
+  });
+
   it('given it changed elsewhere, should offer Reload and Overwrite as a file does', async () => {
     const { daemon } = await open({ swarms: { [ATLAS]: [storedSwarm('team')] } });
     change('Worktrees', '4');
@@ -493,6 +513,15 @@ describe('trigger presets', () => {
     expect(daemon.of('save_trigger_preset')[0]?.triggers).toMatchObject([
       { event: 'turn_finished', action: { kind: 'run', command: 'npm test' } },
     ]);
+  });
+
+  it('given a save from a trigger, should keep the focus there', async () => {
+    const { daemon } = await open({ presets: { [ATLAS]: [storedPreset('loop')] } });
+    const field = detail().getByDisplayValue('Keep going');
+    field.focus();
+    fireEvent.change(field, { target: { value: 'Go on' } });
+    await save(daemon, 'save_trigger_preset');
+    expect(document.activeElement).toBe(field);
   });
 
   it('given its file cannot be used, should say why and offer only Delete', async () => {

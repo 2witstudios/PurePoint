@@ -35,7 +35,10 @@ export function ItemSheet({
   const [name, setName] = useState(() => {
     if (source === null) return '';
     const items = kind === 'skill' ? library.listedSkills() : library.listed(kind);
-    return duplicateName(source.name, new Set(items.map((item) => item.name)));
+    return duplicateName(
+      source.name,
+      items.map((item) => item.name),
+    );
   });
   const [description, setDescription] = useState('');
   /** Empty for every project, or a skill for every agent. */

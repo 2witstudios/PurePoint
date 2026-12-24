@@ -1,8 +1,8 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Settings/SettingsAgentsView.swift (WIN-8.11):
-// a link to the Agents & skills page (views/library), agent status tracking, then each agent's launch
-// command and arguments for all projects
-// (`update_global_agent_settings`, ~/.pu/agent-settings.yaml) and for the open project
-// (`update_agent_config`, .pu/config.yaml), through state/agentConfigState.ts and the daemon.
+// a link to the Agents & skills page (views/library), agent status tracking, then each agent's
+// launch command and arguments for all projects (`update_global_agent_settings`,
+// ~/.pu/agent-settings.yaml) and for the open project (`update_agent_config`, .pu/config.yaml),
+// through state/agentConfigState.ts and the daemon.
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import {

@@ -299,11 +299,11 @@ export class LibraryState {
     { name, projectRoot, source }: Parameters<LibraryState['create']>[1],
   ): Promise<string> {
     const { definitions } = this;
-    // The daemon saves over an item of the same name, so look at what is there now.
-    await definitions.load(kind, this.roots);
-    const failure = definitions.store.getState().failures[kind];
-    if (failure !== null) throw new Error(failure);
-    if (isNameTaken(definitions.items[kind], name, projectRoot)) {
+    // The daemon saves over an item of the same name, so look at what is there now. An item for every
+    // project may share its name with none in any of them.
+    const roots = projectRoot === null ? this.roots : [projectRoot];
+    const there = await Promise.all(roots.map((root) => definitions.list(kind, root)));
+    if (isNameTaken(there.flat(), name, projectRoot)) {
       throw new Error(`${name} already exists.`);
     }
     const copied = source !== null && 'kind' in source ? await definitions.read(source) : null;

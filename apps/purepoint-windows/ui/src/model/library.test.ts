@@ -189,6 +189,8 @@ describe('library words and rules', () => {
     // A project may have its own item of a name every project has, not the other way round.
     expect(isNameTaken(items, 'b', ATLAS)).toBe(false);
     expect(isNameTaken(items, 'a', null)).toBe(true);
+    // A file system may take the two for one file.
+    expect(isNameTaken(items, 'A', ATLAS)).toBe(true);
   });
 
   it('should resolve a saved prompt to the project’s own, then every project’s', () => {
@@ -203,8 +205,8 @@ describe('library words and rules', () => {
   });
 
   it('should name a duplicate with a free name', () => {
-    expect(duplicateName('review', new Set())).toBe('review-copy');
-    expect(duplicateName('review', new Set(['review-copy']))).toBe('review-copy-2');
+    expect(duplicateName('review', [])).toBe('review-copy');
+    expect(duplicateName('review', ['Review-Copy'])).toBe('review-copy-2');
   });
 
   it('should split tags on commas, and name a project by its folder', () => {

@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Definition } from '../model/library.ts';
+import type { Definition, DefinitionKind } from '../model/library.ts';
 import { DefinitionsState } from './definitionsState.ts';
 import {
   ATLAS,
   HARBOR,
   libraryDaemon,
   storedAgent,
+  storedPreset,
   storedPrompt,
   storedSkill,
   storedSwarm,
@@ -162,6 +163,40 @@ describe('making items', () => {
     daemon.prompts['global'] = [storedPrompt('fix', { source: 'global', body: 'Keep me' })];
     expect(await library.create('prompt', { ...newItem, name: 'fix' })).toBe('fix already exists.');
     expect(daemon.prompts['global']).toMatchObject([{ body: 'Keep me' }]);
+  });
+
+  it.each<[DefinitionKind, Parameters<typeof libraryDaemon>[0]]>([
+    ['prompt', { prompts: { [ATLAS]: [storedPrompt('review', { body: 'Keep me' })] } }],
+    ['agent', { agents: { [ATLAS]: [storedAgent('review', { inline_prompt: 'Keep me' })] } }],
+    ['swarm', { swarms: { [ATLAS]: [storedSwarm('review')] } }],
+    ['preset', { presets: { [ATLAS]: [storedPreset('review')] } }],
+  ])(
+    'given a %s whose name differs only in case, should not save over it',
+    async (kind, stored) => {
+      const { daemon, library } = await open(stored);
+      const fields = { ...newItem, name: 'Review', projectRoot: ATLAS };
+      expect(await library.create(kind, fields)).toBe('Review already exists.');
+      const source = itemNamed(library, 'review');
+      expect(await library.create(kind, { ...fields, source })).toBe('Review already exists.');
+      expect(daemon.sent.filter(({ type }) => type.startsWith('save_'))).toEqual([]);
+    },
+  );
+
+  it("given another project's list cannot be read, should still make one for this project", async () => {
+    const { daemon, library } = await open();
+    daemon.intercept = (request) =>
+      request.type === 'list_templates' && request.project_root === HARBOR
+        ? Promise.resolve({ type: 'error', code: 'IO_ERROR', message: 'harbor is gone' })
+        : undefined;
+    expect(await library.create('prompt', { ...newItem, name: 'fix', projectRoot: ATLAS })).toBe(
+      null,
+    );
+    expect(library.selected()?.id).toBe(`prompt:${ATLAS}:fix`);
+    // One for every project could hide behind, or be hidden by, any of them.
+    expect(await library.create('prompt', { ...newItem, name: 'ask' })).toBe('harbor is gone');
+    expect(await library.create('prompt', { ...newItem, name: 'ask', projectRoot: HARBOR })).toBe(
+      'harbor is gone',
+    );
   });
 
   it('should copy everything the item has, for another project', async () => {

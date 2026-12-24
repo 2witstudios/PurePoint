@@ -164,6 +164,22 @@ export function nextRowKey(): number {
   return lastKey;
 }
 
+/**
+ * `item`, read again, with the row keys `shown` has: a row keeps its place, and the field in it the
+ * focus.
+ */
+export function keepRowKeys(item: Definition, shown: Definition): Definition {
+  const keep = <Row extends { readonly key: number }>(rows: readonly Row[], had: readonly Row[]) =>
+    rows.map((row, index) => ({ ...row, key: had[index]?.key ?? row.key }));
+  if (item.kind === 'swarm' && shown.kind === 'swarm') {
+    return { ...item, roster: keep(item.roster, shown.roster) };
+  }
+  if (item.kind === 'preset' && shown.kind === 'preset') {
+    return { ...item, triggers: keep(item.triggers, shown.triggers) };
+  }
+  return item;
+}
+
 // MARK: - From the daemon
 
 export function savedPrompt(info: TemplateInfo & { body?: string }, root: string): SavedPrompt {
@@ -406,10 +422,14 @@ export function matchesQuery(query: string, ...texts: readonly string[]): boolea
   return needle === '' || texts.some((text) => text.toLowerCase().includes(needle));
 }
 
+/** Whether two items' files could be one: Windows and macOS ignore the case of a file's name. */
+const isSameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
 /** The name a duplicate starts with: `<name>-copy`, then `-copy-2`, … until it is free. */
-export function duplicateName(name: string, taken: ReadonlySet<string>): string {
+export function duplicateName(name: string, taken: readonly string[]): string {
   let candidate = `${name}-copy`;
-  for (let n = 2; taken.has(candidate); n += 1) candidate = `${name}-copy-${String(n)}`;
+  const isTaken = (other: string) => isSameName(other, candidate);
+  for (let n = 2; taken.some(isTaken); n += 1) candidate = `${name}-copy-${String(n)}`;
   return candidate;
 }
 
@@ -423,7 +443,8 @@ export function isNameTaken(
   projectRoot: string | null,
 ): boolean {
   return items.some(
-    (item) => item.name === name && (projectRoot === null || item.projectRoot === projectRoot),
+    (item) =>
+      isSameName(item.name, name) && (projectRoot === null || item.projectRoot === projectRoot),
   );
 }
 
