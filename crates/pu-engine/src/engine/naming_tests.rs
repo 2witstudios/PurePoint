@@ -547,6 +547,61 @@ async fn given_an_agent_signed_out_since_a_restart_should_start_no_title_session
     next.stop_all_chats(Duration::from_secs(5)).await;
 }
 
+/// It asks before no tool, and lists every session it had. The daemon's own
+/// launch of it says less about which agent it is than one the kit adds.
+#[tokio::test]
+async fn given_opencode_should_title_without_tools_and_forget_the_session() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new().await;
+    let program = f._tmp.path().join("opencode");
+    let log = f._tmp.path().join("runs");
+    let script = KNOWN_ACP.replacen(
+        "while",
+        &format!(
+            "echo \"$(pwd) $OPENCODE_PERMISSION $*\" >> \"{}\"\nwhile",
+            log.display()
+        ),
+        1,
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        Path::new(&f.root).join(".pu/config.yaml"),
+        format!(
+            "agents:\n  opencode:\n    name: opencode\n    command: {}\n    mode: chat\n",
+            program.display()
+        ),
+    )
+    .unwrap();
+
+    let id = f
+        .spawn(json!({"agent": "opencode", "prompt": "Fix the login"}))
+        .await;
+    f.becomes(&id, "Login redirect loop", None).await;
+
+    let mut titled = Vec::new();
+    for _ in 0..500 {
+        let runs = std::fs::read_to_string(&log).unwrap();
+        titled = runs
+            .lines()
+            .filter(|run| run.contains("pu-title-"))
+            .map(str::to_owned)
+            .collect();
+        if titled.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(titled.len(), 2, "{titled:?}");
+    assert!(titled[0].contains(r#" {"*":"deny"} acp"#), "{titled:?}");
+    assert!(
+        titled[1].ends_with("session delete ses_known"),
+        "{titled:?}"
+    );
+    f.engine.stop_all_chats(Duration::from_secs(5)).await;
+}
+
 /// Every agent the kit knows, so that one added there cannot be left out: a
 /// new driver does not compile here, and a new agent has to pass.
 #[tokio::test]

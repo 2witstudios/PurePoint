@@ -65,6 +65,8 @@ async fn run(
     message: &str,
     give: oneshot::Sender<Option<String>>,
 ) {
+    let mut launch = launch.clone();
+    launch.known_agent = program(&launch).map(str::to_owned);
     let folder = match Folder::claim(launch.known_agent.as_deref()).await {
         Ok(folder) => folder,
         Err(error) => {
@@ -75,10 +77,25 @@ async fn run(
     let Ok(_permit) = RUNNING.acquire().await else {
         return;
     };
-    match Session::start(launch, model, folder) {
+    match Session::start(&launch, model, folder) {
         Ok(session) => session.title(message, give).await,
         Err(error) => tracing::debug!(agent = launch.command, %error, "no title session"),
     }
+}
+
+/// The agent `launch` starts, by its program: a chat names only the agents
+/// PurePoint has no entry of its own for, which leaves out OpenCode.
+fn program(launch: &Launch) -> Option<&'static str> {
+    let name = Path::new(&launch.command).file_stem()?;
+    AGENTS
+        .iter()
+        .find(|agent| match &launch.known_agent {
+            Some(known) => agent.id == known,
+            None => {
+                agent.driver == launch.kind && agent.programs.iter().any(|program| name == *program)
+            }
+        })
+        .map(|agent| agent.id)
 }
 
 /// An empty private folder, gone when dropped. An agent keeps something for
@@ -400,7 +417,7 @@ async fn forget(launch: &Launch, folder: &Folder, session: &str) {
 fn forget_args(agent: &str, session: &str) -> Option<Vec<String>> {
     let args: &[&str] = match agent {
         "gemini" => &["--delete-session", session],
-        "kilo" => &["session", "delete", session],
+        "opencode" | "kilo" => &["session", "delete", session],
         _ => return None,
     };
     Some(args.iter().map(ToString::to_string).collect())
@@ -665,13 +682,14 @@ done
         }
     }
 
-    /// Gemini and Kilo delete a session only from their command line.
+    /// Gemini, OpenCode and Kilo delete a session only from their command line.
     #[tokio::test]
     async fn given_two_titles_at_once_should_run_and_forget_one_at_a_time_in_one_folder() {
         // Gemini is asked for its mode that asks.
         let opens = r#"reply '"result":{"sessionId":"ses_t","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}'"#;
         for (agent, protocol, forget) in [
             ("gemini", "--acp", "--delete-session ses_t"),
+            ("opencode", "acp", "session delete ses_t"),
             ("kilo", "acp", "session delete ses_t"),
         ] {
             let dir = tempfile::tempdir().unwrap();
