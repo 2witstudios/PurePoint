@@ -17,14 +17,14 @@ nonisolated extension TriggerEvent {
         }
     }
 
-    /// The message a new trigger starts with.
+    /// The message a new trigger starts with (`crates/pu-core/tests/fixtures/triggers/starters.json`).
     var suggestedText: String {
         switch self {
         case .turnFinished: "Review your changes, then commit."
         case .checksFailed: "Fix the failing checks, then push."
         case .checksPassed: "Checks are green. Mark the pull request ready."
         case .review: "Address the new feedback, then push."
-        case .conflict: "Merge main and resolve the conflicts."
+        case .conflict: "Merge the base branch and resolve the conflicts."
         case .closed: "Summarize what shipped."
         }
     }
@@ -152,21 +152,35 @@ nonisolated enum TriggerWords {
 
 /// What Add lists: events by name, then presets.
 nonisolated enum TriggerCatalog {
-    /// Whether the daemon can fire pull request events. Off until TRIG-2; a daemon asked for one
-    /// before then answers `EVENT_UNAVAILABLE`.
-    static let hasPullRequestEvents = false
-
     struct Group: Equatable, Identifiable, Sendable {
         let title: String
         let events: [TriggerEvent]
         var id: String { title }
     }
 
-    static func groups(pullRequestEvents: Bool = hasPullRequestEvents) -> [Group] {
-        let chat = Group(title: "This chat", events: [.turnFinished])
-        guard pullRequestEvents else { return [chat] }
-        return [chat, Group(title: "Pull request", events: TriggerEvent.allCases.filter { $0 != .turnFinished })]
+    static let chat = Group(title: "This chat", events: [.turnFinished])
+
+    /// The pull request's events, named for the one the chat has.
+    static func pullRequest(_ link: PullRequestLink?) -> Group {
+        Group(
+            title: link.map { "Pull request #\($0.number)" } ?? "Pull request",
+            events: [.checksFailed, .checksPassed, .review, .conflict, .closed])
     }
+
+    /// What "Subscribe to PR events" adds, each every time, less the events that already have a trigger.
+    static func subscription(beside triggers: [ChatTrigger]) -> [TriggerDraft] {
+        [.checksFailed, .review, .conflict]
+            .filter { event in !triggers.contains { $0.spec.event == event } }
+            .compactMap { TriggerEditor(event: $0).draft(prompts: []) }
+    }
+}
+
+extension AgentChatTriggers {
+    /// What subscribing would add now; empty once the chat follows its pull request.
+    var subscription: [TriggerDraft] { TriggerCatalog.subscription(beside: list?.triggers ?? []) }
+
+    @discardableResult
+    func subscribe() async -> Bool { await change(.add(subscription)) }
 }
 
 /// One trigger of a preset, as it is shown before the preset is added.

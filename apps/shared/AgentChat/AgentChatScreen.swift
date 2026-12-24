@@ -411,6 +411,9 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     .font(AgentChatTheme.captionFont)
                     .foregroundStyle(AgentChatTheme.textSecondary)
             }
+            if canAct, let triggers = actions.triggers, let pullRequest = triggers.offer {
+                PullRequestOfferBar(triggers: triggers, pullRequest: pullRequest, touch: phoneLayout || isCompact)
+            }
             if let snapshot, snapshot.queueCount > 0 {
                 AgentChatQueue(
                     messages: snapshot.queued,

@@ -205,6 +205,7 @@ final class PhoneConversationTests: XCTestCase {
         let row = #"{"id":"tr-1","spec":{"event":"turn_finished","action":{"kind":"send","message":{"text":"Go"}},"repeat":"every"},"enabled":true,"round":0}"#
         machine.always("agent_triggers_get", Self.triggers(1, row))
         for kind in ["add", "add_preset", "update", "set", "remove"] { machine.always("agent_trigger_" + kind, Self.triggers(2)) }
+        machine.always("agent_pr_offer_dismiss", Self.triggers(2))
         let triggers = try XCTUnwrap(conversation(machine).triggers)
         XCTAssertNil(triggers.summary, "a machine that counts none has no triggers")
         await triggers.load()
@@ -213,6 +214,7 @@ final class PhoneConversationTests: XCTestCase {
             event: .turnFinished, action: .send(.prompt("fix", variables: ["BUG": "it"])), repeat: .untilDone, limit: 5)
         for request: AgentTriggersRequest in [
             .add([draft]), .addPreset(name: "ship-it"), .update(id: "tr-1", draft), .set(id: "tr-1", .resume), .remove(id: "tr-1"),
+            .dismissOffer,
         ] {
             let changed = await triggers.change(request)
             XCTAssertTrue(changed)
@@ -227,7 +229,7 @@ final class PhoneConversationTests: XCTestCase {
             ["type": "agent_trigger_add_preset", "name": "ship-it"],
             ["type": "agent_trigger_update", "trigger_id": "tr-1", "trigger": sent],
             ["type": "agent_trigger_set", "trigger_id": "tr-1", "state": "resume"],
-            ["type": "agent_trigger_remove", "trigger_id": "tr-1"],
+            ["type": "agent_trigger_remove", "trigger_id": "tr-1"], ["type": "agent_pr_offer_dismiss"],
         ]
         XCTAssertEqual(
             machine.requests.map { $0 as NSDictionary }, expected.map { $0.merging(common) { own, _ in own } as NSDictionary })

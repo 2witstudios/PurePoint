@@ -167,6 +167,13 @@ nonisolated struct TriggerSummary: Codable, Equatable, Sendable {
     var on: Int
     var paused: Int
     var revision: UInt64
+    /// The chat opened a pull request nobody has answered the offer for.
+    var offerPrEvents = false
+
+    private enum CodingKeys: String, CodingKey {
+        case on, paused, revision
+        case offerPrEvents = "offer_pr_events"
+    }
 }
 
 nonisolated struct PullRequestLink: Decodable, Equatable, Sendable {
@@ -180,18 +187,20 @@ nonisolated struct AgentTriggers: Decodable, Equatable, Sendable {
     let agentId: String
     let revision: UInt64
     let pullRequest: PullRequestLink?
+    let offerPrEvents: Bool
     let triggers: [ChatTrigger]
 
     private enum CodingKeys: String, CodingKey {
         case revision, triggers
         case agentId = "agent_id"
         case pullRequest = "pull_request"
+        case offerPrEvents = "offer_pr_events"
     }
 
     var summary: TriggerSummary {
         TriggerSummary(
             on: triggers.count { $0.isOn }, paused: triggers.count { $0.enabled && $0.paused != nil },
-            revision: revision)
+            revision: revision, offerPrEvents: offerPrEvents)
     }
 }
 
@@ -236,6 +245,8 @@ nonisolated enum AgentTriggersRequest: Equatable, Sendable {
     case update(id: String, TriggerDraft)
     case set(id: String, State)
     case remove(id: String)
+    /// Don't offer this pull request's events again.
+    case dismissOffer
 }
 
 /// What an app asks about a project's presets, its own and the ones for every project.

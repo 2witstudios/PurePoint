@@ -27,6 +27,15 @@ private let prompts = [
     ConversationSavedPrompt(name: "fix", description: "", body: "Fix {{BUG}}", file: "fix.md", variables: ["BUG"]),
 ]
 
+/// A file of `crates/pu-core/tests/fixtures/triggers`, which the daemon and Windows tests read too.
+private func fixture(_ name: String) throws -> Data {
+    let root =
+        ProcessInfo.processInfo.environment["PU_REPO_ROOT"].map { URL(fileURLWithPath: $0) }
+        ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    return try Data(contentsOf: root.appendingPathComponent("crates/pu-core/tests/fixtures/triggers/\(name)"))
+}
+
 /// The words every app shows for a trigger (C4).
 final class TriggerRowFixtureTests: XCTestCase {
     private struct Case: Decodable {
@@ -42,13 +51,14 @@ final class TriggerRowFixtureTests: XCTestCase {
         }
     }
 
+    func testEveryEventStartsWithTheSharedWords() throws {
+        let starters = try JSONDecoder().decode([String: String].self, from: fixture("starters.json"))
+        XCTAssertEqual(
+            Dictionary(uniqueKeysWithValues: TriggerEvent.allCases.map { ($0.rawValue, $0.suggestedText) }), starters)
+    }
+
     func testEveryRowReadsAsTheSharedFixtureSays() throws {
-        let root =
-            ProcessInfo.processInfo.environment["PU_REPO_ROOT"].map { URL(fileURLWithPath: $0) }
-            ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let data = try Data(contentsOf: root.appendingPathComponent("crates/pu-core/tests/fixtures/triggers/rows.json"))
-        let cases = try JSONDecoder().decode([Case].self, from: data)
+        let cases = try JSONDecoder().decode([Case].self, from: fixture("rows.json"))
         XCTAssertFalse(cases.isEmpty)
         for row in cases {
             let shown = TriggerRow(row.trigger, nowMs: row.nowMs)
@@ -195,11 +205,34 @@ final class TriggerListTests: XCTestCase {
         XCTAssertEqual(items(.tight).last?.accessibilityLabel, "Triggers, 2 on, 1 paused")
     }
 
-    func testPullRequestEventsWaitForADaemonThatHasThem() {
-        XCTAssertEqual(TriggerCatalog.groups().flatMap(\.events), [.turnFinished])
+    func testAddListsEveryEventOnce() {
+        let pullRequest = TriggerCatalog.pullRequest(nil)
+        XCTAssertEqual(TriggerCatalog.chat.events + pullRequest.events, TriggerEvent.allCases)
         XCTAssertEqual(
-            TriggerCatalog.groups(pullRequestEvents: true).last?.events.map(\.title),
+            pullRequest.events.map(\.title),
             ["Checks fail", "Checks pass", "Review or comment", "Merge conflict", "Merged or closed"])
+    }
+
+    func testAddNamesTheChatsPullRequest() {
+        let link = PullRequestLink(number: 702, url: "https://example.com/702", title: "Fix the pane")
+        XCTAssertEqual(TriggerCatalog.pullRequest(link).title, "Pull request #702")
+        XCTAssertEqual(TriggerCatalog.pullRequest(nil).title, "Pull request")
+    }
+
+    func testSubscribingAddsFailedChecksReviewsAndConflictsEveryTime() throws {
+        let added = TriggerCatalog.subscription(beside: [])
+        XCTAssertEqual(added.map(\.event), [.checksFailed, .review, .conflict])
+        XCTAssertEqual(added.map(\.repeat), [.every, .every, .every])
+        XCTAssertEqual(added.first?.action, .send(.text("Fix the failing checks, then push.")))
+        let failing = try decode(
+            ChatTrigger.self,
+            """
+            {"id":"tr-9","enabled":false,"round":0,"spec":{"event":"checks_failed","repeat":"once",
+             "action":{"kind":"send","message":{"text":"Fix it."}}}}
+            """)
+        XCTAssertEqual(
+            TriggerCatalog.subscription(beside: [failing]).map(\.event), [.review, .conflict],
+            "an event that has a trigger isn't added twice")
     }
 
     func testAPresetShowsItsCommandsBeforeItIsAdded() throws {
@@ -289,8 +322,60 @@ final class AgentChatTriggersTests: XCTestCase {
                 presets: { [] }, commitChecks: { _ in throw Refused() }))
     }
 
-    private func list(_ revision: UInt64, _ triggers: [ChatTrigger]) -> AgentTriggers {
-        AgentTriggers(agentId: "ag-1", revision: revision, pullRequest: nil, triggers: triggers)
+    private func list(
+        _ revision: UInt64, _ triggers: [ChatTrigger], pullRequest: PullRequestLink? = nil, offer: Bool = false
+    ) -> AgentTriggers {
+        AgentTriggers(
+            agentId: "ag-1", revision: revision, pullRequest: pullRequest, offerPrEvents: offer, triggers: triggers)
+    }
+
+    private let opened = PullRequestLink(number: 702, url: "https://example.com/702", title: "Fix the pane")
+    private let offering = TriggerSummary(on: 0, paused: 0, revision: 1, offerPrEvents: true)
+
+    /// Shows a status that offers the pull request's events, and waits for the list it reads.
+    private func offered(_ triggers: AgentChatTriggers) async {
+        answer = { _ in self.list(1, [], pullRequest: self.opened, offer: true) }
+        triggers.show(offering)
+        for _ in 0..<1000 where triggers.list == nil { await Task.yield() }
+    }
+
+    func testAnOpenedPullRequestIsOfferedAndNothingIsAddedByItself() async {
+        let triggers = make()
+        XCTAssertNil(triggers.offer)
+        await offered(triggers)
+        XCTAssertEqual(triggers.offer, opened)
+        XCTAssertEqual(asked, [.get])
+    }
+
+    func testSubscribingAddsAllThreeInOneRequestAndEndsTheOffer() async {
+        let triggers = make()
+        await offered(triggers)
+        answer = { _ in self.list(2, [], pullRequest: self.opened) }
+        let subscribed = await triggers.subscribe()
+        XCTAssertTrue(subscribed)
+        XCTAssertEqual(asked, [.get, .add(TriggerCatalog.subscription(beside: []))])
+        XCTAssertNil(triggers.offer)
+    }
+
+    func testDismissingEndsTheOfferEvenWhenAnOldStatusRepeatsIt() async {
+        let triggers = make()
+        await offered(triggers)
+        answer = { _ in self.list(1, [], pullRequest: self.opened) }
+        await triggers.change(.dismissOffer)
+        XCTAssertEqual(asked, [.get, .dismissOffer])
+        XCTAssertNil(triggers.offer)
+        triggers.show(offering)
+        XCTAssertNil(triggers.offer)
+    }
+
+    func testARefusedAnswerKeepsTheOfferAndSaysWhy() async {
+        let triggers = make()
+        await offered(triggers)
+        answer = { _ in throw Refused() }
+        let subscribed = await triggers.subscribe()
+        XCTAssertFalse(subscribed)
+        XCTAssertEqual(triggers.offer, opened)
+        XCTAssertEqual(triggers.error, "Not allowed here.")
     }
 
     func testAChangeUpdatesTheHeaderAtOnce() async throws {

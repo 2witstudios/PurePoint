@@ -95,7 +95,7 @@ struct TriggerPresetSheet: View {
 
     private var addMenu: some View {
         Menu("Add trigger") {
-            ForEach(TriggerCatalog.groups()) { group in
+            ForEach([TriggerCatalog.chat, TriggerCatalog.pullRequest(nil)]) { group in
                 Section(group.title) {
                     ForEach(group.events, id: \.self) { event in Button(event.title) { editor.add(event) } }
                 }
