@@ -98,7 +98,7 @@ struct AgentChatRequestCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(AgentChatTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
-        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius16).strokeBorder(AgentChatControlsStyle.cardBorder))
+        .outline(AgentChatControlsStyle.cardBorder, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.title)
     }
@@ -580,7 +580,7 @@ struct AgentChatQuestionCard: View {
             Image(systemName: field.masked ? "key" : "pencil")
                 .font(.system(size: 11, weight: .medium)).foregroundStyle(AgentChatTheme.textTertiary)
                 .frame(width: 20, height: 20)
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AgentChatControlsStyle.track))
+                .outline(AgentChatControlsStyle.track, in: RoundedRectangle(cornerRadius: 6))
                 .accessibilityHidden(true)
             Group {
                 if field.masked {
@@ -710,11 +710,9 @@ struct AgentChatButtonStyle: ButtonStyle {
             .padding(.horizontal, role == .primary ? 16 : 14)
             .frame(minHeight: height)
             .background(background(pressed: configuration.isPressed), in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-            .overlay {
-                if role == .secondary {
-                    RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatControlsStyle.outline)
-                }
-            }
+            .outline(
+                role == .secondary ? AgentChatControlsStyle.outline : .clear,
+                in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
             .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
             .opacity(isEnabled || role == .primary ? 1 : 0.5)
     }

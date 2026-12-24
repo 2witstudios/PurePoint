@@ -102,7 +102,7 @@ struct MachinesListRow: View {
                 if isYou {
                     Text("You").font(.system(size: 10)).foregroundStyle(.secondary)
                         .padding(.horizontal, 5).padding(.vertical, 1)
-                        .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(Color.primary.opacity(0.2)) }
+                        .outline(Color.primary.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)

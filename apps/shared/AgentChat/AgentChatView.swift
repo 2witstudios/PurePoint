@@ -83,7 +83,7 @@ struct AgentChatLogo: View {
             )
             .frame(width: size, height: size)
             .background(AgentChatTheme.cardHeader, in: Circle())
-            .overlay(Circle().strokeBorder(AgentChatTheme.border))
+            .outline(AgentChatTheme.border, in: Circle())
             .background(Circle().fill(AgentChatTheme.accent.opacity(0.05)).padding(-size * 0.09))
             .accessibilityLabel("PurePoint")
     }

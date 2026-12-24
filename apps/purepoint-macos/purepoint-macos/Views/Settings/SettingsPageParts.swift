@@ -141,7 +141,7 @@ struct SettingsCard<Accessory: View, Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: Theme.cardBackground))
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.09)) }
+        .outline(Color.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -253,7 +253,7 @@ struct SettingsNotice<Actions: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14).padding(.vertical, 12)
         .background(tone.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
-        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(tone.color.opacity(0.28)) }
+        .outline(tone.color.opacity(0.28), in: RoundedRectangle(cornerRadius: 9))
     }
 }
 

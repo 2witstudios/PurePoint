@@ -8,6 +8,10 @@ import Testing
 /// at the right end of a row, as in the cards that were dead: one that fills its card heard its clicks.
 @MainActor
 struct OutlineClickTests {
+    @Test func aButtonInASettingsCardShouldTakeItsClick() async throws {
+        #expect(try await clicksHeard { row in SettingsCard(title: "Card") { row } } == 1)
+    }
+
     @Test func aButtonInAnOutlineShouldTakeItsClick() async throws {
         #expect(try await clicksHeard { row in row.outline(Color.primary, in: RoundedRectangle(cornerRadius: 10)) } == 1)
     }

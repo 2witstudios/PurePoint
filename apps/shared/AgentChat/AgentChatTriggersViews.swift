@@ -518,7 +518,7 @@ struct PullRequestOfferBar: View {
         .disabled(triggers.isChanging)
         .padding(.leading, 14).padding([.vertical, .trailing], AgentChatTheme.space6)
         .background(AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(AgentChatTheme.borderStrong) }
+        .outline(AgentChatTheme.borderStrong, in: RoundedRectangle(cornerRadius: 12))
         .environment(\.triggersMetrics, metrics)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pull-request-offer")
@@ -727,9 +727,7 @@ private struct TriggersFieldBox: ViewModifier {
             .textFieldStyle(.plain).font(font)
             .padding(.horizontal, AgentChatTheme.space12).padding(.vertical, AgentChatTheme.space8)
             .background(AgentChatTheme.background, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-            .overlay {
-                RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatTheme.borderButton)
-            }
+            .outline(AgentChatTheme.borderButton, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
     }
 }
 

@@ -724,7 +724,7 @@ struct AgentChatVirtualTranscript: View {
                         .foregroundStyle(AgentChatTheme.textPrimary)
                         .frame(width: 32, height: 32)
                         .background(AgentChatTheme.raised, in: Circle())
-                        .overlay(Circle().strokeBorder(AgentChatTheme.borderStrong))
+                        .outline(AgentChatTheme.borderStrong, in: Circle())
                         .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
                 }
                 .buttonStyle(.plain)

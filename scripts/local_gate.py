@@ -110,6 +110,8 @@ def git(*args):
 
 def lane_steps(lane):
     mac = "macos.yml"
+    # CI runs it with the release scripts' tests, in "Changed components".
+    borders = local("Swift borders take no clicks", "python3 .github/scripts/test_swift_borders.py")
     if lane == "rust":
         # The macOS runner runs the engine_state proofs; Linux and Windows run
         # the rest. Here: the whole workspace, under the host's build lock.
@@ -128,6 +130,7 @@ def lane_steps(lane):
     if lane == "macos":
         platform = "$(xcrun --show-sdk-platform-path)"
         return [
+            borders,
             # The UI-test target imports only XCTest, so it typechecks alone.
             local(
                 "swiftc -typecheck macOS UI tests",
@@ -140,6 +143,7 @@ def lane_steps(lane):
     if lane == "mobile_swift":
         job = "mobile-swift"
         return [
+            borders,
             step(mac, job, "Shared chat Markdown parser tests"),
             step(mac, job, "Shared agent chat tests (composer, highlighter, tokens)"),
             step(mac, job, "Shared push sources (preview decryption, registration, extension typecheck)"),

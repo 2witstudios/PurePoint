@@ -539,9 +539,7 @@ struct AgentChatPlanPanel: View {
         .frame(minWidth: isPopover ? nil : 240, maxWidth: isPopover ? nil : 260, alignment: .leading)
         .background(isPopover ? AgentChatTheme.raised : AgentChatControlsStyle.planPanel)
         .clipShape(RoundedRectangle(cornerRadius: isPopover ? 0 : AgentChatTheme.radius14))
-        .overlay {
-            if !isPopover { RoundedRectangle(cornerRadius: AgentChatTheme.radius14).strokeBorder(AgentChatTheme.chip) }
-        }
+        .outline(isPopover ? .clear : AgentChatTheme.chip, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius14))
     }
 
     @ViewBuilder

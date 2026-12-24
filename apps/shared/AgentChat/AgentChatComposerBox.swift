@@ -365,7 +365,7 @@ struct AgentChatComposerBox: View {
             }
         }
         .background(AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
-        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius16).strokeBorder(AgentChatTheme.borderStrong))
+        .outline(AgentChatTheme.borderStrong, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
         .shadow(color: .black.opacity(0.45), radius: 24, y: 16)
     }
 
@@ -555,7 +555,7 @@ struct AgentChatQueue: View {
                     .padding(.horizontal, 12)
                     .frame(minHeight: 44)
                     .background(AgentChatTheme.surface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(AgentChatTheme.border))
+                    .outline(AgentChatTheme.border, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -631,10 +631,9 @@ extension View {
             .padding(.top, AgentChatTheme.space16).padding(.bottom, 10)
             .padding(.leading, 18).padding(.trailing, 14)
             .background(AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius20))
-            .overlay {
-                RoundedRectangle(cornerRadius: AgentChatTheme.radius20)
-                    .strokeBorder(focused ? AgentChatTheme.accent.opacity(0.45) : AgentChatTheme.borderStrong)
-            }
+            .outline(
+                focused ? AgentChatTheme.accent.opacity(0.45) : AgentChatTheme.borderStrong,
+                in: RoundedRectangle(cornerRadius: AgentChatTheme.radius20))
             .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
     }
 }
@@ -652,7 +651,7 @@ struct AgentChatComposerAttachmentIcon: View {
         }
         .foregroundStyle(AgentChatTheme.textSecondary)
         .frame(width: 34, height: 34)
-        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatControlsStyle.outline))
+        .outline(AgentChatControlsStyle.outline, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
         .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
     }
 }
@@ -914,9 +913,8 @@ private struct AgentChatComposerOptionChip: View, Equatable {
             .background(
                 flash ? AgentChatTheme.accent.opacity(0.18) : filled ? AgentChatTheme.chip : Color.clear,
                 in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-            .overlay {
-                if flash { RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatTheme.accent) }
-            }
+            .outline(
+                flash ? AgentChatTheme.accent : .clear, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
             .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
         }
         .menuIndicator(.hidden)

@@ -384,12 +384,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
             delegate: AgentChatPaneDrop(targeted: $dropTargeted) {
                 startDrop($0.map { .provider($0) }, inComposer: false)
             })
-        .overlay {
-            if dropTargeted && acceptsFileDrop {
-                Rectangle().strokeBorder(AgentChatTheme.accent, lineWidth: 2)
-                    .allowsHitTesting(false).accessibilityHidden(true)
-            }
-        }
+        .outline(dropTargeted && acceptsFileDrop ? AgentChatTheme.accent : .clear, in: Rectangle(), lineWidth: 2)
         .onGeometryChange(for: AgentChatScreenGeometryMetrics.self, of: { proxy in
             AgentChatScreenGeometryMetrics(size: proxy.size)
         }) { updated in
