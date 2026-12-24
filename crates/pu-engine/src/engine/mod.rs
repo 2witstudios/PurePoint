@@ -238,6 +238,8 @@ pub struct Engine {
     project_registry_updates: Arc<Mutex<()>>,
     /// `$HOME` at startup. It, its ancestors and `/` are never projects.
     home: Option<std::path::PathBuf>,
+    /// The machine Home's private folder, canonical since startup.
+    machine_home_state: Option<std::path::PathBuf>,
     machine_home: OnceCell<machine_home::MachineHome>,
     home_launch_admission: Mutex<()>,
     start_time: Instant,
@@ -559,6 +561,7 @@ impl Engine {
             project_registry_path: None,
             project_registry_updates: Arc::new(Mutex::new(())),
             home: pu_core::paths::home_dir().ok(),
+            machine_home_state: None,
             machine_home: OnceCell::new(),
             home_launch_admission: Mutex::new(()),
             start_time: Instant::now(),

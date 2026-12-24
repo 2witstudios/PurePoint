@@ -160,6 +160,7 @@ impl Engine {
         engine.install_id_path = path.parent().map(pu_core::install_id::install_id_path);
         // Read (or create) it now, at startup, never on an async worker.
         engine.install_id();
+        engine.machine_home_state = Some(super::machine_home::state_folder(&path));
         engine.project_registry_path = Some(path);
         // Only legacy clients represented removal by deleting a manifest.
         engine.registry_scan_done.send_replace(!needs_prune);

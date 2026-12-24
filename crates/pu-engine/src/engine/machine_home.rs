@@ -31,13 +31,8 @@ struct LaunchReceipt {
 }
 
 impl Engine {
-    fn machine_home_state(&self) -> Option<PathBuf> {
-        let registry = self.project_registry_path.as_ref()?;
-        Some(pu_core::paths::machine_home_state_path(registry))
-    }
-
     pub(super) async fn open_machine_home(&self) -> Result<&MachineHome, Response> {
-        let Some(state) = self.machine_home_state() else {
+        let Some(state) = self.machine_home_state.clone() else {
             return Err(home_error("this daemon has no persistent state directory"));
         };
         let Some(home) = self.home.clone().filter(|home| home.is_absolute()) else {
@@ -61,7 +56,7 @@ impl Engine {
     }
 
     pub(super) async fn restore_machine_home(&self) {
-        if let Some(state) = self.machine_home_state()
+        if let Some(state) = &self.machine_home_state
             && tokio::fs::try_exists(state.join("owner.json"))
                 .await
                 .unwrap_or(false)
@@ -99,11 +94,11 @@ impl Engine {
     }
 
     /// Reject project operations on the private state tree, even before discovery.
+    /// Every request asks, so it compares paths and looks none up.
     pub(super) fn is_machine_home_state(&self, scope: &str) -> bool {
-        self.machine_home_state().is_some_and(|state| {
-            let state = state.canonical().unwrap_or(state);
-            Path::new(scope).starts_with(state)
-        })
+        self.machine_home_state
+            .as_ref()
+            .is_some_and(|state| Path::new(scope).starts_with(state))
     }
 
     pub(super) fn root_agent_cwd<'a>(&'a self, scope: &'a str) -> &'a str {
@@ -242,6 +237,21 @@ impl Engine {
             return home_launch_pending();
         }
         response
+    }
+}
+
+/// The Home state folder beside `registry`, by its canonical path. Home may
+/// not have made it yet. A link in its place is not followed, so that
+/// [`ensure_private_directory`] still refuses it.
+pub(super) fn state_folder(registry: &Path) -> PathBuf {
+    let state = pu_core::paths::machine_home_state_path(registry);
+    let state = match (state.parent().map(Path::canonical), state.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => state,
+    };
+    match state.symlink_metadata() {
+        Ok(found) if found.is_dir() => state.canonical().unwrap_or(state),
+        _ => state,
     }
 }
 
