@@ -4,6 +4,7 @@
 pub(crate) mod evaluate;
 pub(crate) mod gh;
 pub(crate) mod policy;
+pub(crate) mod scheduler;
 pub(crate) mod untrusted;
 
 use chrono::{DateTime, Utc};

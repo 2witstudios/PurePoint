@@ -1,0 +1,299 @@
+use super::*;
+use crate::engine::pr_watch::policy::{COMMENT_WAKES_LIMIT, FAILED_READS_LIMIT, READ_INTERVAL};
+use crate::engine::pr_watch::{Author, Check, CheckOutcome, Comment, Mergeable, PrState};
+use chrono::DateTime;
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// A fake daemon: followers, the next answer per pull request, and what was
+/// read, published, paused and saved.
+#[derive(Default)]
+struct Fake {
+    followers: Mutex<Vec<Follower>>,
+    answers: Mutex<HashMap<u64, Result<PrReading, GhError>>>,
+    reads: Mutex<Vec<u64>>,
+    published: Mutex<Vec<(String, Vec<String>)>>,
+    paused: Mutex<Vec<(String, Pause)>>,
+    stored: Mutex<HashMap<PrRef, StoredWatch>>,
+}
+
+impl Host for Fake {
+    fn followers(&self) -> Vec<Follower> {
+        self.followers.lock().unwrap().clone()
+    }
+
+    async fn read(&self, _cwd: &Path, pr: &PrRef) -> Result<PrReading, GhError> {
+        self.reads.lock().unwrap().push(pr.number);
+        self.answers.lock().unwrap()[&pr.number].clone()
+    }
+
+    fn publish(&self, agent_id: &str, occurrences: Vec<Occurrence>) {
+        let keys = occurrences.into_iter().map(|o| o.key).collect();
+        self.published.lock().unwrap().push((agent_id.into(), keys));
+    }
+
+    fn pause(&self, agent_id: &str, pause: Pause) {
+        self.paused.lock().unwrap().push((agent_id.into(), pause));
+    }
+
+    fn load(&self, pr: &PrRef) -> Option<StoredWatch> {
+        self.stored.lock().unwrap().get(pr).cloned()
+    }
+
+    fn save(&self, pr: &PrRef, watch: &StoredWatch) {
+        self.stored
+            .lock()
+            .unwrap()
+            .insert(pr.clone(), watch.clone());
+    }
+}
+
+impl Fake {
+    fn follow(&self, agent: &str, number: u64, suspended: bool) {
+        let mut followers = self.followers.lock().unwrap();
+        followers.retain(|f| f.agent_id != agent);
+        followers.push(Follower {
+            agent_id: agent.into(),
+            pr: pr(number),
+            cwd: PathBuf::from("."),
+            suspended,
+        });
+    }
+
+    fn answer(&self, number: u64, answer: Result<PrReading, GhError>) {
+        self.answers.lock().unwrap().insert(number, answer);
+    }
+
+    fn reads(&self) -> Vec<u64> {
+        std::mem::take(&mut self.reads.lock().unwrap())
+    }
+
+    fn published(&self) -> Vec<(String, Vec<String>)> {
+        std::mem::take(&mut self.published.lock().unwrap())
+    }
+
+    fn paused(&self) -> Vec<(String, Pause)> {
+        std::mem::take(&mut self.paused.lock().unwrap())
+    }
+}
+
+fn pr(number: u64) -> PrRef {
+    PrRef {
+        repo: "o/r".into(),
+        number,
+    }
+}
+
+fn reading(number: u64) -> PrReading {
+    PrReading {
+        number,
+        url: format!("https://github.com/o/r/pull/{number}"),
+        title: "Fix".into(),
+        state: PrState::Open,
+        head_sha: "abc".into(),
+        mergeable: Mergeable::Clean,
+        checks: Vec::new(),
+        checks_complete: true,
+        reviews: Vec::new(),
+        comments: Vec::new(),
+        viewer: "me".into(),
+    }
+}
+
+fn failing(number: u64) -> PrReading {
+    let mut r = reading(number);
+    r.checks = vec![Check {
+        name: "lint".into(),
+        outcome: CheckOutcome::Failed,
+        required: false,
+        url: None,
+    }];
+    r
+}
+
+fn with_comment(mut r: PrReading, id: &str, minute: i64) -> PrReading {
+    r.comments.push(Comment {
+        id: id.into(),
+        author: Author {
+            login: "bot".into(),
+            trusted: false,
+        },
+        at: DateTime::from_timestamp(1_800_000_000 + minute * 60, 0).unwrap(),
+        body: "hi".into(),
+        url: format!("https://github.com/o/r/pull/1#{id}"),
+        path: None,
+    });
+    r
+}
+
+fn wake(agent: &str, keys: &[&str]) -> (String, Vec<String>) {
+    (agent.into(), keys.iter().map(|k| k.to_string()).collect())
+}
+
+#[tokio::test]
+async fn given_several_chats_on_one_pull_request_should_read_it_once_and_wake_each() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.follow("b", 1, false);
+    host.follow("c", 2, false);
+    host.answer(1, Ok(failing(1)));
+    host.answer(2, Ok(reading(2)));
+    Scheduler::default().tick(&host, Instant::now()).await;
+    assert_eq!(host.reads(), [1, 2]);
+    assert_eq!(
+        host.published(),
+        [
+            wake("a", &["checks_failed:lint:abc"]),
+            wake("b", &["checks_failed:lint:abc"])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn given_a_read_should_read_again_only_after_two_minutes() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    scheduler
+        .tick(&host, start + READ_INTERVAL - Duration::from_secs(1))
+        .await;
+    assert_eq!(host.reads(), [1]);
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(host.reads(), [1]);
+}
+
+#[tokio::test]
+async fn given_no_chat_wanting_it_should_not_read() {
+    let host = Fake::default();
+    Scheduler::default().tick(&host, Instant::now()).await;
+    assert!(host.reads().is_empty());
+}
+
+#[tokio::test]
+async fn given_only_suspended_chats_should_do_nothing() {
+    let host = Fake::default();
+    host.follow("a", 1, true);
+    host.answer(1, Ok(failing(1)));
+    Scheduler::default().tick(&host, Instant::now()).await;
+    assert!(host.reads().is_empty());
+    assert!(host.published().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_resumed_chat_should_get_the_current_state_once_without_replay() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.follow("b", 1, true);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    // While b is suspended: a comment and a failure arrive.
+    host.answer(1, Ok(with_comment(failing(1), "c1", 1)));
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(
+        host.published(),
+        [wake("a", &["review:c1", "checks_failed:lint:abc"])]
+    );
+    host.follow("b", 1, false);
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert_eq!(host.published(), [wake("b", &["checks_failed:lint:abc"])]);
+    scheduler.tick(&host, start + READ_INTERVAL * 3).await;
+    assert!(host.published().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_restart_should_not_repeat_delivered_events() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Ok(with_comment(failing(1), "c1", 1)));
+    Scheduler::default().tick(&host, Instant::now()).await;
+    assert_eq!(host.published(), [wake("a", &["checks_failed:lint:abc"])]);
+    let restored: StoredWatch =
+        serde_json::from_str(&serde_json::to_string(&host.load(&pr(1)).unwrap()).unwrap()).unwrap();
+    host.save(&pr(1), &restored);
+    Scheduler::default().tick(&host, Instant::now()).await;
+    assert_eq!(host.reads(), [1, 1]);
+    assert!(host.published().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_merge_should_wake_once_and_stop_reading() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    let mut merged = reading(1);
+    merged.state = PrState::Merged;
+    host.answer(1, Ok(merged));
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(host.published(), [wake("a", &["closed:1"])]);
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert_eq!(host.reads(), [1, 1]);
+}
+
+#[tokio::test]
+async fn given_eight_failed_reads_should_pause_every_chat_on_it() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.follow("b", 1, false);
+    host.answer(1, Err(GhError::Failed("HTTP 502".into())));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    for n in 0..FAILED_READS_LIMIT {
+        scheduler.tick(&host, start + READ_INTERVAL * n).await;
+    }
+    let pause = Pause::GithubFailures("HTTP 502".into());
+    assert_eq!(
+        host.paused(),
+        [("a".into(), pause.clone()), ("b".into(), pause)]
+    );
+    assert!(host.published().is_empty());
+}
+
+#[tokio::test]
+async fn given_gh_signed_out_should_pause_at_once() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Err(GhError::SignedOut));
+    Scheduler::default().tick(&host, Instant::now()).await;
+    assert_eq!(host.paused(), [("a".into(), Pause::GithubUnavailable)]);
+}
+
+#[tokio::test]
+async fn given_a_rate_limit_should_delay_the_next_read_without_pausing() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Err(GhError::RateLimited));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(host.reads(), [1]);
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert_eq!(host.reads(), [1]);
+    assert!(host.paused().is_empty());
+}
+
+#[tokio::test]
+async fn given_ten_comment_wakes_in_a_row_should_pause_that_chat_after_the_tenth() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    let mut r = reading(1);
+    for n in 1..=COMMENT_WAKES_LIMIT {
+        r = with_comment(r, &format!("c{n}"), i64::from(n));
+        host.answer(1, Ok(r.clone()));
+        scheduler.tick(&host, start + READ_INTERVAL * n).await;
+    }
+    assert_eq!(host.published().len(), COMMENT_WAKES_LIMIT as usize);
+    assert_eq!(host.paused(), [("a".into(), Pause::CommentLimit)]);
+}
