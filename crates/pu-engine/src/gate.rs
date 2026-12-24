@@ -477,6 +477,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_a_held_chat_should_start_no_check_until_the_hold_ends() {
+        let checks = RunningChecks::default();
+        let dir = std::env::temp_dir();
+        let starts = |chat| {
+            checks
+                .start(Some(chat), "exit 0", &dir, &env(), &[])
+                .is_ok()
+        };
+        let held = checks.hold(&["held".to_owned()]);
+        assert!(!starts("held"));
+        assert!(starts("other"));
+        drop(held);
+        assert!(starts("held"));
+    }
+
+    #[tokio::test]
     async fn given_commit_checks_should_stop_at_the_first_that_fails() {
         let dir = tempfile::tempdir().unwrap();
         let checks = [

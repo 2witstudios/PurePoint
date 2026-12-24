@@ -447,9 +447,20 @@ impl Engine {
         // 1. Kill all agents in the worktree, and wait for them to be gone: on
         // Windows an exiting agent's open handles block deleting its files.
         let agent_ids: Vec<String> = wt.agents.keys().cloned().collect();
+        // The chats stay listed until the end, so an event must not start
+        // another check. If the deletion fails, they may again.
+        let _held = self.checks.hold(&agent_ids);
         let killed = self.kill_agents(&agent_ids).await;
         wait_for_agents_to_exit(&killed, AGENT_EXIT_WAIT).await;
         self.stop_chats(project_root, &agent_ids).await;
+        #[cfg(test)]
+        {
+            let probe = self.worktree_delete_probe.lock().unwrap().take();
+            if let Some((stopped, go_on)) = probe {
+                let _ = stopped.send(());
+                let _ = go_on.await;
+            }
+        }
 
         // 2. Remove git worktree directory: move it to the trash, so the reply
         // does not wait for its files (a `target/` can be gigabytes), and let

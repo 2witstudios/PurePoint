@@ -2,7 +2,7 @@
 //! that a chat's trigger runs belongs to its chat too: when either stops, or
 //! the check itself ends, everything the check started is killed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
@@ -28,6 +28,8 @@ struct Shared {
 #[derive(Default)]
 struct Trees {
     closed: bool,
+    /// The chats that may start no check for now.
+    held: HashSet<String>,
     next: u64,
     running: HashMap<u64, Tree>,
 }
@@ -106,10 +108,14 @@ impl RunningChecks {
         unsafe {
             child.pre_exec(|| nix::unistd::setsid().map(drop).map_err(io::Error::from));
         }
-        // Started and listed under one lock, so `close` can't miss it.
+        // Started and listed under one lock, so `close` can't miss it,
+        // nor `stop` after `hold`.
         let mut trees = self.trees();
         if trees.closed {
             return Err(io::Error::other("the daemon is stopping"));
+        }
+        if chat.is_some_and(|chat| trees.held.contains(chat)) {
+            return Err(io::Error::other("the chat's worktree is being deleted"));
         }
         let child = child.spawn()?;
         let pid = child
@@ -141,6 +147,19 @@ impl RunningChecks {
         })
     }
 
+    /// Start no check for these chats until the hold is dropped.
+    pub(crate) fn hold(&self, chats: &[String]) -> Held {
+        self.trees().held.extend(chats.iter().cloned());
+        Held {
+            checks: self.clone(),
+            chats: chats.to_vec(),
+        }
+    }
+
+    pub(crate) fn is_held(&self, chat: &str) -> bool {
+        self.trees().held.contains(chat)
+    }
+
     /// Kill the checks these chats' triggers are running.
     pub(crate) async fn stop(&self, chats: &[String]) {
         self.kill(|tree| tree.chat.as_ref().is_some_and(|chat| chats.contains(chat)))
@@ -170,6 +189,22 @@ impl RunningChecks {
         }
         #[cfg(windows)]
         while kills.join_next().await.is_some() {}
+    }
+}
+
+/// Keeps chats from starting checks until it is dropped.
+#[must_use]
+pub(crate) struct Held {
+    checks: RunningChecks,
+    chats: Vec<String>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut trees = self.checks.trees();
+        for chat in &self.chats {
+            trees.held.remove(chat);
+        }
     }
 }
 

@@ -137,6 +137,13 @@ type EarlyChatStartProbe = (
     tokio::sync::oneshot::Sender<()>,
 );
 
+/// Told once a worktree's agents are stopped; the deletion then waits.
+#[cfg(test)]
+type WorktreeDeleteProbe = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 /// The longest the login shell may take to report its environment, and so
 /// the longest any background work that waits on it, like probe warm-up,
 /// may run.
@@ -301,6 +308,8 @@ pub struct Engine {
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
     #[cfg(test)]
     early_chat_start_probe: std::sync::Mutex<Option<EarlyChatStartProbe>>,
+    #[cfg(test)]
+    worktree_delete_probe: std::sync::Mutex<Option<WorktreeDeleteProbe>>,
     /// Holds a spawn after its process starts, before it takes the project
     /// lock to publish the agent.
     #[cfg(test)]
@@ -593,6 +602,8 @@ impl Engine {
             chat_epochs: None,
             #[cfg(test)]
             early_chat_start_probe: Default::default(),
+            #[cfg(test)]
+            worktree_delete_probe: Default::default(),
             #[cfg(test)]
             before_spawn_publish: Default::default(),
             chat_heartbeat: Arc::default(),

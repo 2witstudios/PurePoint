@@ -265,6 +265,7 @@ impl Engine {
         if !self
             .live_chat(&chat.agent_id)
             .is_some_and(|live| Arc::ptr_eq(&live, chat))
+            || self.checks.is_held(&chat.agent_id)
         {
             return None;
         }
