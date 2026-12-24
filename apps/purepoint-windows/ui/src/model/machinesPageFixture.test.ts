@@ -39,9 +39,10 @@ const fixture = JSON.parse(fixtureText) as {
   }[];
   devices: {
     name: string;
+    member?: string;
     grants: FixtureGrant[];
     active: boolean;
-    expect: { level: string; targets: string[]; line: string };
+    expect: { level: string; targets: string[]; line: string; keeps?: string[] };
   }[];
   capabilities: Record<MeshPreset, Capability[]>;
   changes: {
@@ -87,14 +88,18 @@ describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
     expect(machineStatus(row, disconnected).tone).toBe(want.tone);
   });
 
-  it.each(fixture.devices)('a phone: $name', ({ grants, active, expect: want }) => {
-    const access = deviceAccess(grants.map(policyGrant), 'd-phone', fixture.now);
-    expect({
-      level: access.level,
-      targets: access.targets,
-      line: deviceLine(access, active),
-    }).toEqual(want);
-  });
+  it.each(fixture.devices)(
+    'a phone: $name',
+    ({ member = 'd-phone', grants, active, expect: { keeps = [], ...want } }) => {
+      const access = deviceAccess(grants.map(policyGrant), member, fixture.now);
+      expect({
+        level: access.level,
+        targets: access.targets,
+        line: deviceLine(access, active),
+      }).toEqual(want);
+      expect([...access.ops]).toEqual(expect.arrayContaining(keeps));
+    },
+  );
 
   it('what each preset allows', () => {
     for (const preset of Object.keys(MESH_PRESETS) as MeshPreset[]) {

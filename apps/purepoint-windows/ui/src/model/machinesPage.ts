@@ -10,7 +10,11 @@ import {
   MESH_PRESETS,
   type MeshPolicyGrant,
   type MeshPreset,
+  grantOps,
+  holdsOps,
+  meshAllowed,
   meshMemberGrants,
+  sameOps,
 } from './meshGrants.ts';
 
 // MARK: - Machines
@@ -228,7 +232,7 @@ export const PRESET_NAMES: Readonly<Record<MeshPreset, string>> = {
 export interface DeviceAccess {
   /** `custom`: none of the presets, or not the same on each machine. */
   readonly level: MeshPreset | 'custom' | 'none';
-  /** Every op some machine allows it. */
+  /** Every op its grants name on some machine, for Customize… to keep: ones another implies too. */
   readonly ops: ReadonlySet<string>;
   /** `EVERY_MACHINE`, or the machines it may use. */
   readonly targets: readonly string[];
@@ -236,46 +240,49 @@ export interface DeviceAccess {
   readonly uniform: boolean;
 }
 
-function sameOps(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  return a.size === b.size && [...a].every((op) => b.has(op));
-}
-
-/** What `member` may do now, from its grants and every device's: ended and redundant ones left out. */
+/**
+ * What `member` can really do now, by all its grants together: its own, and every device's (every
+ * machine's, for a machine). Ended ones and ones that add nothing are left out.
+ */
 export function deviceAccess(
   grants: readonly MeshPolicyGrant[],
   member: string,
   nowSeconds: number,
 ): DeviceAccess {
+  const everyone = member.startsWith('m-') ? EVERY_MACHINE : EVERY_DEVICE;
   const live = grants
-    .filter((grant) => grant.from === member || grant.from === EVERY_DEVICE)
+    .filter((grant) => grant.from === member || grant.from === everyone)
     .filter((grant) => grant.expires_at == null || grant.expires_at > nowSeconds)
     .map((grant) => ({
       to: grant.to,
-      ops: new Set(grant.ops),
+      ops: grantOps(grant.ops, grant.projects),
       limited: grant.projects != null || grant.expires_at != null,
-    }))
-    .filter((grant) => grant.ops.size > 0);
-  // One that another covers entirely (View beside Control) changes nothing.
-  const kept = live.filter(
-    (grant, index) =>
-      !live.some((other, at) => {
-        if (at === index || other.limited) return false;
-        if (other.to !== EVERY_MACHINE && other.to !== grant.to) return false;
-        if (![...grant.ops].every((op) => other.ops.has(op))) return false;
-        const equal = !grant.limited && other.to === grant.to && sameOps(other.ops, grant.ops);
-        return !equal || at < index;
-      }),
-  );
+    }));
+  /** What the grants with no limit allow on `to`, those on every machine included. */
+  const allowedOn = (to: string) =>
+    meshAllowed(
+      live
+        .filter((grant) => !grant.limited && (grant.to === to || grant.to === EVERY_MACHINE))
+        .flatMap((grant) => grant.ops),
+    );
+  const everywhere = allowedOn(EVERY_MACHINE);
+  const kept = live.filter((grant) => {
+    if (grant.limited) return !holdsOps(allowedOn(grant.to), meshAllowed(grant.ops));
+    return grant.to === EVERY_MACHINE
+      ? everywhere.size > 0
+      : !holdsOps(everywhere, allowedOn(grant.to));
+  });
   const [first] = kept;
   if (first === undefined) return { level: 'none', ops: new Set(), targets: [], uniform: true };
-  const uniform = kept.every((grant) => !grant.limited && sameOps(grant.ops, first.ops));
+  const allowed = allowedOn(first.to);
+  const uniform = kept.every((grant) => !grant.limited && sameOps(allowedOn(grant.to), allowed));
   const targets = kept.some((grant) => grant.to === EVERY_MACHINE)
     ? [EVERY_MACHINE]
     : [...new Set(kept.map((grant) => grant.to))];
-  const preset = PRESETS.find((name) => sameOps(first.ops, new Set(MESH_PRESETS[name])));
+  const preset = PRESETS.find((name) => sameOps(allowed, meshAllowed(MESH_PRESETS[name])));
   return {
     level: uniform ? (preset ?? 'custom') : 'custom',
-    ops: new Set(kept.flatMap((grant) => [...grant.ops])),
+    ops: new Set(live.flatMap((grant) => grant.ops)),
     targets,
     uniform,
   };
@@ -414,6 +421,8 @@ export const PAGE_WORDS = {
   hubLinked: '<this> is connected to it',
   hubNotLinked: "<this> isn't connected to it",
   adminsText: 'Admins approve what joins, and change or remove it.',
+  adminsHere:
+    '<this> already has full access. An admin can also add and remove devices, and change access.',
   recoveryKeyText: 'The key you saved when you made the mesh',
   recoveryKeyNote:
     "It makes any machine in the mesh an admin, and removing an admin takes it. PurePoint doesn't keep it, so it can't be shown again.",
@@ -438,6 +447,12 @@ export const PRESET_HELP: Readonly<Record<MeshPreset, string>> = {
 export function pageWords(text: string, values: Readonly<Record<string, string>> = {}): string {
   const all: Readonly<Record<string, string>> = { this: 'This PC', here: 'this PC', ...values };
   return text.replace(/<(\w+)>/g, (placeholder, key: string) => all[key] ?? placeholder);
+}
+
+/** What an admin is for, beside Make this PC an admin… where this PC isn't one (`access`: its own). */
+export function adminsNote(admin: boolean, access: DeviceAccess): string {
+  const full = access.level === 'manage' && access.targets.includes(EVERY_MACHINE);
+  return !admin && full ? pageWords(PAGE_WORDS.adminsHere) : PAGE_WORDS.adminsText;
 }
 
 /** The list's line under a device's name: "Can control · active now". */

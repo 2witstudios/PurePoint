@@ -28,7 +28,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { Machine } from '../model/machine';
 import type { Response, WorkspaceAnswer, WorktreeMigrationReport } from '../protocol';
 import type { ConnectionLogEntry } from '../model/machineConnectionPolicy';
-import { type DaemonRefusal, refusalMessage } from '../model/meshMachines';
+import { type DaemonRefusal, meshRefusalMessage, refusalMessage } from '../model/meshMachines';
 import { MachineOpenProjectError } from './machineStateOpenProject';
 import { type AgentModel, agentSignalPresentation, isAgentAlive } from '../model/workspaceModel';
 import { makeSignalAlertAgent, type SignalAlertAgent } from '../model/agentSignalPolicy';
@@ -506,7 +506,8 @@ export class AppState implements ProjectStateOwner {
     change: Parameters<MeshFollower['updateProjectSettings']>[0],
   ): void {
     void this.mesh.updateProjectSettings(change).then((refusal) => {
-      if (refusal !== null) this.showError(refusal.message);
+      if (refusal === null) return;
+      this.showError(meshRefusalMessage(refusal, null, this.mesh.roster) ?? refusal.message);
     });
   }
 

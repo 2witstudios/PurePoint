@@ -523,7 +523,7 @@ request_classes! {
         MirrorFetch,
         // The hub-side project settings between roster computers
         // (MESH-PROJ.6): reading and the hub's push are baseline ops, a
-        // change an admin's only (P5b review #3); the handler takes them
+        // change comes with `projects` on the hub; the handler takes them
         // from a computer only, and a push from the hub only.
         MeshProjectSettingsGet,
         MeshProjectSettingsUpdate,
@@ -634,7 +634,14 @@ impl Principal {
         grants: Option<&Grants>,
         project: ProjectScope<'_>,
     ) -> (String, bool) {
-        let op = operation_name(request);
+        // What the caller lacks is `projects`, which a change of the mesh's
+        // project settings comes with. A machine from before that names the
+        // request itself, which is how a caller tells the two apart.
+        let own = operation_name(request);
+        let op = match request {
+            Request::MeshProjectSettingsUpdate { .. } => policy::OP_PROJECTS.into(),
+            _ => own.clone(),
+        };
         let (Principal::Peer(peer), Some(grants)) = (self, grants) else {
             return (op, false);
         };
@@ -659,8 +666,8 @@ impl Principal {
         {
             return self.refusal(inner, Some(grants), project);
         }
-        let grantable =
-            is_grantable(&op) && !policy::denied_locally(&grants.local, cert, &op, project);
+        let denied = |op: &str| policy::denied_locally(&grants.local, cert, op, project);
+        let grantable = is_grantable(&op) && !denied(&op) && !denied(&own);
         (op, grantable)
     }
 }

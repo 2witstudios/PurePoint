@@ -96,8 +96,9 @@ pub const DEFAULT_READS: &[&str] = &[
 /// to the admin's list of pending joins. So are the hub-side project
 /// settings (MESH-PROJ.6): any roster computer reads the hub's document and
 /// the hub pushes it to each one. Changing it
-/// (`mesh_project_settings_update`) is an admin's only (P5b review #3):
-/// the document is everyone's project order and New-worktree default.
+/// (`mesh_project_settings_update`) is not: the document is everyone's
+/// project order and New-worktree default, so it comes with `projects` on
+/// the hub ([`IMPLIED`]).
 /// So are a machine's stats (MESH-LOAD), so every member can choose where
 /// to run work in a mesh signed before them.
 pub const BASELINE_READS: &[&str] = &[
@@ -156,8 +157,14 @@ pub const GROUP_OPS: &[&str] = &[
 /// the action takes its reads away. A chat's triggers come with the chat the
 /// same way: who may read it may list them, and who may send to it may change
 /// them, since a trigger only sends for them later (one that runs a command
-/// needs `spawn` as well, which the daemon asks for).
-const IMPLIED: &[(&str, &[&str])] = &[
+/// needs `spawn` as well, which the daemon asks for). And who may add and
+/// remove projects on the hub may change the order it keeps for the mesh:
+/// `projects` is never limited to projects, so neither is that.
+///
+/// The apps leave these out of what a member's access is called: the shared
+/// mesh-grants fixture's `implied`, checked against this list.
+pub const IMPLIED: &[(&str, &[&str])] = &[
+    (OP_PROJECTS, &["mesh_project_settings_update"]),
     ("spawn", &["get_config", "list_agent_defs"]),
     ("conversation_get", &["agent_triggers_get"]),
     (
