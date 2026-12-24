@@ -2,21 +2,23 @@
 //! admin from another admin").
 //!
 //! The recovery key signs the **founding** admins ([`AdminSet`]). Inside one
-//! epoch any admin may add an admin, and undo that again, with an entry in
-//! the signed policy: an [`Addition`], a [`Withdrawal`], or a revocation of
-//! the machine. Each entry is signed by the admin that made it and names the
-//! addition that admin holds its role by (`via`; none for a founding one).
-//! So each proves itself, whoever hands it on and whatever policy it is in.
+//! epoch a founding admin may make a machine an admin, with an entry in the
+//! signed policy: an [`Addition`]. An **added** admin does everything an
+//! admin does except that. Any admin may undo an addition, with a
+//! [`Withdrawal`], or revoke the machine. The admin that made an entry signs
+//! it, and an added one names the addition it holds its role by (`via`). So
+//! each entry proves itself, whoever hands it on and whatever policy it is in.
 //!
-//! - An addition counts while the one it hangs from does, it isn't withdrawn
-//!   and its machine isn't revoked ([`Pool::counting`]). An addition of the
-//!   same machine later is another one: nothing that hung from the first, or
-//!   was made under it, comes back with it.
-//! - A founding admin can't be removed inside an epoch, so its removals
-//!   always count. One by an added admin counts where that admin is one, and
-//!   stops counting only when a **founding** admin ends that role
-//!   ([`Founders::merge`]). That keeps the entries a machine holds from ever
-//!   going round in a circle.
+//! - An addition counts while it isn't withdrawn and its machine isn't
+//!   revoked ([`Pool::counting`]). An addition of the same machine later is
+//!   another one: nothing made under the first comes back with it.
+//! - A founding admin is one for the whole epoch, by the key the recovery key
+//!   signed: no entry and no roster changes that ([`Policy::is_founding`]).
+//! - A founding admin's removals always count. One by an added admin counts
+//!   where that admin is one, and stops counting only when a **founding**
+//!   admin ends that role ([`Founders::merge`]).
+//! - Two admins' word for one removal is two proofs, both kept until a
+//!   founding admin gives its own.
 //! - Whoever signs a policy signs again, as its own, each removal in it whose
 //!   maker is no admin any more, and a founding admin every one
 //!   ([`Founders::settle`]). So after a founding admin signs, nothing in the
@@ -39,12 +41,23 @@ use super::policy::{
 use super::root::{MemberKind, MeshError, hex, member_id_from_spki};
 use crate::identity::MachineIdentity;
 
-/// The most additions, and the most withdrawals, one policy lists. A machine
-/// revoked for good takes its own off the lists.
-pub const MAX_ADMIN_ENTRIES: usize = 64;
+/// The most additions one epoch takes, those undone since included unless a
+/// founding admin revoked the machine. Only making another admin is refused
+/// at it: nothing that ends a role or removes a machine ever is.
+pub const MAX_ADMINS_ADDED: usize = 64;
 
-/// The most revocations kept beside a policy.
-const MAX_REVOKED_BESIDE: usize = 1024;
+/// The most entries of each kind kept beside a policy, founding admins'
+/// first, and the most revocations of one added admin among them.
+const MAX_BESIDE: usize = 1024;
+const MAX_BESIDE_EACH: usize = 128;
+
+/// The longest reason a signed revocation gives, in bytes.
+const MAX_REASON: usize = 256;
+
+/// The most bytes a policy with added admins may have, by an added admin and
+/// by a founding one, which always has room for what it has to end.
+const MAX_ADDED_POLICY: usize = 512 * 1024;
+const MAX_FOUNDING_POLICY: usize = 832 * 1024;
 
 /// How high a founding admin may set the version past a machine that is
 /// further behind than [`MAX_VERSION_STEP`], in a mesh with added admins: an
@@ -53,18 +66,13 @@ const MAX_REVOKED_BESIDE: usize = 1024;
 /// the count to its end in one signature.
 const FOUNDING_REACH: u64 = 1 << 40;
 
-/// One admin made by another.
+/// One admin made by a founding one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Addition {
     pub admin: AdminKey,
-    /// The admin that added it.
+    /// The founding admin that added it.
     pub by: String,
-    /// The hash of the addition that makes `by` an admin; none for a
-    /// founding admin.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub via: Option<String>,
     /// 16 random bytes in hex: adding a machine again is another addition.
     pub nonce: String,
     /// Base64 of `by`'s ASN.1 DER ECDSA signature.
@@ -77,6 +85,8 @@ pub struct Addition {
 pub struct Withdrawal {
     pub addition: Addition,
     pub by: String,
+    /// The hash of the addition that makes `by` an admin; none for a
+    /// founding admin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub via: Option<String>,
@@ -146,32 +156,18 @@ struct Ended {
     revoked: BTreeSet<String>,
 }
 
-/// Additions whose signatures verify up to a founding admin, by hash.
+/// Additions a founding admin signed, by hash.
 #[derive(Debug, Default)]
 struct Pool(BTreeMap<String, Addition>);
 
 impl Pool {
-    /// The additions that count with `ended`: each hangs from a founding
-    /// admin or from another that counts.
+    /// The additions that count with `ended`.
     fn counting(&self, ended: &Ended) -> BTreeSet<String> {
-        let mut counting = BTreeSet::new();
-        loop {
-            let before = counting.len();
-            for (hash, addition) in &self.0 {
-                if !ended.withdrawn.contains(hash)
-                    && !ended.revoked.contains(&addition.admin.id)
-                    && addition
-                        .via
-                        .as_ref()
-                        .is_none_or(|via| counting.contains(via))
-                {
-                    counting.insert(hash.clone());
-                }
-            }
-            if counting.len() == before {
-                return counting;
-            }
-        }
+        let counts = |(hash, addition): &(&String, &Addition)| {
+            !ended.withdrawn.contains(*hash) && !ended.revoked.contains(&addition.admin.id)
+        };
+        let counting = self.0.iter().filter(counts);
+        counting.map(|(hash, _)| hash.clone()).collect()
     }
 
     fn admins<'a>(&'a self, counting: &'a BTreeSet<String>) -> impl Iterator<Item = &'a str> {
@@ -182,34 +178,73 @@ impl Pool {
     }
 }
 
-/// The removals taken so far, one for each thing removed: a founding
-/// admin's word over an added one's.
+/// The removals taken so far: one proof by each admin that vouches for one,
+/// or a founding admin's alone.
 #[derive(Debug, Default)]
 struct Removals {
-    withdrawn: BTreeMap<String, Withdrawal>,
+    withdrawn: Vec<(String, Withdrawal)>,
     revoked: Vec<Revoked>,
 }
 
 impl Removals {
+    fn withdraw(&mut self, hash: String, entry: Withdrawal) {
+        let mut known = self.withdrawn.iter().filter(|(known, _)| *known == hash);
+        if known.any(|(_, w)| w.via.is_none() || (&w.by, &w.via) == (&entry.by, &entry.via)) {
+            return;
+        }
+        if entry.via.is_none() {
+            self.withdrawn.retain(|(known, _)| *known != hash);
+        }
+        self.withdrawn.push((hash, entry));
+    }
+
+    fn revoke(&mut self, entry: Revoked) {
+        let one = |known: &Revoked| entry.id.is_some() && known.id == entry.id;
+        if self.revoked.iter().any(|known| {
+            known.same(&entry) && (&known.by, &known.via) == (&entry.by, &entry.via)
+                || entry.via.is_some() && known.via.is_none() && one(known)
+        }) {
+            return;
+        }
+        if entry.via.is_none() {
+            self.revoked
+                .retain(|known| known.via.is_none() || !one(known));
+        }
+        self.revoked.push(entry);
+    }
+
     fn ended(&self) -> Ended {
         Ended {
-            withdrawn: self.withdrawn.keys().cloned().collect(),
+            withdrawn: self
+                .withdrawn
+                .iter()
+                .map(|(hash, _)| hash.clone())
+                .collect(),
             revoked: self.revoked.iter().filter_map(|r| r.id.clone()).collect(),
         }
+    }
+
+    /// The machines a founding admin revoked: for good, in this epoch.
+    fn gone(&self) -> BTreeSet<String> {
+        let founding = self.revoked.iter().filter(|r| r.via.is_none());
+        founding.filter_map(|r| r.id.clone()).collect()
     }
 
     fn entries(&self) -> Entries {
         Entries {
             admins_added: Vec::new(),
-            admins_withdrawn: self.withdrawn.values().cloned().collect(),
+            admins_withdrawn: self.withdrawn.iter().map(|(_, w)| w.clone()).collect(),
             revoked: self.revoked.clone(),
         }
     }
 }
 
-/// Whether `list` revokes the same as `entry`, whoever vouches for it.
+/// Whether `list` revokes the same as `entry`, whoever vouches for it. A
+/// signed one is of the machine for good, whatever its certificate.
 pub fn lists_revocation(list: &[Revoked], entry: &Revoked) -> bool {
-    list.iter().any(|listed| listed.same(entry))
+    list.iter().any(|listed| {
+        listed.same(entry) || (listed.by.is_some() && listed.id.is_some() && listed.id == entry.id)
+    })
 }
 
 /// The founding admins of one epoch, whose hash every entry is signed under.
@@ -238,16 +273,14 @@ impl Founders {
     }
 
     fn addition_body(&self, addition: &Addition) -> Value {
-        let mut body = json!({
+        json!({
             "type": "pu-admin-add/1",
             "mesh_id": self.set.mesh_id,
             "set": self.hash,
             "admin": { "id": addition.admin.id, "spki": addition.admin.spki },
             "by": addition.by,
             "nonce": addition.nonce,
-        });
-        name_via(&mut body, addition.via.as_ref());
-        body
+        })
     }
 
     fn withdrawal_body(&self, addition: &str, maker: &Maker) -> Value {
@@ -294,38 +327,35 @@ impl Founders {
         .and_then(AdminKey::spki_der)
     }
 
-    /// The additions among `additions` signed all the way up from a founding
-    /// admin.
+    /// The additions among `additions` a founding admin signed.
     fn pool<'a>(&self, additions: impl Iterator<Item = &'a Addition>) -> Pool {
-        let mut left: Vec<(String, &Addition)> = additions
-            .filter(|a| a.nonce.len() == 32 && a.nonce.bytes().all(|b| b.is_ascii_hexdigit()))
-            .filter(|a| a.admin.spki_der().is_some() && !self.contains(&a.admin.id))
-            .filter_map(|a| Some((self.hash_of(a).ok()?, a)))
-            .collect();
         let mut pool = Pool::default();
-        loop {
-            let before = left.len();
-            left.retain(|(hash, addition)| {
-                if pool.0.contains_key(hash) {
-                    return false;
-                }
-                // Its maker isn't known (yet): perhaps the next round.
-                let Some(key) = self.key(&pool, &addition.by, addition.via.as_ref()) else {
-                    return true;
-                };
-                if verify_es256(&key, &self.addition_body(addition), &addition.sig).is_ok() {
-                    pool.0.insert(hash.clone(), (*addition).clone());
-                }
-                false
-            });
-            if left.len() == before {
-                return pool;
+        for addition in additions {
+            let nonce = addition.nonce.as_bytes();
+            if nonce.len() != 32
+                || !nonce.iter().all(u8::is_ascii_hexdigit)
+                || addition.admin.spki_der().is_none()
+                || self.contains(&addition.admin.id)
+            {
+                continue;
+            }
+            let body = self.addition_body(addition);
+            let (Ok(hash), Some(key)) = (sha256(&body), self.key(&pool, &addition.by, None)) else {
+                continue;
+            };
+            if !pool.0.contains_key(&hash) && verify_es256(&key, &body, &addition.sig).is_ok() {
+                pool.0.insert(hash, addition.clone());
             }
         }
+        pool
     }
 
-    /// Who made a withdrawal, if its signature is theirs.
+    /// Who made a withdrawal, if its signature is theirs and a founding admin
+    /// made the addition.
     fn withdrew(&self, pool: &Pool, hash: &str, entry: &Withdrawal) -> Option<Maker> {
+        if !pool.0.contains_key(hash) {
+            return None;
+        }
         let maker = Maker {
             id: entry.by.clone(),
             via: entry.via.clone(),
@@ -335,10 +365,16 @@ impl Founders {
         Some(maker)
     }
 
-    /// Who made a revocation, if its signature is theirs. None may name a
-    /// founding admin.
+    /// Who made a revocation, if its signature is theirs. A signed one is of
+    /// a machine, by its ID alone, never a founding admin. Only a founding
+    /// admin signs one of a certificate, which a mesh may have from before.
     fn revoked_by(&self, pool: &Pool, entry: &Revoked) -> Option<Maker> {
-        if entry.id.as_deref().is_some_and(|id| self.contains(id)) {
+        let named = match (&entry.id, &entry.cert_serial) {
+            (Some(id), None) => !self.contains(id),
+            (None, Some(_)) => entry.via.is_none(),
+            _ => false,
+        };
+        if !named || entry.reason.len() > MAX_REASON {
             return None;
         }
         let maker = Maker {
@@ -452,11 +488,6 @@ impl Founders {
             }
             return Ok(admins);
         }
-        if entries.admins_added.len() > MAX_ADMIN_ENTRIES
-            || entries.admins_withdrawn.len() > MAX_ADMIN_ENTRIES
-        {
-            return refuse("the policy lists too many added admins");
-        }
         let pool = self.pool(entries.additions());
         let ended = self.ended(&entries);
         let counting = pool.counting(&ended);
@@ -467,16 +498,17 @@ impl Founders {
                 return refuse("the policy adds an admin nobody may add");
             }
         }
-        // Each is counted under its own list: a withdrawn one never does.
-        if ended.withdrawn.len() != entries.admins_withdrawn.len() {
-            return refuse("the policy withdraws one admin twice");
-        }
         let vouched = |maker: Option<Maker>| {
             maker.is_some_and(|maker| self.stands(&pool, &entries, &ended, &maker))
         };
+        let mut proofs = BTreeSet::new();
         for entry in &entries.admins_withdrawn {
-            if !vouched(self.withdrew(&pool, &self.hash_of(&entry.addition)?, entry)) {
+            let hash = self.hash_of(&entry.addition)?;
+            if !vouched(self.withdrew(&pool, &hash, entry)) {
                 return refuse("the policy stops an admin on nobody's word");
+            }
+            if !proofs.insert((hash, &entry.by, &entry.via)) {
+                return refuse("the policy withdraws one admin twice");
             }
         }
         if policy.revoked.iter().any(|r| self.names_a_founder(r)) {
@@ -513,15 +545,12 @@ impl Founders {
         self.collect(&pool, &mut taken, incoming, |maker| maker.via.is_none());
         let founding = pool.counting(&taken.ended());
         self.collect(&pool, &mut taken, held, |maker| {
-            maker.via.as_ref().is_none_or(|via| founding.contains(via))
+            maker.via.as_ref().is_some_and(|via| founding.contains(via))
         });
         let here = pool.counting(&taken.ended());
         self.collect(&pool, &mut taken, incoming, |maker| {
-            maker.via.as_ref().is_none_or(|via| here.contains(via))
+            maker.via.as_ref().is_some_and(|via| here.contains(via))
         });
-        // Whatever a founding admin ended is of no more use to anyone.
-        let mut pool = pool;
-        pool.0.retain(|hash, _| founding.contains(hash));
         (pool, taken)
     }
 
@@ -539,106 +568,84 @@ impl Founders {
             };
             if self
                 .withdrew(pool, &hash, entry)
-                .is_none_or(|m| !counts(&m))
+                .is_some_and(|m| counts(&m))
             {
-                continue;
-            }
-            match taken.withdrawn.get(&hash) {
-                Some(known) if (&known.via, &known.by) <= (&entry.via, &entry.by) => {}
-                _ => {
-                    taken.withdrawn.insert(hash, entry.clone());
-                }
+                taken.withdraw(hash, entry.clone());
             }
         }
         for entry in &entries.revoked {
             // One without a name is a founding admin's, whose signature on
             // the policy it came in was checked there.
             let by_policy = entry.by.is_none() && !self.names_a_founder(entry);
-            if !by_policy
-                && self
-                    .revoked_by(pool, entry)
-                    .is_none_or(|maker| !counts(&maker))
-            {
-                continue;
-            }
-            match taken.revoked.iter_mut().find(|known| known.same(entry)) {
-                Some(known) if (&known.via, &known.by) <= (&entry.via, &entry.by) => {}
-                Some(known) => *known = entry.clone(),
-                None => taken.revoked.push(entry.clone()),
+            if by_policy || self.revoked_by(pool, entry).is_some_and(|m| counts(&m)) {
+                taken.revoke(entry.clone());
             }
         }
     }
 
     /// What of `pool` and `taken` `policy` doesn't say: what is held beside
-    /// it, in one order everywhere. A withdrawal that isn't
-    /// [needed](Self::needed) and an addition of a machine the roster
-    /// doesn't list are dropped, as whoever signs next drops them.
+    /// it, in one order everywhere, founding admins' entries first. A
+    /// withdrawal of a machine a founding admin revoked and an addition of
+    /// one the roster doesn't list are dropped, as whoever signs next drops
+    /// them.
     fn beyond(&self, pool: &Pool, taken: &Removals, policy: &Policy) -> Entries {
-        let base = &Entries::of(policy);
-        let said = self.ended(base);
-        let ended = taken.ended();
-        let counting = pool.counting(&ended);
-        let listed: BTreeSet<String> = base
-            .admins_added
-            .iter()
-            .filter_map(|addition| self.hash_of(addition).ok())
-            .collect();
-        let mut withdrawn: Vec<(&String, &Withdrawal)> = taken
+        let base = Entries::of(policy);
+        let said = |hash: &String, entry: &Withdrawal| {
+            base.admins_withdrawn.iter().any(|w| {
+                self.hash_of(&w.addition).ok().as_ref() == Some(hash)
+                    && (w.via.is_none() || (&w.by, &w.via) == (&entry.by, &entry.via))
+            })
+        };
+        let gone = taken.gone();
+        let mut withdrawn: Vec<&(String, Withdrawal)> = taken
             .withdrawn
             .iter()
-            .filter(|(hash, entry)| {
-                !said.withdrawn.contains(*hash) && Self::needed(&entry.addition, &counting, &ended)
-            })
+            .filter(|(hash, w)| !gone.contains(&w.addition.admin.id) && !said(hash, w))
             .collect();
+        withdrawn.sort_by_key(|(hash, w)| (w.via.clone(), hash.clone(), w.by.clone()));
+        withdrawn.truncate(MAX_BESIDE);
         let mut revoked: Vec<&Revoked> = taken
             .revoked
             .iter()
             // One without a signature proves nothing beside a policy.
-            .filter(|entry| entry.by.is_some() && !lists_revocation(&base.revoked, entry))
+            .filter(|entry| entry.by.is_some())
+            .filter(|entry| {
+                !base.revoked.iter().any(|known| {
+                    known.same(entry) && (&known.by, &known.via) == (&entry.by, &entry.via)
+                        || known.via.is_none()
+                            && lists_revocation(std::slice::from_ref(known), entry)
+                })
+            })
             .collect();
-        withdrawn.sort_by_key(|(hash, entry)| (entry.via.is_some(), (*hash).clone()));
-        withdrawn.truncate(MAX_ADMIN_ENTRIES);
         revoked.sort_by_key(|r| {
             let id = (r.id.clone(), r.cert_serial.clone());
-            (r.via.is_some(), id, r.at, r.reason.clone())
+            (r.via.clone(), id, r.at, r.reason.clone(), r.by.clone())
         });
-        revoked.truncate(MAX_REVOKED_BESIDE);
+        let mut each: BTreeMap<&String, usize> = BTreeMap::new();
+        revoked.retain(|entry| {
+            entry.via.as_ref().is_none_or(|via| {
+                let count = each.entry(via).or_default();
+                *count += 1;
+                *count <= MAX_BESIDE_EACH
+            })
+        });
+        revoked.truncate(MAX_BESIDE);
         // The additions that count, and those the removals here are made by.
-        let mut wanted = counting;
+        let ended = taken.ended();
+        let mut wanted = pool.counting(&ended);
         wanted.retain(|hash| on_roster(policy, &pool.0[hash].admin.id));
-        let makers = withdrawn.iter().filter_map(|(_, entry)| entry.via.as_ref());
-        let makers = makers.chain(revoked.iter().filter_map(|entry| entry.via.as_ref()));
-        for maker in makers {
-            let mut next = Some(maker);
-            while let Some(hash) = next {
-                wanted.insert(hash.clone());
-                next = pool.0.get(hash).and_then(|addition| addition.via.as_ref());
-            }
-        }
-        let mut added: Vec<(&String, &Addition)> = pool
-            .0
-            .iter()
-            .filter(|(hash, _)| wanted.contains(*hash) && !listed.contains(*hash))
-            .filter(|(hash, _)| !taken.withdrawn.contains_key(*hash))
-            .collect();
-        added.sort_by_key(|(hash, addition)| (addition.via.is_some(), (*hash).clone()));
-        added.truncate(MAX_ADMIN_ENTRIES);
+        let makers = withdrawn.iter().filter_map(|(_, entry)| entry.via.clone());
+        wanted.extend(makers.chain(revoked.iter().filter_map(|entry| entry.via.clone())));
+        let added = pool.0.iter().filter(|(hash, addition)| {
+            wanted.contains(*hash)
+                && !ended.withdrawn.contains(*hash)
+                && !base.admins_added.contains(addition)
+        });
         Entries {
-            admins_added: added.into_iter().map(|(_, a)| a.clone()).collect(),
+            admins_added: added.map(|(_, a)| a.clone()).take(MAX_BESIDE).collect(),
             admins_withdrawn: withdrawn.into_iter().map(|(_, w)| w.clone()).collect(),
             revoked: revoked.into_iter().cloned().collect(),
         }
-    }
-
-    /// Whether a withdrawal of `addition` still does anything: its machine
-    /// isn't revoked for good, and what it hung from counts. So an admin
-    /// can't fill the list with withdrawals that outlast its own removal.
-    fn needed(addition: &Addition, counting: &BTreeSet<String>, ended: &Ended) -> bool {
-        !ended.revoked.contains(&addition.admin.id)
-            && addition
-                .via
-                .as_ref()
-                .is_none_or(|via| counting.contains(via))
     }
 
     /// `policy` with `beside` in force too: every entry, the additions that
@@ -649,18 +656,13 @@ impl Founders {
         }
         let (pool, taken) = self.merge(&held(policy, beside), &Entries::default());
         let counting = pool.counting(&taken.ended());
+        // The policy's own first, as it lists them.
         let base = std::mem::take(&mut policy.revoked);
-        policy.revoked = base
-            .into_iter()
-            .filter(|entry| lists_revocation(&taken.revoked, entry))
-            .collect();
-        for entry in taken.revoked {
-            if !lists_revocation(&policy.revoked, &entry) {
-                policy.revoked.push(entry);
-            }
-        }
+        let (own, others): (Vec<_>, Vec<_>) =
+            taken.revoked.into_iter().partition(|r| base.contains(r));
+        policy.revoked = own.into_iter().chain(others).collect();
         policy.admins_added = listed(&pool, &counting, policy);
-        policy.admins_withdrawn = taken.withdrawn.into_values().collect();
+        policy.admins_withdrawn = taken.withdrawn.into_iter().map(|(_, w)| w).collect();
         self.mark(policy);
     }
 
@@ -675,9 +677,10 @@ impl Founders {
     }
 
     /// Make `policy` ready for `key` to sign: only additions that count, no
-    /// withdrawal of a machine revoked for good, and every removal vouched
-    /// for by an admin whose word holds: `key`'s own for one whose maker's
-    /// doesn't, and for every added admin's when `key` is a founding one's.
+    /// withdrawal of a machine a founding admin revoked, and every removal
+    /// vouched for by an admin whose word holds: `key`'s own for one whose
+    /// maker's doesn't, and for every added admin's when `key` is a founding
+    /// one's.
     pub(super) fn settle(
         &self,
         policy: &mut Policy,
@@ -686,51 +689,89 @@ impl Founders {
         let entries = Entries::of(policy);
         let pool = self.pool(entries.additions());
         let ended = self.ended(&entries);
-        let counting = pool.counting(&ended);
-        policy.admins_added = listed(&pool, &counting, policy);
-        policy
-            .admins_withdrawn
-            .retain(|entry| Self::needed(&entry.addition, &counting, &ended));
-        if policy.names_added_admins() {
-            let me = self
-                .maker(&pool, &entries, &member_of(key))
-                .ok_or_else(not_an_admin)?;
-            let holds = |maker: Option<Maker>| {
-                maker.is_some_and(|maker| match (&maker.via, &me.via) {
-                    (None, _) => true,
-                    (Some(_), None) => false,
-                    (Some(_), Some(_)) => self.stands(&pool, &entries, &ended, &maker),
-                })
-            };
-            for entry in &mut policy.admins_withdrawn {
-                let hash = self.hash_of(&entry.addition)?;
-                if !holds(self.withdrew(&pool, &hash, entry)) {
-                    entry.sig = sign(key, &self.withdrawal_body(&hash, &me))?;
-                    entry.by = me.id.clone();
-                    entry.via = me.via.clone();
-                }
+        let me = self
+            .maker(&pool, &entries, &member_of(key))
+            .ok_or_else(not_an_admin)?;
+        policy.admins_added = listed(&pool, &pool.counting(&ended), policy);
+        let gone: BTreeSet<String> = entries
+            .revoked
+            .iter()
+            .filter(|entry| {
+                me.via.is_none()
+                    || self
+                        .revoked_by(&pool, entry)
+                        .is_some_and(|maker| maker.via.is_none())
+            })
+            .filter_map(|entry| entry.id.clone())
+            .collect();
+        let holds = |maker: Option<Maker>| {
+            maker.is_some_and(|maker| match (&maker.via, &me.via) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(_), Some(_)) => self.stands(&pool, &entries, &ended, &maker),
+            })
+        };
+        let mut settled = Removals::default();
+        for mut entry in std::mem::take(&mut policy.admins_withdrawn) {
+            let hash = self.hash_of(&entry.addition)?;
+            if !pool.0.contains_key(&hash) || gone.contains(&entry.addition.admin.id) {
+                continue;
             }
-            for entry in &mut policy.revoked {
-                if !holds(self.revoked_by(&pool, entry)) {
-                    entry.sig = Some(sign(key, &self.revocation_body(entry, &me))?);
-                    entry.by = Some(me.id.clone());
-                    entry.via = me.via.clone();
-                }
+            if !holds(self.withdrew(&pool, &hash, &entry)) {
+                entry.sig = sign(key, &self.withdrawal_body(&hash, &me))?;
+                entry.by = me.id.clone();
+                entry.via = me.via.clone();
             }
-        } else {
-            for entry in &mut policy.revoked {
-                (entry.by, entry.via, entry.sig) = (None, None, None);
-            }
+            settled.withdraw(hash, entry);
         }
+        policy.admins_withdrawn = settled.entries().admins_withdrawn;
+        let named = policy.names_added_admins();
         self.mark(policy);
-        if policy.admins_added.len() > MAX_ADMIN_ENTRIES {
-            return Err(MeshError::Policy(format!(
-                "a mesh has at most {MAX_ADMIN_ENTRIES} added admins: stop one being an admin first"
-            )));
+        for mut entry in std::mem::take(&mut policy.revoked) {
+            // A certificate an admin has is no other machine's to lose.
+            let admins = policy.members.iter().filter(|member| member.admin);
+            let serial = entry.cert_serial.clone();
+            if admins
+                .clone()
+                .any(|m| serial.as_ref() == Some(&m.cert_serial))
+                || (named && entry.id.is_some())
+            {
+                entry.cert_serial = None;
+            }
+            if self.names_a_founder(&entry) || (entry.id.is_none() && entry.cert_serial.is_none()) {
+                continue;
+            }
+            if !named {
+                entry = entry.unsigned();
+            } else if !holds(self.revoked_by(&pool, &entry)) {
+                if entry.id.is_none() && me.via.is_some() {
+                    continue;
+                }
+                entry
+                    .reason
+                    .truncate(entry.reason.floor_char_boundary(MAX_REASON));
+                entry.sig = Some(sign(key, &self.revocation_body(&entry, &me))?);
+                entry.by = Some(me.id.clone());
+                entry.via = me.via.clone();
+            }
+            settled.revoke(entry);
         }
-        if policy.admins_withdrawn.len() > MAX_ADMIN_ENTRIES {
+        policy.revoked = settled.revoked;
+        Ok(())
+    }
+
+    /// Whether a policy of these bytes is one `signer` may ask others to
+    /// hold, in a mesh with added admins.
+    pub(super) fn fits(&self, policy: &Policy, raw: &Value, signer: &str) -> Result<(), MeshError> {
+        let most = if self.contains(signer) {
+            MAX_FOUNDING_POLICY
+        } else {
+            MAX_ADDED_POLICY
+        };
+        if policy.names_added_admins() && raw.to_string().len() > most {
             return Err(MeshError::Policy(format!(
-                "the mesh already remembers {MAX_ADMIN_ENTRIES} machines that stopped being admins: remove the machine from the mesh instead"
+                "the policy is larger than {} KiB: a founding admin has to sign the next one",
+                most / 1024
             )));
         }
         Ok(())
@@ -743,11 +784,25 @@ impl Founders {
         spki: &[u8],
         key: &dyn MachineIdentity,
     ) -> Result<(), MeshError> {
-        let maker = self.own_maker(policy, key)?;
+        let me = member_of(key);
+        if !self.contains(&me) {
+            return Err(MeshError::Key(
+                "only an admin that made the mesh, or became one with the recovery key, makes another an admin".into(),
+            ));
+        }
+        let hashes = Entries::of(policy);
+        let hashes: BTreeSet<String> = hashes
+            .additions()
+            .filter_map(|addition| self.hash_of(addition).ok())
+            .collect();
+        if hashes.len() >= MAX_ADMINS_ADDED {
+            return Err(MeshError::Policy(format!(
+                "this mesh made {MAX_ADMINS_ADDED} admins, those stopped since included: remove one of those machines from the mesh first"
+            )));
+        }
         let mut addition = Addition {
             admin: AdminKey::of(spki),
-            by: maker.id,
-            via: maker.via,
+            by: me,
             nonce: hex(&rand::random::<[u8; 16]>()),
             sig: String::new(),
         };
@@ -764,7 +819,11 @@ impl Founders {
         member: &str,
         key: &dyn MachineIdentity,
     ) -> Result<(), MeshError> {
-        let maker = self.own_maker(policy, key)?;
+        let entries = Entries::of(policy);
+        let pool = self.pool(entries.additions());
+        let maker = self
+            .maker(&pool, &entries, &member_of(key))
+            .ok_or_else(not_an_admin)?;
         let added = std::mem::take(&mut policy.admins_added);
         let (gone, left): (Vec<_>, Vec<_>) = added.into_iter().partition(|a| a.admin.id == member);
         policy.admins_added = left;
@@ -782,13 +841,6 @@ impl Founders {
             });
         }
         Ok(())
-    }
-
-    fn own_maker(&self, policy: &Policy, key: &dyn MachineIdentity) -> Result<Maker, MeshError> {
-        let entries = Entries::of(policy);
-        let pool = self.pool(entries.additions());
-        self.maker(&pool, &entries, &member_of(key))
-            .ok_or_else(not_an_admin)
     }
 
     /// Whether `signer` may sign `policy`.
@@ -824,7 +876,7 @@ pub(super) const FOUNDER_REVOKED: &str =
 
 fn not_an_admin() -> MeshError {
     MeshError::Key(
-        "this machine is not a mesh admin: an admin with the recovery key can make it one".into(),
+        "this machine is not a mesh admin: one that made the mesh can make it one".into(),
     )
 }
 
@@ -832,17 +884,12 @@ fn not_an_admin() -> MeshError {
 /// one without a maker proves nothing.
 fn held(policy: &Policy, beside: &Entries) -> Entries {
     let mut all = Entries::of(policy);
-    let few = |len: usize| len <= MAX_ADMIN_ENTRIES;
-    if few(beside.admins_added.len())
-        && few(beside.admins_withdrawn.len())
-        && beside.revoked.len() <= MAX_REVOKED_BESIDE
-    {
-        all.admins_added.extend(beside.admins_added.iter().cloned());
-        all.admins_withdrawn
-            .extend(beside.admins_withdrawn.iter().cloned());
-        let named = beside.revoked.iter().filter(|entry| entry.by.is_some());
-        all.revoked.extend(named.cloned());
-    }
+    let added = beside.admins_added.iter().take(MAX_BESIDE);
+    all.admins_added.extend(added.cloned());
+    let withdrawn = beside.admins_withdrawn.iter().take(MAX_BESIDE);
+    all.admins_withdrawn.extend(withdrawn.cloned());
+    let named = beside.revoked.iter().filter(|entry| entry.by.is_some());
+    all.revoked.extend(named.take(MAX_BESIDE).cloned());
     all
 }
 
@@ -867,6 +914,7 @@ pub(super) fn take(
     let policy = incoming.verify(root, mesh_id)?;
     let cached = held_envelope.verify(root, mesh_id)?;
     let founders = Founders::of(&incoming.admins)?;
+    founders.fits(&policy, &incoming.policy, &incoming.signer)?;
     let theirs = held(&policy, &incoming.beside);
     let keep = |(pool, taken): &(Pool, Removals)| {
         let mut envelope = incoming.clone();
@@ -954,6 +1002,7 @@ pub(super) fn hear(
     policy: &Policy,
 ) -> Result<(Envelope, bool), MeshError> {
     let founders = Founders::of(&held_envelope.admins)?;
+    founders.fits(policy, &incoming.policy, &incoming.signer)?;
     let ours = held(cached, &held_envelope.beside);
     // One without a maker is the policy's own: it proves nothing here.
     let mut theirs = held(policy, &incoming.beside);

@@ -1464,18 +1464,14 @@ impl Engine {
                 detail: None,
             }));
         }
-        if policy
-            .revoked
-            .iter()
-            .any(|entry| entry.cert_serial.as_deref() == Some(cert.serial.as_str()))
-        {
+        if policy.is_revoked(&cert.member_id, &cert.serial) {
             return Err(Box::new(Response::Error {
                 code: REVOKED.into(),
                 message: "this mesh certificate is revoked".into(),
                 detail: None,
             }));
         }
-        if !listed(&policy, cert) {
+        if !policy.lists(&cert.member_id, &cert.serial) {
             return Err(Box::new(Response::Error {
                 code: crate::engine_state::codes::PEER_IDENTITY.into(),
                 message: format!("{} is not in this machine's roster", cert.member_id),
@@ -2429,6 +2425,8 @@ fn revoked_members(revoked: &[Revoked], rosters: &[&Policy]) -> Vec<String> {
                 .map(|member| member.id.clone())
         });
         match id {
+            // A founding admin's isn't its to lose.
+            Some(id) if rosters.iter().any(|policy| policy.is_founding(&id)) => {}
             Some(id) if !ids.contains(&id) => ids.push(id),
             Some(_) => {}
             None => tracing::warn!(
@@ -2529,14 +2527,6 @@ pub(super) fn addressed_path(request: &Request) -> Option<&str> {
         Request::GitExec { cwd, .. } => Some(cwd),
         _ => None,
     }
-}
-
-/// Whether `policy`'s roster holds `cert` (its member ID with this serial).
-fn listed(policy: &Policy, cert: &MemberCert) -> bool {
-    policy
-        .members
-        .iter()
-        .any(|member| member.id == cert.member_id && member.cert_serial == cert.serial)
 }
 
 /// The hub addresses this computer's daemon config names (`hubAddresses`,

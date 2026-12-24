@@ -1955,3 +1955,6 @@ fn given_an_ancestor_or_a_forgery_should_note_no_conflict() {
 
 #[path = "store_admin_tests.rs"]
 mod admins;
+
+#[path = "store_admin_rules_tests.rs"]
+mod admin_rules;

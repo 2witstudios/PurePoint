@@ -2,34 +2,34 @@
 //! at once (plan contracts A1–A5, A12, A13).
 
 use super::*;
-use crate::mesh::admins::MAX_ADMIN_ENTRIES;
 
 impl Computer {
-    fn id(&self) -> String {
+    pub(super) fn id(&self) -> String {
         id_of(self)
     }
 
-    fn policy(&self) -> Policy {
+    pub(super) fn policy(&self) -> Policy {
         self.store.policy().unwrap().unwrap()
     }
 
-    fn envelope(&self) -> Envelope {
+    pub(super) fn envelope(&self) -> Envelope {
         self.store.envelope().unwrap().unwrap()
     }
 
     /// Take `envelope` as the daemon does: apply it, else note it.
-    fn hear(&self, envelope: &Envelope) -> bool {
-        self.store.apply(envelope).is_ok() || self.store.note_conflict(envelope).unwrap().is_some()
+    pub(super) fn hear(&self, envelope: &Envelope) -> bool {
+        self.store.apply(envelope).is_ok()
+            || matches!(self.store.note_conflict(envelope), Ok(Some(_)))
     }
 
-    fn admins(&self) -> std::collections::BTreeSet<String> {
+    pub(super) fn admins(&self) -> std::collections::BTreeSet<String> {
         let policy = self.policy();
         let admins = policy.members.iter().filter(|m| m.admin);
         admins.map(|m| m.id.clone()).collect()
     }
 
     /// Whom this machine lets in, and which of them are admins.
-    fn sees(&self) -> std::collections::BTreeSet<(String, bool)> {
+    pub(super) fn sees(&self) -> std::collections::BTreeSet<(String, bool)> {
         let policy = self.policy();
         let members = policy.members.iter();
         members
@@ -39,7 +39,7 @@ impl Computer {
     }
 
     /// The same machine as it is now, to try something else with.
-    fn copy(&self) -> Computer {
+    pub(super) fn copy(&self) -> Computer {
         let home = tempfile::TempDir::new().unwrap();
         let dir = mesh_dir(home.path());
         create_private_dir(&dir).unwrap();
@@ -56,14 +56,14 @@ impl Computer {
     }
 
     /// An ordinary change, which signs the next policy.
-    fn sign_again(&self) -> Envelope {
+    pub(super) fn sign_again(&self) -> Envelope {
         let name = format!("m{}", self.policy().version);
         self.store.rename(&self.id(), &name, now()).unwrap()
     }
 }
 
 /// Everyone hears what everyone holds until nobody learns anything.
-fn gossip(machines: &[&Computer]) {
+pub(super) fn gossip(machines: &[&Computer]) {
     let digest = |machine: &Computer| machine.envelope().digest().unwrap();
     let mut held: Vec<String> = machines.iter().map(|machine| digest(machine)).collect();
     // What each heard already: hearing it again changes nothing.
@@ -88,7 +88,7 @@ fn gossip(machines: &[&Computer]) {
 }
 
 /// `count` machines in one mesh: the founding admin first.
-fn fleet(count: usize) -> (Vec<Computer>, String) {
+pub(super) fn fleet(count: usize) -> (Vec<Computer>, String) {
     let first = computer();
     let (_, paper) = first.store.create("m0", Some("home"), now()).unwrap();
     let mut machines = vec![first];
@@ -104,7 +104,7 @@ fn fleet(count: usize) -> (Vec<Computer>, String) {
 }
 
 /// `admin` makes `new` an admin, and everyone hears.
-fn add(admin: &Computer, new: &Computer, all: &[Computer]) {
+pub(super) fn add(admin: &Computer, new: &Computer, all: &[Computer]) {
     let envelope = admin.store.add_admin(&new.spki, now()).unwrap();
     for machine in all {
         if machine.id() != admin.id() {
@@ -129,14 +129,20 @@ fn orders(count: usize) -> Vec<Vec<usize>> {
 }
 
 #[test]
-fn given_an_admin_should_make_a_machine_an_admin_that_signs_and_adds_in_turn() {
+fn given_a_founding_admin_should_make_a_machine_an_admin_that_signs_and_adds_none() {
     let (all, _) = fleet(4);
     add(&all[0], &all[1], &all);
     let signed = all[1].sign_again();
     for machine in [&all[0], &all[2], &all[3]] {
         machine.store.apply(&signed).unwrap();
     }
-    add(&all[1], &all[2], &all);
+    let error = all[1].store.add_admin(&all[3].spki, now()).unwrap_err();
+    assert!(
+        error.to_string().contains("only an admin that made"),
+        "{error}"
+    );
+    assert!(all[3].store.add_admin(&all[2].spki, now()).is_err());
+    add(&all[0], &all[2], &all);
     let signed = all[2].sign_again();
     all[3].store.apply(&signed).unwrap();
     assert_eq!(
@@ -144,9 +150,8 @@ fn given_an_admin_should_make_a_machine_an_admin_that_signs_and_adds_in_turn() {
         [&all[0], &all[1], &all[2]].map(Computer::id).into()
     );
     // It is one already: nothing is signed.
-    let before = all[2].envelope();
-    assert_eq!(all[2].store.add_admin(&all[1].spki, now()).unwrap(), before);
-    assert!(all[3].store.add_admin(&all[3].spki, now()).is_err());
+    let before = all[0].envelope();
+    assert_eq!(all[0].store.add_admin(&all[1].spki, now()).unwrap(), before);
 }
 
 /// A mesh without added admins signs exactly what it did before them.
@@ -192,12 +197,10 @@ fn given_no_added_admin_should_sign_policies_as_before() {
 fn given_a_stopped_admin_should_keep_its_place_and_become_one_again() {
     let (all, _) = fleet(4);
     add(&all[0], &all[1], &all);
-    add(&all[1], &all[2], &all);
     let before = all[0].policy();
     let stopped = all[0].store.stop_admin(&all[1].id(), now()).unwrap();
     for machine in &all[1..] {
         machine.store.apply(&stopped).unwrap();
-        // What hung from it ended too.
         assert_eq!(machine.admins(), [all[0].id()].into());
         assert_eq!(machine.policy().members.len(), 4);
         assert_eq!(machine.policy().grants, before.grants);
@@ -218,7 +221,6 @@ fn given_a_stopped_admin_should_keep_its_place_and_become_one_again() {
 fn given_an_added_admin_should_stop_itself_and_sign_nothing_after() {
     let (all, _) = fleet(4);
     add(&all[0], &all[1], &all);
-    add(&all[1], &all[2], &all);
     let (_, _) = all[1]
         .store
         .revoke(&all[3].id(), "lost", None, now())
@@ -268,39 +270,6 @@ fn given_a_founding_admin_no_added_one_should_stop_or_revoke_it() {
     ] {
         assert!(matches!(error, MeshError::RecoveryKeyNeeded(_)), "{error}");
     }
-    // Nor signed by hand, in the policy or beside it.
-    let mut policy = all[1].policy().next(now());
-    let revoked = Revoked::new(Some(founder), None, now(), "mine now");
-    policy.revoked.push(revoked);
-    let founders = Founders::of(&all[1].envelope().admins).unwrap();
-    founders.settle(&mut policy, all[1].key.as_ref()).unwrap();
-    let forged = all[1].store.sign(&policy).unwrap();
-    let error = all[2].store.apply(&forged).unwrap_err();
-    assert!(error.to_string().contains("revokes an admin"), "{error}");
-    let mut beside = all[1].envelope();
-    beside.beside.revoked = policy.revoked;
-    all[2].store.note_conflict(&beside).unwrap();
-    assert!(all[2].admins().contains(&all[0].id()));
-}
-
-/// Ending the role its own hangs from would end its own: it says so.
-#[test]
-fn given_an_admin_should_not_end_the_role_its_own_hangs_from() {
-    let (all, _) = fleet(3);
-    add(&all[0], &all[1], &all);
-    add(&all[1], &all[2], &all);
-    let above = all[1].id();
-    let before = all[2].envelope();
-    for error in [
-        all[2].store.stop_admin(&above, now()).unwrap_err(),
-        all[2]
-            .store
-            .revoke(&above, "lost", None, now())
-            .unwrap_err(),
-    ] {
-        assert!(error.to_string().contains("only through n1"), "{error}");
-    }
-    assert_eq!(all[2].envelope(), before);
 }
 
 /// A revoked machine is no admin, and can't be made one again.
@@ -308,13 +277,14 @@ fn given_an_admin_should_not_end_the_role_its_own_hangs_from() {
 fn given_an_added_admin_should_revoke_it_without_the_key() {
     let (all, _) = fleet(4);
     add(&all[0], &all[1], &all);
-    add(&all[1], &all[2], &all);
+    add(&all[0], &all[2], &all);
     let gone = all[1].id();
-    let (envelope, _) = all[0].store.revoke(&gone, "lost", None, now()).unwrap();
+    let (envelope, _) = all[2].store.revoke(&gone, "lost", None, now()).unwrap();
     all[3].store.apply(&envelope).unwrap();
-    assert_eq!(all[3].admins(), [all[0].id()].into());
+    all[0].store.apply(&envelope).unwrap();
+    let left: std::collections::BTreeSet<_> = [&all[0], &all[2]].map(Computer::id).into();
+    assert_eq!(all[3].admins(), left);
     assert!(all[3].policy().member(&gone).is_none());
-    assert!(all[3].policy().member(&all[2].id()).is_some());
     assert!(all[0].store.add_admin(&all[1].spki, now()).is_err());
     // The removed one signs its own way back in: refused here.
     let mut back = all[1].policy().next(now());
@@ -322,7 +292,7 @@ fn given_an_added_admin_should_revoke_it_without_the_key() {
     let back = all[1].store.sign(&back).unwrap();
     assert!(all[3].store.apply(&back).is_err());
     all[3].store.note_conflict(&back).unwrap();
-    assert_eq!(all[3].admins(), [all[0].id()].into());
+    assert_eq!(all[3].admins(), left);
 }
 
 /// A13: whatever a founding admin, two added ones and one of those being
@@ -331,12 +301,12 @@ fn given_an_added_admin_should_revoke_it_without_the_key() {
 /// and members.
 #[test]
 fn given_rivals_in_every_order_one_founding_signature_should_settle_everyone() {
-    // 0 founding; 1, 2, 7 added by it; 3 added by 1; 4, 5, 6 ordinary.
+    // 0 founding; 1, 2, 3, 7 added by it; 4, 5, 6 ordinary.
     let (all, _) = fleet(8);
     add(&all[0], &all[7], &all);
     add(&all[0], &all[1], &all);
     add(&all[0], &all[2], &all);
-    add(&all[1], &all[3], &all);
+    add(&all[0], &all[3], &all);
     let ids: Vec<String> = all.iter().map(Computer::id).collect();
     type Change = fn(&MeshStore, &[String], &[Vec<u8>]) -> Envelope;
     let keys: Vec<Vec<u8>> = all.iter().map(|c| c.spki.clone()).collect();
@@ -352,7 +322,9 @@ fn given_rivals_in_every_order_one_founding_signature_should_settle_everyone() {
                 (2, |s, id, _| {
                     s.revoke(&id[5], "lost", None, now()).unwrap().0
                 }),
-                (3, |s, _, key| s.add_admin(&key[6], now()).unwrap()),
+                (3, |s, id, _| {
+                    s.revoke(&id[1], "too", None, now()).unwrap().0
+                }),
             ],
         ),
         (
@@ -367,7 +339,7 @@ fn given_rivals_in_every_order_one_founding_signature_should_settle_everyone() {
                     far.version += MAX_VERSION_STEP - 3;
                     s.sign(&far).unwrap()
                 }),
-                (2, |s, _, key| s.add_admin(&key[6], now()).unwrap()),
+                (2, |s, id, _| s.stop_admin(&id[3], now()).unwrap()),
                 (3, |s, id, _| {
                     s.revoke(&id[5], "lost", None, now()).unwrap().0
                 }),
@@ -504,7 +476,6 @@ fn given_an_admin_made_one_again_its_old_entries_should_stay_ended() {
     let (all, _) = fleet(5);
     add(&all[0], &all[1], &all);
     let one = all[1].copy();
-    one.store.add_admin(&all[2].spki, now()).unwrap();
     one.store
         .revoke(&all[4].id(), "spite", None, now())
         .unwrap();
@@ -519,53 +490,12 @@ fn given_an_admin_made_one_again_its_old_entries_should_stay_ended() {
     let rogue = serde_json::from_value::<Policy>(old.policy).unwrap();
     beside.beside = Entries {
         admins_added: rogue.admins_added,
-        admins_withdrawn: Vec::new(),
+        admins_withdrawn: rogue.admins_withdrawn,
         revoked: rogue.revoked,
     };
     all[3].hear(&beside);
     assert_eq!(all[3].admins(), [&all[0], &all[1]].map(Computer::id).into());
     assert!(!all[3].policy().is_revoked(&all[4].id(), "-"));
-}
-
-/// An added admin that fills the lists, or plants machines nobody approved,
-/// can't keep the others from removing it or from signing.
-#[test]
-fn given_a_hostile_added_admin_should_not_fill_the_lists_against_its_removal() {
-    let (all, _) = fleet(4);
-    add(&all[0], &all[1], &all);
-    add(&all[0], &all[2], &all);
-    let founders = Founders::of(&all[1].envelope().admins).unwrap();
-    let hostile = all[1].key.as_ref();
-    let mut policy = all[1].policy().next(now());
-    for _ in 0..MAX_ADMIN_ENTRIES {
-        let stranger = computer();
-        founders.add(&mut policy, &stranger.spki, hostile).unwrap();
-        let id = AdminKey::of(&stranger.spki).id;
-        founders.withdraw(&mut policy, &id, hostile).unwrap();
-    }
-    let full = all[1].store.sign(&policy).unwrap();
-    let mut planted = all[1].envelope();
-    let mut more = all[1].policy();
-    for _ in 0..MAX_ADMIN_ENTRIES - 2 {
-        founders.add(&mut more, &computer().spki, hostile).unwrap();
-    }
-    planted.beside.admins_added = more.admins_added;
-    for machine in [&all[0], &all[2], &all[3]] {
-        assert!(machine.hear(&full));
-        machine.hear(&planted);
-        assert!(machine.envelope().beside.admins_added.is_empty());
-    }
-    // Full: the next stop is refused, and says what to do instead.
-    let error = all[0].store.stop_admin(&all[2].id(), now()).unwrap_err();
-    assert!(error.to_string().contains("remove the machine"), "{error}");
-    let (removed, _) = all[2]
-        .store
-        .revoke(&all[1].id(), "hostile", None, now())
-        .unwrap();
-    all[3].store.apply(&removed).unwrap();
-    all[0].store.apply(&removed).unwrap();
-    assert!(all[0].policy().admins_withdrawn.is_empty());
-    all[0].store.stop_admin(&all[2].id(), now()).unwrap();
 }
 
 /// A founding admin's policy reaches machines an added admin led far ahead.
@@ -623,7 +553,7 @@ fn given_an_older_policy_from_a_founding_admin_should_not_roll_back_a_later_admi
     let (all, _) = fleet(4);
     add(&all[0], &all[1], &all);
     let old = all[0].envelope();
-    add(&all[1], &all[2], &all);
+    add(&all[0], &all[2], &all);
     let signed = all[2].sign_again();
     all[3].store.apply(&signed).unwrap();
     let error = all[3].store.apply(&old).unwrap_err();

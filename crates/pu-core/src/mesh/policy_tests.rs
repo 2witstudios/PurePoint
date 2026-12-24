@@ -32,6 +32,7 @@ impl Signer {
         let mut policy = policy();
         policy.mesh_id = self.mesh_id().into();
         let admin = self.admin();
+        policy.founding = [admin.clone()].into();
         for member in &mut policy.members {
             if member.id == "m-admin" {
                 member.id = admin.clone();
@@ -350,20 +351,28 @@ fn given_a_revoked_or_unknown_certificate_should_refuse_mutations() {
         ),
         Decision::NotGranted
     );
-    // A reissued certificate for a known ID is not the rostered one.
-    let reissued = peer("m-admin", MemberKind::Computer, "99");
-    assert_eq!(
-        authorize(
-            &policy,
-            &local,
-            &reissued,
-            "m-two",
-            "spawn",
-            ProjectScope::None,
-            0
-        ),
-        Decision::NotGranted
-    );
+    // A reissued certificate for a known ID is not the rostered one, but a
+    // founding admin's key is in the admin set: any certificate for it will do.
+    let mut policy = policy;
+    policy.revoked.clear();
+    for (id, decision) in [
+        ("m-two", Decision::NotGranted),
+        ("m-admin", Decision::Allowed),
+    ] {
+        let reissued = peer(id, MemberKind::Computer, "99");
+        assert_eq!(
+            authorize(
+                &policy,
+                &local,
+                &reissued,
+                "m-three",
+                "spawn",
+                ProjectScope::None,
+                0
+            ),
+            decision
+        );
+    }
 }
 
 /// C19 Rev 2.4.1: a float anywhere in the policy, or an integer above

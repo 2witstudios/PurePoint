@@ -119,38 +119,26 @@ const ACCEPTED: &[(&str, Change, usize, &[usize])] = &[
     ("no added admin", |_| {}, 0, &[0]),
     ("one added, signed by it", |m| m.add(0, 1), 1, &[0, 1]),
     (
-        "a chain of three, signed by the last",
-        |m| {
-            m.add(0, 1);
-            m.add(1, 2);
-            m.add(2, 3);
-        },
-        3,
-        &[0, 1, 2, 3],
-    ),
-    (
-        "one added by two admins",
+        "two added",
         |m| {
             m.add(0, 1);
             m.add(0, 2);
-            m.add(1, 2);
         },
-        0,
+        2,
         &[0, 1, 2],
     ),
     (
-        "one stopped, and another it had added with it",
+        "one stopped by a founding admin and by an added one",
         |m| {
             m.add(0, 1);
-            m.add(1, 2);
-            let (id, key) = (m.id(1), m.keys[0].clone());
-            m.founders
-                .withdraw(&mut m.policy, &id, key.as_ref())
-                .unwrap();
-            m.settle(0);
+            m.add(0, 2);
+            let added = m.policy.admins_added.remove(0);
+            m.stop(added.clone(), 0);
+            m.stop_by(added, 2);
+            m.flag(&[0, 2]);
         },
-        0,
-        &[0],
+        2,
+        &[0, 2],
     ),
     (
         "one stopped and added again",
@@ -211,27 +199,73 @@ const ACCEPTED: &[(&str, Change, usize, &[usize])] = &[
 const REFUSED: &[(&str, Change, usize)] = &[
     (
         "a member adds itself as a founding admin would",
-        |m| m.forge(1, 1, None),
+        |m| m.forge(1, 1),
         1,
     ),
-    ("a member adds another", |m| m.forge(1, 2, None), 0),
+    ("a member adds another", |m| m.forge(1, 2), 0),
     (
-        "a member adds itself by an addition of another",
+        "an added admin adds another",
         |m| {
             m.add(0, 1);
-            let via = m.founders.hash_of(&m.policy.admins_added[0]).unwrap();
-            m.forge(2, 2, Some(via));
-        },
-        2,
-    ),
-    (
-        "two added by nothing but each other",
-        |m| {
-            m.forge(1, 2, Some("11".repeat(32)));
-            let via = m.founders.hash_of(&m.policy.admins_added[0]).unwrap();
-            m.forge(2, 1, Some(via));
+            m.forge(1, 2);
         },
         1,
+    ),
+    (
+        "an addition nobody made, undone",
+        |m| {
+            m.add(0, 1);
+            m.forge(1, 2);
+            let mut added = m.policy.admins_added.remove(1);
+            added.by = m.id(0);
+            m.stop(added, 0);
+            m.flag(&[0, 1]);
+        },
+        0,
+    ),
+    (
+        "a founding admin listed twice",
+        |m| {
+            m.add(0, 1);
+            let mut twice = m.policy.members[0].clone();
+            twice.admin = false;
+            m.policy.members.insert(0, twice);
+        },
+        1,
+    ),
+    (
+        "a founding admin listed as a device",
+        |m| {
+            m.add(0, 1);
+            m.policy.members[0].kind = MemberKind::Device;
+        },
+        1,
+    ),
+    (
+        "an added admin removes a certificate",
+        |m| {
+            m.add(0, 1);
+            m.sign_removal(1, None, Some("ff"), "lost");
+        },
+        1,
+    ),
+    (
+        "a removal of a machine and of a certificate at once",
+        |m| {
+            m.add(0, 1);
+            let id = m.id(3);
+            m.sign_removal(1, Some(id), Some("00"), "lost");
+        },
+        1,
+    ),
+    (
+        "a removal with a reason that is too long",
+        |m| {
+            m.add(0, 1);
+            let id = m.id(3);
+            m.sign_removal(0, Some(id), None, &"x".repeat(257));
+        },
+        0,
     ),
     (
         "an addition with another key",
@@ -289,21 +323,7 @@ const REFUSED: &[(&str, Change, usize)] = &[
         "a founding admin added",
         |m| {
             m.add(0, 1);
-            m.forge(0, 0, None);
-        },
-        0,
-    ),
-    (
-        "an addition signed by one admin and naming a member as its maker",
-        |m| {
-            m.add(0, 1);
-            let via = m.founders.hash_of(&m.policy.admins_added[0]).unwrap();
-            m.forge(1, 3, Some(via));
-            let mut forged = m.policy.admins_added.remove(1);
-            forged.by = m.id(2);
-            let body = m.founders.addition_body(&forged);
-            forged.sig = sign(m.keys[1].as_ref(), &body).unwrap();
-            m.policy.admins_added.push(forged);
+            m.forge(0, 0);
         },
         0,
     ),
@@ -343,19 +363,6 @@ const REFUSED: &[(&str, Change, usize)] = &[
                 .withdraw(&mut m.policy, &id, key.as_ref())
                 .unwrap();
             m.policy.admins_added = added;
-        },
-        0,
-    ),
-    (
-        "one that hangs from a stopped admin",
-        |m| {
-            m.add(0, 1);
-            m.add(1, 2);
-            let (id, key) = (m.id(1), m.keys[0].clone());
-            m.founders
-                .withdraw(&mut m.policy, &id, key.as_ref())
-                .unwrap();
-            m.flag(&[0, 2]);
         },
         0,
     ),
@@ -449,9 +456,8 @@ const REFUSED: &[(&str, Change, usize)] = &[
         "a founding admin removed",
         |m| {
             m.add(0, 1);
-            let founder = Revoked::new(Some(m.id(0)), None, 200, "mine");
-            m.policy.revoked.push(founder);
-            m.settle(1);
+            let id = m.id(0);
+            m.sign_removal(1, Some(id), None, "mine");
         },
         1,
     ),
@@ -459,9 +465,7 @@ const REFUSED: &[(&str, Change, usize)] = &[
         "an added admin's certificate removed, and not its role",
         |m| {
             m.add(0, 1);
-            let serial = Revoked::new(None, Some("01".into()), 200, "half");
-            m.policy.revoked.push(serial);
-            m.settle(0);
+            m.sign_removal(0, None, Some("01"), "half");
         },
         0,
     ),
@@ -473,30 +477,24 @@ const REFUSED: &[(&str, Change, usize)] = &[
         },
         0,
     ),
-    (
-        "more added admins than a policy may list",
-        |m| {
-            for n in 0..=MAX_ADMIN_ENTRIES {
-                let key = MemoryKey::generate();
-                let id = member_of(key.as_ref());
-                let member = entry(id, MemberKind::Computer, &format!("e{n}"), true);
-                m.policy.members.push(member);
-                m.founders
-                    .add(&mut m.policy, key.public_key_spki(), m.keys[0].as_ref())
-                    .unwrap();
-            }
-        },
-        0,
-    ),
 ];
+
+/// Fields no policy may spell out as nothing: signed so by a founding admin.
+const REFUSED_NULLS: &[&str] = &["admins_added", "admins_withdrawn", "revoked"];
+
+fn with_null(mesh: &Mesh, field: &str) -> Envelope {
+    let mut envelope = mesh.sign(0);
+    envelope.policy[field] = Value::Null;
+    envelope.sig = sign(mesh.keys[0].as_ref(), &envelope.policy).unwrap();
+    envelope
+}
 
 impl Mesh {
     /// An addition of `new` that `by` signs with no right to.
-    fn forge(&mut self, by: usize, new: usize, via: Option<String>) {
+    fn forge(&mut self, by: usize, new: usize) {
         let mut addition = Addition {
             admin: AdminKey::of(self.keys[new].public_key_spki()),
             by: self.id(by),
-            via,
             nonce: "ab".repeat(16),
             sig: String::new(),
         };
@@ -522,6 +520,35 @@ impl Mesh {
             via: None,
             sig: sign(self.keys[by].as_ref(), &body).unwrap(),
         });
+    }
+
+    /// [`Self::stop`] by an added admin.
+    fn stop_by(&mut self, addition: Addition, by: usize) {
+        let hash = self.founders.hash_of(&addition).unwrap();
+        let maker = self.maker(by);
+        let body = self.founders.withdrawal_body(&hash, &maker);
+        self.policy.admins_withdrawn.push(Withdrawal {
+            addition,
+            by: maker.id,
+            via: maker.via,
+            sig: sign(self.keys[by].as_ref(), &body).unwrap(),
+        });
+    }
+
+    fn maker(&self, by: usize) -> Maker {
+        let entries = Entries::of(&self.policy);
+        let pool = self.founders.pool(entries.additions());
+        let maker = self.founders.maker(&pool, &entries, &self.id(by));
+        maker.unwrap()
+    }
+
+    fn sign_removal(&mut self, by: usize, id: Option<String>, serial: Option<&str>, why: &str) {
+        let maker = self.maker(by);
+        let mut entry = Revoked::new(id, serial.map(Into::into), 200, why);
+        let body = self.founders.revocation_body(&entry, &maker);
+        entry.sig = Some(sign(self.keys[by].as_ref(), &body).unwrap());
+        (entry.by, entry.via) = (Some(maker.id), maker.via);
+        self.policy.revoked.push(entry);
     }
 
     /// `by` signs every revocation as a founding admin would.
@@ -576,7 +603,10 @@ fn given_a_policy_should_accept_only_admins_a_founding_one_stands_behind() {
 fn given_the_shared_policies_should_judge_each_as_the_fixture_says() {
     let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
     let cases = fixture["policies"].as_array().unwrap();
-    assert_eq!(cases.len(), ACCEPTED.len() + REFUSED.len());
+    assert_eq!(
+        cases.len(),
+        ACCEPTED.len() + REFUSED.len() + REFUSED_NULLS.len()
+    );
     for case in cases {
         let what = case["name"].as_str().unwrap();
         let root = base64::engine::general_purpose::STANDARD
@@ -599,21 +629,32 @@ fn given_the_shared_policies_should_judge_each_as_the_fixture_says() {
 #[test]
 #[ignore = "writes the shared admins fixture; run by hand to regenerate it"]
 fn write_admins_fixture() {
-    let case = |what: &str, change: &Change, signer: usize, admins: Option<&[usize]>| {
-        let mut mesh = Mesh::new();
-        change(&mut mesh);
-        let admins: Option<Vec<String>> =
-            admins.map(|admins| admins.iter().map(|&n| mesh.id(n)).collect());
+    let entry = |what: &str, mesh: &Mesh, envelope: Envelope, admins: Option<Vec<String>>| {
         json!({
             "name": what,
             "root_cert_der_b64":
                 base64::engine::general_purpose::STANDARD.encode(mesh.root.cert_der()),
             "mesh_id": mesh.root.mesh_id(),
             "device": { "id": DEVICE, "cert_serial": "d0" },
-            "envelope": mesh.sign(signer),
+            "envelope": envelope,
             "admins": admins,
         })
     };
+    let case = |what: &str, change: &Change, signer: usize, admins: Option<&[usize]>| {
+        let mut mesh = Mesh::new();
+        change(&mut mesh);
+        let admins = admins.map(|admins| admins.iter().map(|&n| mesh.id(n)).collect());
+        entry(what, &mesh, mesh.sign(signer), admins)
+    };
+    let nulls = REFUSED_NULLS.iter().map(|field| {
+        let mesh = Mesh::new();
+        entry(
+            &format!("{field} is null"),
+            &mesh,
+            with_null(&mesh, field),
+            None,
+        )
+    });
     let accepted = ACCEPTED
         .iter()
         .map(|(what, change, signer, admins)| case(what, change, *signer, Some(admins)));
@@ -622,7 +663,7 @@ fn write_admins_fixture() {
         .map(|(what, change, signer)| case(what, change, *signer, None));
     let fixture = json!({
         "about": "Policies with admins another admin added, stopped or removed. Loaded by pu-core (crates/pu-core/src/mesh/admins_tests.rs) and the iPhone and iPad apps (MeshEnrollmentTests.swift). Each case is its own mesh, with test keys only. `admins` lists the admins of a policy every machine accepts; null is one every machine refuses. `device` is the device each roster lists.",
-        "policies": accepted.chain(refused).collect::<Vec<_>>(),
+        "policies": accepted.chain(refused).chain(nulls).collect::<Vec<_>>(),
     });
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),

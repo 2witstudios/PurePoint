@@ -745,6 +745,11 @@ impl MeshStore {
     }
 
     fn write_envelope(&self, envelope: &Envelope) -> Result<(), MeshError> {
+        // A machine never holds a policy it would refuse from another.
+        let root = self
+            .pinned_root()?
+            .ok_or_else(|| MeshError::Policy("this machine is not in a mesh".into()))?;
+        envelope.verify(&root, &mesh_id_of_root(&root)?)?;
         // Applied or revoked here: `write` forgets what was verified (A4).
         self.write("policy.json", &envelope_bytes(envelope)?)
     }
@@ -1070,6 +1075,7 @@ impl MeshStore {
         let key = self.key()?;
         Founders::of(admins)?.settle(&mut policy, key.as_ref())?;
         let envelope = policy.sign(key.as_ref(), admins)?;
+        Founders::of(admins)?.fits(&policy, &envelope.policy, &envelope.signer)?;
         self.write_envelope(&envelope)?;
         Ok(envelope)
     }
@@ -1520,7 +1526,6 @@ impl MeshStore {
             policy.hub = None;
         }
         policy.revoked.push(revoked.clone());
-        self.refuse_own_support(&policy, &admins, &entry)?;
         let envelope = self.publish_under(policy, &admins, now)?;
         self.audit(
             now,
@@ -1529,7 +1534,7 @@ impl MeshStore {
         Ok((envelope, revoked))
     }
 
-    /// On an admin: the next policy with the machine whose key is `spki` an
+    /// On a founding admin: the next policy with the machine whose key is `spki` an
     /// admin too, on this one's word (A1), applied here. It must be in the
     /// roster. The current policy, not signed again, when it is one already.
     pub fn add_admin(&self, spki: &[u8], now: i64) -> Result<Envelope, MeshError> {
@@ -1551,31 +1556,9 @@ impl MeshStore {
         Ok(envelope)
     }
 
-    /// Refuse to end `entry`'s role when this machine is an admin only
-    /// through it: `policy`, which does, would end this one's too.
-    fn refuse_own_support(
-        &self,
-        policy: &Policy,
-        admins: &SignedAdminSet,
-        entry: &RosterEntry,
-    ) -> Result<(), MeshError> {
-        let me = member_id_of(self.key()?.as_ref());
-        let was_admin = self
-            .policy()?
-            .is_some_and(|held| held.member(&me).is_some_and(|m| m.admin));
-        if entry.admin && was_admin && Founders::of(admins)?.check_signer(policy, &me).is_err() {
-            return Err(MeshError::Policy(format!(
-                "this machine is an admin only through {}: another admin has to do this",
-                entry.name
-            )));
-        }
-        Ok(())
-    }
-
     /// On an admin: the next policy in which `member` (an ID or a name only
-    /// one member has), an admin another one added, is none any more (A12),
-    /// applied here. It stays in the mesh with its grants. Every admin that
-    /// hung from its role stops being one too. A founding admin takes the
+    /// one member has), an added admin, is none any more (A12), applied here.
+    /// It stays in the mesh with its grants. A founding admin takes the
     /// recovery key.
     pub fn stop_admin(&self, member: &str, now: i64) -> Result<Envelope, MeshError> {
         let _lock = self.lock()?;
@@ -1593,7 +1576,6 @@ impl MeshStore {
         }
         let key = self.key()?;
         founders.withdraw(&mut policy, &entry.id, key.as_ref())?;
-        self.refuse_own_support(&policy, &self.admins()?, &entry)?;
         let envelope = self.publish(policy, now)?;
         self.audit(now, &format!("stop admin={}", entry.id));
         Ok(envelope)

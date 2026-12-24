@@ -601,7 +601,7 @@ pub struct Policy {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub hub_addresses: Vec<String>,
     pub members: Vec<RosterEntry>,
-    /// The admins other admins added ([`super::admins`]); the founding ones
+    /// The admins a founding one added ([`super::admins`]); the founding ones
     /// are in the admin set. A machine from before v0.19 refuses a policy
     /// that lists any: its roster has an admin the set doesn't.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -613,6 +613,10 @@ pub struct Policy {
     pub admins_withdrawn: Vec<Withdrawal>,
     pub revoked: Vec<Revoked>,
     pub grants: Vec<Grant>,
+    /// The founding admins' IDs, from the admin set this was verified under.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub(super) founding: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -749,6 +753,7 @@ impl Policy {
             issued_at: now,
             hub: None,
             hub_addresses: Vec::new(),
+            founding: [creator.id.clone()].into(),
             members: vec![creator],
             admins_added: Vec::new(),
             admins_withdrawn: Vec::new(),
@@ -823,6 +828,7 @@ impl Policy {
         self.admins_added.clear();
         self.admins_withdrawn.clear();
         self.admin_epoch = set.epoch;
+        self.founding = set.admins.iter().map(|admin| admin.id.clone()).collect();
         for member in &mut self.members {
             member.admin = set.contains(&member.id);
         }
@@ -853,11 +859,28 @@ impl Policy {
         }
     }
 
-    /// Whether the certificate is revoked, by member ID or serial.
+    /// Whether `member_id` is an admin by the admin set itself: for the whole
+    /// epoch, whatever a policy's entries and roster say.
+    pub fn is_founding(&self, member_id: &str) -> bool {
+        self.founding.contains(member_id)
+    }
+
+    /// Whether the roster lists `member_id` with the certificate `serial`. A
+    /// founding admin's key is in the admin set, and its ID is that key's, so
+    /// any certificate of the mesh for it will do.
+    pub fn lists(&self, member_id: &str, serial: &str) -> bool {
+        self.member(member_id)
+            .is_some_and(|entry| entry.cert_serial == serial || self.is_founding(member_id))
+    }
+
+    /// Whether the certificate is revoked, by member ID or serial. A founding
+    /// admin's never is: only the recovery key ends its role.
     pub fn is_revoked(&self, member_id: &str, serial: &str) -> bool {
-        self.revoked.iter().any(|entry| {
-            entry.id.as_deref() == Some(member_id) || entry.cert_serial.as_deref() == Some(serial)
-        })
+        !self.is_founding(member_id)
+            && self.revoked.iter().any(|entry| {
+                entry.id.as_deref() == Some(member_id)
+                    || entry.cert_serial.as_deref() == Some(serial)
+            })
     }
 
     /// Next version of this policy (re-signed by the caller).
@@ -913,7 +936,8 @@ impl Envelope {
         let set = self.admins.verify(&recovery, mesh_id)?;
         // What has no canonical form was signed by nobody.
         jcs::canonicalize(&self.policy).map_err(policy_error)?;
-        let policy: Policy = serde_json::from_value(self.policy.clone()).map_err(policy_error)?;
+        let mut policy: Policy =
+            serde_json::from_value(self.policy.clone()).map_err(policy_error)?;
         let founders = Founders::of(&self.admins)?;
         let signer = founders.signer_key(&policy, &self.signer)?;
         verify_es256(&signer, &self.policy, &self.sig)?;
@@ -929,13 +953,15 @@ impl Envelope {
             ));
         }
         let admins = founders.check(&policy, &self.signer)?;
-        let roster_admins: std::collections::BTreeSet<String> = policy
-            .members
-            .iter()
-            .filter(|member| member.admin)
-            .map(|member| member.id.clone())
-            .collect();
-        if roster_admins != admins {
+        // Each listed once, and as a computer.
+        let entries = policy.members.iter().filter(|m| admins.contains(&m.id));
+        let marked = entries
+            .clone()
+            .filter(|m| m.admin && m.kind == MemberKind::Computer);
+        if entries.count() != admins.len()
+            || marked.count() != admins.len()
+            || policy.members.iter().filter(|m| m.admin).count() != admins.len()
+        {
             return Err(MeshError::Policy(
                 "the roster's admins are not the admin set's".into(),
             ));
@@ -954,6 +980,7 @@ impl Envelope {
         if policy.revoked.iter().any(revokes_an_admin) {
             return Err(MeshError::Policy(FOUNDER_REVOKED.into()));
         }
+        policy.founding = set.admins.iter().map(|admin| admin.id.clone()).collect();
         Ok(policy)
     }
 }
@@ -1033,7 +1060,7 @@ fn granted(policy: &Policy, peer: &MemberCert, me: &str, now: i64) -> Granted {
     let computer = peer.kind == MemberKind::Computer;
     let Some(entry) = policy
         .member(&peer.member_id)
-        .filter(|entry| entry.cert_serial == peer.serial)
+        .filter(|entry| policy.lists(&entry.id, &peer.serial))
     else {
         // Not in this computer's roster with this certificate: nothing. A
         // certificate alone admits no one (MESH-ISSUE.23: an admin removed
