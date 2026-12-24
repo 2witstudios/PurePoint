@@ -197,6 +197,22 @@ impl Stamp {
     }
 }
 
+/// `address` for `member_id`, after any it already has.
+fn keep_address(file: &mut PeersFile, member_id: &str, address: String) {
+    match file
+        .peers
+        .iter_mut()
+        .find(|peer| peer.member_id == member_id)
+    {
+        Some(peer) if peer.addresses.contains(&address) => {}
+        Some(peer) => peer.addresses.push(address),
+        None => file.peers.push(PeerHint {
+            member_id: member_id.to_string(),
+            addresses: vec![address],
+        }),
+    }
+}
+
 fn io_error(error: io::Error) -> MeshError {
     MeshError::Key(format!("mesh state: {error}"))
 }
@@ -1016,10 +1032,17 @@ impl MeshStore {
 
     /// An approved join: pin the bundle's root and store this
     /// computer's certificate and the policy, all checked first.
+    ///
+    /// `inviter` is the member that made the code and the addresses this
+    /// machine reached it at, kept as `pu mesh peer add` would keep them
+    /// when the policy lists that member: with no hub and no discovery,
+    /// nothing else says where any member is. They are written before the
+    /// membership, so a machine that is a member always has them.
     pub fn join(
         &self,
         bundle: &JoinBundle,
         member_spki: &[u8],
+        inviter: Option<(&str, &[String])>,
         now: i64,
     ) -> Result<MeshSummary, MeshError> {
         let _lock = self.lock()?;
@@ -1033,12 +1056,33 @@ impl MeshStore {
                 "the certificate is for another key".into(),
             ));
         }
-        bundle.policy_envelope.verify(&root, &mesh_id)?;
-        self.commit(&[
+        let policy = bundle.policy_envelope.verify(&root, &mesh_id)?;
+        let peers_before = self.read("peers.json")?;
+        if let Some((via, addresses)) = inviter
+            && policy.member(via).is_some()
+        {
+            let mut file = self.peers_file()?;
+            for address in addresses {
+                match peer_address(address) {
+                    Ok(address) => keep_address(&mut file, via, address),
+                    Err(error) => {
+                        tracing::warn!(%error, "an address of the machine that made the code was not kept")
+                    }
+                }
+            }
+            self.write_peers(&file)?;
+        }
+        if let Err(error) = self.commit(&[
             ("member.pem", pem("CERTIFICATE", &cert).into_bytes()),
             ("policy.json", envelope_bytes(&bundle.policy_envelope)?),
             ("root.pem", pem("CERTIFICATE", &root).into_bytes()),
-        ])?;
+        ]) {
+            match peers_before {
+                Some(bytes) => self.write("peers.json", &bytes)?,
+                None => self.remove("peers.json")?,
+            }
+            return Err(error);
+        }
         self.remove(joining::JOINING)?;
         self.audit(
             now,
@@ -1493,18 +1537,7 @@ impl MeshStore {
         let address = peer_address(address)?;
         let _lock = self.lock()?;
         let mut file = self.peers_file()?;
-        match file
-            .peers
-            .iter_mut()
-            .find(|peer| peer.member_id == member_id)
-        {
-            Some(peer) if peer.addresses.contains(&address) => {}
-            Some(peer) => peer.addresses.push(address),
-            None => file.peers.push(PeerHint {
-                member_id: member_id.to_string(),
-                addresses: vec![address],
-            }),
-        }
+        keep_address(&mut file, member_id, address);
         self.write_peers(&file)?;
         Ok(file.peers)
     }

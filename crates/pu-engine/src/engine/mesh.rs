@@ -520,18 +520,13 @@ impl Engine {
                 ));
             }
             let (_, spki) = joining.request.verify_key()?;
-            store.join(bundle, &spki, now())?;
+            store.join(
+                bundle,
+                &spki,
+                Some((&joining.via, &joining.endpoints)),
+                now(),
+            )?;
             if let Ok(Some(policy)) = store.policy() {
-                // Where this machine reached the one that made the code, as
-                // `pu mesh peer add` would keep it: with no hub and no
-                // discovery, nothing else says where any member is.
-                if policy.member(&joining.via).is_some() {
-                    for address in &joining.endpoints {
-                        if let Err(error) = store.add_peer(&joining.via, address) {
-                            tracing::warn!(%error, "joined, but an address of the machine that made the code was not kept");
-                        }
-                    }
-                }
                 self.refuse_members(&revoked_members(&policy.revoked, &[&policy]));
             }
             self.refresh_mesh_edge();
