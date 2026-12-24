@@ -3538,7 +3538,7 @@ impl ChatSession {
             shutdown_killed,
         };
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
-        let writer = tokio::spawn(write_stdin(stdin, stdin_rx));
+        let writer = tokio::spawn(write_stdin(stdin, stdin_rx, self.agent_id.clone(), pid));
         inner.generation += 1;
         inner.last_activity = Instant::now();
         let generation = inner.generation;
@@ -4615,14 +4615,23 @@ struct StdinFrame {
     written: Option<oneshot::Sender<bool>>,
 }
 
-async fn write_stdin(mut stdin: AgentStdin, mut frames: mpsc::UnboundedReceiver<StdinFrame>) {
+async fn write_stdin(
+    mut stdin: AgentStdin,
+    mut frames: mpsc::UnboundedReceiver<StdinFrame>,
+    agent_id: String,
+    pid: u32,
+) {
     while let Some(frame) = frames.recv().await {
-        let ok = stdin.write_all(&frame.bytes).await.is_ok() && stdin.flush().await.is_ok();
+        let wrote = match stdin.write_all(&frame.bytes).await {
+            Ok(()) => stdin.flush().await,
+            Err(error) => Err(error),
+        };
         if let Some(written) = frame.written {
-            let _ = written.send(ok);
+            let _ = written.send(wrote.is_ok());
         }
-        if !ok {
+        if let Err(error) = wrote {
             // Frames still queued are dropped, and their receipts with them.
+            tracing::warn!(agent = %agent_id, pid, %error, "a message did not reach the agent's process");
             break;
         }
     }
