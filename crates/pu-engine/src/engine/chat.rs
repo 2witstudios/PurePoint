@@ -143,7 +143,7 @@ fn managed_agent_sender(root: &Path, id: &str) -> Option<pu_core::conversation::
 }
 
 impl Engine {
-    fn chat_store(project_root: &Path, agent_id: &str) -> PathBuf {
+    pub(super) fn chat_store(project_root: &Path, agent_id: &str) -> PathBuf {
         paths::pu_dir(project_root)
             .join("conversations")
             .join(format!("{agent_id}.json"))
@@ -400,6 +400,7 @@ impl Engine {
         launch: Launch,
         stored: Option<StoredConversation>,
         has_trigger: bool,
+        named: bool,
     ) -> Result<Arc<ChatSession>, Response> {
         // Checked and inserted under one lock: two requests that both find no
         // session must end up sharing one.
@@ -416,6 +417,9 @@ impl Engine {
                 });
             }
             let revision = stored.as_ref().map_or(0, |saved| saved.snapshot.revision);
+            let title = stored
+                .as_ref()
+                .and_then(|saved| saved.snapshot.session.title.clone());
             let window = self
                 .chat_epochs
                 .as_ref()
@@ -439,6 +443,9 @@ impl Engine {
                 let _ = session.runs.set(launcher);
             }
             chats.insert(agent_id.to_owned(), session.clone());
+            if !named {
+                crate::naming::watch(&session, title);
+            }
             if has_trigger {
                 self.watch_chat_triggers(&session);
             }
@@ -743,6 +750,7 @@ impl Engine {
             launch,
             stored,
             entry.trigger_name.is_some(),
+            entry.naming.is_none(),
         )?;
         self.attach_routes(&entry.agent_type, &project_root, cwd, &session)
             .await;
@@ -4218,7 +4226,17 @@ while IFS= read -r line; do
   esac
 done
 "#).unwrap();
-        let agent = spawned(&engine, &pr, "First human message").await;
+        // Named, or its first message would rename it while it launches.
+        let mut launch = fake_chat_launch(&pr, "fake", "First human message", None);
+        if let Request::Spawn { name, .. } = &mut launch {
+            *name = Some("First".into());
+        }
+        let Response::SpawnResult {
+            agent_id: agent, ..
+        } = engine.handle_request(launch).await
+        else {
+            panic!("expected SpawnResult");
+        };
         let other = spawned(&engine, &pr, "").await;
         let done = until(&engine, &agent, finished).await;
         assert!(done.turn.as_ref().is_some_and(|turn| turn.acknowledged));

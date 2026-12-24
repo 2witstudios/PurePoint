@@ -6,6 +6,7 @@ use indexmap::IndexMap;
 use pu_core::config;
 use pu_core::error::PuError;
 use pu_core::manifest;
+use pu_core::naming;
 use pu_core::protocol::{ChatSupport, Response};
 use pu_core::types::{AgentEntry, AgentMode, AgentStatus, WorktreeEntry, WorktreeStatus};
 use pu_core::worktree_layout::WorktreeLayout;
@@ -58,6 +59,7 @@ pub(super) struct ChatSpawn {
     pub agent_cfg: pu_core::types::AgentConfig,
     pub agent_id: String,
     pub agent_name: String,
+    pub naming: Option<pu_core::types::Naming>,
     pub agent_type: String,
     pub prompt: String,
     pub cwd: String,
@@ -90,6 +92,7 @@ impl Engine {
             agent_cfg,
             agent_id,
             agent_name,
+            naming,
             agent_type,
             prompt,
             cwd,
@@ -147,6 +150,7 @@ impl Engine {
             signal: None,
             id: agent_id.clone(),
             name: agent_name.clone(),
+            naming,
             agent_type,
             status: AgentStatus::Running,
             prompt: Some(prompt.clone()),
@@ -223,6 +227,7 @@ impl Engine {
             launch,
             None,
             agent_entry.trigger_name.is_some(),
+            naming.is_none(),
         ) {
             Ok(session) => session,
             Err(error) => {
@@ -489,9 +494,10 @@ impl Engine {
             Err(error) => return error,
         };
 
-        if let Err(error) = self.read_manifest_async(&project_root).await {
-            return Self::error_response(&error);
-        }
+        let manifest = match self.read_manifest_async(&project_root).await {
+            Ok(manifest) => manifest,
+            Err(error) => return Self::error_response(&error),
+        };
 
         // Resolve agent config (strict: surface YAML parse errors)
         let cfg = match config::load_config_strict(root_path) {
@@ -680,9 +686,16 @@ impl Engine {
             pu_core::id::agent_id()
         };
         let creating_new_worktree = !root && worktree.is_none();
+        let is_terminal = agent_type == "terminal"
+            || terminal_command
+                .as_deref()
+                .is_some_and(|command| !command.trim().is_empty());
+        let chosen = name.filter(|name| !name.trim().is_empty());
+        let naming = (chosen.is_none() && !is_terminal).then_some(pu_core::types::Naming::Pending);
+        let mut numbered = false;
         let agent_name = if creating_new_worktree {
             // Worktree spawns require a user-provided name (becomes the branch slug)
-            let Some(raw) = name else {
+            let Some(raw) = chosen else {
                 return Response::Error {
                     code: "INVALID_ARGUMENT".into(),
                     message: "worktree spawn requires a name".into(),
@@ -698,9 +711,15 @@ impl Engine {
                 };
             }
             normalized
+        } else if let Some(name) = chosen {
+            name
+        } else if !is_terminal {
+            naming::placeholder(&agent_type)
+        } else if let Some(name) = terminal_command.as_deref().and_then(naming::command) {
+            name
         } else {
-            // Root agents and existing-worktree agents get auto-generated names
-            name.unwrap_or_else(pu_core::id::root_agent_name)
+            numbered = true;
+            naming::terminal(&manifest)
         };
         // Normalize empty command to None
         let terminal_command = terminal_command.filter(|c| !c.trim().is_empty());
@@ -1044,6 +1063,7 @@ impl Engine {
                     agent_cfg,
                     agent_id,
                     agent_name,
+                    naming,
                     agent_type,
                     prompt: prompt.clone(),
                     cwd,
@@ -1303,11 +1323,12 @@ impl Engine {
         }
 
         // Update manifest
-        let agent_entry = AgentEntry {
+        let mut agent_entry = AgentEntry {
             mode,
             signal: None,
             id: agent_id.clone(),
             name: agent_name.clone(),
+            naming,
             agent_type,
             status: AgentStatus::Running,
             prompt: Some(prompt.to_string()),
@@ -1371,6 +1392,10 @@ impl Engine {
         let manifest_root = root_path.to_path_buf();
         let manifest_result = tokio::task::spawn_blocking(move || {
             manifest::update_manifest(&manifest_root, move |mut m| {
+                if numbered {
+                    // Another terminal may have taken the number meanwhile.
+                    agent_entry.name = naming::terminal(&m);
+                }
                 if let Some(ref wt_id) = wt_id_for_manifest {
                     // Add or update worktree entry
                     let wt_entry =
@@ -1860,6 +1885,7 @@ mod chat_spawn_tests {
                 agent_cfg: AgentConfig::named("claude"),
                 agent_id: "ag-ghost".into(),
                 agent_name: "ghost".into(),
+                naming: None,
                 agent_type: "claude".into(),
                 prompt: String::new(),
                 cwd: wt_path.to_string_lossy().to_string(),

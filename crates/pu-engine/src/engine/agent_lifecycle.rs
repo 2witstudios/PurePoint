@@ -119,6 +119,8 @@ impl Engine {
             manifest::update_manifest(Path::new(&pr), |mut m| {
                 if let Some(agent) = m.find_agent_mut(&aid) {
                     agent.name = new_name.clone();
+                    // Chosen, so a title still on its way leaves it alone.
+                    agent.naming = None;
                 }
                 m
             })

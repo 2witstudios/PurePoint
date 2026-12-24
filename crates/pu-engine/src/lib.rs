@@ -29,6 +29,7 @@ mod heap_count;
 pub mod ipc_server;
 pub mod machine_stats;
 pub mod mesh;
+mod naming;
 pub mod opencode_route;
 pub mod opencode_sidecar;
 pub mod os;

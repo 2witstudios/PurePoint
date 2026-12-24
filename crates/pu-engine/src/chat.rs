@@ -721,6 +721,8 @@ pub struct ChatSession {
     /// Called when the turn state or pending requests change.
     on_change: Notify,
     pub(crate) trigger_changes: std::sync::OnceLock<tokio::sync::mpsc::Sender<()>>,
+    /// Where a chat nobody named reports what it could be called.
+    pub(crate) name_hints: std::sync::OnceLock<mpsc::UnboundedSender<crate::naming::Hint>>,
     pub(crate) signal_launch_id: String,
     /// Makes each host process a durable run (C12, C14), when the daemon
     /// keeps state. Set once by the engine when it opens the chat.
@@ -976,9 +978,27 @@ impl ChatSession {
             updates,
             on_change,
             trigger_changes: std::sync::OnceLock::new(),
+            name_hints: std::sync::OnceLock::new(),
             signal_launch_id: pu_core::id::session_id(),
             runs: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Say what this chat could be called. Nothing listens once its name is
+    /// final.
+    fn hint_name(&self, hint: crate::naming::Hint) {
+        if let Some(hints) = self.name_hints.get() {
+            let _ = hints.send(hint);
+        }
+    }
+
+    /// Its agent has a new name: tell the clients, then the agent's own note,
+    /// whose fsync must not delay them.
+    pub(crate) async fn renamed(&self) {
+        (self.on_change)();
+        if let Some(context) = &self.launch.workspace_context {
+            context.refresh().await;
+        }
     }
 
     /// The protocol family, for status evidence.
@@ -1226,7 +1246,9 @@ impl ChatSession {
         let mut entry = QueuedEntry::new(Work::Message(message));
         entry.prepared = Some(prepared);
         let ids = entry.ids.clone();
+        let text = entry.text().to_owned();
         self.enqueue(&mut inner, entry).await?;
+        self.hint_name(crate::naming::Hint::Message(text));
         Ok(ids)
     }
 
@@ -1436,6 +1458,7 @@ impl ChatSession {
         inner
             .fingerprints
             .insert(request_id.to_owned(), fingerprint);
+        let text = entry.text().to_owned();
         inner.queue.push_back(entry);
         self.run(
             &mut inner,
@@ -1459,6 +1482,9 @@ impl ChatSession {
             self.persist_delivery(&mut inner).await?;
         }
         let delivery = inner.conversation.snapshot().deliveries[request_id].clone();
+        if delivery.state != DeliveryState::Failed {
+            self.hint_name(crate::naming::Hint::Message(text));
+        }
         if !delivery.pending() || delivery.steer_outcome.is_some() {
             self.persist_delivery(&mut inner).await?;
         }
@@ -4050,6 +4076,11 @@ impl ChatSession {
                         if changed {
                             self.write_recovery(inner);
                         }
+                    }
+                    if let Event::SessionInfo { session } = &event
+                        && let Some(title) = &session.title
+                    {
+                        self.hint_name(crate::naming::Hint::Title(title.clone()));
                     }
                     ended |= matches!(event, Event::TurnEnded { .. });
                     for delivery in Self::correlate_delivery(inner, &event) {

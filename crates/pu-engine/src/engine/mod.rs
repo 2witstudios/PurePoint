@@ -26,6 +26,9 @@ mod mesh_devices;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 pub(crate) use mesh::computer_name;
+#[cfg(all(test, unix))]
+mod naming_tests;
+mod point_guard_names;
 mod point_guard_removal;
 mod project_settings;
 mod projects_push;
