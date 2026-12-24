@@ -686,10 +686,11 @@ pub(crate) async fn enforced_phases(project_root: &Path) -> std::io::Result<Vec<
     Ok(phases)
 }
 
-/// Whether the project's manifest is a file in its repository, so that a
-/// checkout can write it. Whatever the case of its name: some file systems
-/// don't tell them apart. So is one in a `.pu` that is itself a link in it.
-pub(crate) async fn manifest_is_tracked(project_root: &Path) -> std::io::Result<bool> {
+/// Whether any of `files`, by their paths from the project, is in its
+/// repository, so that a checkout can write it. Whatever the case of its name:
+/// some file systems don't tell them apart. So is one in a folder that is
+/// itself a link there.
+pub(crate) async fn any_tracked(project_root: &Path, files: &[&str]) -> std::io::Result<bool> {
     // Outside Git, nothing is.
     if !project_root
         .ancestors()
@@ -698,9 +699,13 @@ pub(crate) async fn manifest_is_tracked(project_root: &Path) -> std::io::Result<
         return Ok(false);
     }
     let tracked = run_git(&["ls-files", "-z", "--", ":(icase).pu"], project_root).await?;
-    Ok(tracked.split('\0').any(|path| {
-        let path = path.to_ascii_lowercase();
-        path == ".pu" || path == ".pu/manifest-v2.json"
+    let files: Vec<String> = files.iter().map(|file| file.to_uppercase()).collect();
+    Ok(tracked.split('\0').any(|entry| {
+        let entry = entry.to_uppercase();
+        files.iter().any(|file| {
+            let rest = file.strip_prefix(&entry);
+            !entry.is_empty() && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
     }))
 }
 

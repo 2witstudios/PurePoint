@@ -347,7 +347,8 @@ impl Engine {
         // A checkout can have written these triggers, as due, for a project
         // this computer has long known. A person would have to look first.
         if next.is_some() {
-            match crate::git::manifest_is_tracked(Path::new(&chat.project_root)).await {
+            let root = Path::new(&chat.project_root);
+            match crate::git::any_tracked(root, &[".pu/manifest-v2.json"]).await {
                 Ok(false) => {}
                 Ok(true) => {
                     return self
