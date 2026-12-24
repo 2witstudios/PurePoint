@@ -2,19 +2,14 @@
 import type { AdminKey } from './AdminKey';
 
 /**
- * One admin made by another.
+ * One admin made by a founding one.
  */
 export type Addition = {
   admin: AdminKey;
   /**
-   * The admin that added it.
+   * The founding admin that added it.
    */
   by: string;
-  /**
-   * The hash of the addition that makes `by` an admin; none for a
-   * founding admin.
-   */
-  via?: string;
   /**
    * 16 random bytes in hex: adding a machine again is another addition.
    */

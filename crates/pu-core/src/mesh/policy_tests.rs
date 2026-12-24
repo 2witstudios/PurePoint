@@ -1396,6 +1396,9 @@ fn given_projects_should_allow_changing_the_project_settings_and_nothing_less() 
         cert_serial: None,
         at: 5,
         reason: "lost".into(),
+        by: None,
+        via: None,
+        sig: None,
     });
     let local = LocalRestrictions::default();
     let none = ProjectScope::None;

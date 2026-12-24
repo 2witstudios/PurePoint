@@ -107,6 +107,8 @@ final class MeshAdminFixtureTests: XCTestCase {
                 }
                 XCTAssertEqual(taken, step["taken"] as? Bool, "\(name), step \(index)")
                 XCTAssertEqual(held?.trust.revokedMembers, Set(try XCTUnwrap(step["removed"] as? [String])), "\(name), step \(index)")
+                XCTAssertEqual(held?.trust.revokedSerials, Set(try XCTUnwrap(step["removed_certificates"] as? [String])),
+                               "\(name), step \(index)")
             }
         }
     }

@@ -337,59 +337,312 @@ fn given_a_policy_it_would_refuse_should_not_write_it() {
     assert_eq!(all[0].envelope(), before);
 }
 
-/// However many removals a mesh has, an admin can still make one: the oldest
-/// stay beside the policy when it would be too large to sign.
+/// `count` removals by `by` of machines nobody knows.
+fn junk(by: &Computer, via: Option<&str>, from: usize, count: usize) -> Vec<Revoked> {
+    let entries = (from..from + count).map(|n| {
+        let entry = Revoked::new(Some(format!("m-{n:016}")), None, now(), &"x".repeat(256));
+        removal(by, via, entry)
+    });
+    entries.collect()
+}
+
+fn made_by(policy: &Policy, by: &Computer) -> usize {
+    let made = policy.revoked.iter().filter(|r| r.by == Some(by.id()));
+    made.count()
+}
+
+/// The next policy of `by`, as large as an added admin's may be.
+fn full(by: &Computer, via: &str) -> Envelope {
+    let mut policy = by.policy().next(now());
+    policy.revoked = junk(by, Some(via), 0, 128);
+    policy.name = String::new();
+    let size = serde_json::to_string(&policy).unwrap().len();
+    policy.name = "x".repeat(256 * 1024 - size);
+    signed(by, &policy)
+}
+
+/// No limit on a policy blocks a removal, an added admin's or a founding
+/// one's: what makes the policy too large needn't be removals.
 #[test]
-fn given_more_removals_than_fit_an_admin_should_still_remove_one() {
+fn given_a_policy_as_large_as_it_may_be_should_still_remove_and_stop() {
     let (all, _) = fleet(5);
     for n in [1, 2] {
         add(&all[0], &all[n], &all);
     }
-    let via = role(&all[1]);
-    // The next policy of `by`, listing 8 more removals and as large as it may be.
-    let full = |by: &Computer, via: Option<&str>, kib: usize| {
-        let mut policy = by.policy().next(now());
-        policy.revoked.extend((0..8).map(|n| {
-            let id = format!("m-{kib:08}{n:08}");
-            let entry = Revoked::new(Some(id), None, now(), &"x".repeat(200));
-            removal(by, via, entry)
-        }));
-        policy.name = String::new();
-        let size = serde_json::to_string(&policy).unwrap().len();
-        policy.name = "x".repeat(kib * 1024 - size);
-        signed(by, &policy)
-    };
-    let hostile = full(&all[1], Some(&via), 512);
+    let hostile = full(&all[1], &role(&all[1]));
     for machine in [&all[0], &all[2], &all[3]] {
         machine.store.apply(&hostile).unwrap();
     }
-    // An added admin removes one more, then the one that filled it up.
-    let other = all[2].copy();
-    for n in [4, 1] {
-        let (removed, _) = other
-            .store
-            .revoke(&all[n].id(), "out", None, now())
-            .unwrap();
-        let heard = all[3].copy();
-        heard.hear(&removed);
-        for machine in [&heard, &other] {
-            assert!(!trusts(machine, &all[n]), "{n}");
-            assert!(machine.policy().is_revoked("m-0000051200000000", "-"));
+    let (first, other) = (&all[0], &all[2]);
+    // Another change waits for a founding admin; a removal doesn't.
+    assert!(other.store.rename(&other.id(), "new", now()).is_err());
+    let heard = [&all[3], first];
+    for gone in [&all[4], &all[1]] {
+        let (removed, _) = other.store.revoke(&gone.id(), "out", None, now()).unwrap();
+        for machine in heard {
+            machine.hear(&removed);
+            assert!(!trusts(machine, gone));
         }
+        assert!(!trusts(other, gone));
     }
-    // So does a founding one, at its own limit.
-    let first = &all[0];
-    let own = full(first, None, 832);
-    for machine in [first, &all[2], &all[3]] {
-        machine.hear(&own);
+    let stopped = other.copy();
+    let envelope = stopped.store.stop_admin(&stopped.id(), now()).unwrap();
+    let last = all[3].copy();
+    last.hear(&envelope);
+    assert!(!last.admins().contains(&other.id()));
+    // One founding signature settles it.
+    let settled = first.sign_again();
+    for machine in [other, &all[3]] {
+        machine.store.apply(&settled).unwrap();
+        assert!(!trusts(machine, &all[4]) && !trusts(machine, &all[1]));
+        assert_eq!(machine.envelope(), settled);
+    }
+}
+
+/// However many an added admin makes, again after each founding signature, a
+/// founding admin gives its word for no more than its share of them, and
+/// always signs its own.
+#[test]
+fn given_removals_without_end_a_founding_admin_should_keep_its_own_room() {
+    let (all, _) = fleet(4);
+    add(&all[0], &all[1], &all);
+    let via = role(&all[1]);
+    let (first, hostile, last) = (&all[0], &all[1], &all[2]);
+    for round in 0..4 {
+        let mut policy = hostile.policy().next(now());
+        policy.revoked = junk(hostile, Some(&via), round * 1000, 128);
+        let mut next = signed(hostile, &policy);
+        next.beside.revoked = junk(hostile, Some(&via), round * 1000 + 500, 128);
+        let signed = {
+            first.store.apply(&next).unwrap();
+            first.sign_again()
+        };
+        for machine in [hostile, last] {
+            machine.store.apply(&signed).unwrap();
+        }
+        assert!(made_by(&first.policy(), first) <= 256, "{round}");
     }
     let (removed, _) = first
         .store
-        .revoke(&all[1].id(), "out", None, now())
+        .revoke(&hostile.id(), "out", None, now())
         .unwrap();
-    for machine in [first, &all[2], &all[3]] {
-        machine.hear(&removed);
-        assert!(!trusts(machine, &all[1]));
-        assert!(machine.policy().is_revoked("m-0000083200000000", "-"));
+    assert_eq!(removed.signer, first.id());
+    last.store.apply(&removed).unwrap();
+    for machine in [first, last] {
+        assert!(!trusts(machine, hostile));
+        // What it had no word for ends with the one that made it.
+        assert_eq!(machine.policy().revoked.len(), 257);
     }
+}
+
+/// What one admin makes takes no other's room, beside a policy or in the
+/// other's own.
+#[test]
+fn given_one_admins_many_removals_should_leave_anothers_room() {
+    let (all, _) = fleet(6);
+    for n in [1, 2] {
+        add(&all[0], &all[n], &all);
+    }
+    let via = role(&all[1]);
+    let (hostile, honest, last) = (&all[1], &all[2], &all[3]);
+    let mut many = hostile.policy().next(now());
+    many.revoked = junk(hostile, Some(&via), 0, 129);
+    let refused = signed(hostile, &many);
+    assert!(
+        last.copy().store.apply(&refused).is_err(),
+        "one more than it may"
+    );
+
+    many.revoked.pop();
+    let mut next = signed(hostile, &many);
+    next.beside.revoked = junk(hostile, Some(&via), 500, 200);
+    for machine in [honest, last] {
+        machine.store.apply(&next).unwrap();
+        assert_eq!(made_by(&machine.policy(), hostile), 256);
+    }
+    // It removes that one, so its word is the one left for the others: for
+    // half its room.
+    let (removed, _) = honest
+        .store
+        .revoke(&hostile.id(), "out", None, now())
+        .unwrap();
+    last.store.apply(&removed).unwrap();
+    for machine in [honest, last] {
+        assert!(!trusts(machine, hostile));
+        assert_eq!(made_by(&machine.policy(), honest), 64);
+        assert!(machine.policy().is_revoked("m-0000000000000127", "-"));
+    }
+    for gone in [&all[4], &all[5]] {
+        let (removed, _) = honest.store.revoke(&gone.id(), "out", None, now()).unwrap();
+        assert_eq!(removed.signer, honest.id(), "it signs, and fills no limit");
+        last.store.apply(&removed).unwrap();
+        assert!(!trusts(last, gone));
+    }
+}
+
+/// The largest envelope an honest machine hands on fits in one message of
+/// 1 MiB.
+#[test]
+fn given_the_most_beside_the_largest_policy_should_fit_one_message() {
+    let (all, _) = fleet(7);
+    for n in 1..6 {
+        add(&all[0], &all[n], &all);
+    }
+    let first = &all[0];
+    let last = &all[6];
+    for admin in &all[1..6] {
+        let mut heard = last.envelope();
+        heard.beside.revoked = junk(admin, Some(&role(admin)), 0, 200);
+        last.hear(&heard);
+    }
+    let beside = serde_json::to_string(&last.envelope().beside).unwrap();
+    let count = last.envelope().beside.revoked.len();
+    assert_eq!(count, 512);
+    for admin in &all[1..6] {
+        assert!(
+            made_by(&last.policy(), admin) >= 512 / 5,
+            "each has its share"
+        );
+    }
+    assert!(beside.len() + 512 * 1024 < 1000 * 1024, "{}", beside.len());
+    first.hear(&last.envelope());
+    first.sign_again();
+}
+
+/// A v0.18.6 policy with a removal that names only a certificate: it holds
+/// after the update, in the policies signed next, and for a machine that
+/// hears them.
+#[test]
+fn given_an_older_policys_removal_by_certificate_should_keep_it() {
+    let (all, _) = fleet(5);
+    let (first, gone) = (&all[0], &all[4]);
+    let mut policy = first.policy().next(now());
+    let old = Revoked::new(None, Some(serial_of(first, &gone.id())), 7, "lost");
+    policy.revoked.push(old.clone());
+    let envelope = signed(first, &policy);
+    // Exactly what v0.18.6 writes: none of the new fields.
+    let keys = |value: &Value| {
+        let keys = value.as_object().unwrap().keys().cloned();
+        keys.collect::<Vec<_>>().join(" ")
+    };
+    let written = serde_json::to_value(&envelope).unwrap();
+    assert_eq!(keys(&written), "admins alg format policy sig signer");
+    assert!(written["policy"].get("admins_added").is_none());
+    assert_eq!(
+        keys(&written["policy"]["revoked"][0]),
+        "at cert_serial id reason"
+    );
+    for machine in &all[..4] {
+        let file = serde_json::to_vec(&written).unwrap();
+        machine.store.write("policy.json", &file).unwrap();
+        assert!(!trusts(machine, gone), "loaded");
+        assert!(machine.policy().revoked.contains(&old));
+    }
+
+    add(first, &all[1], &all[..4]);
+    assert!(all[..4].iter().all(|machine| !trusts(machine, gone)));
+    // An added admin signs the next, then a founding one.
+    for by in [&all[1], first] {
+        let next = by.sign_again();
+        for machine in all[..4].iter().filter(|m| m.id() != by.id()) {
+            machine.store.apply(&next).unwrap();
+        }
+        for machine in &all[..4] {
+            let policy = machine.policy();
+            assert!(policy.is_revoked("m-any", old.cert_serial.as_ref().unwrap()));
+            assert!(!trusts(machine, gone));
+        }
+    }
+}
+
+/// Only the recovery key shuts a founding admin out, and it does: for good,
+/// by its ID, though its certificate is valid and the root key issues it
+/// another.
+#[test]
+fn given_the_recovery_key_should_shut_a_founding_admin_out() {
+    let (all, paper) = fleet(4);
+    add(&all[0], &all[1], &all);
+    let (first, second, last) = (&all[0], &all[2], &all[3]);
+    let two = second.store.recover(&paper, now()).unwrap();
+    for machine in [first, &all[1], last] {
+        machine.store.apply(&two).unwrap();
+    }
+    for by in [&all[1], second] {
+        let refused = by.store.revoke(&first.id(), "out", None, now());
+        assert!(matches!(refused, Err(MeshError::RecoveryKeyNeeded(_))));
+    }
+    assert!(trusts(last, first));
+
+    let (removed, _) = second
+        .store
+        .revoke(&first.id(), "out", Some(&paper), now())
+        .unwrap();
+    let own = first.store.own_member(now()).unwrap().unwrap();
+    for machine in [&all[1], last] {
+        machine.store.apply(&removed).unwrap();
+    }
+    for machine in [&all[1], second, last] {
+        assert!(!trusts(machine, first));
+        let policy = machine.policy();
+        assert!(!policy.is_founding(&first.id()));
+        assert!(policy.is_revoked(&own.member_id, &own.serial));
+        assert!(policy.is_revoked(&own.member_id, "another certificate"));
+        // Nor does it get back in with a policy of its own.
+        let own = first.sign_again();
+        machine.hear(&own);
+        assert!(!trusts(machine, first));
+    }
+}
+
+/// A role an admin ended stays ended, however many other removals the one
+/// that ended it made, and though it is removed itself.
+#[test]
+fn given_a_role_ended_among_many_removals_should_stay_ended() {
+    let (all, _) = fleet(5);
+    for n in [1, 2, 3] {
+        add(&all[0], &all[n], &all);
+    }
+    let via = role(&all[1]);
+    let (first, busy, ended, last) = (&all[0], &all[1], &all[2], &all[4]);
+    let mut next = busy.envelope();
+    next.beside.revoked = junk(busy, Some(&via), 0, 128);
+    first.hear(&next);
+    first.sign_again();
+    next.beside.revoked = junk(busy, Some(&via), 500, 128);
+    first.hear(&next);
+    let signed_by_first = first.sign_again();
+    assert_eq!(made_by(&first.policy(), first), 256);
+    for machine in [busy, &all[3], last] {
+        machine.store.apply(&signed_by_first).unwrap();
+    }
+    // Another admin ends the role; this one then removes the machine too.
+    let stopped = all[3].store.stop_admin(&ended.id(), now()).unwrap();
+    busy.store.apply(&stopped).unwrap();
+    let mut policy = busy.policy().next(now());
+    policy.members.retain(|m| m.id != ended.id());
+    policy.admins_added.retain(|a| a.admin.id != ended.id());
+    let gone = Revoked::new(Some(ended.id()), None, now(), "too");
+    policy.revoked.extend(junk(busy, Some(&via), 900, 100));
+    policy.revoked.push(removal(busy, Some(&via), gone));
+    first.store.apply(&signed(busy, &policy)).unwrap();
+    let settled = first.sign_again();
+    last.store.apply(&settled).unwrap();
+    let (removed, _) = first.store.revoke(&busy.id(), "out", None, now()).unwrap();
+    last.store.apply(&removed).unwrap();
+    for machine in [first, last] {
+        assert!(!machine.admins().contains(&ended.id()));
+        assert!(machine.policy().is_revoked(&ended.id(), "-"));
+    }
+}
+
+/// A mesh with no added admin signs what it did before, a long reason too.
+#[test]
+fn given_no_added_admin_should_sign_a_long_reason_as_it_is() {
+    let (all, _) = fleet(2);
+    let reason = "x".repeat(400);
+    let (removed, _) = all[0]
+        .store
+        .revoke(&all[1].id(), &reason, None, now())
+        .unwrap();
+    assert_eq!(removed.policy["revoked"][0]["reason"], reason);
 }

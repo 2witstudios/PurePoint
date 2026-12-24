@@ -30,7 +30,7 @@ export type Policy = {
   hub_addresses?: Array<string>;
   members: Array<RosterEntry>;
   /**
-   * The admins other admins added ([`super::admins`]); the founding ones
+   * The admins a founding one added ([`super::admins`]); the founding ones
    * are in the admin set. A machine from before v0.19 refuses a policy
    * that lists any: its roster has an admin the set doesn't.
    */

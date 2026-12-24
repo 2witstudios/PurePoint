@@ -1046,7 +1046,7 @@ impl MeshStore {
     /// Sign `policy` with this computer's machine key under the admin set
     /// in force, and apply it here.
     fn publish(&self, policy: Policy, now: i64) -> Result<Envelope, MeshError> {
-        self.publish_under(policy, &self.admins()?, now)
+        self.publish_under(policy, &self.admins()?, false, now)
     }
 
     /// Every policy this computer signs over another is signed here. The
@@ -1054,10 +1054,15 @@ impl MeshStore {
     /// ([`super::policy::upgrade_v017_grants`]), audited by grant, so an
     /// admin whose other machines are gone needs no signature of its own
     /// for them. A grant new in `policy` is signed as it was asked for.
+    ///
+    /// When the policy would be too large and the change is a `removal`, that
+    /// is kept beside the one in force, which stays: no limit on a policy
+    /// blocks a removal.
     fn publish_under(
         &self,
         mut policy: Policy,
         admins: &SignedAdminSet,
+        removal: bool,
         now: i64,
     ) -> Result<Envelope, MeshError> {
         let held = self.current_policy()?.grants;
@@ -1074,17 +1079,24 @@ impl MeshStore {
         }
         let key = self.key()?;
         let founders = Founders::of(admins)?;
-        founders.settle(&mut policy, key.as_ref())?;
-        let me = super::root::member_id_from_spki(
-            super::root::MemberKind::Computer,
-            key.public_key_spki(),
-        );
-        let beside = founders.leave_out(&mut policy, &me)?;
-        let envelope = Envelope {
-            beside,
-            ..policy.sign(key.as_ref(), admins)?
-        };
-        founders.fits(&policy, &envelope.policy, &envelope.signer)?;
+        let left = founders.settle(&mut policy, key.as_ref())?;
+        let mut envelope = policy.sign(key.as_ref(), admins)?;
+        match founders.fits(&policy, &envelope.policy, &envelope.signer) {
+            Ok(()) => envelope.beside = founders.left_out(&policy, left),
+            // The removal is in force on its own word, and travels.
+            Err(refused) if removal => {
+                let held = self.signed()?;
+                let Some((mut held, cached)) = held.filter(|(held, _)| held.admins == *admins)
+                else {
+                    return Err(refused);
+                };
+                held.beside = founders
+                    .hold(&cached, &held.beside, &policy, &envelope.signer)
+                    .ok_or(refused)?;
+                envelope = held;
+            }
+            Err(refused) => return Err(refused),
+        }
         self.write_envelope(&envelope)?;
         Ok(envelope)
     }
@@ -1482,8 +1494,7 @@ impl MeshStore {
     /// and the revocation. `member` is an ID or a name only one member has.
     /// Revoking a founding admin also takes it out of the admin set, which
     /// needs the paper recovery key (`paper_key`); the mesh keeps at least
-    /// one. An admin that another one added goes like any other member, and
-    /// with it the role of every admin that hung from its own.
+    /// one. An added admin goes like any other member.
     pub fn revoke(
         &self,
         member: &str,
@@ -1535,7 +1546,7 @@ impl MeshStore {
             policy.hub = None;
         }
         policy.revoked.push(revoked.clone());
-        let envelope = self.publish_under(policy, &admins, now)?;
+        let envelope = self.publish_under(policy, &admins, true, now)?;
         self.audit(
             now,
             &format!("revoke member={} reason={reason:?}", entry.id),
@@ -1585,7 +1596,7 @@ impl MeshStore {
         }
         let key = self.key()?;
         founders.withdraw(&mut policy, &entry.id, key.as_ref())?;
-        let envelope = self.publish(policy, now)?;
+        let envelope = self.publish_under(policy, &self.admins()?, true, now)?;
         self.audit(now, &format!("stop admin={}", entry.id));
         Ok(envelope)
     }
@@ -1644,7 +1655,7 @@ impl MeshStore {
         let admins = set.sign(recovery)?;
         policy.set_admins(&set);
         self.write("root.key", &seal(root.pkcs8())?)?;
-        let envelope = self.publish_under(policy, &admins, now)?;
+        let envelope = self.publish_under(policy, &admins, false, now)?;
         self.audit(now, &format!("recover admin={}", me.id));
         Ok(envelope)
     }

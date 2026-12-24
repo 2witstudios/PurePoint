@@ -516,10 +516,11 @@ nonisolated enum MeshCertificates {
 nonisolated struct MeshAdminRules {
     enum Failure: Error { case malformed, unfounded, unvouched, notAnAdmin }
 
-    /// As `pu_core`'s: entries of each kind kept beside a policy, those of one added admin among the
-    /// revocations, the longest reason, and the largest policy an added and a founding admin may sign.
-    private static let besideLimit = 1024, besideEach = 128, reasonLimit = 256
-    private static let addedPolicyLimit = 512 * 1024, foundingPolicyLimit = 832 * 1024
+    /// As `pu_core`'s: entries of each kind kept beside a policy, revocations of one added admin in a
+    /// policy and as many beside it, the longest reason and ID of one, and the largest policy an added
+    /// and a founding admin may sign.
+    private static let besideLimit = 512, eachLimit = 128, reasonLimit = 256, idLimit = 64
+    private static let addedPolicyLimit = 256 * 1024, foundingPolicyLimit = 512 * 1024
     /// How high a founding admin may set the version past a device that is further behind.
     static let foundingReach: Int64 = 1 << 40
 
@@ -717,7 +718,8 @@ nonisolated struct MeshAdminRules {
     /// founding admin; only a founding admin signs one of a certificate.
     private func revoked(_ pool: Pool, _ entry: Removal) -> Bool {
         let named = if let id = entry.id { entry.serial == nil && founders[id] == nil } else { entry.serial != nil && entry.via == nil }
-        guard named, entry.reason.utf8.count <= Self.reasonLimit, let by = entry.by, let sig = entry.sig,
+        guard named, (entry.id ?? entry.serial ?? "").utf8.count <= Self.idLimit,
+              let reason = try? MeshJSON.canonical([entry.reason]), reason.count - 4 <= Self.reasonLimit, let by = entry.by, let sig = entry.sig,
               let maker = key(pool, by, entry.via)
         else { return false }
         return MeshCertificates.verifyES256(spki: maker, object: statement("pu-revoke/1", entry.unsigned, by: by, via: entry.via), sig: sig)
@@ -764,13 +766,13 @@ nonisolated struct MeshAdminRules {
     func beyond(_ pool: Pool, _ taken: Entries, policy: [String: Any]) throws -> [String: Any] {
         let base = try entries(of: policy)
         let gone = Set(taken.revoked.filter { $0.via == nil }.compactMap(\.id))
-        let withdrawn = taken.withdrawn.filter { entry in
+        let withdrawn = Self.byTurns(taken.withdrawn.filter { entry in
             !gone.contains(entry.addition.admin) && !base.withdrawn.contains {
                 $0.addition.hash == entry.addition.hash && ($0.via == nil || ($0.by == entry.by && $0.via == entry.via))
             }
-        }.sorted { Self.before([$0.via, $0.addition.hash, $0.by], [$1.via, $1.addition.hash, $1.by]) }.prefix(Self.besideLimit)
+        }.sorted { Self.before([$0.via, $0.addition.hash, $0.by], [$1.via, $1.addition.hash, $1.by]) }) { $0.via }.prefix(Self.besideLimit)
         var each: [String: Int] = [:]
-        let revoked = taken.revoked.filter { entry in
+        let revoked = Self.byTurns(taken.revoked.filter { entry in
             entry.by != nil && !base.revoked.contains {
                 ($0.same(entry) && $0.by == entry.by && $0.via == entry.via) || ($0.via == nil && Self.lists([$0], entry))
             }
@@ -780,8 +782,8 @@ nonisolated struct MeshAdminRules {
         }.filter { entry in
             guard let via = entry.via else { return true }
             each[via, default: 0] += 1
-            return each[via, default: 0] <= Self.besideEach
-        }.prefix(Self.besideLimit)
+            return each[via, default: 0] <= Self.eachLimit
+        }) { $0.via }.prefix(Self.besideLimit)
         let roster = Set(((policy["members"] as? [[String: Any]]) ?? []).filter { $0["kind"] as? String == "computer" }
             .compactMap { $0["id"] as? String })
         let ended = taken.ended
@@ -813,7 +815,12 @@ nonisolated struct MeshAdminRules {
     func fits(_ policy: [String: Any], signer: String) -> Bool {
         guard policy["admins_added"] != nil || policy["admins_withdrawn"] != nil else { return true }
         let most = founders[signer] == nil ? Self.addedPolicyLimit : Self.foundingPolicyLimit
-        return ((try? MeshJSON.canonical(policy))?.count).map { $0 <= most } ?? false
+        var each: [String: Int] = [:]
+        for entry in policy["revoked"] as? [[String: Any]] ?? [] {
+            if let via = entry["via"] as? String { each[via, default: 0] += 1 }
+        }
+        return each.values.allSatisfy { $0 <= Self.eachLimit }
+            && ((try? MeshJSON.canonical(policy))?.count).map { $0 <= most } ?? false
     }
 
     /// Whether `list` revokes the same as `entry`. A signed one is of the machine for good, whatever
@@ -838,6 +845,19 @@ nonisolated struct MeshAdminRules {
         body["by"] = by
         if let via { body["via"] = via }
         return body
+    }
+
+    /// `entries`, each maker's first, then each one's second, and so on: a limit on the whole leaves
+    /// every maker its share. A founding admin's come first.
+    private static func byTurns<T>(_ entries: [T], via: (T) -> String?) -> [T] {
+        var each: [String: Int] = [:]
+        let turns = entries.map { entry -> Int in
+            guard let via = via(entry) else { return 0 }
+            each[via, default: 0] += 1
+            return each[via, default: 0]
+        }
+        return zip(turns, entries).enumerated()
+            .sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map(\.element.1)
     }
 
     /// Rust's order of two tuples of optional strings: none first, then by bytes.

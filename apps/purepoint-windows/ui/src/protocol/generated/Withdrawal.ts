@@ -4,4 +4,13 @@ import type { Addition } from './Addition';
 /**
  * An addition undone: the machine stays in the mesh, and is no admin by it.
  */
-export type Withdrawal = { addition: Addition; by: string; via?: string; sig: string };
+export type Withdrawal = {
+  addition: Addition;
+  by: string;
+  /**
+   * The hash of the addition that makes `by` an admin; none for a
+   * founding admin.
+   */
+  via?: string;
+  sig: string;
+};

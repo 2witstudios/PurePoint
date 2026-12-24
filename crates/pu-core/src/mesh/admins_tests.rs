@@ -654,6 +654,29 @@ impl Mesh {
             .unwrap();
     }
 
+    /// The recovery key makes `new` the only founding admin, and `new`
+    /// revokes the one before.
+    fn replace_founder(&mut self, new: usize) -> Envelope {
+        let old = self.admins.unverified().unwrap();
+        let set = AdminSet {
+            epoch: old.epoch + 1,
+            admins: vec![AdminKey::of(self.keys[new].public_key_spki())],
+            ..old
+        };
+        self.admins = set.sign(self.root.recovery().unwrap()).unwrap();
+        self.founders = Founders::of(&self.admins).unwrap();
+        self.policy.set_admins(&set);
+        self.revoke(0);
+        self.next(new)
+    }
+
+    /// `count` revocations by `by` of machines nobody knows.
+    fn flood(&mut self, by: usize, from: usize, count: usize) {
+        for n in from..from + count {
+            self.sign_removal(by, Some(format!("m-{n:016}")), None, "x");
+        }
+    }
+
     /// `change` made from the policy as it is, which stays as it was.
     fn aside<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
         let policy = self.policy.clone();
@@ -836,6 +859,58 @@ const STORIES: &[(&str, Story)] = &[
             (founding, true),
         ]
     }),
+    ("an older policy's removal by certificate", |m| {
+        let lost = Revoked::new(None, Some("04".into()), 7, "lost");
+        m.policy.revoked.push(lost);
+        let first = m.next(0);
+        m.add(0, 1);
+        let added = m.next(0);
+        let signed = m.next(1);
+        vec![(first, true), (added, true), (signed, true)]
+    }),
+    ("the recovery key removes the founding admin", |m| {
+        m.add(0, 1);
+        let first = m.next(0);
+        let own = m.aside(|m| {
+            m.policy.version += 40;
+            m.next(0)
+        });
+        let replaced = m.replace_founder(2);
+        vec![(first, true), (replaced, true), (own, false)]
+    }),
+    ("more removals than one admin may list", |m| {
+        m.add(0, 1);
+        let first = m.next(0);
+        let full = m.aside(|m| {
+            m.flood(1, 0, 128);
+            m.next(1)
+        });
+        let over = m.aside(|m| {
+            m.policy.version += 1;
+            m.flood(1, 0, 129);
+            m.next(1)
+        });
+        vec![(first, true), (full, true), (over, false)]
+    }),
+    ("more removals beside than there is room for", |m| {
+        for n in 1..5 {
+            m.add(0, n);
+        }
+        let mut first = m.next(0);
+        for n in 1..5 {
+            first.beside.revoked.extend(m.aside(|m| {
+                m.flood(n, n * 1000, 140);
+                m.policy.revoked.clone()
+            }));
+        }
+        first.beside.revoked.extend(m.aside(|m| {
+            m.flood(0, 9000, 3);
+            m.policy.revoked.clone()
+        }));
+        first.beside.revoked.truncate(700);
+        let next = m.next(0);
+        vec![(first, true), (next, true)]
+    }),
     ("no added admin: a policy that drops a removal", |m| {
         let first = m.next(0);
         let without = m.aside(|m| {
@@ -856,13 +931,15 @@ const STORIES: &[(&str, Story)] = &[
 ];
 
 /// What a machine holds, admins and removed, as `store.rs` reads it.
-fn in_force_of(mesh: &Mesh, held: &Envelope) -> (BTreeSet<String>, BTreeSet<String>) {
+fn in_force_of(mesh: &Mesh, held: &Envelope) -> [BTreeSet<String>; 3] {
     let mut policy = held
         .verify(mesh.root.cert_der(), mesh.root.mesh_id())
         .unwrap();
-    mesh.founders.in_force(&mut policy, &held.beside);
+    let founders = Founders::of(&held.admins).unwrap();
+    founders.in_force(&mut policy, &held.beside);
     let gone = policy.revoked.iter().filter_map(|r| r.id.clone());
-    (admins_of(&policy), gone.collect())
+    let serials = policy.revoked.iter().filter_map(|r| r.cert_serial.clone());
+    [admins_of(&policy), gone.collect(), serials.collect()]
 }
 
 /// Each step of a story, checked: the envelope, whether it was taken, and
@@ -873,10 +950,14 @@ fn told(what: &str, mesh: &Mesh, steps: Vec<(Envelope, bool)>) -> Vec<Value> {
     let (mut held, _) = steps.next().unwrap();
     let mut told = Vec::new();
     let mut tell = |envelope: &Envelope, taken: bool, held: &Envelope| {
-        let (admins, removed) = in_force_of(mesh, held);
-        assert!(admins.contains(&mesh.id(0)) && !removed.contains(&mesh.id(0)));
+        let [admins, removed, certificates] = in_force_of(mesh, held);
+        let founders = held.admins.unverified().unwrap().admins;
+        for founder in founders {
+            assert!(admins.contains(&founder.id) && !removed.contains(&founder.id));
+        }
         told.push(json!({
             "envelope": envelope, "taken": taken, "admins": admins, "removed": removed,
+            "removed_certificates": certificates,
         }));
     };
     let first = held.clone();

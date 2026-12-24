@@ -46,18 +46,29 @@ use crate::identity::MachineIdentity;
 /// at it: nothing that ends a role or removes a machine ever is.
 pub const MAX_ADMINS_ADDED: usize = 64;
 
-/// The most entries of each kind kept beside a policy, founding admins'
-/// first, and the most revocations of one added admin among them.
-const MAX_BESIDE: usize = 1024;
-const MAX_BESIDE_EACH: usize = 128;
+/// The most entries of each kind kept beside a policy.
+const MAX_BESIDE: usize = 512;
 
-/// The longest reason a signed revocation gives, in bytes.
+/// The most revocations of one added admin in a policy, and as many beside
+/// it: what one makes takes none of another's room.
+const MAX_EACH: usize = 128;
+
+/// How many revocations a signer may have made when it still gives its word
+/// for another's: a founding admin, and an added one. The rest of its room is
+/// for its own ([`Founders::settle`]).
+const FOUNDING_VOUCHES: usize = 256;
+const ADDED_VOUCHES: usize = MAX_EACH / 2;
+
+/// The longest reason and ID in a signed revocation, in bytes, the reason as
+/// JSON.
 const MAX_REASON: usize = 256;
+const MAX_ID: usize = 64;
 
 /// The most bytes a policy with added admins may have, by an added admin and
-/// by a founding one, which always has room for what it has to end.
-const MAX_ADDED_POLICY: usize = 512 * 1024;
-const MAX_FOUNDING_POLICY: usize = 832 * 1024;
+/// by a founding one, which always has room for what it has to end. With what
+/// is kept beside it an envelope stays below the 1 MiB of one message.
+const MAX_ADDED_POLICY: usize = 256 * 1024;
+const MAX_FOUNDING_POLICY: usize = 512 * 1024;
 
 /// How high a founding admin may set the version past a machine that is
 /// further behind than [`MAX_VERSION_STEP`], in a mesh with added admins: an
@@ -374,7 +385,9 @@ impl Founders {
             (None, Some(_)) => entry.via.is_none(),
             _ => false,
         };
-        if !named || entry.reason.len() > MAX_REASON {
+        let id = entry.id.as_ref().or(entry.cert_serial.as_ref());
+        if !named || id.is_some_and(|id| id.len() > MAX_ID) || json_len(&entry.reason) > MAX_REASON
+        {
             return None;
         }
         let maker = Maker {
@@ -603,6 +616,7 @@ impl Founders {
             .filter(|(hash, w)| !gone.contains(&w.addition.admin.id) && !said(hash, w))
             .collect();
         withdrawn.sort_by_key(|(hash, w)| (w.via.clone(), hash.clone(), w.by.clone()));
+        let mut withdrawn = by_turns(withdrawn, |(_, w)| w.via.clone());
         withdrawn.truncate(MAX_BESIDE);
         let mut revoked: Vec<&Revoked> = taken
             .revoked
@@ -626,9 +640,10 @@ impl Founders {
             entry.via.as_ref().is_none_or(|via| {
                 let count = each.entry(via).or_default();
                 *count += 1;
-                *count <= MAX_BESIDE_EACH
+                *count <= MAX_EACH
             })
         });
+        let mut revoked = by_turns(revoked, |r| r.via.clone());
         revoked.truncate(MAX_BESIDE);
         // The additions that count, and those the removals here are made by.
         let ended = taken.ended();
@@ -681,11 +696,17 @@ impl Founders {
     /// vouched for by an admin whose word holds: `key`'s own for one whose
     /// maker's doesn't, and for every added admin's when `key` is a founding
     /// one's.
+    ///
+    /// `key` vouches for others' revocations, each maker's in turn, only
+    /// until it has made [`FOUNDING_VOUCHES`] or [`ADDED_VOUCHES`], so nobody
+    /// can take the room it needs for its own. The rest are what to hold
+    /// beside the policy instead ([`Self::left_out`]): they stay in force for
+    /// as long as their maker's word does.
     pub(super) fn settle(
         &self,
         policy: &mut Policy,
         key: &dyn MachineIdentity,
-    ) -> Result<(), MeshError> {
+    ) -> Result<Entries, MeshError> {
         let entries = Entries::of(policy);
         let pool = self.pool(entries.additions());
         let ended = self.ended(&entries);
@@ -712,6 +733,7 @@ impl Founders {
             })
         };
         let mut settled = Removals::default();
+        let mut others = Vec::new();
         for mut entry in std::mem::take(&mut policy.admins_withdrawn) {
             let hash = self.hash_of(&entry.addition)?;
             if !pool.0.contains_key(&hash) || gone.contains(&entry.addition.admin.id) {
@@ -741,75 +763,136 @@ impl Founders {
             if self.names_a_founder(&entry) || (entry.id.is_none() && entry.cert_serial.is_none()) {
                 continue;
             }
-            if !named {
-                entry = entry.unsigned();
-            } else if !holds(self.revoked_by(&pool, &entry)) {
+            if !holds(self.revoked_by(&pool, &entry)) {
+                if entry.via.is_some() {
+                    others.push(entry);
+                    continue;
+                }
                 if entry.id.is_none() && me.via.is_some() {
                     continue;
                 }
-                entry
-                    .reason
-                    .truncate(entry.reason.floor_char_boundary(MAX_REASON));
-                entry.sig = Some(sign(key, &self.revocation_body(&entry, &me))?);
-                entry.by = Some(me.id.clone());
-                entry.via = me.via.clone();
+                if named {
+                    self.vouch(&mut entry, &me, key)?;
+                }
             }
             settled.revoke(entry);
         }
+        let most = match me.via {
+            None => FOUNDING_VOUCHES,
+            Some(_) => ADDED_VOUCHES,
+        };
+        let is_mine = |r: &Revoked| !named || (r.by.as_ref() == Some(&me.id) && r.via == me.via);
+        let mut made = settled.revoked.iter().filter(|r| is_mine(r)).count();
+        let mut left = Vec::new();
+        // One that ended an admin's role always stays, so the role does not
+        // come back: there are no more than additions.
+        let ends_a_role = |r: &Revoked| {
+            let mut admins = pool.0.values().map(|addition| &addition.admin.id);
+            admins.any(|id| r.id.as_ref() == Some(id))
+        };
+        for mut entry in by_turns(others, |r| r.via.clone()) {
+            let known = |r: &Revoked| (r.via.is_none() || is_mine(r)) && r.id == entry.id;
+            if settled.revoked.iter().any(known) {
+                continue;
+            }
+            if made >= most && !ends_a_role(&entry) {
+                left.push(entry);
+                continue;
+            }
+            if named {
+                self.vouch(&mut entry, &me, key)?;
+            }
+            settled.revoke(entry);
+            made += 1;
+        }
         policy.revoked = settled.revoked;
+        if !named {
+            // The signature on the policy is enough.
+            for entry in &mut policy.revoked {
+                *entry = entry.unsigned();
+            }
+        }
+        Ok(Entries {
+            // Their makers' roles, which this policy may end.
+            admins_added: entries.admins_added,
+            revoked: left,
+            ..Entries::default()
+        })
+    }
+
+    /// `entry` on the word of `me`, whose key is `key`.
+    fn vouch(
+        &self,
+        entry: &mut Revoked,
+        me: &Maker,
+        key: &dyn MachineIdentity,
+    ) -> Result<(), MeshError> {
+        while json_len(&entry.reason) > MAX_REASON {
+            entry.reason.pop();
+        }
+        entry.sig = Some(sign(key, &self.revocation_body(entry, me))?);
+        entry.by = Some(me.id.clone());
+        entry.via = me.via.clone();
         Ok(())
     }
 
-    /// The largest policy `signer` may ask others to hold, in a mesh with
-    /// added admins.
-    fn largest(&self, signer: &str) -> usize {
-        if self.contains(signer) {
+    /// What to hold beside `policy`, just settled: of what it `left` out, all
+    /// whose maker's word still holds.
+    pub(super) fn left_out(&self, policy: &Policy, left: Entries) -> Entries {
+        if left.revoked.is_empty() {
+            return Entries::default();
+        }
+        let (pool, taken) = self.merge(&held(policy, &left), &Entries::default());
+        self.beyond(&pool, &taken, policy)
+    }
+
+    /// What to hold beside `policy`, which stays as it is with `beside`, to
+    /// have the removals in `next` in force too: `next` is settled, and too
+    /// large to sign. None when one `signer` made isn't in force even so.
+    pub(super) fn hold(
+        &self,
+        policy: &Policy,
+        beside: &Entries,
+        next: &Policy,
+        signer: &str,
+    ) -> Option<Entries> {
+        let (pool, taken) = self.merge(&held(policy, beside), &Entries::of(next));
+        let beside = self.beyond(&pool, &taken, policy);
+        let now = held(policy, &beside);
+        let made = |by: &str| by == signer;
+        let all = next.revoked.iter().all(|entry| {
+            !entry.by.as_deref().is_some_and(made) || lists_revocation(&now.revoked, entry)
+        }) && next.admins_withdrawn.iter().all(|entry| {
+            let ended = |known: &Withdrawal| known.addition == entry.addition;
+            !made(&entry.by) || now.admins_withdrawn.iter().any(ended)
+        });
+        all.then_some(beside)
+    }
+
+    /// Whether `signer` may ask others to hold a policy of these bytes, in a
+    /// mesh with added admins.
+    pub(super) fn fits(&self, policy: &Policy, raw: &Value, signer: &str) -> Result<(), MeshError> {
+        if !policy.names_added_admins() {
+            return Ok(());
+        }
+        let most = if self.contains(signer) {
             MAX_FOUNDING_POLICY
         } else {
             MAX_ADDED_POLICY
-        }
-    }
-
-    /// Take from `policy`, settled for `signer`, the oldest removals until it
-    /// is no larger than it may be, and say what to hold beside it instead:
-    /// each stays in force on its own word, and no number of them keeps an
-    /// admin from making the next.
-    pub(super) fn leave_out(
-        &self,
-        policy: &mut Policy,
-        signer: &str,
-    ) -> Result<Entries, MeshError> {
-        let size = |value: Result<String, serde_json::Error>| {
-            let value = value.map_err(|error| MeshError::Policy(error.to_string()));
-            value.map(|text| text.len())
         };
-        let mut over = size(serde_json::to_string(policy))?.saturating_sub(self.largest(signer));
-        if over == 0 || !policy.names_added_admins() {
-            return Ok(Entries::default());
-        }
-        let mut count = 0;
-        // The last is the one being made.
-        for entry in policy.revoked.iter().rev().skip(1).rev() {
-            if over == 0 {
-                break;
-            }
-            over = over.saturating_sub(size(serde_json::to_string(entry))? + 1);
-            count += 1;
-        }
-        let mut all = Entries::of(policy);
-        all.revoked = policy.revoked.drain(..count).collect();
-        let (pool, taken) = self.merge(&all, &Entries::default());
-        Ok(self.beyond(&pool, &taken, policy))
-    }
-
-    /// Whether a policy of these bytes is one `signer` may ask others to
-    /// hold, in a mesh with added admins.
-    pub(super) fn fits(&self, policy: &Policy, raw: &Value, signer: &str) -> Result<(), MeshError> {
-        let most = self.largest(signer);
-        if policy.names_added_admins() && raw.to_string().len() > most {
-            return Err(MeshError::Policy(format!(
+        if raw.to_string().len() > most {
+            return Err(MeshError::TooLarge(format!(
                 "the policy is larger than {} KiB: a founding admin has to sign the next one",
                 most / 1024
+            )));
+        }
+        let mut each: BTreeMap<&String, usize> = BTreeMap::new();
+        for via in policy.revoked.iter().filter_map(|r| r.via.as_ref()) {
+            *each.entry(via).or_default() += 1;
+        }
+        if each.values().any(|count| *count > MAX_EACH) {
+            return Err(MeshError::TooLarge(format!(
+                "one admin removed more than {MAX_EACH} machines: a founding admin has to sign the next policy"
             )));
         }
         Ok(())
@@ -1060,6 +1143,30 @@ fn name_via(body: &mut Value, via: Option<&String>) {
     if let Some(via) = via {
         body["via"] = json!(via);
     }
+}
+
+/// The bytes of `text` as JSON, without its quotes.
+fn json_len(text: &str) -> usize {
+    Value::from(text).to_string().len() - 2
+}
+
+/// `entries`, each maker's first, then each one's second, and so on: a limit
+/// on the whole leaves every maker its share. A founding admin's come first.
+fn by_turns<T>(entries: Vec<T>, via: impl Fn(&T) -> Option<String>) -> Vec<T> {
+    let mut each: BTreeMap<String, usize> = BTreeMap::new();
+    let mut turns: Vec<(usize, T)> = entries
+        .into_iter()
+        .map(|entry| {
+            let turn = via(&entry).map_or(0, |via| {
+                let turn = each.entry(via).or_default();
+                *turn += 1;
+                *turn
+            });
+            (turn, entry)
+        })
+        .collect();
+    turns.sort_by_key(|(turn, _)| *turn);
+    turns.into_iter().map(|(_, entry)| entry).collect()
 }
 
 fn sha256(value: &Value) -> Result<String, MeshError> {

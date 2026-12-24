@@ -1444,3 +1444,29 @@ async fn given_a_changed_roster_entry_should_still_let_a_founding_admin_in() {
     let policy = m.store.policy().unwrap().unwrap();
     assert!(super::revoked_members(&[revoked], &[&policy]).is_empty());
 }
+
+/// Only the recovery key shuts a founding admin out, and it does, though its
+/// certificate is still valid.
+#[tokio::test]
+async fn given_the_recovery_key_should_refuse_a_founding_admins_valid_certificate() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let m = MeshComputer::join(&a, "m");
+    let at = crate::mesh::unix_now();
+    let paper = a.paper.clone().unwrap();
+    let recovered = b.store.recover(&paper, at).unwrap();
+    m.engine.apply_mesh_policy(&recovered).await.unwrap();
+    let cert = a.store.own_member(at).unwrap().unwrap();
+    assert!(m.engine.admit_peer(&cert).is_ok());
+
+    let (removed, _) = b
+        .store
+        .revoke(&a.member_id, "lost", Some(&paper), at)
+        .unwrap();
+    m.engine.apply_mesh_policy(&removed).await.unwrap();
+    let trust = m.engine.mesh_identity().unwrap().trust;
+    let own = a.engine.mesh_identity().unwrap();
+    assert!(trust.verify(&own.me.cert_der, at).is_ok(), "still valid");
+    assert!(m.engine.admit_peer(&cert).is_err());
+}
