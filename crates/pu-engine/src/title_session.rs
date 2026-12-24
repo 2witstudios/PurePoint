@@ -635,8 +635,6 @@ done
         assert!(!log.contains(r#""optionId":"yes""#), "{log}");
     }
 
-    /// Nobody waits for it, so an agent slower than a closing chat allows
-    /// still gets to forget the session.
     /// It asks again each time it is told no, and never ends its turn.
     #[tokio::test]
     async fn given_a_turn_that_never_ends_should_allow_nothing_and_still_forget_the_session() {
@@ -667,6 +665,8 @@ done
         assert!(log.contains("session/delete"), "{log}");
     }
 
+    /// Nobody waits for it, so an agent slower than a closing chat allows
+    /// still gets to forget the session.
     #[tokio::test]
     async fn given_an_agent_slow_to_forget_should_wait_for_it() {
         let dir = tempfile::tempdir().unwrap();
