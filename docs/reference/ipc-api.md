@@ -55,6 +55,7 @@ An `error` may come in place of the closing reply; the batches before it are the
 | `FRAME_TOO_LARGE` | Request line over 1 MB; the connection is closed right after |
 | `REPLY_TOO_LARGE` | Over the mesh: the reply is more than the machine's memory budget lets one member have at once ([MACH-013](../product/machines.md#session-multiplexing-mach-013)); the message says what was too large and what to ask for instead |
 | `REPLY_DROPPED` | Over the mesh: the request **was carried out**; only its long reply is missing, because this device hasn't read what it asked for before and there was no memory left, or because it is too long. An error is never dropped: its message is cut. Never send the request again by itself: look at what it did |
+| `ANSWER_LOST` | Over the mesh: the connection to the other machine was lost after the request went out and before its answer came. It **may have been carried out**: look before sending it again |
 | `OPENING_ENDED` | Over the mesh: a terminal or chat this device was opening lost its memory to another it opened, because the device had not read it for 2 s (or nothing of it had moved for 15 s) while its other unread replies used up its budget ([MACH-013](../product/machines.md)). The channel closes after it. Open it again. |
 | `AGENT_NOT_FOUND` | Agent ID does not exist |
 | `WORKTREE_NOT_FOUND` | Worktree ID does not exist |

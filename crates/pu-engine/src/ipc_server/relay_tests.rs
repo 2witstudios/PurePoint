@@ -469,6 +469,70 @@ async fn given_a_session_closing_just_after_a_stream_ends_should_still_relay_its
     assert_eq!(code(&last), Some("REVOKED"), "{last:?}");
 }
 
+/// MESH-ISSUE.98: the connection to the member is lost with a request on its
+/// way (a network that drops, a machine that goes away): no code says why the
+/// session ended, and the client still gets an answer that names the member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_connection_lost_before_the_answer_should_say_so() {
+    let a = MeshComputer::create_read_only();
+    let b = MeshComputer::join(&a, "b");
+    let listener = Listener::start(
+        a.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    // What B dials: it passes everything on. Told to cut, it still passes the
+    // next bytes B sends, which open a channel, and cuts at the ones after:
+    // the request.
+    let between = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    b.store
+        .add_peer(&a.member_id, &between.local_addr().unwrap().to_string())
+        .unwrap();
+    let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cuts = cut.clone();
+    tokio::spawn(async move {
+        let (from_b, _) = between.accept().await.unwrap();
+        let to_a = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (mut b_read, mut b_write) = from_b.into_split();
+        let (mut a_read, mut a_write) = to_a.into_split();
+        let back =
+            tokio::spawn(async move { tokio::io::copy(&mut a_read, &mut b_write).await.ok() });
+        let mut bytes = [0; 4096];
+        let mut left = 1;
+        while let Ok(n @ 1..) = b_read.read(&mut bytes).await {
+            if cuts.load(std::sync::atomic::Ordering::SeqCst) {
+                if left == 0 {
+                    break;
+                }
+                left -= 1;
+            }
+            a_write.write_all(&bytes[..n]).await.unwrap();
+        }
+        back.abort();
+    });
+    let answered = call(&b.engine, &a.member_id, Request::Health).await;
+    assert!(
+        matches!(answered, Response::HealthReport { .. }),
+        "{answered:?}"
+    );
+
+    cut.store(true, std::sync::atomic::Ordering::SeqCst);
+    let lost = call(&b.engine, &a.member_id, Request::Health).await;
+
+    // Not PEER_UNREACHABLE, which says that nothing ran there.
+    let Response::Error { code, message, .. } = lost else {
+        panic!("{lost:?}")
+    };
+    assert_eq!(code, crate::engine_state::codes::ANSWER_LOST);
+    assert!(message.contains(&a.member_id), "{message}");
+}
+
 /// C43 (Rev 2.8 rulings 7 and 8): what this side adds to a refusal.
 mod detail {
     use pu_core::protocol::{ErrorDetail, Response};

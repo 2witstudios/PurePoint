@@ -18,7 +18,8 @@
 //!   router P3's `machine:` addressing reuses) and the member's, unchanged.
 //! - A session that closes under an open call ends it with one last error
 //!   line naming the session's code (`REVOKED`, `CERT_EXPIRED`, …), on a
-//!   line of its own (review #8).
+//!   line of its own (review #8). One that is lost without a code before
+//!   the whole answer came ends it with `ANSWER_LOST` (MESH-ISSUE.98).
 //!
 //! C43 (Rev 2.8 rulings 7 and 8): a refusal names what was refused. This
 //! side fills `Error.detail` on its own refusals and on every error line a
@@ -144,9 +145,9 @@ pub(super) async fn relay(
         let buffered = reader.buffer().len();
         reader.consume(buffered);
     }
-    if remote_write.write_all(&line).await.is_err() {
-        return false;
-    }
+    // A write fails when the session is gone, and so does the read below,
+    // which says so.
+    let _ = remote_write.write_all(&line).await;
     // A socket's endpoint is named by member ID already.
     let health_of =
         (carry == Carry::Socket && matches!(request, Request::Health)).then_some(member);
@@ -200,15 +201,24 @@ pub(super) async fn relay(
         } else {
             std::time::Duration::ZERO
         };
-        if let Some(code) = route.session.ended_within(wait).await {
+        let ended = match route.session.ended_within(wait).await {
+            Some(code) => Some(whose(Response::error(
+                code.clone(),
+                format!("the session to {member} closed: {code}"),
+            ))),
+            None if !lines => Some(Response::error(
+                crate::engine_state::codes::ANSWER_LOST,
+                format!(
+                    "the connection to {member} was lost before its answer came; it may have done what was asked"
+                ),
+            )),
+            None => None,
+        };
+        if let Some(ended) = ended {
             if last != b'\n' {
                 let _ = writer.write_all(b"\n").await;
             }
-            let ended = Response::error(
-                code.clone(),
-                format!("the session to {member} closed: {code}"),
-            );
-            let _ = write_response(writer, &detail().fill(whose(ended))).await;
+            let _ = write_response(writer, &detail().fill(ended)).await;
             answered = false;
         }
         let _ = writer.flush().await;

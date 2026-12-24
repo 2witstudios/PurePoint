@@ -601,7 +601,7 @@ async fn local_commit(root: &str, rev: &str) -> Result<String, CliError> {
 }
 
 /// Codes after which a mesh call may or may not have reached its target.
-pub(super) const IN_DOUBT: &[&str] = &["PEER_UNREACHABLE", "PEER_BUSY"];
+pub(super) const IN_DOUBT: &[&str] = &["PEER_UNREACHABLE", "PEER_BUSY", "ANSWER_LOST"];
 /// How long a repeat waits for a launch the target is still carrying out.
 const SETTLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
