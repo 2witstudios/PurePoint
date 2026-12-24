@@ -20,20 +20,46 @@ pub(super) struct Observer {
     pending_boundary: Option<tokio::task::JoinHandle<Option<super::NativeFileBoundary>>>,
 }
 
-/// The registry row must not be writable by another user. Unix: no group or
-/// other write bit. Windows: owned by the user with a private DACL, which the
-/// profile's default ACL (user, SYSTEM, Administrators) satisfies.
-fn not_writable_by_others(file: &std::fs::File, label: &Path) -> bool {
+/// Opens a registry row that only this user can have written: their own regular
+/// file, never a link. Unix: no write bit for others, and none for the group
+/// unless the folder is the user's own and lets nobody else in, because under
+/// umask 0002 Claude leaves its files group-writable in a private folder. The
+/// file is opened through the folder that was checked, so neither can be
+/// swapped in between. Windows: owned by the user with a private DACL, which
+/// the profile's default ACL (user, SYSTEM, Administrators) satisfies.
+fn open_row(sessions: &Path, name: &str) -> Option<std::fs::File> {
+    use pu_core::private_fs::{check_private_file, owned_by_current_user};
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let _ = label;
-        file.metadata().is_ok_and(|meta| meta.mode() & 0o022 == 0)
-    }
+    let (folder, file) = {
+        use nix::fcntl::{OFlag, openat};
+        use std::os::unix::fs::OpenOptionsExt;
+        let folder = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(sessions)
+            .ok()?;
+        let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+        let file = openat(&folder, name, flags, nix::sys::stat::Mode::empty()).ok()?;
+        (folder, std::fs::File::from(file))
+    };
     #[cfg(windows)]
-    {
-        pu_core::private_fs::check_private_file(file, label).is_ok()
+    let file = pu_core::private_fs::open_no_follow(&sessions.join(name)).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || !owned_by_current_user(&file).ok()? {
+        return None;
     }
+    #[cfg(unix)]
+    let private = {
+        use std::os::unix::fs::MetadataExt;
+        match meta.mode() & 0o022 {
+            0 => true,
+            0o020 => check_private_file(&folder, sessions).is_ok(),
+            _ => false,
+        }
+    };
+    #[cfg(windows)]
+    let private = check_private_file(&file, &sessions.join(name)).is_ok();
+    private.then_some(file)
 }
 
 pub(super) async fn prepare_launch(
@@ -202,15 +228,10 @@ impl Observer {
         // observer, and no cross-profile shared cache that can mix identities.
         let root =
             crate::read_source::native_root(pu_core::read::Runtime::Claude, &self.env).ok()?;
-        let path = root.join("sessions").join(format!("{pid}.json"));
+        let sessions = root.join("sessions");
         let file = tokio::task::spawn_blocking(move || {
-            let file = pu_core::private_fs::open_no_follow(&path).ok()?;
-            let meta = file.metadata().ok()?;
-            (meta.is_file()
-                && pu_core::private_fs::owned_by_current_user(&file).ok()?
-                && not_writable_by_others(&file, &path)
-                && meta.len() <= 16 * 1024)
-                .then_some(file)
+            let file = open_row(&sessions, &format!("{pid}.json"))?;
+            (file.metadata().ok()?.len() <= 16 * 1024).then_some(file)
         })
         .await
         .ok()??;
@@ -1347,10 +1368,10 @@ mod tests {
     #[tokio::test]
     async fn native_registry_reads_only_owned_pid_without_launching_list_processes() {
         let root = tempfile::tempdir().unwrap();
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir(&sessions).unwrap();
+        let sessions = sessions_dir(root.path(), 0o755);
         let row = json!({"pid":123,"cwd":"/owned","sessionId":"native","kind":"interactive","startedAt":1,"status":"busy","version":"2.1.300","peerProtocol":1,"entrypoint":"cli","pidDomain":native_pid_domain().await.unwrap()});
         std::fs::write(sessions.join("123.json"), serde_json::to_vec(&row).unwrap()).unwrap();
+        set_mode(&sessions.join("123.json"), 0o644);
         let mut child = row.clone();
         child["sessionId"] = json!("child");
         child["kind"] = json!("background");
@@ -1416,26 +1437,118 @@ mod tests {
         .unwrap();
         assert!(observer.row("/owned", 123, "native").await.is_none());
         std::fs::write(sessions.join("123.json"), serde_json::to_vec(&row).unwrap()).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            sessions.join("123.json"),
-            std::fs::Permissions::from_mode(0o666),
-        )
-        .unwrap();
-        assert!(observer.row("/owned", 123, "native").await.is_none());
-        std::fs::set_permissions(
-            sessions.join("123.json"),
-            std::fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
         std::fs::remove_file(sessions.join("123.json")).unwrap();
         std::fs::write(
             sessions.join("child.json"),
             serde_json::to_vec(&row).unwrap(),
         )
         .unwrap();
+        set_mode(&sessions.join("child.json"), 0o644);
         std::os::unix::fs::symlink(sessions.join("child.json"), sessions.join("123.json")).unwrap();
         assert!(observer.row("/owned", 123, "native").await.is_none());
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// `root/sessions` with exactly `mode`, whatever the umask is.
+    #[cfg(unix)]
+    fn sessions_dir(root: &Path, mode: u32) -> std::path::PathBuf {
+        let sessions = root.join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        set_mode(&sessions, mode);
+        sessions
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_registry_row_should_open_it_only_when_nobody_else_could_have_written_it() {
+        for (dir, file, opens) in [
+            (0o755, 0o644, true),
+            (0o755, 0o600, true),
+            // Umask 0002: Claude's own folder is private, its file is not.
+            (0o700, 0o664, true),
+            (0o700, 0o660, true),
+            (0o710, 0o664, false),
+            (0o701, 0o664, false),
+            (0o750, 0o664, false),
+            (0o775, 0o664, false),
+            (0o700, 0o666, false),
+            (0o700, 0o646, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let sessions = sessions_dir(root.path(), dir);
+            std::fs::write(sessions.join("123.json"), "{}").unwrap();
+            set_mode(&sessions.join("123.json"), file);
+            assert_eq!(
+                open_row(&sessions, "123.json").is_some(),
+                opens,
+                "a {file:o} file in a {dir:o} folder"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_link_or_a_folder_for_a_registry_row_should_refuse_it() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = sessions_dir(root.path(), 0o700);
+        std::fs::write(sessions.join("real.json"), "{}").unwrap();
+        set_mode(&sessions.join("real.json"), 0o664);
+        std::os::unix::fs::symlink("real.json", sessions.join("123.json")).unwrap();
+        assert!(open_row(&sessions, "123.json").is_none());
+        std::fs::create_dir(sessions.join("124.json")).unwrap();
+        assert!(open_row(&sessions, "124.json").is_none());
+        assert!(open_row(&sessions, "missing.json").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_registry_row_of_another_owner_should_refuse_it() {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(open_row(Path::new("/etc"), "passwd").is_none());
+        }
+    }
+
+    /// What the apps are told about a terminal Claude agent started under umask 0002.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_group_writable_row_in_claudes_private_folder_should_report_its_status() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = sessions_dir(root.path(), 0o700);
+        let cwd = root.path().to_str().unwrap();
+        let session = "1d50614c-234e-48b8-926c-d92a79628ca7";
+        let env = vec![
+            ("HOME".into(), cwd.to_owned()),
+            ("CLAUDE_CONFIG_DIR".into(), cwd.to_owned()),
+        ];
+        let prepared = prepare(cwd, "agent", None, session, &env).unwrap();
+        let row = json!({"pid":123,"cwd":cwd,"sessionId":session,"kind":"interactive","startedAt":now_ms(),"status":"idle","version":"2.1.335","peerProtocol":1,"entrypoint":"cli","pidDomain":native_pid_domain().await.unwrap()});
+        std::fs::write(sessions.join("123.json"), serde_json::to_vec(&row).unwrap()).unwrap();
+        set_mode(&sessions.join("123.json"), 0o664);
+        let states = Arc::new(Mutex::new(HashMap::new()));
+        let (_exit, exit) = tokio::sync::watch::channel(None);
+        prepared.activate(&states, cwd, cwd, 123, exit, Arc::default());
+        let reported = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let snapshot = states
+                    .lock()
+                    .unwrap()
+                    .get("agent")
+                    .and_then(|s| s.snapshot());
+                if let Some(snapshot) = snapshot {
+                    break snapshot;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("no status: the apps show this agent as unknown");
+        assert_eq!(reported.activity, SignalActivity::Idle);
     }
 
     #[tokio::test]
@@ -1457,6 +1570,8 @@ mod tests {
         std::fs::create_dir(path.parent().unwrap()).unwrap();
         let mut row = json!({"pid":123,"cwd":"/owned","sessionId":"native","kind":"interactive","startedAt":1,"status":"busy","version":"2.1.300","peerProtocol":1,"entrypoint":"cli","pidDomain":native_pid_domain().await.unwrap()});
         std::fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
+        #[cfg(unix)]
+        set_mode(&path, 0o644);
         assert!(observer.row("/owned", 123, "native").await.is_none());
         row["startedAt"] = json!(now_ms());
         std::fs::write(path, serde_json::to_vec(&row).unwrap()).unwrap();
