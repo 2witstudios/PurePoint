@@ -345,6 +345,10 @@ impl Engine {
             if !agent_entry.triggers.is_empty()
                 && let Ok(chat) = Box::pin(self.chat(agent_id)).await
             {
+                // They wait for the person's messages, so those go now too.
+                if let Ok(_activity) = self.lock_chat(&chat).await {
+                    Box::pin(chat.resume_queue()).await;
+                }
                 self.watch_chat_triggers(&chat);
             }
             return Response::ResumeResult {

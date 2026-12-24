@@ -310,12 +310,19 @@ impl Engine {
         change: impl FnOnce(&mut AgentEntry) -> Result<(), Refused> + Send + 'static,
     ) -> Result<Response, Refused> {
         self.chat_entry(project_root, agent_id).await?;
-        self.change_triggers(project_root, agent_id, change)
-            .await
-            .map_err(|error| Self::error_response(&error))?
-            .ok_or_else(|| Self::agent_not_found(agent_id))??;
-        if let Some(chat) = self.live_chat(agent_id) {
-            self.watch_chat_triggers(&chat);
+        let chat = self.live_chat(agent_id);
+        {
+            let _sending = match &chat {
+                Some(chat) => Some(chat.trigger_send.lock().await),
+                None => None,
+            };
+            self.change_triggers(project_root, agent_id, change)
+                .await
+                .map_err(|error| Self::error_response(&error))?
+                .ok_or_else(|| Self::agent_not_found(agent_id))??;
+        }
+        if let Some(chat) = &chat {
+            self.watch_chat_triggers(chat);
         }
         Ok(listed(&self.chat_entry(project_root, agent_id).await?))
     }

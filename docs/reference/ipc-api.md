@@ -766,7 +766,7 @@ Requests about one chat's triggers. Each also takes `project_root` and `agent_id
 
 A **draft** is a `spec` whose messages are `{text, prompt?}`, or `{prompt, variables?}` for the daemon to copy from a saved prompt.
 
-Errors: `INVALID_TRIGGER` (settings that don't go together), `EVENT_UNAVAILABLE` (an event that doesn't happen yet), `NOT_FOUND`, `INVALID_STATE` (a report with no loop running, or `done` for an `until_passes` loop).
+Errors: `INVALID_TRIGGER` (settings that don't go together, or a message that starts with `/new`, `/clear` or `/resume`), `EVENT_UNAVAILABLE` (an event that doesn't happen yet), `NOT_FOUND`, `INVALID_STATE` (a report with no loop running, or `done` for an `until_passes` loop).
 
 `status` reports each chat's `triggers`, and a worktree's agents their `triggerSummary`: `{on, paused, revision, offer_pr_events}`. Fetch the list when `revision` changes.
 

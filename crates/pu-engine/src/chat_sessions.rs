@@ -935,7 +935,15 @@ impl ChatSession {
             }
         }
         selected.advance_revision();
+        let turn = selected
+            .snapshot()
+            .turn
+            .as_ref()
+            .map(|turn| turn.id.clone());
         let previous = std::mem::replace(&mut inner.conversation, selected);
+        let previous_turn = inner
+            .host_state
+            .insert(SESSION_TURN.into(), serde_json::json!(turn));
         let mode = wanted.or_else(|| {
             let session = &inner.conversation.snapshot().session;
             session.current_mode.clone()
@@ -943,6 +951,10 @@ impl ChatSession {
         let previous_selection = std::mem::replace(&mut inner.explicit_selection, true);
         if let Err(error) = self.persist_delivery(inner).await {
             inner.conversation = previous;
+            match previous_turn {
+                Some(turn) => inner.host_state.insert(SESSION_TURN.into(), turn),
+                None => inner.host_state.remove(SESSION_TURN),
+            };
             inner.explicit_selection = previous_selection;
             return Err(error);
         }
@@ -977,6 +989,9 @@ impl ChatSession {
             *summary = Summary::of(selected);
         }
         (self.on_change)();
+        if let Some(changes) = self.trigger_changes.get() {
+            let _ = changes.try_send(());
+        }
         Ok(())
     }
 }
@@ -1153,7 +1168,7 @@ fn claude_history(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// LIVE through the daemon (`claude-live-verify.md`): `list_sessions`,
@@ -1322,7 +1337,8 @@ mod tests {
     }
     use serde_json::json;
 
-    const CODEX: &str = r#"
+    /// A stand-in Codex that keeps its sessions by number.
+    pub(crate) const CODEX: &str = r#"
 count_file="$PWD/count"
 count=0
 if [ -f "$count_file" ]; then read -r count < "$count_file"; fi
