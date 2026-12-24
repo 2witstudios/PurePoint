@@ -653,7 +653,8 @@ async fn given_a_title_session_that_fails_or_answers_should_leave_no_trace_on_th
             "<message>",
             "Authentication",
             "usage limit",
-            "777",
+            // The number itself: a random ID may hold these digits.
+            ":777",
             "sign in",
         ] {
             assert!(!said.contains(trace), "{case}: {trace} in {said}");
