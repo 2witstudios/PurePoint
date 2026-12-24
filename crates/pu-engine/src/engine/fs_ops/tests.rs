@@ -2409,6 +2409,25 @@ async fn given_the_manifest_or_saved_chats_should_refuse_fs_write_and_delete() {
     assert_eq!(std::fs::read(&manifest).unwrap(), before);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn given_the_pull_request_watches_should_refuse_fs_write_and_delete() {
+    let (engine, _tmp, root, _outside) = setup().await;
+    let watches = root.join(".pu/pr-watches.json");
+    std::fs::write(&watches, b"{\"watches\":{}}").unwrap();
+    for path in [watches.clone(), root.join(".pu/PR-Watches.json.tmp")] {
+        let write = Request::FsWrite {
+            path: p(&path),
+            data_base64: b64(b"{}"),
+            expected_modified_ms: None,
+            create_dirs: true,
+        };
+        assert_error(engine.handle_request(write).await, "path_not_allowed");
+    }
+    let delete = Request::FsDelete { path: p(&watches) };
+    assert_error(engine.handle_request(delete).await, "path_not_allowed");
+    assert_eq!(std::fs::read(&watches).unwrap(), b"{\"watches\":{}}");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn given_dash_named_symlink_operand_should_be_checked_after_separator() {
