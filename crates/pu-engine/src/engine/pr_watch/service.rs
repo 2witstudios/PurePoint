@@ -224,26 +224,9 @@ impl<R: Runner> Host for ProjectHost<'_, R> {
     }
 
     async fn pause(&self, agent_id: &str, pause: Pause) {
-        let (reason, detail) = reason(pause);
-        let changed = self
-            .engine
-            .change_triggers(self.root, agent_id, move |agent| {
-                let at_ms = now_ms();
-                for stored in &mut agent.triggers {
-                    let event = stored.trigger.spec.event;
-                    let applies = match reason {
-                        PauseReason::CommentLimit => event == TriggerEvent::Review,
-                        _ => event.is_pull_request(),
-                    };
-                    if applies {
-                        trigger_state::pause(stored, reason, detail.clone(), at_ms);
-                    }
-                }
-            })
+        self.engine
+            .pause_pr_triggers(self.root, agent_id, pause)
             .await;
-        if let Err(error) = changed {
-            tracing::warn!(agent = agent_id, %error, "pull request triggers could not pause");
-        }
     }
 
     fn load(&self, pr: &PrRef) -> Option<StoredWatch> {
@@ -265,11 +248,16 @@ impl Engine {
         tokio::spawn(async move {
             let mut schedulers: BTreeMap<String, Scheduler> = BTreeMap::new();
             let mut ticks = tokio::time::interval(TICK);
+            let mut programs = None;
             loop {
                 ticks.tick().await;
                 let Some(engine) = engine.upgrade() else {
                     break;
                 };
+                if programs.is_none() {
+                    programs = Some(engine.watch_programs().await);
+                }
+                let programs = programs.as_ref().expect("set above");
                 let roots = engine.registered_projects();
                 schedulers.retain(|root, _| roots.contains(root));
                 for root in roots {
@@ -278,7 +266,7 @@ impl Engine {
                         .watch_project(
                             &root,
                             scheduler,
-                            &Programs,
+                            programs,
                             &LiveTurns(&engine),
                             Instant::now(),
                         )
@@ -286,6 +274,16 @@ impl Engine {
                 }
             }
         });
+    }
+
+    /// `gh` and `git` as the watch runs them: on the login shell's `PATH`,
+    /// which `git_exec` and agents get too.
+    async fn watch_programs(&self) -> Programs {
+        let env = self.login_env.get_or_init(Self::resolve_login_env).await;
+        let path = env.iter().find(|(key, _)| key == "PATH");
+        Programs {
+            path: path.map(|(_, value)| value.clone()),
+        }
     }
 
     /// One round for one project: look for new pull requests, then read
@@ -304,7 +302,13 @@ impl Engine {
         let mut file = WatchFile::load(root).await;
         let before = serde_json::to_value(&file).ok();
         for look in to_look(&manifest, &file, turns).await {
-            if self.look(root, &look, scheduler, runner, &mut file).await {
+            if !scheduler.may_look(&look.worktree, now) {
+                continue;
+            }
+            if self
+                .look(root, &look, scheduler, runner, &mut file, now)
+                .await
+            {
                 file.looked.extend(look.turns);
             }
         }
@@ -328,9 +332,11 @@ impl Engine {
         }
     }
 
-    /// Find the branch's open pull request and link it to the chats. Whether
-    /// the look counts: one that failed or was rate limited is tried again on
-    /// the next tick; gh missing or signed out waits for another turn.
+    /// Look for the open pull request of a worktree's branch. True when the
+    /// look counts for those turns: one that failed or was rate limited is
+    /// tried again once the scheduler allows (C3.5). With `gh` missing or
+    /// signed out, the chats' pull request triggers pause to say so, and the
+    /// next look waits for another turn.
     async fn look(
         &self,
         root: &str,
@@ -338,10 +344,25 @@ impl Engine {
         scheduler: &mut Scheduler,
         runner: &impl Runner,
         file: &mut WatchFile,
+        now: Instant,
     ) -> bool {
-        let found = match gh::find(runner, Path::new(&look.worktree), &look.branch).await {
+        let result = gh::find(runner, Path::new(&look.worktree), &look.branch).await;
+        scheduler.looked(&look.worktree, &result, now);
+        let found = match result {
             Ok(Some(found)) => found,
-            Ok(None) | Err(GhError::Missing | GhError::SignedOut) => return true,
+            Ok(None) => {
+                for id in &look.chats {
+                    self.unlink_other_branch(root, id, &look.branch).await;
+                }
+                return true;
+            }
+            Err(GhError::Missing | GhError::SignedOut) => {
+                for id in &look.chats {
+                    self.pause_pr_triggers(root, id, Pause::GithubUnavailable)
+                        .await;
+                }
+                return true;
+            }
             Err(error) => {
                 tracing::debug!(worktree = look.worktree, ?error, "pull request look failed");
                 return false;
@@ -355,6 +376,40 @@ impl Engine {
             self.link_chat(root, id, &look.branch, &found).await;
         }
         true
+    }
+
+    /// The worktree is on `branch`, which has no pull request: a link to
+    /// another branch's is no longer this chat's (C3.5).
+    async fn unlink_other_branch(&self, root: &str, agent_id: &str, branch: &str) {
+        let branch = branch.to_owned();
+        self.change_pull_request(root, agent_id, move |current| {
+            current.take_if(|pr| pr.branch != branch).map(|_| ())
+        })
+        .await;
+    }
+
+    /// Pause a chat's pull request triggers that are on, for `pause`'s
+    /// reason; the comment limit pauses only review triggers.
+    async fn pause_pr_triggers(&self, root: &str, agent_id: &str, pause: Pause) {
+        let (reason, detail) = reason(pause);
+        let changed = self
+            .change_triggers(root, agent_id, move |agent| {
+                let at_ms = now_ms();
+                for stored in &mut agent.triggers {
+                    let event = stored.trigger.spec.event;
+                    let applies = match reason {
+                        PauseReason::CommentLimit => event == TriggerEvent::Review,
+                        _ => event.is_pull_request(),
+                    };
+                    if applies {
+                        trigger_state::pause(stored, reason, detail.clone(), at_ms);
+                    }
+                }
+            })
+            .await;
+        if let Err(error) = changed {
+            tracing::warn!(agent = agent_id, %error, "pull request triggers could not pause");
+        }
     }
 
     async fn link_chat(&self, root: &str, agent_id: &str, branch: &str, found: &Found) {

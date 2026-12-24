@@ -52,17 +52,25 @@ pub(crate) trait Runner: Send + Sync {
     ) -> impl Future<Output = io::Result<Output>> + Send;
 }
 
-/// The real programs, from `PATH`.
-pub(crate) struct Programs;
+/// The real programs, found on the login shell's `PATH` as `git_exec` finds
+/// them: the daemon may run under launchd with a minimal one (C3.5).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Programs {
+    pub path: Option<String>,
+}
 
-impl Runner for Programs {
-    async fn run(&self, program: &str, cwd: &Path, args: &[String]) -> io::Result<Output> {
-        // Spawning in a missing folder fails with NotFound too: say which
-        // went missing, so a deleted folder never reads as gh missing.
-        if !cwd.is_dir() {
-            return Err(io::Error::other(format!("{} is gone", cwd.display())));
-        }
+impl Programs {
+    /// How `program` runs: in `cwd`, on the login `PATH`, without the Git
+    /// variables of a hook that started the daemon, and never stopping to ask.
+    pub(crate) fn command(
+        &self,
+        program: &str,
+        cwd: &Path,
+        args: &[String],
+    ) -> tokio::process::Command {
         let mut command = tokio::process::Command::from(pu_core::process::command(program));
+        // GIT_DIR, GIT_INDEX_FILE and the like would name another repository.
+        crate::git::clear_hook_git_env(&mut command);
         command
             .args(args)
             .current_dir(cwd)
@@ -80,6 +88,21 @@ impl Runner for Programs {
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("NO_COLOR", "1");
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
+        command
+    }
+}
+
+impl Runner for Programs {
+    async fn run(&self, program: &str, cwd: &Path, args: &[String]) -> io::Result<Output> {
+        // Spawning in a missing folder fails with NotFound too: say which
+        // went missing, so a deleted folder never reads as gh missing.
+        if !cwd.is_dir() {
+            return Err(io::Error::other(format!("{} is gone", cwd.display())));
+        }
+        let mut command = self.command(program, cwd, args);
         let output = tokio::time::timeout(COMMAND_TIMEOUT, command.output())
             .await
             .map_err(|_| {

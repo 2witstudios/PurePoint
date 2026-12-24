@@ -82,9 +82,35 @@ impl StoredWatch {
 pub(crate) struct Scheduler {
     due: HashMap<PrRef, Instant>,
     health: HashMap<PrRef, ReadHealth>,
+    /// Worktrees whose last look failed: when the next may run, and how
+    /// looks there are going.
+    looks: HashMap<String, (Instant, ReadHealth)>,
 }
 
 impl Scheduler {
+    /// Whether a look in `worktree` may run now: one that failed waits the
+    /// read interval, longer under rate limits (C3.5).
+    pub(crate) fn may_look(&self, worktree: &str, now: Instant) -> bool {
+        self.looks.get(worktree).is_none_or(|(due, _)| *due <= now)
+    }
+
+    /// Count a look's outcome in `worktree`.
+    pub(crate) fn looked<T>(&mut self, worktree: &str, result: &Result<T, GhError>, now: Instant) {
+        if !matches!(result, Err(GhError::RateLimited | GhError::Failed(_))) {
+            self.looks.remove(worktree);
+            return;
+        }
+        let (due, health) = self
+            .looks
+            .entry(worktree.to_owned())
+            .or_insert_with(|| (now, ReadHealth::default()));
+        *due = now
+            + match health.record(result) {
+                NextRead::After(wait) => wait,
+                NextRead::Pause(_) => READ_INTERVAL,
+            };
+    }
+
     /// A chat's branch was linked to the open pull request `pr`: a watch
     /// that saw it merged or closed (it was reopened) starts afresh. Answers
     /// the stored watch to keep.

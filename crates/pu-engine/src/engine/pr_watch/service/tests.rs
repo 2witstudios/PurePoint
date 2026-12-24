@@ -200,6 +200,19 @@ impl Project {
             .await;
     }
 
+    /// One round at `after` past the start.
+    async fn round_at(&mut self, after: std::time::Duration) {
+        self.engine
+            .watch_project(
+                &self.root,
+                &mut self.scheduler,
+                &self.gh,
+                &self.turns,
+                self.start + after,
+            )
+            .await;
+    }
+
     /// The daemon restarts: what is in memory is gone.
     fn restart(&mut self) {
         self.scheduler = Scheduler::default();
@@ -480,21 +493,60 @@ fn failed(stderr: &str) -> io::Result<Output> {
 }
 
 #[tokio::test]
-async fn given_a_look_that_fails_should_look_again_on_the_next_tick() {
+async fn given_a_look_that_fails_should_wait_the_read_interval_and_longer_under_a_rate_limit() {
+    use std::time::Duration;
     let mut p = Project::new().await;
     p.turns.end("a", "turn-1");
-    for flaky in [
-        failed("HTTP 502: Bad Gateway"),
-        failed("HTTP 403: API rate limit exceeded"),
-    ] {
-        p.gh.fail_finds(Some(flaky));
-        p.round().await;
-    }
-    assert_eq!(p.list("a").await.pull_request, None);
+    p.gh.fail_finds(Some(failed("HTTP 502: Bad Gateway")));
+    p.round_at(Duration::ZERO).await;
+    // Not on the next tick: after the read interval.
+    p.round_at(Duration::from_secs(15)).await;
+    assert_eq!(p.gh.counts().0, 1);
+    p.gh.fail_finds(Some(failed("HTTP 403: API rate limit exceeded")));
+    p.round_at(READ_INTERVAL).await;
+    assert_eq!(p.gh.counts().0, 2);
+    // A rate limit doubles the wait.
     p.gh.fail_finds(None);
-    p.round().await;
+    p.round_at(READ_INTERVAL * 2).await;
+    assert_eq!(p.gh.counts().0, 2);
+    assert_eq!(p.list("a").await.pull_request, None);
+    p.round_at(READ_INTERVAL * 3).await;
     assert_eq!(p.gh.counts().0, 3);
     assert!(p.list("a").await.offer_pr_events, "the offer isn't lost");
+}
+
+#[tokio::test]
+async fn given_gh_signed_out_when_looking_should_pause_a_chats_pull_request_triggers() {
+    let mut p = Project::new().await;
+    p.add("a", "checks_failed");
+    p.turns.end("a", "turn-1");
+    p.turns.end("b", "turn-1");
+    p.gh.fail_finds(Some(signed_out()));
+    p.round().await;
+    let paused = p.trigger("a", "checks_failed").await.trigger.paused;
+    assert_eq!(
+        paused.map(|pause| pause.reason),
+        Some(PauseReason::GithubUnavailable)
+    );
+    assert!(p.agent("b").await.triggers.is_empty());
+}
+
+#[tokio::test]
+async fn given_the_worktree_on_another_branch_without_a_pull_request_should_drop_the_old_link() {
+    let mut p = Project::new().await;
+    p.turns.end("a", "turn-1");
+    p.round().await;
+    assert!(p.list("a").await.pull_request.is_some());
+    pu_core::manifest::update_manifest(Path::new(&p.root), |mut manifest| {
+        manifest.worktrees.get_mut("wt-1").unwrap().branch = "other".into();
+        manifest
+    })
+    .unwrap();
+    p.turns.end("a", "turn-2");
+    p.round().await;
+    let list = p.list("a").await;
+    assert_eq!((list.pull_request, list.offer_pr_events), (None, false));
+    assert!(stored_watches(&p.root).await.is_empty());
 }
 
 #[tokio::test]

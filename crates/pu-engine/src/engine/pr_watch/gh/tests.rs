@@ -350,7 +350,7 @@ async fn given_find_failing_in_gh_should_say_why() {
 
 #[tokio::test]
 async fn given_no_gh_program_should_report_it_missing() {
-    let error = Programs
+    let error = Programs::default()
         .run("pu-no-such-program-for-pr-watch", &cwd(), &[])
         .await
         .unwrap_err();
@@ -360,7 +360,7 @@ async fn given_no_gh_program_should_report_it_missing() {
 #[cfg(unix)]
 #[tokio::test]
 async fn given_a_real_program_should_capture_its_exit_code_output_and_prompt_guards() {
-    let output = Programs
+    let output = Programs::default()
         .run(
             "sh",
             &cwd(),
@@ -452,6 +452,67 @@ async fn given_more_checks_than_one_page_should_mark_the_list_incomplete() {
 #[tokio::test]
 async fn given_a_deleted_folder_should_fail_the_read_without_calling_gh_missing() {
     let gone = tempfile::TempDir::new().unwrap().path().join("gone");
-    let error = Programs.run("git", &gone, &[]).await.unwrap_err();
+    let error = Programs::default()
+        .run("git", &gone, &[])
+        .await
+        .unwrap_err();
     assert!(matches!(spawn_error(error), GhError::Failed(detail) if detail.ends_with("is gone")));
+}
+
+#[test]
+fn given_the_login_path_should_run_gh_on_it_without_a_hooks_git_variables() {
+    let programs = Programs {
+        path: Some("/login/bin:/opt/homebrew/bin".into()),
+    };
+    let command = programs.command("gh", &cwd(), &strings(&["api", "graphql"]));
+    let env: std::collections::HashMap<_, _> = command
+        .as_std()
+        .get_envs()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.map(|v| v.to_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        env["PATH"].as_deref(),
+        Some(std::ffi::OsStr::new("/login/bin:/opt/homebrew/bin"))
+    );
+    for hook in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG_COUNT",
+    ] {
+        assert_eq!(env.get(hook), Some(&None), "{hook} is removed");
+    }
+    assert_eq!(
+        env["GH_PROMPT_DISABLED"].as_deref(),
+        Some(std::ffi::OsStr::new("1"))
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_gh_only_on_the_login_path_should_find_it_as_under_launchd() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::TempDir::new().unwrap();
+    // A name no machine has, standing in for Homebrew's gh.
+    let name = "pu-pr-watch-test-gh";
+    let gh = bin.path().join(name);
+    std::fs::write(&gh, "#!/bin/sh\necho found\n").unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The daemon's own PATH under launchd: no gh there.
+    let launchd = Programs {
+        path: Some("/usr/bin:/bin:/usr/sbin:/sbin".into()),
+    };
+    let error = launchd.run(name, &cwd(), &[]).await.unwrap_err();
+    assert_eq!(spawn_error(error), GhError::Missing);
+    let login = Programs {
+        path: Some(format!("{}:/usr/bin:/bin", bin.path().display())),
+    };
+    let output = login.run(name, &cwd(), &[]).await.unwrap();
+    assert_eq!(output.stdout, b"found\n");
 }
