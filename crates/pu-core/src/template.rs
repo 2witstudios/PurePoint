@@ -3,6 +3,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::definition_file::{self, DefinitionFile};
 use crate::paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +23,21 @@ pub struct Template {
 
 fn default_agent() -> String {
     String::new()
+}
+
+impl DefinitionFile for Template {
+    const EXTENSION: &'static str = "md";
+
+    fn parse(content: &str, file_name: &str, scope: &str) -> Result<Self, String> {
+        Ok(Self {
+            source: scope.to_owned(),
+            ..parse_template(content, file_name)
+        })
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 /// Parse a template from file content. Expects optional YAML frontmatter delimited by `---`.
@@ -84,7 +100,7 @@ pub fn list_templates(project_root: &Path) -> Vec<Template> {
     // Local first
     let local_dir = paths::templates_dir(project_root);
     if local_dir.is_dir() {
-        for tpl in scan_dir(&local_dir, "local") {
+        for tpl in definition_file::list::<Template>(&local_dir, "local") {
             seen.insert(tpl.name.clone(), result.len());
             result.push(tpl);
         }
@@ -94,7 +110,7 @@ pub fn list_templates(project_root: &Path) -> Vec<Template> {
     if let Ok(global_dir) = paths::global_templates_dir()
         && global_dir.is_dir()
     {
-        for tpl in scan_dir(&global_dir, "global") {
+        for tpl in definition_file::list::<Template>(&global_dir, "global") {
             if !seen.contains_key(&tpl.name) {
                 result.push(tpl);
             }
@@ -108,13 +124,13 @@ pub fn list_templates(project_root: &Path) -> Vec<Template> {
 pub fn find_template(project_root: &Path, name: &str) -> Option<Template> {
     let local_dir = paths::templates_dir(project_root);
     if local_dir.is_dir()
-        && let Some(tpl) = find_in_dir(&local_dir, name, "local")
+        && let Some(tpl) = definition_file::find(&local_dir, name, "local")
     {
         return Some(tpl);
     }
     if let Ok(global_dir) = paths::global_templates_dir()
         && global_dir.is_dir()
-        && let Some(tpl) = find_in_dir(&global_dir, name, "global")
+        && let Some(tpl) = definition_file::find(&global_dir, name, "global")
     {
         return Some(tpl);
     }
@@ -188,8 +204,6 @@ pub fn save_template_with_command(
     body: &str,
     command: Option<&str>,
 ) -> Result<(), std::io::Error> {
-    crate::validation::validate_name(name)?;
-    std::fs::create_dir_all(dir)?;
     #[derive(Serialize)]
     struct TemplateFrontmatter<'a> {
         name: &'a str,
@@ -206,60 +220,12 @@ pub fn save_template_with_command(
     })
     .map_err(std::io::Error::other)?;
     let content = format!("---\n{fm}---\n{body}");
-    crate::private_fs::write_file(&dir.join(format!("{name}.md")), content.as_bytes())
+    definition_file::save::<Template>(dir, name, &content)
 }
 
-/// Delete a template file. Returns true if the file existed.
+/// Delete a template's file. Returns true if there was one.
 pub fn delete_template(dir: &Path, name: &str) -> Result<bool, std::io::Error> {
-    crate::validation::validate_name(name)?;
-    let path = dir.join(format!("{name}.md"));
-    if path.is_file() {
-        crate::fs_retry::remove_file(&path)?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
-}
-
-fn scan_dir(dir: &Path, source: &str) -> Vec<Template> {
-    let mut templates = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return templates;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("md")
-            && let Ok(content) = std::fs::read_to_string(&path)
-        {
-            let Some(file_name) = path.file_name() else {
-                continue;
-            };
-            let file_name = file_name.to_string_lossy().to_string();
-            let mut tpl = parse_template(&content, &file_name);
-            tpl.source = source.to_string();
-            templates.push(tpl);
-        }
-    }
-    templates.sort_by(|a, b| a.name.cmp(&b.name));
-    templates
-}
-
-fn find_in_dir(dir: &Path, name: &str, source: &str) -> Option<Template> {
-    crate::validation::validate_name(name).ok()?;
-    // Try exact file name first
-    let path = dir.join(format!("{name}.md"));
-    if path.is_file()
-        && let Ok(content) = std::fs::read_to_string(&path)
-    {
-        let file_name = path.file_name()?.to_string_lossy().to_string();
-        let mut tpl = parse_template(&content, &file_name);
-        tpl.source = source.to_string();
-        return Some(tpl);
-    }
-    // Scan all files and match by frontmatter name
-    scan_dir(dir, source)
-        .into_iter()
-        .find(|tpl| tpl.name == name)
+    definition_file::delete::<Template>(dir, name)
 }
 
 #[cfg(test)]
@@ -562,5 +528,61 @@ mod tests {
         let tpl = parse_template(&content, "dev-server.md");
         assert_eq!(tpl.command, Some("npm run dev".to_string()));
         assert_eq!(tpl.agent, "terminal");
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn given_a_file_with_another_name_should_save_and_delete_the_template_in_it() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("review.md"), "---\nname: Code Review\n---\nOld.\n").unwrap();
+
+        save_template(dir, "Code Review", "", "claude", "New.").unwrap();
+        assert_eq!(files_in(dir), ["review.md"]);
+        let saved = std::fs::read_to_string(dir.join("review.md")).unwrap();
+        assert!(
+            saved.contains("name: Code Review") && saved.ends_with("New."),
+            "{saved}"
+        );
+
+        assert!(delete_template(dir, "Code Review").unwrap());
+        assert!(files_in(dir).is_empty());
+    }
+
+    #[test]
+    fn given_a_file_that_holds_another_template_should_not_save_over_it() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let content = "---\nname: Code Review\n---\nKeep me.\n";
+        std::fs::write(dir.join("review.md"), content).unwrap();
+
+        let error = save_template(dir, "review", "", "claude", "New.").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(error.to_string(), "review.md holds 'Code Review'");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("review.md")).unwrap(),
+            content
+        );
+    }
+
+    #[test]
+    fn given_two_files_with_one_name_should_list_the_one_it_saves_first() {
+        let tmp = TempDir::new().unwrap();
+        let dir = paths::templates_dir(tmp.path());
+        isolate_home(&tmp);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, body) in [("a.md", "Copy."), ("review.md", "Kept."), ("z.md", "Copy.")] {
+            std::fs::write(dir.join(file), format!("---\nname: review\n---\n{body}")).unwrap();
+        }
+        assert_eq!(list_templates(tmp.path())[0].body, "Kept.");
+        assert_eq!(find_template(tmp.path(), "review").unwrap().body, "Kept.");
     }
 }

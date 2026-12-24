@@ -3,6 +3,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::definition_file::{self, DefinitionFile};
 use crate::paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +33,22 @@ pub struct SwarmRosterEntry {
     pub quantity: u32,
 }
 
+impl DefinitionFile for SwarmDef {
+    const EXTENSION: &'static str = "yaml";
+
+    fn parse(content: &str, _file_name: &str, scope: &str) -> Result<Self, String> {
+        let def = serde_yaml_ng::from_str::<Self>(content).map_err(|error| error.to_string())?;
+        Ok(Self {
+            scope: scope.to_owned(),
+            ..def
+        })
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
 /// Scan both local and global swarm definition directories. Local defs take priority.
 pub fn list_swarm_defs(project_root: &Path) -> Vec<SwarmDef> {
     let mut seen = HashMap::new();
@@ -40,7 +57,7 @@ pub fn list_swarm_defs(project_root: &Path) -> Vec<SwarmDef> {
     // Local first
     let local_dir = paths::swarms_dir(project_root);
     if local_dir.is_dir() {
-        for def in scan_dir(&local_dir, "local") {
+        for def in definition_file::list::<SwarmDef>(&local_dir, "local") {
             seen.insert(def.name.clone(), result.len());
             result.push(def);
         }
@@ -50,7 +67,7 @@ pub fn list_swarm_defs(project_root: &Path) -> Vec<SwarmDef> {
     if let Ok(global_dir) = paths::global_swarms_dir()
         && global_dir.is_dir()
     {
-        for def in scan_dir(&global_dir, "global") {
+        for def in definition_file::list::<SwarmDef>(&global_dir, "global") {
             if !seen.contains_key(&def.name) {
                 result.push(def);
             }
@@ -64,13 +81,13 @@ pub fn list_swarm_defs(project_root: &Path) -> Vec<SwarmDef> {
 pub fn find_swarm_def(project_root: &Path, name: &str) -> Option<SwarmDef> {
     let local_dir = paths::swarms_dir(project_root);
     if local_dir.is_dir()
-        && let Some(def) = find_in_dir(&local_dir, name, "local")
+        && let Some(def) = definition_file::find(&local_dir, name, "local")
     {
         return Some(def);
     }
     if let Ok(global_dir) = paths::global_swarms_dir()
         && global_dir.is_dir()
-        && let Some(def) = find_in_dir(&global_dir, name, "global")
+        && let Some(def) = definition_file::find(&global_dir, name, "global")
     {
         return Some(def);
     }
@@ -79,65 +96,13 @@ pub fn find_swarm_def(project_root: &Path, name: &str) -> Option<SwarmDef> {
 
 /// Save a swarm definition as a YAML file. Creates the directory if needed.
 pub fn save_swarm_def(dir: &Path, def: &SwarmDef) -> Result<(), std::io::Error> {
-    crate::validation::validate_name(&def.name)?;
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{}.yaml", def.name));
     let yaml = serde_yaml_ng::to_string(def).map_err(std::io::Error::other)?;
-    crate::private_fs::write_file(&path, yaml.as_bytes())
+    definition_file::save::<SwarmDef>(dir, &def.name, &yaml)
 }
 
-/// Delete a swarm definition file. Returns true if the file existed.
+/// Delete a swarm definition's file. Returns true if there was one.
 pub fn delete_swarm_def(dir: &Path, name: &str) -> Result<bool, std::io::Error> {
-    crate::validation::validate_name(name)?;
-    let path = dir.join(format!("{name}.yaml"));
-    if path.is_file() {
-        crate::fs_retry::remove_file(path)?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
-}
-
-fn scan_dir(dir: &Path, scope: &str) -> Vec<SwarmDef> {
-    let mut defs = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return defs;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("yaml")
-            && let Ok(content) = std::fs::read_to_string(&path)
-        {
-            match serde_yaml_ng::from_str::<SwarmDef>(&content) {
-                Ok(mut def) => {
-                    def.scope = scope.to_string();
-                    defs.push(def);
-                }
-                Err(e) => {
-                    eprintln!("warning: failed to parse {}: {e}", path.display());
-                }
-            }
-        }
-    }
-    defs.sort_by(|a, b| a.name.cmp(&b.name));
-    defs
-}
-
-fn find_in_dir(dir: &Path, name: &str, scope: &str) -> Option<SwarmDef> {
-    crate::validation::validate_name(name).ok()?;
-    // Try exact file name first
-    let path = dir.join(format!("{name}.yaml"));
-    if path.is_file()
-        && let Ok(content) = std::fs::read_to_string(&path)
-        && let Ok(mut def) = serde_yaml_ng::from_str::<SwarmDef>(&content)
-    {
-        def.scope = scope.to_string();
-        return Some(def);
-    }
-    // Scan all files and match by name field
-    scan_dir(dir, scope)
-        .into_iter()
-        .find(|def| def.name == name)
+    definition_file::delete::<SwarmDef>(dir, name)
 }
 
 #[cfg(test)]
@@ -334,5 +299,31 @@ mod tests {
         assert!(find_swarm_def(root, "../evil").is_none());
         assert!(find_swarm_def(root, "foo/bar").is_none());
         assert!(find_swarm_def(root, ".hidden").is_none());
+    }
+
+    #[test]
+    fn given_a_file_with_another_name_should_save_and_delete_the_definition_in_it() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let file = dir.join("old.yaml");
+        std::fs::write(&file, "name: renamed\n").unwrap();
+
+        let mut def: SwarmDef = serde_yaml_ng::from_str("name: renamed\n").unwrap();
+        def.worktree_count = 3;
+        save_swarm_def(dir, &def).unwrap();
+        assert!(!dir.join("renamed.yaml").exists());
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("worktree_count: 3"), "{saved}");
+
+        assert!(delete_swarm_def(dir, "renamed").unwrap());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn given_a_file_that_cannot_be_read_as_one_should_still_delete_it() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("broken.yaml"), "name: [").unwrap();
+        assert!(delete_swarm_def(tmp.path(), "broken").unwrap());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 }

@@ -102,6 +102,7 @@ relaunch. If recovery already ran, you're done.
 - Access given with an older version is signed again as today's even if the first try fails.
 - **Settings › Machines & devices says what your machine already has**: beside "Make this Mac an admin…", that it has full access, and what an admin can do besides. It also says where the recovery key was shown, and that a mesh's key stops working once its only machine leaves it. Before making a mesh, it offers to join the one you already have.
 - An agent that uses a saved prompt starts with that prompt wherever you start it. The command palette used the agent's own text when it had both.
+- **Saving a prompt, agent or swarm changes the file that holds it**, also when the file has another name than the item in it. It used to make a second file beside the first, and deleting said nothing and left the first there. A new item never replaces a file that holds another one.
 - On Windows, Settings no longer shows a scroll bar on a section that fits. PurePoint's own scroll bar added 20 pixels to the page it was drawn on.
 - The worktree trash only ever deletes worktrees PurePoint put there, also when `worktrees.dir` names a folder that had a `.trash` of its own or is a link.
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
