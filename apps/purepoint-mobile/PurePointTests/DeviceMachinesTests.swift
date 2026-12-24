@@ -350,8 +350,10 @@ final class DeviceMachinesTests: XCTestCase {
             return (tree?["tabs"] as? [Frame])?.first?["browserTab"] as? String
         }
         static func info(_ id: String) -> Frame {
-            ["tab_id": id, "url": page, "title": "", "loading": false, "driver": "agent", "can_go_back": false,
-             "can_go_forward": false, "width": 1280, "height": 800]
+            // A tab an agent opened for itself says so.
+            let opener: Frame = id.hasPrefix("T-agent") ? ["opener": "ag-1"] : [:]
+            return ["tab_id": id, "url": page, "title": "", "loading": false, "driver": "agent", "can_go_back": false,
+             "can_go_forward": false, "width": 1280, "height": 800].merging(opener) { $1 }
         }
     }
 
@@ -481,7 +483,7 @@ final class DeviceMachinesTests: XCTestCase {
     @MainActor func testGivenViewOnlyItShouldSayWhereToOpenThePage() async throws {
         let browser = serveBrowser(terminals: "view", manage: false)
         let session = try await visit(model(), "T-old")
-        XCTAssertEqual(session.phase, .closed("Studio closed this page to save memory. Open it on that machine to see it here."))
+        XCTAssertEqual(session.phase, .closed("This page was closed on Studio, usually to save memory. Open it there to see it here."))
         XCTAssertFalse(session.hasPage)
         XCTAssertTrue(ops("open").isEmpty)
         XCTAssertTrue(studio.requests("fs_write").isEmpty)
@@ -491,6 +493,17 @@ final class DeviceMachinesTests: XCTestCase {
         session.reopen()
         try await eventually("the page") { session.phase == .live }
         XCTAssertEqual(session.tabId, "T-mac")
+        session.stop(handBack: false)
+    }
+
+    /// An agent closes the tab it opened for its own checks, which would take the person's page with it.
+    @MainActor func testGivenAnAgentsOwnTabOnThePageItShouldOpenAnother() async throws {
+        let browser = serveBrowser()
+        browser.open = ["T-agent"]
+        let session = try await visit(model(), "T-old")
+        XCTAssertEqual(session.tabId, "T-new-1")
+        XCTAssertEqual(browser.saved, "T-new-1")
+        XCTAssertEqual(browser.open, ["T-agent", "T-new-1"])
         session.stop(handBack: false)
     }
 

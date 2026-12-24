@@ -422,8 +422,8 @@ import UserNotifications
                 throw AgentControlFailure(message: "Connection changed. Reopen the browser.", code: "PEER_CHANGED")
             }
             guard next != nil else {
-                let name = machines.first { $0.id == place.machine }?.name ?? "That machine"
-                throw AgentControlFailure(message: "\(name) closed this page to save memory. Open it on that machine to see it here.")
+                let name = machines.first { $0.id == place.machine }?.name ?? "that machine"
+                throw AgentControlFailure(message: "This page was closed on \(name), usually to save memory. Open it there to see it here.")
             }
             known.tab = next
             reopenedBrowsers[place] = known

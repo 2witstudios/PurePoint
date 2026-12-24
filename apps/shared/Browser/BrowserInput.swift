@@ -49,6 +49,9 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
     /// This tab's project started that sign-in, so it may end it (absent when it didn't).
     var signInOwner: Bool? = nil
 
+    /// The agent that opened this tab (absent when a person did).
+    var opener: String? = nil
+
     var isHumanDriving: Bool { driver == "human" }
     var isSigningIn: Bool { signIn == true }
 
@@ -101,6 +104,7 @@ nonisolated struct BrowserTabInfo: Decodable, Equatable, Sendable {
         case signIn = "sign_in"
         case signInOwner = "sign_in_owner"
         case signInNeeded = "sign_in_needed"
+        case opener
     }
 }
 

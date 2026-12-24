@@ -550,8 +550,9 @@ nonisolated final class DeviceMachines: AgentService {
             let answer = opening ? try await ask(machine, list) : try? await ask(machine, list)
             guard case let .browserTabs(tabs) = answer ?? .browserTabs([]) else { throw Self.unexpected() }
             func address(_ url: String) -> String { url.hasSuffix("/") ? String(url.dropLast()) : url }
+            // An agent closes the tabs it opened for itself, so a device that can open its own does.
             found = tabs.last {
-                address($0.url) == address(url) && !gone.contains($0.tabId) && !saved.others.contains($0.tabId)
+                !(opening && $0.opener != nil) && address($0.url) == address(url) && !gone.contains($0.tabId) && !saved.others.contains($0.tabId)
             }?.tabId
         }
         try Task.checkCancellation()
