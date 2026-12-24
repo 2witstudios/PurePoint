@@ -138,9 +138,9 @@ commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasN
 ...on CheckRun{name status conclusion detailsUrl startedAt checkSuite{workflowRun{workflow{name}}} \
 isRequired(pullRequestNumber:$number)} \
 ...on StatusContext{context state targetUrl createdAt isRequired(pullRequestNumber:$number)}}}}}}} \
-reviews(last:50){nodes{id state body url createdAt submittedAt author{login}}} \
-reviewThreads(last:50){nodes{path comments(last:20){nodes{id body url createdAt author{login} pullRequestReview{id}}}}} \
-comments(last:50){nodes{id body url createdAt author{login}}}}}}";
+reviews(last:50){nodes{id state body url createdAt submittedAt author{__typename login}}} \
+reviewThreads(last:50){nodes{path comments(last:20){nodes{id body url createdAt author{__typename login} pullRequestReview{id}}}}} \
+comments(last:50){nodes{id body url createdAt author{__typename login}}}}}}";
 
 /// An open pull request found for a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,9 +242,13 @@ pub(crate) async fn read(
         })
         .unwrap_or_default();
     let author = |actor: Option<Actor>| {
+        let bot = actor
+            .as_ref()
+            .is_some_and(|a| a.kind.as_deref() == Some("Bot"));
         let login = actor.map(|a| a.login).unwrap_or_else(|| "ghost".into());
+        // A user account can take a bot's name: only GitHub's word counts.
         let trusted = writers.iter().any(|w| w.eq_ignore_ascii_case(&login))
-            || allowed_bots.iter().any(|bot| same_bot(bot, &login));
+            || (bot && allowed_bots.iter().any(|allowed| same_bot(allowed, &login)));
         Author { login, trusted }
     };
 
@@ -558,6 +562,9 @@ struct Data {
 #[derive(Deserialize)]
 struct Actor {
     login: String,
+    /// `Bot`, `User`, ... as GitHub says; asked for authors only.
+    #[serde(rename = "__typename", default)]
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]

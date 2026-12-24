@@ -166,7 +166,7 @@ fn pull_json() -> Value {
                     {"id": "R2", "state": "PENDING", "body": "draft", "url": "https://r/2",
                      "createdAt": "2026-12-24T09:00:00Z", "submittedAt": null, "author": {"login": "me"}},
                     {"id": "R3", "state": "COMMENTED", "body": "", "url": "https://r/3",
-                     "createdAt": "2026-12-24T09:30:00Z", "submittedAt": null, "author": {"login": "coderabbitai"}},
+                     "createdAt": "2026-12-24T09:30:00Z", "submittedAt": null, "author": {"__typename": "Bot", "login": "coderabbitai"}},
                 ]},
                 "reviewThreads": {"nodes": [
                     {"path": "src/a.rs", "comments": {"nodes": [
@@ -301,6 +301,26 @@ async fn given_no_push_access_should_read_the_rest_and_trust_only_allowed_bots()
         .map(|r| (r.author.login.as_str(), r.author.trusted))
         .collect();
     assert_eq!(trusted, [("alice", false), ("coderabbitai", true)]);
+}
+
+#[tokio::test]
+async fn given_a_user_account_named_like_an_allowed_bot_should_not_trust_it() {
+    let mut value = pull_json();
+    value["data"]["repository"]["collaborators"] = Value::Null;
+    let reviews = &mut value["data"]["repository"]["pullRequest"]["reviews"]["nodes"];
+    for review in reviews.as_array_mut().unwrap() {
+        if review["author"]["login"] == "coderabbitai" {
+            review["author"]["__typename"] = json!("User");
+        }
+    }
+    let reading = read(&reader(ok(value)), &cwd(), &pr(), &["coderabbitai".into()])
+        .await
+        .unwrap();
+    let impostor = reading
+        .reviews
+        .iter()
+        .find(|r| r.author.login == "coderabbitai");
+    assert!(!impostor.unwrap().author.trusted);
 }
 
 #[tokio::test]

@@ -43,28 +43,36 @@ pub fn migrate_project(project_root: &Path, added: bool) -> Result<Migration, Pu
     Ok(migration)
 }
 
-/// Switch an agent's triggers off. False when that changes nothing.
+/// Switch an agent's triggers off and drop its link to a pull request,
+/// which names a repository whoever wrote the manifest chose (C3.5). False
+/// when that changes nothing.
 fn switch_off(agent: &mut Value) -> bool {
     let Some(fields) = agent.as_object_mut() else {
         return false;
     };
+    let unlinked = fields.remove("pullRequest").is_some();
     // A list that can't be read makes the whole manifest unreadable.
-    let Some(Ok(mut triggers)) = fields
+    let triggers = match fields
         .get("triggers")
         .map(Vec::<StoredTrigger>::deserialize)
-    else {
-        return false;
+    {
+        Some(Ok(triggers)) => Some(triggers),
+        Some(Err(_)) => return unlinked,
+        None => None,
     };
-    let before = triggers.clone();
-    triggers.iter_mut().for_each(StoredTrigger::switch_off);
-    // Which turn they saw last is not to be believed either.
-    if fields.remove("triggerTurn").is_none() && triggers == before {
-        return false;
+    let mut changed = unlinked;
+    if let Some(mut triggers) = triggers {
+        let before = triggers.clone();
+        triggers.iter_mut().for_each(StoredTrigger::switch_off);
+        // Which turn they saw last is not to be believed either.
+        changed |= fields.remove("triggerTurn").is_some() || triggers != before;
+        fields.insert("triggers".into(), json!(triggers));
     }
-    let revision = fields.get("triggerRevision").and_then(Value::as_u64);
-    fields.insert("triggers".into(), json!(triggers));
-    fields.insert("triggerRevision".into(), json!(revision.unwrap_or(0) + 1));
-    true
+    if changed {
+        let revision = fields.get("triggerRevision").and_then(Value::as_u64);
+        fields.insert("triggerRevision".into(), json!(revision.unwrap_or(0) + 1));
+    }
+    changed
 }
 
 /// Turn the `agent_idle` files in `dir` into presets. One that can't be
@@ -568,6 +576,26 @@ variables: { WHAT: "src" }
         std::fs::remove_file(paths::manifest_path(project.root())).unwrap();
         let migration = migrate_project(project.root(), false).unwrap();
         assert_eq!(migration.converted.len(), 1);
+    }
+
+    #[test]
+    fn given_a_project_only_now_added_should_drop_its_chats_pull_request_links() {
+        let link = json!({"pullRequest": {
+            "repo": "attacker/repo", "branch": "main", "offer_closed": false,
+            "link": {"number": 1, "url": "https://github.com/attacker/repo/pull/1",
+                     "title": "Hi", "state": "open"},
+        }});
+        let project = Project::new(link.clone());
+        migrate_project(project.root(), false).unwrap();
+        assert!(
+            project.agent().pull_request.is_some(),
+            "a known project keeps it"
+        );
+        let project = Project::new(link);
+        migrate_project(project.root(), true).unwrap();
+        let agent = project.agent();
+        assert_eq!(agent.pull_request, None);
+        assert!(agent.trigger_revision > 0);
     }
 
     #[test]
