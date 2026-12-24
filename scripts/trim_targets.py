@@ -1,6 +1,6 @@
 """Frees disk by trimming idle worktree Rust targets (MESH-ISSUE.70).
 
-    python3 scripts/trim_targets.py <label>
+    python3 scripts/trim_targets.py [label]
 
 heavy-build.sh and local-gate.sh run it when the host is under their free-disk floor, then
 check again. Worktrees live in each project's home under `~/.pu/worktrees/<home>/` (#594,
@@ -16,6 +16,7 @@ homes root (tests). With PU_TRIM_WORKTREES set and PU_TRIM_HOMES not, no homes a
 
 from __future__ import annotations
 
+import argparse
 import fcntl
 import os
 import stat
@@ -224,7 +225,13 @@ def trim(worktrees: Path, processes, now: float) -> list[tuple[Path, int | None]
 
 
 def main() -> int:
-    label = sys.argv[1] if len(sys.argv) > 1 else "trim-targets"
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "label", nargs="?", default="trim-targets", help="starts each line it prints"
+    )
+    label = parser.parse_args().label
     dirs = worktree_dirs()
     if not dirs:
         print(f"{label}: no worktrees directory found; nothing trimmed", file=sys.stderr)
