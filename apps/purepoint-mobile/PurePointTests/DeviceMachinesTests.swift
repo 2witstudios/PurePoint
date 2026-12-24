@@ -96,38 +96,15 @@ final class DeviceMachinesTests: XCTestCase {
         XCTAssertEqual(studio.requests("fs_read").first?["path"] as? String, "/repo/.pu/workspaces.json")
     }
 
-    /// A saved browser tab outlives its browser; only one the daemon still has open is shown.
-    func testGivenSavedBrowserTabsOnlyTheOpenOnesShouldBeListed() async throws {
+    /// A saved browser tab outlives its browser, and opening it brings its page back.
+    func testGivenABrowserThatStoppedItsWorkspaceShouldStillBeListed() async throws {
         serve(studio)
-        func browser(_ id: String, _ tab: String) -> Frame {
-            var saved = workspace("ag-gone")
-            saved["id"] = id
-            saved["tree"] = ["type": "leaf", "leafId": 0, "activeTabId": 0,
-                             "tabs": [["id": 0, "kind": "browser", "browserTab": tab] as Frame]] as Frame
-            return saved
-        }
-        studio.always("fs_read") { [layout = layout([browser("ws-dead", "T-1"), browser("ws-live", "T-2")])] _ in [layout] }
-        studio.always("browser", #"{"type":"browser_tabs","tabs":[{"tab_id":"T-2","url":"http://localhost:3000","title":"","loading":false,"driver":"agent","can_go_back":false,"can_go_forward":false,"width":1280,"height":800}]}"#)
-        func rows() async throws -> [String] {
-            let machine = try await inventory()[0]
-            let saved = machine.registeredProjects?.first?.workspaces
-            return WorkspaceSidebarRow.rows(saved: saved, agents: [], worktrees: ["wt-1"])[nil]?.map(\.id) ?? []
-        }
-        let open = try await rows()
-        XCTAssertEqual(open, ["ws-live"])
-        XCTAssertEqual((studio.requests("browser").first?["op"] as? Frame)?["action"] as? String, "list")
-
-        // Listing is a read, so a View device asks too.
-        studio.always("device_grants") { _ in
-            [["type": "device_grants", "terminals": "view", "machine_terminals": "off", "workspace_management": false, "machine_home": false, "push": false]]
-        }
-        let viewed = try await rows()
-        XCTAssertEqual(viewed, ["ws-live"])
-
-        // Refused (an older daemon allows it only with Control): the saved tabs stay.
-        studio.always("browser") { _ in [Self.error("not_granted", "not granted")] }
-        let refused = try await rows()
-        XCTAssertEqual(refused, ["ws-dead", "ws-live"])
+        studio.always("fs_read") { [layout = layout([browserWorkspace("T-1")])] _ in [layout] }
+        let saved = try await inventory()[0].registeredProjects?.first?.workspaces
+        let rows = WorkspaceSidebarRow.rows(saved: saved, agents: [], worktrees: [])[nil]
+        XCTAssertEqual(rows?.map(\.id), ["ws-web"])
+        XCTAssertEqual(rows?.first?.browserTabs, ["T-1"])
+        XCTAssertTrue(studio.requests("browser").isEmpty)
     }
 
     func testGivenAMachineThatDoesNotAnswerOnlyItShouldBeOffline() async throws {
@@ -342,5 +319,226 @@ final class DeviceMachinesTests: XCTestCase {
             XCTAssertEqual(error.code, "not_granted")
         }
         XCTAssertTrue(studio.streams("attach").isEmpty)
+    }
+
+    // MARK: Browser tabs
+
+    private static let page = "http://localhost:3000/"
+    private let place = BrowserPlace(machine: "studio", project: "/repo", workspace: "ws-web", surface: 0)
+
+    private func browserWorkspace(_ tab: String) -> Frame {
+        ["id": "ws-web", "focusedLeafId": 0, "nextLeafId": 1, "nextSurfaceId": 1,
+         "tree": ["type": "leaf", "leafId": 0, "activeTabId": 0,
+                  "tabs": [["id": 0, "kind": "browser", "browserTab": tab, "url": Self.page, "openedBy": "ag-1"] as Frame]] as Frame]
+    }
+
+    /// The studio's browser and its project's saved layout.
+    private final class Browser: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _open: [String] = [], _data = Data(), _modified = 5, _made = 0
+        /// Runs while the machine opens a tab.
+        var opening: (() -> Void)?
+        var open: [String] { get { lock.withLock { _open } } set { lock.withLock { _open = newValue } } }
+        var modified: Int { lock.withLock { _modified } }
+        var data: Data { lock.withLock { _data } }
+        func write(_ data: Data) { lock.withLock { _data = data; _modified += 1 } }
+        func make() -> String { lock.withLock { _made += 1; _open.append("T-new-\(_made)"); return "T-new-\(_made)" } }
+        /// The daemon tab the layout names.
+        var saved: String? {
+            let document = try? JSONSerialization.jsonObject(with: data) as? Frame
+            let tree = (document?["workspaces"] as? [Frame])?.first?["tree"] as? Frame
+            return (tree?["tabs"] as? [Frame])?.first?["browserTab"] as? String
+        }
+        static func info(_ id: String) -> Frame {
+            // A tab an agent opened for itself says so.
+            let opener: Frame = id.hasPrefix("T-agent") ? ["opener": "ag-1"] : [:]
+            return ["tab_id": id, "url": page, "title": "", "loading": false, "driver": "agent", "can_go_back": false,
+             "can_go_forward": false, "width": 1280, "height": 800].merging(opener) { $1 }
+        }
+    }
+
+    private func layoutData(_ tab: String) -> Data {
+        try! JSONSerialization.data(withJSONObject: ["version": 4, "workspaces": [browserWorkspace(tab)]] as Frame)
+    }
+
+    /// The studio after its browser stopped: the layout still names `T-old`, which is gone.
+    private func serveBrowser(terminals: String = "control", manage: Bool = true) -> Browser {
+        serve(studio)
+        let browser = Browser()
+        browser.write(layoutData("T-old"))
+        studio.always("device_grants") { _ in
+            [["type": "device_grants", "terminals": terminals, "machine_terminals": terminals, "workspace_management": manage, "machine_home": false, "push": false]]
+        }
+        studio.always("fs_read") { _ in
+            [["type": "fs_read_result", "path": "p", "data_base64": browser.data.base64EncodedString(), "size": browser.data.count,
+              "modified_ms": browser.modified, "truncated": false]]
+        }
+        studio.always("fs_write") { request in
+            guard request["expected_modified_ms"] as? Int == browser.modified else { return [Self.error("conflict", "changed")] }
+            browser.write(Data(base64Encoded: request["data_base64"] as! String)!)
+            return [["type": "fs_write_result", "path": "p", "size": 1, "modified_ms": browser.modified]]
+        }
+        studio.always("browser_attach") { request in
+            let id = request["tab_id"] as? String ?? ""
+            return browser.open.contains(id) ? [["type": "browser_attached", "tab": Browser.info(id)]]
+                : [Self.error("BROWSER_TAB_NOT_FOUND", "no tab \(id)")]
+        }
+        studio.always("browser") { request in
+            let op = request["op"] as? Frame
+            switch op?["action"] as? String {
+            case "list": return [["type": "browser_tabs", "tabs": browser.open.map(Browser.info)]]
+            case "open":
+                browser.opening?()
+                return [["type": "browser_tab", "tab": Browser.info(browser.make())]]
+            case "close":
+                browser.open.removeAll { $0 == op?["tab_id"] as? String }
+                return [["type": "ok"]]
+            default: return [["type": "ok"]]
+            }
+        }
+        return browser
+    }
+
+    private func ops(_ action: String) -> [Frame] {
+        studio.requests("browser").compactMap { $0["op"] as? Frame }.filter { $0["action"] as? String == action }
+    }
+
+    private func eventually(_ what: String, _ met: @MainActor () -> Bool) async throws {
+        for _ in 0..<500 {
+            if await met() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Timed out waiting for \(what)")
+        throw CancellationError()
+    }
+
+    @MainActor private func model() async throws -> AgentControlModel {
+        let suite = "browser-tabs-" + UUID().uuidString
+        let model = AgentControlModel(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        model.transport(host: "mesh", connected: true, service: machines)
+        try await eventually("the machines") { model.machines.contains { $0.id == "studio" && $0.online } }
+        addTeardownBlock { @MainActor in
+            model.transport(host: "", connected: false)
+            UserDefaults().removePersistentDomain(forName: suite)
+        }
+        return model
+    }
+
+    /// Visits the browser tab as its screen does, and leaves once it settled.
+    @MainActor private func visit(_ model: AgentControlModel, _ tab: String) async throws -> PhoneBrowserSession {
+        let session = PhoneBrowserSession(model: model, place: place, tabId: tab)
+        session.start()
+        try await eventually("the page or why not") { session.phase != .opening }
+        return session
+    }
+
+    @MainActor func testGivenATabThatIsGoneItShouldReopenOnItsPageAndBeSaved() async throws {
+        let browser = serveBrowser()
+        let session = try await visit(model(), "T-old")
+        XCTAssertEqual(session.phase, .live)
+        XCTAssertTrue(session.hasPage)
+        XCTAssertEqual(session.tabId, "T-new-1")
+        XCTAssertEqual(ops("open").map { $0["url"] as? String }, [Self.page])
+        XCTAssertEqual(browser.saved, "T-new-1")
+        let write = try XCTUnwrap(studio.requests("fs_write").first)
+        let tab = try XCTUnwrap(((written(write)[0]["tree"] as? Frame)?["tabs"] as? [Frame])?.first)
+        XCTAssertEqual(tab["url"] as? String, Self.page)
+        XCTAssertEqual(tab["openedBy"] as? String, "ag-1", "what the phone doesn't know stays")
+
+        // The layout naming it is not another tab to go to.
+        let attached = studio.requests("browser_attach").count
+        session.follow("T-new-1")
+        XCTAssertEqual(session.phase, .live)
+        XCTAssertEqual(studio.requests("browser_attach").count, attached)
+
+        // Reopen, after the browser stopped again.
+        browser.open = []
+        studio.push("browser_attach", #"{"type":"browser_tab_closed","tab_id":"T-new-1"}"#)
+        try await eventually("the tab to close") { session.phase == .closed("Browser tab closed.") }
+        XCTAssertFalse(session.hasPage, "nobody drives a page that isn't there")
+        session.reopen()
+        try await eventually("the page again") { session.phase == .live }
+        XCTAssertEqual(browser.saved, "T-new-2")
+        session.stop(handBack: false)
+    }
+
+    @MainActor func testGivenControlOnlyItShouldReopenOnceAndShareThatTab() async throws {
+        let browser = serveBrowser(manage: false)
+        let model = try await model()
+        for _ in 0..<2 {
+            let session = try await visit(model, "T-old")
+            XCTAssertEqual(session.phase, .live)
+            XCTAssertEqual(session.tabId, "T-new-1")
+            session.stop(handBack: true)
+        }
+        // The app started again, so only the machine knows of the tab.
+        let session = try await visit(self.model(), "T-old")
+        XCTAssertEqual(session.tabId, "T-new-1")
+        session.stop(handBack: false)
+        XCTAssertEqual(ops("open").count, 1)
+        XCTAssertTrue(studio.requests("fs_write").isEmpty)
+        XCTAssertEqual(browser.saved, "T-old")
+    }
+
+    @MainActor func testGivenViewOnlyItShouldSayWhereToOpenThePage() async throws {
+        let browser = serveBrowser(terminals: "view", manage: false)
+        let session = try await visit(model(), "T-old")
+        XCTAssertEqual(session.phase, .closed("This page was closed on Studio, usually to save memory. Open it there to see it here."))
+        XCTAssertFalse(session.hasPage)
+        XCTAssertTrue(ops("open").isEmpty)
+        XCTAssertTrue(studio.requests("fs_write").isEmpty)
+        // Opened there meanwhile.
+        browser.open = ["T-mac"]
+        browser.write(layoutData("T-mac"))
+        session.reopen()
+        try await eventually("the page") { session.phase == .live }
+        XCTAssertEqual(session.tabId, "T-mac")
+        session.stop(handBack: false)
+    }
+
+    /// An agent closes the tab it opened for its own checks, which would take the person's page with it.
+    @MainActor func testGivenAnAgentsOwnTabOnThePageItShouldOpenAnother() async throws {
+        let browser = serveBrowser()
+        browser.open = ["T-agent"]
+        let session = try await visit(model(), "T-old")
+        XCTAssertEqual(session.tabId, "T-new-1")
+        XCTAssertEqual(browser.saved, "T-new-1")
+        XCTAssertEqual(browser.open, ["T-agent", "T-new-1"])
+        session.stop(handBack: false)
+    }
+
+    @MainActor func testGivenADesktopReopenedItFirstItsTabShouldBeUsed() async throws {
+        let browser = serveBrowser()
+        browser.open = ["T-mac"]
+        browser.write(layoutData("T-mac"))
+        let session = try await visit(model(), "T-old")
+        XCTAssertEqual(session.tabId, "T-mac")
+        XCTAssertTrue(ops("open").isEmpty)
+        XCTAssertTrue(studio.requests("fs_write").isEmpty)
+        session.stop(handBack: false)
+    }
+
+    @MainActor func testGivenADesktopReopensItAtTheSameMomentItsTabShouldStay() async throws {
+        let browser = serveBrowser()
+        let mac = layoutData("T-mac")
+        browser.opening = {
+            browser.open.append("T-mac")
+            browser.write(mac)
+        }
+        let session = try await visit(model(), "T-old")
+        XCTAssertEqual(session.tabId, "T-mac")
+        XCTAssertEqual(browser.saved, "T-mac", "its write stays")
+        XCTAssertEqual(browser.open, ["T-mac"], "the phone's own tab is closed")
+        session.stop(handBack: false)
+    }
+
+    @MainActor func testGivenAnotherRefusalItShouldSayWhyAndOpenNothing() async throws {
+        _ = serveBrowser()
+        studio.always("browser_attach") { _ in [Self.error("BROWSER_NOT_FOUND", "No browser on this machine")] }
+        let session = try await visit(model(), "T-old")
+        XCTAssertEqual(session.phase, .closed("No browser on this machine"))
+        XCTAssertEqual(studio.requests("browser_attach").count, 1, "it waits for Reopen")
+        XCTAssertTrue(studio.requests("browser").isEmpty)
+        session.stop(handBack: false)
     }
 }

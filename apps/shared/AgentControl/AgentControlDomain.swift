@@ -330,6 +330,9 @@ nonisolated struct AgentControlFailure: LocalizedError, Sendable {
     /// The daemon's code, when it answered with an error.
     var code: String? = nil
     var errorDescription: String? { message }
+    /// The machine no longer has that browser tab: its browser stopped, or the tab was closed.
+    var isMissingBrowserTab: Bool { code.map(Self.missingBrowserTab.contains) ?? false }
+    static let missingBrowserTab: Set<String> = ["BROWSER_TAB_NOT_FOUND", "BROWSER_NO_TAB"]
 }
 
 nonisolated enum AgentTerminalUpdate: Sendable {
@@ -410,8 +413,8 @@ nonisolated struct SavedWorkspace: Codable, Equatable, Sendable {
     let id: String
     let worktreeId: String?
     let panes: [[String?]]
-    /// The daemon browser tabs its browser tabs show (PHBR-12): in an inventory, only those
-    /// still open, where this device may ask.
+    /// The daemon browser tabs its browser tabs show (PHBR-12). One may have closed since: opening
+    /// it brings its page back.
     var browserTabs: [String]? = nil
 }
 
@@ -574,6 +577,16 @@ nonisolated struct AgentWorkspaceLayout: Decodable, Equatable, Sendable {
         }
         return nil
     }
+}
+
+/// A workspace's browser tab, by what stays the same when its page opens again in another of the
+/// daemon's tabs.
+nonisolated struct BrowserPlace: Hashable, Sendable {
+    let machine: String
+    let project: String
+    let workspace: String
+    /// The workspace tab's own ID.
+    let surface: Int
 }
 
 nonisolated struct AgentWorkspacePlacement: Codable, Equatable, Sendable {

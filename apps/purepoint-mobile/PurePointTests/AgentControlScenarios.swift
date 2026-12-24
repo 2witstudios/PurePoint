@@ -86,6 +86,7 @@ import Combine
         @MainActor func openBrowser(
             machine: String, project: String, tab: String
         ) async throws -> (tab: BrowserTabInfo, stream: any AgentBrowserStream) { throw unsupported }
+        @MainActor func replaceBrowser(at place: BrowserPlace, gone: Set<String>, opening: Bool, saving: Bool) async throws -> String? { throw unsupported }
         nonisolated func client(for machine: String) -> DaemonClient {
             ScriptedDaemon { _, connection in connection.reply(["type": "error", "code": "PARSE_ERROR", "message": "Unsupported"]) }
                 .client(machine)

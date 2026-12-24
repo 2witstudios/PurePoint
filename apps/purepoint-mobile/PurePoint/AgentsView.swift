@@ -1167,7 +1167,7 @@ struct HomeView: View {
     private func browserRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
         let available = model.connected && machine.online && machine.metadataStatus != "error"
             && model.permission(on: machine.id) != .off
-        let route = PhoneBrowserRoute(machine: machine.id, project: project.id, workspaceId: row.id, browserTabs: row.browserTabs)
+        let route = PhoneBrowserRoute(machine: machine.id, project: project.id, workspaceId: row.id)
         return Button { if available { openBrowser(route) } } label: {
             HStack(spacing: 9) {
                 Image(systemName: "globe").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon).frame(width: 14)
@@ -1324,10 +1324,11 @@ struct AgentScreen: View {
                 .opacity(coversChat ? 0 : 1).accessibilityHidden(coversChat).allowsHitTesting(!coversChat)
                 if coversChat, let inactiveSurface {
                     if inactiveSurface.kind == "browser", let browserTab = inactiveSurface.browserTab,
-                       let scope = model.selected, let target {
-                        PhoneBrowserView(model: model, machine: scope.machine, project: target.project,
-                                         tabId: browserTab, url: inactiveSurface.url)
-                            .id(browserTab)
+                       let scope = model.selected, let target, let workspace = layoutInScope?.id {
+                        let place = BrowserPlace(
+                            machine: scope.machine, project: target.project, workspace: workspace, surface: inactiveSurface.id)
+                        PhoneBrowserView(model: model, place: place, tabId: browserTab, url: inactiveSurface.url)
+                            .id(place)
                     } else {
                         VStack(spacing: 6) {
                             Text(tabLabel(inactiveSurface, full: true))

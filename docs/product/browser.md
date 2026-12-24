@@ -116,6 +116,8 @@ Alternatives considered:
 - REQ-BROWSER-030: Given View only, should explain that taking control needs Control, and the daemon should refuse every driving op.
 - REQ-BROWSER-031: Given the grant drops to View while the phone drives, should hand the tab back to agents; dropping to Off should close the stream.
 - REQ-BROWSER-032: Given a saved workspace that holds only browser tabs, should list it in the sidebar and open its browser tabs.
+- REQ-BROWSER-054: Given a browser tab whose daemon tab is gone (the browser stopped after its idle time, or the daemon restarted), should show the tab the layout names by now, else one already open on the saved page (with Control, not one an agent opened for itself), else (with Control) open that page in a new tab. With Full access it saves the new tab in the layout, unless a desktop saved one first: then it closes its own and shows that one. Without Full access it remembers the tab, so another visit opens no other.
+- REQ-BROWSER-055: Given that with View only, and no such tab open, should say that the page was closed on that machine, usually to save memory, and to open it there, without the tab's id. With no page there is no driving bar.
 - REQ-BROWSER-038: Given the phone drives a tab, the driving bar should offer Paste, which types the clipboard's text into the focused field (a copied password or code, without its trailing line break). It reads the clipboard only when tapped, with no system prompt; text over 64 KiB is refused with a notice.
 - REQ-BROWSER-033: Given a daemon that predates browser streams, should say the machine needs an update instead of failing.
 - REQ-BROWSER-034: Given the app goes to the background or the screen is left, should close the stream, and reopen it on return.
