@@ -39,7 +39,7 @@ final class DeviceMachinesTests: XCTestCase {
 
     /// A machine with one project: `ag-1` in it, and `ag-2` in its worktree `wt-1`.
     private func serve(_ machine: ScriptedMachine, phase: String = "input_ready") {
-        machine.always("health", #"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":25,"agent_count":2}"#)
+        machine.always("health", #"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":\#(DaemonProtocol.version),"agent_count":2}"#)
         machine.always("device_grants") { _ in [Self.grants] }
         machine.always("inventory") { request in
             let kind = request["kind"] as? String
