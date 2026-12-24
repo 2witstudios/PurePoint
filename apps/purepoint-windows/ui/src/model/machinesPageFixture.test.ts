@@ -3,8 +3,8 @@
 
 import { describe, expect, it } from 'vitest';
 import fixtureText from '../../../../../docs/reference/fixtures/machines-page/page.json?raw';
-import type { Request } from '../protocol';
-import { type WireAdmin, rosterReply } from '../test/meshDaemon.ts';
+import type { MeshAdmin, Request } from '../protocol';
+import { rosterReply } from '../test/meshDaemon.ts';
 import { adminChoices, adminsForKey, choiceText, droppedUnasked } from './meshAdmins.ts';
 import type { MeshComputerRow } from './meshDeviceCatalog.ts';
 import { meshRosterFrom } from './meshMachines.ts';
@@ -63,8 +63,8 @@ const fixture = JSON.parse(fixtureText) as {
     name: string;
     here: string;
     members: Record<string, string>;
-    admins: WireAdmin[];
-    rivals: WireAdmin[];
+    admins: MeshAdmin[];
+    rivals: MeshAdmin[];
     expect: { id: string; name: string; ticked: boolean; note: string; warning: string | null }[];
   }[];
   words: Record<string, string>;

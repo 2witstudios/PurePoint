@@ -2,15 +2,9 @@
 // who is one and who added it, and who stays one when the recovery key is used.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { Response } from '../../protocol';
+import type { MeshAdmin, Response } from '../../protocol';
 import type { MeshAdminRequest } from '../../services/meshStream.ts';
-import {
-  MEMBERS,
-  type RosterOptions,
-  type WireAdmin,
-  meshFollower,
-  rosterReply,
-} from '../../test/meshDaemon.ts';
+import { MEMBERS, type RosterOptions, meshFollower, rosterReply } from '../../test/meshDaemon.ts';
 import { meshSnapshot } from '../../test/meshSnapshot.ts';
 import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp } from '../shell/testApp.ts';
@@ -28,8 +22,8 @@ const refused = (code: string, detail?: object) => ({
   message: `daemon says ${code}`,
   ...(detail === undefined ? {} : { detail }),
 });
-const founding = (member_id: string): WireAdmin => ({ member_id, founding: true });
-const added = (member_id: string, added_by: string): WireAdmin => ({
+const founding = (member_id: string): MeshAdmin => ({ member_id, founding: true });
+const added = (member_id: string, added_by: string): MeshAdmin => ({
   member_id,
   founding: false,
   added_by,
@@ -214,6 +208,22 @@ describe('making a machine an admin from its page', () => {
     expect(button(dialog, 'Check Again')).toBeEnabled();
   });
 
+  it("given the hub's newer changes don't arrive, should name the hub and let the person try again", async () => {
+    const { mesh, dialog } = await openDialog({
+      mesh_add_admin: [refused('HUB_AHEAD', { member_id: 'm-attic' }), DONE],
+    });
+    await waitFor(() => {
+      expect(button(dialog, 'Make Admin')).toBeEnabled();
+    });
+    fireEvent.click(button(dialog, 'Make Admin'));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      "attic has newer changes to the mesh. They haven't reached this machine yet. Try again.",
+    );
+    fireEvent.click(button(dialog, 'Make Admin'));
+    await gone();
+    expect(mesh.sent()).toHaveLength(2);
+  });
+
   it('given another change came first, should say so and let the person try again', async () => {
     const { mesh, dialog } = await openDialog({ mesh_add_admin: [refused('OP_CONFLICT'), DONE] });
     await waitFor(() => {
@@ -374,7 +384,7 @@ describe('who may make or stop one', () => {
     const mesh = daemon();
     const studio = await openDetail('m-studio');
     mesh.status.mockResolvedValue(rosterReply({ admins: [added('m-studio', 'm-this')] }));
-    mesh.send({ type: 'admins', admins: [], founding: true, root_key: true } as never);
+    mesh.send({ type: 'admins', admins: [], founding: true, root_key: true });
     await waitFor(() => {
       expect(studio).toHaveTextContent('Admin, added by this PC');
     });
@@ -559,6 +569,19 @@ describe('approving a join', () => {
     expect(screen.getByTestId('machines-error')).toHaveTextContent(
       `server joined, but isn't an admin yet: ${reason} Try again from its page.`,
     );
+  });
+
+  it('given the hub is ahead, should say so in the sheet, as nobody joined', async () => {
+    const { sheet } = await openSheet(SERVER, {
+      replies: { mesh_approve: refused('HUB_AHEAD', { member_id: 'm-attic' }) },
+    });
+    fireEvent.click(box(sheet));
+    await waitFor(() => {
+      expect(button(sheet, 'Approve')).toBeEnabled();
+    });
+    fireEvent.click(button(sheet, 'Approve'));
+    expect(await within(sheet).findByText(/^attic has newer changes to the mesh\./)).toBeVisible();
+    expect(button(sheet, 'Approve')).toBeEnabled();
   });
 
   it('given the approval itself is refused for a conflict, should keep the daemon’s words', async () => {
@@ -812,8 +835,8 @@ describe('the recovery key and who stays an admin', () => {
   });
 
   describe('given a conflict the key settles, with admins only the other side has', () => {
-    const rival = (entry: WireAdmin, rival_name: string) => ({ ...entry, rival_name });
-    const conflict = (...admins: WireAdmin[]) => ({
+    const rival = (entry: MeshAdmin, rival_name: string) => ({ ...entry, rival_name });
+    const conflict = (...admins: MeshAdmin[]) => ({
       policy_conflict: {
         signer: 'm-far',
         version: 5,

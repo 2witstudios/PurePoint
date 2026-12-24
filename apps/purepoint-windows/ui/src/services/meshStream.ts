@@ -70,11 +70,10 @@ import {
 import { MESH_GRANT_NOT_FOUND, type MeshPreset } from '../model/meshGrants';
 import { PAGE_WORDS, setAccessRequests } from '../model/machinesPage';
 import { daemonRequest } from './daemon';
-import type { MeshAdminWireRequest, MeshApprovedWire } from './meshAdminWire';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
 /** What the page's admin actions send. */
-export type MeshAdminRequest = Request | MeshAdminWireRequest;
+export type MeshAdminRequest = Request;
 
 /** Raised by the backend with each `SubscribeMesh` frame. */
 export const MESH_EVENT = 'mesh-changed';
@@ -119,7 +118,7 @@ export const tauriMeshBackend: MeshBackend = {
   status: () => daemonRequest({ type: 'mesh_status' }),
   effectiveGrants: (member) => daemonRequest({ type: 'mesh_effective_grants', member }),
   // The daemon reads the JSON; `mesh_ungrant` reaches it as sent.
-  request: (request) => daemonRequest(request as Request),
+  request: (request) => daemonRequest(request),
   start: () => invoke<boolean>('subscriptions_start_mesh'),
   stop: () => invoke<boolean>('subscriptions_stop_mesh'),
   onMessage: (handler) =>
@@ -327,7 +326,9 @@ export class MeshFollower {
   ): Promise<{ refusal: DaemonRefusal | null; adminRefusal: DaemonRefusal | null }> {
     const { response, refusal } = await this.send(approveRequest(member, preset, to, admin));
     await this.rereadRoster();
-    return { refusal, adminRefusal: (response as MeshApprovedWire | null)?.admin_error ?? null };
+    const adminRefusal =
+      response?.type === 'mesh_policy_result' ? (response.admin_error ?? null) : null;
+    return { refusal, adminRefusal };
   }
 
   /**
@@ -577,7 +578,7 @@ export class MeshFollower {
       this.store.setState({ projectSettings: settings });
     }
     // The admins changed: `mesh_status` lists them, with what this computer may do.
-    if ((message as { type: string }).type === 'admins') void this.rereadRoster();
+    if (message.type === 'admins') void this.rereadRoster();
     // Only a snapshot or an event names computers: any other frame (pending joins, device
     // sessions, project settings, or a type this client doesn't know) changes no entry or roster.
     if (message.type !== 'snapshot' && message.type !== 'event') {

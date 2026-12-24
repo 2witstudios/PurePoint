@@ -4,7 +4,6 @@
 // docs/reference/fixtures/mesh-devices/devices.json.
 
 import type { MeshFrame, MeshMemberState } from '../protocol';
-import type { NeedsUpdateWire } from '../services/meshAdminWire.ts';
 
 /**
  * C31's states. `linking` is only this computer's hub link, never a peer's (ruling 8). `error` is any
@@ -72,7 +71,7 @@ export interface MeshRosterMember {
 }
 
 /** One SubscribeMesh entry (C44, ruling 8): `state` is null until its first probe ("Checking…"). */
-export type MeshMemberEntry = MeshMemberState & NeedsUpdateWire;
+export type MeshMemberEntry = MeshMemberState;
 
 /**
  * One `SubscribeMesh` frame, as the backend re-emits it: it reads each line into pu-core's

@@ -6,7 +6,6 @@
 // (MeshDeviceJoinFixtureTests) load too.
 
 import type { MeshJoining, PendingMember, Request, Response } from '../protocol';
-import type { MeshAdminWireRequest, NeedsUpdateWire } from '../services/meshAdminWire.ts';
 import type { MeshPreset } from './meshGrants.ts';
 
 /** From the fixture's `texts`. */
@@ -126,7 +125,7 @@ export function pendingRows(
     at: device.at,
     expiresAt: device.expires_at,
     returningAdmin: device.returning === 'admin',
-    needsUpdate: (device as NeedsUpdateWire).needs_update === true,
+    needsUpdate: device.needs_update === true,
   }));
 }
 
@@ -151,7 +150,7 @@ export function approveRequest(
   preset: MeshPreset,
   to: string,
   { admin = false, anyway = false }: ApproveAdmin = {},
-): Request | MeshAdminWireRequest {
+): Request {
   if (isMachineJoin(member)) {
     return {
       type: 'mesh_approve',

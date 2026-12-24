@@ -4,7 +4,7 @@ import { act } from '@testing-library/react';
 import { vi } from 'vitest';
 import type { MeshStreamMessage } from '../model/meshDeviceCatalog.ts';
 import type { MeshPolicyGrant } from '../model/meshGrants.ts';
-import type { Response } from '../protocol';
+import type { MeshAdmin, Response } from '../protocol';
 import { type MeshAdminRequest, type MeshBackend, MeshFollower } from '../services/meshStream.ts';
 import type { SubscriptionStateEvent } from '../services/subscriptions.ts';
 
@@ -59,19 +59,11 @@ export interface RosterOptions {
   readonly status?: object;
   readonly members?: readonly object[];
   /** The other admins, as `mesh_status` lists them. */
-  readonly admins?: readonly WireAdmin[];
+  readonly admins?: readonly MeshAdmin[];
   /** Who added this PC; without it, an admin here is a founding one. */
   readonly addedBy?: string;
   /** Whether this PC can approve joins. */
   readonly rootKey?: boolean;
-}
-
-export interface WireAdmin {
-  readonly member_id: string;
-  readonly founding: boolean;
-  readonly added_by?: string;
-  readonly rival_name?: string;
-  readonly removed_there?: boolean;
 }
 
 export const MEMBERS = [

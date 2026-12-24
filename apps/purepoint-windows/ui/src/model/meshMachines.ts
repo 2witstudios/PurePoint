@@ -4,7 +4,6 @@
 // Pure: the roster comes from the local daemon's `mesh_status`.
 
 import type { MeshPolicyConflict, Response } from '../protocol';
-import type { MeshStatusAdminsWire } from '../services/meshAdminWire.ts';
 import type { Machine } from './machine.ts';
 import type { MeshRosterMember, MeshStreamMessage } from './meshDeviceCatalog.ts';
 import { type MeshDeviceAccessState, deviceAccessFrom } from './meshDeviceJoin.ts';
@@ -66,8 +65,7 @@ export interface MeshHubState {
 export function meshRosterFrom(response: Response): MeshRoster | null {
   if (response.type !== 'mesh_result' || response.mesh == null) return null;
   const policy = response.policy ?? null;
-  const wire = response as MeshStatusAdminsWire;
-  const admins = adminsFrom(wire.admins);
+  const admins = adminsFrom(response.admins);
   // Not the policy's own marks: a role ended beside the policy is still marked there.
   const adminIds = new Set(admins.map(({ memberId }) => memberId));
   return {
@@ -101,10 +99,10 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
             linked: response.hub.linked,
           },
     conflict: response.policy_conflict ?? null,
-    rivalAdmins: adminsFrom(wire.policy_conflict?.admins),
+    rivalAdmins: adminsFrom(response.policy_conflict?.admins),
     admins,
-    founding: wire.mesh?.founding === true,
-    rootKey: wire.mesh?.root_key === true,
+    founding: response.mesh.founding,
+    rootKey: response.mesh.root_key,
   };
 }
 
