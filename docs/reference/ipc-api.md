@@ -65,7 +65,6 @@ An `error` may come in place of the closing reply; the batches before it are the
 | `DAEMON_NOT_RUNNING` | Daemon is not running |
 | `DAEMON_CONNECTION_FAILED` | Connection to daemon failed |
 | `PROTOCOL_MISMATCH` | Client/daemon protocol version mismatch |
-| `MANIFEST_LOCKED` | Another process is writing to manifest |
 | `IO_ERROR` | File I/O failure |
 | `JSON_ERROR` | JSON parse/serialization error |
 | `YAML_ERROR` | YAML parse/serialization error |

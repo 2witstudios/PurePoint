@@ -93,7 +93,7 @@ pub fn migrate_triggers(project_root: &Path) -> Result<Migration, PuError> {
         return Ok(migration);
     };
     if new != old {
-        config::write_atomically(&config_path, &new)?;
+        crate::private_fs::write_file(&config_path, new.as_bytes())?;
     }
     for path in &migration.converted {
         crate::fs_retry::remove_file(path)?;

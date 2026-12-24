@@ -23,9 +23,6 @@ pub enum PuError {
     #[error("protocol version mismatch (client={client}, daemon={daemon}) — restart the daemon")]
     ProtocolMismatch { client: u32, daemon: u32 },
 
-    #[error("manifest locked — another process is writing")]
-    ManifestLocked,
-
     #[error(
         "Worktree migration required. On the project host, use PurePoint v0.14 or newer and the current CLI. In the primary checkout, run `pu migrate-worktrees` to preview, then `pu migrate-worktrees --apply`."
     )]
@@ -65,7 +62,6 @@ impl PuError {
             Self::DaemonNotRunning => "DAEMON_NOT_RUNNING",
             Self::DaemonConnectionFailed(_) => "DAEMON_CONNECTION_FAILED",
             Self::ProtocolMismatch { .. } => "PROTOCOL_MISMATCH",
-            Self::ManifestLocked => "MANIFEST_LOCKED",
             Self::ManifestMigrationRequired => "MANIFEST_MIGRATION_REQUIRED",
             Self::ManifestLegacyConflict => "MANIFEST_LEGACY_CONFLICT",
             Self::SpawnFailed(_) => "SPAWN_FAILED",

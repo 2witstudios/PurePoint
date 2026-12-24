@@ -83,7 +83,7 @@ pub fn save_swarm_def(dir: &Path, def: &SwarmDef) -> Result<(), std::io::Error> 
     std::fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.yaml", def.name));
     let yaml = serde_yaml_ng::to_string(def).map_err(std::io::Error::other)?;
-    std::fs::write(path, yaml)
+    crate::private_fs::write_file(&path, yaml.as_bytes())
 }
 
 /// Delete a swarm definition file. Returns true if the file existed.
@@ -230,6 +230,24 @@ mod tests {
         isolate_home(&tmp);
         let defs = list_swarm_defs(tmp.path());
         assert!(defs.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_link_named_like_a_swarm_should_save_and_leave_its_target() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join("target");
+        std::fs::write(&target, "kept").unwrap();
+        let dir = tmp.path().join("defs");
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("mine.yaml")).unwrap();
+        let def: SwarmDef = serde_yaml_ng::from_str("name: mine\n").unwrap();
+
+        save_swarm_def(&dir, &def).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
+        let saved = std::fs::read_to_string(dir.join("mine.yaml")).unwrap();
+        assert!(saved.contains("mine"), "{saved}");
     }
 
     #[test]

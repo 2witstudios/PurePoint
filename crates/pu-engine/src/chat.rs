@@ -9236,6 +9236,42 @@ done
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn given_a_link_at_the_frame_logs_name_should_leave_its_target_and_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, "kept").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let log = dir.path().join("conversation.frames.ndjson");
+        std::os::unix::fs::symlink(&target, &log).unwrap();
+        let chat = session(dir.path(), FAKE_ACP_TURNS);
+        let (_, mut updates) = chat.subscribe().await;
+
+        chat.send("hello").await.unwrap();
+
+        until(&mut updates, |event| {
+            matches!(
+                event,
+                Event::TurnEnded {
+                    status: TurnStatus::Completed,
+                    ..
+                }
+            )
+        })
+        .await;
+        let items = chat.snapshot().await.items;
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item.body, ItemBody::AssistantMessage { .. })),
+            "{items:?}"
+        );
+        chat.stop().await;
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn given_a_conversation_that_cannot_be_written_should_not_report_it_saved() {
         // given: a store in a directory nobody may write to
         use std::os::unix::fs::PermissionsExt;

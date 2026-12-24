@@ -8,6 +8,10 @@
 //! inherited entries. [`check_private`] requires the owner to be the current
 //! user (or SYSTEM/Administrators, which already have full control of the
 //! machine) and rejects any allow entry for another principal.
+//!
+//! [`write_file`] and [`lock_file`] are for the files of a project's `.pu`:
+//! not private, in a folder whose entries came with the project, so a link
+//! found there is never followed.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -24,7 +28,7 @@ pub fn create_new_private_file(path: &Path) -> io::Result<File> {
 }
 
 /// Open (creating if missing, never truncating) a private file for writing,
-/// e.g. a lock file.
+/// e.g. a lock file. Refuses a link at `path`; its folder may be one.
 pub fn open_private_file(path: &Path) -> io::Result<File> {
     imp::open_private(path, false)
 }
@@ -140,10 +144,7 @@ pub fn advance_workspace_modified(file: &File, previous: u64) -> io::Result<()> 
 /// Atomically replace `path` with `contents` in a private file.
 pub fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = parent(path);
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -160,6 +161,79 @@ pub fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     write().inspect_err(|_| {
         let _ = crate::fs_retry::remove_file(&temp);
     })
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// Atomically replace `path` with `contents`, readable as any new file is. A
+/// link at `path` is replaced, not written through.
+pub fn write_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_file_with(path, contents, |_| ())
+}
+
+/// [`write_file`], returning what `written` makes of the file before it is
+/// renamed into place, while no later writer's can be mistaken for it.
+pub(crate) fn write_file_with<T>(
+    path: &Path,
+    contents: &[u8],
+    written: impl FnOnce(&File) -> T,
+) -> io::Result<T> {
+    use std::io::Write;
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(format!(".tmp.{}", uuid::Uuid::new_v4()));
+    let write = || -> io::Result<T> {
+        // `create_new` never opens what is there, a link included.
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        let result = written(&file);
+        drop(file);
+        crate::fs_retry::rename(&temp, path)?;
+        Ok(result)
+    };
+    write().inspect_err(|_| {
+        let _ = crate::fs_retry::remove_file(&temp);
+    })
+}
+
+/// Lock the file `path`, created when missing, until the result is dropped.
+/// Its contents are never touched. A link there is replaced with a file. The
+/// file stays: unlinking it on release would let a waiter and a new caller
+/// lock different ones.
+pub fn lock_file(path: &Path) -> io::Result<File> {
+    // Windows refuses an open while another caller's removal finishes.
+    let file = crate::fs_retry::retry_op(path, || {
+        if is_link(path) {
+            imp::remove_link(path)?;
+        }
+        imp::no_follow(OpenOptions::new().write(true).create(true).truncate(false)).open(path)
+    })?;
+    // Windows opens a link itself.
+    require_regular(&file, path)?;
+    fs4::FileExt::lock(&file)?;
+    Ok(file)
+}
+
+fn require_regular(file: &File, path: &Path) -> io::Result<()> {
+    if file.metadata()?.is_file() {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{} is not a regular file", path.display()),
+    ))
+}
+
+fn is_link(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|metadata| metadata.file_type().is_symlink())
 }
 
 /// Flush a directory entry change (rename/create) to disk. Unix fsyncs the
@@ -199,12 +273,7 @@ pub fn open_no_follow(path: &Path) -> io::Result<File> {
 /// [`open_no_follow`], then require a regular file owned by the current user.
 pub fn open_private_no_follow(path: &Path) -> io::Result<File> {
     let file = open_no_follow(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{} is not a regular file", path.display()),
-        ));
-    }
+    require_regular(&file, path)?;
     if !owned_by_current_user(&file)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -260,7 +329,9 @@ mod imp {
         } else {
             opts.write(true).create(true).truncate(false);
         }
-        opts.mode(0o600).open(path)
+        let file = no_follow(opts.mode(0o600)).open(path)?;
+        require_regular(&file, path)?;
+        Ok(file)
     }
 
     pub fn create_new_private_dir(dir: &Path) -> io::Result<()> {
@@ -268,10 +339,23 @@ mod imp {
     }
 
     pub fn open_no_follow(path: &Path) -> io::Result<File> {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
+        no_follow(OpenOptions::new().read(true)).open(path)
+    }
+
+    pub fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+    }
+
+    /// Remove the link `path`. Two callers may see the same one: under the
+    /// folder's lock, the second finds the file the first made of it, which
+    /// may be locked by now, and leaves it.
+    pub fn remove_link(path: &Path) -> io::Result<()> {
+        let dir = File::open(parent(path))?;
+        fs4::FileExt::lock(&dir)?;
+        if is_link(path) {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
     }
 
     pub fn owned_by_current_user(file: &File) -> io::Result<bool> {
@@ -328,11 +412,12 @@ mod imp {
     use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW,
+        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType,
-        OPEN_ALWAYS, OPEN_EXISTING, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+        FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+        FileDispositionInfo, GetFileInformationByHandle, GetFileType, OPEN_ALWAYS, OPEN_EXISTING,
+        REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW, SetFileInformationByHandle,
     };
 
     const READ_CONTROL: u32 = 0x0002_0000;
@@ -438,6 +523,46 @@ mod imp {
             sec::set_private_dacl_handle(&file, false)?;
         }
         Ok(file)
+    }
+
+    pub fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+    }
+
+    /// Remove the link `path`. Two callers may see the same one: deleting what
+    /// was opened, not the name, the second leaves the file the first made of
+    /// it, which may be locked by now.
+    pub fn remove_link(path: &Path) -> io::Result<()> {
+        let opened = create_file(
+            path,
+            DELETE | FILE_READ_ATTRIBUTES,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        );
+        let link = match opened {
+            Ok((link, _)) => link,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if !link.metadata()?.file_type().is_symlink() {
+            return Ok(());
+        }
+        let delete = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+        // SAFETY: the handle is live and has DELETE access; `delete` is what
+        // `FileDispositionInfo` takes.
+        let done = unsafe {
+            SetFileInformationByHandle(
+                raw(&link),
+                FileDispositionInfo,
+                (&raw const delete).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        if done == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     pub fn check_private(path: &Path) -> io::Result<()> {
@@ -664,6 +789,60 @@ mod tests {
     }
 
     #[test]
+    fn given_a_held_lock_file_should_keep_its_contents_and_refuse_a_second_holder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lock");
+        std::fs::write(&path, b"kept").unwrap();
+        let held = lock_file(&path).unwrap();
+        let other = OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(fs4::FileExt::try_lock(&other).is_err());
+        drop(held);
+        fs4::FileExt::try_lock(&other).unwrap();
+        drop(other);
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+    }
+
+    /// Everyone finds the link at once, and still only one at a time holds
+    /// the lock that takes its place.
+    #[test]
+    fn given_a_link_at_the_lock_should_replace_it_and_lock_once() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        for _ in 0..50 {
+            let tmp = tempfile::tempdir().unwrap();
+            let target = tmp.path().join("target");
+            let path = tmp.path().join("lock");
+            #[cfg(unix)]
+            {
+                std::fs::write(&target, b"kept").unwrap();
+                std::os::unix::fs::symlink(&target, &path).unwrap();
+            }
+            #[cfg(windows)]
+            {
+                std::fs::create_dir(&target).unwrap();
+                junction::create(&target, &path).unwrap();
+            }
+            let holders = AtomicU32::new(0);
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        start.wait();
+                        let _held = lock_file(&path).unwrap();
+                        assert_eq!(holders.fetch_add(1, Ordering::SeqCst), 0);
+                        std::thread::sleep(std::time::Duration::from_micros(200));
+                        holders.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+            });
+            assert!(path.symlink_metadata().unwrap().is_file());
+            #[cfg(unix)]
+            assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+            #[cfg(windows)]
+            assert!(target.is_dir());
+        }
+    }
+
+    #[test]
     fn given_new_private_dir_should_refuse_existing() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("d");
@@ -696,6 +875,30 @@ mod tests {
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(open_no_follow(&link).is_err());
+        assert!(open_private_file(&link).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"x");
+
+        // Only the last part of the path counts.
+        let dir = tmp.path().join("dir");
+        std::fs::create_dir(&dir).unwrap();
+        let linked = tmp.path().join("linked");
+        std::os::unix::fs::symlink(&dir, &linked).unwrap();
+        drop(open_private_file(&linked.join("file")).unwrap());
+        assert!(dir.join("file").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_pipe_should_refuse_it_without_waiting() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pipe");
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is NUL-terminated and outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // With a reader, opening it to write succeeds.
+        let _reader = open_no_follow(&path).unwrap();
+        assert!(open_private_file(&path).is_err());
     }
 
     #[cfg(windows)]
