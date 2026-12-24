@@ -355,7 +355,11 @@ variables: { WHAT: "src" }
         fn migrated(&self) -> Vec<StoredTrigger> {
             let migration = migrate_project(self.root()).unwrap();
             assert!(migration.left.is_empty(), "{:?}", migration.left);
-            self.agent().triggers
+            let triggers = self.agent().triggers;
+            // The next daemon start changes nothing.
+            migrate_project(self.root()).unwrap();
+            assert_eq!(self.agent().triggers, triggers);
+            triggers
         }
     }
 

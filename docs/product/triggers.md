@@ -54,7 +54,7 @@ Each has a reason the apps and `pu trigger list` show, and can be resumed. Only 
 | Reason | When |
 |---|---|
 | `limit` | A loop used all its rounds. Resuming starts the count again |
-| `stuck` | The agent ran `pu trigger stuck`. It notifies like a question, with the reason |
+| `stuck` | The agent ran `pu trigger stuck`. It notifies like a question, with the reason, and the chat asks for attention until the loop is resumed, switched off or removed |
 | `stopped` | The person pressed Stop |
 | `turn_failed` | The turn ended in an error |
 | `check_error` | The check couldn't start |

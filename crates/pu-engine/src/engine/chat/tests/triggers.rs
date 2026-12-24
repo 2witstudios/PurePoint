@@ -160,6 +160,15 @@ impl Chat {
         panic!("trigger {id} is still {:?}", self.trigger(id).await);
     }
 
+    /// Whether status shows the chat waiting on a question, as the apps read it.
+    async fn asks_for_the_person(&self) -> bool {
+        let report = status(&self.engine, self.pr(), &self.id).await;
+        report.signal.is_some_and(|signal| {
+            let mut asked = signal.pending_attention.iter();
+            asked.any(|request| request.kind == AttentionKind::Question)
+        })
+    }
+
     async fn paused(&self, id: &str, reason: PauseReason) -> Trigger {
         let because = |t: &Trigger| t.paused.as_ref().map(|pause| pause.reason);
         let trigger = self.reaches(id, |t| t.paused.is_some()).await;
@@ -352,12 +361,14 @@ async fn given_the_agent_reports_on_its_loop_should_end_or_pause_it() {
         Some("Stuck: no key"),
         "{events:?}"
     );
+    assert!(chat.asks_for_the_person().await);
     chat.touch("release");
     chat.heard(&["HOLD"]).await;
     chat.settle().await;
     chat.heard(&["HOLD"]).await;
 
     chat.set(id, TriggerSwitch::Resume).await;
+    assert!(!chat.asks_for_the_person().await);
     chat.reaches(id, |t| t.round == 2).await;
     chat.running().await;
     triggers(chat.ask(report("done")).await);
@@ -376,6 +387,28 @@ async fn given_the_agent_reports_on_its_loop_should_end_or_pause_it() {
     chat.reaches(id, |t| t.round == 1).await;
     assert_eq!(code(&chat.ask(report("done")).await), "INVALID_STATE");
     chat.touch("release");
+}
+
+#[tokio::test]
+async fn given_a_restart_should_still_ask_for_the_person_until_the_stuck_loop_is_gone() {
+    let mut chat = Chat::new().await;
+    let id = chat
+        .add(json!([send("HOLD", "until_done")]))
+        .await
+        .remove(0);
+    chat.acknowledged().await;
+    let stuck = json!({"type": "agent_trigger_report", "report": "stuck"});
+    triggers(chat.ask(stuck).await);
+    chat.restart().await;
+    within("the chat to ask", async {
+        while !chat.asks_for_the_person().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let remove = json!({"type": "agent_trigger_remove", "trigger_id": id});
+    triggers(chat.ask(remove).await);
+    assert!(!chat.asks_for_the_person().await);
 }
 
 #[tokio::test]

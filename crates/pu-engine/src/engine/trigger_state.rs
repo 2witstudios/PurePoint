@@ -266,6 +266,15 @@ pub(super) fn passed(stored: &mut StoredTrigger, at_ms: i64) {
     finish(stored, TriggerOutcome::Passed, at_ms);
 }
 
+/// Since when a loop is stuck, and the words that say why.
+pub(super) fn stuck(agent: &AgentEntry, now_ms: i64) -> Option<(i64, String)> {
+    agent.triggers.iter().find_map(|stored| {
+        let pause = stored.trigger.paused.as_ref()?;
+        let words = stored.trigger.status(now_ms)?;
+        (pause.reason == PauseReason::Stuck).then_some((pause.at_ms, words))
+    })
+}
+
 /// The agent says its loop is finished, or that it can't go on. Without an
 /// ID, it means the loop that is running.
 pub(super) fn reported(
