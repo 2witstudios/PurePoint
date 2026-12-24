@@ -147,6 +147,19 @@ pub const GROUP_OPS: &[&str] = &[
     OP_WAKE,
 ];
 
+/// What an action reads first, which its grant allows too, in the same
+/// projects: the agents and saved prompts a launch picks from, the prompt
+/// templates a message is filled in from, and the branches and commits a
+/// review action lists. Whoever may act learns nothing more from these (a
+/// `spawn` runs any command). Decided here and not signed into a preset, so
+/// it holds for every grant already in a policy, and withdrawing or denying
+/// the action takes its reads away.
+const NEEDED_READS: &[(&str, &[&str])] = &[
+    ("spawn", &["get_config", "list_agent_defs"]),
+    ("conversation_submit", &["list_templates", "get_template"]),
+    ("conversation_action", &["conversation_review_sources"]),
+];
+
 /// The presets an admin grants from Devices (C42): each expands into named
 /// operations in the signed policy, so no preset name is on the wire.
 pub mod presets {
@@ -338,23 +351,35 @@ mod v017 {
         "wake",
         "point_guard",
     ];
+    /// The project channel's operations, which v0.16's View and Control also
+    /// held. v0.17 kept v0.16's grants as they were.
+    pub const V016_VIEW: &[&str] = &["channel_read"];
+    pub const V016_CONTROL: &[&str] = &["channel_send", "channel_edit", "channel_react"];
 }
 
-/// `grants` with every v0.17 preset grant signed as today's preset: an op
-/// set equal to v0.17's View, Control or Manage (less its group ops, when
-/// scoped to projects, as a preset was signed then) becomes today's, so
-/// both apps name a preset by its exact ops. Every other grant is kept as
-/// it is. `None` when no grant is a v0.17 preset: nothing to sign.
+/// `grants` with every preset grant a v0.17 mesh holds signed as today's
+/// preset: an op set equal to v0.17's or v0.16's View, Control or Manage
+/// (less its group ops, when scoped to projects, as a preset was signed
+/// then) becomes today's, so both apps name a preset by its exact ops. Every
+/// other grant, such as a preset an admin took an operation from, is kept as
+/// it is. `None` when no grant is such a preset: nothing to sign.
 pub fn upgrade_v017_grants(grants: &[Grant]) -> Option<Vec<Grant>> {
     use std::collections::BTreeSet;
-    let layers = |name: &str| -> (Vec<&'static str>, Vec<String>) {
-        let old: &[&[&'static str]] = match name {
-            "view" => &[v017::VIEW],
-            "control" => &[v017::VIEW, v017::CONTROL],
-            _ => &[v017::VIEW, v017::CONTROL, v017::MANAGE],
-        };
-        let old = old.iter().flat_map(|layer| layer.iter().copied()).collect();
-        (old, presets::ops(name).expect("a preset"))
+    let layers = |name: &str, v016: bool| -> (Vec<&'static str>, Vec<String>) {
+        let mut old: Vec<&[&'static str]> = vec![v017::VIEW];
+        if v016 {
+            old.push(v017::V016_VIEW);
+        }
+        if name != "view" {
+            old.push(v017::CONTROL);
+            if v016 {
+                old.push(v017::V016_CONTROL);
+            }
+        }
+        if name == "manage" {
+            old.push(v017::MANAGE);
+        }
+        (old.concat(), presets::ops(name).expect("a preset"))
     };
     let mut changed = false;
     let upgraded = grants
@@ -362,8 +387,11 @@ pub fn upgrade_v017_grants(grants: &[Grant]) -> Option<Vec<Grant>> {
         .map(|grant| {
             let held: BTreeSet<&str> = grant.ops.iter().map(String::as_str).collect();
             let scoped = grant.projects.is_some();
-            for name in ["manage", "control", "view"] {
-                let (old, now) = layers(name);
+            for (name, v016) in ["manage", "control", "view"]
+                .into_iter()
+                .flat_map(|name| [(name, false), (name, true)])
+            {
+                let (old, now) = layers(name, v016);
                 let (old, now): (BTreeSet<&str>, Vec<String>) = if scoped {
                     (
                         old.into_iter()
@@ -948,15 +976,9 @@ enum Granted {
     Ops(Vec<EffectiveOp>),
 }
 
-fn granted(policy: &Policy, peer: &MemberCert, me: &str, now: i64) -> Granted {
-    if policy.is_revoked(&peer.member_id, &peer.serial) {
-        return Granted::Revoked;
-    }
-    let mut ops: Vec<EffectiveOp> = Vec::new();
-    let mut add = |op: &str, projects: Option<&Vec<String>>| match ops
-        .iter_mut()
-        .find(|known| known.op == op)
-    {
+/// Add `op` in `projects` (`None`: every one) to what `ops` allow.
+fn add_effective(ops: &mut Vec<EffectiveOp>, op: &str, projects: Option<&Vec<String>>) {
+    match ops.iter_mut().find(|known| known.op == op) {
         Some(known) => match (&mut known.projects, projects) {
             (Some(_), None) => known.projects = None,
             (Some(have), Some(more)) => {
@@ -972,7 +994,15 @@ fn granted(policy: &Policy, peer: &MemberCert, me: &str, now: i64) -> Granted {
             op: op.to_string(),
             projects: projects.cloned(),
         }),
-    };
+    }
+}
+
+fn granted(policy: &Policy, peer: &MemberCert, me: &str, now: i64) -> Granted {
+    if policy.is_revoked(&peer.member_id, &peer.serial) {
+        return Granted::Revoked;
+    }
+    let mut ops: Vec<EffectiveOp> = Vec::new();
+    let mut add = |op: &str, projects: Option<&Vec<String>>| add_effective(&mut ops, op, projects);
     let computer = peer.kind == MemberKind::Computer;
     let Some(entry) = policy
         .member(&peer.member_id)
@@ -1015,7 +1045,8 @@ fn granted(policy: &Policy, peer: &MemberCert, me: &str, now: i64) -> Granted {
 /// `me` (a computer), for `project` where the op has one, at `now`: not
 /// revoked; in the roster with the same certificate, or else only the
 /// default reads (a certificate newer than this policy); and granted by the
-/// policy without a local deny (effective = policy ∩ ¬local).
+/// policy, itself or through an action that needs it ([`NEEDED_READS`]),
+/// without a local deny (effective = policy ∩ ¬local).
 pub fn authorize(
     policy: &Policy,
     local: &LocalRestrictions,
@@ -1029,19 +1060,26 @@ pub fn authorize(
     if granted == Granted::Revoked {
         return Decision::Revoked;
     }
-    let denied = denied_locally(local, peer, op, project);
-    let allowed = !denied
-        && match granted {
-            Granted::Revoked => false,
-            Granted::Everything => true,
-            Granted::Ops(ops) => ops.iter().any(|granted| {
-                granted.op == op
-                    && granted
-                        .projects
-                        .as_ref()
-                        .is_none_or(|projects| project.named_by(projects, false))
-            }),
-        };
+    let holds = |op: &str| {
+        !denied_locally(local, peer, op, project)
+            && match &granted {
+                Granted::Revoked => false,
+                Granted::Everything => true,
+                Granted::Ops(ops) => ops.iter().any(|granted| {
+                    granted.op == op
+                        && granted
+                            .projects
+                            .as_ref()
+                            .is_none_or(|projects| project.named_by(projects, false))
+                }),
+            }
+    };
+    // Its own grant, or that of an action that needs it ([`NEEDED_READS`]).
+    let allowed = holds(op)
+        || (!denied_locally(local, peer, op, project)
+            && NEEDED_READS
+                .iter()
+                .any(|(action, reads)| reads.contains(&op) && holds(action)));
     if allowed {
         Decision::Allowed
     } else {
@@ -1133,7 +1171,17 @@ pub fn effective_grants(
     match granted(policy, from, to, now) {
         Granted::Revoked => Some(Vec::new()),
         Granted::Everything => None,
-        Granted::Ops(ops) => Some(ops),
+        Granted::Ops(mut ops) => {
+            for (action, reads) in NEEDED_READS {
+                let Some(held) = ops.iter().find(|granted| granted.op == *action).cloned() else {
+                    continue;
+                };
+                for read in *reads {
+                    add_effective(&mut ops, read, held.projects.as_ref());
+                }
+            }
+            Some(ops)
+        }
     }
 }
 

@@ -723,7 +723,11 @@ fn given_each_preset_should_cover_its_user_facing_actions_end_to_end() {
         (
             "control",
             "spawn an agent",
-            vec![json!({"type": "spawn", "project_root": "/p", "prompt": "p", "agent": "claude"})],
+            vec![
+                json!({"type": "get_config", "project_root": "/p"}),
+                json!({"type": "list_agent_defs", "project_root": "/p"}),
+                json!({"type": "spawn", "project_root": "/p", "prompt": "p", "agent": "claude"}),
+            ],
         ),
         (
             "view",
@@ -783,6 +787,121 @@ fn given_each_preset_should_cover_its_user_facing_actions_end_to_end() {
             );
         }
     }
+}
+
+/// Every request the iPhone and iPad app names in its sources, by wire type,
+/// is one Manage lets a device make (v0.18.5 sent `get_config`, which no
+/// preset granted, so New Tab was refused). Read from the Swift itself, so a
+/// request added there fails here until a grant covers it.
+#[test]
+fn given_the_phones_requests_should_all_be_granted_by_manage() {
+    /// Answered on a device's own session whatever it is granted
+    /// (`ipc_server/device.rs`).
+    const SESSION: &[&str] = &[
+        "device_hello",
+        "device_grants",
+        "mesh_policy_get",
+        "mesh_presence",
+    ];
+    /// Refused to every mesh member on purpose (Rev 2.8 ruling 2).
+    const LOCAL_ONLY: &[&str] = &["remove_project"];
+
+    let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+
+    // Each `DaemonRequest` case and the wire types it encodes.
+    let protocol =
+        read(&apps.join("purepoint-macos/purepoint-macos/Services/DaemonProtocol.swift"));
+    let mut cases: std::collections::HashMap<&str, Vec<&str>> = Default::default();
+    let mut case = "";
+    for line in protocol.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("case .") {
+            case = name.split(|c: char| !c.is_alphanumeric()).next().unwrap();
+        } else if let Some((value, _)) = line.split_once(", forKey: .key(\"type\")") {
+            cases
+                .entry(case)
+                .or_default()
+                .extend(value.split('"').skip(1).step_by(2));
+        }
+    }
+
+    // What the app compiles: its own sources, the shared ones and the Mac's
+    // files its project lists.
+    let mut dirs = vec![apps.join("shared"), apps.join("purepoint-mobile/PurePoint")];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "swift") {
+                files.push(path);
+            }
+        }
+    }
+    let mobile = apps.join("purepoint-mobile");
+    let project = read(&mobile.join("PurePoint.xcodeproj/project.pbxproj"));
+    files.extend(
+        project
+            .split('"')
+            .filter(|path| {
+                path.starts_with("../purepoint-macos/purepoint-macos/") && path.ends_with(".swift")
+            })
+            .filter(|path| !path.contains("DaemonProtocol"))
+            .map(|path| mobile.join(path)),
+    );
+
+    let mut sent = std::collections::BTreeMap::new();
+    for file in &files {
+        let source = read(file);
+        let code = source.lines().map(|line| line.split("//").next().unwrap());
+        for word in code.flat_map(|line| line.split('.').skip(1)) {
+            let name = word.split(|c: char| !c.is_alphanumeric()).next().unwrap();
+            for op in cases.get(name).into_iter().flatten() {
+                sent.entry(*op).or_insert_with(|| file.clone());
+            }
+        }
+    }
+    for op in ["get_config", "spawn", "device_grants", "push_register"] {
+        assert!(sent.contains_key(op), "the scan missed {op}: {sent:?}");
+    }
+
+    let mut phone = cert("d-phone");
+    phone.kind = MemberKind::Device;
+    let mut policy = Policy::initial("x-test", "home", entry(ME, true), 100);
+    policy.members.push(RosterEntry {
+        kind: MemberKind::Device,
+        ..entry("d-phone", false)
+    });
+    policy.grants = vec![Grant {
+        from: "d-phone".into(),
+        to: ME.into(),
+        ops: policy::presets::ops("manage").unwrap(),
+        projects: None,
+        expires_at: None,
+    }];
+    let granted = policy::effective_grants(&policy, &phone, ME, 1_000).unwrap();
+    let refused: Vec<_> = sent
+        .iter()
+        .filter(|(op, _)| !SESSION.contains(op) && !LOCAL_ONLY.contains(op))
+        .filter(|(op, _)| {
+            // The name a grant uses: a grouped request's is its group's.
+            let name = match **op {
+                "init" | "add_project" | "reopen_project" | "migrate_worktrees"
+                | "reorder_projects" => "projects",
+                "open_machine_home" | "spawn_machine_home" | "spawn_shell" => "machine_home",
+                "push_unregister" => "push_register",
+                op => op,
+            };
+            !granted.iter().any(|grant| grant.op == name)
+        })
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "the phone sends what Manage doesn't grant: {refused:?}"
+    );
 }
 
 /// Review #1: a deny naming projects refuses a request whose project this
