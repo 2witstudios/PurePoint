@@ -234,7 +234,11 @@ describe('making a machine an admin from its page', () => {
       { admins: [founding('m-attic')] },
       "This machine can't make an admin. Only attic can. Open the page of the new admin there.",
     ],
-    ['ADMIN_LIMIT', undefined, "The mesh can't take another admin now. Machines were made admins 64 times"],
+    [
+      'ADMIN_LIMIT',
+      undefined,
+      "The mesh can't take another admin now. Machines were made admins 64 times",
+    ],
     [
       'POLICY_TOO_LARGE',
       { admins: [founding('m-attic')] },
