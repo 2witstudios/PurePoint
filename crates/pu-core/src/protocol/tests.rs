@@ -3125,7 +3125,7 @@ fn given_device_sessions_frames_should_have_ruling_33s_wire() {
              "since": 1_797_000_000, "address": "127.0.0.1:50000", "via_hub": true},
         ]})
     );
-    let whole = r#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"project_settings":{"version":0},"admins":[],"founding":false,"root_key":false}"#;
+    let whole = r#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"project_settings":{"version":0},"admins":[],"founding":false,"root_key":false,"added_admins":false}"#;
     assert_eq!(
         serde_json::from_str::<MeshFrame>(whole).unwrap(),
         MeshFrame::Snapshot {
@@ -3137,10 +3137,10 @@ fn given_device_sessions_frames_should_have_ruling_33s_wire() {
             admins: Default::default(),
         }
     );
-    // Plan A24: the frame carries the snapshot's three fields.
+    // Plan A24: the frame carries the snapshot's four fields.
     assert_eq!(
         serde_json::to_value(MeshFrame::Admins(Default::default())).unwrap(),
-        serde_json::json!({"type": "admins", "admins": [], "founding": false, "root_key": false})
+        serde_json::json!({"type": "admins", "admins": [], "founding": false, "root_key": false, "added_admins": false})
     );
     for field in ["pending", "device_sessions", "project_settings", "admins"] {
         let mut without: serde_json::Value = serde_json::from_str(whole).unwrap();

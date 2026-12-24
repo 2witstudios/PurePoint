@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn given_raw_frames_should_read_snapshots_and_flat_events() {
-        let snapshot = br#"{"type":"snapshot","members":[{"member_id":"m-a","state":"ok","since":1}],"pending":[],"device_sessions":[{"session":"7","member_id":"d-a","since":1,"address":"10.0.0.2:1","via_hub":true}],"admins":[],"founding":false,"root_key":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#;
+        let snapshot = br#"{"type":"snapshot","members":[{"member_id":"m-a","state":"ok","since":1}],"pending":[],"device_sessions":[{"session":"7","member_id":"d-a","since":1,"address":"10.0.0.2:1","via_hub":true}],"admins":[],"founding":false,"root_key":false,"added_admins":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#;
         let Line::Frame(MeshFrame::Snapshot {
             members,
             device_sessions,
@@ -139,9 +139,9 @@ mod tests {
     #[test]
     fn given_a_snapshot_missing_a_field_should_not_read_it_as_a_frame() {
         for line in [
-            br#"{"type":"snapshot","members":[],"device_sessions":[],"admins":[],"founding":false,"root_key":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#.as_slice(),
-            br#"{"type":"snapshot","members":[],"pending":[],"admins":[],"founding":false,"root_key":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#,
-            br#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"admins":[],"founding":false,"root_key":false}"#,
+            br#"{"type":"snapshot","members":[],"device_sessions":[],"admins":[],"founding":false,"root_key":false,"added_admins":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#.as_slice(),
+            br#"{"type":"snapshot","members":[],"pending":[],"admins":[],"founding":false,"root_key":false,"added_admins":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#,
+            br#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"admins":[],"founding":false,"root_key":false,"added_admins":false}"#,
             br#"{"type":"snapshot","members":[],"pending":[],"device_sessions":[],"project_settings":{"version":0,"order":[],"projects":{}}}"#,
             br#"{"type":"device_sessions","sessions":[{"session":"7","member_id":"d-a","since":1,"address":"","via_hub":"hub"}]}"#,
         ] {

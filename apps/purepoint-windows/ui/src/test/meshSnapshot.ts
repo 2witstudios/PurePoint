@@ -15,6 +15,7 @@ export function meshSnapshot(fields: Partial<Omit<Snapshot, 'type'>> = {}): Snap
     admins: [],
     founding: false,
     root_key: false,
+    added_admins: false,
     project_settings: { version: 0, order: [], projects: {} },
     joining: null,
     ...fields,

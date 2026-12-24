@@ -17,4 +17,9 @@ export type MeshAdmins = {
    * This machine can approve joins.
    */
   root_key: boolean;
+  /**
+   * The policy names an admin another one made, or one whose role ended:
+   * a machine too old to read that misses the mesh's changes.
+   */
+  added_admins: boolean;
 };

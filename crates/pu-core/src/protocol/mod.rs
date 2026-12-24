@@ -1525,6 +1525,9 @@ pub struct MeshAdmins {
     pub founding: bool,
     /// This machine can approve joins.
     pub root_key: bool,
+    /// The policy names an admin another one made, or one whose role ended:
+    /// a machine too old to read that misses the mesh's changes.
+    pub added_admins: bool,
 }
 
 /// A device's session on this machine (`Response::DeviceHello`, C2.1).

@@ -23,4 +23,9 @@ export type MeshSummary = {
    * made waits for the key until it reaches one that has it.
    */
   root_key: boolean;
+  /**
+   * The policy names an admin another one made, or one whose role ended:
+   * a machine too old to read that misses the mesh's changes.
+   */
+  added_admins: boolean;
 };

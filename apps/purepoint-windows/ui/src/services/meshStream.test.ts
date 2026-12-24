@@ -25,6 +25,7 @@ function versioned(version: number, ...computers: string[]): Response {
       root_fingerprint: 'aa',
       founding: true,
       root_key: true,
+      added_admins: false,
     },
     policy: {
       mesh_id: 'x',

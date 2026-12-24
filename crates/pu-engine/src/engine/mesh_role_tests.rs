@@ -8,7 +8,7 @@ use pu_core::identity::MachineIdentity as _;
 use pu_core::mesh::join::{MeshJoinRequest, SignedJoinRequest};
 use pu_core::mesh::root::MemberKind;
 use pu_core::mesh::store::PendingJoin;
-use pu_core::protocol::{ErrorDetail, MeshFrame, Request, Response};
+use pu_core::protocol::{ErrorDetail, MeshAdmins, MeshFrame, Request, Response};
 
 use crate::engine_state::codes;
 use crate::mesh::edge::{Limits, ListenConfig, Listener};
@@ -322,6 +322,43 @@ async fn given_a_new_admin_should_fetch_the_root_key_and_drop_it_when_stopped() 
     hears(b, &a).await;
     until("b's copy is gone", || !b.store.holds_root()).await;
     assert!(a.store.holds_root());
+}
+
+/// Plan A24: the policy still names an added admin when its role has ended,
+/// also when that is the only change this machine hears of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_only_an_ended_role_should_say_the_policy_names_added_admins() {
+    let (a, others) = mesh(&["b", "c"]).await;
+    let [b, c] = &others[..] else { panic!() };
+    let status = async || match c.engine.handle_request(Request::MeshStatus).await {
+        Response::MeshResult { mesh, .. } => mesh.unwrap().added_admins,
+        other => panic!("{other:?}"),
+    };
+    let mut subscription = c.engine.subscribe_mesh();
+    let before = subscription.admins.clone();
+    assert!(!before.added_admins && !status().await);
+
+    // `c` hears of both changes at once: the same admins as before.
+    let key = b.engine.machine_identity().unwrap().unwrap();
+    let new = key.public_key_spki();
+    a.store.add_admin(new, unix_now()).unwrap();
+    a.store.stop_admin(&b.member_id, unix_now()).unwrap();
+    hears(c, &a).await;
+
+    let told = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(MeshFrame::Admins(admins)) = subscription.next().await {
+                return admins;
+            }
+        }
+    });
+    let ended = MeshAdmins {
+        added_admins: true,
+        ..before
+    };
+    assert_eq!(told.await.expect("the frame"), ended);
+    assert!(status().await);
+    assert_eq!(c.engine.subscribe_mesh().admins, ended);
 }
 
 /// Plan A7: who gets the root key: another admin's daemon, by the policy in

@@ -139,6 +139,10 @@ pub struct MeshSummary {
     /// made waits for the key until it reaches one that has it.
     #[serde(default)]
     pub root_key: bool,
+    /// The policy names an admin another one made, or one whose role ended:
+    /// a machine too old to read that misses the mesh's changes.
+    #[serde(default)]
+    pub added_admins: bool,
 }
 
 /// An admin in force (`MeshStatus`).
@@ -889,6 +893,7 @@ impl MeshStore {
                 .is_some_and(|entry| entry.admin),
             founding: policy.as_ref().is_some_and(|p| p.is_founding(&member_id)),
             root_key: self.holds_root(),
+            added_admins: policy.as_ref().is_some_and(Policy::names_added_admins),
             policy_version: policy.map(|p| p.version).unwrap_or_default(),
             cert_expires_at: expires_at,
             root_fingerprint: fingerprint(&root),

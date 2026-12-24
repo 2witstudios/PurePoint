@@ -385,6 +385,7 @@ impl Engine {
                 admins: MeshAdmin::all(&policy),
                 founding: policy.is_founding(&identity.me.member_id),
                 root_key: self.mesh_store_if_any().is_some_and(MeshStore::holds_root),
+                added_admins: policy.names_added_admins(),
             },
             _ => MeshAdmins::default(),
         };
