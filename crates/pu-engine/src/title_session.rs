@@ -98,6 +98,13 @@ fn program(launch: &Launch) -> Option<&'static str> {
         .map(|agent| agent.id)
 }
 
+/// Whether a session of this agent may open a browser when nobody is signed
+/// in. By its type too: a wrapper of it does the same.
+pub(crate) fn may_open_browser(launch: &Launch, agent_type: &str) -> bool {
+    const OPENS: [&str; 2] = ["antigravity", "qoder"];
+    OPENS.contains(&agent_type) || program(launch).is_some_and(|agent| OPENS.contains(&agent))
+}
+
 /// An empty private folder, gone when dropped. An agent keeps something for
 /// every folder it was ever started in (Gemini and Kimi list them), so each
 /// known agent has one, used by one title session at a time.
@@ -187,6 +194,11 @@ impl Session {
         let mut args = launch.args.clone();
         args.extend(driver.launch_args());
         args.extend(quiet_args(launch.kind).iter().map(ToString::to_string));
+        if launch.known_agent.as_deref() == Some("copilot") {
+            // Its sessions go to the person's GitHub account otherwise, and it
+            // cannot delete one. A version without the flag gives no title.
+            args.push("--sync-session=off".into());
+        }
         let mut launch = launch.clone();
         let env = &mut launch.env;
         env.retain(|(key, _)| !IDENTITY.contains(&key.as_str()));

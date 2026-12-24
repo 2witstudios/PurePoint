@@ -119,7 +119,7 @@ impl Engine {
     }
 
     /// A title from the same agent, run as its chats are. `None` for one
-    /// with no chat driver.
+    /// with no chat driver, or that might open a browser to sign in.
     async fn terminal_title(&self, root: &str, agent_id: &str, message: &str) -> Option<String> {
         let manifest = self.read_manifest_async(root).await.ok()?;
         let (agent, cwd, worktree) = match manifest.find_agent(agent_id)? {
@@ -134,6 +134,10 @@ impl Engine {
             .chat_launch(root, agent_cfg, agent, cwd, worktree, &[])
             .await
             .ok()?;
+        // No chat session opened first, which would show it is signed in.
+        if crate::title_session::may_open_browser(&launch, &agent.agent_type) {
+            return None;
+        }
         crate::title_session::ask(&launch, None, message).await
     }
 

@@ -672,6 +672,71 @@ async fn given_opencode_should_title_without_tools_and_forget_the_session() {
     f.engine.stop_all_chats(Duration::from_secs(5)).await;
 }
 
+/// Copilot keeps its sessions in the person's GitHub account unless told not
+/// to. A chat's sessions are theirs to keep there. One too old for the flag
+/// gives no title.
+#[tokio::test]
+async fn given_copilot_should_keep_only_its_title_session_out_of_the_account() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let too_old = r#"case "$*" in *--sync-session*) exit 1 ;; esac"#;
+    for (refusal, wanted) in [
+        ("", ("Login redirect loop".to_owned(), None)),
+        (too_old, ("Fix the login".to_owned(), Some(Naming::Draft))),
+    ] {
+        let f = Fixture::new().await;
+        let program = f._tmp.path().join("copilot");
+        let log = f._tmp.path().join("runs");
+        let script = KNOWN_ACP.replacen(
+            "while",
+            &format!(
+                "echo \"$(pwd) $*\" >> \"{}\"\n{refusal}\nwhile",
+                log.display()
+            ),
+            1,
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            Path::new(&f.root).join(".pu/config.yaml"),
+            format!(
+                "agents:\n  copilot:\n    name: copilot\n    command: {}\n    mode: chat\n",
+                program.display()
+            ),
+        )
+        .unwrap();
+
+        let id = f
+            .spawn(json!({"agent": "copilot", "prompt": "Fix the login"}))
+            .await;
+        f.settle(&id).await;
+        let mut runs = String::new();
+        for _ in 0..4_500 {
+            runs = std::fs::read_to_string(&log).unwrap();
+            if runs.contains("pu-title-") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Long enough for a second try.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        f.becomes(&id, &wanted.0, wanted.1).await;
+
+        runs = std::fs::read_to_string(&log).unwrap_or(runs);
+        let (titles, chats): (Vec<_>, Vec<_>) =
+            runs.lines().partition(|run| run.contains("pu-title-"));
+        assert_eq!(titles.len(), 1, "{runs}");
+        assert!(titles[0].contains("--acp"), "{runs}");
+        assert!(titles[0].ends_with(" --sync-session=off"), "{runs}");
+        assert!(!chats.is_empty(), "{runs}");
+        assert!(
+            chats.iter().all(|run| !run.contains("--sync-session")),
+            "{runs}"
+        );
+        f.engine.stop_all_chats(Duration::from_secs(5)).await;
+    }
+}
+
 /// Every agent the kit knows, so that one added there cannot be left out: a
 /// new driver does not compile here, and a new agent has to pass.
 #[tokio::test]
@@ -729,6 +794,59 @@ async fn given_any_known_agent_should_title_its_chat_through_that_agent() {
     }
     assert!(left.is_empty(), "not titled: {left:?}");
     f.engine.stop_all_chats(Duration::from_secs(5)).await;
+}
+
+/// Qoder and Antigravity open one when nobody is signed in, and a terminal
+/// does not say whether anybody is.
+#[tokio::test]
+async fn given_a_terminal_agent_that_may_open_a_browser_should_keep_its_opening_words() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new().await;
+    let log = f._tmp.path().join("folders");
+    let script = KNOWN_ACP.replacen("while", &format!("pwd >> \"{}\"\nwhile", log.display()), 1);
+    let mut config = String::from("agents:\n");
+    // The last is Qoder under a name of the person's own.
+    let agents = [
+        ("qoder", "qodercli"),
+        ("antigravity", "agy"),
+        ("mine", "qodercli"),
+    ];
+    for (agent, program) in agents {
+        let folder = f._tmp.path().join(agent);
+        std::fs::create_dir(&folder).unwrap();
+        let program = folder.join(program);
+        std::fs::write(&program, &script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        config += &format!(
+            "  {agent}:\n    name: {agent}\n    command: {}\n    driver: acp\n",
+            program.display()
+        );
+    }
+    std::fs::write(Path::new(&f.root).join(".pu/config.yaml"), config).unwrap();
+    let mut ids = Vec::new();
+    for (agent, _) in agents {
+        let spawn = json!({"agent": agent, "mode": "terminal", "prompt": "Fix the login"});
+        ids.push(f.spawn(spawn).await);
+    }
+
+    let mut reads = super::terminal_names::Reads::default();
+    f.engine.name_terminals(&f.root, &mut reads).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    for id in &ids {
+        let named = f.named(id);
+        assert_eq!(named, ("Fix the login".into(), Some(Naming::Draft)));
+    }
+    let folders = std::fs::read_to_string(&log).unwrap();
+    assert!(!folders.contains("pu-title-"), "{folders}");
+    f.engine
+        .handle_request(Request::Kill {
+            project_root: f.root.clone(),
+            target: pu_core::protocol::KillTarget::All,
+            exclude: vec![],
+        })
+        .await;
 }
 
 #[tokio::test]
