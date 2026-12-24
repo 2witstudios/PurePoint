@@ -191,7 +191,6 @@ pub(super) async fn world_served(
             no_auto: false,
             extra_args: vec![],
             plan_mode: false,
-            no_trigger: false,
             trigger: None,
             placement: None,
             fetch_base: false,

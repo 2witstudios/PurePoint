@@ -1,124 +1,122 @@
 # Triggers
 
-Triggers are event-driven automations. When an event fires, a sequence of actions executes in order.
+A trigger makes a chat act by itself when something happens: when its turn finishes, send this message or run this check. Triggers belong to one chat. For commands that must pass before every commit or push in a project, use [commit checks](commit-checks.md).
 
-## Events
+Triggers work with any agent that runs as a [chat](../chat-agents.md), not with one in a terminal.
 
-| Event | When it fires |
-|---|---|
-| `agent_idle` | The live root session reports current, authoritative idle state with no pending approval or question. In chat, the root turn must have completed. |
-| `pre_commit` | Git pre-commit hook runs in an agent's worktree |
-| `pre_push` | Git pre-push hook runs in an agent's worktree |
+## Add a trigger
 
-## Actions
-
-Each trigger has an ordered **sequence** of actions. Each action can:
-
-- **Inject** text into a structured conversation's FIFO
-- Run a **gate** command (must pass before proceeding)
-- Combine both (gate runs first, inject follows on success)
-
-## Creating triggers
+In the app, open **Triggers** in the chat's header. From a terminal:
 
 ```sh
-# Simple: inject commands when agent goes idle
-pu trigger create post-task \
-  --on agent_idle \
-  --inject "/simplify" \
-  --inject "/review" \
-  --inject "/commit-push-pr"
+# Tidy up once, when this turn finishes
+pu trigger add ag-abc12345 --on turn-finished --send "/simplify"
 
-# Quality gate: block commits unless tests pass
-pu trigger create quality-gate \
-  --on pre_commit \
-  --gate "cargo test" \
-  --gate "cargo clippy -- -D warnings"
+# Run the tests after each turn until they pass
+pu trigger add ag-abc12345 --on turn-finished --run "cargo test" --repeat until-passes --limit 5
+
+# Keep going with a saved prompt until the agent says it is done
+pu trigger add ag-abc12345 --on turn-finished --prompt goal-loop --var GOAL="ship the login page" --repeat until-done
 ```
 
-## Trigger def format
+`--on` also accepts pull request events (`checks-failed`, `checks-passed`, `review`, `conflict`, `closed`), but the daemon refuses them for now with `EVENT_UNAVAILABLE`.
 
-For complex triggers, write YAML directly to `.pu/triggers/` or `~/.pu/triggers/`:
+A saved prompt is copied when you add it. Editing it later doesn't change the trigger.
+
+When you add or clone a project on a computer, any triggers it brings along start switched off. Switch on the ones you want.
+
+## How often
+
+| `--repeat` | What it does |
+|---|---|
+| `once` (default) | Fires, then switches off |
+| `every` | Fires after every turn, except turns a trigger started |
+| `until-passes` | With `--run`. Checks after each turn and sends the output back until the check passes. 3 rounds unless you set `--limit` |
+| `until-done` | With `--send` or `--prompt`. Sends the message after each turn until the agent says it is done. 20 rounds unless you set `--limit` |
+
+The last two are loops. Added to an idle chat, a loop starts at once.
+
+Use `until-passes` whenever a command can prove the work. The agent can't end that kind of loop by saying it is finished.
+
+## Order
+
+When a turn finishes, the chat's triggers run from the top of the list, one at a time. The next one waits until the turn started by the one before is over, and a loop holds the ones below it until it ends or pauses. So "simplify, then tests, then review" is three triggers in that order.
+
+Your own messages go first, and a trigger never interrupts a turn. Triggers wait while the agent has a question or needs an approval.
+
+## Checks
+
+A check runs in the chat's folder and passes when it exits with 0. If it fails, the chat gets the end of its output. Add `--on-fail-prompt <name>` to send a saved prompt above it. A check has 10 minutes unless you set `--timeout` (`90s`, `15m`, `1h`). Running out of time counts as a failure.
+
+## Loops
+
+Every message a loop sends tells the agent how to end it. The agent runs one of these in its own chat:
+
+```sh
+pu trigger done                      # the work is finished
+pu trigger stuck "no API key here"   # it can't go on: pauses the loop and notifies you
+```
+
+A loop pauses when it reaches its limit, when the agent is stuck, when you press Stop, or when a turn fails.
+
+## Pause, resume and remove
+
+```sh
+pu trigger list ag-abc12345          # what it has, and why one is paused
+pu trigger pause ag-abc12345 tr-1a2b3c4d
+pu trigger resume ag-abc12345 tr-1a2b3c4d
+pu trigger remove ag-abc12345 tr-1a2b3c4d
+```
+
+`list` without an agent shows your own chat's when an agent runs it. For a chat on another machine, add `--machine <name>`. That machine needs to have granted yours sending messages, and `spawn` for a trigger that runs a command.
+
+A trigger also pauses when its check can't start, or when PurePoint can't tell whether its message arrived. PurePoint doesn't send that message again: look at the chat, then resume.
+
+Triggers survive a daemon restart. A suspended chat keeps its triggers and carries on when you resume it.
+
+## Presets
+
+A preset is a list of triggers you can add in one step, to a chat or to a new one:
+
+```sh
+pu trigger add ag-abc12345 --preset ship-it
+pu spawn "Build the login page" --chat --trigger ship-it
+```
+
+Each is a file in `.pu/triggers/` (this project) or `~/.pu/triggers/` (every project), named after the preset:
 
 ```yaml
-name: gated-flow
-description: Review code, gate on tests, then commit
-on: agent_idle
-sequence:
-  - inject: "/simplify"
-  - inject: "/review"
-    gate:
-      run: "cargo test"
-      expect_exit: 0
-    max_retries: 3
-  - inject: "/commit-push-pr"
-variables:
-  BRANCH: main
+# .pu/triggers/ship-it.yaml
+name: ship-it
+description: Tidy, then prove it
+triggers:
+  - on: turn_finished
+    send: { text: "/simplify" }
+  - on: turn_finished
+    run: "cargo test"
+    timeout: 15m
+    on_fail: { prompt: fix, variables: { BUG: "the failing tests" } }
+    repeat: until_passes
+    limit: 5
 ```
 
-## Sequence execution
-
-Idle triggers run each action in order. A gate runs in the agent's worktree and must return its configured `expect_exit` code (default: 0). PurePoint rechecks the agent's state before advancing or queuing the injection. If the agent is working or waiting for approval, the completed gate result waits for the same session to become eligible again.
-
-The injection keeps its original queue identity. The trigger advances when the exact receiving turn completes, including when the input was explicitly steered into another turn. A withdrawn, failed, interrupted or uncertain receipt stops the step. If a failed gate has retries left, PurePoint queues a failure message and retries after its receiving turn completes.
-
-After a daemon restart, held messages remain in FIFO with their original identities. PurePoint reconciles their receipts, stops a step whose delivery cannot be confirmed, and does not repeat an interrupted gate. Terminal adapters with authoritative idle evidence support gate-only steps. An injection requires receipt or exact receiving-turn evidence. Adapters that lack it report `unsupported`. Terminal silence, output volume and process exit have no effect on idle eligibility.
-
-## Gate timeouts
-
-- Per-command: 60 seconds
-- Total evaluation: 5 minutes
-
-## Trigger state lifecycle
-
-| State | Description |
+| Field | |
 |---|---|
-| `active` | Sequence in progress |
-| `gating` | Evaluating a gate command |
-| `completed` | All actions executed successfully |
-| `failed` | Stopped due to a gate or delivery failure, or because recovery could not confirm the step |
-| `unsupported` | The runtime cannot establish idle or the requested injection has no attributable receiving turn. JSON status reports this as `failed` with `trigger_unsupported: true`. |
-
-## Managing triggers
+| `on` | The event |
+| `send` or `run` | Exactly one. `send` takes `text`, or a saved `prompt` with its `variables` |
+| `expect_exit` | With `run`: the exit code that passes, if not 0 |
+| `timeout`, `on_fail` | With `run`: its time limit, and a message to put above the output |
+| `repeat`, `limit` | `once` (default), `every`, `until_passes` or `until_done`, and the most rounds of a loop |
 
 ```sh
-pu trigger list
-pu trigger show post-task
-pu trigger delete post-task --scope local
-pu trigger assign <agent-id> <trigger-name>  # bind trigger to existing agent
+pu trigger preset list
+pu trigger preset show ship-it
+pu trigger preset create tidy --on turn-finished --send "/simplify"
+pu trigger preset delete tidy
 ```
 
-## Git hook integration
+A file with a mistake is listed with the reason, and can't be added. Read a preset's commands before you add one that came with a project.
 
-PurePoint installs managed hooks in Git's default hook directory and preserves user-managed hooks. Linked worktrees share that directory. The daemon checks the project and exact worktree before using its trigger definitions.
+## From older versions
 
-- **Pre-commit** gates receive a private copy of the index selected by Git, including the temporary index for `git commit -a` or a path-limited commit. Git commands in the gate use that copy through `GIT_INDEX_FILE`. The hook rejects a result if the selected index changed during evaluation.
-- **Pre-push** gates can read Git's original ref and object-ID tuples from `PU_GIT_PUSH_UPDATES_FILE`. The file covers additions, updates and deletions. `PU_GIT_REMOTE_NAME` is available when the hook received a configured remote name. PurePoint does not forward the remote URL. Use the supplied object IDs when a gate needs to inspect what Git will push.
-
-Git gate results belong to the specific hook invocation. Both Git phases run independently of agent state. Hooks run gates and use their exit status to allow or refuse Git's operation. A local-only branch deletion does not invoke pre-push.
-
-Manual evaluation remains available. It uses the current directory and the selected project's definitions without a Git-supplied snapshot.
-
-```sh
-pu gate pre-commit
-pu gate pre-push
-```
-
-## Variable substitution
-
-Triggers support `{{VAR}}` placeholders in gate commands:
-
-```yaml
-variables:
-  SCHEME: "MyApp"
-sequence:
-  - gate:
-      run: "xcodebuild test -scheme {{SCHEME}} -quiet"
-```
-
-## Disabling triggers per agent
-
-Spawn an agent with `--no-trigger` to skip auto-triggers:
-
-```sh
-pu spawn "quick fix" --no-trigger --name hotfix
-```
+Old `agent_idle` files become presets when the daemon starts, with one trigger for each step, or two for a step with both a gate and a message. `{{VARIABLES}}` are filled in. A chat part way through a sequence keeps the steps it had left. A file that can't be converted stays where it is and is listed with the reason. `pu trigger assign` and `pu spawn --no-trigger` are gone.

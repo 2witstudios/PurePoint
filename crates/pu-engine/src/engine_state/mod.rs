@@ -228,7 +228,7 @@ pub struct EngineState {
     limits: Limits,
     path: std::sync::Arc<PathBuf>,
     /// The exclusive lock on `engine.db.lock`, released with the last handle.
-    _lock: std::sync::Arc<StateLock>,
+    lock: std::sync::Arc<StateLock>,
 }
 
 /// The held `engine.db.lock`. Dropping it unlocks explicitly: a child forked
@@ -236,9 +236,17 @@ pub struct EngineState {
 /// closing our descriptor alone would leave the lock held through it.
 struct StateLock(std::fs::File);
 
+impl StateLock {
+    fn unlock(&self) {
+        if let Err(error) = fs4::FileExt::unlock(&self.0) {
+            tracing::warn!("can't release the engine state lock: {error}");
+        }
+    }
+}
+
 impl Drop for StateLock {
     fn drop(&mut self) {
-        let _ = fs4::FileExt::unlock(&self.0);
+        self.unlock();
     }
 }
 
@@ -360,7 +368,7 @@ impl EngineState {
             incarnation: std::sync::Arc::new(incarnation),
             limits,
             path: std::sync::Arc::new(path),
-            _lock: std::sync::Arc::new(lock),
+            lock: std::sync::Arc::new(lock),
         })
     }
 
@@ -399,6 +407,12 @@ impl EngineState {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Let the next daemon open this state while handles to it remain. Only
+    /// for a daemon about to exit or replace itself.
+    pub fn release(&self) {
+        self.lock.unlock();
     }
 
     /// Run `f` on the state task and wait for it without blocking the runtime.

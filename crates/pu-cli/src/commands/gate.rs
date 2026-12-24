@@ -8,26 +8,37 @@ use crate::error::CliError;
 use pu_core::git_hook::{self, GitHookInput, MAX_PUSH_INPUT};
 use pu_core::protocol::{Request, Response};
 
-pub async fn run(
-    socket: &Path,
-    event: &str,
+/// How the checks of one phase are run.
+#[derive(clap::Args)]
+pub struct Gate {
+    /// Project root path
+    #[arg(long)]
     project_root: Option<String>,
+    #[arg(long, hide = true, requires = "project_root")]
     git_hook: bool,
+    #[arg(long, hide = true, requires = "git_hook")]
     remote_name: Option<String>,
-) -> Result<(), CliError> {
-    // Shipped hook scripts named the phase and project but had no hook flag.
-    // Git still supplies their index environment and pre-push stdin.
-    let legacy_hook = project_root.is_some()
-        && std::env::var_os("GIT_PREFIX").is_some()
-        && std::env::var_os("GIT_EXEC_PATH").is_some()
-        && matches!(event, "pre-commit" | "pre-push");
+}
+
+impl Gate {
+    pub async fn run(self, socket: &Path, event: &str) -> Result<(), CliError> {
+        run(socket, event, self).await
+    }
+}
+
+async fn run(socket: &Path, event: &str, gate: Gate) -> Result<(), CliError> {
+    let Gate {
+        project_root,
+        git_hook,
+        remote_name,
+    } = gate;
     let project_root = match project_root {
         Some(pr) => pr,
         None => commands::project_root_string()?,
     };
 
     let worktree_path = commands::cwd_string()?;
-    let request = if git_hook || legacy_hook {
+    let request = if git_hook {
         Request::EvaluateHookGate {
             input: hook_input(event, Path::new(&worktree_path), remote_name)?,
             git_dir: hook_git_dir(Path::new(&worktree_path))?,
@@ -48,7 +59,7 @@ pub async fn run(
                 eprint!("{output}");
             }
             if !passed {
-                return Err(CliError::Other("gate check failed".into()));
+                return Err(CliError::Other("commit check failed".into()));
             }
             if let Request::EvaluateHookGate {
                 input:
@@ -61,7 +72,7 @@ pub async fn run(
                 && git_hook::capture_index(Path::new(index_path), std::io::sink())? != *index_digest
             {
                 return Err(CliError::Other(
-                    "Git index changed during the pre-commit gate".into(),
+                    "Git index changed during the commit checks".into(),
                 ));
             }
             Ok(())

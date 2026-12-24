@@ -51,96 +51,6 @@ pub struct SwarmDefInfo {
     pub scope: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct TriggerActionPayload {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inject: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate: Option<GatePayload>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_retries: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct GatePayload {
-    pub run: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expect_exit: Option<i32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct TriggerInfo {
-    pub name: String,
-    pub description: Option<String>,
-    pub on: String,
-    pub sequence: Vec<TriggerActionPayload>,
-    pub variables: std::collections::HashMap<String, String>,
-    pub scope: String,
-}
-
-impl From<crate::trigger_def::TriggerDef> for TriggerInfo {
-    fn from(d: crate::trigger_def::TriggerDef) -> Self {
-        let on = match &d.on {
-            crate::trigger_def::TriggerEvent::AgentIdle => "agent_idle",
-            crate::trigger_def::TriggerEvent::PreCommit => "pre_commit",
-            crate::trigger_def::TriggerEvent::PrePush => "pre_push",
-        };
-        TriggerInfo {
-            name: d.name,
-            description: d.description,
-            on: on.to_string(),
-            sequence: d
-                .sequence
-                .into_iter()
-                .map(TriggerActionPayload::from)
-                .collect(),
-            variables: d.variables,
-            scope: d.scope,
-        }
-    }
-}
-
-impl From<crate::trigger_def::TriggerAction> for TriggerActionPayload {
-    fn from(a: crate::trigger_def::TriggerAction) -> Self {
-        TriggerActionPayload {
-            inject: a.inject,
-            gate: a.gate.map(GatePayload::from),
-            max_retries: a.max_retries,
-        }
-    }
-}
-
-impl From<crate::trigger_def::GateDef> for GatePayload {
-    fn from(g: crate::trigger_def::GateDef) -> Self {
-        GatePayload {
-            run: g.run,
-            expect_exit: g.expect_exit,
-        }
-    }
-}
-
-impl From<TriggerActionPayload> for crate::trigger_def::TriggerAction {
-    fn from(a: TriggerActionPayload) -> Self {
-        crate::trigger_def::TriggerAction {
-            inject: a.inject,
-            gate: a.gate.map(crate::trigger_def::GateDef::from),
-            max_retries: a.max_retries,
-        }
-    }
-}
-
-impl From<GatePayload> for crate::trigger_def::GateDef {
-    fn from(g: GatePayload) -> Self {
-        crate::trigger_def::GateDef {
-            run: g.run,
-            expect_exit: g.expect_exit,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -170,16 +80,10 @@ pub struct AgentStatusReport {
     pub command: Option<String>,
     #[serde(default)]
     pub suspended: bool,
+    /// Present for every chat, absent for a terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger_seq_index: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger_state: Option<crate::types::TriggerState>,
-    /// The trigger stopped because its adapter could not prove eligibility or delivery.
-    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
-    pub trigger_unsupported: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger_total: Option<u32>,
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub triggers: Option<crate::types::TriggerSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<crate::types::SpawnPlacement>,
     #[serde(default, skip_serializing_if = "crate::types::AgentMode::is_terminal")]

@@ -504,17 +504,17 @@ async fn given_an_echoed_title_then_a_real_one_should_take_the_real_one() {
     f.engine.stop_all_chats(Duration::from_secs(5)).await;
 }
 
-/// Claude is asked for one title, and says a short message back as it is.
+/// Claude is asked for one title, and may answer with how the message opens.
 /// No better one follows, so it is the name.
 #[tokio::test]
-async fn given_claude_titles_a_chat_by_its_message_should_take_it() {
+async fn given_claude_titles_a_chat_by_how_its_message_opens_should_take_it() {
     let f = Fixture::new().await;
     let script = r#"
 case "$*" in *--help*) echo stream-json; exit ;; esac
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
   case "$line" in
-    *'"generate_session_title"'*) reply='{"title":"Fix the login"}' ;;
+    *'"generate_session_title"'*) reply='{"title":"Fix the login page"}' ;;
     *'"control_request"'*) reply='{}' ;;
     *'"type":"user"'*)
       echo '{"type":"system","subtype":"init","session_id":"ses_claude"}'
@@ -536,7 +536,8 @@ done
     )
     .unwrap();
 
-    let id = f.spawn(json!({"prompt": "Fix the login"})).await;
+    let message = "Fix the login page and also check why the logout hangs";
+    let id = f.spawn(json!({"prompt": message})).await;
     f.settle(&id).await;
     let chat = f.engine.chat(&id).await.unwrap();
     for _ in 0..500 {
@@ -547,11 +548,11 @@ done
     }
     assert_eq!(
         chat.snapshot().await.session.title.as_deref(),
-        Some("Fix the login")
+        Some("Fix the login page")
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    assert_eq!(f.named(&id), ("Fix the login".into(), None));
+    assert_eq!(f.named(&id), ("Fix the login page".into(), None));
     f.engine.stop_all_chats(Duration::from_secs(5)).await;
 }
 
@@ -852,9 +853,7 @@ sleep 30
         ),
     )
     .unwrap();
-    let id = f
-        .spawn(json!({"agent": "codex", "mode": "terminal", "no_trigger": true}))
-        .await;
+    let id = f.spawn(json!({"agent": "codex", "mode": "terminal"})).await;
 
     for _ in 0..500 {
         // A new one each time, so that no wait is left between reads.

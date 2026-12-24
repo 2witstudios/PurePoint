@@ -332,7 +332,7 @@ fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, P
 
 /// Temp file, fsync, rename: a plain truncating write can leave a torn file
 /// that fails every later load.
-fn write_atomically(path: &Path, content: &str) -> Result<(), PuError> {
+pub(crate) fn write_atomically(path: &Path, content: &str) -> Result<(), PuError> {
     let tmp_path = path.with_extension("yaml.tmp");
     let mut tmp = std::fs::File::create(&tmp_path)?;
     std::io::Write::write_all(&mut tmp, content.as_bytes())?;
@@ -345,7 +345,7 @@ fn write_atomically(path: &Path, content: &str) -> Result<(), PuError> {
 /// updates (the daemon serves each request on its own blocking thread) can't
 /// lose or interleave writes. The lock file is left in place: unlinking it on
 /// release would let a waiter and a new caller lock different inodes.
-fn lock_config(project_root: &Path) -> Result<std::fs::File, PuError> {
+pub(crate) fn lock_config(project_root: &Path) -> Result<std::fs::File, PuError> {
     let lock = std::fs::File::create(paths::config_path(project_root).with_extension("yaml.lock"))?;
     fs4::FileExt::lock(&lock)?;
     Ok(lock)

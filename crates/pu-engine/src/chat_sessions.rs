@@ -945,7 +945,15 @@ impl ChatSession {
             }
         }
         selected.advance_revision();
+        let turn = selected
+            .snapshot()
+            .turn
+            .as_ref()
+            .map(|turn| turn.id.clone());
         let previous = std::mem::replace(&mut inner.conversation, selected);
+        let previous_turn = inner
+            .host_state
+            .insert(SESSION_TURN.into(), serde_json::json!(turn));
         let mode = wanted.or_else(|| {
             let session = &inner.conversation.snapshot().session;
             session.current_mode.clone()
@@ -953,6 +961,10 @@ impl ChatSession {
         let previous_selection = std::mem::replace(&mut inner.explicit_selection, true);
         if let Err(error) = self.persist_delivery(inner).await {
             inner.conversation = previous;
+            match previous_turn {
+                Some(turn) => inner.host_state.insert(SESSION_TURN.into(), turn),
+                None => inner.host_state.remove(SESSION_TURN),
+            };
             inner.explicit_selection = previous_selection;
             return Err(error);
         }
@@ -987,6 +999,9 @@ impl ChatSession {
             *summary = Summary::of(selected);
         }
         (self.on_change)();
+        if let Some(changes) = self.trigger_changes.get() {
+            let _ = changes.try_send(());
+        }
         Ok(())
     }
 }
@@ -1163,7 +1178,7 @@ fn claude_history(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// LIVE through the daemon (`claude-live-verify.md`): `list_sessions`,
@@ -1332,7 +1347,8 @@ mod tests {
     }
     use serde_json::json;
 
-    const CODEX: &str = r#"
+    /// A stand-in Codex that keeps its sessions by number.
+    pub(crate) const CODEX: &str = r#"
 count_file="$PWD/count"
 count=0
 if [ -f "$count_file" ]; then read -r count < "$count_file"; fi
@@ -1511,6 +1527,39 @@ done
         assert!(inner.process.is_none());
         drop(inner);
         assert!(chat.send("first").await.is_ok(), "sending works again");
+    }
+
+    /// It never opens the chat's session, so it does not say that the agent
+    /// can: a restored chat has the ID of one from before.
+    #[tokio::test]
+    async fn given_a_process_that_only_lists_sessions_should_not_count_as_an_open_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = fixture(dir.path(), None);
+        chat.send("first").await.unwrap();
+        until(&chat, |snapshot| {
+            snapshot
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.status == TurnStatus::Completed)
+        })
+        .await;
+        assert!(chat.open_model().await.is_some());
+        chat.stop().await;
+        assert!(chat.open_model().await.is_none());
+
+        let mut ready = {
+            let mut inner = chat.inner.lock().await;
+            chat.ensure_process(&mut inner, Start::List).await.unwrap();
+            inner.process.as_ref().unwrap().initialized.subscribe()
+        };
+        tokio::time::timeout(Duration::from_secs(8), ready.wait_for(|ready| *ready))
+            .await
+            .expect("the lister did not start")
+            .unwrap();
+
+        let saved = chat.snapshot().await.thread.native_session_id;
+        assert_eq!(saved.as_deref(), Some("native-1"));
+        assert!(chat.open_model().await.is_none());
     }
 
     #[tokio::test]
