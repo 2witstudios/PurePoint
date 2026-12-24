@@ -39,7 +39,7 @@ struct MachinesPageFixtureTests {
                 let level: String
                 let targets: [String]
                 let line: String
-                let unknown: [String]?
+                let keeps: [String]?
             }
             let name: String
             let member: String?
@@ -110,9 +110,7 @@ struct MachinesPageFixtureTests {
             }
             #expect(level == test.expect.level, "\(test.name)")
             #expect(access.targets == test.expect.targets, "\(test.name)")
-            if let unknown = test.expect.unknown {
-                #expect(access.ops.subtracting(MeshGrants.operations) == Set(unknown), "\(test.name)")
-            }
+            #expect(access.ops.isSuperset(of: test.expect.keeps ?? []), "\(test.name)")
             #expect(MachinesPage.line(access, active: test.active) == test.expect.line, "\(test.name)")
         }
     }

@@ -5,12 +5,7 @@ import { describe, expect, it } from 'vitest';
 import fixtureText from '../../../../../docs/reference/fixtures/machines-page/page.json?raw';
 import type { Request } from '../protocol';
 import type { MeshComputerRow } from './meshDeviceCatalog.ts';
-import {
-  MESH_OPERATIONS,
-  MESH_PRESETS,
-  type MeshPolicyGrant,
-  type MeshPreset,
-} from './meshGrants.ts';
+import { MESH_PRESETS, type MeshPolicyGrant, type MeshPreset } from './meshGrants.ts';
 import {
   PAGE_WORDS,
   capabilities,
@@ -47,7 +42,7 @@ const fixture = JSON.parse(fixtureText) as {
     member?: string;
     grants: FixtureGrant[];
     active: boolean;
-    expect: { level: string; targets: string[]; line: string; unknown?: string[] };
+    expect: { level: string; targets: string[]; line: string; keeps?: string[] };
   }[];
   capabilities: Record<MeshPreset, Capability[]>;
   changes: {
@@ -95,15 +90,14 @@ describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
 
   it.each(fixture.devices)(
     'a phone: $name',
-    ({ member = 'd-phone', grants, active, expect: { unknown, ...want } }) => {
+    ({ member = 'd-phone', grants, active, expect: { keeps = [], ...want } }) => {
       const access = deviceAccess(grants.map(policyGrant), member, fixture.now);
       expect({
         level: access.level,
         targets: access.targets,
         line: deviceLine(access, active),
       }).toEqual(want);
-      if (unknown !== undefined)
-        expect([...access.ops].filter((op) => !MESH_OPERATIONS.has(op))).toEqual(unknown);
+      expect([...access.ops]).toEqual(expect.arrayContaining(keeps));
     },
   );
 
