@@ -55,7 +55,7 @@ The page ([desktop-app.md](desktop-app.md), APP-094) has a **Skills** section, i
 - The section says *Loading…* until the first load. Once a load has found no skill of the person's own (and not when loading failed), **Yours** shows the first-run card: **Write a skill**, or **Bring in existing skills**. Bringing skills in asks for a folder (one skill's, or a folder of them such as another harness's skills folder) and copies each skill whose name is free (`skill_import`). Taken names are skipped, never overwritten. A skill that cannot be copied leaves nothing behind and does not stop the rest; the notice names it.
 - When the merge left conflicts, a banner above the list opens the prompt. It shows each conflicting skill's copies: where each was found, its description and when it last changed. **Show** reveals a copy in Finder or Explorer. **Keep this** asks first, naming each copy that is deleted, then settles it (`skill_resolve_conflict`). Keeping a copy that deletes nothing (the person's own skill over a built-in with no parked copies) needs no confirmation.
 
-On the iPad the section shows the skills of the machine named at the top of the page, through the mesh. Whoever may start agents in a place may list and read the skills there. Changing a project's skills needs file writing in that project. Changing the person's own needs the access that opens a shell in the machine's Home, because every agent on it follows them. **Import skills** is not offered: it takes a folder from the machine itself.
+On the iPad the section shows the skills of the machine named at the top of the page, through the mesh. **Import skills** is not offered: it takes a folder from the machine itself.
 
 ## Protocol and CLI
 
