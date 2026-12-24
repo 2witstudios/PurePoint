@@ -771,6 +771,8 @@ pub struct ChatSession {
     /// Called when the turn state or pending requests change.
     on_change: Notify,
     pub(crate) trigger_changes: std::sync::OnceLock<tokio::sync::mpsc::Sender<()>>,
+    /// When its agent last said a loop is stuck, and why: pushed like a question.
+    pub(crate) stuck: StdMutex<Option<(i64, String)>>,
     pub(crate) signal_launch_id: String,
     /// Makes each host process a durable run (C12, C14), when the daemon
     /// keeps state. Set once by the engine when it opens the chat.
@@ -1026,6 +1028,7 @@ impl ChatSession {
             updates,
             on_change,
             trigger_changes: std::sync::OnceLock::new(),
+            stuck: StdMutex::default(),
             signal_launch_id: pu_core::id::session_id(),
             runs: std::sync::OnceLock::new(),
         })

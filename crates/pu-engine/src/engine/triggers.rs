@@ -180,13 +180,22 @@ impl Engine {
                 report,
                 reason,
             } => {
+                let at_ms = chrono::Utc::now().timestamp_millis();
                 let stuck = (report == TriggerReport::Stuck).then_some(reason);
-                self.edit(&project_root, &agent_id, move |agent| {
-                    let at_ms = chrono::Utc::now().timestamp_millis();
-                    state::reported(agent, trigger_id.as_deref(), stuck, at_ms)
-                        .map_err(|why| refuse("INVALID_STATE", why))
-                })
-                .await
+                let words = stuck.clone().map(|reason| match reason {
+                    Some(reason) => format!("Stuck: {reason}"),
+                    None => "Stuck".into(),
+                });
+                let list = self
+                    .edit(&project_root, &agent_id, move |agent| {
+                        state::reported(agent, trigger_id.as_deref(), stuck, at_ms)
+                            .map_err(|why| refuse("INVALID_STATE", why))
+                    })
+                    .await?;
+                if let (Some(words), Some(chat)) = (words, self.live_chat(&agent_id)) {
+                    *chat.stuck.lock().unwrap_or_else(|e| e.into_inner()) = Some((at_ms, words));
+                }
+                Ok(list)
             }
             // There are no pull request events to offer yet.
             Request::AgentPrOfferDismiss {

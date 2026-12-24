@@ -8,6 +8,7 @@ use pu_core::types::{PauseReason, Trigger, TriggerOutcome};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::push::events::Kind;
 
 /// Answers any number of prompts. `HOLD` waits for the file `release`, `BOOM`
 /// fails, `ASK` asks for permission first. Every prompt is counted in `prompts`.
@@ -315,6 +316,14 @@ async fn given_the_agent_reports_on_its_loop_should_end_or_pause_it() {
     triggers(chat.ask(report("stuck")).await);
     let stuck = chat.trigger(id).await;
     assert_eq!(stuck.paused.unwrap().detail.as_deref(), Some("no key"));
+    let observed = chat.engine.push_observations().await;
+    let events = crate::push::events::current(&observed, chrono::Utc::now().timestamp_millis());
+    let question = events.iter().find(|event| event.kind == Kind::Question);
+    assert_eq!(
+        question.unwrap().preview.as_deref(),
+        Some("Stuck: no key"),
+        "{events:?}"
+    );
     chat.touch("release");
     chat.heard(&["HOLD"]).await;
     chat.settle().await;
