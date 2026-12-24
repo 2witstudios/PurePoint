@@ -636,7 +636,9 @@ describe('the pull request offer', () => {
       { type: 'agent_pr_subscribe', project_root: '/repo', agent_id: 'ag-1' },
     ]);
     expect(fake.of('agent_trigger_add')).toEqual([]);
-    expect(screen.getByRole('combobox', { name: 'Message Claude' })).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: 'Message Claude' })).toHaveFocus();
+    });
   });
 
   it('should dismiss without adding anything', async () => {
@@ -645,7 +647,9 @@ describe('the pull request offer', () => {
     await gone();
     expect(fake.of('agent_pr_offer_dismiss')).toHaveLength(1);
     expect(fake.of('agent_pr_subscribe')).toEqual([]);
-    expect(screen.getByRole('combobox', { name: 'Message Claude' })).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: 'Message Claude' })).toHaveFocus();
+    });
   });
 
   it('given a refusal, should stay with the reason', async () => {
