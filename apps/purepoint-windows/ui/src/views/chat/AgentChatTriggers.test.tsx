@@ -89,6 +89,16 @@ function triggerDaemon(
         break;
       case 'agent_pr_offer_dismiss':
         break;
+      case 'agent_pr_subscribe':
+        if (state.refuse !== undefined) break;
+        for (const event of ['checks_failed', 'review', 'conflict'] as const) {
+          const held = triggers.find((t) => t.spec.event === event);
+          triggers =
+            held === undefined
+              ? [...triggers, { ...failing, id: event, spec: { ...failing.spec, event } }]
+              : triggers.map((t) => (t === held ? { ...t, enabled: true } : t));
+        }
+        break;
       case 'agent_trigger_add_preset':
         triggers = [...triggers, { ...loop, id: 'tr-preset' }];
         break;
@@ -116,7 +126,7 @@ function triggerDaemon(
         return { type: 'error', code: 'EVENT_UNAVAILABLE', message: state.refuse };
       }
       revision += 1;
-      if (request.type === 'agent_trigger_add' || request.type === 'agent_pr_offer_dismiss') {
+      if (request.type === 'agent_pr_subscribe' || request.type === 'agent_pr_offer_dismiss') {
         state.offered = false;
       }
     }
@@ -555,18 +565,15 @@ describe('the pull request offer', () => {
     });
   };
 
-  it('should add nothing until Subscribe, then the three events in one request', async () => {
+  it('should send nothing until Subscribe, then only that', async () => {
     const { fake, offer } = await renderOffer();
-    expect(fake.of('agent_trigger_add')).toEqual([]);
+    expect(fake.of('agent_pr_subscribe')).toEqual([]);
     fireEvent.click(offer.getByRole('button', { name: 'Subscribe to PR events' }));
     await gone();
-    const [request, ...others] = fake.of('agent_trigger_add');
-    expect(others).toEqual([]);
-    expect(request?.triggers.map(({ event, repeat }) => [event, repeat])).toEqual([
-      ['checks_failed', 'every'],
-      ['review', 'every'],
-      ['conflict', 'every'],
+    expect(fake.of('agent_pr_subscribe')).toEqual([
+      { type: 'agent_pr_subscribe', project_root: '/repo', agent_id: 'ag-1' },
     ]);
+    expect(fake.of('agent_trigger_add')).toEqual([]);
     expect(screen.getByRole('combobox', { name: 'Message Claude' })).toHaveFocus();
   });
 
@@ -575,7 +582,7 @@ describe('the pull request offer', () => {
     fireEvent.click(offer.getByRole('button', { name: 'Dismiss' }));
     await gone();
     expect(fake.of('agent_pr_offer_dismiss')).toHaveLength(1);
-    expect(fake.of('agent_trigger_add')).toEqual([]);
+    expect(fake.of('agent_pr_subscribe')).toEqual([]);
     expect(screen.getByRole('combobox', { name: 'Message Claude' })).toHaveFocus();
   });
 
@@ -603,17 +610,15 @@ describe('the pull request offer', () => {
     expect(await bar()).toBeInTheDocument();
   });
 
-  it('should be under Pull request in Add too, for the events the chat lacks', async () => {
-    const fake = triggerDaemon([failing]);
+  it('should be in Add too, until each of its events has a trigger that is on', async () => {
+    const fake = triggerDaemon([{ ...failing, enabled: false }]);
     await openAdd(fake);
     fireEvent.click(button('Subscribe to PR events'));
     await waitFor(() => {
       expect(popover().getAllByRole('switch')).toHaveLength(3);
     });
-    expect(fake.of('agent_trigger_add')[0]?.triggers.map((draft) => draft.event)).toEqual([
-      'review',
-      'conflict',
-    ]);
+    expect(fake.of('agent_pr_subscribe')).toHaveLength(1);
+    expect(fake.of('agent_trigger_add')).toEqual([]);
     fireEvent.click(button('Add'));
     expect(popover().queryByRole('button', { name: 'Subscribe to PR events' })).toBeNull();
   });

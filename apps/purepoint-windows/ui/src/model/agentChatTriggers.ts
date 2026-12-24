@@ -124,9 +124,11 @@ export function triggerRow(trigger: Trigger, now: number): TriggerRow {
 /** What the header shows: how many are on and how many of the chat's triggers are paused. */
 export type TriggerCounts = Pick<TriggerSummary, 'on' | 'paused'>;
 
+const isOn = ({ enabled, paused }: Trigger) => enabled && paused == null;
+
 export function triggerCounts(triggers: readonly Trigger[]): TriggerCounts {
   const paused = triggers.filter((trigger) => trigger.paused != null).length;
-  const on = triggers.filter((trigger) => trigger.enabled && trigger.paused == null).length;
+  const on = triggers.filter(isOn).length;
   return { on, paused };
 }
 
@@ -288,14 +290,11 @@ export function triggerForm({ spec }: Trigger): TriggerForm {
   };
 }
 
-/** What Subscribe to PR events adds: those of its events the chat does not have yet. */
-export function subscriptionDrafts(triggers: readonly Trigger[]): TriggerDraft[] {
-  const followed = new Set(triggers.map((trigger) => trigger.spec.event));
-  return SUBSCRIBED_EVENTS.filter((event) => !followed.has(event)).map((event) => ({
-    event,
-    action: { kind: 'send', message: { text: STARTER_TEXT[event] } },
-    repeat: 'every',
-  }));
+/** Whether every event Subscribe to PR events is about has a trigger that is on. */
+export function followsPullRequest(triggers: readonly Trigger[]): boolean {
+  return SUBSCRIBED_EVENTS.every((event) =>
+    triggers.some((trigger) => trigger.spec.event === event && isOn(trigger)),
+  );
 }
 
 /** Send a message or run a check; a loop stays a loop, of the other kind. */

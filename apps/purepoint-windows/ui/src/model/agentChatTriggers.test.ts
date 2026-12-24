@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { MessageDraft, Trigger, TriggerAction, TriggerRepeat, TriggerSpec } from '../protocol';
 import {
   eventGroups,
+  followsPullRequest,
   KEPT_CHOICE,
   newTriggerForm,
   presetLine,
   promptOptions,
   promptVariables,
-  subscriptionDrafts,
   repeatChoices,
   triggerCounts,
   triggerDraft,
@@ -67,23 +67,17 @@ describe('Add', () => {
     expect(eventGroups(702)[1]?.title).toBe('Pull request #702');
   });
 
-  it('should subscribe to failed checks, reviews and conflicts the chat does not have', () => {
-    expect(subscriptionDrafts([])).toEqual(
-      [
-        ['checks_failed', 'Fix the failing checks, then push.'],
-        ['review', 'Address the new feedback, then push.'],
-        ['conflict', 'Merge the base branch and resolve the conflicts.'],
-      ].map(([event, text]) => ({
-        event,
-        action: { kind: 'send', message: { text } },
-        repeat: 'every',
-      })),
-    );
-    const review = trigger({ event: 'review', repeat: 'every' });
-    expect(subscriptionDrafts([review]).map((draft) => draft.event)).toEqual([
-      'checks_failed',
-      'conflict',
-    ]);
+  it('should count the pull request as followed only while all three events have a trigger that is on', () => {
+    const [failed, review, conflict] = (['checks_failed', 'review', 'conflict'] as const).map(
+      (event) => trigger({ event }),
+    ) as [Trigger, Trigger, Trigger];
+    const paused = { ...conflict, paused: { reason: 'github_failures', at_ms: 0 } } as const;
+    const off = { ...conflict, enabled: false };
+    expect(followsPullRequest([])).toBe(false);
+    expect(followsPullRequest([failed, review])).toBe(false);
+    expect(followsPullRequest([failed, review, off])).toBe(false);
+    expect(followsPullRequest([failed, review, paused])).toBe(false);
+    expect(followsPullRequest([failed, review, off, conflict])).toBe(true);
   });
 });
 

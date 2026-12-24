@@ -35,6 +35,7 @@ export type TriggerChange =
       readonly state: TriggerSwitch;
     }
   | { readonly type: 'agent_trigger_remove'; readonly trigger_id: string }
+  | { readonly type: 'agent_pr_subscribe' }
   | { readonly type: 'agent_pr_offer_dismiss' };
 
 export interface ChatTriggers {

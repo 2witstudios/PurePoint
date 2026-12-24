@@ -1,12 +1,11 @@
 // Above the composer once a chat opens a pull request (docs/product/triggers.md): follow it, or
 // not. Nothing is added without the click, and the daemon offers each pull request once.
 import { useState } from 'react';
-import { subscriptionDrafts } from '../../model/agentChatTriggers.ts';
 import type { ChatTriggers } from '../../state/chatTriggers.ts';
 import { ChatIcon } from './agentChatParts.tsx';
 
 export function AgentChatPrOffer({
-  triggers: { offer, triggers, error, busy, change },
+  triggers: { offer, error, busy, change },
   onAnswered,
 }: {
   triggers: ChatTriggers;
@@ -33,10 +32,7 @@ export function AgentChatPrOffer({
           type="button"
           className="trigger-button trigger-primary"
           onClick={() => {
-            void answer(
-              { type: 'agent_trigger_add', triggers: subscriptionDrafts(triggers ?? []) },
-              `Subscribed to ${pullRequest}`,
-            );
+            void answer({ type: 'agent_pr_subscribe' }, `Subscribed to ${pullRequest}`);
           }}
         >
           Subscribe to PR events

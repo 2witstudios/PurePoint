@@ -1,20 +1,25 @@
 // The pull request offer (TRIG-2.7) against the fixture daemon and a stand-in for GitHub's CLI
 // (fake-gh.cjs): a chat whose branch has an open pull request offers its events once a turn ends.
-// Each chat dismisses or takes it, checked with the CLI.
+// One chat dismisses it, one takes it and later subscribes again from Add, checked with the CLI.
 import { $, expect } from '@wdio/globals';
 import { spawnCodexChat } from '../fixtures/codexChat.ts';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { agentRow } from '../fixtures/sidebar.ts';
+import type { Trigger } from '../../src/protocol';
 
 const fixture = DaemonFixture.existing();
 const chat = () => $('[data-testid="agent-chat"]');
 const chip = () => chat().$('.agent-chat-triggers-chip');
 const sidebarToggle = () => $('button[aria-label$="Workspace Sidebar"]');
+const popover = () => $('[data-testid="agent-chat-triggers"]');
 const offer = () => chat().$('[aria-label="PR #702 opened"]');
 
-async function triggerList(agentId: string): Promise<string> {
-  return (await fixture.pu(['trigger', 'list', agentId, '--json'])).stdout;
+async function triggerList(agentId: string): Promise<Trigger[]> {
+  const { stdout } = await fixture.pu(['trigger', 'list', agentId, '--json']);
+  return (JSON.parse(stdout) as { triggers: Trigger[] }).triggers;
 }
+
+const events = (triggers: Trigger[]) => triggers.map((trigger) => trigger.spec.event);
 
 /** A chat that has finished a turn, so the daemon looks for its pull request. */
 async function openChat(name: string): Promise<string> {
@@ -42,21 +47,38 @@ describe('A pull request’s offer', () => {
     });
   });
 
+  let followingId: string;
+
   it('adds nothing when dismissed', async () => {
     const agentId = await openChat('offer-dismissed');
     await expect(chip()).toHaveAttribute('aria-label', 'Triggers, 0 on');
     await offer().$('button[aria-label="Dismiss"]').click();
     await offer().waitForExist({ reverse: true });
     await expect(chip()).toHaveAttribute('aria-label', 'Triggers, 0 on');
-    expect(await triggerList(agentId)).not.toContain('checks_failed');
+    expect(await triggerList(agentId)).toEqual([]);
   });
 
   it('adds failed checks, reviews and conflicts with one click', async () => {
-    const agentId = await openChat('offer-taken');
+    followingId = await openChat('offer-taken');
     await offer().$('button=Subscribe to PR events').click();
     await offer().waitForExist({ reverse: true });
     await expect(chip()).toHaveAttribute('aria-label', 'Triggers, 3 on');
-    const list = await triggerList(agentId);
-    for (const event of ['checks_failed', 'review', 'conflict']) expect(list).toContain(event);
+    expect(events(await triggerList(followingId))).toEqual(['checks_failed', 'review', 'conflict']);
+  });
+
+  it('switches the same three on again from Add', async () => {
+    const before = await triggerList(followingId);
+    for (const { id } of before) await fixture.pu(['trigger', 'pause', followingId, id]);
+    await expect(chip()).toHaveAttribute('aria-label', 'Triggers, 0 on');
+    await chip().click();
+    await popover().$('button=Add').click();
+    await popover().$('button=Subscribe to PR events').click();
+    await expect(chip()).toHaveAttribute('aria-label', 'Triggers, 3 on');
+    const after = await triggerList(followingId);
+    expect(after.map(({ id, enabled }) => [id, enabled])).toEqual(
+      before.map(({ id }) => [id, true]),
+    );
+    await popover().$('button=Add').click();
+    await expect(popover().$('button=Subscribe to PR events')).not.toExist();
   });
 });
