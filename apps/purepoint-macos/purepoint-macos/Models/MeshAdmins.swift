@@ -143,18 +143,24 @@ nonisolated extension MeshRoster {
         let how: String
         /// The other side of a conflict removed it, so keeping it is the person's own choice.
         var removedThere = false
+        /// The machine the key is typed on, asked about only when the other side removed it. It can only
+        /// be kept: another admin's key lets it leave.
+        var isHere = false
 
         /// The line under its name.
         func note(isNew: Bool) -> String {
-            isNew ? how + " · " + Words.keepNew : how
+            isNew && !isHere ? how + " · " + Words.keepNew : how
         }
 
         /// What happens to one the other side removed.
-        var warning: String? { removedThere ? Words.text(Words.keepRemovedThere, name: name) : nil }
+        var warning: String? {
+            guard removedThere else { return nil }
+            return isHere ? Words.keepRemovedHere : Words.text(Words.keepRemovedThere, name: name)
+        }
     }
 
     /// The admins the key's use must name: all but this machine and the one it removes, with those only
-    /// the other side of a conflict has.
+    /// the other side of a conflict has; and this machine, first, when that side removed it.
     func adminChoices(removing removed: String?) -> [AdminChoice] {
         // One this side has too comes with both, and only the conflict's entry says it was removed there.
         var all = admins
@@ -174,7 +180,11 @@ nonisolated extension MeshRoster {
             members.contains { $0.id == member } ? nil : admins.first { $0.memberId == member }?.rivalName
         }
         func shown(_ member: String) -> String { rival(member) ?? named(member) }
-        return admins.filter { $0.memberId != thisMember && $0.memberId != removed }.map { admin in
+        let here = admins.filter { $0.memberId == thisMember && $0.removedThere }.map {
+            AdminChoice(
+                id: $0.memberId, name: MachinesPage.thisMachine, how: Words.keepHere, removedThere: true, isHere: true)
+        }
+        return here + admins.filter { $0.memberId != thisMember && $0.memberId != removed }.map { admin in
             let role = admin.addedBy.map { Words.text(Words.keepAdded, admin: shown($0)) } ?? Words.keepFounding
             // It joins this roster only when it is kept; the warning says so of one removed there.
             let unknown = rival(admin.memberId) != nil && !admin.removedThere
@@ -213,7 +223,7 @@ nonisolated extension MeshKeepAndDrop {
 
 /// Who stays an admin as the recovery key is used, as its dialog lists them.
 nonisolated struct StayingAdmins: Equatable, Sendable {
-    /// All but this machine, which stays one, and the one the key removes.
+    /// All but the one the key removes, and this machine, which stays one, unless the other side removed it.
     private(set) var admins: [MeshRoster.AdminChoice]
     var dropped: Set<String>
     /// Those that weren't in the list before.
@@ -228,6 +238,12 @@ nonisolated struct StayingAdmins: Equatable, Sendable {
     private static func removedThere(_ admins: [MeshRoster.AdminChoice]) -> Set<String> {
         Set(admins.filter(\.removedThere).map(\.id))
     }
+
+    /// This machine is in the list, so it isn't certain to stay.
+    var asksAboutHere: Bool { admins.contains(where: \.isHere) }
+
+    /// This machine has to be kept before the key can be used on it.
+    var canUseKey: Bool { !admins.contains { $0.isHere && dropped.contains($0.id) } }
 
     var others: MeshKeepAndDrop { MeshKeepAndDrop(admins, dropped: dropped) }
 

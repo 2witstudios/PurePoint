@@ -231,6 +231,7 @@ struct MachinesPageFixtureTests {
             "keepNew": Words.keepNew,
             "keepOther": Words.keepOther,
             "keepRemovedThere": Words.keepRemovedThere,
+            "keepRemovedHere": Words.keepRemovedHere,
             "recoveryKeyTitle": Words.recoveryKeyTitle,
             "recoveryKeyWhy": Words.recoveryKeyWhy,
             "waitingTitle": Words.waitingTitle,
@@ -314,7 +315,7 @@ struct MachinesPageFixtureTests {
         for item in cases {
             let members = try #require(item["members"] as? [String: String])
             let reply: [String: Any] = [
-                "type": "mesh_result", "mesh": ["member_id": "m-me", "policy_version": 1],
+                "type": "mesh_result", "mesh": ["member_id": item["here"] ?? "", "policy_version": 1],
                 "admins": item["admins"] ?? [],
                 "policy": ["members": members.map { ["id": $0.key, "name": $0.value, "kind": "computer"] }],
                 "policy_conflict": ["message": "", "recovery": true, "admins": item["rivals"] ?? []],
@@ -330,7 +331,7 @@ struct MachinesPageFixtureTests {
             let expect = try #require(item["expect"] as? [[String: Any]])
             let expected: [NSDictionary] = expect.map { row in
                 var row = row
-                row["note"] = MachinesPage.Words.text(row["note"] as? String ?? "")
+                for key in ["name", "note"] { row[key] = MachinesPage.Words.text(row[key] as? String ?? "") }
                 return row as NSDictionary
             }
             #expect(rows == expected, "\(item["name"] ?? "")")

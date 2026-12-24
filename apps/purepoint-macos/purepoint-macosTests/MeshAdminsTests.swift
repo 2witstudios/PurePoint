@@ -418,6 +418,42 @@ struct MeshAdminsTests {
         #expect(staying.others == .init(keep: ["m-loft"], drop: ["m-attic", "m-studio"]))
     }
 
+    /// The one case where the machine the key is typed on is asked about: it can only be kept, and the
+    /// person has to say so before the key is used.
+    @Test func givenThisMacWasRemovedOnTheOtherSideShouldAskToKeepItFirst() async throws {
+        let app = try app(me: "m-studio")
+        #expect(StayingAdmins(admins: app.meshRoster.adminChoices(removing: nil)).canUseKey)
+        _ = record(app, reply: Self.error("CONFIRM_ADMINS", detail: #"""
+            {"admins":[{"member_id":"m-attic","founding":true},
+             {"member_id":"m-studio","added_by":"m-attic","removed_there":true}]}
+            """#))
+        let refusal = try #require(await app.meshBecomeAdmin(recoveryKey: "PAPER", others: .init(keep: ["m-attic"], drop: [])))
+        let now = try #require(refusal.admins)
+        #expect(now.map(\.id) == ["m-studio", "m-attic"], "this Mac first")
+        #expect(now[0].name == "This Mac" && now[0].note(isNew: true) == "You enter the key here")
+        #expect(now[0].warning
+            == "This machine was removed on the other side. Keep it, or use the recovery key on another admin.")
+        var staying = StayingAdmins(admins: now)
+        #expect(staying.asksAboutHere && !staying.canUseKey)
+        staying.dropped.remove("m-studio")
+        #expect(staying.canUseKey)
+        #expect(staying.others == .init(keep: ["m-studio", "m-attic"], drop: []))
+        // Asked again: what was ticked stays so.
+        staying.relist(now)
+        #expect(staying.canUseKey)
+
+        // `mesh_status` says it up front, and removing an admin with the key asks too.
+        var status = try #require(
+            JSONSerialization.jsonObject(with: Self.status(me: "m-studio")) as? [String: Any])
+        status["policy_conflict"] = [
+            "message": "Two sides.", "recovery": true,
+            "admins": [["member_id": "m-studio", "added_by": "m-attic", "removed_there": true]],
+        ] as [String: Any]
+        let roster = try #require(MeshRoster.decode(JSONSerialization.data(withJSONObject: status)))
+        #expect(roster.adminChoices(removing: "m-attic").map(\.id) == ["m-studio"])
+        #expect(!StayingAdmins(admins: roster.adminChoices(removing: "m-attic")).canUseKey)
+    }
+
     @Test func givenTheAdminsChangedMeanwhileShouldListThemAgainAndMarkTheNewOne() async throws {
         let app = try app(me: "m-den")
         var staying = StayingAdmins(admins: [.init(id: "m-attic", name: "attic", how: Words.keepFounding)])

@@ -801,7 +801,7 @@ private struct RecoveryKeySheet: View {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
             Button(sending ? MachinesPage.Words.recoveryWorking : confirm, action: send).keyboardShortcut(.defaultAction)
                 .buttonStyle(SettingsButtonStyle(kind: isDestructive ? .destructive : .primary))
-                .disabled(sending || trimmed.isEmpty)
+                .disabled(sending || trimmed.isEmpty || !staying.canUseKey)
         }
         .interactiveDismissDisabled(sending)
     }
@@ -830,7 +830,9 @@ private struct StayingAdminsList: View {
                 Text(Words.keepTitle).font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Text(Words.keepText).font(.system(size: 11)).sheetText()
             }
-            row(MachinesPage.thisMachine, Words.keepHere, isOn: .constant(true)).disabled(true)
+            if !staying.asksAboutHere {
+                row(MachinesPage.thisMachine, Words.keepHere, isOn: .constant(true)).disabled(true)
+            }
             ForEach(staying.admins) { admin in
                 row(
                     admin.name, admin.note(isNew: staying.added.contains(admin.id)), warning: admin.warning,
