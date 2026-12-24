@@ -75,13 +75,27 @@ export interface MachinesInTheWay {
   readonly needsUpdate: readonly string[];
   /** No answer: the person may go ahead anyway. */
   readonly unreachable: readonly string[];
+  /** The one to become an admin didn't answer. It has to: its key comes from its session. */
+  readonly newAdmin: string | null;
 }
 
-/** Names the machines in a `mesh_admin_check_result`, or in a refusal's `detail`. */
-export function machinesInTheWay(value: unknown, roster: MeshRoster | null): MachinesInTheWay {
+/**
+ * Names the machines in a `mesh_admin_check_result`, or in a refusal's `detail`. `newAdmin` is the
+ * member to become an admin; null for one that is still joining, which the check leaves out.
+ */
+export function machinesInTheWay(
+  value: unknown,
+  roster: MeshRoster | null,
+  newAdmin: string | null,
+): MachinesInTheWay {
   const { needs_update, unreachable } = (value ?? {}) as Record<string, unknown>;
-  const names = (ids: unknown) => idsFrom(ids).map((id) => nameOf(roster, id));
-  return { needsUpdate: names(needs_update), unreachable: names(unreachable) };
+  const names = (ids: readonly string[]) => ids.map((id) => nameOf(roster, id));
+  const silent = idsFrom(unreachable);
+  return {
+    needsUpdate: names(idsFrom(needs_update)),
+    unreachable: names(silent.filter((id) => id !== newAdmin)),
+    newAdmin: newAdmin !== null && silent.includes(newAdmin) ? nameOf(roster, newAdmin) : null,
+  };
 }
 
 /** Why an admin wasn't made: the machines to list, or a line to show. */
@@ -89,25 +103,44 @@ export type AdminRefusal =
   | { readonly machines: MachinesInTheWay }
   | { readonly line: string; readonly machines?: undefined };
 
+const MACHINE_CODES: readonly string[] = ['MACHINES_NEED_UPDATE', 'MACHINES_UNREACHABLE'];
+
+/** `name`: the machine the request was about; `newAdmin` as in `machinesInTheWay`. */
 export function adminRefusal(
   refusal: DaemonRefusal,
   name: string | null,
   roster: MeshRoster | null,
+  newAdmin: string | null = null,
 ): AdminRefusal {
-  if (refusal.code === 'MACHINES_NEED_UPDATE' || refusal.code === 'MACHINES_UNREACHABLE') {
-    const machines = machinesInTheWay(refusal.detail, roster);
-    if (machines.needsUpdate.length + machines.unreachable.length > 0) return { machines };
+  if (MACHINE_CODES.includes(refusal.code)) {
+    const machines = machinesInTheWay(refusal.detail, roster, newAdmin);
+    if (machines.needsUpdate.length + machines.unreachable.length > 0 || machines.newAdmin !== null)
+      return { machines };
   }
   return { line: refusalMessage(refusal, name, roster) };
 }
 
-/** The join went through and the admin step didn't. */
+/** Why `member` of the mesh wasn't made an admin. */
+export function addAdminRefusal(
+  refusal: DaemonRefusal,
+  member: string,
+  name: string,
+  roster: MeshRoster | null,
+): AdminRefusal {
+  if (refusal.code === 'OP_CONFLICT') return { line: PAGE_WORDS.adminOvertaken };
+  return adminRefusal(refusal, name, roster, member);
+}
+
+/** The join went through and the admin step didn't: an `admin_error`, which names no machines. */
 export function joinedWithoutAdmin(
   refusal: DaemonRefusal,
   name: string,
   roster: MeshRoster | null,
 ): string {
-  const line = refusalMessage(refusal, name, roster);
+  let line = refusalMessage(refusal, name, roster);
+  if (refusal.code === 'OP_CONFLICT') line = PAGE_WORDS.adminOvertaken;
+  // With none named, the table's row would say "every machine"; the daemon's words say more.
+  else if (MACHINE_CODES.includes(refusal.code)) line = refusal.message;
   return pageWords(PAGE_WORDS.adminApproveFailed, {
     name,
     reason: /[.!?]$/.test(line) ? line : `${line}.`,

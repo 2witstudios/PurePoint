@@ -331,12 +331,13 @@ export class MeshFollower {
   }
 
   /**
-   * The machines that stand in the way of a new admin (up to 10 seconds). A check that fails names
-   * none: making the admin checks again, and says why it can't.
+   * The machines that stand in the way of a new admin (up to 10 seconds): `newAdmin`, or null for
+   * one that is still joining. A check that fails names none: making the admin checks again, and
+   * says why it can't.
    */
-  async adminCheck(): Promise<MachinesInTheWay> {
+  async adminCheck(newAdmin: string | null): Promise<MachinesInTheWay> {
     const { response } = await this.send({ type: 'mesh_admin_check' });
-    return machinesInTheWay(response, this.roster);
+    return machinesInTheWay(response, this.roster, newAdmin);
   }
 
   /** Refuse… : the member is told; the stream then drops it from the list. */

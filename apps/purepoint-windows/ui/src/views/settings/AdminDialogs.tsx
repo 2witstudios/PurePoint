@@ -1,6 +1,7 @@
 // Making another machine an admin: the dialog on its page, and what it shares with the approval
 // sheet, the check for machines that would miss the change. One that is too old has to be updated
-// first; one that can't be reached can be passed over, by a button that says so.
+// first, and the new admin itself has to answer; any other that can't be reached can be passed over,
+// by a button that says so.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PAGE_WORDS, pageWords } from '../../model/machinesPage.ts';
 import { nameList } from '../../model/meshAdminList.ts';
@@ -10,9 +11,9 @@ import { Dialog, DialogButtons } from './settingsParts.tsx';
 export interface AdminCheck {
   /** Null while the other machines are asked (up to 10 seconds). */
   readonly found: MachinesInTheWay | null;
-  /** A machine is too old: no admin can be made yet. */
+  /** A machine is too old, or the new admin doesn't answer: it can't be made one yet. */
   readonly blocked: boolean;
-  /** Only machines that can't be reached are left: it takes `anyway`. */
+  /** Only other machines that can't be reached are left: it takes `anyway`. */
   readonly anyway: boolean;
   /** Ask them again. */
   readonly again: () => void;
@@ -38,7 +39,7 @@ export function useAdminCheck(ask: (() => Promise<MachinesInTheWay>) | null): Ad
       latest.current += 1;
     };
   }, [run]);
-  const blocked = (found?.needsUpdate.length ?? 0) > 0;
+  const blocked = found !== null && (found.needsUpdate.length > 0 || found.newAdmin !== null);
   return {
     found,
     blocked,
@@ -57,14 +58,13 @@ export function useAdminCheck(ask: (() => Promise<MachinesInTheWay>) | null): Ad
 /** What the check found, with Check Again; nothing once every machine answered well. */
 export function AdminCheckNotes({ check, busy }: { check: AdminCheck; busy: boolean }) {
   const { found } = check;
-  const clear = found !== null && found.needsUpdate.length + found.unreachable.length === 0;
   return (
     <>
       {/* Always there, so a screen reader hears it change. */}
       <p className="machines-check" role="status">
         {found === null ? PAGE_WORDS.adminChecking : ''}
       </p>
-      {found !== null && !clear && (
+      {found !== null && (check.blocked || check.anyway) && (
         <div className="machines-check-found">
           <div role="alert">
             {found.needsUpdate.length > 0 && (
@@ -72,6 +72,11 @@ export function AdminCheckNotes({ check, busy }: { check: AdminCheck; busy: bool
                 {pageWords(PAGE_WORDS.adminNeedsUpdate, {
                   names: nameList(found.needsUpdate, 'and'),
                 })}
+              </p>
+            )}
+            {found.newAdmin !== null && (
+              <p className="sidebar-confirm-message settings-error">
+                {pageWords(PAGE_WORDS.adminNotThere, { names: found.newAdmin })}
               </p>
             )}
             {found.unreachable.length > 0 && (

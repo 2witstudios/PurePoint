@@ -364,6 +364,8 @@ export const PAGE_WORDS = {
     "Update PurePoint on your phones and tablets too, or they'll miss later changes.",
   adminChecking: 'Checking your other machines…',
   adminNeedsUpdate: 'Update PurePoint on <names> first.',
+  adminNotThere: "<names> can't be reached. It has to be on and connected to become an admin.",
+  adminOvertaken: 'Another change to the mesh came first.',
   adminUnreachable:
     "<names> can't be reached. If PurePoint there is out of date, it will miss later changes, including removals, until you update it.",
   adminCheckAgain: 'Check Again',

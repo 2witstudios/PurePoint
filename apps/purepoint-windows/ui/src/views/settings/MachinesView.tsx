@@ -39,6 +39,7 @@ import {
 } from '../../model/meshDeviceJoin.ts';
 import { presentMeshError } from '../../model/meshErrors.ts';
 import {
+  addAdminRefusal,
   adminChoices,
   adminEntry,
   adminRefusal,
@@ -141,7 +142,8 @@ export function MachinesView({
   const [busy, setBusy] = useState(false);
   // Stable, so the sheet asks for one invite when it opens (and again only on New code).
   const invite = useCallback((kind: InviteKind) => mesh.invite(kind), [mesh]);
-  const askAdmin = useCallback(() => mesh.adminCheck(), [mesh]);
+  const newAdmin = sheet?.kind === 'makeAdmin' ? sheet.id : null;
+  const askAdmin = useCallback(() => mesh.adminCheck(newAdmin), [mesh, newAdmin]);
 
   // The app follows the mesh for its lifetime (idempotent). A policy conflict comes only with the
   // roster, so opening the page reads it again.
@@ -350,7 +352,9 @@ export function MachinesView({
               const refusal = await mesh.adminRequests([
                 { type: 'mesh_add_admin', member: sheet.id, ...(anyway ? { anyway } : {}) },
               ]);
-              if (refusal !== null) return adminRefusal(refusal, sheet.name, mesh.roster);
+              if (refusal !== null) {
+                return addAdminRefusal(refusal, sheet.id, sheet.name, mesh.roster);
+              }
               close();
               setNotice(pageWords(PAGE_WORDS.adminMakeDone, { name: sheet.name }));
               return null;
