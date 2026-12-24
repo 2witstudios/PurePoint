@@ -273,6 +273,43 @@ describe('SidebarOutlineModelTests', () => {
     });
   });
 
+  // Done only when every agent has ended with 0: with one still working, the row shows
+  // that one's status, whichever pane holds it. A failed one still wins.
+  it.each([
+    [0, true, 'working', 'Working'],
+    [0, false, 'working', 'Working'],
+    [2, true, 'error', 'Failed (exit 2)'],
+    [2, false, 'error', 'Failed (exit 2)'],
+  ] as const)(
+    'shows an agent that ended with %s beside a working one (ended first: %s) as %s',
+    (exitCode, endedFirst, glyph, spoken) => {
+      const now = 100_000;
+      const project = makeProject('/tmp/sample');
+      const [first, second] = endedFirst ? ['job', 'live'] : ['live', 'job'];
+      const split = splitPane(
+        adoptingWorkspace(first, worktreeContainer('wt-0')),
+        0,
+        'horizontal',
+        agentContent(second),
+      );
+      const state = workspaceRenderState(
+        split.workspace,
+        {
+          ...project,
+          rootAgents: [
+            { ...makeAgent('job', 'broken'), exitCode },
+            sidebarSignalAgent('live', 'working', now),
+          ],
+        },
+        now,
+      );
+      expect(workspacePresentation(state)).toMatchObject({
+        glyph,
+        accessibilityLabel: `${first}, ${spoken}, 2 panes`,
+      });
+    },
+  );
+
   it('keeps the full branch', () => {
     expect(displayBranch('pu/sample')).toBe('sample');
     expect(displayBranch('release/1.4')).toBe('release/1.4');

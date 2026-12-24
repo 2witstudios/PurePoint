@@ -63,7 +63,7 @@ struct SidebarRenderState: Equatable {
     struct WorkspaceRenderState: Equatable {
         enum ProcessState: Equatable {
             /// `starting`: a spawn's placeholder, waiting for its agent; `stillStarting` once it
-            /// has waited `OptimisticAgents.slowAfter`. `done`: its agents' processes
+            /// has waited `OptimisticAgents.slowAfter`. `done`: every agent's process
             /// ended with exit code 0; `broken`: one ended with another code, or none.
             case files, unresolved, starting, stillStarting, running, done, broken
         }
@@ -133,14 +133,16 @@ extension SidebarRenderState {
             process = .files
         } else if failed != nil {
             process = .broken
-        } else if !ended.isEmpty {
+        } else if ended.count == agents.count {
             process = .done
         } else if agents.contains(where: { $0 == nil }) {
             process = .unresolved
         } else {
             process = .running
         }
-        let signal = attention ?? ([.broken, .done].contains(process) ? .unknown : signals.first ?? nil)
+        // A live agent's signal, not one that ended beside it.
+        let live = agents.firstIndex { $0?.status.isAlive == true }.flatMap { signals[$0] } ?? (signals.first ?? nil)
+        let signal = attention ?? ([.broken, .done].contains(process) ? .unknown : live)
         return WorkspaceRenderState(
             id: workspace.id, title: title, paneCount: workspace.paneCount, tabCount: workspace.tabCount,
             process: process, signal: signal, isProvisional: project.isProvisional,
