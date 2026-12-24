@@ -1164,58 +1164,64 @@ mod bare_launch_resume_tests {
         (bare, argv)
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn given_a_rename_should_signal_status_before_refreshing_the_context_note() {
-        // given: a project with one root agent and no context note yet
-        let temp = tempfile::tempdir().unwrap();
-        let root = pu_core::canon::canonicalize(temp.path()).unwrap();
-        let project_root = root.display().to_string();
-        let engine = std::sync::Arc::new(Engine::new());
-        engine
-            .handle_request(Request::Init {
-                project_root: project_root.clone(),
-            })
-            .await;
-        let agent_id = "ag-renamex1";
-        pu_core::manifest::update_manifest(&root, |mut m| {
-            m.agents.insert(
-                agent_id.into(),
-                serde_json::from_value(serde_json::json!({
-                    "id": agent_id, "name": "Old", "agentType": "claude",
-                    "status": "running", "prompt": "", "startedAt": "2026-01-01T00:00:00Z",
-                }))
-                .unwrap(),
-            );
-            m
-        })
-        .unwrap();
-        let note = pu_core::paths::pu_dir(&root)
-            .join("agent-context")
-            .join(format!("{agent_id}.md"));
-        let mut changes = engine.status_change_receiver(&project_root).await;
-
-        // when
-        let rename = tokio::spawn({
-            let engine = engine.clone();
-            let project_root = project_root.clone();
-            async move {
+    #[test]
+    fn given_a_rename_should_signal_status_before_refreshing_the_context_note() {
+        // One thread for disk work, so holding it holds the note back.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(async {
+                // given: a renamed root agent with no context note yet
+                let temp = tempfile::tempdir().unwrap();
+                let root = pu_core::canon::canonicalize(temp.path()).unwrap();
+                let project_root = root.display().to_string();
+                let engine = Engine::new();
                 engine
-                    .handle_request(Request::Rename {
-                        project_root,
-                        agent_id: agent_id.into(),
-                        name: "New".into(),
+                    .handle_request(Request::Init {
+                        project_root: project_root.clone(),
                     })
-                    .await
-            }
-        });
-        changes.recv().await.unwrap();
+                    .await;
+                let agent_id = "ag-renamex1";
+                let manifest = pu_core::manifest::update_manifest(&root, |mut m| {
+                    m.agents.insert(
+                        agent_id.into(),
+                        serde_json::from_value(serde_json::json!({
+                            "id": agent_id, "name": "New", "agentType": "claude",
+                            "status": "running", "prompt": "", "startedAt": "2026-01-01T00:00:00Z",
+                        }))
+                        .unwrap(),
+                    );
+                    m
+                })
+                .unwrap();
+                let note = pu_core::paths::pu_dir(&root)
+                    .join("agent-context")
+                    .join(format!("{agent_id}.md"));
+                let mut changes = engine.status_change_receiver(&project_root).await;
 
-        // then: the status signal went out before the note was written, and
-        // the note still follows with the new name
-        assert!(!note.exists(), "the context note was written before status");
-        let reply = rename.await.unwrap();
-        assert!(matches!(reply, Response::RenameResult { .. }), "{reply:?}");
-        assert!(std::fs::read_to_string(&note).unwrap().contains("\"New\""));
+                // when: its name is published while disk work is held up
+                let (release, held) = std::sync::mpsc::channel::<()>();
+                tokio::task::spawn_blocking(move || held.recv());
+                let publish = engine.publish_name(&project_root, agent_id, &manifest);
+                tokio::pin!(publish);
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    tokio::select! {
+                        biased;
+                        _ = &mut publish => panic!("published without its note"),
+                        signal = changes.recv() => signal.unwrap(),
+                    }
+                })
+                .await
+                .expect("the status signal waited for the context note");
+
+                // then: the note still follows with the new name
+                assert!(!note.exists());
+                release.send(()).unwrap();
+                assert!(publish.await);
+                assert!(std::fs::read_to_string(&note).unwrap().contains("\"New\""));
+            });
     }
 
     #[cfg(unix)]

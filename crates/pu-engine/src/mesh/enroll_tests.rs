@@ -877,12 +877,12 @@ async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
     assert!(matches!(next(&mut rx).await, ToDevice::JoinPending { .. }));
     assert_eq!(heard(&mut subscription).await, vec![held.clone()]);
 
-    // Announced by the computer holding it, expiring in a moment.
+    // Announced by the computer holding it.
     let other = device(&TestKey::generate());
     let announced = other.request.member_id.clone();
     assert!(
         a.engine
-            .join_announced(&announced, "tablet", now(), now() + 3, &b.member_id)
+            .join_announced(&announced, "tablet", now(), now() + 600, &b.member_id)
     );
     let mut both = vec![held.clone(), announced.clone()];
     both.sort();
@@ -916,9 +916,14 @@ async fn given_pending_joins_should_send_the_whole_list_on_each_change() {
     );
     assert_eq!(heard(&mut subscription).await, vec![announced.clone()]);
 
-    // Expired: told as it expires, not at the next sweep.
+    // Expired: told as it expires, not at the next sweep. Only now does it
+    // get a moment to live, however long the steps above took.
+    assert!(
+        a.engine
+            .join_announced(&announced, "tablet", now(), now() + 2, &b.member_id)
+    );
     tokio::spawn(upkeep(Arc::downgrade(&a.engine)));
-    assert_eq!(heard(&mut subscription).await, Vec::<String>::new());
+    while !heard(&mut subscription).await.is_empty() {}
 
     // A snapshot is read when the subscriber arrives, not trusted from the
     // last list told: a join left on disk (by a daemon before a restart)
