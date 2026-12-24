@@ -334,6 +334,7 @@ async fn given_only_an_ended_role_should_say_the_policy_names_added_admins() {
         Response::MeshResult { mesh, .. } => mesh.unwrap().added_admins,
         other => panic!("{other:?}"),
     };
+    tokio::spawn(super::run(std::sync::Arc::downgrade(&c.engine)));
     let mut subscription = c.engine.subscribe_mesh();
     let before = subscription.admins.clone();
     assert!(!before.added_admins && !status().await);

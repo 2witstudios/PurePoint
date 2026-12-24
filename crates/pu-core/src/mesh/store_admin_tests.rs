@@ -1251,10 +1251,13 @@ fn given_a_name_of_the_other_side_the_question_should_hold_only_its_text() {
         unreachable!()
     };
     there.recover(&paper).unwrap();
+    // An admin only the other side has, so the name is that side's.
+    let late = join_third(there, &[], "late");
+    there.store.add_admin(&late.spki, now()).unwrap();
     // Signed past the check of a new name, as another machine could.
     let mut policy = there.policy().next(now());
     for member in &mut policy.members {
-        if member.id == there.id() {
+        if member.id == late.id() {
             member.name = "at\u{1b}[2J\u{202e}tic".into();
         }
     }
