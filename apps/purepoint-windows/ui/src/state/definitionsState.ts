@@ -25,6 +25,7 @@ import {
   type PresetDefinition,
   type SavedPrompt,
 } from '../model/library.ts';
+import { refusalText } from '../model/meshErrors.ts';
 import {
   type DaemonRequester,
   describeRequestError,
@@ -65,7 +66,7 @@ class RequestError extends Error {
 
 async function send(client: DaemonRequester, request: Request): Promise<Response> {
   const response = await client.send(request);
-  if (response.type === 'error') throw new RequestError(response.message, response.code);
+  if (response.type === 'error') throw new RequestError(refusalText(response), response.code);
   return response;
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Response } from '../protocol';
 import { newDefinition, type Definition } from '../model/library.ts';
+import { refusalText } from '../model/meshErrors.ts';
 import { agentLaunch, DefinitionsState } from './definitionsState.ts';
 import {
   ATLAS,
@@ -50,6 +51,16 @@ describe('DefinitionsState lists', () => {
     expect(failures).toEqual({ prompt: 'disk trouble', agent: null, swarm: null, preset: null });
     expect(loaded.prompt).toBe(true);
     expect(state.items.agent).toHaveLength(1);
+  });
+
+  it("given a daemon too old for the request, should say so rather than its parser's words", async () => {
+    const { daemon, state } = setup();
+    const refusal = { code: 'PARSE_ERROR', message: 'unknown variant `list_trigger_presets`' };
+    daemon.intercept = () => Promise.resolve({ type: 'error', ...refusal });
+    await state.load('preset', [ATLAS]);
+    const { preset } = state.store.getState().failures;
+    expect(preset).toBe(refusalText(refusal));
+    expect(preset).not.toContain('unknown variant');
   });
 
   it('given one project fails on a later load, should keep what it listed', async () => {
