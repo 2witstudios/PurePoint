@@ -65,7 +65,7 @@ final class TriggerSettingsState {
         hasLoaded = true
     }
 
-    private func list(_ root: String) async throws -> [SavedPreset] {
+    func list(_ root: String) async throws -> [SavedPreset] {
         let name = URL(fileURLWithPath: root).lastPathComponent
         return try await service(root).presets().map {
             SavedPreset(preset: $0, root: root, projectName: $0.scope == .global ? nil : name)

@@ -235,7 +235,8 @@ struct LibraryStateTests {
             #expect(library.selection?.kind == kind)
             #expect(library.selection == item.id, "\(id)")
             #expect(library.isTaken("one", kind: kind, reach: .init(root: "/p/app")))
-            #expect(!library.isTaken("one", kind: kind, reach: .init(root: "/p/app", isGlobal: true)))
+            #expect(library.isTaken("one", kind: kind, reach: .init(root: "/p/app", isGlobal: true)))
+            #expect(!library.isTaken("one", kind: kind, reach: .init(root: "/p/other")))
         }
         #expect((daemon.requests("save_trigger_preset").last?["triggers"] as? [Any])?.count == 1)
     }
@@ -253,6 +254,21 @@ struct LibraryStateTests {
         #expect(copy?["inline_prompt"] as? String == "Review it.")
         #expect(copy?["icon"] as? String == "shield")
         #expect(library.hasUnsavedEdits(id), "the original keeps its edits")
+    }
+
+    /// The daemon saves over an item of the same name, and Review.md and review.md are one file on a Mac.
+    @Test func givenANameTakenSinceTheListLoadedShouldNotReplaceThatItem() async throws {
+        let library = library()
+        await library.load(projectRoots: roots)
+        daemon.prompt("review", root: "/p/app", body: "Theirs")
+        let item = try #require(LibraryState.new(.prompts, name: "Review", reach: .init(root: "/p/app")))
+        await #expect(throws: (any Error).self) { try await library.create(item, projectRoots: roots) }
+        #expect(daemon.requests("save_template").isEmpty)
+        // One of every project keeps its name free for a project's own.
+        daemon.prompt("tidy", root: nil, body: "")
+        let own = try #require(LibraryState.new(.prompts, name: "tidy", reach: .init(root: "/p/app")))
+        try await library.create(own, projectRoots: roots)
+        #expect(library.selection == tidy)
     }
 
     @Test func aDuplicatesNameShouldBeFree() {

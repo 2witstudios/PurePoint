@@ -81,7 +81,7 @@ final class AgentsHubState {
         return found
     }
 
-    private func listPrompts(root: String) async throws -> [SavedPrompt] {
+    func listPrompts(root: String) async throws -> [SavedPrompt] {
         let response = try await client.send(.listTemplates(projectRoot: root))
         guard case .templateList(let templates) = response else { throw Self.failure(response) }
         return templates.map { info in
@@ -92,7 +92,7 @@ final class AgentsHubState {
         }
     }
 
-    private func listAgents(root: String) async throws -> [AgentDefinition] {
+    func listAgents(root: String) async throws -> [AgentDefinition] {
         let response = try await client.send(.listAgentDefs(projectRoot: root))
         guard case .agentDefList(let defs) = response else { throw Self.failure(response) }
         return defs.map { info in
@@ -103,7 +103,7 @@ final class AgentsHubState {
         }
     }
 
-    private func listSwarms(root: String) async throws -> [SwarmDefinition] {
+    func listSwarms(root: String) async throws -> [SwarmDefinition] {
         let response = try await client.send(.listSwarmDefs(projectRoot: root))
         guard case .swarmDefList(let defs) = response else { throw Self.failure(response) }
         return defs.map { info in

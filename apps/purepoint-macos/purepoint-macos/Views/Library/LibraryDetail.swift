@@ -112,7 +112,10 @@ struct LibraryDetail: View {
                 if editor?.hasUnsavedChanges == true {
                     saveButton(enabled: true) {
                         Task {
-                            do { try await save(); failure = nil } catch {
+                            do { try await save(); failure = nil } catch HostError.conflict {
+                                // The editor says so, with Reload and Overwrite.
+                                failure = nil
+                            } catch {
                                 failure = "Save failed: \(error.localizedDescription)"
                             }
                         }

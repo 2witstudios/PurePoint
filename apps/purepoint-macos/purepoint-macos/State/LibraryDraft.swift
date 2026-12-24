@@ -307,7 +307,12 @@ final class LibraryDraft: Identifiable {
         let stored = try await store.read() ?? next
         saved = stored
         // What was edited while it was being saved is still unsaved.
-        if item == edited { item = stored } else { item.text = stored.text }
+        if item == edited {
+            // Equal values keep a roster's rows, and with them the field being typed in.
+            if item != stored { item = stored }
+        } else {
+            item.text = stored.text
+        }
         hasConflict = false
         error = nil
         return stored.stamp

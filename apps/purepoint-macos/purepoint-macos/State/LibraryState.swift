@@ -199,18 +199,42 @@ final class LibraryState {
         var isGlobal = false
     }
 
-    /// Whether `name` is in use where the item would go.
+    /// Whether `name` is in use where the item would go, as far as the list knows.
     func isTaken(_ name: String, kind: LibraryKind, reach: Reach) -> Bool {
-        let root = reach.isGlobal ? nil : reach.root
-        switch kind {
-        case .skills: return skills.skills.contains { $0.name == name && $0.projectRoot == root }
-        case .prompts: return hub.prompts.contains { $0.name == name && $0.projectRoot == root }
-        case .agents: return hub.agents.contains { $0.name == name && $0.projectRoot == root }
-        case .swarms: return hub.swarms.contains { $0.name == name && $0.projectRoot == root }
-        case .presets:
-            return triggers.presets.contains {
-                $0.preset.name == name && ($0.projectName == nil ? nil : $0.root) == root
+        let items: [Place] =
+            switch kind {
+            case .skills:
+                // The person's skills and a project's may share a name.
+                skills.skills.map { ($0.name, $0.projectRoot) }.filter {
+                    $0.projectRoot == (reach.isGlobal ? nil : reach.root)
+                }
+            case .prompts: hub.prompts.map { ($0.name, $0.projectRoot) }
+            case .agents: hub.agents.map { ($0.name, $0.projectRoot) }
+            case .swarms: hub.swarms.map { ($0.name, $0.projectRoot) }
+            case .presets: triggers.presets.map { ($0.preset.name, $0.projectName == nil ? nil : $0.root) }
             }
+        return Self.isTaken(name, among: items, reach: reach)
+    }
+
+    private typealias Place = (name: String, projectRoot: String?)
+
+    /// A project may have its own item of a name every project has; one for every project may share its
+    /// name with none. Case doesn't count: Review.md and review.md are one file on a Mac.
+    private static func isTaken(_ name: String, among items: [Place], reach: Reach) -> Bool {
+        items.contains { item in
+            item.name.lowercased() == name.lowercased() && (reach.isGlobal || item.projectRoot == reach.root)
+        }
+    }
+
+    /// What the daemon holds now in one project, with what it has of every project.
+    private func places(_ kind: LibraryKind, root: String) async throws -> [Place] {
+        switch kind {
+        case .skills: []
+        case .prompts: try await hub.listPrompts(root: root).map { ($0.name, $0.projectRoot) }
+        case .agents: try await hub.listAgents(root: root).map { ($0.name, $0.projectRoot) }
+        case .swarms: try await hub.listSwarms(root: root).map { ($0.name, $0.projectRoot) }
+        case .presets:
+            try await triggers.list(root).map { ($0.preset.name, $0.projectName == nil ? nil : $0.root) }
         }
     }
 
@@ -248,6 +272,13 @@ final class LibraryState {
 
     /// Saves a new item and opens it. Throws the daemon's reason when it refuses.
     func create(_ item: LibraryItem, projectRoots: [String]) async throws {
+        // The daemon saves over an item of the same name, so look at what is there now.
+        let reach = Reach(root: item.projectRoot ?? projectRoots.first ?? "", isGlobal: item.projectRoot == nil)
+        for root in reach.isGlobal ? projectRoots : [reach.root] {
+            if Self.isTaken(item.name, among: try await places(item.id.kind, root: root), reach: reach) {
+                throw AgentControlFailure(message: "\(item.name) already exists.")
+            }
+        }
         try await write(item)
         await load(item.id.kind, projectRoots: projectRoots)
         select(item.id)
