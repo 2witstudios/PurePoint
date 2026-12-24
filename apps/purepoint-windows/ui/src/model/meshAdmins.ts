@@ -145,15 +145,21 @@ export function approveStep(roster: MeshRoster | null): string {
 
 // MARK: - The recovery key
 
+/** What the daemon leaves out of a name in its sentence: controls, and what turns the text. */
+const HIDDEN = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+
 /** What `conflict` said of members the other side removed that are still in the mesh, now settled. */
 export function stillHere(
   conflict: MeshPolicyConflict | null,
   roster: MeshRoster | null,
 ): string[] {
   if (conflict?.recovery !== true) return [];
-  return (roster?.members ?? [])
-    .map(({ name }) => pageWords(PAGE_WORDS.settleStays, { name: name.replace(/\p{Cc}/gu, '') }))
-    .filter((line) => conflict.message.includes(line));
+  return (
+    (roster?.members ?? [])
+      .map(({ name }) => pageWords(PAGE_WORDS.settleStays, { name: name.replace(HIDDEN, '') }))
+      // From its start: "mini" isn't meant where "old mini" is.
+      .filter((line) => conflict.message.includes(`. ${line}`))
+  );
 }
 
 /** An admin the person may keep or drop as the recovery key is used. */

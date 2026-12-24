@@ -3,6 +3,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { MeshAdmin, Response } from '../../protocol';
+import { PAGE_WORDS, pageWords } from '../../model/machinesPage.ts';
+import { stillHere } from '../../model/meshAdmins.ts';
+import { meshRosterFrom } from '../../model/meshMachines.ts';
 import type { MeshAdminRequest } from '../../services/meshStream.ts';
 import { MEMBERS, type RosterOptions, meshFollower, rosterReply } from '../../test/meshDaemon.ts';
 import { meshSnapshot } from '../../test/meshSnapshot.ts';
@@ -1134,6 +1137,28 @@ describe('the recovery key and who stays an admin', () => {
       expect(said).toHaveTextContent(stays_here('studio'));
       expect(said).not.toHaveTextContent('gone');
       expect(said).not.toHaveTextContent('attic');
+    });
+
+    it('given a name the daemon cleaned, or one that ends another, should find just the one it named', () => {
+      const line = (name: string) => pageWords(PAGE_WORDS.settleStays, { name });
+      const found = (names: string[], ...told: string[]) =>
+        stillHere(
+          {
+            ...conflict().policy_conflict,
+            message: ['Two admins changed the mesh.', ...told.map(line), 'Run it.'].join(' '),
+          },
+          meshRosterFrom(
+            rosterReply({
+              members: names.map((name) => ({ id: `m-${name}`, kind: 'computer', name })),
+            }),
+          ),
+        );
+      const turns =
+        '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u001b\r\n\u0085';
+      for (const hidden of turns) {
+        expect(found([`at${hidden}tic`], 'attic')).toEqual([line('attic')]);
+      }
+      expect(found(['mini', 'old mini'], 'old mini')).toEqual([line('old mini')]);
     });
 
     describe('and the other side removed this PC', () => {

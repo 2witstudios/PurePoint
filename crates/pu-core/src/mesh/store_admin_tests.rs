@@ -1285,5 +1285,11 @@ fn given_a_machine_that_stays_the_apps_should_say_what_the_conflict_said() {
     ))
     .unwrap();
     let words = page["words"]["settleStays"].as_str().unwrap();
-    assert_eq!(words.replace("<name>", "attic"), stays_here("attic"));
+    let said = words.replace("<name>", "attic");
+    assert_eq!(said, stays_here("attic"));
+    // The apps leave out the same characters of a name, or they wouldn't find
+    // the sentence: each app's test has this list too.
+    for hidden in "\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\u{1b}\r\n\u{85}".chars() {
+        assert_eq!(said, stays_here(&format!("at{hidden}tic")), "{hidden:?}");
+    }
 }
