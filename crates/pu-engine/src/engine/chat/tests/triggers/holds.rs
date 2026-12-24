@@ -116,12 +116,21 @@ async fn given_a_held_message_should_send_it_once_the_check_is_resumed_and_passe
 #[tokio::test]
 async fn given_the_check_that_holds_let_go_should_run_the_ones_below_after_the_next_turn() {
     let once = check("true", "once");
-    for how in ["off", "removed", "changed"] {
+    let every = check("true", "every");
+    let mut review = send("look", "every");
+    review["event"] = json!("review");
+    for (how, other) in [
+        ("off", &Value::Null),
+        ("removed", &Value::Null),
+        ("changed", &once),
+        ("changed", &every),
+        ("changed", &review),
+    ] {
         let (chat, ids) = Chat::at_its_limit().await;
         chat.say("one").await;
         assert_eq!(chat.all().await, [FAILED, "one"]);
-        chat.let_go(&ids[0], how, &once).await;
-        assert_eq!(chat.all().await, [FAILED, "one"], "{how}");
+        chat.let_go(&ids[0], how, other).await;
+        assert_eq!(chat.all().await, [FAILED, "one"], "{how} {other}");
         chat.say("two").await;
         chat.heard(&[FAILED, "one", "two", "push"]).await;
     }
@@ -217,6 +226,15 @@ async fn given_a_restart_during_a_loops_turn_should_go_on_with_it_and_still_hold
 
 #[tokio::test]
 async fn given_a_restart_during_a_messages_turn_should_pause_it_and_hold_until_it_is_resumed() {
+    cut_short(false).await;
+}
+
+#[tokio::test]
+async fn given_a_suspension_during_a_messages_turn_should_pause_it_and_hold_until_it_is_resumed() {
+    cut_short(true).await;
+}
+
+async fn cut_short(suspended: bool) {
     let mut chat = Chat::new().await;
     let ids = chat
         .add(json!([send("HOLD", "once"), send("after", "once")]))
@@ -224,7 +242,17 @@ async fn given_a_restart_during_a_messages_turn_should_pause_it_and_hold_until_i
     chat.say("start").await;
     chat.prompts(2).await;
     chat.acknowledged().await;
-    chat.restart().await;
+    if suspended {
+        chat.suspend().await;
+        chat.settle().await;
+        let resumed = chat.ask(json!({"type": "resume"})).await;
+        assert!(
+            matches!(resumed, Response::ResumeResult { .. }),
+            "{resumed:?}"
+        );
+    } else {
+        chat.restart().await;
+    }
     let paused = chat.paused(&ids[0], PauseReason::CutShort).await;
     assert!(paused.enabled);
     assert!(chat.holds(&ids[0]).await);
