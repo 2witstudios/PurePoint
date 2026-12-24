@@ -156,12 +156,9 @@ In a mesh, place heavy or long work on the best machine before you spawn it. A m
 
 ## Quality Enforcement
 
-Set up triggers for automated quality gates:
+Commands every commit or push must pass go in `commitChecks` in `.pu/config.yaml`; the person turns them on (`pu gate list`). Set up triggers for an agent's own follow-up work:
 
 ```bash
-# Pre-commit quality gate
-pu trigger create quality --on pre_commit --gate "cargo test" --gate "cargo clippy -- -D warnings"
-
 # Post-work review flow
 pu trigger create review-flow --on agent_idle --inject "/simplify" --inject "/review"
 ```

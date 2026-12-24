@@ -506,17 +506,10 @@ enum Commands {
         #[command(subcommand)]
         action: TriggerAction,
     },
-    /// Evaluate git hook gates
+    /// List, switch and run the project's commit checks
     Gate {
-        /// Event type: pre-commit or pre-push
-        event: String,
-        /// Project root path
-        #[arg(long)]
-        project_root: Option<String>,
-        #[arg(long, hide = true, requires = "project_root")]
-        git_hook: bool,
-        #[arg(long, hide = true, requires = "git_hook")]
-        remote_name: Option<String>,
+        #[command(subcommand)]
+        action: GateAction,
     },
     /// Workspace pulse — agents, runtimes, and git stats at a glance
     Pulse {
@@ -850,6 +843,24 @@ enum ProjectsAction {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum GateAction {
+    /// List the project's commit checks and which are on here
+    List {
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Turn a commit check on, on this machine
+    On(commands::gate_checks::Switch),
+    /// Turn a commit check off, on this machine
+    Off(commands::gate_checks::Switch),
+    /// Run the checks that are on for a commit
+    PreCommit(commands::gate::Gate),
+    /// Run the checks that are on for a push
+    PrePush(commands::gate::Gate),
 }
 
 #[derive(Subcommand)]
@@ -1658,12 +1669,13 @@ async fn async_main() {
                 json,
             } => commands::trigger::run_assign(&socket, &agent_id, &trigger_name, json).await,
         },
-        Commands::Gate {
-            event,
-            project_root,
-            git_hook,
-            remote_name,
-        } => commands::gate::run(&socket, &event, project_root, git_hook, remote_name).await,
+        Commands::Gate { action } => match action {
+            GateAction::List { json } => commands::gate_checks::list(&socket, json).await,
+            GateAction::On(check) => check.set(&socket, true).await,
+            GateAction::Off(check) => check.set(&socket, false).await,
+            GateAction::PreCommit(gate) => gate.run(&socket, "pre-commit").await,
+            GateAction::PrePush(gate) => gate.run(&socket, "pre-push").await,
+        },
         Commands::Pulse { json } => commands::pulse::run(&socket, json).await,
         Commands::Diff {
             worktree,
@@ -1705,7 +1717,12 @@ async fn async_main() {
 fn local_only_command(command: &Commands) -> Option<&'static str> {
     match command {
         Commands::Init { .. } => Some("init"),
-        Commands::Gate { .. } => Some("gate"),
+        Commands::Gate {
+            action: GateAction::PreCommit(_),
+        } => Some("gate pre-commit"),
+        Commands::Gate {
+            action: GateAction::PrePush(_),
+        } => Some("gate pre-push"),
         Commands::Mesh { .. } => Some("mesh"),
         _ => None,
     }
@@ -2140,14 +2157,21 @@ mod tests {
     fn given_local_file_commands_should_be_rejected_for_machines() {
         for (args, name) in [
             (vec!["pu", "init"], "init"),
-            (vec!["pu", "gate", "pre-commit"], "gate"),
+            (vec!["pu", "gate", "pre-commit"], "gate pre-commit"),
+            (vec!["pu", "gate", "pre-push"], "gate pre-push"),
             (vec!["pu", "mesh", "status"], "mesh"),
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
             assert_eq!(local_only_command(&cli.command), Some(name));
         }
-        let cli = Cli::try_parse_from(["pu", "status"]).unwrap();
-        assert_eq!(local_only_command(&cli.command), None);
+        for args in [
+            vec!["pu", "status"],
+            vec!["pu", "gate", "list"],
+            vec!["pu", "gate", "on", "before-push", "make test"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(local_only_command(&cli.command), None);
+        }
     }
 
     #[test]

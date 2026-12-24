@@ -8,13 +8,30 @@ use crate::error::CliError;
 use pu_core::git_hook::{self, GitHookInput, MAX_PUSH_INPUT};
 use pu_core::protocol::{Request, Response};
 
-pub async fn run(
-    socket: &Path,
-    event: &str,
+/// How the checks of one phase are run.
+#[derive(clap::Args)]
+pub struct Gate {
+    /// Project root path
+    #[arg(long)]
     project_root: Option<String>,
+    #[arg(long, hide = true, requires = "project_root")]
     git_hook: bool,
+    #[arg(long, hide = true, requires = "git_hook")]
     remote_name: Option<String>,
-) -> Result<(), CliError> {
+}
+
+impl Gate {
+    pub async fn run(self, socket: &Path, event: &str) -> Result<(), CliError> {
+        run(socket, event, self).await
+    }
+}
+
+async fn run(socket: &Path, event: &str, gate: Gate) -> Result<(), CliError> {
+    let Gate {
+        project_root,
+        git_hook,
+        remote_name,
+    } = gate;
     // Shipped hook scripts named the phase and project but had no hook flag.
     // Git still supplies their index environment and pre-push stdin.
     let legacy_hook = project_root.is_some()

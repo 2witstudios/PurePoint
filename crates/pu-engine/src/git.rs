@@ -2,7 +2,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use pu_core::types::HooksState;
+use pu_core::types::CommitHooks;
 
 #[cfg(windows)]
 pub(crate) use pu_core::process::HELPER_CREATION_FLAGS;
@@ -614,7 +614,7 @@ async fn path_present(path: &Path) -> std::io::Result<bool> {
 
 /// Install into Git's default hooks folder. Linked worktrees share it, so the
 /// daemon checks managed ownership before running a check.
-pub async fn install_hooks(worktree: &Path, project_root: &Path) -> std::io::Result<HooksState> {
+pub async fn install_hooks(worktree: &Path, project_root: &Path) -> std::io::Result<CommitHooks> {
     let admin = PathBuf::from(run_git(&["rev-parse", "--absolute-git-dir"], worktree).await?);
     let pu_bin = hook_cli();
     // Existing installations wrote hooks under the per-worktree admin dir.
@@ -635,40 +635,56 @@ pub async fn install_hooks(worktree: &Path, project_root: &Path) -> std::io::Res
         HooksFolder::Custom(hooks) => {
             // Honor user hook managers, including an intentional empty directory.
             refresh_owned_hooks(&hooks, &pu_bin, project_root).await?;
-            return Ok(HooksState::CustomHooksPath);
+            return Ok(CommitHooks::CustomHooksPath);
         }
     };
     write_hooks(&hooks, &pu_bin, project_root).await?;
     Ok(installed_state(&hooks, project_root).await)
 }
 
+/// Take PurePoint's hooks out of the project. A person's own hooks and
+/// `core.hooksPath` stay as they are.
+pub(crate) async fn remove_hooks(worktree: &Path, project_root: &Path) -> std::io::Result<()> {
+    let admin = PathBuf::from(run_git(&["rev-parse", "--absolute-git-dir"], worktree).await?);
+    let folder = match hooks_folder(worktree, project_root).await? {
+        HooksFolder::Default(hooks)
+        | HooksFolder::RelativeDefault(hooks)
+        | HooksFolder::Custom(hooks) => hooks,
+    };
+    for hooks in [admin.join("hooks"), folder] {
+        for event in MANAGED_HOOKS {
+            let path = hooks.join(event);
+            if owned_hook_at(&path, project_root, event).await.is_some() {
+                tokio::fs::remove_file(&path).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether Git runs this project's commit checks.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the commit_checks_get handler reads it")
-)]
-pub(crate) async fn hooks_state(project_root: &Path) -> std::io::Result<HooksState> {
+pub(crate) async fn hooks_state(project_root: &Path) -> std::io::Result<CommitHooks> {
     Ok(match hooks_folder(project_root, project_root).await? {
         HooksFolder::Default(hooks) => installed_state(&hooks, project_root).await,
         // Until it is written in full, linked worktrees run no hooks.
-        HooksFolder::RelativeDefault(_) => HooksState::NotInstalled,
-        HooksFolder::Custom(_) => HooksState::CustomHooksPath,
+        HooksFolder::RelativeDefault(_) => CommitHooks::NotInstalled,
+        HooksFolder::Custom(_) => CommitHooks::CustomHooksPath,
     })
 }
 
 /// Installed when every managed hook runs this project's gate, ours or a
 /// person's own that calls it.
-async fn installed_state(hooks: &Path, project_root: &Path) -> HooksState {
+async fn installed_state(hooks: &Path, project_root: &Path) -> CommitHooks {
     for event in MANAGED_HOOKS {
         let gate = gate_arguments(project_root, event);
         if !tokio::fs::read_to_string(hooks.join(event))
             .await
             .is_ok_and(|script| script.contains(&gate))
         {
-            return HooksState::NotInstalled;
+            return CommitHooks::NotInstalled;
         }
     }
-    HooksState::Installed
+    CommitHooks::Installed
 }
 
 enum HooksFolder {
@@ -747,22 +763,33 @@ fn gate_arguments(project_root: &Path, event: &str) -> String {
 fn hook_script(pu_bin: &str, project_root: &Path, event: &str) -> String {
     #[cfg(windows)]
     let pu_bin = &pu_bin.replace('\\', "/");
-    let command = shell_quote(pu_bin) + &gate_arguments(project_root, event);
+    let pu = shell_quote(pu_bin);
+    let command = format!("{pu}{}", gate_arguments(project_root, event));
+    let found = if pu_bin.contains('/') {
+        format!("[ -x {pu} ]")
+    } else {
+        format!("command -v {pu} >/dev/null 2>&1")
+    };
+    // An uninstall must not leave a repository unable to commit.
+    let guard = format!(
+        "if ! {found}; then\n  echo \"Commit checks were skipped: PurePoint isn't installed. To stop this message, delete $0\" >&2\n  exit 0\nfi\n"
+    );
     if event == "pre-push" {
         // Git repeats the URL in argv[1] for a direct destination. Do not
         // forward either URL, and keep stdin connected for the ref updates.
         format!(
-            "#!/bin/sh\nif [ \"$1\" != \"$2\" ]; then\n  exec {command} --remote-name=\"$1\"\nfi\nexec {command}\n"
+            "#!/bin/sh\n{guard}if [ \"$1\" != \"$2\" ]; then\n  exec {command} --remote-name=\"$1\"\nfi\nexec {command}\n"
         )
     } else {
-        format!("#!/bin/sh\nexec {command}\n")
+        format!("#!/bin/sh\n{guard}exec {command}\n")
     }
 }
 
 const MANAGED_HOOKS: [&str; 2] = ["pre-commit", "pre-push"];
 
-/// Whether PurePoint wrote `script`: byte for byte what some `pu` gets, with
-/// or without the hook flag older versions left out.
+/// Whether PurePoint wrote `script`: byte for byte what some `pu` gets now,
+/// or got from an older version, which left out the check that `pu` is there
+/// and, before that, the hook flag.
 fn owned_hook(script: &str, project: &Path, event: &str) -> bool {
     let Some(executable) = script
         .lines()
@@ -784,26 +811,35 @@ fn owned_hook(script: &str, project: &Path, event: &str) -> bool {
                 }));
     let root = shell_quote(&project.to_string_lossy());
     let quoted = shell_quote(&executable);
+    let current = hook_script(&executable, project, event);
+    let unguarded = current
+        .split_once("\nfi\n")
+        .map(|(_, rest)| format!("#!/bin/sh\n{rest}"));
     is_pu
-        && (script == hook_script(&executable, project, event)
+        && (script == current
+            || unguarded.is_some_and(|old| script == old)
             || script == format!("#!/bin/sh\nexec {quoted} gate {event} --project-root {root}\n"))
+}
+
+/// The hook at `path`, if it is a file PurePoint wrote.
+async fn owned_hook_at(path: &Path, root: &Path, event: &str) -> Option<String> {
+    let meta = tokio::fs::symlink_metadata(path).await.ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let script = tokio::fs::read_to_string(path).await.ok()?;
+    owned_hook(&script, root, event).then_some(script)
 }
 
 /// Bring the hooks PurePoint wrote up to date: the script, and where `pu` is.
 async fn refresh_owned_hooks(hooks: &Path, pu_bin: &str, root: &Path) -> std::io::Result<()> {
     for event in MANAGED_HOOKS {
         let path = hooks.join(event);
-        let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
         let current = hook_script(pu_bin, root, event);
-        if let Ok(old) = tokio::fs::read_to_string(&path).await
+        if let Some(old) = owned_hook_at(&path, root, event).await
             && old != current
-            && owned_hook(&old, root, event)
         {
+            let meta = tokio::fs::metadata(&path).await?;
             let replacement = tempfile::NamedTempFile::new_in(hooks)?;
             std::fs::write(replacement.path(), current)?;
             std::fs::set_permissions(replacement.path(), meta.permissions())?;
@@ -2240,7 +2276,7 @@ mod tests {
 
             let state = install_hooks(&worktree, &repo).await.unwrap();
 
-            assert_eq!(state, HooksState::Installed, "{name}");
+            assert_eq!(state, CommitHooks::Installed, "{name}");
             assert_eq!(hooks_state(&repo).await.unwrap(), state, "{name}");
             for event in MANAGED_HOOKS {
                 let hook = std::fs::read_to_string(repo.join(".git/hooks").join(event)).unwrap();
@@ -2272,7 +2308,7 @@ mod tests {
 
         let state = install_hooks(&worktree, &repo).await.unwrap();
 
-        assert_eq!(state, HooksState::CustomHooksPath);
+        assert_eq!(state, CommitHooks::CustomHooksPath);
         assert_eq!(hooks_state(&repo).await.unwrap(), state);
         assert_eq!(
             std::fs::read_dir(worktree.join(".husky")).unwrap().count(),
@@ -2292,10 +2328,10 @@ mod tests {
         std::fs::write(&hook, "#!/bin/sh\nmake lint\n").unwrap();
         assert_eq!(
             hooks_state(tmp.path()).await.unwrap(),
-            HooksState::NotInstalled
+            CommitHooks::NotInstalled
         );
         let state = install_hooks(tmp.path(), tmp.path()).await.unwrap();
-        assert_eq!(state, HooksState::NotInstalled);
+        assert_eq!(state, CommitHooks::NotInstalled);
 
         let own = format!(
             "#!/bin/sh\nmake lint && pu{}\n",
@@ -2303,8 +2339,75 @@ mod tests {
         );
         std::fs::write(&hook, &own).unwrap();
         let state = install_hooks(tmp.path(), tmp.path()).await.unwrap();
-        assert_eq!(state, HooksState::Installed);
+        assert_eq!(state, CommitHooks::Installed);
         assert_eq!(std::fs::read_to_string(&hook).unwrap(), own);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_hooks_to_remove_should_take_only_ours_and_leave_the_hooks_path() {
+        let (_tmp, repo, worktree) =
+            repo_with_hooks_path(|repo| repo.join(".git/hooks").to_string_lossy().into_owned())
+                .await;
+        let hooks = repo.join(".git/hooks");
+        install_hooks(&worktree, &repo).await.unwrap();
+        // As an earlier release wrote it, before it looked for `pu`.
+        let root = shell_quote(&repo.to_string_lossy());
+        let released =
+            format!("#!/bin/sh\nexec 'pu' gate pre-commit --project-root {root} --git-hook\n");
+        std::fs::write(hooks.join("pre-commit"), released).unwrap();
+        let own = "#!/bin/sh\nmake lint\n";
+        std::fs::write(hooks.join("post-commit"), own).unwrap();
+        let configured = run_git(&["config", "core.hooksPath"], &repo).await.unwrap();
+
+        remove_hooks(&worktree, &repo).await.unwrap();
+
+        assert!(
+            MANAGED_HOOKS
+                .iter()
+                .all(|event| !hooks.join(event).exists())
+        );
+        assert!(hooks.join("post-commit").exists());
+        assert_eq!(
+            run_git(&["config", "core.hooksPath"], &repo).await.unwrap(),
+            configured
+        );
+
+        std::fs::write(hooks.join("pre-commit"), own).unwrap();
+        remove_hooks(&worktree, &repo).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(hooks.join("pre-commit")).unwrap(),
+            own
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_hook_whose_pu_is_gone_should_say_so_and_let_git_commit() {
+        let tmp = TempDir::new().unwrap();
+        init_git_repo(tmp.path());
+        let hooks = tmp.path().join(".git/hooks");
+        let pu = tmp.path().join("pu");
+        write_hooks(&hooks, &pu.to_string_lossy(), tmp.path())
+            .await
+            .unwrap();
+        let commit = || {
+            let commit = pu_core::git_env::git()
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c"])
+                .arg(format!("core.hooksPath={}", hooks.display()))
+                .args(["commit", "--allow-empty", "-m", "x"])
+                .current_dir(tmp.path())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&commit.stderr).into_owned();
+            assert!(commit.status.success(), "{stderr}");
+            assert!(stderr.contains("Commit checks were skipped"), "{stderr}");
+        };
+        commit();
+        // There, but not a program.
+        #[cfg(unix)]
+        {
+            std::fs::write(&pu, "").unwrap();
+            commit();
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

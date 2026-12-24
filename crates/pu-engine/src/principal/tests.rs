@@ -97,6 +97,8 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "delete_swarm_def", "project_root": root, "name": "s", "scope": "local"}),
         json!({"type": "save_trigger", "project_root": root, "name": "t", "on": "agent_idle",
                "sequence": [], "variables": {}, "scope": "local"}),
+        json!({"type": "commit_check_set", "project_root": root, "phase": "before_commit",
+               "command": "make", "enabled": true}),
         json!({"type": "delete_trigger", "project_root": root, "name": "t", "scope": "local"}),
         json!({"type": "push_devices"}),
         json!({"type": "push_test", "device_id": "device-0001"}),

@@ -30,7 +30,7 @@ The switch is for that exact command. If the command changes, it is off again un
 
 ## Where they run
 
-PurePoint adds `pre-commit` and `pre-push` hooks to the repository's default hooks folder. They run the checks in the project's checkout and in the worktrees PurePoint made. Other worktrees of the repository are left alone.
+While at least one check is on, PurePoint keeps `pre-commit` and `pre-push` hooks in the repository's default hooks folder, and it removes them when the last one is turned off. They run the checks in the project's checkout and in the worktrees PurePoint made. Other worktrees of the repository are left alone.
 
 - **You have your own hook there.** PurePoint doesn't replace it. To run the checks from it, add the line below (`pre-push` in that hook), with your project's path:
 
@@ -38,8 +38,10 @@ PurePoint adds `pre-commit` and `pre-push` hooks to the repository's default hoo
   pu gate pre-commit --project-root '/path/to/project' --git-hook || exit 1
   ```
 
-- **`core.hooksPath` names another folder**, as Husky does. PurePoint leaves it alone, and `pu gate list` says the checks aren't installed. The same line works in those hooks.
-- **`core.hooksPath` names the default folder.** That counts as the default. A relative path (`.git/hooks`) is rewritten in full, because Git can't find it from a linked worktree.
+- **`core.hooksPath` names another folder**, as Husky does. PurePoint leaves it alone, and `pu gate list` says so while a check is on. The same line works in those hooks.
+- **`core.hooksPath` names the default folder.** That counts as the default. When you turn a check on, a relative path (`.git/hooks`) is rewritten in full, because Git can't find it from a linked worktree.
+
+If PurePoint is no longer on the machine, a hook it left says so and lets Git continue.
 
 To try the checks that are on without committing, run `pu gate pre-commit` or `pu gate pre-push`.
 

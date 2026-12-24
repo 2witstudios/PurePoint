@@ -746,7 +746,7 @@ Local-only success always reports `remote_deleted: false`. Failure to remove the
 | Run by hand | `evaluate_gate` | `gate_result` | `event` (`pre-commit` or `pre-push`), `project_root`, `worktree_path` |
 | Run for a Git hook | `evaluate_hook_gate` | `gate_result` | `project_root`, `worktree_path`, `git_dir`, `input` |
 
-`commit_checks` is `{hooks, checks}`. `hooks` is `installed`, `custom_hooks_path` or `not_installed`. A check is `{phase, command, timeout_secs, enabled, error?}` with `phase` `before_commit` or `before_push`. `error` says why the check can't run, and its `command` is empty when the config names none. Turning on a check that is missing or invalid answers `INVALID_ARGUMENT`. Each check runs for at most its `timeout_secs`; there is no limit for all of them together.
+`commit_checks` is `{hooks, checks}`. `hooks` is `installed`, `custom_hooks_path` or `not_installed`, which is normal while no check is on. A check is `{phase, command, timeout_secs, enabled, error?}` with `phase` `before_commit` or `before_push`. `error` says why the check can't run, and its `command` is empty when the config names none. Turning on a check that is missing or invalid answers `INVALID_ARGUMENT`. Each check runs for at most its `timeout_secs`; there is no limit for all of them together.
 
 `assign_trigger` binds a trigger to an agent. Response includes `sequence_len` (number of actions in trigger).
 

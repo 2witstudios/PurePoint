@@ -93,6 +93,7 @@ const REQUEST_INPUTS: &[&str] = &[
     r#"{"type":"skill_resolve_conflict","id":"review","keep":"current"}"#,
     r#"{"type":"save_swarm_def","project_root":"/test","name":"x","scope":"local","roster":[{"agent_def":"builder","role":"build"}]}"#,
     r#"{"type":"run_swarm","project_root":"/test","swarm_name":"x"}"#,
+    r#"{"type":"commit_check_set","project_root":"/test","phase":"before_push","command":"make test","enabled":true}"#,
     r#"{"type":"save_trigger","project_root":"/test","name":"t","on":"agent_idle","sequence":[{"inject":"x"},{"gate":{"run":"make test"},"max_retries":2}],"scope":"local"}"#,
     r#"{"type":"create_worktree","project_root":"/test"}"#,
     r#"{"type":"create_worktree","project_root":"/test","base":"main","fetch_base":true}"#,
@@ -134,7 +135,7 @@ fn response_inputs() -> Vec<String> {
     vec![
         r#"{"type":"ok"}"#.into(),
         r#"{"type":"error","code":"NOT_FOUND","message":"no such agent"}"#.into(),
-        r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":25,"projects":["/a"],"agent_count":2}"#.into(),
+        r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":26,"projects":["/a"],"agent_count":2}"#.into(),
         r#"{"type":"machine_stats","cpu_count":10,"load_1m":2.1,"mem_total_bytes":34359738368,"mem_used_bytes":20961034240,"disk_free_bytes":212000000000,"disk_total_bytes":994662584320,"agents_running":3,"heavy_builds_running":0,"on_battery":false,"agent_clis":[{"name":"claude","installed":true},{"name":"codex","installed":false}],"os":"macos","sampled_at":"2026-12-21T12:00:00Z"}"#.into(),
         r#"{"type":"project_order","project_roots":["/b","/a"]}"#.into(),
         r#"{"type":"worktree_migration","project_root":"/test","report":{"applied":false,"alreadyMigrated":false,"backup":"/test/.pu/manifest.v1.json.bak","worktrees":[{"worktreeId":"wt-1","branch":"pu/a","previousBase":"main","parentWorktreeId":null,"disposition":"unmatched_base"}]},"recovery_needed":false}"#.into(),

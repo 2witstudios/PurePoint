@@ -17,12 +17,10 @@ use crate::git;
 const OUTPUT_KEPT: u64 = 4 * 1024;
 
 impl Engine {
-    /// The git hooks that enforce trigger gates, and the env files that git
+    /// The Git hooks, while a commit check is on, and the env files that git
     /// doesn't carry, copied from the project's checkout.
     pub(super) async fn furnish_worktree(&self, root: &Path, worktree: &Path, cfg: &Config) {
-        if let Err(e) = git::install_hooks(worktree, root).await {
-            tracing::warn!("failed to install git hooks in worktree: {e}");
-        }
+        self.sync_hooks(worktree, root).await;
         for env_file in &cfg.env_files {
             let src = root.join(env_file);
             let dst = worktree.join(env_file);

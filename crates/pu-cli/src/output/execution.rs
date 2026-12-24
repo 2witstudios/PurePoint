@@ -1,5 +1,6 @@
 use owo_colors::OwoColorize;
 use pu_core::protocol::{AgentPulseEntry, TriggerInfo, WorktreeDiffEntry, WorktreePulseEntry};
+use pu_core::types::{CommitCheckPhase, CommitChecks, CommitHooks};
 
 use super::formatters::{format_duration, status_colored};
 
@@ -205,4 +206,36 @@ pub(crate) fn print_gate_result(passed: bool, output: &str) {
     } else {
         println!("{}", "Gate check failed".red().bold());
     }
+}
+
+/// The project's commit checks, under what keeps them from running.
+pub(crate) fn commit_check_lines(commit_checks: &CommitChecks) -> String {
+    let CommitChecks { hooks, checks } = commit_checks;
+    let mut lines = String::new();
+    if checks.is_empty() {
+        return "no commit checks\n".into();
+    }
+    // With no check on, there are no hooks to install.
+    match hooks {
+        _ if !checks.iter().any(|check| check.enabled) => {}
+        CommitHooks::Installed => {}
+        CommitHooks::CustomHooksPath => {
+            lines.push_str("not installed: core.hooksPath names your own hooks folder\n");
+        }
+        CommitHooks::NotInstalled => lines.push_str("not installed: Git won't run these\n"),
+    }
+    for check in checks {
+        let switch = if check.enabled { "on " } else { "off" };
+        let phase = match check.phase {
+            CommitCheckPhase::BeforeCommit => "before-commit",
+            CommitCheckPhase::BeforePush => "before-push",
+        };
+        let mut line = format!("{switch}  {phase:<13}  {}", check.command);
+        if let Some(error) = &check.error {
+            line = format!("{}  invalid: {error}", line.trim_end());
+        }
+        lines.push_str(&line);
+        lines.push('\n');
+    }
+    lines
 }

@@ -7,10 +7,10 @@ use pu_core::paths;
 use super::Engine;
 
 impl Engine {
-    /// Start the per-project background work: managed Git hooks are refreshed
-    /// once, and idle triggers are evaluated every second. `global_pu_dir`
-    /// (`~/.pu` for the daemon, `None` in tests) has its schedule definitions
-    /// removed too.
+    /// Start the per-project background work: Git hooks are brought in line
+    /// with the commit checks once, and idle triggers are evaluated every
+    /// second. `global_pu_dir` (`~/.pu` for the daemon, `None` in tests) has
+    /// its schedule definitions removed too.
     pub fn start_project_upkeep(self: &Arc<Self>, global_pu_dir: Option<std::path::PathBuf>) {
         let _ = self.chat_trigger_engine.set(Arc::downgrade(self));
         let migrator = Arc::clone(self);
@@ -19,7 +19,7 @@ impl Engine {
             for root in migrator.registered_projects() {
                 remove_schedule_definitions(Some(paths::pu_dir(Path::new(&root)))).await;
                 migrator.migrate_hook_triggers(&root).await;
-                migrator.refresh_git_hooks(&root).await;
+                migrator.sync_project_hooks(&root).await;
             }
         });
         let idle_engine = Arc::clone(self);
@@ -33,19 +33,6 @@ impl Engine {
                 }
             }
         });
-    }
-
-    pub(super) async fn refresh_git_hooks(&self, root: &str) {
-        if let Ok(manifest) = self.read_manifest_async(root).await {
-            for worktree in manifest.worktrees.values() {
-                if Path::new(&worktree.path).is_dir()
-                    && let Err(error) =
-                        crate::git::install_hooks(Path::new(&worktree.path), Path::new(root)).await
-                {
-                    tracing::warn!(worktree = %worktree.id, %error, "could not update managed Git hooks");
-                }
-            }
-        }
     }
 }
 

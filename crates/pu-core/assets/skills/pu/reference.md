@@ -175,12 +175,6 @@ pu trigger create post-task \
   --inject "/review" \
   --inject "/commit-push-pr"
 
-# Block commits unless tests pass
-pu trigger create quality-gate \
-  --on pre_commit \
-  --gate "cargo test" \
-  --gate "cargo clippy -- -D warnings"
-
 # Manage triggers
 pu trigger list                              # list all triggers
 pu trigger show <name>                       # show trigger details
@@ -212,11 +206,25 @@ variables:
 
 **Disable per agent**: `pu spawn "quick fix" --no-trigger --name hotfix`
 
-**Manual gate evaluation** (usually called by auto-installed git hooks):
-```bash
-pu gate pre-commit
-pu gate pre-push
+### Commit checks
+
+Commands that must pass before Git commits or pushes, listed in the project's `.pu/config.yaml`:
+
+```yaml
+commitChecks:
+  beforeCommit: ["cargo fmt --check"]
+  beforePush: [{ run: "cargo clippy", timeout: 10m }]
 ```
+
+Each is off on a machine until the person turns it on there. Don't turn one on or off unless they ask.
+
+```bash
+pu gate list                                    # the checks, and which are on
+pu gate on|off before-commit "cargo fmt --check"
+pu gate pre-commit                              # run those that are on (or pre-push)
+```
+
+If a commit or push is refused, fix what the output shows and try again.
 
 ### Agent and swarm definitions
 ```bash

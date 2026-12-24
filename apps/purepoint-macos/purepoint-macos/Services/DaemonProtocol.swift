@@ -1851,7 +1851,7 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 25
+    static let version = 26
 
     // v18 only adds explicit reopen, v20 the chat controls (effort,
     // settings, actions), which a chat offers only when its daemon's

@@ -14,6 +14,10 @@ use pu_engine::{engine::Engine, ipc_server::IpcServer};
 use tempfile::TempDir;
 use tokio::process::Command;
 
+/// Only a hang takes this long: a daemon's first check waits for the login
+/// shell, which is slow on a busy machine.
+const HANG: Duration = Duration::from_secs(60);
+
 struct Fixture {
     _temp: TempDir,
     root: PathBuf,
@@ -73,13 +77,10 @@ impl Fixture {
     }
 
     async fn git(&self, args: &[&str]) -> Output {
-        tokio::time::timeout(
-            Duration::from_secs(15),
-            self.git_command().args(args).output(),
-        )
-        .await
-        .expect("disposable Git command finished")
-        .unwrap()
+        tokio::time::timeout(HANG, self.git_command().args(args).output())
+            .await
+            .expect("disposable Git command finished")
+            .unwrap()
     }
 
     async fn git_ok(&self, args: &[&str]) -> String {
@@ -105,6 +106,20 @@ impl Fixture {
             self.socket.display(), self.root.display()
         )).unwrap();
         std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn pu(&self, args: &[&str]) -> Command {
+        let mut command = Command::from(test_isolation::program(
+            env!("CARGO_BIN_EXE_pu"),
+            test_isolation::home(),
+        ));
+        command
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+            .arg("--socket")
+            .arg(&self.socket)
+            .args(args)
+            .current_dir(&self.root);
+        command
     }
 
     /// Make `command` the phase's only check, turned on.
@@ -135,7 +150,7 @@ impl Drop for Fixture {
 }
 
 async fn wait_for_file(path: &Path) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(HANG, async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -180,10 +195,7 @@ async fn given_staged_state_changes_during_gate_should_refuse_the_invocation() {
     std::fs::write(fixture.root.join("tracked"), "raced\n").unwrap();
     fixture.git_ok(&["add", "tracked"]).await;
     std::fs::write(fixture.root.join("release"), "").unwrap();
-    let output = tokio::time::timeout(Duration::from_secs(10), commit)
-        .await
-        .unwrap()
-        .unwrap();
+    let output = tokio::time::timeout(HANG, commit).await.unwrap().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("Git hook state changed"));
     assert_eq!(
@@ -296,10 +308,7 @@ async fn given_overlapping_pushes_should_keep_separate_hook_inputs() {
         .git_ok(&["push", "-q", "two", "HEAD:refs/heads/two"])
         .await;
     std::fs::write(fixture.root.join("release"), "").unwrap();
-    let output = tokio::time::timeout(Duration::from_secs(10), first)
-        .await
-        .unwrap()
-        .unwrap();
+    let output = tokio::time::timeout(HANG, first).await.unwrap().unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -339,18 +348,12 @@ async fn given_manual_gate_should_preserve_phase_and_exit_status_without_hook_co
     let fixture = Fixture::new().await;
     fixture.check(BeforeCommit, "test -z \"$PU_GIT_HOOK\"");
     let run = |phase: &str| {
-        let mut command = Command::from(test_isolation::program(
-            env!("CARGO_BIN_EXE_pu"),
-            test_isolation::home(),
-        ));
-        command
-            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
-            .arg("--socket")
-            .arg(&fixture.socket)
-            .args(["gate", phase, "--project-root"])
-            .arg(&fixture.root)
-            .current_dir(&fixture.root);
-        command
+        fixture.pu(&[
+            "gate",
+            phase,
+            "--project-root",
+            fixture.root.to_str().unwrap(),
+        ])
     };
     assert!(run("pre-commit").output().await.unwrap().status.success());
     fixture.check(BeforePush, "exit 9");
@@ -408,4 +411,27 @@ async fn given_a_check_past_its_time_limit_should_refuse_the_commit_with_the_out
     assert!(!refused.status.success());
     let message = String::from_utf8_lossy(&refused.stderr);
     assert!(message.contains("timed out after 1s\nstarted"), "{message}");
+}
+
+#[tokio::test]
+async fn given_a_check_switched_with_the_cli_should_decide_whether_git_commits() {
+    let fixture = Fixture::new().await;
+    fixture.config(BeforeCommit, "exit 7");
+    // Installed for the test's daemon, where `on` would leave them alone.
+    fixture.hook("pre-commit", true);
+    let root = fixture.root.to_str().unwrap();
+    let gate = async |args: &[&str]| {
+        let args = [&["--project", root, "gate"], args].concat();
+        let output = fixture.pu(&args).output().await.unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let commit = ["commit", "--allow-empty", "-qm", "work"];
+
+    assert!(gate(&["list"]).await.contains("off  before-commit  exit 7"));
+    let on = gate(&["on", "before-commit", "exit 7"]).await;
+    assert!(on.contains("on   before-commit  exit 7"), "{on}");
+    assert!(!fixture.git(&commit).await.status.success());
+    gate(&["off", "before-commit", "exit 7"]).await;
+    assert!(fixture.git(&commit).await.status.success());
 }

@@ -408,6 +408,7 @@ request_classes! {
         SaveSwarmDef,
         DeleteSwarmDef,
         SaveTrigger,
+        CommitCheckSet,
         DeleteTrigger,
         // Agent skills: the person's own folders on this computer.
         SkillsList,
@@ -450,6 +451,7 @@ request_classes! {
         Diff,
         Pulse,
         EvaluateGate,
+        CommitChecksGet,
         RunSwarm,
         // Terminals.
         Attach,

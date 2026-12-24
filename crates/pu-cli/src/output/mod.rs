@@ -553,6 +553,9 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::TriggerDetail(t) => {
             execution::print_trigger_detail(t);
         }
+        Response::CommitChecks(checks) => {
+            print!("{}", execution::commit_check_lines(checks));
+        }
         Response::GateResult { passed, output } => {
             execution::print_gate_result(*passed, output);
         }

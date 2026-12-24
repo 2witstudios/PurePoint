@@ -26,10 +26,10 @@ pub use workspace::*;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{AgentStatus, WorktreeEntry};
+use crate::types::{AgentStatus, CommitCheckPhase, CommitChecks, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 25;
+pub const PROTOCOL_VERSION: u32 = 26;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -843,6 +843,17 @@ pub enum Request {
         project_root: String,
         name: String,
         scope: String,
+    },
+    /// The project's commit checks and which are on here. This and
+    /// `CommitCheckSet` answer `CommitChecks`.
+    CommitChecksGet {
+        project_root: String,
+    },
+    CommitCheckSet {
+        project_root: String,
+        phase: CommitCheckPhase,
+        command: String,
+        enabled: bool,
     },
     EvaluateGate {
         event: String,
@@ -2073,6 +2084,7 @@ pub enum Response {
         triggers: Vec<TriggerInfo>,
     },
     TriggerDetail(TriggerInfo),
+    CommitChecks(CommitChecks),
     GateResult {
         passed: bool,
         output: String,
@@ -2528,6 +2540,14 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::DeleteTrigger {
+                project_root: $root,
+                ..
+            }
+            | Self::CommitChecksGet {
+                project_root: $root,
+                ..
+            }
+            | Self::CommitCheckSet {
                 project_root: $root,
                 ..
             }

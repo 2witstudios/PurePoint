@@ -4,9 +4,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use pu_core::commit_checks;
+use pu_core::error::PuError;
 use pu_core::git_hook::GitHookInput;
 use pu_core::protocol::Response;
-use pu_core::types::{CommitCheck, CommitCheckPhase};
+use pu_core::types::{CommitCheck, CommitCheckPhase, CommitChecks, CommitHooks};
 
 use super::Engine;
 use crate::gate::{self, HookSnapshot};
@@ -30,6 +31,80 @@ impl Engine {
         Ok(tokio::task::spawn_blocking(move || commit_checks::list(&root, &switches)).await??)
     }
 
+    pub(super) async fn handle_commit_checks_get(&self, project_root: &str) -> Response {
+        let root = Path::new(project_root);
+        match self.commit_checks(root).await {
+            Ok(checks) => Response::CommitChecks(CommitChecks {
+                // A project outside Git has no hooks to install.
+                hooks: crate::git::hooks_state(root)
+                    .await
+                    .unwrap_or(CommitHooks::NotInstalled),
+                checks,
+            }),
+            Err(error) => failed("COMMIT_CHECKS_UNREADABLE", error.to_string()),
+        }
+    }
+
+    pub(super) async fn handle_commit_check_set(
+        &self,
+        project_root: &str,
+        phase: CommitCheckPhase,
+        command: String,
+        enabled: bool,
+    ) -> Response {
+        let switches = match self.commit_check_switches() {
+            Ok(switches) => switches,
+            Err(error) => return failed("IO_ERROR", error.to_string()),
+        };
+        let root = PathBuf::from(project_root);
+        let set = tokio::task::spawn_blocking(move || {
+            commit_checks::set(&root, &switches, phase, &command, enabled)
+        })
+        .await;
+        match set {
+            Ok(Ok(())) => {}
+            Ok(Err(PuError::InvalidArgument(reason))) => return failed("INVALID_ARGUMENT", reason),
+            Ok(Err(error)) => return failed("IO_ERROR", error.to_string()),
+            Err(error) => return failed("INTERNAL_ERROR", error.to_string()),
+        }
+        self.sync_project_hooks(project_root).await;
+        self.handle_commit_checks_get(project_root).await
+    }
+
+    /// Bring the hooks of the project's checkout and worktrees in line with
+    /// its commit checks.
+    pub(super) async fn sync_project_hooks(&self, project_root: &str) {
+        let root = Path::new(project_root);
+        self.sync_hooks(root, root).await;
+        if let Ok(manifest) = self.read_manifest_async(project_root).await {
+            for worktree in manifest.worktrees.values() {
+                let path = Path::new(&worktree.path);
+                if path.is_dir() {
+                    self.sync_hooks(path, root).await;
+                }
+            }
+        }
+    }
+
+    /// PurePoint's hooks are in a repository only while a check is on.
+    pub(super) async fn sync_hooks(&self, worktree: &Path, root: &Path) {
+        // Held from reading the switches to changing the hooks, so the last
+        // switch decides.
+        static HOOKS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _hooks = HOOKS.lock().await;
+        // With the switches unreadable the hooks stay, and refuse.
+        let synced = match self.commit_checks(root).await {
+            Ok(checks) if checks.iter().any(|check| check.enabled) => {
+                crate::git::install_hooks(worktree, root).await.map(drop)
+            }
+            Ok(_) => crate::git::remove_hooks(worktree, root).await,
+            Err(error) => Err(io::Error::other(error)),
+        };
+        if let Err(error) = synced {
+            tracing::warn!(worktree = %worktree.display(), %error, "could not update Git hooks");
+        }
+    }
+
     /// The environment a check runs in: the person's own, and in a worktree
     /// its build cache.
     pub(super) async fn check_env(&self, worktree: Option<&Path>) -> Vec<(String, String)> {
@@ -49,11 +124,10 @@ impl Engine {
             "pre-commit" => CommitCheckPhase::BeforeCommit,
             "pre-push" => CommitCheckPhase::BeforePush,
             other => {
-                return Response::Error {
-                    code: "INVALID_ARGUMENT".into(),
-                    message: format!("unsupported gate event: {other}"),
-                    detail: None,
-                };
+                return failed(
+                    "INVALID_ARGUMENT",
+                    format!("unsupported gate event: {other}"),
+                );
             }
         };
         let (root, cwd) = (Path::new(project_root), Path::new(worktree_path));
@@ -184,6 +258,14 @@ fn cannot_run(check: &CommitCheck) -> Option<String> {
     ))
 }
 
+fn failed(code: &str, message: String) -> Response {
+    Response::Error {
+        code: code.into(),
+        message,
+        detail: None,
+    }
+}
+
 fn gate_result(refused: CheckResult<Option<String>>) -> Response {
     match refused {
         Ok(refused) => Response::GateResult {
@@ -196,3 +278,7 @@ fn gate_result(refused: CheckResult<Option<String>>) -> Response {
         },
     }
 }
+
+#[cfg(test)]
+#[path = "commit_checks_tests.rs"]
+mod tests;

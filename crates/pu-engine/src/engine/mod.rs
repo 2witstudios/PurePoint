@@ -1805,6 +1805,18 @@ impl Engine {
                 self.handle_delete_trigger(&project_root, &name, &scope)
                     .await
             }
+            Request::CommitChecksGet { project_root } => {
+                self.handle_commit_checks_get(&project_root).await
+            }
+            Request::CommitCheckSet {
+                project_root,
+                phase,
+                command,
+                enabled,
+            } => {
+                self.handle_commit_check_set(&project_root, phase, command, enabled)
+                    .await
+            }
             Request::EvaluateGate {
                 event,
                 project_root,

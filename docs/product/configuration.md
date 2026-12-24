@@ -42,8 +42,12 @@ Config domains:
   their commands to `commitChecks`, turned off, keep every other line of
   `config.yaml` as written, and delete the files. A file that can't be
   converted stays in place.
+- Given at least one check on for this machine, PurePoint's Git hooks should be
+  in the project; turning the last one off should remove the hooks it wrote.
+  With none on, `core.hooksPath` is never changed. A hook whose `pu` is gone
+  should say so and let Git continue.
 - Given `core.hooksPath` naming the default hooks folder, relative or through
-  symlinks, the commit and push hooks should be installed there and run in
+  symlinks, the hooks should be installed there and run in
   linked worktrees. Given any other folder, it is left alone and
   `commit_checks` reports `custom_hooks_path`.
 
