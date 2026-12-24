@@ -297,8 +297,8 @@ impl Engine {
         .await
     }
 
-    /// Change a chat's triggers and look at them again, loading the chat if one
-    /// is on. Answers the new list.
+    /// Change a chat's triggers and look at them again: a check running for one
+    /// that is now off ends. Loads the chat if one is on. Answers the new list.
     async fn edit(
         &self,
         project_root: &str,
@@ -318,8 +318,10 @@ impl Engine {
                 .ok_or_else(|| Self::agent_not_found(agent_id))??;
         }
         let agent = self.chat_entry(project_root, agent_id).await?;
+        if let Some(chat) = self.live_chat(agent_id) {
+            self.watch_chat_triggers(&chat);
         // A suspended chat looks at them when it is resumed.
-        if !agent.suspended && agent.triggers.iter().any(|stored| stored.trigger.is_on()) {
+        } else if !agent.suspended && agent.triggers.iter().any(|stored| stored.trigger.is_on()) {
             match self.chat(agent_id).await {
                 Ok(chat) => self.watch_chat_triggers(&chat),
                 // The change is saved: it acts once the chat can be opened.

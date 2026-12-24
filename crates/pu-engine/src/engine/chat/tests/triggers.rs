@@ -11,6 +11,7 @@ use pu_core::types::{
 use serde_json::{Value, json};
 
 use super::*;
+use crate::engine_state::ProcessIdentity;
 use crate::push::events::Kind;
 
 mod checks;
@@ -454,6 +455,29 @@ async fn given_stop_should_pause_the_loop_and_end_a_running_check() {
     // Nothing is left to stop.
     let again = within("stop", chat.engine.handle_conversation_interrupt(&chat.id)).await;
     assert!(matches!(again, Response::Error { .. }), "{again:?}");
+}
+
+#[tokio::test]
+async fn given_the_only_trigger_switched_off_or_removed_should_end_its_running_check() {
+    let off = json!({"type": "agent_trigger_set", "state": "off"});
+    let remove = json!({"type": "agent_trigger_remove"});
+    for mut request in [off, remove] {
+        let chat = Chat::new().await;
+        let command = "echo $$ > pid; mv pid checking; sleep 30";
+        let id = &chat.add(json!([check(command, "until_passes")])).await[0];
+        chat.file("checking").await;
+        let pid = std::fs::read_to_string(chat.root.join("checking")).unwrap();
+        let check = ProcessIdentity::capture(pid.trim().parse().unwrap()).unwrap();
+        request["trigger_id"] = json!(id);
+        let what = request.to_string();
+        triggers(chat.ask(request).await);
+        within(&what, async {
+            while check.is_alive() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

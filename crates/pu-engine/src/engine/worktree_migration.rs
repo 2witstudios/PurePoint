@@ -24,6 +24,11 @@ impl Engine {
         let result = tokio::task::spawn_blocking(move || {
             let root = Path::new(&root);
             let report = pu_core::manifest::migrate_worktrees(root, apply, &BTreeMap::new())?;
+            // Nobody could see them until now, and a peer may have asked for
+            // this: none starts running because of it.
+            if report.applied {
+                pu_core::trigger_migration::migrate_project(root, true)?;
+            }
             // Startup recovery skipped these while the manifest was unreadable.
             let recovery_needed = report.applied && !Self::startup_recoveries(root).is_empty();
             Ok::<_, PuError>((report, recovery_needed))

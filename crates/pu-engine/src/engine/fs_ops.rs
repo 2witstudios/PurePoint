@@ -1027,6 +1027,40 @@ fn is_executable_pu_config(path: &Path) -> bool {
     })
 }
 
+/// [`is_executable_pu_config`], also for the real path of what a root's `.pu`,
+/// or an entry in it, links to.
+fn reaches_executable_pu_config(path: &Path, roots: &[PathBuf]) -> bool {
+    is_executable_pu_config(path)
+        || roots.iter().any(|root| {
+            real_pu_dir(root).is_some_and(|pu| {
+                let inside = path.strip_prefix(&pu);
+                inside.is_ok_and(|rest| is_executable_pu_config(&Path::new(".pu").join(rest)))
+                    || linked_pu_config(&pu).any(|target| path.starts_with(target))
+            })
+        })
+}
+
+/// Whether deleting `path` takes a root's `.pu`, or definitions it links to,
+/// with it.
+fn holds_pu_config(path: &Path, roots: &[PathBuf]) -> bool {
+    roots
+        .iter()
+        .filter_map(|root| real_pu_dir(root))
+        .any(|pu| pu.starts_with(path) || linked_pu_config(&pu).any(|to| to.starts_with(path)))
+}
+
+fn real_pu_dir(root: &Path) -> Option<PathBuf> {
+    pu_core::paths::pu_dir(root).canonical().ok()
+}
+
+/// The real paths of the daemon definitions directly in the folder `pu`.
+fn linked_pu_config(pu: &Path) -> impl Iterator<Item = PathBuf> {
+    let entries = std::fs::read_dir(pu).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| is_executable_pu_config(&Path::new(".pu").join(entry.file_name())))
+        .filter_map(|entry| entry.path().canonical().ok())
+}
+
 /// Whether `path` is inside git metadata (any component git would read as
 /// `.git`). Writes there could plant repository config such as
 /// `diff.external` that a later `git_exec` would run, so fs writes and
@@ -1078,7 +1112,7 @@ fn fs_write(
         return io_error(Path::new(path), &error);
     }
     if is_git_metadata(&resolved)
-        || is_executable_pu_config(&resolved)
+        || reaches_executable_pu_config(&resolved, roots)
         || pu_core::private_fs::is_workspace_layout_lock(Path::new(path))
         || pu_core::private_fs::is_workspace_layout_lock(&resolved)
     {
@@ -1281,7 +1315,8 @@ fn fs_delete(path: &str, roots: &FsRoots) -> Response {
     // as a worktree home, is never deletable here.
     if roots.all.iter().any(|root| root.starts_with(&resolved))
         || is_git_metadata(&resolved)
-        || is_executable_pu_config(&resolved)
+        || reaches_executable_pu_config(&resolved, &roots.writable)
+        || holds_pu_config(&resolved, &roots.writable)
         || pu_core::private_fs::is_workspace_layout_lock(&resolved)
         // Refuse the layout lock's parent even before its first writer.
         || resolved
