@@ -76,6 +76,56 @@ fn engine_for(state: &Path, home: &Path) -> Engine {
     engine
 }
 
+/// Whether Home exists at startup or is made later, its folder is known by
+/// its real path from then on. The link is moved after startup: a request
+/// that looked the path up again would no longer find the folder.
+#[tokio::test]
+async fn given_a_daemon_folder_behind_a_link_should_refuse_home_state_without_a_path_lookup() {
+    for exists in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let real = pu_core::canon::canonicalize(tmp.path())
+            .unwrap()
+            .join("real");
+        let private = real.join("projects.json.home/private");
+        let link = tmp.path().join("link");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        if exists {
+            std::fs::create_dir_all(&private).unwrap();
+        }
+        let engine = engine_for(&link, tmp.path());
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
+
+        let refused = request(&engine, json!({"type": "init", "project_root": private})).await;
+        assert!(
+            matches!(&refused, Response::Error { code, .. } if code == "HOME_SCOPE_REQUIRED"),
+            "Home there at startup: {exists}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn given_a_link_in_place_of_the_home_state_should_not_open_home_through_it() {
+    let tmp = TempDir::new().unwrap();
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, tmp.path().join("projects.json.home")).unwrap();
+
+    let opened = request(
+        &engine_for(tmp.path(), tmp.path()),
+        json!({"type": "open_machine_home"}),
+    )
+    .await;
+
+    assert!(
+        matches!(&opened, Response::Error { code, .. } if code == "HOME_UNAVAILABLE"),
+        "{opened:?}"
+    );
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
 /// MGUARD-1 review fix: machine views discover Home through health and list
 /// its sessions with a Home-scoped inventory query. Health never provisions,
 /// and the scoped inventory answers instead of refusing with
