@@ -232,7 +232,8 @@ export function choiceText(
     note: [
       how,
       ...(unknownHere && !removedThere ? [pageWords(PAGE_WORDS.keepOther)] : []),
-      ...(isNew ? [PAGE_WORDS.keepNew] : []),
+      // This machine's fixed row was there before.
+      ...(isNew && !thisMachine ? [PAGE_WORDS.keepNew] : []),
     ].join(' · '),
     warning: !removedThere
       ? null

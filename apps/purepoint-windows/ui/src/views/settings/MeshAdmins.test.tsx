@@ -947,7 +947,7 @@ describe('the recovery key and who stays an admin', () => {
           {
             mesh_revoke: [
               refused('RECOVERY_KEY_NEEDED'),
-              refused('CONFIRM_ADMINS', { admins: [THIS] }),
+              refused('CONFIRM_ADMINS', { admins: [{ ...THIS, founding: false }] }),
               DONE,
             ],
           },
@@ -960,6 +960,7 @@ describe('the recovery key and who stays an admin', () => {
         enter(dialog);
         fireEvent.click(button(dialog, 'Remove'));
         expect(await within(dialog).findByText(HERE)).toBeVisible();
+        expect(stays(dialog)).not.toHaveTextContent("wasn't in the list before");
         expect(button(dialog, 'Remove')).toBeDisabled();
         fireEvent.click(thisRow(dialog));
         fireEvent.click(button(dialog, 'Remove'));
