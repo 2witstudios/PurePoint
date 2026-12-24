@@ -40,7 +40,9 @@ nonisolated struct OptimisticAgents: Equatable, Sendable {
     static func placeholderTitle(agent: String) -> String {
         if agent == "terminal" { return "Terminal" }
         if agent.isEmpty { return "New Agent" }
-        return "New \(KnownAgent.all[agent]?.name ?? agent)"
+        var name = KnownAgent.all[agent]?.name ?? agent
+        if let suffix = [" Code", " CLI"].first(where: name.hasSuffix) { name.removeLast(suffix.count) }
+        return "New \(name.prefix(1).uppercased())\(name.dropFirst())"
     }
 
     /// How long an unanswered spawn waits before its placeholder says it is still starting.

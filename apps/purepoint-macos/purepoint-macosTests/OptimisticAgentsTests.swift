@@ -343,7 +343,10 @@ private func pending(_ token: SpawnPlacement = tab, title: String = "claude") ->
     @Test func givenAnAgentThePlaceholderIsANewOneOfItsKind() {
         #expect(OptimisticAgents.placeholderTitle(agent: "claude") == "New Claude")
         #expect(OptimisticAgents.placeholderTitle(agent: "opencode") == "New OpenCode")
-        #expect(OptimisticAgents.placeholderTitle(agent: "my-agent") == "New my-agent")
+        #expect(OptimisticAgents.placeholderTitle(agent: "pi") == "New Pi")
+        #expect(OptimisticAgents.placeholderTitle(agent: "gemini") == "New Gemini")
+        #expect(OptimisticAgents.placeholderTitle(agent: "kimi") == "New Kimi")
+        #expect(OptimisticAgents.placeholderTitle(agent: "my-agent") == "New My-agent")
     }
 
     @Test func givenATerminalThePlaceholderIsTerminal() {
