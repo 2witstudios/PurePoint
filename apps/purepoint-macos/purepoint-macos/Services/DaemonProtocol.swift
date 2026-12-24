@@ -49,38 +49,6 @@ nonisolated struct SwarmRosterEntryPayload: Codable {
     }
 }
 
-// MARK: - Trigger payload types
-
-nonisolated struct TriggerActionPayload: Codable {
-    let inject: String?
-    let gate: GatePayload?
-    let maxRetries: UInt32?
-
-    enum CodingKeys: String, CodingKey {
-        case inject, gate
-        case maxRetries = "max_retries"
-    }
-}
-
-nonisolated struct GatePayload: Codable {
-    let run: String
-    let expectExit: Int32?
-
-    enum CodingKeys: String, CodingKey {
-        case run
-        case expectExit = "expect_exit"
-    }
-}
-
-nonisolated struct TriggerInfoPayload: Decodable {
-    let name: String
-    let description: String?
-    let on: String
-    let sequence: [TriggerActionPayload]
-    let variables: [String: String]
-    let scope: String
-}
-
 nonisolated extension DaemonRequest {
     /// Whether the daemon doing this request twice leaves the same result as doing it once,
     /// without a second answer being an error, so a request that may already have reached it
@@ -207,7 +175,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         baseCommit: String? = nil,
         /// Start the agent in plan mode, which needs a prompt.
         planMode: Bool = false,
-        /// Run the command as given: no launch args added and no triggers (a sign-in terminal).
+        /// Run the command as given: no launch args added (a sign-in terminal).
         bare: Bool = false)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
@@ -298,11 +266,10 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         roster: [SwarmRosterEntryPayload], includeTerminal: Bool, scope: String)
     case deleteSwarmDef(projectRoot: String, name: String, scope: String)
     case runSwarm(projectRoot: String, swarmName: String, vars: [String: String], baseCommit: String? = nil)
-    case listTriggers(projectRoot: String)
-    case saveTrigger(
-        projectRoot: String, name: String, description: String?, on: String,
-        sequence: [TriggerActionPayload], variables: [String: String], scope: String)
-    case deleteTrigger(projectRoot: String, name: String, scope: String)
+    /// One chat's triggers; every request answers `agentTriggers` (protocol 26).
+    case agentTriggers(projectRoot: String, agentId: String, AgentTriggersRequest)
+    case triggerPresets(projectRoot: String, TriggerPresetsRequest)
+    case commitChecks(projectRoot: String, CommitChecksRequest)
     case getConfig(projectRoot: String)
     case getGlobalAgentSettings
     /// `commands` and `launchArgs` map agent type to its machine-level command and launch args
@@ -516,10 +483,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             if allowLocalBase { try container.encode(true, forKey: .key("allow_local_base")) }
             try container.encodeIfPresent(baseCommit, forKey: .key("base_commit"))
             if planMode { try container.encode(true, forKey: .key("plan_mode")) }
-            if bare {
-                try container.encode(true, forKey: .key("no_auto"))
-                try container.encode(true, forKey: .key("no_trigger"))
-            }
+            if bare { try container.encode(true, forKey: .key("no_auto")) }
         case .conversationGet(let agentId, let limit, let beforeItemId):
             try container.encode("conversation_get", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -766,23 +730,16 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(swarmName, forKey: .key("swarm_name"))
             try container.encode(vars, forKey: .key("vars"))
             try container.encodeIfPresent(baseCommit, forKey: .key("base_commit"))
-        case .listTriggers(let projectRoot):
-            try container.encode("list_triggers", forKey: .key("type"))
+        case .agentTriggers(let projectRoot, let agentId, let request):
             try container.encode(projectRoot, forKey: .key("project_root"))
-        case .saveTrigger(let projectRoot, let name, let description, let on, let sequence, let variables, let scope):
-            try container.encode("save_trigger", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try request.encode(into: &container)
+        case .triggerPresets(let projectRoot, let request):
             try container.encode(projectRoot, forKey: .key("project_root"))
-            try container.encode(name, forKey: .key("name"))
-            if let description { try container.encode(description, forKey: .key("description")) }
-            try container.encode(on, forKey: .key("on"))
-            try container.encode(sequence, forKey: .key("sequence"))
-            try container.encode(variables, forKey: .key("variables"))
-            try container.encode(scope, forKey: .key("scope"))
-        case .deleteTrigger(let projectRoot, let name, let scope):
-            try container.encode("delete_trigger", forKey: .key("type"))
+            try request.encode(into: &container)
+        case .commitChecks(let projectRoot, let request):
             try container.encode(projectRoot, forKey: .key("project_root"))
-            try container.encode(name, forKey: .key("name"))
-            try container.encode(scope, forKey: .key("scope"))
+            try request.encode(into: &container)
         case .getConfig(let projectRoot):
             try container.encode("get_config", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -986,8 +943,9 @@ nonisolated enum DaemonResponse: Decodable {
     case skillImportResult(imported: [String], skipped: [String], failed: [String])
     case swarmDefList(swarmDefs: [SwarmDefInfo])
     case runSwarmResult(spawnedAgents: [String])
-    case triggerList(triggers: [TriggerInfoPayload])
-    case triggerDetail(trigger: TriggerInfoPayload)
+    case agentTriggers(AgentTriggers)
+    case triggerPresets([TriggerPreset])
+    case commitChecks(CommitChecks)
     case configReport(defaultAgent: String, agents: [AgentConfigPayload], terminalAvailable: Bool = true)
     /// `launchArgs` is nil when the daemon predates machine-level launch args (protocol < 11);
     /// `commands` is nil when it predates machine-level commands.
@@ -1158,12 +1116,12 @@ nonisolated enum DaemonResponse: Decodable {
         case "run_swarm_result":
             let p = try RunSwarmResultPayload(from: decoder)
             self = .runSwarmResult(spawnedAgents: p.spawnedAgents)
-        case "trigger_list":
-            let p = try TriggerListPayload(from: decoder)
-            self = .triggerList(triggers: p.triggers)
-        case "trigger_detail":
-            let p = try TriggerInfoPayload(from: decoder)
-            self = .triggerDetail(trigger: p)
+        case "agent_triggers":
+            self = .agentTriggers(try AgentTriggers(from: decoder))
+        case "trigger_presets":
+            self = .triggerPresets(try TriggerPresetsPayload(from: decoder).presets)
+        case "commit_checks":
+            self = .commitChecks(try CommitChecks(from: decoder))
         case "config_report":
             let p = try ConfigReportPayload(from: decoder)
             self = .configReport(
@@ -1548,10 +1506,6 @@ private nonisolated struct SwarmDefListPayload: Decodable {
     enum CodingKeys: String, CodingKey { case swarmDefs = "swarm_defs" }
 }
 
-private nonisolated struct TriggerListPayload: Decodable {
-    let triggers: [TriggerInfoPayload]
-}
-
 private nonisolated struct RunSwarmResultPayload: Decodable {
     let spawnedAgents: [String]
     enum CodingKeys: String, CodingKey { case spawnedAgents = "spawned_agents" }
@@ -1851,7 +1805,7 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 25
+    static let version = 26
 
     // v18 only adds explicit reopen, v20 the chat controls (effort,
     // settings, actions), which a chat offers only when its daemon's
@@ -1861,7 +1815,9 @@ nonisolated enum DaemonProtocol {
     // git identity (ProjectsChanged identities, ProjectInventoryEntry
     // identity fields), which an older daemon omits, and v24 project
     // placement (PublishProject, SuggestCloneDir, CloneProject, CancelClone,
-    // fetch-first worktrees), sent only to a daemon that reports v24. Remote v17 daemons can
+    // fetch-first worktrees), sent only to a daemon that reports v24, and
+    // v26 chat triggers, which a chat offers only when its daemon's status
+    // counts them. Remote v17 daemons can
     // still open projects via Init and serve the rest of the desktop protocol.
     static func supportsRemote(_ version: Int) -> Bool {
         (17...Self.version).contains(version)
@@ -1930,9 +1886,10 @@ nonisolated struct InventoryAgentPayload: Decodable, Sendable {
     let signal: AgentSignalSnapshot?
     /// How its process ended, once it has (`state` is then `broken`).
     let exitCode: Int?
+    let triggers: TriggerSummary?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, state, cwd, phase, mode, signal
+        case id, name, state, cwd, phase, mode, signal, triggers
         case exitCode = "exit_code"
         case agentType = "agent_type"
         case projectRoot = "project_root"

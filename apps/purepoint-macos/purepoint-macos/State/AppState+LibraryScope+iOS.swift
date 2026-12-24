@@ -30,7 +30,7 @@ extension AppState {
 
     var agentsHubState: AgentsHubState { libraryStates.hub }
     var agentConfigState: AgentConfigState { libraryStates.agentConfig }
-    var triggersState: TriggersState { libraryStates.triggers }
+    var triggerSettingsState: TriggerSettingsState { libraryStates.triggers }
 
     private var libraryStates: LibraryStates {
         guard let machine = libraryMachine else { return noMachineLibraryStates }
@@ -46,14 +46,14 @@ extension AppState {
 final class LibraryStates {
     let hub: AgentsHubState
     let agentConfig: AgentConfigState
-    let triggers: TriggersState
+    let triggers: TriggerSettingsState
 
     /// `endpoint` nil: no machine is registered, and every request reports no daemon.
     init(endpoint: DaemonEndpoint?) {
         let client = endpoint?.makeClient() ?? DaemonClient(transport: NoMachineTransport())
         hub = AgentsHubState(client: client)
         agentConfig = AgentConfigState(ensureDaemon: {}, sendRequest: { try await client.send($0) })
-        triggers = TriggersState(client: client)
+        triggers = TriggerSettingsState(client: client)
     }
 }
 

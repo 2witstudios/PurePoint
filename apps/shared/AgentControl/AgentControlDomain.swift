@@ -108,6 +108,8 @@ nonisolated struct ControlledAgent: Codable, Identifiable, Sendable {
     var cwd: String? = nil
     /// How its process ended, once it has: 0 is done, another code failed, none broken.
     var exitCode: Int? = nil
+    /// How many of its triggers are on and paused; nil when it can't have any.
+    var triggers: TriggerSummary? = nil
     var isChat: Bool { mode == "chat" }
 
     func signalPresentation(available: Bool = true, now: Date = Date()) -> AgentSignalPresentation {
@@ -742,7 +744,7 @@ nonisolated struct AgentDestinationContext: Equatable, Sendable {
 
 nonisolated extension ControlledAgent {
     enum CodingKeys: String, CodingKey {
-        case id, name, agentType, state, projectRoot, worktreeId, screenAware, phase, idleSeconds, startedAt, signal, mode, cwd
+        case id, name, agentType, state, projectRoot, worktreeId, screenAware, phase, idleSeconds, startedAt, signal, mode, cwd, triggers
         case exitCode
     }
     init(from decoder: Decoder) throws {
@@ -761,6 +763,7 @@ nonisolated extension ControlledAgent {
         mode = try? c.decodeIfPresent(String.self, forKey: .mode)
         cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
         exitCode = try? c.decodeIfPresent(Int.self, forKey: .exitCode)
+        triggers = try? c.decodeIfPresent(TriggerSummary.self, forKey: .triggers)
     }
 }
 

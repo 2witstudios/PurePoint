@@ -59,6 +59,8 @@ nonisolated struct ConversationSavedPrompt: Equatable, Sendable, Identifiable {
     var description: String
     var body: String
     var file: String
+    /// The names in its text a trigger must fill in (`{{NAME}}`).
+    var variables: [String] = []
     var id: String { name }
 }
 
@@ -109,9 +111,12 @@ protocol AgentConversationControls: AnyObject {
     func listSavedPrompts() async -> [ConversationSavedPrompt]
     /// What Review… lists (Codex); nil offers only Uncommitted changes and Custom instructions.
     func reviewSource() async -> AgentChatReviewSource?
+    /// The chat's triggers; nil when the host doesn't know its project.
+    var triggers: AgentChatTriggers? { get }
 }
 
 extension AgentConversationControls {
+    var triggers: AgentChatTriggers? { nil }
     func reviewSource() async -> AgentChatReviewSource? { nil }
 }
 

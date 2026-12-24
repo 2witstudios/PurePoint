@@ -41,6 +41,7 @@ daemon ──signal change──► event ──sealed preview──► relay /v
 ### Events
 
 - REQ-PUSH-001: Given an agent's current signal with a pending question or permission request of authoritative or source-confirmed confidence, should send one Question or Permission event to every device that wants that kind.
+- REQ-PUSH-019: Given an agent that runs `pu trigger stuck`, should send one Question event whose preview is the reason.
 - REQ-PUSH-002: Given a trusted completed or errored outcome, should send one Finished or Error event to the devices that turned that kind on. Interrupted turns are not sent.
 - REQ-PUSH-003: Given an expired, stale or low-confidence signal, should send nothing.
 - REQ-PUSH-004: Given the same request or turn on later ticks or after a daemon restart, should not send it again.

@@ -62,6 +62,7 @@ the file is saved.
 | `envFiles` | string[] | `[".env", ".env.local"]` | Environment files loaded into agent processes |
 | `env` | string[] | `[]` | Names of the variables work here needs. A spawn into a new worktree names the ones this machine doesn't set, in an env file or its login environment. Values never go here |
 | `setup` | string | unset | Command run in a new worktree before anything starts there, in the login shell, for at most 10 minutes. If it fails, the worktree is removed (`WORKTREE_SETUP_FAILED`) |
+| `commitChecks.beforeCommit`, `commitChecks.beforePush` | (string or `{run, timeout}`)[] | `[]` | Commands that must pass before Git commits or pushes, in order. `timeout` is a time such as `90s`, `10m` or `1h`, at most a day (default `5m`). Unknown fields, empty commands and repeated commands are errors. Each check is off until turned on on that machine; `~/.pu/commit-checks.json` keeps which are on. See [Commit checks](../guide/workflows/commit-checks.md) |
 | `agents` | map | (built-in defaults) | Per-agent configuration; see below |
 | `worktrees.dir` | string | `~/.pu/worktrees/<name>-<hash8>` | Folder that holds this project's worktrees: `~/…`, absolute, or relative to the project root. Every child of it is treated as a worktree, so `/`, the home folder, `~/.pu`, `~/.pu/worktrees`, the project root and its ancestors are refused. Changing it does not move existing worktrees, and PurePoint stops trusting them: remove them first |
 

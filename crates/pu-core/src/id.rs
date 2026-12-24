@@ -21,6 +21,10 @@ pub fn agent_id() -> String {
     random_id("ag-")
 }
 
+pub fn trigger_id() -> String {
+    random_id("tr-")
+}
+
 pub fn session_id() -> String {
     Uuid::new_v4().to_string()
 }

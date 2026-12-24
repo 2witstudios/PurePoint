@@ -169,6 +169,10 @@ pub struct AgentInventoryEntry {
     pub started_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "crate::types::AgentMode::is_terminal")]
     pub mode: crate::types::AgentMode,
+    /// Its triggers in short, present for every chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub triggers: Option<crate::types::TriggerSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

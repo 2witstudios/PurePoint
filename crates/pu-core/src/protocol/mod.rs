@@ -8,6 +8,7 @@ mod project_settings;
 mod push;
 mod skills;
 mod targets;
+mod triggers;
 mod workspace;
 
 #[cfg(test)]
@@ -22,14 +23,15 @@ pub use project_settings::*;
 pub use push::*;
 pub use skills::*;
 pub use targets::*;
+pub use triggers::*;
 pub use workspace::*;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{AgentStatus, WorktreeEntry};
+use crate::types::{AgentStatus, CommitCheckPhase, CommitChecks, TriggerDraft, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 25;
+pub const PROTOCOL_VERSION: u32 = 26;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -207,9 +209,7 @@ pub enum Request {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         plan_mode: bool,
-        #[serde(default)]
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        no_trigger: bool,
+        /// A trigger preset to add to the new chat.
         #[serde(default)]
         trigger: Option<String>,
         /// The app tab this agent is for; recorded on its manifest entry.
@@ -574,10 +574,53 @@ pub enum Request {
         agent_id: String,
         name: String,
     },
-    AssignTrigger {
+    /// A chat's triggers. Every request about them answers `AgentTriggers`.
+    AgentTriggersGet {
         project_root: String,
         agent_id: String,
-        trigger_name: String,
+    },
+    AgentTriggerAdd {
+        project_root: String,
+        agent_id: String,
+        triggers: Vec<TriggerDraft>,
+    },
+    /// Copy a preset's triggers to the chat.
+    AgentTriggerAddPreset {
+        project_root: String,
+        agent_id: String,
+        name: String,
+    },
+    AgentTriggerUpdate {
+        project_root: String,
+        agent_id: String,
+        trigger_id: String,
+        trigger: TriggerDraft,
+    },
+    AgentTriggerSet {
+        project_root: String,
+        agent_id: String,
+        trigger_id: String,
+        state: TriggerSwitch,
+    },
+    AgentTriggerRemove {
+        project_root: String,
+        agent_id: String,
+        trigger_id: String,
+    },
+    /// The agent, about its own loop. No `trigger_id` means the one running.
+    AgentTriggerReport {
+        project_root: String,
+        agent_id: String,
+        #[serde(default)]
+        trigger_id: Option<String>,
+        report: TriggerReport,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Don't offer this chat's pull request events again.
+    AgentPrOfferDismiss {
+        project_root: String,
+        agent_id: String,
     },
     CreateWorktree {
         project_root: String,
@@ -819,30 +862,39 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         remove: bool,
     },
-    // Trigger CRUD
-    ListTriggers {
+    /// Every trigger preset, invalid files included. Answers `TriggerPresets`.
+    ListTriggerPresets {
         project_root: String,
     },
-    GetTrigger {
+    GetTriggerPreset {
         project_root: String,
         name: String,
     },
-    SaveTrigger {
+    SaveTriggerPreset {
         project_root: String,
         name: String,
-        #[serde(default)]
-        description: Option<String>,
-        on: String,
-        sequence: Vec<TriggerActionPayload>,
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        variables: std::collections::HashMap<String, String>,
+        description: String,
+        triggers: Vec<TriggerDraft>,
+        /// `local` or `global`
         scope: String,
     },
-    DeleteTrigger {
+    DeleteTriggerPreset {
         project_root: String,
         name: String,
         scope: String,
+    },
+    /// The project's commit checks and which are on here. This and
+    /// `CommitCheckSet` answer `CommitChecks`.
+    CommitChecksGet {
+        project_root: String,
+    },
+    CommitCheckSet {
+        project_root: String,
+        phase: CommitCheckPhase,
+        command: String,
+        enabled: bool,
     },
     EvaluateGate {
         event: String,
@@ -1963,11 +2015,7 @@ pub enum Response {
         agent_id: String,
         name: String,
     },
-    AssignTriggerResult {
-        agent_id: String,
-        trigger_name: String,
-        sequence_len: u32,
-    },
+    AgentTriggers(AgentTriggers),
     CreateWorktreeResult {
         worktree_id: String,
     },
@@ -2069,10 +2117,13 @@ pub enum Response {
         default_agent: String,
         agents: Vec<AgentConfigInfo>,
     },
-    TriggerList {
-        triggers: Vec<TriggerInfo>,
+    TriggerPresets {
+        presets: Vec<TriggerPreset>,
     },
-    TriggerDetail(TriggerInfo),
+    TriggerPreset {
+        preset: TriggerPreset,
+    },
+    CommitChecks(CommitChecks),
     GateResult {
         passed: bool,
         output: String,
@@ -2435,7 +2486,35 @@ macro_rules! with_project_root {
                 project_root: $root,
                 ..
             }
-            | Self::AssignTrigger {
+            | Self::AgentTriggersGet {
+                project_root: $root,
+                ..
+            }
+            | Self::AgentTriggerAdd {
+                project_root: $root,
+                ..
+            }
+            | Self::AgentTriggerAddPreset {
+                project_root: $root,
+                ..
+            }
+            | Self::AgentTriggerUpdate {
+                project_root: $root,
+                ..
+            }
+            | Self::AgentTriggerSet {
+                project_root: $root,
+                ..
+            }
+            | Self::AgentTriggerRemove {
+                project_root: $root,
+                ..
+            }
+            | Self::AgentTriggerReport {
+                project_root: $root,
+                ..
+            }
+            | Self::AgentPrOfferDismiss {
                 project_root: $root,
                 ..
             }
@@ -2515,19 +2594,27 @@ macro_rules! with_project_root {
                 project_root: $root,
                 ..
             }
-            | Self::ListTriggers {
+            | Self::ListTriggerPresets {
                 project_root: $root,
                 ..
             }
-            | Self::GetTrigger {
+            | Self::GetTriggerPreset {
                 project_root: $root,
                 ..
             }
-            | Self::SaveTrigger {
+            | Self::SaveTriggerPreset {
                 project_root: $root,
                 ..
             }
-            | Self::DeleteTrigger {
+            | Self::DeleteTriggerPreset {
+                project_root: $root,
+                ..
+            }
+            | Self::CommitChecksGet {
+                project_root: $root,
+                ..
+            }
+            | Self::CommitCheckSet {
                 project_root: $root,
                 ..
             }

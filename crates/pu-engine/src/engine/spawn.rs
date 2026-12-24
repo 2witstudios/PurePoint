@@ -70,9 +70,7 @@ pub(super) struct ChatSpawn {
     pub session_id: Option<String>,
     pub extra_args: Vec<String>,
     pub plan_mode: bool,
-    pub no_trigger: bool,
-    pub trigger_name: Option<String>,
-    pub trigger_total: Option<u32>,
+    pub triggers: Vec<pu_core::types::TriggerSpec>,
     pub bare_launch: bool,
     pub placement: Option<pu_core::types::SpawnPlacement>,
     /// Open an existing native session, or a fork of one, instead of a new one.
@@ -103,9 +101,7 @@ impl Engine {
             session_id,
             extra_args,
             plan_mode,
-            no_trigger,
-            trigger_name,
-            trigger_total,
+            triggers,
             bare_launch,
             placement,
             origin,
@@ -145,7 +141,7 @@ impl Engine {
         }
         let root_path = Path::new(&project_root);
         let rollback_branch = created_worktree.then(|| format!("pu/{agent_name}"));
-        let agent_entry = AgentEntry {
+        let mut agent_entry = AgentEntry {
             mode: pu_core::types::AgentMode::Chat,
             signal: None,
             id: agent_id.clone(),
@@ -164,20 +160,21 @@ impl Engine {
             suspended: false,
             command: None,
             plan_mode,
-            trigger_seq_index: trigger_name.as_ref().map(|_| 0),
-            trigger_state: trigger_name
-                .as_ref()
-                .map(|_| pu_core::types::TriggerState::Active),
-            trigger_total,
-            gate_attempts: trigger_name.as_ref().map(|_| 0),
-            trigger_checkpoint: None,
-            no_trigger,
+            triggers: Vec::new(),
+            trigger_revision: 0,
+            trigger_turn: None,
+            trigger_summary: None,
             bare_launch,
             has_chat_launch_args: !extra_args.is_empty(),
-            trigger_name,
             placement,
             launched_by: launched_by.clone(),
         };
+        if !triggers.is_empty() {
+            agent_entry.trigger_turn = Some(String::new());
+        }
+        for spec in triggers {
+            super::trigger_state::add(&mut agent_entry, spec, !prompt.trim().is_empty());
+        }
         if let Some(origin) = &origin
             && let Err(e) = Self::save_chat_origin(root_path, &agent_id, origin).await
         {
@@ -219,14 +216,16 @@ impl Engine {
                 return e;
             }
         };
+        let has_trigger = !agent_entry.triggers.is_empty();
         // In the map before the manifest names it, so a client that reacts to
-        // the manifest write finds the session.
+        // the manifest write finds the session. Its triggers are read from the
+        // manifest, so they wait for that write.
         let session = match self.open_chat(
             &project_root,
             &agent_id,
             launch,
             None,
-            agent_entry.trigger_name.is_some(),
+            false,
             naming.is_none(),
         ) {
             Ok(session) => session,
@@ -308,6 +307,9 @@ impl Engine {
 
         if let Err(e) = manifest_result {
             return undo_unregistered(format!("failed to update manifest: {e}")).await;
+        }
+        if has_trigger {
+            self.watch_chat_triggers(&session);
         }
         if !prompt.trim().is_empty()
             && let Err(e) = session.send(&prompt).await
@@ -472,8 +474,7 @@ impl Engine {
             no_auto,
             extra_args,
             plan_mode,
-            no_trigger,
-            trigger: trigger_param,
+            trigger,
             placement,
             mode,
             fetch_base,
@@ -636,46 +637,19 @@ impl Engine {
             }
         }
 
-        // Bind trigger if explicitly specified via --trigger <name>
-        let (trigger_name, trigger_total) = if no_trigger {
-            (None, None)
-        } else if let Some(ref name) = trigger_param {
-            let pr = project_root.to_string();
-            let name_clone = name.clone();
-            let found = tokio::task::spawn_blocking(move || {
-                let triggers = pu_core::trigger_def::triggers_for_event(
-                    Path::new(&pr),
-                    &pu_core::trigger_def::TriggerEvent::AgentIdle,
-                );
-                triggers
-                    .into_iter()
-                    .find(|t| t.name == name_clone)
-                    .map(|t| {
-                        let len = t.sequence.len() as u32;
-                        (t.name, len)
-                    })
-            })
-            .await
-            .unwrap_or(None);
-            match found {
-                Some((tname, total)) if total > 0 => (Some(tname), Some(total)),
-                Some(_) => {
-                    return Response::Error {
-                        code: "INVALID_TRIGGER".into(),
-                        message: format!("trigger '{name}' has empty sequence"),
-                        detail: None,
-                    };
-                }
-                None => {
-                    return Response::Error {
-                        code: "NOT_FOUND".into(),
-                        message: format!("trigger '{name}' not found"),
-                        detail: None,
-                    };
-                }
+        let triggers = match &trigger {
+            None => Vec::new(),
+            Some(_) if !mode.is_chat() => {
+                return Response::Error {
+                    code: "INVALID_ARGUMENT".into(),
+                    message: "triggers are for chats, and this agent starts in a terminal".into(),
+                    detail: None,
+                };
             }
-        } else {
-            (None, None)
+            Some(preset) => match self.resolve_preset(&project_root, preset).await {
+                Ok(triggers) => triggers,
+                Err(refused) => return *refused,
+            },
         };
 
         // Home IDs use a distinct namespace so a pairing bridge can fence
@@ -1074,9 +1048,7 @@ impl Engine {
                     session_id,
                     extra_args,
                     plan_mode,
-                    no_trigger,
-                    trigger_name,
-                    trigger_total,
+                    triggers,
                     bare_launch: no_auto,
                     placement,
                     origin: None,
@@ -1343,17 +1315,12 @@ impl Engine {
             suspended: false,
             command: terminal_command,
             plan_mode,
-            trigger_seq_index: trigger_name.as_ref().map(|_| 0),
-            trigger_state: trigger_name
-                .as_ref()
-                .map(|_| pu_core::types::TriggerState::Active),
-            trigger_total,
-            gate_attempts: trigger_name.as_ref().map(|_| 0),
-            trigger_checkpoint: None,
-            no_trigger,
+            triggers: Vec::new(),
+            trigger_revision: 0,
+            trigger_turn: None,
+            trigger_summary: None,
             bare_launch: no_auto,
             has_chat_launch_args: false,
-            trigger_name: trigger_name.clone(),
             placement,
             launched_by: launched_by.clone(),
         };
@@ -1908,9 +1875,7 @@ mod chat_spawn_tests {
                 session_id: None,
                 extra_args: vec![],
                 plan_mode: false,
-                no_trigger: false,
-                trigger_name: None,
-                trigger_total: None,
+                triggers: Vec::new(),
                 bare_launch: false,
                 placement: None,
                 origin: None,

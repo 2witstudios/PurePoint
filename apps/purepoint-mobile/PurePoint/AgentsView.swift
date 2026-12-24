@@ -1248,6 +1248,7 @@ struct AgentScreen: View {
     @State private var selecting = false
     @State private var usagePresented = false
     @State private var planPresented = false
+    @State private var triggersPresented = false
     /// A chat panel from More (Sessions…, Rename…, Stats, Saved permissions), as a sheet.
     @State private var chatPanel: AgentChatMorePanel?
     @Environment(\.dismiss) private var dismiss
@@ -1382,6 +1383,13 @@ struct AgentScreen: View {
                 }
                 .background(AgentChatTheme.raised)
                 .modifier(AgentChatSheetChrome(dismiss: { chatPanel = nil }))
+            }
+        }
+        .sheet(isPresented: $triggersPresented) {
+            if let conversation = model.conversation, let triggers = conversation.triggers {
+                AgentChatTriggersPanel(
+                    triggers: triggers, canAct: conversation.canAct, listSavedPrompts: conversation.listSavedPrompts, isSheet: true)
+                    .modifier(AgentChatSheetChrome(dismiss: { triggersPresented = false }))
             }
         }
         .sheet(isPresented: $planPresented) {
@@ -1575,6 +1583,15 @@ struct AgentScreen: View {
                     project: target.projectName, branch: target.branch, machine: target.machineName))
                 .accessibilityHint("Shows usage")
                 .accessibilityIdentifier("managed-chat-context")
+                if isDisplayingAgent, let summary = model.conversation?.triggers?.summary {
+                    Button { triggersPresented = true } label: {
+                        TriggersChipLabel(chip: TriggersChip(summary: summary), tier: .compact)
+                            .font(.caption.weight(.semibold)).foregroundStyle(Theme.ink)
+                            .padding(.horizontal, 8).frame(minWidth: 44, minHeight: contextRowHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityIdentifier("managed-chat-triggers")
+                }
                 compactOptions(target: target, context: context, tabs: tabs, snapshot: snapshot)
             }
             .frame(height: contextRowHeight)

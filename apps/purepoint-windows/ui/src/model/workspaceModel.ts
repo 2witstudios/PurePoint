@@ -9,6 +9,7 @@ import type {
   AgentStatus,
   SignalSnapshot,
   SpawnPlacement,
+  TriggerSummary,
   WorktreeStatus,
 } from '../protocol';
 import {
@@ -40,6 +41,8 @@ export interface AgentModel {
    * reports all three as `broken`.
    */
   readonly exitCode: number | null;
+  /** How many of its triggers are on and paused; null for a terminal. */
+  readonly triggers: TriggerSummary | null;
 }
 
 export interface WorktreeModel {
@@ -57,7 +60,14 @@ type Defaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 
 export type AgentModelInit = Defaulted<
   AgentModel,
-  'sessionId' | 'suspended' | 'command' | 'signal' | 'placement' | 'isChat' | 'exitCode'
+  | 'sessionId'
+  | 'suspended'
+  | 'command'
+  | 'signal'
+  | 'placement'
+  | 'isChat'
+  | 'exitCode'
+  | 'triggers'
 >;
 
 export type WorktreeModelInit = Defaulted<WorktreeModel, 'baseBranch' | 'parentWorktreeId'>;
@@ -78,6 +88,7 @@ export function makeAgentModel(init: AgentModelInit): AgentModel {
     placement: init.placement ?? null,
     isChat: init.isChat ?? false,
     exitCode: init.exitCode ?? null,
+    triggers: init.triggers ?? null,
   };
 }
 
@@ -114,6 +125,7 @@ export function agentModelFromEntry(entry: AgentEntryInput): AgentModel {
     placement: entry.placement ?? null,
     isChat: entry.mode === 'chat',
     exitCode: entry.exitCode ?? null,
+    triggers: entry.triggerSummary ?? null,
   });
 }
 

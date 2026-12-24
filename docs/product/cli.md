@@ -34,7 +34,7 @@ Key behaviors:
 | Command | Args/Flags | Description |
 |---|---|---|
 | `pu init` | `--json` | Add the current project to the daemon (same as `pu projects add`) |
-| `pu spawn [prompt]` | `--agent`, `--name`, `--base`, `--root`, `--worktree`, `--template`, `--file`, `--command`, `--var KEY=VALUE`, `--no-auto`, `--agent-args`, `--plan`, `--no-trigger`, `--trigger`, `--chat`, `--terminal`, `--json` | Spawn an agent (in worktree or root), as a terminal or a chat ([conversation.md](conversation.md)) |
+| `pu spawn [prompt]` | `--agent`, `--name`, `--base`, `--root`, `--worktree`, `--template`, `--file`, `--command`, `--var KEY=VALUE`, `--no-auto`, `--agent-args`, `--plan`, `--trigger <preset>`, `--chat`, `--terminal`, `--json` | Spawn an agent (in worktree or root), as a terminal or a chat ([conversation.md](conversation.md)) |
 | `pu status` | `--project <root>`, `--agent <id>`, `--global` (deprecated alias), `--json` | Machine board by default: totals plus one section per registered project; `--project` narrows to one project, `--agent` shows one agent |
 | `pu projects list` | `--global`, `--json` | List daemon-known projects |
 | `pu projects add [path]` | `--json` | Add a folder as a project, initializing it if needed; path defaults to `--project`, then cwd. Works with `--machine` given an absolute path |
@@ -93,12 +93,14 @@ Key behaviors:
 | `pu tab close t<id>` | | Close a tab; the agent it shows keeps running |
 | `pu workspace\|pane\|tab` | `--workspace <id>`, `--json` | Act on that workspace instead of your own; print the app's structured answer. Refused and not-found answers exit 1 |
 | `pu browser show [url]` | `--tab <id>`, `--json` | Show a page to the person in your workspace (a local file opens as `file://`) |
-| `pu trigger list` | `--project <root>`, `--json` | Machine list by default (globals once, locals per project); `--project` narrows |
-| `pu trigger show <name>` | `--project <root>`, `--json` | Show trigger details; resolves from anywhere via the global scope |
-| `pu trigger create <name>` | `--on <event>`, `--inject`, `--gate`, `--description`, `--scope`, `--json` | Create trigger; `--scope global` needs no project |
-| `pu trigger delete <name>` | `--scope`, `--json` | Delete trigger; `--scope global` needs no project |
-| `pu trigger assign <agent_id> <trigger_name>` | `--json` | Assign trigger to idle agent |
-| `pu gate <event>` | `--project-root` | Evaluate git hook gates (pre-commit, pre-push) |
+| `pu trigger list [agent]` | `--json` | A chat's triggers; an agent's own by default |
+| `pu trigger add <agent>` | `--on <event>` with one of `--send`, `--prompt`, `--run`; `--var`, `--on-fail-prompt`, `--repeat`, `--limit`, `--timeout`; or `--preset <name>`; `--json` | Add a trigger, or a preset's |
+| `pu trigger pause\|resume\|remove <agent> <trigger>` | `--json` | Switch one off, on or carry on after a pause; remove it |
+| `pu trigger done`, `pu trigger stuck <reason>` | `--json` | An agent reports on the loop in its own chat |
+| `pu trigger preset list\|show\|create\|delete` | `--scope`, `--json` | Saved lists of triggers, invalid files included with the reason |
+| `pu gate list` | `--json` | The project's commit checks, which are on here, and whether the Git hooks are installed |
+| `pu gate on\|off <before-commit\|before-push> <command>` | `--json` | Turn one commit check on or off on this machine |
+| `pu gate pre-commit\|pre-push` | `--project-root` | Run the commit checks that are on; the managed Git hooks call it |
 | `pu push devices` | `--json` | List the devices this machine pushes to, with kinds, previews and last result (REQ-PUSH-017) |
 | `pu push test <device>` | `--json` | Send one test push now, without retries, and print the outcome |
 | `pu push remove <device>` | `--json` | Stop pushing to a device |
@@ -116,7 +118,7 @@ Key behaviors:
 
 - REQ-CLI-003: Given any cwd, global status should return totals and project summaries through one Inventory request, without git scans, logs or full prompts.
 - REQ-CLI-004: Given any cwd, projects/agents/worktrees list should default to global scope; --project should constrain the inventory and --state should filter agent records without changing scope totals.
-- REQ-CLI-005: Given a targeted agent ID without an explicit --project scope, status/kill/bench/play/trigger assign should resolve ownership in the daemon. Duplicate durable IDs should require project scope; a mismatched live owner should reject the operation.
+- REQ-CLI-005: Given a targeted agent ID without an explicit --project scope, status/kill/bench/play should resolve ownership in the daemon. Duplicate durable IDs should require project scope; a mismatched live owner should reject the operation.
 - REQ-CLI-006: Given --project ROOT, project commands should prefer it over PU_PROJECT_ROOT and cwd; global session commands should validate that scope before acting. Existing gate --project-root flags retain their explicit routing behavior.
 - REQ-CLI-007: Given unreadable projects or unowned persisted agents, inventory should report project errors and unknown states instead of inventing running agents or an exhaustive zero. Known live sessions remain visible, including standalone shells.
 - REQ-CLI-008: Given any cwd and no explicit scope, `pu status` should render a machine board — per-project sections with live working/idle/waiting signals, an unavailable marker for projects that fail, and a Home & standalone section listing sessions with no project — while `--project` renders the single-project view, `--agent` resolves ownership daemon-wide, and the board's JSON groups sections by project (`machine_status`). Given a folder-inherent command resolving its project from an unserved cwd, it should refuse listing the daemon's registered projects rather than reporting a manifest error.
@@ -171,7 +173,7 @@ See [Machines](machines.md) (MACH-003, MACH-006). `pu --machine <name> <command>
 
 - No daemon is ever started on the other machine, and an unreachable one fails with the mesh's error.
 - Local paths are never sent: project-scoped commands require `--project <root on that machine>` (`PU_PROJECT_ROOT` and cwd are ignored); agent-targeted commands (`status --agent`, `kill --agent`, `send`, `attach`, `read`, `logs`, `bench`, `play`) resolve the agent by ID on that daemon.
-- `init`, `gate` and `mesh` work on local files and reject `--machine`. A new worktree starts at the commit that machine's checkout is at, or at a full commit ID given with `--base`. `spawn --template` fetches the template from that machine's daemon (`GetTemplate`, granted by name); `spawn --at` uses this machine's template, as it uses this machine's checkout. `spawn --file` reads the local file with both. `prompt list` never falls back to local templates.
+- `init`, `gate pre-commit`, `gate pre-push` and `mesh` work on local files and reject `--machine`. A new worktree starts at the commit that machine's checkout is at, or at a full commit ID given with `--base`. `spawn --template` fetches the template from that machine's daemon (`GetTemplate`, granted by name); `spawn --at` uses this machine's template, as it uses this machine's checkout. `spawn --file` reads the local file with both. `prompt list` never falls back to local templates.
 - The global plugin freshness check is skipped, as for `--socket`.
 
 Validation: `crates/pu-cli/src/address_tests.rs`, and real daemons driven by the real `pu` in `crates/pu-cli/tests/mesh_p3_e2e.rs`.

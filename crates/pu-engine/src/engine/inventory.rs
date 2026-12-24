@@ -380,6 +380,16 @@ impl Engine {
         Ok(())
     }
 
+    pub(super) async fn is_registered(&self, root: &str) -> bool {
+        let path = PathBuf::from(root);
+        let root = match tokio::task::spawn_blocking(move || path.canonical()).await {
+            Ok(Ok(canonical)) => canonical.to_string_lossy().into_owned(),
+            _ => root.to_owned(),
+        };
+        let registry = self.project_registry.lock().unwrap();
+        registry.registered.iter().any(|r| same_path(r, &root))
+    }
+
     /// Only explicit reopen may clear a tombstone, including inside the writer.
     async fn register_project_entry(&self, root: &str, explicit: bool) -> Result<(), Response> {
         let root = root.to_owned();
@@ -756,7 +766,14 @@ impl Engine {
             }
             | Request::Resume { agent_id: id, .. }
             | Request::Rename { agent_id: id, .. }
-            | Request::AssignTrigger { agent_id: id, .. }
+            | Request::AgentTriggersGet { agent_id: id, .. }
+            | Request::AgentTriggerAdd { agent_id: id, .. }
+            | Request::AgentTriggerAddPreset { agent_id: id, .. }
+            | Request::AgentTriggerUpdate { agent_id: id, .. }
+            | Request::AgentTriggerSet { agent_id: id, .. }
+            | Request::AgentTriggerRemove { agent_id: id, .. }
+            | Request::AgentTriggerReport { agent_id: id, .. }
+            | Request::AgentPrOfferDismiss { agent_id: id, .. }
             | Request::Kill {
                 target: KillTarget::Agent(id),
                 ..
@@ -1032,6 +1049,7 @@ impl Engine {
                         exit_code,
                         idle_seconds: handle.map(|h| h.output_buffer.content_idle_seconds()),
                         started_at: agent.started_at,
+                        triggers: agent.summarize_triggers(),
                     });
                 }
             };
@@ -1130,6 +1148,7 @@ impl Engine {
                     exit_code,
                     idle_seconds: Some(handle.output_buffer.content_idle_seconds()),
                     started_at: handle.started_at,
+                    triggers: None,
                 });
             }
         }
@@ -1182,11 +1201,6 @@ impl Engine {
                 project_root,
                 agent_id: id,
                 ..
-            }
-            | Request::AssignTrigger {
-                project_root,
-                agent_id: id,
-                ..
             } => (project_root, id),
             _ => return None,
         };
@@ -1218,11 +1232,8 @@ impl Engine {
                 prompt: None,
                 command: None,
                 suspended: false,
-                trigger_seq_index: None,
-                trigger_state: None,
-                trigger_unsupported: false,
-                trigger_total: None,
                 placement: None,
+                triggers: None,
                 run: Default::default(),
             }));
         }

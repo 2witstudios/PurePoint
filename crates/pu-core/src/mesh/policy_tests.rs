@@ -1192,7 +1192,7 @@ fn given_a_narrowed_preset_grant_should_keep_it() {
 /// What starting an agent, prompting one and running its actions read first
 /// comes with the grant to do it, in the same projects, and goes with it.
 #[test]
-fn given_a_granted_action_should_allow_the_reads_it_needs_and_no_others() {
+fn given_a_granted_action_should_allow_what_comes_with_it_and_nothing_else() {
     let phone = peer("d-phone", MemberKind::Device, "03");
     let ask = |ops: &[&str], projects: Option<&[&str]>, deny: Option<&str>, op: &str, scope| {
         let mut policy = policy();
@@ -1211,7 +1211,24 @@ fn given_a_granted_action_should_allow_the_reads_it_needs_and_no_others() {
     let one = ProjectScope::Id("p-one");
     for (action, reads) in [
         ("spawn", ["get_config", "list_agent_defs"].as_slice()),
-        ("conversation_submit", &["list_templates", "get_template"]),
+        ("conversation_get", &["agent_triggers_get"]),
+        (
+            "conversation_submit",
+            &[
+                "list_templates",
+                "get_template",
+                "agent_trigger_add",
+                "agent_trigger_add_preset",
+                "agent_trigger_update",
+                "agent_trigger_set",
+                "agent_trigger_remove",
+                "agent_trigger_report",
+                "agent_pr_offer_dismiss",
+                "list_trigger_presets",
+                "get_trigger_preset",
+                "commit_checks_get",
+            ],
+        ),
         ("conversation_action", &["conversation_review_sources"]),
     ] {
         for read in reads {
@@ -1223,9 +1240,11 @@ fn given_a_granted_action_should_allow_the_reads_it_needs_and_no_others() {
             assert!(!ask(&[action], None, Some(read), read, one), "{read}");
             assert!(!ask(&[action], None, Some(action), read, one), "{read}");
             // Nothing else brings it, and it brings nothing.
-            let view = presets::ops("view").unwrap();
-            let view: Vec<&str> = view.iter().map(String::as_str).collect();
-            assert!(!ask(&view, None, None, read, one), "{read}");
+            if action != "conversation_get" {
+                let view = presets::ops("view").unwrap();
+                let view: Vec<&str> = view.iter().map(String::as_str).collect();
+                assert!(!ask(&view, None, None, read, one), "{read}");
+            }
             assert!(!ask(&[read], None, None, action, one), "{read}");
         }
         // Reading only: never saving a definition or a setting.

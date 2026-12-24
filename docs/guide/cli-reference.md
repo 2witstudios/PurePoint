@@ -33,8 +33,8 @@
 | [`pu workspace`](#workspace-pane-tab) | See your workspace in the app |
 | [`pu pane`](#workspace-pane-tab) / [`pu tab`](#workspace-pane-tab) | Arrange panes and tabs in your workspace |
 | [`pu browser`](#browser) | Drive the project's tabs in the machine's browser |
-| [`pu trigger`](#trigger) | Manage event-driven triggers |
-| [`pu gate`](#gate) | Evaluate git hook gates |
+| [`pu trigger`](#trigger) | Make a chat react when its turn ends |
+| [`pu gate`](#gate) | List, switch and run commit checks |
 | [`pu push`](#push) | List, test and remove the devices this machine sends push notifications to |
 | [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat, and warn about JS lockfiles above the project |
 
@@ -116,8 +116,7 @@ pu spawn [prompt] [options]
 | `--no-auto` | Launch the bare agent command, ignoring configured launch args (project and machine); `--agent-args` still apply |
 | `--agent-args <args>` | Extra flags passed to the agent CLI |
 | `--plan` | Launch in the agent’s plan/architect mode |
-| `--no-trigger` | Disable event triggers for this agent |
-| `--trigger <name>` | Bind an idle trigger to this agent (conflicts with `--no-trigger`) |
+| `--trigger <preset>` | Add a [trigger preset](workflows/triggers.md#presets) to the new chat |
 | `--at <machine>` | Where to run: `local`, or a machine in the mesh (its name or ID) (conflicts with `--machine`) |
 | `--op-id <id>` | Repeat an earlier `--at` or `--machine` spawn by its operation ID: its answer comes back and nothing launches twice |
 | `--no-publish` | With `--at <machine>`: don't put a base commit no remote branch contains into the hub's mirror first |
@@ -557,43 +556,53 @@ The browser is Chrome, Chromium, Edge or Brave on the daemon's machine; set `PU_
 
 ## trigger
 
-Manage event-driven triggers.
+Make a chat react when its turn ends. How they work is in [Triggers](workflows/triggers.md).
 
 ```sh
-pu trigger list [--project <root>] [--json]
-pu trigger show <name> [--project <root>] [--json]
-pu trigger create <name> --on <event> [--inject <text>] [--gate <cmd>] [--scope local|global] [--json]
-pu trigger delete <name> [--scope local|global] [--json]
+pu trigger list [<agent>] [--json]
+pu trigger add <agent> --on <event> (--send <text> | --prompt <name> | --run <command>) [options] [--json]
+pu trigger add <agent> --preset <name> [--json]
+pu trigger pause|resume|remove <agent> <trigger> [--json]
+pu trigger done [--json]
+pu trigger stuck "<reason>" [--json]
 ```
 
-`list` is machine-wide by default (globals once, locals per project);
-`--scope global` on `create`/`delete` needs no project; `show` resolves global
-triggers from any directory.
+`list` shows your own chat's triggers when an agent runs it without one. An agent runs `done` and `stuck` about the loop running in its own chat (`PU_AGENT_ID`).
 
-| Flag | Description |
+| Flag of `add` | Description |
 |---|---|
-| `--on <event>` | Event: agent_idle, pre_commit, pre_push |
-| `--inject <text>` | Text to inject (repeatable, creates sequence steps) |
-| `--gate <cmd>` | Gate command (repeatable, creates gate-only steps) |
-| `--description <text>` | Trigger description |
+| `--on <event>` | `turn-finished`. The pull request events (`checks-failed`, `checks-passed`, `review`, `conflict`, `closed`) are refused for now |
+| `--send <text>` | Send this text |
+| `--prompt <name>` | Send a saved prompt, copied now. Fill it in with `--var KEY=VALUE` (repeatable) |
+| `--run <command>` | Run a command; its output is sent if it fails |
+| `--on-fail-prompt <name>` | With `--run`: a saved prompt to send above the output |
+| `--timeout <time>` | With `--run`: `90s`, `15m` or `1h` (default 10 minutes) |
+| `--repeat <how>` | `once` (default), `every`, `until-passes` (with `--run`) or `until-done` (with a message) |
+| `--limit <n>` | The most rounds of a loop, 1 to 100 (default 3 for `until-passes`, 20 for `until-done`) |
+| `--preset <name>` | Add a preset's triggers instead |
 
-### trigger assign
-
-Assign a trigger to an idle agent.
+### trigger preset
 
 ```sh
-pu trigger assign <agent_id> <trigger_name> [--json]
+pu trigger preset list [--json]
+pu trigger preset show <name> [--json]
+pu trigger preset create <name> --on <event> … [--description <text>] [--scope local|global] [--json]
+pu trigger preset delete <name> [--scope local|global] [--json]
 ```
+
+`create` takes the flags of `add` and saves one trigger; edit the file to add more. `list` includes files with a mistake, and says what it is.
 
 ## gate
 
-Evaluate git hook gates. Called by git hooks installed in worktrees.
+List a project's [commit checks](workflows/commit-checks.md), turn them on or off on this machine, or run them.
 
 ```sh
-pu gate <event> [--project-root <path>]
+pu gate list [--json]
+pu gate on|off <before-commit|before-push> <command> [--json]
+pu gate pre-commit|pre-push [--project-root <path>]
 ```
 
-Events: `pre-commit`, `pre-push`.
+`pre-commit` and `pre-push` run the checks that are on and exit 1 if one fails. The Git hooks PurePoint installs call them.
 
 ## Working on another machine
 
@@ -608,7 +617,7 @@ pu --machine studio attach ag-xxx
 - Your own daemon carries the request to that machine, and that machine decides whether the mesh policy allows it.
 - It never starts a daemon on the other machine.
 - Project commands need `--project` with the project's path on that machine; your current directory is not used. `spawn` and `swarm run` start a new worktree at the commit that machine's checkout is at. To start `spawn` from another commit, pass `--base` with a full commit ID. `spawn --template` uses that machine's template and needs a `get_template` or `conversation_submit` grant there (Control and Manage include it). Agent commands find the agent by ID on that machine.
-- Commands that work with files on this machine, such as `init`, `gate` and `mesh`, cannot be used with `--machine`.
+- Commands that work with files on this machine, such as `init`, `gate pre-commit` and `mesh`, cannot be used with `--machine`.
 
 See [Reliable machine connections](reliable-machine-connections.md) if a machine keeps going offline.
 

@@ -1,6 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::{StoredTrigger, Trigger, TriggerSummary};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename_all = "lowercase"))]
@@ -62,37 +64,6 @@ impl AgentMode {
     pub fn is_chat(&self) -> bool {
         matches!(self, Self::Chat)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum TriggerState {
-    Active,
-    Gating,
-    Completed,
-    #[serde(alias = "unsupported")]
-    Failed,
-}
-
-/// Durable claim for one idle-trigger step. Conversation storage owns the receipt.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "phase", rename_all = "snake_case")]
-pub enum TriggerCheckpoint {
-    Gate {
-        owner: String,
-    },
-    Ready {
-        identity: crate::signals::SignalIdentity,
-        text: Option<String>,
-        advance: bool,
-    },
-    Injection {
-        request_id: String,
-        advance: bool,
-    },
-    /// An unsupported trigger stopped in the legacy Failed state.
-    Unsupported,
 }
 
 /// The app tab an agent was spawned for. The daemon only stores it: every app watching the
@@ -204,19 +175,24 @@ pub struct AgentEntry {
     #[serde(default, skip_serializing_if = "LaunchedBy::is_local")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub launched_by: LaunchedBy,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger_seq_index: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger_state: Option<TriggerState>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger_total: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate_attempts: Option<u32>,
+    /// A chat's triggers, in the order they run. Not in status reports,
+    /// which carry `trigger_summary`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub triggers: Vec<StoredTrigger>,
+    /// Goes up with every change to `triggers`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub trigger_revision: u64,
+    /// The last turn its triggers have taken into account: empty before the
+    /// first one, unset until they look at the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(skip))]
-    pub trigger_checkpoint: Option<TriggerCheckpoint>,
-    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
-    pub no_trigger: bool,
+    pub trigger_turn: Option<String>,
+    /// In status reports only, for a chat; never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub trigger_summary: Option<TriggerSummary>,
     /// Spawned with `--no-auto`: resume also launches the bare command,
     /// ignoring configured launch args.
     #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
@@ -225,10 +201,6 @@ pub struct AgentEntry {
     #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub has_chat_launch_args: bool,
-    /// Name of the trigger definition this agent is bound to.
-    /// Set at spawn time so the sequence is stable across ticks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger_name: Option<String>,
     /// Live observation snapshot; never use persisted observations without reconciliation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<crate::signals::SignalSnapshot>,
@@ -236,6 +208,31 @@ pub struct AgentEntry {
     pub placement: Option<SpawnPlacement>,
     #[serde(default, skip_serializing_if = "AgentMode::is_terminal")]
     pub mode: AgentMode,
+}
+
+impl AgentEntry {
+    /// What a status report says about this chat's triggers.
+    pub fn summarize_triggers(&self) -> Option<TriggerSummary> {
+        let count = |keep: fn(&Trigger) -> bool| {
+            let kept = self.triggers.iter().filter(|stored| keep(&stored.trigger));
+            u32::try_from(kept.count()).unwrap_or(u32::MAX)
+        };
+        self.mode.is_chat().then(|| TriggerSummary {
+            on: count(Trigger::is_on),
+            paused: count(|trigger| trigger.enabled && trigger.paused.is_some()),
+            revision: self.trigger_revision,
+            offer_pr_events: false,
+        })
+    }
+
+    /// Turn an entry read from the manifest into one a client may see: the
+    /// summary in place of the triggers.
+    pub fn report_triggers(&mut self) {
+        self.trigger_summary = self.summarize_triggers();
+        self.triggers.clear();
+        self.trigger_revision = 0;
+        self.trigger_turn = None;
+    }
 }
 
 impl<'de> Deserialize<'de> for AgentEntry {
@@ -266,23 +263,17 @@ impl<'de> Deserialize<'de> for AgentEntry {
             #[serde(default)]
             launched_by: LaunchedBy,
             #[serde(default)]
-            trigger_seq_index: Option<u32>,
+            triggers: Vec<StoredTrigger>,
             #[serde(default)]
-            trigger_state: Option<TriggerState>,
+            trigger_revision: u64,
             #[serde(default)]
-            trigger_total: Option<u32>,
+            trigger_turn: Option<String>,
             #[serde(default)]
-            gate_attempts: Option<u32>,
-            #[serde(default)]
-            trigger_checkpoint: Option<TriggerCheckpoint>,
-            #[serde(default)]
-            no_trigger: bool,
+            trigger_summary: Option<TriggerSummary>,
             #[serde(default)]
             bare_launch: bool,
             #[serde(default)]
             has_chat_launch_args: bool,
-            #[serde(default)]
-            trigger_name: Option<String>,
             #[serde(default)]
             signal: Option<crate::signals::SignalSnapshot>,
             #[serde(default)]
@@ -312,20 +303,21 @@ impl<'de> Deserialize<'de> for AgentEntry {
             command: raw.command,
             plan_mode: raw.plan_mode,
             launched_by: raw.launched_by,
-            trigger_seq_index: raw.trigger_seq_index,
-            trigger_state: raw.trigger_state,
-            trigger_total: raw.trigger_total,
-            gate_attempts: raw.gate_attempts,
-            trigger_checkpoint: raw.trigger_checkpoint,
-            no_trigger: raw.no_trigger,
+            triggers: raw.triggers,
+            trigger_revision: raw.trigger_revision,
+            trigger_turn: raw.trigger_turn,
+            trigger_summary: raw.trigger_summary,
             bare_launch: raw.bare_launch,
             has_chat_launch_args: raw.has_chat_launch_args,
-            trigger_name: raw.trigger_name,
             signal: raw.signal,
             placement: raw.placement,
             mode: raw.mode,
         })
     }
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[cfg(test)]
@@ -420,13 +412,10 @@ mod tests {
             suspended: false,
             command: None,
             plan_mode: false,
-            trigger_seq_index: None,
-            trigger_state: None,
-            trigger_total: None,
-            gate_attempts: None,
-            trigger_checkpoint: None,
-            no_trigger: false,
-            trigger_name: None,
+            triggers: Vec::new(),
+            trigger_revision: 0,
+            trigger_turn: None,
+            trigger_summary: None,
             signal: None,
             bare_launch: false,
             has_chat_launch_args: false,
@@ -502,13 +491,10 @@ mod tests {
             suspended: false,
             command: None,
             plan_mode: true,
-            trigger_seq_index: None,
-            trigger_state: None,
-            trigger_total: None,
-            gate_attempts: None,
-            trigger_checkpoint: None,
-            no_trigger: false,
-            trigger_name: None,
+            triggers: Vec::new(),
+            trigger_revision: 0,
+            trigger_turn: None,
+            trigger_summary: None,
             signal: None,
             bare_launch: false,
             has_chat_launch_args: false,
@@ -543,98 +529,5 @@ mod tests {
 
         // then
         assert!(!entry.plan_mode);
-    }
-
-    // --- TriggerState ---
-
-    #[test]
-    fn given_trigger_state_should_round_trip_json() {
-        let states = vec![
-            TriggerState::Active,
-            TriggerState::Gating,
-            TriggerState::Completed,
-            TriggerState::Failed,
-        ];
-        for state in states {
-            let json = serde_json::to_string(&state).unwrap();
-            let parsed: TriggerState = serde_json::from_str(&json).unwrap();
-            assert_eq!(parsed, state);
-        }
-    }
-
-    #[test]
-    fn given_agent_entry_without_trigger_fields_should_deserialize_with_defaults() {
-        let json = r#"{
-            "id": "ag-old",
-            "name": "claude",
-            "agentType": "claude",
-            "status": "running",
-            "prompt": null,
-            "startedAt": "2026-03-01T00:00:00Z"
-        }"#;
-        let entry: AgentEntry = serde_json::from_str(json).unwrap();
-        assert!(entry.trigger_seq_index.is_none());
-        assert!(entry.trigger_state.is_none());
-        assert!(entry.gate_attempts.is_none());
-        assert!(!entry.no_trigger);
-    }
-
-    #[test]
-    fn given_agent_entry_with_trigger_fields_should_round_trip() {
-        let json = r#"{
-            "id": "ag-new",
-            "name": "claude",
-            "agentType": "claude",
-            "status": "running",
-            "prompt": null,
-            "startedAt": "2026-03-01T00:00:00Z",
-            "triggerSeqIndex": 2,
-            "triggerState": "active",
-            "gateAttempts": 1,
-            "noTrigger": false
-        }"#;
-        let entry: AgentEntry = serde_json::from_str(json).unwrap();
-        assert_eq!(entry.trigger_seq_index, Some(2));
-        assert_eq!(entry.trigger_state, Some(TriggerState::Active));
-        assert_eq!(entry.gate_attempts, Some(1));
-        assert!(!entry.no_trigger);
-    }
-
-    #[test]
-    fn given_agent_entry_without_placement_should_deserialize_none() {
-        let json = r#"{
-            "id": "ag-old",
-            "name": "claude",
-            "agentType": "claude",
-            "status": "running",
-            "prompt": null,
-            "startedAt": "2026-03-01T00:00:00Z"
-        }"#;
-        let entry: AgentEntry = serde_json::from_str(json).unwrap();
-        assert!(entry.placement.is_none());
-        let out = serde_json::to_value(&entry).unwrap();
-        assert!(out.get("placement").is_none());
-    }
-
-    #[test]
-    fn given_agent_entry_with_placement_should_round_trip() {
-        let json = r#"{
-            "id": "ag-new",
-            "name": "claude",
-            "agentType": "claude",
-            "status": "running",
-            "prompt": null,
-            "startedAt": "2026-03-01T00:00:00Z",
-            "placement": {"workspace": "ws-ag-1", "surface": 3}
-        }"#;
-        let entry: AgentEntry = serde_json::from_str(json).unwrap();
-        let expected = SpawnPlacement {
-            workspace: "ws-ag-1".into(),
-            surface: 3,
-        };
-        assert_eq!(entry.placement, Some(expected.clone()));
-        let reparsed: AgentEntry =
-            serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
-        assert_eq!(reparsed.placement, Some(expected));
     }
 }

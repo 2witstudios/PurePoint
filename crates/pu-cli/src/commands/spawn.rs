@@ -36,7 +36,6 @@ pub async fn run(
     no_auto: bool,
     agent_args: Option<String>,
     plan_mode: bool,
-    no_trigger: bool,
     trigger: Option<String>,
     mode: Option<pu_core::types::AgentMode>,
     home: bool,
@@ -223,7 +222,6 @@ pub async fn run(
         no_auto,
         extra_args,
         plan_mode,
-        no_trigger,
         trigger,
         placement: None,
         // Rev 2.1: the local base overrides fetching.

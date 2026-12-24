@@ -3,7 +3,7 @@ import type { AgentMode } from './AgentMode';
 import type { AgentStatus } from './AgentStatus';
 import type { SignalSnapshot } from './SignalSnapshot';
 import type { SpawnPlacement } from './SpawnPlacement';
-import type { TriggerState } from './TriggerState';
+import type { TriggerSummary } from './TriggerSummary';
 
 export type AgentStatusReport = {
   /**
@@ -27,13 +27,10 @@ export type AgentStatusReport = {
    */
   command?: string;
   suspended: boolean;
-  trigger_seq_index?: number | null;
-  trigger_state?: TriggerState | null;
   /**
-   * The trigger stopped because its adapter could not prove eligibility or delivery.
+   * Present for every chat, absent for a terminal.
    */
-  trigger_unsupported?: boolean;
-  trigger_total?: number | null;
+  triggers?: TriggerSummary;
   placement?: SpawnPlacement | null;
   mode?: AgentMode;
   run_id?: string;

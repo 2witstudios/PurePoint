@@ -266,7 +266,6 @@ async fn given_agent_with_long_running_grandchildren_should_leave_no_survivors_a
             no_auto: false,
             extra_args: vec![],
             plan_mode: false,
-            no_trigger: false,
             trigger: None,
             placement: None,
             fetch_base: false,

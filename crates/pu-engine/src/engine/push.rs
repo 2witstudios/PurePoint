@@ -158,7 +158,12 @@ impl Engine {
             let Some(snapshot) = self.chat_signal(&chat.agent_id, None) else {
                 continue;
             };
-            let previews: HashMap<_, _> = chat.summary().previews.into_iter().collect();
+            let mut previews: HashMap<_, _> = chat.summary().previews.into_iter().collect();
+            let stuck = chat.stuck.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some((at_ms, words)) = stuck {
+                let request_id = super::chat::stuck_request(at_ms);
+                previews.insert(request_id, crate::signals::preview_text(&words));
+            }
             observed.push(Observed {
                 agent_id: chat.agent_id.clone(),
                 name: None,
