@@ -12,6 +12,7 @@ fn reading() -> PrReading {
         head_sha: SHA.into(),
         mergeable: Mergeable::Clean,
         checks: Vec::new(),
+        checks_complete: true,
         reviews: Vec::new(),
         comments: Vec::new(),
         viewer: "me".into(),
@@ -27,6 +28,11 @@ fn check(name: &str, outcome: CheckOutcome, required: bool) -> Check {
     }
 }
 
+/// Minutes after a fixed moment.
+fn t(minutes: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(1_800_000_000 + minutes * 60, 0).unwrap()
+}
+
 fn author(login: &str, trusted: bool) -> Author {
     Author {
         login: login.into(),
@@ -38,6 +44,7 @@ fn comment(id: &str, who: Author, body: &str) -> Comment {
     Comment {
         id: id.into(),
         author: who,
+        at: t(10),
         body: body.into(),
         url: format!("https://github.com/o/r/pull/702#issuecomment-{id}"),
         path: None,
@@ -49,6 +56,7 @@ fn review(id: &str, who: Author, verdict: ReviewVerdict, body: &str) -> Review {
         id: id.into(),
         author: who,
         verdict,
+        at: t(10),
         body: body.into(),
         url: format!("https://github.com/o/r/pull/702#pullrequestreview-{id}"),
         comments: Vec::new(),
@@ -146,8 +154,8 @@ fn given_required_checks_passing_should_fire_checks_passed_once_while_others_sti
     let mut pending = pass.clone();
     pending.checks[0].outcome = CheckOutcome::Pending;
     assert_eq!(
-        keys_over(&[pending, pass.clone(), pass]),
-        vec![vec![], vec![format!("checks_passed:{SHA}")], vec![]]
+        keys_over(&[pending, pass.clone(), pass.clone(), pass]),
+        vec![vec![], vec![], vec![format!("checks_passed:{SHA}")], vec![]]
     );
 }
 
@@ -161,8 +169,8 @@ fn given_no_required_checks_should_wait_for_all_checks() {
     let mut done = partial.clone();
     done.checks[1].outcome = CheckOutcome::Neutral;
     assert_eq!(
-        keys_over(&[partial, done]),
-        vec![vec![], vec![format!("checks_passed:{SHA}")]]
+        keys_over(&[partial, done.clone(), done]),
+        vec![vec![], vec![], vec![format!("checks_passed:{SHA}")]]
     );
 }
 
@@ -176,9 +184,9 @@ fn given_no_checks_or_a_failure_should_not_report_checks_passed() {
     let mut skipped = reading();
     skipped.checks = vec![check("a", CheckOutcome::Neutral, false)];
     for r in [reading(), failed, skipped] {
-        let (occurrences, _) = evaluate(None, &r);
-        assert!(
-            occurrences.iter().all(|o| o.event != PrEvent::ChecksPassed),
+        assert_eq!(
+            keys_over(&[r.clone(), r.clone(), r.clone()]).concat(),
+            keys_over(std::slice::from_ref(&r)).concat(),
             "{r:?}"
         );
     }
@@ -191,9 +199,11 @@ fn given_a_new_commit_after_passing_should_report_checks_passed_again() {
     let mut pushed = pass.clone();
     pushed.head_sha = SHA2.into();
     assert_eq!(
-        keys_over(&[pass, pushed]),
+        keys_over(&[pass.clone(), pass, pushed.clone(), pushed]),
         vec![
+            vec![],
             vec![format!("checks_passed:{SHA}")],
+            vec![],
             vec![format!("checks_passed:{SHA2}")]
         ]
     );
@@ -388,4 +398,102 @@ fn given_many_inline_comments_should_list_ten_and_count_the_rest() {
     assert!(occurrences[0].facts.ends_with("And 2 more comments."));
     assert_eq!(occurrences[0].facts.matches("Not quoted").count(), 10);
     assert!(occurrences[0].comment);
+}
+
+#[test]
+fn given_a_cancelled_run_should_neither_fire_failed_nor_let_checks_pass() {
+    let mut cancelled = reading();
+    cancelled.checks = vec![
+        check("build", CheckOutcome::Passed, true),
+        check("lint", CheckOutcome::Cancelled, true),
+    ];
+    assert_eq!(
+        keys_over(&[cancelled.clone(), cancelled.clone(), cancelled]).concat(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn given_a_check_registering_late_should_wait_for_a_stable_set_before_passing() {
+    let mut early = reading();
+    early.checks = vec![check("build", CheckOutcome::Passed, false)];
+    let mut late = early.clone();
+    late.checks.push(check("e2e", CheckOutcome::Passed, false));
+    assert_eq!(
+        keys_over(&[early, late.clone(), late]),
+        vec![vec![], vec![], vec![format!("checks_passed:{SHA}")]]
+    );
+}
+
+#[test]
+fn given_an_incomplete_check_list_should_never_report_checks_passed() {
+    let mut partial = reading();
+    partial.checks = vec![check("build", CheckOutcome::Passed, false)];
+    partial.checks_complete = false;
+    let mut complete = partial.clone();
+    complete.checks_complete = true;
+    assert_eq!(
+        keys_over(&[partial.clone(), partial.clone(), complete.clone(), complete]),
+        vec![vec![], vec![], vec![], vec![format!("checks_passed:{SHA}")]]
+    );
+}
+
+#[test]
+fn given_an_older_comment_appearing_later_should_not_be_an_event() {
+    let mut first = reading();
+    first.comments = vec![Comment {
+        at: t(5),
+        ..comment("c5", author("bob", true), "old")
+    }];
+    // c1 left the page read; it returns once a newer one is deleted.
+    let mut after_delete = reading();
+    after_delete.comments = vec![Comment {
+        at: t(1),
+        ..comment("c1", author("bob", true), "older")
+    }];
+    let mut newer = after_delete.clone();
+    newer.comments.push(Comment {
+        at: t(6),
+        ..comment("c6", author("bob", true), "new")
+    });
+    assert_eq!(
+        keys_over(&[first, after_delete, newer]),
+        vec![vec![], vec![], vec!["review:c6".to_string()]]
+    );
+}
+
+#[test]
+fn given_a_reviews_inline_comments_left_on_their_own_should_not_be_events() {
+    let mut r = review("r1", author("alice", true), ReviewVerdict::Commented, "");
+    r.at = t(4);
+    r.comments = vec![Comment {
+        at: t(3),
+        ..comment("i1", author("alice", true), "inline")
+    }];
+    let mut with_review = reading();
+    with_review.reviews = vec![r.clone()];
+    // The review left `last:50`, so its inline comment reads as loose.
+    let mut orphaned = reading();
+    orphaned.comments = r.comments.clone();
+    assert_eq!(
+        keys_over(&[reading(), with_review, orphaned]),
+        vec![vec![], vec!["review:r1".to_string()], vec![]]
+    );
+}
+
+#[test]
+fn given_two_comments_in_the_same_second_should_report_the_late_one_once() {
+    let mut first = reading();
+    first.comments = vec![comment("a", author("bob", true), "x")];
+    let mut second = first.clone();
+    second.comments.push(comment("b", author("bob", true), "y"));
+    assert_eq!(
+        keys_over(&[reading(), first, second.clone(), second]),
+        vec![
+            vec![],
+            vec!["review:a".to_string()],
+            vec!["review:b".to_string()],
+            vec![]
+        ]
+    );
 }

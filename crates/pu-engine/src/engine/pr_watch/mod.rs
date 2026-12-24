@@ -6,6 +6,8 @@ pub(crate) mod gh;
 pub(crate) mod policy;
 pub(crate) mod untrusted;
 
+use chrono::{DateTime, Utc};
+
 /// One reading of a pull request, as `gh` returned it. Every string in it came
 /// from GitHub and is untrusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,7 +18,10 @@ pub(crate) struct PrReading {
     pub state: PrState,
     pub head_sha: String,
     pub mergeable: Mergeable,
+    /// The newest run of each check on the head commit.
     pub checks: Vec<Check>,
+    /// `checks` lists every check: GitHub had no more to give.
+    pub checks_complete: bool,
     pub reviews: Vec<Review>,
     /// Conversation comments and review thread comments that belong to no
     /// review in `reviews`.
@@ -41,6 +46,7 @@ pub(crate) enum Mergeable {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Check {
+    /// `Workflow / job` for an Actions run; the context for a status.
     pub name: String,
     pub outcome: CheckOutcome,
     pub required: bool,
@@ -52,6 +58,8 @@ pub(crate) enum CheckOutcome {
     Pending,
     Passed,
     Failed,
+    /// Neither a failure nor a pass: it never fires, and holds checks passed.
+    Cancelled,
     /// Skipped or neutral: neither blocks nor fails.
     Neutral,
 }
@@ -69,6 +77,8 @@ pub(crate) struct Review {
     pub id: String,
     pub author: Author,
     pub verdict: ReviewVerdict,
+    /// When it was submitted.
+    pub at: DateTime<Utc>,
     pub body: String,
     pub url: String,
     /// Its inline comments.
@@ -86,6 +96,7 @@ pub(crate) enum ReviewVerdict {
 pub(crate) struct Comment {
     pub id: String,
     pub author: Author,
+    pub at: DateTime<Utc>,
     pub body: String,
     pub url: String,
     /// The file an inline comment is on.

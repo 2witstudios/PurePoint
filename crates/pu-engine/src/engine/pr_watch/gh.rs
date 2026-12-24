@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -91,7 +92,7 @@ impl Runner for Programs {
 }
 
 /// A pull request, by repository and number.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct PrRef {
     /// The base repository, `owner/name`.
     pub repo: String,
@@ -105,12 +106,13 @@ nodes{number headRepository{nameWithOwner}}}}}";
 const READ_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){viewer{login}\
 repository(owner:$owner,name:$name){collaborators(first:100){edges{permission node{login}}}\
 pullRequest(number:$number){number url title state mergeable headRefOid \
-commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename \
-...on CheckRun{name status conclusion detailsUrl isRequired(pullRequestNumber:$number)} \
-...on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}} \
-reviews(last:50){nodes{id state body url author{login}}} \
-reviewThreads(last:50){nodes{path comments(last:20){nodes{id body url author{login} pullRequestReview{id}}}}} \
-comments(last:50){nodes{id body url author{login}}}}}}";
+commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename \
+...on CheckRun{name status conclusion detailsUrl startedAt checkSuite{workflowRun{workflow{name}}} \
+isRequired(pullRequestNumber:$number)} \
+...on StatusContext{context state targetUrl createdAt isRequired(pullRequestNumber:$number)}}}}}}} \
+reviews(last:50){nodes{id state body url createdAt submittedAt author{login}}} \
+reviewThreads(last:50){nodes{path comments(last:20){nodes{id body url createdAt author{login} pullRequestReview{id}}}}} \
+comments(last:50){nodes{id body url createdAt author{login}}}}}}";
 
 /// The open pull request whose head is `branch` in the repository it is
 /// pushed to (a fork, or the base itself), or none.
@@ -202,20 +204,17 @@ pub(crate) async fn read(
         Author { login, trusted }
     };
 
-    let checks = pull
+    let rollup = pull
         .commits
         .nodes
         .into_iter()
         .next_back()
-        .and_then(|n| n.commit.status_check_rollup)
-        .map(|rollup| {
-            rollup
-                .contexts
-                .nodes
-                .into_iter()
-                .filter_map(check)
-                .collect()
-        })
+        .and_then(|n| n.commit.status_check_rollup);
+    let checks_complete = rollup
+        .as_ref()
+        .is_none_or(|r| !r.contexts.page_info.has_next_page);
+    let checks = rollup
+        .map(|r| newest_runs(r.contexts.nodes.into_iter().filter_map(check)))
         .unwrap_or_default();
 
     let mut reviews: Vec<Review> = pull
@@ -233,6 +232,7 @@ pub(crate) async fn read(
                 id: r.id,
                 author: author(r.author),
                 verdict,
+                at: r.submitted_at.unwrap_or(r.created_at),
                 body: r.body,
                 url: r.url,
                 comments: Vec::new(),
@@ -247,6 +247,7 @@ pub(crate) async fn read(
             let comment = Comment {
                 id: c.id,
                 author: author(c.author),
+                at: c.created_at,
                 body: c.body,
                 url: c.url,
                 path: thread.path.clone(),
@@ -263,6 +264,7 @@ pub(crate) async fn read(
     comments.extend(pull.comments.nodes.into_iter().map(|c| Comment {
         id: c.id,
         author: author(c.author),
+        at: c.created_at,
         body: c.body,
         url: c.url,
         path: None,
@@ -284,6 +286,7 @@ pub(crate) async fn read(
             _ => Mergeable::Unknown,
         },
         checks,
+        checks_complete,
         reviews,
         comments,
         viewer: data.viewer.login,
@@ -296,42 +299,75 @@ fn same_bot(allowed: &str, login: &str) -> bool {
     bare(allowed) == bare(login)
 }
 
-fn check(node: Context) -> Option<Check> {
+/// One run of a check, and when it started (none while queued: the newest).
+fn check(node: Context) -> Option<(Check, Option<DateTime<Utc>>)> {
     Some(match node {
         Context::CheckRun {
             name,
             status,
             conclusion,
             details_url,
+            started_at,
+            check_suite,
             is_required,
-        } => Check {
-            name,
-            outcome: match (status.as_str(), conclusion.as_deref()) {
-                ("COMPLETED", Some("SUCCESS")) => CheckOutcome::Passed,
-                ("COMPLETED", Some("NEUTRAL" | "SKIPPED" | "STALE")) => CheckOutcome::Neutral,
-                ("COMPLETED", _) => CheckOutcome::Failed,
-                _ => CheckOutcome::Pending,
-            },
-            required: is_required,
-            url: details_url,
-        },
+        } => {
+            let workflow = check_suite
+                .and_then(|s| s.workflow_run)
+                .map(|r| r.workflow.name);
+            let check = Check {
+                name: match workflow {
+                    Some(workflow) => format!("{workflow} / {name}"),
+                    None => name,
+                },
+                outcome: match (status.as_str(), conclusion.as_deref()) {
+                    ("COMPLETED", Some("SUCCESS")) => CheckOutcome::Passed,
+                    ("COMPLETED", Some("NEUTRAL" | "SKIPPED" | "STALE")) => CheckOutcome::Neutral,
+                    ("COMPLETED", Some("CANCELLED")) => CheckOutcome::Cancelled,
+                    ("COMPLETED", _) => CheckOutcome::Failed,
+                    _ => CheckOutcome::Pending,
+                },
+                required: is_required,
+                url: details_url,
+            };
+            (check, started_at)
+        }
         Context::Status {
             context,
             state,
             target_url,
+            created_at,
             is_required,
-        } => Check {
-            name: context,
-            outcome: match state.as_str() {
-                "SUCCESS" => CheckOutcome::Passed,
-                "FAILURE" | "ERROR" => CheckOutcome::Failed,
-                _ => CheckOutcome::Pending,
-            },
-            required: is_required,
-            url: target_url,
-        },
+        } => {
+            let check = Check {
+                name: context,
+                outcome: match state.as_str() {
+                    "SUCCESS" => CheckOutcome::Passed,
+                    "FAILURE" | "ERROR" => CheckOutcome::Failed,
+                    _ => CheckOutcome::Pending,
+                },
+                required: is_required,
+                url: target_url,
+            };
+            (check, Some(created_at))
+        }
         Context::Other => return None,
     })
+}
+
+/// One result per check: of several runs with one name (a rerun, or a second
+/// event on the same commit), the newest. Order of first appearance is kept.
+fn newest_runs(runs: impl Iterator<Item = (Check, Option<DateTime<Utc>>)>) -> Vec<Check> {
+    let mut newest: Vec<(Check, Option<DateTime<Utc>>)> = Vec::new();
+    for (check, started) in runs {
+        // Queued (no start time) is newer than any started run.
+        let key = |t: Option<DateTime<Utc>>| (t.is_none(), t);
+        match newest.iter_mut().find(|(c, _)| c.name == check.name) {
+            Some(slot) if key(started) >= key(slot.1) => *slot = (check, started),
+            Some(_) => {}
+            None => newest.push((check, started)),
+        }
+    }
+    newest.into_iter().map(|(check, _)| check).collect()
 }
 
 /// Where `branch` is pushed: the repository (`owner/name`) and branch name
@@ -531,7 +567,36 @@ struct Commit {
 
 #[derive(Deserialize)]
 struct Rollup {
-    contexts: Nodes<Context>,
+    contexts: Contexts,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Contexts {
+    page_info: PageInfo,
+    nodes: Vec<Context>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckSuite {
+    workflow_run: Option<WorkflowRun>,
+}
+
+#[derive(Deserialize)]
+struct WorkflowRun {
+    workflow: Workflow,
+}
+
+#[derive(Deserialize)]
+struct Workflow {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -543,6 +608,8 @@ enum Context {
         status: String,
         conclusion: Option<String>,
         details_url: Option<String>,
+        started_at: Option<DateTime<Utc>>,
+        check_suite: Option<CheckSuite>,
         is_required: bool,
     },
     #[serde(rename = "StatusContext", rename_all = "camelCase")]
@@ -550,6 +617,7 @@ enum Context {
         context: String,
         state: String,
         target_url: Option<String>,
+        created_at: DateTime<Utc>,
         is_required: bool,
     },
     #[serde(other)]
@@ -557,11 +625,14 @@ enum Context {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ReviewNode {
     id: String,
     state: String,
     body: String,
     url: String,
+    created_at: DateTime<Utc>,
+    submitted_at: Option<DateTime<Utc>>,
     author: Option<Actor>,
 }
 
@@ -577,6 +648,7 @@ struct ThreadComment {
     id: String,
     body: String,
     url: String,
+    created_at: DateTime<Utc>,
     author: Option<Actor>,
     pull_request_review: Option<ReviewRef>,
 }
@@ -587,10 +659,12 @@ struct ReviewRef {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CommentNode {
     id: String,
     body: String,
     url: String,
+    created_at: DateTime<Utc>,
     author: Option<Actor>,
 }
 

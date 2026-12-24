@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::untrusted;
@@ -41,10 +42,15 @@ pub(crate) struct WatchState {
     failed: BTreeSet<String>,
     /// Checks passed was reported on `head_sha`.
     passed: bool,
+    /// Every check on `head_sha`, when the last reading listed them all and
+    /// the gate passed: checks passed needs a second such reading.
+    passing: Option<BTreeSet<String>>,
     /// The last definite reading was conflicting.
     conflicting: bool,
-    /// Review and comment ids in the last reading.
-    seen: BTreeSet<String>,
+    /// The newest review or comment time seen. Nothing at or before it is an
+    /// event, except ids not in `at_watermark` created at that very second.
+    watermark: Option<DateTime<Utc>>,
+    at_watermark: BTreeSet<String>,
     closed: bool,
 }
 
@@ -53,6 +59,13 @@ impl WatchState {
     pub(crate) fn closed(&self) -> bool {
         self.closed
     }
+
+    fn is_new(&self, id: &str, at: DateTime<Utc>) -> bool {
+        match self.watermark {
+            None => true,
+            Some(mark) => at > mark || (at == mark && !self.at_watermark.contains(id)),
+        }
+    }
 }
 
 /// The most inline comments listed under one review.
@@ -60,7 +73,8 @@ const INLINE_LISTED: usize = 10;
 
 /// Evaluate `reading` against `previous`. With no previous state (a new link,
 /// or a chat resuming) the current state is reported once, checks, conflict
-/// and close, but reviews and comments already there are not replayed.
+/// and close, but reviews and comments already there are not replayed; nor is
+/// one created before the watch began that turns up later.
 pub(crate) fn evaluate(
     previous: Option<&WatchState>,
     reading: &PrReading,
@@ -68,6 +82,7 @@ pub(crate) fn evaluate(
     let fresh = WatchState::default();
     let prev = previous.unwrap_or(&fresh);
     let same_head = prev.head_sha == reading.head_sha;
+    let (watermark, at_watermark) = watermark(prev, reading);
     let mut next = WatchState {
         head_sha: reading.head_sha.clone(),
         failed: if same_head {
@@ -76,17 +91,14 @@ pub(crate) fn evaluate(
             BTreeSet::new()
         },
         passed: same_head && prev.passed,
+        passing: None,
         conflicting: match reading.mergeable {
             Mergeable::Conflicting => true,
             Mergeable::Clean => false,
             Mergeable::Unknown => same_head && prev.conflicting,
         },
-        seen: reading
-            .reviews
-            .iter()
-            .map(|r| r.id.clone())
-            .chain(reading.comments.iter().map(|c| c.id.clone()))
-            .collect(),
+        watermark,
+        at_watermark,
         closed: reading.state != PrState::Open,
     };
     let mut out = Vec::new();
@@ -95,12 +107,12 @@ pub(crate) fn evaluate(
     if previous.is_some() {
         let others = |author: &Author| !author.login.eq_ignore_ascii_case(&reading.viewer);
         for review in &reading.reviews {
-            if others(&review.author) && !prev.seen.contains(&review.id) {
+            if others(&review.author) && prev.is_new(&review.id, review.at) {
                 out.push(review_occurrence(&pr, review));
             }
         }
         for comment in &reading.comments {
-            if others(&comment.author) && !prev.seen.contains(&comment.id) {
+            if others(&comment.author) && prev.is_new(&comment.id, comment.at) {
                 out.push(comment_occurrence(&pr, comment));
             }
         }
@@ -141,14 +153,19 @@ pub(crate) fn evaluate(
         }
     }
 
-    if !next.passed && gate_passed(&reading.checks) {
-        next.passed = true;
-        out.push(Occurrence {
-            event: PrEvent::ChecksPassed,
-            key: format!("checks_passed:{}", reading.head_sha),
-            facts: format!("Checks passed on {pr} at {sha}."),
-            comment: false,
-        });
+    if reading.checks_complete && gate_passed(&reading.checks) {
+        let names: BTreeSet<String> = reading.checks.iter().map(|c| c.name.clone()).collect();
+        let settled = same_head && prev.passing.as_ref() == Some(&names);
+        if settled && !next.passed {
+            next.passed = true;
+            out.push(Occurrence {
+                event: PrEvent::ChecksPassed,
+                key: format!("checks_passed:{}", reading.head_sha),
+                facts: format!("Checks passed on {pr} at {sha}."),
+                comment: false,
+            });
+        }
+        next.passing = Some(names);
     }
 
     if next.conflicting && !(same_head && prev.conflicting) {
@@ -163,8 +180,32 @@ pub(crate) fn evaluate(
     (out, next)
 }
 
-/// The required checks have all finished without failing, or every check has
-/// when none is required. No checks at all is not a pass.
+/// The newest time among the previous watermark and every review, comment
+/// and inline comment read, with the ids created at that time.
+fn watermark(prev: &WatchState, reading: &PrReading) -> (Option<DateTime<Utc>>, BTreeSet<String>) {
+    let items = reading
+        .reviews
+        .iter()
+        .flat_map(|r| {
+            std::iter::once((&r.id, r.at)).chain(r.comments.iter().map(|c| (&c.id, c.at)))
+        })
+        .chain(reading.comments.iter().map(|c| (&c.id, c.at)));
+    let mut mark = prev.watermark;
+    let mut ids = prev.at_watermark.clone();
+    for (id, at) in items {
+        if mark.is_none_or(|m| at > m) {
+            mark = Some(at);
+            ids.clear();
+        }
+        if mark == Some(at) {
+            ids.insert(id.clone());
+        }
+    }
+    (mark, ids)
+}
+
+/// The required checks have all finished and passed, or every check has when
+/// none is required. A cancelled run is no pass; no checks at all is not one.
 fn gate_passed(checks: &[Check]) -> bool {
     let required: Vec<&Check> = checks.iter().filter(|c| c.required).collect();
     let gate: Vec<&Check> = if required.is_empty() {

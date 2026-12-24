@@ -155,30 +155,34 @@ fn pull_json() -> Value {
             "pullRequest": {
                 "number": 702, "url": "https://github.com/o/r/pull/702", "title": "Fix tabs",
                 "state": "OPEN", "mergeable": "CONFLICTING", "headRefOid": "abc123",
-                "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
+                "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [
                     {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE",
-                     "detailsUrl": "https://github.com/o/r/runs/1", "isRequired": true},
+                     "detailsUrl": "https://github.com/o/r/runs/1", "startedAt": "2026-12-24T10:00:00Z",
+                     "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}, "isRequired": true},
                     {"__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS", "conclusion": null,
-                     "detailsUrl": null, "isRequired": false},
+                     "detailsUrl": null, "startedAt": "2026-12-24T10:00:00Z", "checkSuite": null, "isRequired": false},
                     {"__typename": "CheckRun", "name": "docs", "status": "COMPLETED", "conclusion": "SKIPPED",
-                     "detailsUrl": null, "isRequired": false},
+                     "detailsUrl": null, "startedAt": null, "checkSuite": {"workflowRun": null}, "isRequired": false},
                     {"__typename": "StatusContext", "context": "ci/legacy", "state": "SUCCESS",
-                     "targetUrl": "https://ci.example/1", "isRequired": false},
+                     "targetUrl": "https://ci.example/1", "createdAt": "2026-12-24T10:00:00Z", "isRequired": false},
                     {"__typename": "SomethingNew"},
                 ]}}}}]},
                 "reviews": {"nodes": [
-                    {"id": "R1", "state": "CHANGES_REQUESTED", "body": "Rename", "url": "https://r/1", "author": {"login": "alice"}},
-                    {"id": "R2", "state": "PENDING", "body": "draft", "url": "https://r/2", "author": {"login": "me"}},
-                    {"id": "R3", "state": "COMMENTED", "body": "", "url": "https://r/3", "author": {"login": "coderabbitai"}},
+                    {"id": "R1", "state": "CHANGES_REQUESTED", "body": "Rename", "url": "https://r/1",
+                     "createdAt": "2026-12-24T09:00:00Z", "submittedAt": "2026-12-24T11:00:00Z", "author": {"login": "alice"}},
+                    {"id": "R2", "state": "PENDING", "body": "draft", "url": "https://r/2",
+                     "createdAt": "2026-12-24T09:00:00Z", "submittedAt": null, "author": {"login": "me"}},
+                    {"id": "R3", "state": "COMMENTED", "body": "", "url": "https://r/3",
+                     "createdAt": "2026-12-24T09:30:00Z", "submittedAt": null, "author": {"login": "coderabbitai"}},
                 ]},
                 "reviewThreads": {"nodes": [
                     {"path": "src/a.rs", "comments": {"nodes": [
-                        {"id": "T1", "body": "typo", "url": "https://t/1", "author": {"login": "alice"}, "pullRequestReview": {"id": "R1"}},
-                        {"id": "T2", "body": "old", "url": "https://t/2", "author": {"login": "reader"}, "pullRequestReview": {"id": "OLD"}},
+                        {"id": "T1", "body": "typo", "url": "https://t/1", "createdAt": "2026-12-24T09:00:00Z", "author": {"login": "alice"}, "pullRequestReview": {"id": "R1"}},
+                        {"id": "T2", "body": "old", "url": "https://t/2", "createdAt": "2026-12-23T09:00:00Z", "author": {"login": "reader"}, "pullRequestReview": {"id": "OLD"}},
                     ]}},
                 ]},
                 "comments": {"nodes": [
-                    {"id": "C1", "body": "hi", "url": "https://c/1", "author": null},
+                    {"id": "C1", "body": "hi", "url": "https://c/1", "createdAt": "2026-12-24T12:00:00Z", "author": null},
                 ]},
             },
         },
@@ -226,7 +230,7 @@ async fn given_a_pull_request_should_read_it_in_one_call() {
         reading.checks,
         vec![
             Check {
-                name: "lint".into(),
+                name: "CI / lint".into(),
                 outcome: CheckOutcome::Failed,
                 required: true,
                 url: Some("https://github.com/o/r/runs/1".into())
@@ -263,6 +267,12 @@ async fn given_a_pull_request_should_read_it_in_one_call() {
             ("R3", ReviewVerdict::Commented, true)
         ]
     );
+    assert!(reading.checks_complete);
+    let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    // Submitted, not started; a review never submitted keeps its start.
+    assert_eq!(reading.reviews[0].at, at("2026-12-24T11:00:00Z"));
+    assert_eq!(reading.reviews[1].at, at("2026-12-24T09:30:00Z"));
+    assert_eq!(reading.comments[1].at, at("2026-12-24T12:00:00Z"));
     assert_eq!(
         reading.reviews[0]
             .comments
@@ -376,4 +386,72 @@ async fn given_a_real_program_should_capture_its_exit_code_output_and_prompt_gua
         ),
         (Some(3), &b"1"[..], &b"oops\n"[..])
     );
+}
+
+fn runs(nodes: Value, has_next_page: bool) -> Value {
+    let mut value = pull_json();
+    value["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        ["contexts"] = json!({"pageInfo": {"hasNextPage": has_next_page}, "nodes": nodes});
+    value
+}
+
+fn run(name: &str, conclusion: Option<&str>, started: Option<&str>) -> Value {
+    json!({"__typename": "CheckRun", "name": name,
+           "status": if conclusion.is_some() { "COMPLETED" } else { "QUEUED" },
+           "conclusion": conclusion, "detailsUrl": null, "startedAt": started,
+           "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}, "isRequired": false})
+}
+
+async fn outcomes(value: Value) -> Vec<(String, CheckOutcome)> {
+    let reading = read(&reader(ok(value)), &cwd(), &pr(), &[]).await.unwrap();
+    reading
+        .checks
+        .into_iter()
+        .map(|c| (c.name, c.outcome))
+        .collect()
+}
+
+#[tokio::test]
+async fn given_several_runs_of_one_check_should_keep_only_the_newest() {
+    let value = runs(
+        json!([
+            run("test", Some("SUCCESS"), Some("2026-12-24T10:05:00Z")),
+            run("test", Some("FAILURE"), Some("2026-12-24T10:00:00Z")),
+            run("lint", Some("FAILURE"), Some("2026-12-24T10:00:00Z")),
+            run("lint", None, None),
+            {"__typename": "StatusContext", "context": "test", "state": "FAILURE",
+             "targetUrl": null, "createdAt": "2026-12-24T09:00:00Z", "isRequired": false},
+        ]),
+        false,
+    );
+    assert_eq!(
+        outcomes(value).await,
+        [
+            ("CI / test".to_string(), CheckOutcome::Passed),
+            ("CI / lint".to_string(), CheckOutcome::Pending),
+            ("test".to_string(), CheckOutcome::Failed),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn given_a_cancelled_run_should_read_it_as_cancelled_not_failed() {
+    let value = runs(
+        json!([run("test", Some("CANCELLED"), Some("2026-12-24T10:00:00Z"))]),
+        false,
+    );
+    assert_eq!(
+        outcomes(value).await,
+        [("CI / test".to_string(), CheckOutcome::Cancelled)]
+    );
+}
+
+#[tokio::test]
+async fn given_more_checks_than_one_page_should_mark_the_list_incomplete() {
+    let value = runs(
+        json!([run("test", Some("SUCCESS"), Some("2026-12-24T10:00:00Z"))]),
+        true,
+    );
+    let reading = read(&reader(ok(value)), &cwd(), &pr(), &[]).await.unwrap();
+    assert!(!reading.checks_complete);
 }
