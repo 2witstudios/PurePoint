@@ -100,8 +100,8 @@ impl CommentStreak {
 
 #[cfg(test)]
 mod tests {
-    use super::super::evaluate::PrEvent;
     use super::*;
+    use pu_core::types::TriggerEvent;
 
     fn failed() -> Result<(), GhError> {
         Err(GhError::Failed("HTTP 502".into()))
@@ -180,7 +180,7 @@ mod tests {
 
     fn wake(comment: bool) -> Vec<Occurrence> {
         vec![Occurrence {
-            event: PrEvent::Review,
+            event: TriggerEvent::Review,
             key: "review:x".into(),
             facts: String::new(),
             comment,

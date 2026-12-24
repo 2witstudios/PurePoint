@@ -137,7 +137,7 @@ fn given_failed_check_facts_should_name_the_check_and_link_it_without_logs() {
     let mut failing = reading();
     failing.checks = vec![check("lint", CheckOutcome::Failed, false)];
     let (occurrences, _) = evaluate(None, &failing);
-    assert_eq!(occurrences[0].event, PrEvent::ChecksFailed);
+    assert_eq!(occurrences[0].event, TriggerEvent::ChecksFailed);
     assert_eq!(
         occurrences[0].facts,
         "Check \"lint\" failed on PR #702 \"Fix tabs\" at aaaaaaa.\nhttps://github.com/o/r/runs/lint"

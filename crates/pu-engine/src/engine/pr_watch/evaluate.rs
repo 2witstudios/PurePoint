@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
+use pu_core::types::{TriggerEvent, TriggerOccurrence};
 use serde::{Deserialize, Serialize};
 
 use super::untrusted;
@@ -12,26 +13,26 @@ use super::{
     Author, Check, CheckOutcome, Comment, Mergeable, PrReading, PrState, Review, ReviewVerdict,
 };
 
-/// The pull request events a reading can produce.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PrEvent {
-    ChecksFailed,
-    ChecksPassed,
-    Review,
-    Conflict,
-    Closed,
-}
-
 /// One event, with the stable key the executor dedupes it by and the facts
 /// added below the trigger's message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Occurrence {
-    pub event: PrEvent,
+    pub event: TriggerEvent,
     pub key: String,
     pub facts: String,
     /// A plain comment (or a review that only comments): wakes made only of
     /// these are counted towards the comment limit.
     pub comment: bool,
+}
+
+impl From<Occurrence> for TriggerOccurrence {
+    fn from(occurrence: Occurrence) -> Self {
+        Self {
+            event: occurrence.event,
+            key: occurrence.key,
+            facts: occurrence.facts,
+        }
+    }
 }
 
 /// What a pull request's watch has already seen, persisted between readings.
@@ -126,7 +127,7 @@ pub(crate) fn evaluate(
                 "closed without merging"
             };
             out.push(Occurrence {
-                event: PrEvent::Closed,
+                event: TriggerEvent::Closed,
                 key: format!("closed:{}", reading.number),
                 facts: format!("{pr} was {what}."),
                 comment: false,
@@ -139,7 +140,7 @@ pub(crate) fn evaluate(
     for check in &reading.checks {
         if check.outcome == CheckOutcome::Failed && next.failed.insert(check.name.clone()) {
             out.push(Occurrence {
-                event: PrEvent::ChecksFailed,
+                event: TriggerEvent::ChecksFailed,
                 key: format!("checks_failed:{}:{}", check.name, reading.head_sha),
                 facts: with_link(
                     format!(
@@ -165,7 +166,7 @@ pub(crate) fn evaluate(
 
     if next.conflicting && !(same_head && prev.conflicting) {
         out.push(Occurrence {
-            event: PrEvent::Conflict,
+            event: TriggerEvent::Conflict,
             key: format!("conflict:{}", reading.head_sha),
             facts: format!("{pr} has a merge conflict with its base branch at {sha}."),
             comment: false,
@@ -188,7 +189,7 @@ pub(crate) fn current(watch: &WatchState, reading: &PrReading) -> Vec<Occurrence
 
 fn checks_passed(reading: &PrReading) -> Occurrence {
     Occurrence {
-        event: PrEvent::ChecksPassed,
+        event: TriggerEvent::ChecksPassed,
         key: format!("checks_passed:{}", reading.head_sha),
         facts: format!(
             "Checks passed on {} at {}.",
@@ -302,7 +303,7 @@ fn review_occurrence(pr: &str, review: &Review) -> Occurrence {
         );
     }
     Occurrence {
-        event: PrEvent::Review,
+        event: TriggerEvent::Review,
         key: format!("review:{}", review.id),
         facts,
         comment: review.verdict == ReviewVerdict::Commented,
@@ -321,7 +322,7 @@ fn comment_occurrence(pr: &str, comment: &Comment) -> Occurrence {
     let mut facts = with_link(line, Some(&comment.url));
     body(&mut facts, &comment.author, &comment.body);
     Occurrence {
-        event: PrEvent::Review,
+        event: TriggerEvent::Review,
         key: format!("review:{}", comment.id),
         facts,
         comment: true,

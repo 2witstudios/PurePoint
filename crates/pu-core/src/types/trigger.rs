@@ -18,6 +18,11 @@ pub enum TriggerEvent {
 }
 
 impl TriggerEvent {
+    /// An event of the chat's pull request.
+    pub fn is_pull_request(self) -> bool {
+        self != Self::TurnFinished
+    }
+
     /// What every app calls a trigger on this event.
     pub fn title(self) -> &'static str {
         match self {
@@ -457,6 +462,21 @@ pub struct PullRequestLink {
     pub url: String,
     pub title: String,
     pub state: PullRequestState,
+}
+
+/// A chat's pull request as the daemon last read it (TRIG-2.1), stored on
+/// the chat. Clients see it only through `agent_triggers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatPullRequest {
+    /// The base repository, `owner/name`.
+    pub repo: String,
+    /// The worktree branch it was found for.
+    pub branch: String,
+    pub link: PullRequestLink,
+    /// The offer to subscribe was answered, or the chat already followed it:
+    /// it is made once per pull request (TRIG-2.7).
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+    pub offer_closed: bool,
 }
 
 #[cfg(test)]

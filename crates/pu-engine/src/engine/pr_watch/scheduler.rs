@@ -34,10 +34,16 @@ pub(crate) trait Host: Send + Sync {
         root: &Path,
         pr: &PrRef,
     ) -> impl Future<Output = Result<PrReading, GhError>> + Send;
+    /// A reading arrived: the chats linked to `pr` show its title and state.
+    fn observed(&self, pr: &PrRef, reading: &PrReading) -> impl Future<Output = ()> + Send;
     /// Hand a chat the occurrences of one reading, delivered as one wake.
-    fn publish(&self, agent_id: &str, occurrences: Vec<Occurrence>);
+    fn publish(
+        &self,
+        agent_id: &str,
+        occurrences: Vec<Occurrence>,
+    ) -> impl Future<Output = ()> + Send;
     /// Pause a chat's pull request triggers.
-    fn pause(&self, agent_id: &str, pause: Pause);
+    fn pause(&self, agent_id: &str, pause: Pause) -> impl Future<Output = ()> + Send;
     fn load(&self, pr: &PrRef) -> Option<StoredWatch>;
     fn save(&self, pr: &PrRef, watch: &StoredWatch);
 }
@@ -126,50 +132,50 @@ impl Scheduler {
                 NextRead::Pause(pause) => {
                     self.due.remove(pr);
                     for chat in chats {
-                        host.pause(&chat.agent_id, pause.clone());
+                        host.pause(&chat.agent_id, pause.clone()).await;
                     }
                 }
             }
             let Ok(reading) = result else { continue };
-            self.deliver(host, pr, chats, &mut stored, &reading);
+            host.observed(pr, &reading).await;
+            deliver(host, pr, chats, &mut stored, &reading).await;
         }
     }
+}
 
-    fn deliver(
-        &self,
-        host: &impl Host,
-        pr: &PrRef,
-        chats: &[Follower],
-        stored: &mut StoredWatch,
-        reading: &PrReading,
-    ) {
-        let (changes, state) = evaluate(stored.state.as_ref(), reading);
-        let mut current = None;
-        for chat in chats {
-            let id = &chat.agent_id;
-            let known = stored.state.is_some() && stored.delivered_to.contains(id);
-            let wake = if known {
-                changes.clone()
-            } else {
-                current
-                    .get_or_insert_with(|| evaluate::current(&state, reading))
-                    .clone()
-            };
-            let limit = stored.streaks.entry(id.clone()).or_default().record(&wake);
-            if !wake.is_empty() {
-                host.publish(id, wake);
-            }
-            if let Some(pause) = limit {
-                host.pause(id, pause);
-            }
+async fn deliver(
+    host: &impl Host,
+    pr: &PrRef,
+    chats: &[Follower],
+    stored: &mut StoredWatch,
+    reading: &PrReading,
+) {
+    let (changes, state) = evaluate(stored.state.as_ref(), reading);
+    let mut current = None;
+    for chat in chats {
+        let id = &chat.agent_id;
+        let known = stored.state.is_some() && stored.delivered_to.contains(id);
+        let wake = if known {
+            changes.clone()
+        } else {
+            current
+                .get_or_insert_with(|| evaluate::current(&state, reading))
+                .clone()
+        };
+        let limit = stored.streaks.entry(id.clone()).or_default().record(&wake);
+        if !wake.is_empty() {
+            host.publish(id, wake).await;
         }
-        stored.state = Some(state);
-        stored.delivered_to = chats.iter().map(|c| c.agent_id.clone()).collect();
-        stored
-            .streaks
-            .retain(|id, _| stored.delivered_to.contains(id));
-        host.save(pr, stored);
+        if let Some(pause) = limit {
+            host.pause(id, pause).await;
+        }
     }
+    stored.state = Some(state);
+    stored.delivered_to = chats.iter().map(|c| c.agent_id.clone()).collect();
+    stored
+        .streaks
+        .retain(|id, _| stored.delivered_to.contains(id));
+    host.save(pr, stored);
 }
 
 #[cfg(test)]

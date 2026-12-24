@@ -48,6 +48,10 @@ pub struct GlobalAgentSettings {
     /// the project's origin. Unset is on; `false` turns it off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_mirror: Option<bool>,
+    /// Review bots whose comments a chat's pull request messages may quote,
+    /// as people with write access are (TRIG-2.3). Logins, `[bot]` optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_bots: Vec<String>,
 }
 
 /// The hub's limits (C37 Rev 2.7, starting values). An unset or zero value
@@ -178,6 +182,7 @@ impl Default for GlobalAgentSettings {
             hub_addresses: Vec::new(),
             mesh_hub_limits: MeshHubLimits::default(),
             hub_mirror: None,
+            review_bots: Vec::new(),
         }
     }
 }

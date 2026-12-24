@@ -13,6 +13,7 @@ struct Fake {
     answers: Mutex<HashMap<u64, Result<PrReading, GhError>>>,
     reads: Mutex<Vec<u64>>,
     roots: Mutex<Vec<PathBuf>>,
+    observed: Mutex<Vec<PrState>>,
     published: Mutex<Vec<(String, Vec<String>)>>,
     paused: Mutex<Vec<(String, Pause)>>,
     stored: Mutex<HashMap<PrRef, StoredWatch>>,
@@ -29,12 +30,17 @@ impl Host for Fake {
         self.answers.lock().unwrap()[&pr.number].clone()
     }
 
-    fn publish(&self, agent_id: &str, occurrences: Vec<Occurrence>) {
+    async fn observed(&self, pr: &PrRef, reading: &PrReading) {
+        assert_eq!(pr.number, reading.number);
+        self.observed.lock().unwrap().push(reading.state);
+    }
+
+    async fn publish(&self, agent_id: &str, occurrences: Vec<Occurrence>) {
         let keys = occurrences.into_iter().map(|o| o.key).collect();
         self.published.lock().unwrap().push((agent_id.into(), keys));
     }
 
-    fn pause(&self, agent_id: &str, pause: Pause) {
+    async fn pause(&self, agent_id: &str, pause: Pause) {
         self.paused.lock().unwrap().push((agent_id.into(), pause));
     }
 
@@ -237,6 +243,11 @@ async fn given_a_merge_should_wake_once_and_stop_reading() {
     assert_eq!(host.published(), [wake("a", &["closed:1"])]);
     scheduler.tick(&host, start + READ_INTERVAL * 2).await;
     assert_eq!(host.reads(), [1, 1]);
+    // Every reading reached the links, the merge included.
+    assert_eq!(
+        *host.observed.lock().unwrap(),
+        [PrState::Open, PrState::Merged]
+    );
 }
 
 #[tokio::test]
