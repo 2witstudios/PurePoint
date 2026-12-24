@@ -362,10 +362,11 @@ struct MeshAdminsTests {
              {"member_id":"m-studio","added_by":"m-loft","rival_name":"old studio"}]}
             """#))
         let refusal = try #require(await app.meshBecomeAdmin(recoveryKey: "PAPER", others: .init()))
+        let leaves = " · this Mac doesn't know it: if you untick it, it leaves the mesh"
         #expect(refusal.admins == [
             .init(id: "m-attic", name: "attic", how: Words.keepFounding),
-            .init(id: "m-loft", name: "loft", how: Words.keepFounding),
-            .init(id: "m-shed", name: "shed", how: "Added by loft"),
+            .init(id: "m-loft", name: "loft", how: Words.keepFounding + leaves),
+            .init(id: "m-shed", name: "shed", how: "Added by loft" + leaves),
             // One this roster has keeps the name the person knows.
             .init(id: "m-studio", name: "studio", how: "Added by loft"),
         ])

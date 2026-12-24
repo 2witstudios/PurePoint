@@ -139,7 +139,7 @@ nonisolated extension MeshRoster {
     struct AdminChoice: Equatable, Sendable, Identifiable {
         let id: String
         let name: String
-        /// Who added it, or that only the key removes it.
+        /// Who added it, or that only the key removes it; and that it leaves the mesh when dropped, if so.
         let how: String
     }
 
@@ -150,14 +150,16 @@ nonisolated extension MeshRoster {
     }
 
     private func adminChoices(_ admins: [MeshAdmin], removing removed: String?) -> [AdminChoice] {
-        func shown(_ member: String) -> String {
-            let rival = members.contains { $0.id == member } ? nil : admins.first { $0.memberId == member }?.rivalName
-            return rival ?? named(member)
+        // The name of an admin that only the other side has and this roster lacks.
+        func rival(_ member: String) -> String? {
+            members.contains { $0.id == member } ? nil : admins.first { $0.memberId == member }?.rivalName
         }
+        func shown(_ member: String) -> String { rival(member) ?? named(member) }
         return admins.filter { $0.memberId != thisMember && $0.memberId != removed }.map { admin in
-            AdminChoice(
-                id: admin.memberId, name: shown(admin.memberId),
-                how: admin.addedBy.map { Words.text(Words.keepAdded, admin: shown($0)) } ?? Words.keepFounding)
+            let how = admin.addedBy.map { Words.text(Words.keepAdded, admin: shown($0)) } ?? Words.keepFounding
+            // It joins this roster only when it is kept.
+            let leaves = rival(admin.memberId) == nil ? "" : " · " + Words.text(Words.keepOther)
+            return AdminChoice(id: admin.memberId, name: shown(admin.memberId), how: how + leaves)
         }
     }
 

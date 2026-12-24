@@ -91,6 +91,7 @@ nonisolated enum MachinesPage {
         static let keepFounding = "Can only be removed with the recovery key"
         static let keepAdded = "Added by <admin>"
         static let keepNew = "wasn't in the list before"
+        static let keepOther = "<here> doesn't know it: if you untick it, it leaves the mesh"
         static let recoveryKeyTitle = "Save your recovery key"
         static let recoveryKeyWhy =
             "You need this key to remove <here> from the mesh if it is lost or stolen, or to manage the mesh when no admin machine is left. PurePoint shows it once and doesn't keep it. Write it down, or put it in a password manager."

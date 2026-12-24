@@ -228,6 +228,7 @@ struct MachinesPageFixtureTests {
             "keepFounding": Words.keepFounding,
             "keepAdded": Words.keepAdded,
             "keepNew": Words.keepNew,
+            "keepOther": Words.keepOther,
             "recoveryKeyTitle": Words.recoveryKeyTitle,
             "recoveryKeyWhy": Words.recoveryKeyWhy,
             "waitingTitle": Words.waitingTitle,
