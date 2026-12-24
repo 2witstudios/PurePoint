@@ -464,6 +464,39 @@ pub struct PullRequestLink {
     pub state: PullRequestState,
 }
 
+/// What "Subscribe to PR events" adds (TRIG-2.7): checks fail, review or
+/// comment and merge conflict, each every time, with these words. Every app
+/// and the CLI add exactly these.
+pub fn pr_event_subscription() -> Vec<TriggerDraft> {
+    [
+        (
+            TriggerEvent::ChecksFailed,
+            "Checks failed on your pull request. Fix them, then push.",
+        ),
+        (
+            TriggerEvent::Review,
+            "Your pull request has a new review or comment. Address it, push, and reply.",
+        ),
+        (
+            TriggerEvent::Conflict,
+            "Your pull request has a merge conflict. Bring in its base branch, resolve it, then push.",
+        ),
+    ]
+    .into_iter()
+    .map(|(event, text)| TriggerSpec {
+        event,
+        action: TriggerAction::Send {
+            message: MessageDraft::Text {
+                text: text.into(),
+                prompt: None,
+            },
+        },
+        repeat: TriggerRepeat::Every,
+        limit: None,
+    })
+    .collect()
+}
+
 /// A chat's pull request as the daemon last read it (TRIG-2.1), stored on
 /// the chat. Clients see it only through `agent_triggers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -483,6 +516,33 @@ pub struct ChatPullRequest {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn given_the_pr_event_subscription_should_be_three_valid_triggers_firing_every_time() {
+        let drafts = pr_event_subscription();
+        let events: Vec<TriggerEvent> = drafts.iter().map(|draft| draft.event).collect();
+        assert_eq!(
+            events,
+            [
+                TriggerEvent::ChecksFailed,
+                TriggerEvent::Review,
+                TriggerEvent::Conflict
+            ]
+        );
+        for draft in drafts {
+            assert_eq!(draft.repeat, TriggerRepeat::Every);
+            let spec = draft
+                .clone()
+                .try_map(|message| match message {
+                    MessageDraft::Text { text, prompt } => {
+                        Ok::<_, ()>(TriggerMessage { text, prompt })
+                    }
+                    MessageDraft::Prompt { .. } => Err(()),
+                })
+                .unwrap();
+            assert!(spec.validate().is_ok(), "{draft:?}");
+        }
+    }
 
     fn spec(value: serde_json::Value) -> TriggerSpec {
         serde_json::from_value(value).unwrap()
