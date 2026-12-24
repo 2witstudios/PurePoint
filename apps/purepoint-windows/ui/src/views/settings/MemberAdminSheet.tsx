@@ -4,7 +4,7 @@
 // asked for once the daemon says so; any other goes without it.
 import type { MeshAdminRequest, MeshFollower } from '../../services/meshStream.ts';
 import { MESH_ADMIN_TEXTS, RECOVERY_KEY_NEEDED, meshAdminText } from '../../model/meshGrants.ts';
-import { adminChoices, recoveryRefusal } from '../../model/meshAdmins.ts';
+import { adminChoices, adminsForKey, recoveryRefusal } from '../../model/meshAdmins.ts';
 import { refusalMessage } from '../../model/meshMachines.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
 import { MeshRenameDialog, RecoveryKeyDialog } from './MeshDialogs.tsx';
@@ -83,7 +83,7 @@ export function MemberAdminSheet({
           title={meshAdminText(MESH_ADMIN_TEXTS.recoveryTitle, name)}
           message={meshAdminText(MESH_ADMIN_TEXTS.recoveryMessage, name)}
           confirm={MESH_ADMIN_TEXTS.recoveryConfirm}
-          admins={adminChoices(mesh.roster?.admins ?? [], mesh.roster, id)}
+          admins={adminChoices(adminsForKey(mesh.roster), mesh.roster, id)}
           onSubmit={async (recoveryKey, others) => {
             const refusal = await mesh.adminRequests([
               { type: 'mesh_revoke', member: id, recovery_key: recoveryKey, ...others },

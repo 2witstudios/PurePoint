@@ -535,12 +535,20 @@ describe('approving a join', () => {
 
   it.each([
     ['OP_CONFLICT', 'Another change to the mesh came first.'],
-    // It names no machines, so the daemon's words say more than the table's.
-    ['MACHINES_UNREACHABLE', 'daemon says why.'],
-    ['MACHINES_NEED_UPDATE', 'daemon says why.'],
-  ])('given it joined but %s stopped the admin step, should say why', async (code, reason) => {
+    // The daemon's sentence names the machines; the table's says "every machine".
+    ['MACHINES_UNREACHABLE', 'daemon says why.', { unreachable: ['m-attic'] }],
+    ['MACHINES_NEED_UPDATE', 'daemon says why.', { needs_update: ['m-attic'] }],
+    [
+      'FOUNDING_ADMIN_NEEDED',
+      "This machine can't make an admin. Only attic can. Open the page of the new admin there.",
+      { admins: [founding('m-attic')] },
+    ],
+  ])('given it joined but %s stopped the admin step, should say why', async (...step) => {
+    const [code, reason, detail] = step;
     const { sheet } = await openSheet(SERVER, {
-      replies: { mesh_approve: { ...DONE, admin_error: { code, message: 'daemon says why' } } },
+      replies: {
+        mesh_approve: { ...DONE, admin_error: { code, message: 'daemon says why', detail } },
+      },
     });
     fireEvent.click(box(sheet));
     await waitFor(() => {
@@ -800,6 +808,80 @@ describe('the recovery key and who stays an admin', () => {
       recovery_key: 'paper',
       keep: [],
       drop: ['m-attic'],
+    });
+  });
+
+  describe('given a conflict the key settles, with admins only the other side has', () => {
+    const rival = (entry: WireAdmin, rival_name: string) => ({ ...entry, rival_name });
+    const conflict = (...admins: WireAdmin[]) => ({
+      policy_conflict: {
+        signer: 'm-far',
+        version: 5,
+        recovery: true,
+        message: 'Two admins changed the mesh.',
+        admins,
+      },
+    });
+    const FAR = rival(founding('m-far'), 'far');
+    const NEAR_FAR = rival(added('m-shed', 'm-far'), 'shed');
+
+    it('should list them by their name there from the start, and name them all', async () => {
+      const mesh = daemon({ admins: [founding('m-attic')], status: conflict(FAR, NEAR_FAR) });
+      fireEvent.click(button(await screen.findByTestId('machines-conflict'), /recovery key/));
+      const dialog = screen.getByRole('dialog');
+      const group = stays(dialog);
+      expect(within(group).getByRole('checkbox', { name: /^far/ })).toBeChecked();
+      fireEvent.click(within(group).getByRole('checkbox', { name: /^shed.*Added by far/ }));
+      enter(dialog);
+      fireEvent.click(button(dialog, 'Settle'));
+      await gone();
+      expect(mesh.sent()).toEqual([
+        {
+          type: 'mesh_recover',
+          recovery_key: 'paper',
+          keep: ['m-attic', 'm-far'],
+          drop: ['m-shed'],
+        },
+      ]);
+    });
+
+    it('should name one this roster has as everywhere else, and one the refusal adds', async () => {
+      const mesh = daemon(
+        { status: conflict(rival(founding('m-studio'), 'old name')) },
+        {
+          mesh_recover: [
+            refused('CONFIRM_ADMINS', { admins: [rival(founding('m-studio'), 'old name'), FAR] }),
+            DONE,
+          ],
+        },
+      );
+      fireEvent.click(button(await screen.findByTestId('machines-conflict'), /recovery key/));
+      const dialog = screen.getByRole('dialog');
+      expect(within(stays(dialog)).getByRole('checkbox', { name: /^studio/ })).toBeChecked();
+      enter(dialog);
+      fireEvent.click(button(dialog, 'Settle'));
+      expect(
+        await within(dialog).findByRole('checkbox', { name: /^far.*wasn't in the list before/ }),
+      ).toBeChecked();
+      fireEvent.click(button(dialog, 'Settle'));
+      await gone();
+      expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-studio', 'm-far'], drop: [] });
+    });
+
+    it('given an admin to remove with the key, should ask about them too', async () => {
+      const mesh = daemon(
+        { admins: [founding('m-studio')], status: conflict(FAR) },
+        { mesh_revoke: [refused('RECOVERY_KEY_NEEDED'), DONE] },
+      );
+      const detail = await openDetail('m-studio');
+      fireEvent.click(button(detail, /^More actions/));
+      fireEvent.click(within(detail).getByRole('menuitem', { name: 'Remove from mesh…' }));
+      fireEvent.click(button(screen.getByRole('alertdialog'), 'Remove'));
+      const dialog = await screen.findByRole('dialog', { name: /recovery key to remove studio/ });
+      enter(dialog);
+      fireEvent.click(button(dialog, 'Remove'));
+      await gone();
+      expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-far'], drop: [] });
     });
   });
 

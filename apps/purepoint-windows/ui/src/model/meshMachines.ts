@@ -41,6 +41,8 @@ export interface MeshRoster {
   readonly hub: MeshHubState | null;
   /** Another admin's policy that conflicts with the one in force here (V9); null when none does. */
   readonly conflict: MeshPolicyConflict | null;
+  /** The admins only the other side of that conflict has; the recovery key asks about them too. */
+  readonly rivalAdmins: readonly MeshAdminEntry[];
   /** The admins in force, in roster order, with everything held beside the policy counted. */
   readonly admins: readonly MeshAdminEntry[];
   /** This computer can make another one an admin. */
@@ -99,6 +101,7 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
             linked: response.hub.linked,
           },
     conflict: response.policy_conflict ?? null,
+    rivalAdmins: adminsFrom(wire.policy_conflict?.admins),
     admins,
     founding: wire.mesh?.founding === true,
     rootKey: wire.mesh?.root_key === true,
