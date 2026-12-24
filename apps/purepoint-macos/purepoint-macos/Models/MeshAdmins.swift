@@ -131,6 +131,9 @@ nonisolated extension MeshRoster {
 
     /// The join went through and the admin step didn't, because of `reason`.
     static func joinedWithoutAdmin(name: String, reason: String) -> String {
+        // The sentence ends by saying so itself.
+        let again = " Try again."
+        let reason = reason.hasSuffix(again) ? String(reason.dropLast(again.count)) : reason
         let ends = reason.last.map { ".!?".contains($0) } ?? false
         return Words.text(Words.adminApproveFailed, name: name, reason: ends ? reason : reason + ".")
     }
@@ -200,7 +203,7 @@ nonisolated extension MeshRoster {
     /// once the key settled it: only the conflict's own message named them.
     func stillHere(after conflict: PolicyConflict?) -> [String] {
         guard let conflict else { return [] }
-        return current.map { Words.text(Words.stillHere, name: $0.name) }
+        return current.map { Words.text(Words.settleStays, name: $0.name) }
             .filter { conflict.message.contains(". " + $0) }
     }
 
@@ -244,14 +247,14 @@ nonisolated enum RecoveryKeyUse: Sendable {
     var title: String {
         switch self {
         case .become: Words.recoverTitle
-        case .more: Words.recoverMoreTitle
+        case .more: Words.recoverTitleAdded
         case .settle: Words.settleTitle
         }
     }
     var text: String {
         switch self {
         case .become: Words.adminText
-        case .more: Words.recoverMoreText
+        case .more: Words.adminTextAdded
         case .settle(let becomesAdmin):
             becomesAdmin ? Words.settleText + " " + Words.settleMakesAdmin : Words.settleText
         }
@@ -259,14 +262,14 @@ nonisolated enum RecoveryKeyUse: Sendable {
     var confirm: String {
         switch self {
         case .become: Words.adminConfirm
-        case .more: Words.recoverMoreConfirm
+        case .more: Words.adminConfirmAdded
         case .settle: Words.settleConfirm
         }
     }
     var done: String {
         switch self {
         case .become: Words.adminDone
-        case .more: Words.recoverMoreDone
+        case .more: Words.adminDoneAdded
         case .settle: Words.settleDone
         }
     }

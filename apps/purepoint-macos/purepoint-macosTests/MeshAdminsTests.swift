@@ -26,10 +26,10 @@ struct MeshAdminsTests {
     private static func status(me: String, founding: Bool = false, rootKey: Bool = true) -> Data {
         Data(#"""
             {"type":"mesh_result","mesh":{"mesh_id":"x","name":"home","member_id":"\#(me)","policy_version":3,
-              "founding":\#(founding),"root_key":\#(rootKey)},
+              "founding":\#(founding),"root_key":\#(rootKey),"added_admins":true},
              "admins":[{"member_id":"m-attic","founding":true},7,
                {"member_id":"m-studio","founding":false,"added_by":"m-attic"}],
-             "policy":{"admins_added":[{"admin":{}}],"members":[
+             "policy":{"members":[
                {"id":"m-attic","kind":"computer","name":"attic","admin":true},
                {"id":"m-studio","kind":"computer","name":"studio"},
                {"id":"m-den","kind":"computer","name":"den","admin":true},
@@ -154,13 +154,11 @@ struct MeshAdminsTests {
         #expect(MeshDeviceJoin.rows([pending], thisMember: "m-attic", names: [:]).first?.needsUpdate == true)
     }
 
-    @Test func givenOnlyStoppedAdminsShouldStillCountThemAsAdded() throws {
-        func added(_ policy: String) throws -> Bool {
-            try #require(MeshRoster.decode(Data(
-                #"{"type":"mesh_result","mesh":{"member_id":"m-a"},"policy":{"members":[]\#(policy)}}"#.utf8))).addedAdmins
+    @Test func givenTheDaemonSaysAdminsWereAddedShouldTakeItsWordNotTheLists() throws {
+        for added in [true, false] {
+            let line = Data(#"{"type":"mesh_result","mesh":{"member_id":"m-a","added_admins":\#(added)},"admins":[]}"#.utf8)
+            #expect(MeshRoster.decode(line)?.addedAdmins == added)
         }
-        #expect(try !added("") && !added(#","admins_added":[],"admins_withdrawn":[]"#))
-        #expect(try added(#","admins_withdrawn":[{"by":"m-a"}]"#) && added(#","admins_added":[{"by":"m-a"}]"#))
     }
 
     @Test func givenAMachineToAddShouldSayWhereToApproveIt() throws {
@@ -391,6 +389,11 @@ struct MeshAdminsTests {
             == .joined(withoutAdmin: MeshRoster.joinedWithoutAdmin(name: row().name, reason: reason)))
     }
 
+    @Test func givenTheAdminStepsReasonSaysToTryAgainShouldSayItOnce() {
+        #expect(MeshRoster.joinedWithoutAdmin(name: "cellar", reason: "den joined the mesh meanwhile. Try again.")
+            == "cellar joined, but isn't an admin yet: den joined the mesh meanwhile. Try again from its page.")
+    }
+
     @Test func givenAConflictWasSettledShouldNameWhoTheOtherSideRemovedAndIsStillHere() async throws {
         let app = try app()
         let page = MachinesPageModel()
@@ -450,7 +453,7 @@ struct MeshAdminsTests {
             row(), preset: .manage, target: "*computers", admin: true, anyway: false, appState: app) == nil)
         #expect(page.selected == "m-new")
         #expect(page.failure
-            == "cellar joined, but isn't an admin yet: The disk is full. You can make it one on its page.")
+            == "cellar joined, but isn't an admin yet: The disk is full. Try again from its page.")
         #expect(app.meshAdminRefreshesForTesting == 1)
     }
 

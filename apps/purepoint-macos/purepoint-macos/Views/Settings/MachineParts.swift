@@ -227,7 +227,7 @@ struct MachineConnectionCard: View {
                         SettingsNotice(title: Words.text(Words.machineNeedsUpdate, name: item.name), tone: .warn)
                             .padding(.horizontal, 14).padding(.bottom, 14)
                     } else {
-                        SettingsCardSection { Text(Words.machineUpdateFirst).foregroundStyle(.secondary) }
+                        SettingsCardSection { Text(Words.machineNeedsUpdateFirst).foregroundStyle(.secondary) }
                     }
                 }
                 route

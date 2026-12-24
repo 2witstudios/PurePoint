@@ -32,6 +32,11 @@ nonisolated enum MachinesPage {
         static let adminText =
             "You need this only when you can't use <admins>. <this> can then do everything an admin can, and make other machines admins. The key was shown once, on the machine where the mesh was made."
         static let adminDone = "<this> is now an admin. Machines that are off find out when they are back on."
+        static let adminConfirmAdded = "Use the Key"
+        static let adminTextAdded =
+            "<this> is already an admin. With the mesh's recovery key it can also make other machines admins, and only the key can remove it. The key was shown once, on the machine where the mesh was made."
+        static let adminDoneAdded =
+            "<this> can now make other machines admins. Machines that are off find out when they are back on."
         static let role = "Role"
         static let roleAdded = "Admin, added by <admin>"
         static let roleFounding = "Admin, can only be removed with the recovery key"
@@ -68,8 +73,7 @@ nonisolated enum MachinesPage {
         static let adminApproveElsewhere = "To make it an admin too, open its page on <admins> once it has joined."
         static let adminApproveUpdate = "To make it an admin, first update PurePoint on it, then use a new code."
         static let adminApproveAnyway = "Approve and Make Admin Anyway"
-        static let adminApproveFailed =
-            "<name> joined, but isn't an admin yet: <reason> You can make it one on its page."
+        static let adminApproveFailed = "<name> joined, but isn't an admin yet: <reason> Try again from its page."
         static let approveWorking = "Approving…"
         static let joinNeedsUpdate = "It runs an older PurePoint. Update PurePoint on it, then use a new code."
         static let adminWaiting =
@@ -77,24 +81,19 @@ nonisolated enum MachinesPage {
         static let adminWaitingShort = "Approve it on <admins>. <this> is still waiting for its key."
         static let machineNeedsUpdate =
             "<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it."
-        static let machineUpdateFirst = "Needs an update before you can add an admin."
+        static let machineNeedsUpdateFirst = "Needs an update before you can add an admin."
         static let settleTitle = "Settle with the recovery key"
         static let settleText =
             "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now."
         static let settleMakesAdmin = "<this> becomes an admin."
         static let settleConfirm = "Settle"
         static let settleDone = "The conflict is settled. Machines that are off find out when they are back on."
-        static let stillHere =
+        static let settleStays =
             "<name> was removed on the other side but stays here. Remove it again if it shouldn't be in the mesh."
         static let recoveryWorking = "Checking…"
         static let recoverOpen = "Use the recovery key…"
         static let recoverTitle = "Make <here> an admin with the recovery key"
-        static let recoverMoreTitle = "Let <here> make other admins"
-        static let recoverMoreText =
-            "<this> is an admin already. With the mesh's recovery key it can also make other machines admins, and then only the key can remove it. You need this only when you can't use <admins>. The key was shown once, on the machine where the mesh was made."
-        static let recoverMoreConfirm = "Use Key"
-        static let recoverMoreDone =
-            "<this> can now make other machines admins. Machines that are off find out when they are back on."
+        static let recoverTitleAdded = "Use the recovery key on <here>"
         static let keepTitle = "Who stays an admin"
         static let keepText = "Untick a machine to stop it being an admin. It stays in the mesh."
         static let keepHere = "You enter the key here"

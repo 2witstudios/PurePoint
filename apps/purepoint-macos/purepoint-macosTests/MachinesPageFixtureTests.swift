@@ -14,11 +14,12 @@ struct MachinesPageFixtureTests {
                 let rttMs: Int?
                 let lastSeen: Int64?
                 let needsUpdate: Bool?
-                let missesChanges: Bool?
             }
             struct Expect: Decodable { let line: String; let tone: String }
             let name: String
             let row: Row
+            /// The daemon's `added_admins`.
+            let addedAdmins: Bool?
             let disconnected: Bool
             let expect: Expect
         }
@@ -91,7 +92,7 @@ struct MachinesPageFixtureTests {
                 id: "m-b", memberId: "m-b", name: "studio", source: .mesh, admin: false, certNotAfter: nil, state: state,
                 route: test.row.route.flatMap(MeshDeviceCatalog.Route.init), rttMs: test.row.rttMs,
                 lastSeen: test.row.lastSeen, needsUpdate: test.row.needsUpdate == true,
-                missesChanges: test.row.missesChanges == true)
+                missesChanges: test.row.needsUpdate == true && test.addedAdmins == true)
             let line = MachinesPage.line(
                 row, disconnected: test.disconnected, now: Date(timeIntervalSince1970: fixture.now))
             #expect(line == test.expect.line.replacingOccurrences(of: "<this>", with: MachinesPage.thisMachine), "\(test.name)")
@@ -178,6 +179,9 @@ struct MachinesPageFixtureTests {
             "adminConfirm": Words.adminConfirm,
             "adminText": Words.adminText,
             "adminDone": Words.adminDone,
+            "adminConfirmAdded": Words.adminConfirmAdded,
+            "adminTextAdded": Words.adminTextAdded,
+            "adminDoneAdded": Words.adminDoneAdded,
             "role": Words.role,
             "roleAdded": Words.roleAdded,
             "roleFounding": Words.roleFounding,
@@ -217,20 +221,17 @@ struct MachinesPageFixtureTests {
             "adminWaiting": Words.adminWaiting,
             "adminWaitingShort": Words.adminWaitingShort,
             "machineNeedsUpdate": Words.machineNeedsUpdate,
-            "machineUpdateFirst": Words.machineUpdateFirst,
+            "machineNeedsUpdateFirst": Words.machineNeedsUpdateFirst,
             "settleTitle": Words.settleTitle,
             "settleText": Words.settleText,
             "settleMakesAdmin": Words.settleMakesAdmin,
             "settleConfirm": Words.settleConfirm,
             "settleDone": Words.settleDone,
-            "stillHere": Words.stillHere,
+            "settleStays": Words.settleStays,
             "recoveryWorking": Words.recoveryWorking,
             "recoverOpen": Words.recoverOpen,
             "recoverTitle": Words.recoverTitle,
-            "recoverMoreTitle": Words.recoverMoreTitle,
-            "recoverMoreText": Words.recoverMoreText,
-            "recoverMoreConfirm": Words.recoverMoreConfirm,
-            "recoverMoreDone": Words.recoverMoreDone,
+            "recoverTitleAdded": Words.recoverTitleAdded,
             "keepTitle": Words.keepTitle,
             "keepText": Words.keepText,
             "keepHere": Words.keepHere,
