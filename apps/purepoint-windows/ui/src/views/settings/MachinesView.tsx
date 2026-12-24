@@ -39,16 +39,15 @@ import {
 } from '../../model/meshDeviceJoin.ts';
 import { presentMeshError } from '../../model/meshErrors.ts';
 import {
-  addAdminRefusal,
   adminChoices,
   adminEntry,
   adminRefusal,
   adminsForKey,
   foundingNames,
-  hasAddedAdmins,
   joinedWithoutAdmin,
   otherAdminNames,
   recoveryRefusal,
+  stillHere,
 } from '../../model/meshAdmins.ts';
 import { localMachineName } from '../../model/meshName.ts';
 import {
@@ -101,8 +100,7 @@ type Sheet =
   | { readonly kind: 'refuse'; readonly row: PendingRow }
   | MemberSheet
   | { readonly kind: 'makeAdmin'; readonly id: string; readonly name: string }
-  /** The recovery key: to make this PC an admin, or (`settle`) on one, to end a conflict. */
-  | { readonly kind: 'becomeAdmin'; readonly settle: boolean }
+  | { readonly kind: 'becomeAdmin'; readonly use: RecoveryUse }
   | { readonly kind: 'customize'; readonly row: MeshDeviceRow }
   | { readonly kind: 'targets'; readonly row: MeshDeviceRow }
   /** A preset chosen over access that was customized, which it would replace. */
@@ -117,6 +115,33 @@ type Sheet =
       /** What to say once it is done. */
       readonly done?: string;
     };
+
+/**
+ * What the recovery key is used for on this PC: to make it an admin, on an admin another one added to
+ * let it make others, or on any admin to settle a conflict.
+ */
+type RecoveryUse = 'become' | 'more' | 'settle';
+
+const RECOVERY_WORDS = {
+  become: {
+    title: PAGE_WORDS.recoverTitle,
+    text: PAGE_WORDS.adminText,
+    confirm: PAGE_WORDS.adminConfirm,
+    done: PAGE_WORDS.adminDone,
+  },
+  more: {
+    title: PAGE_WORDS.recoverMoreTitle,
+    text: PAGE_WORDS.recoverMoreText,
+    confirm: PAGE_WORDS.recoverMoreConfirm,
+    done: PAGE_WORDS.recoverMoreDone,
+  },
+  settle: {
+    title: PAGE_WORDS.settleTitle,
+    text: PAGE_WORDS.settleText,
+    confirm: PAGE_WORDS.settleConfirm,
+    done: PAGE_WORDS.settleDone,
+  },
+} as const satisfies Record<RecoveryUse, object>;
 
 export function MachinesView({
   app,
@@ -238,7 +263,7 @@ export function MachinesView({
         blocked={
           admin && roster?.rootKey === false
             ? pageWords(PAGE_WORDS.adminWaitingShort, { admins: otherAdminNames(roster) })
-            : row.needsUpdate && hasAddedAdmins(roster)
+            : row.needsUpdate && roster?.addedAdmins === true
               ? PAGE_WORDS.joinNeedsUpdate
               : null
         }
@@ -354,7 +379,7 @@ export function MachinesView({
                 { type: 'mesh_add_admin', member: sheet.id, ...(anyway ? { anyway } : {}) },
               ]);
               if (refusal !== null) {
-                return addAdminRefusal(refusal, sheet.id, sheet.name, mesh.roster);
+                return adminRefusal(refusal, sheet.name, mesh.roster, sheet.id);
               }
               close();
               setNotice(pageWords(PAGE_WORDS.adminMakeDone, { name: sheet.name }));
@@ -363,28 +388,28 @@ export function MachinesView({
             onCancel={close}
           />
         );
-      case 'becomeAdmin':
+      case 'becomeAdmin': {
+        const words = RECOVERY_WORDS[sheet.use];
         return (
           <RecoveryKeyDialog
-            title={pageWords(sheet.settle ? PAGE_WORDS.settleTitle : PAGE_WORDS.recoverTitle)}
-            message={pageWords(sheet.settle ? PAGE_WORDS.settleText : PAGE_WORDS.adminText, {
-              admins: foundingNames(roster) || 'an admin machine',
-            })}
-            confirm={sheet.settle ? PAGE_WORDS.settleConfirm : PAGE_WORDS.adminConfirm}
+            title={pageWords(words.title)}
+            message={pageWords(words.text, { admins: foundingNames(roster) || 'an admin machine' })}
+            confirm={words.confirm}
             admins={adminChoices(adminsForKey(roster), roster, null)}
             onSubmit={async (recoveryKey, others) => {
-              const done = pageWords(sheet.settle ? PAGE_WORDS.settleDone : PAGE_WORDS.adminDone);
+              const conflict = mesh.roster?.conflict ?? null;
               const refusal = await mesh.adminRequests([
                 { type: 'mesh_recover', recovery_key: recoveryKey, ...others },
               ]);
               if (refusal !== null) return recoveryRefusal(refusal, thisName, mesh.roster, null);
               close();
-              setNotice(done);
+              setNotice([pageWords(words.done), ...stillHere(conflict, mesh.roster)].join(' '));
               return null;
             }}
             onCancel={close}
           />
         );
+      }
       case 'customize':
       case 'targets': {
         if (roster === null) return null;
@@ -488,7 +513,7 @@ export function MachinesView({
               className="settings-button"
               disabled={busy}
               onClick={() => {
-                open({ kind: 'becomeAdmin', settle: admin });
+                open({ kind: 'becomeAdmin', use: admin ? 'settle' : 'become' });
               }}
             >
               {PAGE_WORDS.recoverOpen}
@@ -561,6 +586,7 @@ export function MachinesView({
   }
 
   const catalog = buildMeshDeviceCatalog({
+    addedAdmins: roster.addedAdmins,
     thisMember: roster.thisMember,
     thisName,
     roster: roster.members.filter((member) => !roster.revoked.has(member.id)),
@@ -748,7 +774,7 @@ export function MachinesView({
         );
       }}
       onRecover={() => {
-        open({ kind: 'becomeAdmin', settle: false });
+        open({ kind: 'becomeAdmin', use: admin ? 'more' : 'become' });
       }}
       onStopAdmin={() => {
         stopAdmin(roster.thisMember, pageWords('<this>'));

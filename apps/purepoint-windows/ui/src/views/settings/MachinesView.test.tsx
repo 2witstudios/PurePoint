@@ -937,10 +937,10 @@ describe('this PC', () => {
     });
   });
 
-  it('should say where the recovery key was shown, not who has it', async () => {
+  it('should say what the recovery key is for, not who has it', async () => {
     renderPage({ mesh: meshFollower(rosterReply({ admin: false })).follower });
     const detail = await screen.findByTestId('machines-this-pc');
-    expect(detail).toHaveTextContent('Shown once, on the machine where the mesh was made');
+    expect(detail).toHaveTextContent('Only needed if an admin machine is lost or stolen.');
     expect(detail).not.toHaveTextContent('you saved');
   });
 

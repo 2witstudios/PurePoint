@@ -36,7 +36,7 @@ export function machineStatus(row: MeshComputerRow, disconnected: boolean): Mach
     case 'self':
       return { label: 'This PC', tone: 'ok' };
     case 'ok':
-      return row.needsUpdate === true
+      return row.missesChanges === true
         ? { label: 'Needs an update', tone: 'warn' }
         : { label: 'Connected', tone: 'ok' };
     case 'unreachable':
@@ -352,7 +352,7 @@ export const PAGE_WORDS = {
   adminDone: '<this> is now an admin. Machines that are off find out when they are back on.',
   role: 'Role',
   roleAdded: 'Admin, added by <admin>',
-  roleFounding: "Admin, can only be removed with the recovery key, even if it's lost or stolen",
+  roleFounding: 'Admin, can only be removed with the recovery key',
   roleNone: 'Not an admin',
   adminBadge: 'Admin',
   adminListAdded: '<name> (added by <admin>)',
@@ -365,7 +365,6 @@ export const PAGE_WORDS = {
   adminChecking: 'Checking your other machines…',
   adminNeedsUpdate: 'Update PurePoint on <names> first.',
   adminNotThere: "<names> can't be reached. It has to be on and connected to become an admin.",
-  adminOvertaken: 'Another change to the mesh came first.',
   adminUnreachable:
     "<names> can't be reached. If PurePoint there is out of date, it will miss later changes, including removals, until you update it.",
   adminCheckAgain: 'Check Again',
@@ -388,7 +387,8 @@ export const PAGE_WORDS = {
   adminApproveElsewhere: 'To make it an admin too, open its page on <admins> once it has joined.',
   adminApproveUpdate: 'To make it an admin, first update PurePoint on it, then use a new code.',
   adminApproveAnyway: 'Approve and Make Admin Anyway',
-  adminApproveFailed: "<name> joined, but isn't an admin yet: <reason> Try again from its page.",
+  adminApproveFailed:
+    "<name> joined, but isn't an admin yet: <reason> You can make it one on its page.",
   approveWorking: 'Approving…',
   joinNeedsUpdate: 'It runs an older PurePoint. Update PurePoint on it, then use a new code.',
   adminWaiting:
@@ -396,15 +396,23 @@ export const PAGE_WORDS = {
   adminWaitingShort: 'Approve it on <admins>. <this> is still waiting for its key.',
   machineNeedsUpdate:
     '<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it.',
+  machineUpdateFirst: 'Needs an update before you can add an admin.',
   settleTitle: 'Settle with the recovery key',
   settleText:
     "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now.",
   settleConfirm: 'Settle',
-  settleDone:
-    'The mesh keeps what <here> has. Machines that are off find out when they are back on.',
+  settleDone: 'The conflict is settled. Machines that are off find out when they are back on.',
+  stillHere:
+    "<name> was removed on the other side but stays here. Remove it again if it shouldn't be in the mesh.",
   recoveryWorking: 'Checking…',
   recoverOpen: 'Use the recovery key…',
   recoverTitle: 'Make <here> an admin with the recovery key',
+  recoverMoreTitle: 'Let <here> make other admins',
+  recoverMoreText:
+    "<this> is an admin already. With the mesh's recovery key it can also make other machines admins, and then only the key can remove it. You need this only when you can't use <admins>. The key was shown once, on the machine where the mesh was made.",
+  recoverMoreConfirm: 'Use Key',
+  recoverMoreDone:
+    '<this> can now make other machines admins. Machines that are off find out when they are back on.',
   keepTitle: 'Who stays an admin',
   keepText: 'Untick a machine to stop it being an admin. It stays in the mesh.',
   keepHere: 'You enter the key here',
@@ -501,12 +509,14 @@ export const PAGE_WORDS = {
   adminsText: 'Admins approve what joins, and change or remove it.',
   adminsHere:
     '<this> already has full access. An admin can also add and remove devices, and change access.',
-  recoveryKeyText: 'Shown once, on the machine where the mesh was made.',
-  recoveryKeyNote: 'Only needed if <admins> is lost or stolen.',
+  recoveryKeyText: 'Only needed if <admins> is lost or stolen.',
+  recoveryKeyNote:
+    'If you lose the key and every machine that can make admins, nobody can make a new one.',
   leaveNote: '<this> and the others stop reaching each other.',
   daemonWaiting: "Waiting for PurePoint's daemon on <here>…",
   policyNewer: "Version <version> · newer than <here>'s",
   daemonSilent: "This machine's PurePoint daemon didn't answer.",
+  maybeDone: 'It may have gone through all the same. Check before you try again.',
   helpView: 'See agents, terminals, chats and files.',
   helpControl: 'Also type, send prompts, and start and stop agents.',
   helpManage:

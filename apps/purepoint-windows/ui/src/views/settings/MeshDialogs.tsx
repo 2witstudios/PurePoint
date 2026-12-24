@@ -1,7 +1,7 @@
 // Settings › Machines & devices' dialogs for a member: Rename… (MESH-NAME), the recovery key (removing
 // an admin, MESH-ISSUE.23, or becoming one), and a phone's or tablet's access: Customize… for the
 // exact operations and Change… for the machines it may use. A machine has neither (V5.1).
-import { useId, useState } from 'react';
+import { type Ref, useEffect, useId, useRef, useState } from 'react';
 import { MESH_ADMIN_TEXTS, meshAdminText } from '../../model/meshGrants.ts';
 import { meshNameProblem } from '../../model/meshName.ts';
 import {
@@ -19,7 +19,7 @@ import {
   customizeGroups,
   pageWords,
 } from '../../model/machinesPage.ts';
-import { Dialog, DialogButtons } from './settingsParts.tsx';
+import { Dialog, DialogButtons, useSettled } from './settingsParts.tsx';
 
 /** A machine a device may be let use. */
 export interface MachineTarget {
@@ -133,12 +133,21 @@ export function RecoveryKeyDialog({
     () => new Set(droppedUnasked(listed)),
   );
   const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
+  // Each list the daemon asked about again: the person reads it, then presses anew.
+  const [asked, setAsked] = useState(0);
+  const settled = useSettled(asked === 0 ? '' : String(asked));
+  const list = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    if (asked > 0) list.current?.focus();
+  }, [asked]);
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const trimmed = key.trim();
   // The key can't remove the machine it is typed on, so this one has to be kept to go on.
   const ready =
-    trimmed !== '' && !admins.some(({ id, thisMachine }) => thisMachine && dropped.has(id));
+    settled &&
+    trimmed !== '' &&
+    !admins.some(({ id, thisMachine }) => thisMachine && dropped.has(id));
   const submit = () => {
     if (sending || !ready) return;
     setSending(true);
@@ -152,6 +161,7 @@ export function RecoveryKeyDialog({
       setAdded(new Set(now.map(({ id }) => id).filter((id) => !before.has(id))));
       setDropped(new Set([...dropped, ...droppedUnasked(now, admins)]));
       setAdmins(now);
+      setAsked(asked + 1);
     });
   };
   return (
@@ -177,11 +187,12 @@ export function RecoveryKeyDialog({
           setRefusal(null);
         }}
         onKeyDown={(event) => {
-          if (event.key === 'Enter') submit();
+          if (event.key === 'Enter' && !event.repeat) submit();
         }}
       />
       {admins.length > 0 && (
         <StayingAdmins
+          list={list}
           admins={admins}
           dropped={dropped}
           added={added}
@@ -210,12 +221,15 @@ export function RecoveryKeyDialog({
  * asked about when the other side of a conflict removed it.
  */
 function StayingAdmins({
+  list,
   admins,
   dropped,
   added,
   busy,
   onChange,
 }: {
+  /** Takes the focus when the list changed. */
+  list: Ref<HTMLFieldSetElement>;
   admins: readonly AdminChoice[];
   dropped: ReadonlySet<string>;
   /** Not in the list the person saw before. */
@@ -225,7 +239,12 @@ function StayingAdmins({
 }) {
   const help = useId();
   return (
-    <fieldset className="machines-choices machines-staying" aria-describedby={help}>
+    <fieldset
+      ref={list}
+      tabIndex={-1}
+      className="machines-choices machines-staying"
+      aria-describedby={help}
+    >
       <legend>{PAGE_WORDS.keepTitle}</legend>
       <p id={help} className="settings-caption">
         {PAGE_WORDS.keepText}

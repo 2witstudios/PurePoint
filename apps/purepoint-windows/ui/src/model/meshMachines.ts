@@ -44,6 +44,11 @@ export interface MeshRoster {
   readonly rivalAdmins: readonly MeshAdminEntry[];
   /** The admins in force, in roster order, with everything held beside the policy counted. */
   readonly admins: readonly MeshAdminEntry[];
+  /**
+   * Admins were added since the recovery key was last used, those stopped since included: a machine
+   * too old to read that misses every change (the daemon's `names_added_admins`).
+   */
+  readonly addedAdmins: boolean;
   /** This computer can make another one an admin. */
   readonly founding: boolean;
   /** This computer can approve joins; an added admin can't until another gives it the key. */
@@ -101,6 +106,7 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
     conflict: response.policy_conflict ?? null,
     rivalAdmins: adminsFrom(response.policy_conflict?.admins),
     admins,
+    addedAdmins: (policy?.admins_added ?? []).length + (policy?.admins_withdrawn ?? []).length > 0,
     founding: response.mesh.founding,
     rootKey: response.mesh.root_key,
   };

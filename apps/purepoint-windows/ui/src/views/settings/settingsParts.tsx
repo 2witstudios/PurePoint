@@ -182,6 +182,30 @@ export function Dialog({
   );
 }
 
+/** How long a button stays off once what it does changed: longer than a double click. */
+const SETTLE_MS = 700;
+
+/**
+ * False for a moment after `meaning` changes, so that a press meant for what a button did before
+ * can't confirm what it does now. An empty one needs no such care.
+ */
+export function useSettled(meaning: string): boolean {
+  const [settled, setSettled] = useState(meaning);
+  useEffect(() => {
+    if (settled === meaning) return;
+    const timer = setTimeout(
+      () => {
+        setSettled(meaning);
+      },
+      meaning === '' ? 0 : SETTLE_MS,
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [meaning, settled]);
+  return meaning === '' || settled === meaning;
+}
+
 /** A dialog's Cancel and its default button. */
 export function DialogButtons({
   confirm,
@@ -212,6 +236,10 @@ export function DialogButtons({
         data-default="true"
         disabled={disabled && !busy}
         aria-disabled={busy || undefined}
+        onKeyDown={(event) => {
+          // A held Enter presses it once.
+          if (event.key === 'Enter' && event.repeat) event.preventDefault();
+        }}
         onClick={() => {
           if (!busy) onConfirm();
         }}

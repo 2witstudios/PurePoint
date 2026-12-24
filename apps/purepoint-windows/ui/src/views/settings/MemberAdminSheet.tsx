@@ -4,7 +4,7 @@
 // asked for once the daemon says so; any other goes without it.
 import type { MeshAdminRequest, MeshFollower } from '../../services/meshStream.ts';
 import { MESH_ADMIN_TEXTS, RECOVERY_KEY_NEEDED, meshAdminText } from '../../model/meshGrants.ts';
-import { adminChoices, adminsForKey, recoveryRefusal } from '../../model/meshAdmins.ts';
+import { adminChoices, adminsForKey, recoveryRefusal, stillHere } from '../../model/meshAdmins.ts';
 import { refusalMessage } from '../../model/meshMachines.ts';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
 import { MeshRenameDialog, RecoveryKeyDialog } from './MeshDialogs.tsx';
@@ -29,7 +29,10 @@ export function MemberAdminSheet({
   mesh: MeshFollower;
   /** Show another step, or close (null). */
   onShow: (sheet: MemberSheet | null) => void;
-  /** The daemon refused to remove it. A refused rename or recovery key shows in its own dialog. */
+  /**
+   * The daemon refused to remove it (a refused rename or recovery key shows in its own dialog), or
+   * what is left to do after the key.
+   */
   onFailure: (message: string) => void;
   /** A removal was sent, then answered. */
   onBusy?: (busy: boolean) => void;
@@ -85,11 +88,15 @@ export function MemberAdminSheet({
           confirm={MESH_ADMIN_TEXTS.recoveryConfirm}
           admins={adminChoices(adminsForKey(mesh.roster), mesh.roster, id)}
           onSubmit={async (recoveryKey, others) => {
+            const conflict = mesh.roster?.conflict ?? null;
             const refusal = await mesh.adminRequests([
               { type: 'mesh_revoke', member: id, recovery_key: recoveryKey, ...others },
             ]);
             if (refusal !== null) return recoveryRefusal(refusal, name, mesh.roster, id);
             close();
+            // The key settled a conflict too: say whom to remove again.
+            const left = stillHere(conflict, mesh.roster);
+            if (left.length > 0) onFailure(left.join(' '));
             return null;
           }}
           onCancel={close}

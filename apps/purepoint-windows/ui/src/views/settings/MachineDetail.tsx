@@ -377,8 +377,14 @@ export function MachineDetail({
             </div>
           )}
           {row.needsUpdate === true && (
-            <div className="machines-help" data-tone="warn" data-testid="machines-needs-update">
-              {pageWords(PAGE_WORDS.machineNeedsUpdate, { name: row.name })}
+            <div
+              className="machines-help"
+              data-tone={row.missesChanges === true ? 'warn' : undefined}
+              data-testid="machines-needs-update"
+            >
+              {row.missesChanges === true
+                ? pageWords(PAGE_WORDS.machineNeedsUpdate, { name: row.name })
+                : PAGE_WORDS.machineUpdateFirst}
             </div>
           )}
           {!disconnected && row.state === 'ok' && (
@@ -718,9 +724,7 @@ export function ThisPcDetail({
           />
           <Fact
             label="Recovery key"
-            note={
-              makers === '' ? undefined : pageWords(PAGE_WORDS.recoveryKeyNote, { admins: makers })
-            }
+            note={PAGE_WORDS.recoveryKeyNote}
             action={
               roster.founding ? undefined : (
                 <button type="button" className="settings-button" onClick={onRecover}>
@@ -729,7 +733,7 @@ export function ThisPcDetail({
               )
             }
           >
-            {PAGE_WORDS.recoveryKeyText}
+            {pageWords(PAGE_WORDS.recoveryKeyText, { admins: makers || 'an admin machine' })}
           </Fact>
           <Fact
             label="Leave mesh"

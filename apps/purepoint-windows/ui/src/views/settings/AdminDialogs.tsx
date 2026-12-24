@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { PAGE_WORDS, pageWords } from '../../model/machinesPage.ts';
 import { nameList } from '../../model/meshAdminList.ts';
 import type { AdminRefusal, MachinesInTheWay } from '../../model/meshAdmins.ts';
-import { Dialog, DialogButtons } from './settingsParts.tsx';
+import { Dialog, DialogButtons, useSettled } from './settingsParts.tsx';
 
 export interface AdminCheck {
   /** Null while the other machines are asked (up to 10 seconds). */
@@ -53,6 +53,11 @@ export function useAdminCheck(ask: (() => Promise<MachinesInTheWay>) | null): Ad
       setFound(machines);
     },
   };
+}
+
+/** The machines that `anyway` passes over, which the person has to have read. */
+export function passedOver({ anyway, found }: AdminCheck): string {
+  return anyway ? (found?.unreachable ?? []).join('\n') : '';
 }
 
 /** What the check found, with Check Again; nothing once every machine answered well. */
@@ -116,14 +121,20 @@ export function MakeAdminDialog({
   const check = useAdminCheck(ask);
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const settled = useSettled(passedOver(check));
   const make = () => {
     setSending(true);
     setRefusal(null);
     void onMake(check.anyway).then((refused) => {
       setSending(false);
       if (refused === null) return;
-      if (refused.machines === undefined) setRefusal(refused.line);
-      else check.show(refused.machines);
+      if (refused.machines !== undefined) {
+        check.show(refused.machines);
+        return;
+      }
+      setRefusal(refused.line);
+      // The mesh may have changed, so what the person agreed to pass over may have too.
+      check.again();
     });
   };
   return (
@@ -149,7 +160,7 @@ export function MakeAdminDialog({
               : PAGE_WORDS.adminConfirm
         }
         busy={sending}
-        disabled={check.found === null || check.blocked}
+        disabled={check.found === null || check.blocked || !settled}
         onConfirm={make}
         onCancel={sending ? null : onCancel}
       />

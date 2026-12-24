@@ -88,6 +88,8 @@ export interface MeshDeviceInputs {
   readonly roster: readonly MeshRosterMember[];
   /** Entries by member ID, from `applyMeshStream`. */
   readonly entries: ReadonlyMap<string, MeshMemberEntry>;
+  /** The mesh has or had added admins (`MeshRoster.addedAdmins`). */
+  readonly addedAdmins?: boolean;
 }
 
 export interface MeshComputerRow {
@@ -113,8 +115,10 @@ export interface MeshComputerRow {
   readonly tried: readonly MeshTriedRoute[];
   readonly error: { readonly code: string; readonly message: string } | null;
   readonly offline: boolean;
-  /** It last spoke with a version that can't read added admins, so it misses the mesh's changes. */
+  /** It last spoke with a version that can't read added admins: none can be added yet. */
   readonly needsUpdate?: true;
+  /** And the mesh has or had some, so it misses every change to it. */
+  readonly missesChanges?: true;
 }
 
 export interface MeshDeviceRow {
@@ -172,7 +176,7 @@ const UNPROBED = {
 
 /** Settings › Machines & devices' mesh rows (C44, ruling 8). */
 export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCatalog {
-  const { thisMember, roster, entries } = inputs;
+  const { thisMember, roster, entries, addedAdmins = false } = inputs;
   const me = thisMember === null ? undefined : roster.find((member) => member.id === thisMember);
   const thisName = me?.name ?? inputs.thisName;
   const computers: MeshComputerRow[] = [
@@ -221,7 +225,9 @@ export function buildMeshDeviceCatalog(inputs: MeshDeviceInputs): MeshDeviceCata
       })),
       error: known?.error ?? null,
       offline: isOffline(state),
-      ...(entry?.needs_update === true ? { needsUpdate: true as const } : {}),
+      ...(entry?.needs_update === true
+        ? { needsUpdate: true as const, ...(addedAdmins ? { missesChanges: true as const } : {}) }
+        : {}),
     });
   }
   // Phones and tablets are roster devices only (C47: no LANP phones).

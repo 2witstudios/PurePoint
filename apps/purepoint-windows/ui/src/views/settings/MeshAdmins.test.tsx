@@ -68,6 +68,14 @@ const button = (within_: HTMLElement, name: string | RegExp) =>
 const noButton = (within_: HTMLElement, name: string | RegExp) => {
   expect(within(within_).queryByRole('button', { name })).toBeNull();
 };
+/** Its button is on: the check is done, and what the button does has not just changed. */
+const pressable = (within_: HTMLElement, name: string | RegExp) =>
+  waitFor(
+    () => {
+      expect(button(within_, name)).toBeEnabled();
+    },
+    { timeout: 2_000 },
+  );
 const gone = () =>
   waitFor(() => {
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -135,7 +143,8 @@ describe('making a machine an admin from its page', () => {
       mesh_admin_check: { ...NONE, unreachable: ['m-attic'] },
       mesh_add_admin: DONE,
     });
-    fireEvent.click(await within(dialog).findByRole('button', { name: 'Make Admin Anyway' }));
+    await pressable(dialog, 'Make Admin Anyway');
+    fireEvent.click(button(dialog, 'Make Admin Anyway'));
     expect(within(dialog).getByRole('alert')).toHaveTextContent(
       "attic can't be reached. If PurePoint there is out of date, it will miss later changes, including removals, until you update it.",
     );
@@ -164,6 +173,7 @@ describe('making a machine an admin from its page', () => {
         expect(button(dialog, 'Make Admin')).toBeDisabled();
         return;
       }
+      await pressable(dialog, 'Make Admin Anyway');
       fireEvent.click(button(dialog, 'Make Admin Anyway'));
       await gone();
       expect(mesh.sent().at(-1)).toEqual({
@@ -197,7 +207,8 @@ describe('making a machine an admin from its page', () => {
       mesh_admin_check: { ...NONE, unreachable: ['m-attic'] },
       mesh_add_admin: refused('MACHINES_UNREACHABLE', { unreachable: ['m-studio'] }),
     });
-    fireEvent.click(await within(dialog).findByRole('button', { name: 'Make Admin Anyway' }));
+    await pressable(dialog, 'Make Admin Anyway');
+    fireEvent.click(button(dialog, 'Make Admin Anyway'));
     await waitFor(() => {
       expect(within(dialog).getByRole('alert')).toHaveTextContent(
         "studio can't be reached. It has to be on and connected to become an admin.",
@@ -224,18 +235,50 @@ describe('making a machine an admin from its page', () => {
     expect(mesh.sent()).toHaveLength(2);
   });
 
-  it('given another change came first, should say so and let the person try again', async () => {
-    const { mesh, dialog } = await openDialog({ mesh_add_admin: [refused('OP_CONFLICT'), DONE] });
-    await waitFor(() => {
-      expect(button(dialog, 'Make Admin')).toBeEnabled();
+  it('given another change came first, should say which, ask again, and pass over nobody unnamed', async () => {
+    const joined = {
+      ...refused('OP_CONFLICT'),
+      message: 'den joined the mesh meanwhile. Try again.',
+    };
+    const { mesh, dialog } = await openDialog({
+      mesh_admin_check: [
+        { ...NONE, unreachable: ['m-attic'] },
+        { ...NONE, unreachable: ['m-attic', 'm-den'] },
+      ],
+      mesh_add_admin: [joined, DONE],
     });
-    fireEvent.click(button(dialog, 'Make Admin'));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-      /^Another change to the mesh came first\.$/,
-    );
-    fireEvent.click(button(dialog, 'Make Admin'));
+    await pressable(dialog, 'Make Admin Anyway');
+    fireEvent.click(button(dialog, 'Make Admin Anyway'));
+    expect(await within(dialog).findByText(joined.message)).toBeVisible();
+    // Off until the person can have read who can't be reached now.
+    expect(await within(dialog).findByText(/^attic and m-den can't be reached\./)).toBeVisible();
+    expect(button(dialog, 'Make Admin Anyway')).toBeDisabled();
+    expect(dialog).toHaveFocus();
+    expect(mesh.checks()).toBe(2);
+    await pressable(dialog, 'Make Admin Anyway');
+    fireEvent.click(button(dialog, 'Make Admin Anyway'));
     await gone();
     expect(mesh.sent()).toHaveLength(2);
+  });
+
+  it('given Make Admin turns into Make Admin Anyway, should not take a second press for it', async () => {
+    const { mesh, dialog } = await openDialog({
+      mesh_add_admin: refused('MACHINES_UNREACHABLE', { unreachable: ['m-attic'] }),
+    });
+    await pressable(dialog, 'Make Admin');
+    const make = button(dialog, 'Make Admin');
+    // A held Enter presses it once.
+    expect(fireEvent.keyDown(make, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(make, { key: 'Enter', repeat: true })).toBe(false);
+    fireEvent.click(make);
+    const anyway = await within(dialog).findByRole('button', { name: 'Make Admin Anyway' });
+    fireEvent.click(anyway);
+    expect(mesh.sent()).toHaveLength(1);
+    await pressable(dialog, 'Make Admin Anyway');
+    fireEvent.click(anyway);
+    await waitFor(() => {
+      expect(mesh.sent()).toHaveLength(2);
+    });
   });
 
   it.each([
@@ -340,9 +383,7 @@ describe('who may make or stop one', () => {
     );
     noButton(den, 'Make Admin…');
     const attic = await openDetail('m-attic');
-    expect(attic).toHaveTextContent(
-      "Admin, can only be removed with the recovery key, even if it's lost or stolen",
-    );
+    expect(attic).toHaveTextContent('Admin, can only be removed with the recovery key');
     noButton(attic, /Admin…$/);
     const studio = await openDetail('m-studio');
     expect(studio).toHaveTextContent('Admin, added by attic');
@@ -518,6 +559,7 @@ describe('approving a join', () => {
     expect(within(sheet).queryByRole('alert')).toBeNull();
     fireEvent.click(box(sheet));
     expect(await within(sheet).findByRole('alert')).toHaveTextContent("attic can't be reached.");
+    await pressable(sheet, 'Approve and Make Admin Anyway');
     fireEvent.click(button(sheet, 'Approve and Make Admin Anyway'));
     await gone();
     expect(mesh.sent()).toEqual([
@@ -536,15 +578,14 @@ describe('approving a join', () => {
       expect(button(sheet, 'Approve')).toBeEnabled();
     });
     fireEvent.click(button(sheet, 'Approve'));
-    fireEvent.click(
-      await within(sheet).findByRole('button', { name: 'Approve and Make Admin Anyway' }),
-    );
+    await pressable(sheet, 'Approve and Make Admin Anyway');
+    fireEvent.click(button(sheet, 'Approve and Make Admin Anyway'));
     await gone();
     expect(mesh.sent()).toHaveLength(2);
   });
 
   it.each([
-    ['OP_CONFLICT', 'Another change to the mesh came first.'],
+    ['OP_CONFLICT', 'daemon says why.'],
     // The daemon's sentence names the machines; the table's says "every machine".
     ['MACHINES_UNREACHABLE', 'daemon says why.', { unreachable: ['m-attic'] }],
     ['MACHINES_NEED_UPDATE', 'daemon says why.', { needs_update: ['m-attic'] }],
@@ -567,7 +608,7 @@ describe('approving a join', () => {
     fireEvent.click(button(sheet, 'Approve'));
     await gone();
     expect(screen.getByTestId('machines-error')).toHaveTextContent(
-      `server joined, but isn't an admin yet: ${reason} Try again from its page.`,
+      `server joined, but isn't an admin yet: ${reason} You can make it one on its page.`,
     );
   });
 
@@ -582,6 +623,54 @@ describe('approving a join', () => {
     fireEvent.click(button(sheet, 'Approve'));
     expect(await within(sheet).findByText(/^attic has newer changes to the mesh\./)).toBeVisible();
     expect(button(sheet, 'Approve')).toBeEnabled();
+  });
+
+  it('given this PC can no longer make admins while the box is ticked, should not ask for one', async () => {
+    const { mesh, sheet } = await openSheet(SERVER, { replies: { mesh_approve: DONE } });
+    fireEvent.click(box(sheet));
+    mesh.status.mockResolvedValue(
+      rosterReply({ addedBy: 'm-attic', admins: [founding('m-attic')] }),
+    );
+    mesh.send({ type: 'admins', admins: [], founding: false, root_key: true });
+    await waitFor(() => {
+      expect(within(sheet).queryByRole('checkbox')).toBeNull();
+    });
+    // What the button does changed, so not at once.
+    expect(button(sheet, 'Approve')).toBeDisabled();
+    await pressable(sheet, 'Approve');
+    fireEvent.click(button(sheet, 'Approve'));
+    await gone();
+    expect(mesh.sent()).toEqual([{ type: 'mesh_approve', member: 'm-server' }]);
+  });
+
+  it('given a refusal while passing machines over, should ask them again first', async () => {
+    const { mesh, sheet } = await openSheet(SERVER, {
+      replies: {
+        mesh_admin_check: [
+          { ...NONE, unreachable: ['m-attic'] },
+          { ...NONE, unreachable: ['m-attic', 'm-den'] },
+        ],
+        mesh_approve: [refused('OP_CONFLICT'), DONE],
+      },
+    });
+    fireEvent.click(box(sheet));
+    await pressable(sheet, 'Approve and Make Admin Anyway');
+    fireEvent.click(button(sheet, 'Approve and Make Admin Anyway'));
+    expect(await within(sheet).findByText(/^attic and m-den can't be reached\./)).toBeVisible();
+    expect(button(sheet, 'Approve and Make Admin Anyway')).toBeDisabled();
+    expect(mesh.sent()).toHaveLength(1);
+  });
+
+  it('given a machine turns out too old to go on, should not take a second press as Approve alone', async () => {
+    const { mesh, sheet } = await openSheet(SERVER, {
+      replies: { mesh_approve: refused('MACHINES_NEED_UPDATE', { needs_update: ['m-attic'] }) },
+    });
+    fireEvent.click(box(sheet));
+    await pressable(sheet, 'Approve');
+    fireEvent.click(button(sheet, 'Approve'));
+    await within(sheet).findByText('Update PurePoint on attic first.');
+    fireEvent.click(button(sheet, 'Approve'));
+    expect(mesh.sent()).toHaveLength(1);
   });
 
   it('given the approval itself is refused for a conflict, should keep the daemon’s words', async () => {
@@ -618,7 +707,7 @@ describe('approving a join', () => {
     fireEvent.click(button(screen.getByRole('dialog'), 'Approve'));
     await gone();
     expect(screen.getByTestId('machines-error')).toHaveTextContent(
-      /^server joined, but isn't an admin yet: The mesh can't take another admin now\..* Try again from its page\./,
+      /^server joined, but isn't an admin yet: The mesh can't take another admin now\..* You can make it one on its page\./,
     );
     expect(button(screen.getByTestId('machines-detail-m-server'), 'Make Admin…')).toBeEnabled();
     expect(mesh.sent()).toHaveLength(1);
@@ -698,7 +787,7 @@ describe('a machine that needs an update', () => {
   const OLD = { member_id: 'm-studio', state: 'ok', since: 1, needs_update: true };
 
   it('should say what it misses, and offer Update where that is allowed', async () => {
-    const mesh = daemon();
+    const mesh = daemon({ admins: [added('m-attic', 'm-this')] });
     const detail = await openDetail('m-studio');
     mesh.send(meshSnapshot({ members: [OLD] }));
     expect(within(detail).getByTestId('machines-needs-update')).toHaveTextContent(
@@ -707,6 +796,25 @@ describe('a machine that needs an update', () => {
     expect(screen.getByTestId('machines-row-m-studio')).toHaveTextContent('Needs an update');
     fireEvent.click(button(detail, 'Update…'));
     expect(screen.getByRole('alertdialog', { name: 'Update PurePoint on studio?' })).toBeVisible();
+  });
+
+  it('given every added admin was stopped since, should still warn', async () => {
+    const mesh = daemon({ withdrawn: true });
+    await openDetail('m-studio');
+    mesh.send(meshSnapshot({ members: [OLD] }));
+    expect(screen.getByTestId('machines-row-m-studio')).toHaveTextContent('Needs an update');
+    expect(screen.getByTestId('machines-needs-update')).toHaveTextContent('It misses changes');
+  });
+
+  it('given no admin was ever added, should only say on its page what it stands in the way of', async () => {
+    const mesh = daemon();
+    const detail = await openDetail('m-studio');
+    mesh.send(meshSnapshot({ members: [OLD] }));
+    expect(screen.getByTestId('machines-row-m-studio')).toHaveTextContent('Connected');
+    const note = within(detail).getByTestId('machines-needs-update');
+    expect(note).toHaveTextContent(/^Needs an update before you can add an admin\.$/);
+    expect(note).not.toHaveAttribute('data-tone');
+    expect(button(detail, 'Update…')).toBeEnabled();
   });
 
   it('given no right to update it, should still say so', async () => {
@@ -786,6 +894,7 @@ describe('the recovery key and who stays an admin', () => {
         name: /^m-new.*wasn't in the list before/,
       }),
     ).toBeChecked();
+    await pressable(dialog, 'Make Admin');
     fireEvent.click(button(dialog, 'Make Admin'));
     await gone();
     expect(mesh.sent().at(-1)).toEqual({
@@ -832,6 +941,39 @@ describe('the recovery key and who stays an admin', () => {
       keep: [],
       drop: ['m-attic'],
     });
+  });
+
+  it('given a list nobody read, should take neither a held Enter nor a second press for it', async () => {
+    const { mesh, dialog } = await openRecover({
+      mesh_recover: refused('CONFIRM_ADMINS', { admins: [founding('m-attic')] }),
+    });
+    enter(dialog);
+    const field = within(dialog).getByLabelText('Recovery key');
+    fireEvent.keyDown(field, { key: 'Enter', repeat: true });
+    expect(mesh.sent()).toEqual([]);
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await within(dialog).findByRole('alert');
+    // The list to read has the focus, not the field or the button.
+    expect(stays(dialog)).toHaveFocus();
+    expect(button(dialog, 'Make Admin')).toBeDisabled();
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(mesh.sent()).toHaveLength(1);
+    await pressable(dialog, 'Make Admin');
+    fireEvent.click(button(dialog, 'Make Admin'));
+    await waitFor(() => {
+      expect(mesh.sent()).toHaveLength(2);
+    });
+  });
+
+  it('given an added admin here, should say what the key adds, not that it becomes an admin', async () => {
+    const mesh = daemon({ addedBy: 'm-attic', admins: [founding('m-attic')] });
+    fireEvent.click(button(await thisPc(), 'Use the recovery key…'));
+    const dialog = screen.getByRole('dialog', { name: 'Let this PC make other admins' });
+    expect(dialog).toHaveAccessibleDescription(/^This PC is an admin already\./);
+    enter(dialog);
+    fireEvent.click(button(dialog, 'Use Key'));
+    expect(await screen.findByText(/^This PC can now make other machines admins\./)).toBeVisible();
+    expect(mesh.sent().at(-1)).toMatchObject({ type: 'mesh_recover', keep: ['m-attic'] });
   });
 
   describe('given a conflict the key settles, with admins only the other side has', () => {
@@ -893,6 +1035,7 @@ describe('the recovery key and who stays an admin', () => {
           name: /^far.* · this PC doesn't know it: .* leaves the mesh · wasn't in the list before$/,
         }),
       ).toBeChecked();
+      await pressable(dialog, 'Settle');
       fireEvent.click(button(dialog, 'Settle'));
       await gone();
       expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-studio', 'm-far'], drop: [] });
@@ -929,15 +1072,38 @@ describe('the recovery key and who stays an admin', () => {
       expect(await within(dialog).findByText(LEAVES)).toBeVisible();
       expect(attic()).not.toBeChecked();
       fireEvent.click(attic());
+      await pressable(dialog, 'Settle');
       fireEvent.click(button(dialog, 'Settle'));
-      await within(dialog).findByRole('alert');
       await waitFor(() => {
-        expect(button(dialog, 'Settle')).toBeEnabled();
+        expect(mesh.sent()).toHaveLength(2);
       });
+      await within(dialog).findByRole('alert');
+      await pressable(dialog, 'Settle');
       expect(attic()).toBeChecked();
       fireEvent.click(button(dialog, 'Settle'));
       await gone();
       expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-attic'], drop: [] });
+    });
+
+    it('given members the other side removed that stay, should name those still here once settled', async () => {
+      const stays_here = (name: string) =>
+        `${name} was removed on the other side but stays here. Remove it again if it shouldn't be in the mesh.`;
+      const told = {
+        policy_conflict: {
+          ...conflict().policy_conflict,
+          message: `Two admins changed the mesh. ${stays_here('studio')} ${stays_here('gone')} Run it.`,
+        },
+      };
+      const mesh = daemon({ admins: [founding('m-attic')], status: told });
+      fireEvent.click(button(await screen.findByTestId('machines-conflict'), /recovery key/));
+      const dialog = screen.getByRole('dialog');
+      enter(dialog);
+      mesh.status.mockResolvedValue(rosterReply({ admins: [founding('m-attic')] }));
+      fireEvent.click(button(dialog, 'Settle'));
+      const said = await screen.findByText(/^The conflict is settled\./);
+      expect(said).toHaveTextContent(stays_here('studio'));
+      expect(said).not.toHaveTextContent('gone');
+      expect(said).not.toHaveTextContent('attic');
     });
 
     describe('and the other side removed this PC', () => {
@@ -986,6 +1152,7 @@ describe('the recovery key and who stays an admin', () => {
         expect(stays(dialog)).not.toHaveTextContent("wasn't in the list before");
         expect(button(dialog, 'Remove')).toBeDisabled();
         fireEvent.click(thisRow(dialog));
+        await pressable(dialog, 'Remove');
         fireEvent.click(button(dialog, 'Remove'));
         await gone();
         expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-this'], drop: [] });
@@ -1025,7 +1192,7 @@ describe('the recovery key and who stays an admin', () => {
     daemon();
     const here = await thisPc();
     expect(here).toHaveTextContent(
-      'Shown once, on the machine where the mesh was made.Only needed if this PC is lost or stolen.',
+      'Only needed if this PC is lost or stolen.If you lose the key and every machine that can make admins, nobody can make a new one.',
     );
     noButton(here, 'Use the recovery key…');
   });

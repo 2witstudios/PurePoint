@@ -364,6 +364,26 @@ describe('MeshFollower admin requests (Devices, rulings 16–17)', () => {
       message: 'daemon gone',
     });
   });
+
+  it.each([
+    ['timeout', 'Timed out waiting for the daemon', true],
+    ['eof', 'Connection to daemon closed', true],
+    ['not_running', 'Daemon is not running', false],
+  ])(
+    'given %s, should show its message, and that a sent change may have gone through',
+    async (kind, message, sent) => {
+      const { subject } = withRequests(() =>
+        Promise.reject(Object.assign(new Error(message), { kind })),
+      );
+      const line = sent
+        ? `${message}. It may have gone through all the same. Check before you try again.`
+        : message;
+      expect(await subject.adminRequests([grant('m-studio')])).toEqual({ code: '', message: line });
+      expect((await subject.approve('m-den', 'manage', '*computers')).refusal?.message).toBe(line);
+      // An invite changes nothing in the mesh.
+      expect(await subject.invite('device')).toMatchObject({ message });
+    },
+  );
 });
 
 describe('MeshFollower device joins (C46, ruling 31)', () => {

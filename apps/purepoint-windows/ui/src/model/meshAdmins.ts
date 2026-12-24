@@ -2,6 +2,7 @@
 // when the recovery key is used. A founding admin was made by the recovery key (or made the mesh):
 // it can make others, and only the key ends its role. Any admin can stop an added one. Pure.
 
+import type { MeshPolicyConflict } from '../protocol';
 import { PAGE_WORDS, pageWords } from './machinesPage.ts';
 import {
   type DaemonRefusal,
@@ -62,11 +63,6 @@ export function adminLine(roster: MeshRoster): string {
     .join(', ');
 }
 
-/** Whether a machine or phone too old to read added admins can't be let in. */
-export function hasAddedAdmins(roster: MeshRoster | null): boolean {
-  return roster?.admins.some((admin) => !admin.founding) ?? false;
-}
-
 // MARK: - Checking the other machines
 
 /** The machines that stand in the way of a new admin, by name. */
@@ -120,17 +116,6 @@ export function adminRefusal(
   return { line: refusalMessage(refusal, name, roster) };
 }
 
-/** Why `member` of the mesh wasn't made an admin. */
-export function addAdminRefusal(
-  refusal: DaemonRefusal,
-  member: string,
-  name: string,
-  roster: MeshRoster | null,
-): AdminRefusal {
-  if (refusal.code === 'OP_CONFLICT') return { line: PAGE_WORDS.adminOvertaken };
-  return adminRefusal(refusal, name, roster, member);
-}
-
 /** The join went through and the admin step didn't: the approval's `admin_error`. */
 export function joinedWithoutAdmin(
   refusal: DaemonRefusal,
@@ -138,9 +123,8 @@ export function joinedWithoutAdmin(
   roster: MeshRoster | null,
 ): string {
   let line = refusalMessage(refusal, name, roster);
-  if (refusal.code === 'OP_CONFLICT') line = PAGE_WORDS.adminOvertaken;
   // The table's row would say "every machine"; the daemon's sentence names the ones it means.
-  else if (MACHINE_CODES.includes(refusal.code)) line = refusal.message;
+  if (MACHINE_CODES.includes(refusal.code)) line = refusal.message;
   return pageWords(PAGE_WORDS.adminApproveFailed, {
     name,
     reason: /[.!?]$/.test(line) ? line : `${line}.`,
@@ -148,6 +132,17 @@ export function joinedWithoutAdmin(
 }
 
 // MARK: - The recovery key
+
+/** What `conflict` said of members the other side removed that are still in the mesh, now settled. */
+export function stillHere(
+  conflict: MeshPolicyConflict | null,
+  roster: MeshRoster | null,
+): string[] {
+  if (conflict?.recovery !== true) return [];
+  return (roster?.members ?? [])
+    .map(({ name }) => pageWords(PAGE_WORDS.stillHere, { name: name.replace(/\p{Cc}/gu, '') }))
+    .filter((line) => conflict.message.includes(line));
+}
 
 /** An admin the person may keep or drop as the recovery key is used. */
 export interface AdminChoice {

@@ -69,7 +69,7 @@ import {
 } from '../model/meshDeviceJoin';
 import { MESH_GRANT_NOT_FOUND, type MeshPreset } from '../model/meshGrants';
 import { PAGE_WORDS, setAccessRequests } from '../model/machinesPage';
-import { daemonRequest } from './daemon';
+import { type DaemonErrorKind, daemonRequest, isDaemonError } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
 /** What the page's admin actions send. */
@@ -189,6 +189,21 @@ const DAEMON_SILENT: DaemonRefusal = {
   code: '',
   message: PAGE_WORDS.daemonSilent,
 };
+
+/** Failures after the request was sent: the daemon may have done it, or still be at it. */
+const NO_ANSWER: ReadonlySet<DaemonErrorKind> = new Set(['timeout', 'eof', 'malformed', 'io']);
+
+/** A refusal here, or a request that got no answer. */
+interface SendRefusal extends DaemonRefusal {
+  readonly unanswered?: true;
+}
+
+/** What to say of a change that failed: without an answer it may have gone through. */
+function changeRefusal({ unanswered, ...refusal }: SendRefusal): DaemonRefusal {
+  if (unanswered !== true) return refusal;
+  const said = /[.!?]$/.test(refusal.message) ? refusal.message : `${refusal.message}.`;
+  return { ...refusal, message: `${said} ${PAGE_WORDS.maybeDone}` };
+}
 
 export class MeshFollower {
   readonly store: StoreApi<MeshFollowState>;
@@ -328,7 +343,7 @@ export class MeshFollower {
     await this.rereadRoster();
     const adminRefusal =
       response?.type === 'mesh_policy_result' ? (response.admin_error ?? null) : null;
-    return { refusal, adminRefusal };
+    return { refusal: refusal && changeRefusal(refusal), adminRefusal };
   }
 
   /**
@@ -349,8 +364,8 @@ export class MeshFollower {
   /** One request to the local daemon: its reply, or a refusal (a failed send has no code). */
   private async send(
     request: MeshAdminRequest,
-  ): Promise<{ response: Response; refusal: null } | { response: null; refusal: DaemonRefusal }> {
-    const refused = (refusal: DaemonRefusal) => ({ response: null, refusal });
+  ): Promise<{ response: Response; refusal: null } | { response: null; refusal: SendRefusal }> {
+    const refused = (refusal: SendRefusal) => ({ response: null, refusal });
     const send = this.backend.request?.bind(this.backend);
     if (send === undefined) {
       return refused({ code: '', message: 'This machine cannot change the mesh.' });
@@ -364,7 +379,14 @@ export class MeshFollower {
         ...(response.detail == null ? {} : { detail: response.detail }),
       });
     } catch (error) {
-      return refused({ code: '', message: error instanceof Error ? error.message : String(error) });
+      if (!isDaemonError(error)) {
+        return refused({
+          code: '',
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      const { kind, message } = error;
+      return refused({ code: '', message, ...(NO_ANSWER.has(kind) ? { unanswered: true } : {}) });
     }
   }
 
@@ -403,14 +425,15 @@ export class MeshFollower {
    * the roster again. Returns that refusal (a failed send reads as one with no code), or null.
    */
   async adminRequests(requests: readonly MeshAdminRequest[]): Promise<DaemonRefusal | null> {
-    return (await this.sendAll(requests)).refusal;
+    const { refusal } = await this.sendAll(requests);
+    return refusal && changeRefusal(refusal);
   }
 
   /** `adminRequests`, and whether the roster could be read afterwards. */
   private async sendAll(
     requests: readonly MeshAdminRequest[],
-  ): Promise<{ refusal: DaemonRefusal | null; read: boolean }> {
-    let refusal: DaemonRefusal | null = null;
+  ): Promise<{ refusal: SendRefusal | null; read: boolean }> {
+    let refusal: SendRefusal | null = null;
     for (const request of requests) {
       ({ refusal } = await this.send(request));
       if (refusal !== null) break;

@@ -30,10 +30,10 @@ import {
 import type { MemberKind } from '../../protocol';
 import { onCloseHeld, quitWindow } from '../../services/windowChrome.ts';
 import { ModalSheet } from '../shell/ModalSheet.tsx';
-import { AdminCheckNotes, useAdminCheck } from './AdminDialogs.tsx';
+import { AdminCheckNotes, passedOver, useAdminCheck } from './AdminDialogs.tsx';
 import { InviteQrCode } from './InviteQrCode.tsx';
 import type { MachineTarget } from './MeshDialogs.tsx';
-import { CopyButton, Dialog, DialogButtons } from './settingsParts.tsx';
+import { CopyButton, Dialog, DialogButtons, useSettled } from './settingsParts.tsx';
 
 /** Unix seconds now. */
 const wallClock = () => Date.now() / 1000;
@@ -208,16 +208,22 @@ export function MeshApproveSheet({
   // One that was an admin comes back as one: there is nothing to choose.
   const choice = machine && !row.returningAdmin;
   const check = useAdminCheck(choice && !row.needsUpdate ? askAdmin : null);
-  const admin = wanted && !check.blocked;
+  // This PC may stop being one that can make admins while the box is ticked.
+  const admin = wanted && askAdmin !== null && !row.needsUpdate && !check.blocked;
   const anyway = admin && check.anyway;
+  const settled = useSettled(!wanted ? '' : admin ? passedOver(check) : 'not an admin');
   const approve = () => {
     setSending(true);
     setRefusal(null);
     void onApprove(preset, target, { admin, anyway }).then((refused) => {
       setSending(false);
       if (refused === null) return;
-      if (refused.machines === undefined) setRefusal(refused.line);
-      else check.show(refused.machines);
+      if (refused.machines !== undefined) {
+        check.show(refused.machines);
+        return;
+      }
+      setRefusal(refused.line);
+      if (admin) check.again();
     });
   };
   return (
@@ -327,7 +333,7 @@ export function MeshApproveSheet({
               : TEXTS.approveConfirm
         }
         busy={sending}
-        disabled={admin && check.found === null}
+        disabled={(admin && check.found === null) || !settled}
         onConfirm={approve}
         onCancel={sending ? null : onCancel}
       />
