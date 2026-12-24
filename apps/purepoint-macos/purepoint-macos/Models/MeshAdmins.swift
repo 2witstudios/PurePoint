@@ -69,13 +69,19 @@ nonisolated extension MeshRoster {
         var needsUpdate: [String] = []
         /// No answer: the person may go ahead anyway.
         var unreachable: [String] = []
-        var isEmpty: Bool { needsUpdate.isEmpty && unreachable.isEmpty }
+        /// The one to become an admin gave no answer: it has to, as its key comes from its session.
+        var newAdmin: String?
+        var isEmpty: Bool { needsUpdate.isEmpty && unreachable.isEmpty && newAdmin == nil }
     }
 
-    /// The machines a `mesh_admin_check_result` or a refusal's detail names.
-    func inTheWay(_ detail: MeshErrors.Detail?) -> InTheWay {
-        InTheWay(
-            needsUpdate: (detail?.needsUpdate ?? []).map(named), unreachable: (detail?.unreachable ?? []).map(named))
+    /// The machines a `mesh_admin_check_result` or a refusal's detail names. `newAdmin`: the member of
+    /// the mesh to become an admin.
+    func inTheWay(_ detail: MeshErrors.Detail?, newAdmin: String?) -> InTheWay {
+        let unreachable = detail?.unreachable ?? []
+        return InTheWay(
+            needsUpdate: (detail?.needsUpdate ?? []).map(named),
+            unreachable: unreachable.filter { $0 != newAdmin }.map(named),
+            newAdmin: unreachable.first { $0 == newAdmin }.map(named))
     }
 
     /// Why an admin wasn't made: the machines to list, or a line to show.
@@ -84,10 +90,30 @@ nonisolated extension MeshRoster {
         case line(String)
     }
 
+    private static let machineCodes: Set = ["MACHINES_NEED_UPDATE", "MACHINES_UNREACHABLE"]
+
+    /// Why `member` wasn't made an admin.
+    func addAdminRefusal(
+        code: String, message: String, detail: MeshErrors.Detail?, member: String
+    ) -> AdminRefusal {
+        if code == "OP_CONFLICT" { return .line(Words.adminOvertaken) }
+        return adminRefusal(code: code, message: message, detail: detail, about: name(of: member), newAdmin: member)
+    }
+
+    /// Why a machine that joined wasn't made an admin too: an `admin_error`, which names no machines.
+    func joinedWithoutAdmin(name: String, code: String, message: String) -> String {
+        let reason = code == "OP_CONFLICT" ? Words.adminOvertaken
+            : Self.machineCodes.contains(code) ? message
+            : refusalLine(code: code, message: message, detail: nil, about: name)
+        return Self.joinedWithoutAdmin(name: name, reason: reason)
+    }
+
     /// `about`: the machine the request was about.
-    func adminRefusal(code: String, message: String, detail: MeshErrors.Detail?, about: String) -> AdminRefusal {
-        if code == "MACHINES_NEED_UPDATE" || code == "MACHINES_UNREACHABLE" {
-            let machines = inTheWay(detail)
+    func adminRefusal(
+        code: String, message: String, detail: MeshErrors.Detail?, about: String, newAdmin: String? = nil
+    ) -> AdminRefusal {
+        if Self.machineCodes.contains(code) {
+            let machines = inTheWay(detail, newAdmin: newAdmin)
             if !machines.isEmpty { return .machines(machines) }
         }
         return .line(refusalLine(code: code, message: message, detail: detail, about: about))
@@ -177,8 +203,8 @@ nonisolated struct StayingAdmins: Equatable, Sendable {
 @MainActor @Observable final class MeshAdminCheck {
     /// Nil while they are asked.
     private(set) var found: MeshRoster.InTheWay?
-    /// One is too old: no admin can be made yet.
-    var isBlocked: Bool { found?.needsUpdate.isEmpty == false }
+    /// One is too old, or the new admin itself doesn't answer: it can't be made one yet.
+    var isBlocked: Bool { found.map { !$0.needsUpdate.isEmpty || $0.newAdmin != nil } ?? false }
     /// Only ones that can't be reached are left: the person may go ahead anyway.
     var needsAnyway: Bool { !isBlocked && found?.unreachable.isEmpty == false }
     @ObservationIgnored private var latest = 0

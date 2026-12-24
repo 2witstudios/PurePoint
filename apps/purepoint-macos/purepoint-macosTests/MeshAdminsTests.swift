@@ -158,6 +158,9 @@ struct MeshAdminsTests {
             app, reply: #"{"type":"mesh_admin_check_result","needs_update":["m-den"],"unreachable":["m-studio","m-gone"]}"#)
         #expect(await app.meshAdminCheck() == .init(needsUpdate: ["den"], unreachable: ["studio", "m-gone"]))
         #expect(sent() == [["type": "mesh_admin_check"]])
+        // The one to become an admin has to answer, whatever the rest do.
+        _ = record(app, reply: #"{"type":"mesh_admin_check_result","needs_update":[],"unreachable":["m-den","m-gone"]}"#)
+        #expect(await app.meshAdminCheck(for: "m-den") == .init(unreachable: ["m-gone"], newAdmin: "den"))
         // A check that fails names none: making the admin says why it can't.
         _ = record(app, reply: Self.error("UNKNOWN"))
         #expect(await app.meshAdminCheck().isEmpty)
@@ -212,6 +215,40 @@ struct MeshAdminsTests {
         }
         #expect(line.hasPrefix("The mesh can't take another admin now. "))
         #expect(page.notice == nil)
+    }
+
+    @Test func givenTheNewAdminItselfDoesntAnswerShouldNotOfferToGoAhead() async throws {
+        let app = try app()
+        let page = MachinesPageModel()
+        // Its key comes from its own session, so `anyway` doesn't help.
+        _ = record(app, reply: Self.error("MACHINES_UNREACHABLE", detail: #"{"unreachable":["m-den"]}"#))
+        guard case .machines(let machines)? = await page.makeAdmin("m-den", anyway: true, appState: app) else {
+            Issue.record("no machines")
+            return
+        }
+        let check = MeshAdminCheck { machines }
+        check.show(machines)
+        #expect(check.isBlocked && !check.needsAnyway)
+    }
+
+    @Test func givenAnotherChangeCameFirstShouldSaySoAndLeaveItToTryAgain() async throws {
+        let app = try app()
+        let page = MachinesPageModel()
+        _ = record(app, reply: Self.error("OP_CONFLICT"))
+        #expect(await page.makeAdmin("m-den", anyway: false, appState: app)
+            == .line("Another change to the mesh came first."))
+    }
+
+    @Test(arguments: [
+        ("OP_CONFLICT", "Another change to the mesh came first."),
+        // No detail names the machines, so the daemon's words say more than the table's.
+        ("MACHINES_UNREACHABLE", "The daemon's words."), ("MACHINES_NEED_UPDATE", "The daemon's words."),
+    ])
+    func givenOnlyTheAdminStepFailedShouldSayWhy(code: String, reason: String) async throws {
+        let app = try app()
+        _ = record(app, reply: #"{"type":"mesh_policy_result","admin_error":{"code":"\#(code)","message":"The daemon's words"}}"#)
+        #expect(await app.meshApprove(row(), preset: .manage, target: "*computers", admin: true)
+            == .joined(withoutAdmin: MeshRoster.joinedWithoutAdmin(name: row().name, reason: reason)))
     }
 
     // MARK: - Approving one

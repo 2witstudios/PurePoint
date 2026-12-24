@@ -31,7 +31,7 @@ struct MachinesSheetView: View {
         case .approve(let row):
             ApproveSheet(row: row, page: page) { await appState.meshAdminCheck() }
         case .makeAdmin(let member):
-            MakeAdminSheet(member: member, page: page) { await appState.meshAdminCheck() }
+            MakeAdminSheet(member: member, page: page) { await appState.meshAdminCheck(for: member) }
         case .rename(let member):
             RenameSheet(member: member)
         case .customize(let device):
@@ -476,6 +476,7 @@ private struct AdminCheckNotes: View {
                     if !found.needsUpdate.isEmpty {
                         note(Words.adminNeedsUpdate, found.needsUpdate, tone: .error)
                     }
+                    if let name = found.newAdmin { note(Words.adminNotThere, [name], tone: .error) }
                     if !found.unreachable.isEmpty {
                         note(Words.adminUnreachable, found.unreachable, tone: .warn)
                     }

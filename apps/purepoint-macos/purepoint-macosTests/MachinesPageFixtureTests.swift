@@ -187,6 +187,8 @@ struct MachinesPageFixtureTests {
             "adminMakeDevices": Words.adminMakeDevices,
             "adminChecking": Words.adminChecking,
             "adminNeedsUpdate": Words.adminNeedsUpdate,
+            "adminNotThere": Words.adminNotThere,
+            "adminOvertaken": Words.adminOvertaken,
             "adminUnreachable": Words.adminUnreachable,
             "adminCheckAgain": Words.adminCheckAgain,
             "adminAnyway": Words.adminAnyway,

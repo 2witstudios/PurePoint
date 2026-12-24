@@ -45,6 +45,8 @@ nonisolated enum MachinesPage {
         static let adminMakeDevices = "Update PurePoint on your phones and tablets too, or they'll miss later changes."
         static let adminChecking = "Checking your other machines…"
         static let adminNeedsUpdate = "Update PurePoint on <names> first."
+        static let adminNotThere = "<names> can't be reached. It has to be on and connected to become an admin."
+        static let adminOvertaken = "Another change to the mesh came first."
         static let adminUnreachable =
             "<names> can't be reached. If PurePoint there is out of date, it will miss later changes, including removals, until you update it."
         static let adminCheckAgain = "Check Again"

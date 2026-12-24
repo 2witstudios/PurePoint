@@ -345,9 +345,8 @@ extension AppState {
         }
         await meshAdminDone()
         if let failure = (try? JSONDecoder().decode(Reply.self, from: line))?.admin_error {
-            let reason = meshRoster.refusalLine(
-                code: failure.code, message: failure.message, detail: nil, about: row.name)
-            return .joined(withoutAdmin: MeshRoster.joinedWithoutAdmin(name: row.name, reason: reason))
+            return .joined(withoutAdmin: meshRoster.joinedWithoutAdmin(
+                name: row.name, code: failure.code, message: failure.message))
         }
         #endif
         return .joined(withoutAdmin: nil)
@@ -402,11 +401,12 @@ extension AppState {
 
     // MARK: - Admins (MESH-ISSUE.23)
 
-    /// The machines that stand in the way of a new admin (up to 10 seconds). A check that fails names
+    /// The machines that stand in the way of a new admin (up to 10 seconds), `member` when it is in the
+    /// mesh already. A check that fails names
     /// none: making the admin checks again, and says why it can't.
-    func meshAdminCheck() async -> MeshRoster.InTheWay {
+    func meshAdminCheck(for member: String? = nil) async -> MeshRoster.InTheWay {
         guard let line = await meshAdminLine(.meshAdminCheck) else { return .init() }
-        return meshRoster.inTheWay(try? JSONDecoder().decode(MeshErrors.Detail.self, from: line))
+        return meshRoster.inTheWay(try? JSONDecoder().decode(MeshErrors.Detail.self, from: line), newAdmin: member)
     }
 
     /// Make `member` an admin, `anyway` past machines that can't be reached. Nil once it is one.
@@ -414,7 +414,7 @@ extension AppState {
         let reply = await meshAdminReply(.meshAddAdmin(member: member, anyway: anyway))
         await meshAdminDone()
         guard case .error(let code, let message, let detail) = reply else { return nil }
-        return meshRoster.adminRefusal(code: code, message: message, detail: detail, about: meshRoster.name(of: member))
+        return meshRoster.addAdminRefusal(code: code, message: message, detail: detail, member: member)
     }
 
     /// End the role of an admin another one added, this Mac included. Nil once it is none.
