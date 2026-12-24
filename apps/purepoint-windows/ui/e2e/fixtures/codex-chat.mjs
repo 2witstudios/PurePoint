@@ -6,15 +6,16 @@ if (process.argv.includes('--version')) {
 }
 
 const input = createInterface({ input: process.stdin });
-const threadId = 'fixture-thread';
+let threadId = `fixture-thread-${process.pid}`;
 let turns = 0;
 const send = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
 input.on('line', (line) => {
-  const { id, method } = JSON.parse(line);
+  const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
   switch (method) {
     case 'thread/start':
     case 'thread/resume':
+      threadId = params?.threadId ?? threadId;
       send({ id, result: { thread: { id: threadId, turns: [] }, model: 'fixture-model' } });
       break;
     case 'account/read':

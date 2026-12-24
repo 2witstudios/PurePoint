@@ -146,6 +146,11 @@ try {
   copyFileSync(puExe, join(staged, 'pu.exe'));
   copyFileSync(engineExe, join(staged, 'pu-engine.exe'));
 
+  // The daemons run this in place of GitHub's CLI (ui/e2e/fixtures/fake-gh.cjs).
+  const ghDir = join(runRoot, 'gh');
+  mkdirSync(ghDir);
+  copyFileSync(process.execPath, join(ghDir, 'gh.exe'));
+
   step('Run the specs');
   const wdio = spawnSync(
     'npx',
@@ -160,6 +165,7 @@ try {
         PU_E2E_APP: appExe,
         PU_E2E_PU: puExe,
         PU_E2E_ENGINE: engineExe,
+        PU_E2E_GH_DIR: ghDir,
       },
     },
   );
