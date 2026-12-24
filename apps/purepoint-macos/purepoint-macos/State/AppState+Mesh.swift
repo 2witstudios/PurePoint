@@ -50,6 +50,7 @@ extension AppState {
                 },
                 revoked: [])
         } ?? .none
+        meshMemberNames = membership?.memberNames ?? [:]
         defer { meshProjectOrder.follow(membership?.hub) }
         let first = !meshRosterLoaded
         meshRosterLoaded = true
@@ -86,6 +87,7 @@ extension AppState {
         guard first || roster != meshRoster else { return true }
         let old = meshRoster
         meshRoster = roster
+        meshMemberNames = roster.memberNames
         reloadMachines()
         if roster.isPolicyApply(after: old) {
             for state in machines { state.meshPolicyApplied() }

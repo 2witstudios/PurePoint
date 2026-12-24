@@ -19,13 +19,13 @@ import type {
   Turn,
 } from '../protocol';
 
-/** Mesh member ID to computer name, from the daemon's mesh roster (policy members). */
+/** Mesh member ID to name, computers and devices, from this PC's mesh roster. */
 export type MeshMemberNames = ReadonlyMap<string, string>;
 
 /**
  * A user message's caption: who sent it, or undefined for the user's own. A message from another
- * mesh computer (P3 ruling 11) reads "from <computer>": its roster name when known, else the member
- * ID its daemon verified; the caller's claimed id and name are not shown
+ * mesh computer or device (P3 ruling 11) reads "from <name>", its roster name, or "from another
+ * machine" when that isn't known: never its member ID, nor the caller's claimed id and name
  * (docs/reference/fixtures/sender-labels).
  */
 export function senderLabel(
@@ -34,10 +34,8 @@ export function senderLabel(
 ): string | undefined {
   switch (sender?.source) {
     case 'mesh_peer': {
-      const machine = sender.machine;
-      if (machine === undefined || machine === '') return 'from another machine';
-      const name = meshMemberNames?.get(machine);
-      return `from ${name === undefined || name === '' ? machine : name}`;
+      const name = meshMemberNames?.get(sender.machine ?? '') ?? '';
+      return `from ${name === '' ? 'another machine' : name}`;
     }
     case 'managed_agent':
       return sender.name ?? sender.id;
@@ -59,15 +57,6 @@ export function queuedSenderLabel(
 ): string {
   if (sender?.source === 'ui') return 'You';
   return senderLabel(sender, meshMemberNames) ?? 'Unattributed';
-}
-
-/** The mesh computers that sent these messages, sorted, for loading their names. */
-export function meshPeerMachines(senders: Iterable<Sender | null | undefined>): readonly string[] {
-  const machines = new Set<string>();
-  for (const sender of senders) {
-    if (sender?.source === 'mesh_peer' && sender.machine) machines.add(sender.machine);
-  }
-  return [...machines].sort();
 }
 
 export function deliveryLabel(delivery: Delivery | undefined): string | undefined {

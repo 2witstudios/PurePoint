@@ -894,8 +894,6 @@ nonisolated enum DaemonResponse: Decodable {
     /// The hub-side project settings (MESH-PROJ.6), read or changed.
     case projectSettings(ProjectSettings)
     case healthReport(pid: Int, uptimeSeconds: Int, protocolVersion: Int, agentCount: Int)
-    /// `mesh_result`, read only for its roster: member ID to computer name (none outside a mesh).
-    case meshResult(memberNames: [String: String])
     case machineHome(MachineHomeInfo)
     case initResult(created: Bool)
     case projectRemoved(projectRoot: String, removed: Bool, suspended: [String], killed: [String])
@@ -1212,8 +1210,6 @@ nonisolated enum DaemonResponse: Decodable {
         case "conversation_sent":
             let p = try ConversationSentPayload(from: decoder)
             self = .conversationSent(agentId: p.agentId, turnId: p.turnId)
-        case "mesh_result":
-            self = .meshResult(memberNames: try MeshResultPayload(from: decoder).memberNames)
         case "ok":
             self = .ok
         case "shutting_down":
@@ -2090,19 +2086,5 @@ private nonisolated struct PtySizePayload: Decodable {
     enum CodingKeys: String, CodingKey {
         case cols, rows
         case ownerClientId = "owner_client_id"
-    }
-}
-
-/// The roster in a `mesh_result` (its policy's members); the rest is not read here.
-nonisolated private struct MeshResultPayload: Decodable {
-    private struct Policy: Decodable { let members: [Member]? }
-    private struct Member: Decodable { let id: String; let name: String }
-    private enum CodingKeys: String, CodingKey { case policy }
-    let memberNames: [String: String]
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let members = ((try? c.decodeIfPresent(Policy.self, forKey: .policy)) ?? nil)?.members ?? []
-        memberNames = Dictionary(members.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 }

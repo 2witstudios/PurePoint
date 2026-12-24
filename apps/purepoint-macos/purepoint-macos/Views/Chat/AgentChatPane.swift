@@ -20,9 +20,6 @@ struct AgentChatPane: View {
     /// `deliveriesByMessage`, rebuilt only when the snapshot's deliveries change.
     @State private var deliveryIndex = AgentChatMemo<[String: ConversationDelivery], [String: ConversationDelivery]>()
 
-    /// The mesh roster's computer names, for messages from another computer ("from Studio").
-    @State private var meshMemberNames: [String: String] = [:]
-
     private var conversation: AgentConversation {
         AgentConversationStore.shared.conversation(for: agent.id)
     }
@@ -56,7 +53,7 @@ struct AgentChatPane: View {
             legacyTranscript(conversation, workspace: place.workspace, banner: banner)
             #endif
         }
-        .environment(\.agentChatMeshMemberNames, meshMemberNames)
+        .environment(\.agentChatMeshMemberNames, appState.meshMemberNames)
         .environment(\.agentChatIsCovered, appState.isWorkspaceCovered)
         .simultaneousGesture(TapGesture().onEnded { onFocus() })
         .onAppear(perform: claimNavigation)
@@ -70,16 +67,6 @@ struct AgentChatPane: View {
             }
         }
         .onChange(of: agent.triggers) { _, summary in conversation.triggers?.show(summary) }
-        .task(id: MeshRosterNeed(socket: clientSocket, machines: conversation.snapshot?.meshPeerMachines ?? [])) {
-            // Only a chat showing a message from another computer asks; an older daemon, or one in
-            // no mesh, leaves the labels on member IDs.
-            guard conversation.snapshot?.meshPeerMachines.isEmpty == false,
-                let client = appState.client(forAgentId: agent.id),
-                let response = try? await client.send(.meshStatus),
-                case .meshResult(let names) = response, !Task.isCancelled
-            else { return }
-            meshMemberNames = names
-        }
         .task(id: HealthCheck(scope: healthScope, focused: isFocused, phase: scenePhase)) {
             let scope = healthScope
             guard scenePhase == .active, let project = appState.observedProject(forAgentId: agent.id),
@@ -89,11 +76,6 @@ struct AgentChatPane: View {
             else { return }
             health = (scope, agents.first(where: { $0.agent == agent.agentType })?.signedIn)
         }
-    }
-
-    private struct MeshRosterNeed: Equatable {
-        let socket: String?
-        let machines: [String]
     }
 
     private struct HealthScope: Equatable {

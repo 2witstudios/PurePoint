@@ -316,6 +316,7 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         fleet.withoutPush(MeshFleet.laptop)
         let app = try await app()
         XCTAssertEqual(Set(app.machines.map(\.machine.name)), ["studio", "laptop"])
+        XCTAssertEqual(app.meshMemberNames[MeshEnrollmentFixtures.device], "ipad", "devices too, for the chats' sender labels")
         try await until("both to run") { app.machines.allSatisfy(\.state.isDaemonRunning) }
         try await until("their grants") { app.machines.allSatisfy { $0.allowsPush != nil } }
         XCTAssertEqual(try machine(MeshFleet.studio, in: app).allowsPush, true)

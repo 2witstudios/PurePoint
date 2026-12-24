@@ -220,14 +220,14 @@ nonisolated struct ConversationSender: Decodable, Equatable, Sendable {
     var label: String? { label(meshMemberNames: [:]) }
 
     /// A user message's caption, nil for the user's own. A message from another mesh computer
-    /// reads "from <computer>": its roster name when known, else the member ID its daemon
-    /// verified; the caller's claimed id and name are not shown (docs/reference/fixtures/sender-labels).
+    /// or device reads "from <name>", its roster name, or "from another machine" when that isn't
+    /// known: never its member ID, nor the caller's claimed id and name
+    /// (docs/reference/fixtures/sender-labels).
     func label(meshMemberNames: [String: String]) -> String? {
         switch source {
         case "mesh_peer":
-            guard let machine, !machine.isEmpty else { return "from another machine" }
-            let name = meshMemberNames[machine] ?? ""
-            return "from " + (name.isEmpty ? machine : name)
+            let name = machine.flatMap { meshMemberNames[$0] } ?? ""
+            return "from " + (name.isEmpty ? "another machine" : name)
         case "managed_agent": return name ?? id
         case "unresolved_agent": return "Unresolved agent"
         case "cli": return "CLI"
@@ -1176,11 +1176,6 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
     var queued: [ConversationQueuedMessage]
     private var queuedTotal: Int?
     var queueCount: Int { max(queuedTotal ?? 0, queued.count) }
-    /// The mesh computers that sent the shown and queued messages, sorted, for loading their names.
-    var meshPeerMachines: [String] {
-        let senders = items.compactMap(\.sender) + queued.compactMap(\.sender)
-        return Set(senders.compactMap { $0.source == "mesh_peer" ? $0.machine : nil }.filter { !$0.isEmpty }).sorted()
-    }
     var deliveries: [String: ConversationDelivery]
     /// Older items not in `items`: the daemon was asked for only the newest.
     var omittedItems: Int

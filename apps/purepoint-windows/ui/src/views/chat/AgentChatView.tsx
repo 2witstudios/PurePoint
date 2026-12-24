@@ -54,7 +54,7 @@ import type { PaletteFileEntry } from '../../model/commandPalette.ts';
 import {
   agentProductName,
   isConversationRunning,
-  meshPeerMachines,
+  type MeshMemberNames,
   steeringActionLabel,
 } from '../../model/conversation.ts';
 import { base64ToBytes, type ComposerAttachment } from '../../model/composerAttachment.ts';
@@ -118,7 +118,6 @@ import {
 } from './AgentChatTranscript.tsx';
 import { useAnnouncer, useNow } from './agentChatParts.tsx';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
-import { useMeshMemberNames } from './useMeshMemberNames.ts';
 import './agentChat.css';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
@@ -127,6 +126,8 @@ export interface AgentChatHost {
   readonly machineIdentity?: string | null;
   readonly projectName?: string | null;
   readonly agentNames?: ReadonlyMap<string, string> | undefined;
+  /** Mesh member names, for messages from another machine or device. */
+  readonly meshMemberNames?: MeshMemberNames | undefined;
   /** The worktree's branch; absent outside a worktree. */
   readonly branch?: string | null;
   /** The branch the worktree was made from (its recorded base), preselected in Review…. */
@@ -201,6 +202,12 @@ export function AgentChatPane({
   const root = worktree?.path ?? projectRoot;
   const owner = workspaceId === undefined ? null : app.projectStateForWorkspace(workspaceId);
   const agentNames = useProjectAgentNames(owner === project ? project : null);
+  // This PC's own roster: a daemon refuses `mesh_status` to another member.
+  const meshRoster = useStore(app.meshStore, (state) => state.roster);
+  const meshMemberNames = useMemo(
+    () => new Map(meshRoster?.members.map((member) => [member.id, member.name])),
+    [meshRoster],
+  );
   /** Whether the chat's project is one of those Settings and the Agents & skills page show. */
   const isListed = useStore(app.store, () => project !== null && app.projects.includes(project));
   const host = useMemo((): AgentChatHost => {
@@ -221,6 +228,7 @@ export function AgentChatPane({
       machineIdentity: project?.machineId == null ? 'local' : `machine:${project.machineId}`,
       projectName: project?.projectName ?? null,
       agentNames,
+      meshMemberNames,
       branch: worktree?.branch ?? null,
       baseBranch: worktree?.baseBranch ?? null,
       root,
@@ -269,6 +277,7 @@ export function AgentChatPane({
     workspaceId,
     leafId,
     agentNames,
+    meshMemberNames,
     isListed,
   ]);
   return (
@@ -358,15 +367,6 @@ export function AgentChatView({
   const { snapshot } = conversation;
   const { announce, region: announcements } = useAnnouncer();
   const items = useMemo(() => snapshot?.items ?? [], [snapshot?.items]);
-  const meshMachines = useMemo(
-    () =>
-      meshPeerMachines([
-        ...items.map((item) => (item.type === 'user_message' ? item.sender : undefined)),
-        ...(snapshot?.queued ?? []).map((message) => message.sender),
-      ]),
-    [items, snapshot?.queued],
-  );
-  const meshMemberNames = useMeshMemberNames(client, meshMachines);
   const requests = snapshot?.requests ?? [];
   const capabilities = snapshot?.capabilities;
   const session = snapshot?.session;
@@ -831,7 +831,7 @@ export function AgentChatView({
   const context: TranscriptContext = {
     agentName: agent,
     agentNames: host.agentNames,
-    meshMemberNames,
+    meshMemberNames: host.meshMemberNames,
     turn: snapshot?.turn,
     deliveriesByMessage: Object.fromEntries(
       Object.values(snapshot?.deliveries ?? {}).map((delivery) => [delivery.message_id, delivery]),
@@ -894,7 +894,7 @@ export function AgentChatView({
         running && snapshot?.thread.driver === 'codex' ? CODEX_AFTER_TURN : undefined
       }
       queued={snapshot?.queued ?? []}
-      meshMemberNames={meshMemberNames}
+      meshMemberNames={host.meshMemberNames}
       deliveriesByMessage={context.deliveriesByMessage}
       queuedSteerLabel={steerLabel === 'Interrupt and send next' ? steerLabel : 'Send now'}
       steering={

@@ -60,6 +60,15 @@ nonisolated struct MeshMembership: Codable, Equatable, Sendable {
     /// The mesh's name in the signed policy, when it has one.
     var meshName: String? { (signedPolicy["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
 
+    /// The name the signed policy gives each member by its ID, computers and devices, this one included.
+    var memberNames: [String: String] {
+        let members = (signedPolicy["members"] as? [[String: Any]] ?? []).compactMap { entry -> (String, String)? in
+            guard let id = entry["id"] as? String, let name = entry["name"] as? String else { return nil }
+            return (id, name)
+        }
+        return Dictionary(members, uniquingKeysWith: { first, _ in first })
+    }
+
     /// The computers the signed policy lists and doesn't revoke (nor a carried revocation), inviting
     /// computer first, then by name.
     var computers: [MeshComputer] {
