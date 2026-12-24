@@ -1332,3 +1332,8 @@
   font-family: var(--pp-font-mono);
   font-size: 12px;
 }
+
+.settings-commit-check .settings-error {
+  margin: 0;
+  font-size: 11px;
+}
