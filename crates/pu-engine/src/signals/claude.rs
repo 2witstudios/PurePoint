@@ -20,29 +20,46 @@ pub(super) struct Observer {
     pending_boundary: Option<tokio::task::JoinHandle<Option<super::NativeFileBoundary>>>,
 }
 
-/// The registry row must not be writable by another user. Unix: no group or
-/// other write bit. Windows: owned by the user with a private DACL, which the
-/// profile's default ACL (user, SYSTEM, Administrators) satisfies.
-fn not_writable_by_others(file: &std::fs::File, label: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let _ = label;
-        file.metadata().is_ok_and(|meta| meta.mode() & 0o022 == 0)
-    }
-    #[cfg(windows)]
-    {
-        pu_core::private_fs::check_private_file(file, label).is_ok()
-    }
-}
-
+/// Opens a registry row that only this user can have written: their own regular
+/// file, never a link. Unix: no write bit for others, and none for the group
+/// unless the folder is the user's own and lets nobody else in, because under
+/// umask 0002 Claude leaves its files group-writable in a private folder. The
+/// file is opened through the folder that was checked, so neither can be
+/// swapped in between. Windows: owned by the user with a private DACL, which
+/// the profile's default ACL (user, SYSTEM, Administrators) satisfies.
 fn open_row(sessions: &Path, name: &str) -> Option<std::fs::File> {
-    let path = sessions.join(name);
-    let file = pu_core::private_fs::open_no_follow(&path).ok()?;
-    (file.metadata().ok()?.is_file()
-        && pu_core::private_fs::owned_by_current_user(&file).ok()?
-        && not_writable_by_others(&file, &path))
-    .then_some(file)
+    use pu_core::private_fs::{check_private_file, owned_by_current_user};
+    #[cfg(unix)]
+    let (folder, file) = {
+        use nix::fcntl::{OFlag, openat};
+        use std::os::unix::fs::OpenOptionsExt;
+        let folder = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(sessions)
+            .ok()?;
+        let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+        let file = openat(&folder, name, flags, nix::sys::stat::Mode::empty()).ok()?;
+        (folder, std::fs::File::from(file))
+    };
+    #[cfg(windows)]
+    let file = pu_core::private_fs::open_no_follow(&sessions.join(name)).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || !owned_by_current_user(&file).ok()? {
+        return None;
+    }
+    #[cfg(unix)]
+    let private = {
+        use std::os::unix::fs::MetadataExt;
+        match meta.mode() & 0o022 {
+            0 => true,
+            0o020 => check_private_file(&folder, sessions).is_ok(),
+            _ => false,
+        }
+    };
+    #[cfg(windows)]
+    let private = check_private_file(&file, &sessions.join(name)).is_ok();
+    private.then_some(file)
 }
 
 pub(super) async fn prepare_launch(
@@ -1509,7 +1526,11 @@ mod tests {
         prepared.activate(&states, cwd, cwd, 123, exit, Arc::default());
         let reported = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                let snapshot = states.lock().unwrap().get("agent").and_then(|s| s.snapshot());
+                let snapshot = states
+                    .lock()
+                    .unwrap()
+                    .get("agent")
+                    .and_then(|s| s.snapshot());
                 if let Some(snapshot) = snapshot {
                     break snapshot;
                 }

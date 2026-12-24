@@ -4,6 +4,7 @@
 #![cfg(unix)]
 
 use pu_engine::test_isolation;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -62,6 +63,11 @@ fn given_a_test_holder_killed_should_leave_no_daemon_it_auto_started() {
         "{} is missing: run `cargo build -p pu-engine`",
         engine.display()
     );
+    // `pu` refuses an engine its group can write, as a build under umask 0002
+    // leaves it: run a copy with a mode of its own.
+    let own_engine = home.path().join("pu-engine");
+    std::fs::copy(&engine, &own_engine).unwrap();
+    std::fs::set_permissions(&own_engine, std::fs::Permissions::from_mode(0o755)).unwrap();
     // Stands in for a test process: it has `pu` auto-start a daemon (setsid,
     // so not its child), as a hook's `pu` does, then waits to be killed.
     let mut holder = test_isolation::program("sh", home.path())
@@ -72,7 +78,7 @@ fn given_a_test_holder_killed_should_leave_no_daemon_it_auto_started() {
             env!("CARGO_BIN_EXE_pu"),
         ])
         .arg(&socket)
-        .env("PU_ENGINE_PATH", &engine)
+        .env("PU_ENGINE_PATH", &own_engine)
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
