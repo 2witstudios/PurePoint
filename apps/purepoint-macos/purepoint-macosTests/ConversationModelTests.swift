@@ -847,8 +847,8 @@ struct SenderLabelFixtureTests {
         }
     }
 
-    @Test func givenNoRosterAMeshPeerShouldShowItsMemberID() {
+    @Test func givenNoRosterAMeshPeerShouldNotShowItsMemberID() {
         let sender = ConversationSender(source: "mesh_peer", machine: "m-studio")
-        #expect(sender.label == "from m-studio")
+        #expect(sender.label == "from another machine")
     }
 }

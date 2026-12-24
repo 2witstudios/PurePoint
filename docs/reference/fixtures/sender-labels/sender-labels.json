@@ -1,7 +1,8 @@
 {
-  "about": "Chat sender labels (P3 ruling 11). Loaded by the Windows vitest (senderLabelFixture.test.ts) and the macOS/iPad Swift tests (SenderLabelFixtureTests). `roster` is what the app knows of the mesh (member ID to computer name, from mesh_status's policy.members); each case's `sender` is the wire Sender (null when the message has none). `label` is the caption on a user message (null: no caption; the bubble reads as the user's own). `queuedLabel` is the queued-message row's label. A mesh_peer message is labelled 'from <computer>': the roster name when the app knows it and it is not empty, else the member ID from `machine` (filled by the receiving daemon from the caller's verified identity); the caller's claimed id and name are not shown. A mesh_peer sender without a machine reads 'from another computer'.",
+  "about": "Chat sender labels (P3 ruling 11). Loaded by the Windows vitest (senderLabelFixture.test.ts) and the macOS/iPad Swift tests (SenderLabelFixtureTests). `roster` is what the app knows of the mesh (member ID to name, computers and devices, from its signed policy's members); each case's `sender` is the wire Sender (null when the message has none). `label` is the caption on a user message (null: no caption; the bubble reads as the user's own). `queuedLabel` is the queued-message row's label. A mesh_peer message is labelled 'from <name>', the roster name of `machine` (filled by the receiving daemon from the caller's verified identity). When the app doesn't know that name, it is empty, or there is no `machine`, it reads 'from another machine'. The member ID and the caller's claimed id and name are never shown.",
   "roster": {
     "m-studio-0001": "Studio",
+    "d-phone-0004": "iPhone",
     "m-blank-0003": ""
   },
   "cases": [
@@ -15,13 +16,22 @@
       "queuedLabel": "from Studio"
     },
     {
-      "name": "a mesh peer the roster does not know shows its member ID",
+      "name": "a phone the roster names shows the device name",
+      "sender": {
+        "source": "mesh_peer",
+        "machine": "d-phone-0004"
+      },
+      "label": "from iPhone",
+      "queuedLabel": "from iPhone"
+    },
+    {
+      "name": "a mesh peer the roster does not know does not show its member ID",
       "sender": {
         "source": "mesh_peer",
         "machine": "m-laptop-0002"
       },
-      "label": "from m-laptop-0002",
-      "queuedLabel": "from m-laptop-0002"
+      "label": "from another machine",
+      "queuedLabel": "from another machine"
     },
     {
       "name": "a mesh peer's claimed agent id and name are not shown",
@@ -35,13 +45,13 @@
       "queuedLabel": "from Studio"
     },
     {
-      "name": "an empty roster name falls back to the member ID",
+      "name": "an empty roster name does not show the member ID",
       "sender": {
         "source": "mesh_peer",
         "machine": "m-blank-0003"
       },
-      "label": "from m-blank-0003",
-      "queuedLabel": "from m-blank-0003"
+      "label": "from another machine",
+      "queuedLabel": "from another machine"
     },
     {
       "name": "a mesh peer without a machine",

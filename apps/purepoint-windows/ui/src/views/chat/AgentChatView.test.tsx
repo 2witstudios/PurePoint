@@ -2101,107 +2101,38 @@ describe('AgentChatView: composer', () => {
   );
 
   it('given a message from another mesh computer should label it with the roster name', async () => {
-    const { client, sent } = daemon(
-      () => ({
-        ...idle(),
-        items: [
-          {
-            id: 'm-peer',
-            type: 'user_message',
-            status: 'completed',
-            text: 'from the studio',
-            sender: { source: 'mesh_peer', id: 'ag-claimed', name: 'Claimed', machine: 'm-studio' },
-          },
-        ],
-        queued: [
-          {
-            id: 'q-peer',
-            text: 'next',
-            state: 'held',
-            sender: { source: 'mesh_peer', machine: 'm-laptop' },
-          },
-        ],
-      }),
-      (request) =>
-        request.type === 'mesh_status'
-          ? {
-              type: 'mesh_result',
-              mesh: null,
-              policy: {
-                mesh_id: 'mesh-1',
-                name: 'Home',
-                version: 1,
-                issued_at: 0,
-                admin_epoch: 1,
-                hub: null,
-                members: [
-                  {
-                    id: 'm-studio',
-                    kind: 'computer',
-                    name: 'Studio',
-                    cert_serial: '1',
-                    admin: true,
-                  },
-                ],
-                revoked: [],
-                grants: [],
-              },
-            }
-          : undefined,
-    );
-    renderChat(client);
+    const { client } = daemon(() => ({
+      ...idle(),
+      items: [
+        {
+          id: 'm-peer',
+          type: 'user_message',
+          status: 'completed',
+          text: 'from the studio',
+          sender: { source: 'mesh_peer', id: 'ag-claimed', name: 'Claimed', machine: 'm-studio' },
+        },
+      ],
+      queued: [
+        {
+          id: 'q-peer',
+          text: 'next',
+          state: 'held',
+          sender: { source: 'mesh_peer', machine: 'm-laptop' },
+        },
+      ],
+    }));
+    renderChat(client, { meshMemberNames: new Map([['m-studio', 'Studio']]) });
 
     const bubble = await screen.findByRole('group', { name: 'from Studio' });
     expect(bubble).toHaveTextContent('from the studio');
     expect(bubble).not.toHaveTextContent('Claimed');
     fireEvent.click(await screen.findByRole('button', { name: 'Queued · 1' }));
-    // Not in the roster: its member ID.
+    // Not in the roster, and never its member ID.
     expect(
       within(screen.getByRole('list', { name: 'Queued messages' })).getByText(
-        'from m-laptop · Queued',
+        'from another machine · Queued',
       ),
     ).toBeInTheDocument();
-    expect(sent.filter((request) => request.type === 'mesh_status')).toHaveLength(1);
-  });
-
-  it('given a daemon without a mesh roster should label a mesh message by its member ID', async () => {
-    const { client } = daemon(
-      () => ({
-        ...idle(),
-        items: [
-          {
-            id: 'm-peer',
-            type: 'user_message',
-            status: 'completed',
-            text: 'hello',
-            sender: { source: 'mesh_peer', machine: 'm-studio' },
-          },
-        ],
-      }),
-      (request) =>
-        request.type === 'mesh_status' ? Promise.reject(new Error('unknown request')) : undefined,
-    );
-    renderChat(client);
-
-    expect(await screen.findByRole('group', { name: 'from m-studio' })).toHaveTextContent('hello');
-  });
-
-  it('given no message from another machine should not ask for the mesh roster', async () => {
-    const { client, sent } = daemon(() => ({
-      ...idle(),
-      items: [
-        {
-          id: 'm-mine',
-          type: 'user_message',
-          status: 'completed',
-          text: 'my own message',
-          sender: { source: 'ui' },
-        },
-      ],
-    }));
-    renderChat(client);
-    await screen.findByText('my own message');
-    expect(sent.some((request) => request.type === 'mesh_status')).toBe(false);
   });
 
   it('given queued senders and no steer capability should show provenance and hide Send now', async () => {

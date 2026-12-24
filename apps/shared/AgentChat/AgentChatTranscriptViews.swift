@@ -712,8 +712,8 @@ private struct AgentChatMeshMemberNamesKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// Mesh member ID to computer name, for messages from another computer ("from Studio").
-    /// Hosts that know the mesh roster set it; without it the label shows the member ID.
+    /// Mesh member ID to name, for messages from another machine or device ("from Studio").
+    /// Each app sets it from the mesh roster it holds; a member without one is "another machine".
     var agentChatMeshMemberNames: [String: String] {
         get { self[AgentChatMeshMemberNamesKey.self] }
         set { self[AgentChatMeshMemberNamesKey.self] = newValue }

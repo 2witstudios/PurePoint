@@ -62,7 +62,7 @@ const renderCode = (language: string, code: string) => (
 export interface TranscriptContext {
   readonly agentName: string;
   readonly agentNames?: ReadonlyMap<string, string> | undefined;
-  /** Mesh member names, for messages from another computer. */
+  /** Mesh member names, for messages from another machine or device. */
   readonly meshMemberNames?: MeshMemberNames | undefined;
   readonly turn: Turn | undefined;
   readonly deliveriesByMessage?: Record<string, Delivery>;

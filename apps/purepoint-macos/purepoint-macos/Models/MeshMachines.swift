@@ -168,6 +168,11 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         members.first { $0.id == member }?.name ?? member
     }
 
+    /// Every member's name by its ID, computers and devices.
+    var memberNames: [String: String] {
+        Dictionary(members.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// The members still in the mesh.
     var current: [MeshDeviceCatalog.RosterMember] { members.filter { !revoked.contains($0.id) } }
 

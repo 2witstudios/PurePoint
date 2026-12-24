@@ -20,6 +20,9 @@ final class AppState {
     var machines: [MachineState] = []
     /// This computer's mesh roster (`mesh_status`), the last one the daemon answered (C41).
     var meshRoster: MeshRoster = .none
+    /// Every mesh member's roster name by its ID, this device's own included, for the chats' sender
+    /// labels. From this machine's own roster: a daemon refuses `mesh_status` to another member.
+    var meshMemberNames: [String: String] = [:]
     /// The phone and tablet joins waiting for an admin, held here or announced to it (C46).
     var meshPendingDevices: [MeshDeviceJoin.Pending] = []
     /// This machine's own join, until an admin decides (V8), from SubscribeMesh.

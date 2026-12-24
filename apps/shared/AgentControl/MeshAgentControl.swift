@@ -46,6 +46,8 @@ extension AgentControlModel {
     let agentControl: AgentControlModel
     /// The open session, for what else uses it (the iPhone's push registration).
     @Published private(set) var session: DeviceSessionLink?
+    /// Every mesh member's name by its ID, for the chats' sender labels.
+    @Published private(set) var memberNames: [String: String]
     private let keeper: MeshSessionKeeper
     private let roster: MachineRoster
     private let defaults: UserDefaults
@@ -61,6 +63,7 @@ extension AgentControlModel {
         self.membership = membership
         self.agentControl = agentControl
         self.defaults = defaults
+        memberNames = membership.membership?.memberNames ?? [:]
         let roster = MachineRoster(Self.machines(membership.membership))
         self.roster = roster
         connection = MeshDeviceConnection(membership: membership)
@@ -85,6 +88,7 @@ extension AgentControlModel {
         forward = connection.objectWillChange.merge(with: keeper.objectWillChange)
             .sink { [weak self] in self?.objectWillChange.send() }
         members = membership.$membership.dropFirst().sink { [weak self] next in
+            self?.memberNames = next?.memberNames ?? [:]
             let before = roster.machines
             roster.machines = Self.machines(next)
             Task { @MainActor in

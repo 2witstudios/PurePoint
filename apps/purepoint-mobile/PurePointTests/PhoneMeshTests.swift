@@ -173,6 +173,18 @@ final class PhoneMeshTests: XCTestCase {
         try await until("its row to go") { mesh.agentControl.machines.map(\.id) == [Self.studio] }
     }
 
+    // MARK: Sender labels
+
+    func testGivenAMessageFromAnotherMemberItsLabelShouldNameItFromTheSignedRoster() throws {
+        let mesh = try mesh()
+        func label(_ member: String) -> String? {
+            ConversationSender(source: "mesh_peer", machine: member).label(meshMemberNames: mesh.memberNames)
+        }
+        XCTAssertEqual(label(F.device), "from ipad", "a device, before any session")
+        XCTAssertEqual(label(Self.laptop), "from laptop")
+        XCTAssertEqual(label("d-unknown"), "from another machine")
+    }
+
     // MARK: Notifications
 
     func testGivenATapForAMachineTheSessionCannotReachItsAgentShouldOpenThere() async throws {

@@ -105,7 +105,7 @@ export interface AgentChatComposerProps {
   /** A new number moves focus to the message field (Keep planning). */
   readonly focusRequest?: number | undefined;
   readonly queued: readonly QueuedMessage[];
-  /** Mesh member names, for queued messages from another computer. */
+  /** Mesh member names, for queued messages from another machine or device. */
   readonly meshMemberNames?: MeshMemberNames | undefined;
   readonly queueCount: number;
   readonly deliveriesByMessage?: Readonly<Record<string, Delivery>> | undefined;

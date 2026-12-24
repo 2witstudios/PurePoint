@@ -41,6 +41,7 @@ struct PhoneRootView: View {
                 }
             }
         }
+        .environment(\.agentChatMeshMemberNames, mesh.memberNames)
         .tint(Theme.accentText)
         .sheet(isPresented: $showConnection) { ConnectionView(mesh: mesh) }
         .sheet(item: $actions.review) { launch in LaunchStatusSheet(model: mesh.agentControl, actions: actions, launch: launch) }

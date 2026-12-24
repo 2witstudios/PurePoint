@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import fixtureText from '../../../../../docs/reference/fixtures/sender-labels/sender-labels.json?raw';
 import type { Sender } from '../protocol';
-import { meshPeerMachines, queuedSenderLabel, senderLabel } from './conversation.ts';
+import { queuedSenderLabel, senderLabel } from './conversation.ts';
 
 interface SenderLabelCase {
   readonly name: string;
@@ -33,22 +33,9 @@ describe('sender labels (docs/reference/fixtures/sender-labels)', () => {
     });
   }
 
-  it('given no roster, should label a mesh peer by its member ID', () => {
+  it("given no roster, should not show a mesh peer's member ID", () => {
     expect(senderLabel({ source: 'mesh_peer', machine: 'm-studio-0001' })).toBe(
-      'from m-studio-0001',
+      'from another machine',
     );
-  });
-
-  it('given messages from mesh peers, should list each computer once, sorted', () => {
-    expect(
-      meshPeerMachines([
-        { source: 'mesh_peer', machine: 'm-b' },
-        { source: 'ui' },
-        undefined,
-        { source: 'mesh_peer', machine: 'm-a' },
-        { source: 'mesh_peer', machine: 'm-b' },
-        { source: 'mesh_peer' },
-      ]),
-    ).toEqual(['m-a', 'm-b']);
   });
 });
