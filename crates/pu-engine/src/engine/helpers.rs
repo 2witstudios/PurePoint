@@ -436,23 +436,16 @@ mod reconcile_tests {
         ));
     }
 
+    /// A process with `session_id` in its command line, as an agent's has.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn given_orphan_on_first_status_should_stop_it_and_mark_suspended() {
-        let engine = Engine::new();
-        // An agent process that outlived its daemon: alive, running its session,
-        // but not in this daemon's session map.
-        let orphan = engine
+    async fn process_of(engine: &Engine, session_id: &str) -> crate::pty_manager::AgentHandle {
+        let process = engine
             .pty_host
             .spawn(crate::pty_manager::SpawnConfig {
                 command: "/bin/sh".into(),
                 // `; true` keeps sh from exec-ing sleep; the session id rides in
                 // sh's own argv ($0), as it does in an agent's command line.
-                args: vec![
-                    "-c".into(),
-                    "sleep 30; true".into(),
-                    "sid-orphan-xyz".into(),
-                ],
+                args: vec!["-c".into(), "sleep 30; true".into(), session_id.into()],
                 cwd: "/tmp".into(),
                 env: vec![],
                 env_remove: vec![],
@@ -464,10 +457,61 @@ mod reconcile_tests {
             })
             .await
             .unwrap();
-        wait_for_exec(orphan.pid, "sid-orphan-xyz").await;
+        wait_for_exec(process.pid, session_id).await;
+        process
+    }
+
+    /// Whoever wrote the manifest of a project this computer doesn't have may
+    /// have named any process in it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_project_not_on_this_computer_should_stop_no_process_it_names() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = Engine::with_project_registry(home.path().join("projects.json")).unwrap();
+        let process = process_of(&engine, "sid-named-xyz").await;
+        let mut entry = agent("ag-1", "claude", Some("sid-named-xyz"));
+        entry.pid = Some(process.pid);
+        let tmp = project_with(vec![entry]);
+        let init = || pu_core::protocol::Request::Init {
+            project_root: root(&tmp),
+        };
+
+        engine.handle_status(&root(&tmp), None).await;
+        // Its manifest can be read but not changed.
+        let lock = pu_core::paths::manifest_lock_path(tmp.path());
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir(&lock).unwrap();
+        let refused = engine.handle_request(init()).await;
+        assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+        assert!(process.exit_rx.borrow().is_none());
+
+        std::fs::remove_dir(&lock).unwrap();
+        let added = engine.handle_request(init()).await;
+        assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+        engine.handle_status(&root(&tmp), None).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(process.exit_rx.borrow().is_none(), "it was stopped");
+        assert_eq!(read(&tmp, "ag-1").status, AgentStatus::Broken);
+        Engine::stop_process_group(process.pid);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_orphan_on_first_status_should_stop_it_and_mark_suspended() {
+        // An agent process that outlived its daemon: alive, running its session,
+        // but not in this daemon's session map.
+        let host = Engine::new();
+        let orphan = process_of(&host, "sid-orphan-xyz").await;
         let mut entry = agent("ag-1", "claude", Some("sid-orphan-xyz"));
         entry.pid = Some(orphan.pid);
         let tmp = project_with(vec![entry]);
+        let known = serde_json::json!({
+            "registered": [tmp.path().canonicalize().unwrap()], "removed": [],
+        });
+        let home = tempfile::tempdir().unwrap();
+        let registry = home.path().join("projects.json");
+        std::fs::write(&registry, known.to_string()).unwrap();
+        let engine = Engine::with_project_registry(registry).unwrap();
 
         engine.handle_status(&root(&tmp), None).await;
 

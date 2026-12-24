@@ -14,6 +14,7 @@ use pu_core::conversation::{
     CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, RemoteControl, TurnStatus,
     UserMessage,
 };
+use pu_core::error::PuError;
 use pu_core::protocol::{BATCH_BYTES, DataPart, Response};
 use pu_core::signals::{
     AttentionActionability, AttentionKind, ObservationState, OutcomeKind, PendingAttention,
@@ -149,9 +150,11 @@ pub(super) fn stuck_request(at_ms: i64) -> String {
 
 impl Engine {
     pub(super) fn chat_store(project_root: &Path, agent_id: &str) -> PathBuf {
-        paths::pu_dir(project_root)
-            .join("conversations")
-            .join(format!("{agent_id}.json"))
+        Self::chats_dir(project_root).join(format!("{agent_id}.json"))
+    }
+
+    pub(super) fn chats_dir(project_root: &Path) -> PathBuf {
+        paths::pu_dir(project_root).join("conversations")
     }
 
     pub(super) fn chat_args_path(project_root: &Path, agent_id: &str) -> PathBuf {
@@ -531,6 +534,53 @@ impl Engine {
                     .then(|| (agent.id.clone(), intent))
             })
             .collect()
+    }
+
+    /// No chat saved in a project only now added to this computer is reopened
+    /// as running, and nothing waiting in one is sent: its text stays in the
+    /// chat for the person.
+    pub(super) fn make_chats_inert(root: &Path) -> Result<(), PuError> {
+        const REASON: &str = "It was waiting when this project was added to this computer.";
+        // One that does not exist has nothing to act on.
+        fn found<T>(done: std::io::Result<T>) -> std::io::Result<Option<T>> {
+            match done {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                done => done.map(Some),
+            }
+        }
+        let manifest = match pu_core::manifest::read_manifest(root) {
+            Err(PuError::NotInitialized) => return Ok(()),
+            manifest => manifest?,
+        };
+        let worktrees = manifest.worktrees.values();
+        let agents = worktrees.flat_map(|w| &w.agents).chain(&manifest.agents);
+        // A chat's files are found by either.
+        for id in agents.flat_map(|(key, agent)| [key, &agent.id]) {
+            // They are in the project.
+            pu_core::validation::validate_name(id)?;
+            let running = Self::chat_recovery_path(root, id);
+            found(pu_core::fs_retry::remove_file(&running))?;
+            let path = Self::chat_store(root, id);
+            let Some(bytes) = found(std::fs::read(&path))? else {
+                continue;
+            };
+            let mut stored = match StoredConversation::decode(&bytes) {
+                Ok(stored) => stored,
+                // A later version may decode it, and send what waits in it.
+                Err(error) => {
+                    let aside =
+                        path.with_extension(format!("{}.unreadable", pu_core::id::session_id()));
+                    pu_core::fs_retry::rename(&path, &aside)?;
+                    pu_core::private_fs::sync_dir(&Self::chats_dir(root))?;
+                    tracing::warn!(agent_id = id, %error, aside = %aside.display(), "set aside a chat that can't be read");
+                    continue;
+                }
+            };
+            if stored.keep_unsent(REASON) {
+                pu_core::private_fs::write_private_file(&path, &serde_json::to_vec(&stored)?)?;
+            }
+        }
+        Ok(())
     }
 
     fn chat_recovery_path(project_root: &Path, agent_id: &str) -> PathBuf {
@@ -2435,6 +2485,15 @@ mod tests {
         );
         std::fs::write(root.join(".pu/config.yaml"), config).unwrap();
         (engine, pr, tmp)
+    }
+
+    /// The next daemon on a computer that already has `project`.
+    fn restarted(project: &str) -> Engine {
+        let root = Path::new(project).canonicalize().unwrap();
+        let registry = root.with_file_name("projects.json");
+        let known = serde_json::json!({"registered": [root], "removed": []});
+        std::fs::write(&registry, known.to_string()).unwrap();
+        Engine::with_project_registry(registry).unwrap()
     }
 
     /// A Claude chat launched with bypass permissions has the kit allow
@@ -5282,7 +5341,7 @@ done
             "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: acp\n    mode: chat\n",
             replacement.display()
         )).unwrap();
-        let restarted = Engine::new();
+        let restarted = restarted(&project);
         restarted
             .handle_request(Request::Init {
                 project_root: project,
@@ -5299,6 +5358,263 @@ done
         assert!(restored.pid().await.is_none());
         assert_eq!(restored.snapshot().await.queued[0].text, "keep this held");
         assert!(!ran.exists());
+    }
+
+    /// Save a chat of `project` as one that was running with a message waiting.
+    async fn left_waiting(theirs: &Engine, project: &str, agent: &str) -> String {
+        use pu_core::conversation::{QueueState, QueuedMessage};
+
+        let agent_id = spawned_as(theirs, project, agent).await;
+        let opened = until(theirs, &agent_id, |s| {
+            s.session.current_mode.is_some() || s.thread.native_session_id.is_some()
+        })
+        .await;
+        saved(theirs, &agent_id, &opened).await;
+        let running = Engine::chat_recovery_path(Path::new(project), &agent_id);
+        let record = std::fs::read(&running).unwrap();
+        // Not `stop_all_chats`: its last save would land after ours.
+        theirs.live_chat(&agent_id).unwrap().stop().await;
+        let mut snapshot = conversation(theirs, &agent_id).await;
+        saved(theirs, &agent_id, &snapshot).await;
+        pu_core::private_fs::write_private_file(&running, &record).unwrap();
+        assert!(super::Recovery::is_running(&running));
+        snapshot.queued.push(QueuedMessage {
+            sender: None,
+            id: "queued".into(),
+            text: "came along".into(),
+            state: QueueState::Held,
+        });
+        let path = Engine::chat_store(Path::new(project), &agent_id);
+        std::fs::write(path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        agent_id
+    }
+
+    /// A chat that came with `project` does nothing by itself: not at the next
+    /// daemon start, and not ahead of what the person sends.
+    async fn assert_inert_once_added(
+        project: &str,
+        agent_id: &str,
+        start: impl Fn() -> std::sync::Arc<Engine>,
+    ) {
+        let added = start()
+            .handle_request(Request::Init {
+                project_root: project.to_owned(),
+            })
+            .await;
+        assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+
+        let engine = start();
+        engine.start_chat_recovery();
+        // Give what should not happen the time to happen.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let chat = engine.chat(agent_id).await.unwrap();
+        assert!(chat.pid().await.is_none(), "its program was started");
+        let idle = conversation(&engine, agent_id).await;
+        let text = serde_json::to_string(&idle).unwrap();
+        assert!(text.contains("came along"), "the text is kept: {text}");
+        assert!(idle.queued.is_empty());
+
+        chat.send("mine").await.unwrap();
+        let sent = |snapshot: &Snapshot| -> Vec<String> {
+            let items = snapshot.items.iter();
+            items
+                .filter_map(|item| match &item.body {
+                    ItemBody::UserMessage { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let after = until(&engine, agent_id, |s| !sent(s).is_empty()).await;
+        assert_eq!(sent(&after), ["mine"]);
+        assert!(after.queued.is_empty());
+        chat.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_project_new_to_this_computer_should_not_act_for_its_chats() {
+        let (theirs, project, tmp) = project_with_pi().await;
+        let env = theirs.login_env.get().unwrap().clone();
+        let agent_id = left_waiting(&theirs, &project, "pi").await;
+        let registry = tmp.path().join("projects.json");
+        assert_inert_once_added(&project, &agent_id, || {
+            let engine = Engine::with_project_registry(registry.clone()).unwrap();
+            engine.login_env.set(env.clone()).unwrap();
+            std::sync::Arc::new(engine)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn given_an_old_project_converted_then_added_should_not_act_for_its_chats() {
+        // Its program is the project's own.
+        let (theirs, project, tmp) = project().await;
+        let agent_id = left_waiting(&theirs, &project, "fake").await;
+        let root = Path::new(&project);
+        let (current, legacy) = (
+            super::paths::manifest_path(root),
+            super::paths::legacy_manifest_path(root),
+        );
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&current).unwrap()).unwrap();
+        manifest["version"] = 1.into();
+        manifest["worktrees"] = manifest
+            .as_object_mut()
+            .unwrap()
+            .remove("worktreesById")
+            .unwrap();
+        std::fs::remove_file(&current).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(&legacy).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(&legacy).unwrap();
+        std::fs::write(&legacy, manifest.to_string()).unwrap();
+
+        let registry = tmp.path().join("projects.json");
+        let start =
+            || std::sync::Arc::new(Engine::with_project_registry(registry.clone()).unwrap());
+        let converted = start()
+            .handle_request(Request::MigrateWorktrees {
+                project_root: project.clone(),
+                apply: true,
+            })
+            .await;
+        assert!(
+            matches!(&converted, Response::WorktreeMigration { report, .. } if report.applied),
+            "{converted:?}"
+        );
+        let kept = std::fs::read(Engine::chat_store(root, &agent_id)).unwrap();
+        assert!(
+            super::StoredConversation::decode(&kept)
+                .unwrap()
+                .has_held_message(),
+            "converting leaves what waits"
+        );
+        assert_inert_once_added(&project, &agent_id, start).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_chat_that_cannot_be_read_should_not_add_its_project() {
+        let (theirs, project, tmp) = project().await;
+        let agent_id = left_waiting(&theirs, &project, "fake").await;
+        let path = Engine::chat_store(Path::new(&project), &agent_id);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+        let refused = engine
+            .handle_request(Request::Init {
+                project_root: project.clone(),
+            })
+            .await;
+        assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+        assert!(engine.registered_projects().is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_a_chat_that_cannot_be_decoded_should_set_it_aside_and_add_its_project() {
+        let (theirs, project, tmp) = project().await;
+        let agent_id = left_waiting(&theirs, &project, "fake").await;
+        let path = Engine::chat_store(Path::new(&project), &agent_id);
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stored["queued"][0]["state"] = "of a later version".into();
+        let bytes = serde_json::to_vec(&stored).unwrap();
+        assert!(super::StoredConversation::decode(&bytes).is_err());
+        std::fs::write(&path, &bytes).unwrap();
+
+        let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+        let added = engine
+            .handle_request(Request::Init {
+                project_root: project.clone(),
+            })
+            .await;
+
+        assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+        assert_eq!(engine.registered_projects().len(), 1);
+        assert!(!path.exists());
+        let aside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "unreadable"))
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes);
+    }
+
+    fn link_folder(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .args([link, target])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+
+    /// Adding a project whose `folder` is a link to another project's, beside
+    /// it or `nested` in it, is refused, and changes nothing there.
+    async fn assert_linked_folder_refused(folder: &str, nested: bool) {
+        let (theirs, other, tmp) = project().await;
+        let agent_id = left_waiting(&theirs, &other, "fake").await;
+        let other = Path::new(&other);
+        let manifest = super::paths::manifest_path(other);
+        let mut agents: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        agents["agents"]["ag-terminal"] = serde_json::json!({
+            "id": "ag-terminal", "name": "terminal", "agentType": "terminal",
+            "status": "running", "startedAt": "2026-01-01T00:00:00Z", "suspended": true,
+        });
+        std::fs::write(&manifest, agents.to_string()).unwrap();
+        let chat = Engine::chat_store(other, &agent_id);
+        let files = [manifest, chat, Engine::chat_recovery_path(other, &agent_id)];
+        let read = || files.each_ref().map(|file| std::fs::read(file).unwrap());
+        let before = read();
+
+        let added = if nested {
+            tmp.path().to_owned()
+        } else {
+            tmp.path().join("added")
+        };
+        let link = added.join(folder);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        if folder != ".pu" {
+            std::fs::copy(&files[0], super::paths::manifest_path(&added)).unwrap();
+        }
+        link_folder(&other.join(folder), &link);
+        let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+        let refused = engine
+            .handle_request(Request::Init {
+                project_root: added.to_string_lossy().into_owned(),
+            })
+            .await;
+
+        let Response::Error { message, .. } = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(
+            message.contains(&*Path::new(folder).to_string_lossy()),
+            "{message}"
+        );
+        assert!(engine.registered_projects().is_empty());
+        assert!(read() == before, "the other project was changed");
+    }
+
+    #[tokio::test]
+    async fn given_a_pu_folder_that_is_another_projects_should_not_add_the_project() {
+        assert_linked_folder_refused(".pu", false).await;
+        assert_linked_folder_refused(".pu", true).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_chats_folder_that_is_another_projects_should_not_add_the_project() {
+        let folder = Path::new(".pu").join("conversations");
+        assert_linked_folder_refused(&folder.to_string_lossy(), false).await;
+        assert_linked_folder_refused(&folder.to_string_lossy(), true).await;
     }
 
     #[tokio::test]
@@ -5321,7 +5637,7 @@ done
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
 
-        let reader = Engine::new();
+        let reader = restarted(&project);
         reader
             .handle_request(Request::Init {
                 project_root: project.clone(),

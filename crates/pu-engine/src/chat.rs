@@ -556,13 +556,50 @@ impl StoredConversation {
     }
 
     pub(crate) fn has_held_message(&self) -> bool {
-        self.snapshot
-            .queued
-            .iter()
-            .any(|message| message.state == QueueState::Held)
+        self.held().next().is_some()
             || self
                 .unlisted_input()
                 .any(|(_, receipt)| receipt.state == DeliveryState::Queued)
+    }
+
+    /// The listed messages still to be sent. One already dispatched may have
+    /// arrived, so loading the chat takes it off the list.
+    fn held(&self) -> impl Iterator<Item = &QueuedMessage> {
+        let dispatched = |id: &str| {
+            let mut receipts = self.snapshot.deliveries.values();
+            receipts.any(|it| it.message_id == id && it.state != DeliveryState::Queued)
+        };
+        let listed = self.snapshot.queued.iter();
+        listed.filter(move |row| row.state == QueueState::Held && !dispatched(&row.id))
+    }
+
+    /// Take out every message still waiting to be sent, leaving its text in the
+    /// chat with `reason`. False when none is waiting.
+    pub(crate) fn keep_unsent(&mut self, reason: &str) -> bool {
+        let first = self
+            .unlisted_input()
+            .filter(|(_, receipt)| receipt.state == DeliveryState::Queued)
+            .map(|(entry, _)| (entry.ids.message_id.clone(), entry.text().to_owned()));
+        let listed = self.held().map(|row| (row.id.clone(), row.text.clone()));
+        let waiting: Vec<_> = first.chain(listed).collect();
+        if waiting.is_empty() {
+            return false;
+        }
+        for (id, text) in &waiting {
+            self.snapshot.items.push(unsent_item(id, text, reason));
+            let receipts = self.snapshot.deliveries.values_mut();
+            for receipt in receipts.filter(|receipt| receipt.message_id == *id) {
+                receipt.state = DeliveryState::Withdrawn;
+            }
+        }
+        let is_waiting = |id: &String| waiting.iter().any(|(waiting, _)| waiting == id);
+        self.snapshot
+            .queued
+            .retain(|message| !is_waiting(&message.id));
+        self.pending_input
+            .retain(|entry| !is_waiting(&entry.ids.message_id));
+        self.snapshot.revision += 1;
+        true
     }
 
     /// The first input can be saved before dispatch without a public queue row.
@@ -601,6 +638,18 @@ impl From<Snapshot> for StoredConversation {
             host_state: BTreeMap::new(),
         }
     }
+}
+
+fn unsent_item(message_id: &str, text: &str, reason: &str) -> pu_core::conversation::Item {
+    pu_core::conversation::Item::new(
+        format!("unsent:{message_id}"),
+        None,
+        ItemStatus::Completed,
+        ItemBody::Notice {
+            level: NoticeLevel::Warning,
+            text: format!("Not sent: \u{201c}{text}\u{201d}. {reason}"),
+        },
+    )
 }
 
 /// Private daemon state, separate from the debounced conversation snapshot.
@@ -2839,15 +2888,7 @@ impl ChatSession {
 
     fn unsent_notice(entry: &QueuedEntry, reason: &str) -> Effect {
         Effect::event(Event::Item {
-            item: pu_core::conversation::Item::new(
-                format!("unsent:{}", entry.ids.message_id),
-                None,
-                ItemStatus::Completed,
-                ItemBody::Notice {
-                    level: NoticeLevel::Warning,
-                    text: format!("Not sent: \u{201c}{}\u{201d}. {reason}", entry.text()),
-                },
-            ),
+            item: unsent_item(&entry.ids.message_id, entry.text(), reason),
         })
     }
 
@@ -7143,6 +7184,55 @@ done
         // Startup must discover this input even if there was no backlog and the
         // previous daemon hadn't launched a process yet.
         assert!(stored.has_held_message());
+        // In a project that is new to this computer it is only text.
+        let mut added = StoredConversation::decode(&serde_json::to_vec(&stored).unwrap()).unwrap();
+        assert!(added.keep_unsent("It came along."));
+        assert!(!added.has_held_message() && added.pending_input.is_empty());
+        assert_eq!(
+            added.snapshot.deliveries["first"].state,
+            DeliveryState::Withdrawn
+        );
+        assert!(matches!(
+            &added.snapshot.items.last().unwrap().body,
+            ItemBody::Notice { text, .. }
+                if text == "Not sent: \u{201c}start this turn\u{201d}. It came along."
+        ));
+        assert!(!added.keep_unsent("It came along."));
+        // Nothing else saved with a chat is sent when it loads: not a message
+        // the agent's own queue had, nor one already dispatched.
+        let row = |state| {
+            QueuedEntry::new(Work::Message(UserMessage {
+                text: "maybe sent".into(),
+                ..Default::default()
+            }))
+            .shown_as(state)
+        };
+        let mut sent = StoredConversation::decode(&serde_json::to_vec(&stored).unwrap()).unwrap();
+        sent.snapshot.queued = vec![row(QueueState::HandedOver), row(QueueState::Held)];
+        let mut dispatched = sent.snapshot.deliveries["first"].clone();
+        dispatched.state = DeliveryState::Starting;
+        sent.snapshot
+            .deliveries
+            .insert("first".into(), dispatched.clone());
+        dispatched.message_id = sent.snapshot.queued[1].id.clone();
+        dispatched.request_id = "second".into();
+        sent.snapshot.deliveries.insert("second".into(), dispatched);
+        assert!(!sent.has_held_message(), "startup has nothing to send");
+        assert!(!sent.keep_unsent("It came along."));
+        let loaded = ChatSession::from_store(
+            "ag-sent",
+            "/project",
+            launch.clone(),
+            Some(sent),
+            None,
+            Arc::new(|| {}),
+            None,
+        );
+        assert!(loaded.inner.lock().await.queue.is_empty());
+        assert_eq!(
+            user_texts(&loaded.snapshot().await),
+            ["start this turn", "maybe sent"]
+        );
         let waiting = QueuedEntry::new(Work::Message(UserMessage {
             text: "then this".into(),
             ..Default::default()
