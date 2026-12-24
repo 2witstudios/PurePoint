@@ -339,6 +339,14 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Show a chat agent's modes, such as its permission mode, or change it
+    Mode {
+        agent_id: String,
+        /// The mode to use, by ID or label, such as acceptEdits or bypassPermissions
+        mode: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// List a chat agent's own settings, or change one
     Setting {
         agent_id: String,
@@ -1360,6 +1368,11 @@ async fn async_main() {
             level,
             json,
         } => commands::chat_controls::effort(&socket, &agent_id, level, json).await,
+        Commands::Mode {
+            agent_id,
+            mode,
+            json,
+        } => commands::chat_controls::mode(&socket, &agent_id, mode, json).await,
         Commands::Setting {
             agent_id,
             setting_id,

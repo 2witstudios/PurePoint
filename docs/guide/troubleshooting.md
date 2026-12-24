@@ -54,9 +54,9 @@ pu send ag-{id} "continue working on the task"
 
 `pu send` confirms delivery for Claude agents and exits non-zero if the text did not arrive intact, so do not follow it with an empty `pu send` to nudge the agent.
 
-## Agent shows "broken"
+## Agent shows "broken" or "failed"
 
-The agent process has exited. Check the exit code and logs:
+`pu status` shows an agent whose process ended as `done` when it exited 0, `failed (exit N)` with another code, and `broken` when it ended with no exit code (it was lost when a daemon stopped). In `--json` all three are `"status": "broken"`, with `exit_code` beside it. Check the exit code and output:
 
 ```sh
 pu logs ag-{id} --tail 5000

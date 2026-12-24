@@ -345,10 +345,13 @@ fn given_broken_with_exit_0_should_show_done() {
     assert!(s.contains("done"));
 }
 
+/// A command that failed shows as failed with its code, not
+/// as broken (which is for a process that ended without one).
 #[test]
-fn given_broken_with_nonzero_exit_should_show_broken() {
-    let s = status_colored(AgentStatus::Broken, Some(1));
-    assert!(s.contains("broken"));
+fn given_broken_with_nonzero_exit_should_show_failed_with_its_code() {
+    let s = status_colored(AgentStatus::Broken, Some(2));
+    assert!(s.contains("failed (exit 2)"), "{s}");
+    assert!(!s.contains("broken"), "{s}");
 }
 
 #[test]

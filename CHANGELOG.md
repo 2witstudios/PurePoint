@@ -74,6 +74,7 @@ relaunch. If recovery already ran, you're done.
 ### Added
 
 - **A chat can act by itself when its turn finishes.** Add triggers to it from its header or with `pu trigger add`: send a message, or run a check and send its output back if it fails, once, every time, or in a loop until the check passes or the agent says it is done. A loop always has a limit, and pauses with a reason when it reaches it, when the agent is stuck, or when you press Stop. This replaces the Ralph Loop plugin. See [Triggers](docs/guide/workflows/triggers.md).
+- **`pu mode <agent> [mode]` changes a chat agent's mode**, its permission mode among them, on this machine or another with `--machine`. An agent that asks before every command can be moved on in one step instead of a `pu approve` per prompt. Without a mode it lists the ones the agent offers.
 
 ### Changed
 
@@ -91,6 +92,9 @@ relaunch. If recovery already ran, you're done.
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
 - A machine that joins a mesh with no hub and no discovery always keeps the address of the machine that invited it. It used to show as joined a moment before it kept that address, and a crash or failed write in that moment left it unable to reach any member.
 - **Restarting the daemon always starts it again.** If it was starting another program at that moment, it could stop and not come back.
+- **A finished command's output stays readable** with `pu read` until you remove its agent or worktree, after a daemon restart too. Before, it was gone about 30 seconds after the command ended. The last 1 MiB is kept, in a file only you can read.
+- **A command that ended with exit code 0 shows as done**, not broken, and one that ended with another code as failed with that code, in `pu status`, `pu watch` and the apps' sidebars. A very quick command could also lose its exit code entirely and show as broken.
+- **`pu --machine <name> projects add|clone|remove` takes that machine's own paths**: a `C:\...` path from macOS or Linux, and a `/home/...` path from Windows, were refused as not absolute.
 
 ## [0.18.6] — 2026-12-23
 

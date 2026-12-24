@@ -75,6 +75,13 @@ pu deny <agent> --reason "use the staging bucket"
 pu answer <agent> "Blue"       # answer a question it asked
 ```
 
+An agent whose permission mode asks before every command can be moved to another mode instead, on this machine or another (`--machine`):
+
+```bash
+pu mode <agent>                # the modes it offers, the current one marked
+pu mode <agent> acceptEdits    # change it
+```
+
 `pu wait` exits with a code a script can branch on:
 
 | Exit code | Meaning |
