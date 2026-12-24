@@ -1655,6 +1655,10 @@ mod tests {
         assert!(super::still_here("Two admins.", &policy).is_empty());
         // A name is another machine's word: nothing in it reaches a terminal.
         assert!(!stays_here("mi\u{1b}[2Jni\r\n").contains(char::is_control));
+        // Nor does anything that turns the direction the text reads in.
+        for turn in "\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}".chars() {
+            assert_eq!(stays_here(&format!("mi{turn}ni")), stays_here("mini"));
+        }
     }
 
     /// V8: approving a machine that left gives it back what it was.

@@ -1207,3 +1207,68 @@ fn given_an_admin_known_beside_the_policy_should_ask_before_it_leaves() {
     let asked = shown.iter().find(|a| a.member_id == added.id()).unwrap();
     assert_eq!(asked.removed_there, Some(true));
 }
+
+/// A machine that is no admin, removed by one that is an admin here, is out:
+/// it can't use the recovery key, though its own policy still lists it.
+#[test]
+fn given_this_machine_removed_by_an_admin_here_should_refuse_the_recovery_key() {
+    let (all, paper) = fleet(4);
+    let [one, two, member, lost] = &all[..] else {
+        unreachable!()
+    };
+    let both = two.recover(&paper).unwrap();
+    for machine in [one, member, lost] {
+        machine.store.apply(&both).unwrap();
+    }
+    let ours = two.recover(&paper).unwrap();
+    member.store.apply(&ours).unwrap();
+    one.recover(&paper).unwrap();
+    let (theirs, _) = one.store.revoke(&member.id(), "sold", None, now()).unwrap();
+    member.store.note_conflict(&theirs).unwrap().unwrap();
+    assert!(member.policy().member(&member.id()).is_some());
+    assert!(member.policy().is_revoked(&member.id(), "-"));
+
+    let before = member.envelope();
+    let recovered = member.recover(&paper).map(|_| ());
+    let revoked = member.revoke_with_key(&lost.id(), &paper).map(|_| ());
+    for refused in [recovered, revoked] {
+        let why = refused.unwrap_err().to_string();
+        assert!(
+            why.contains("this machine isn't in the mesh any more"),
+            "{why}"
+        );
+    }
+    assert_eq!(member.envelope(), before, "the key wasn't used");
+    assert!(!member.admins().contains(&member.id()));
+}
+
+/// The names in the question about the other admins can be the other side's:
+/// nothing in them reaches a terminal or turns the text.
+#[test]
+fn given_a_name_of_the_other_side_the_question_should_hold_only_its_text() {
+    let (all, paper) = fleet(3);
+    let [_, here, there] = &all[..] else {
+        unreachable!()
+    };
+    there.recover(&paper).unwrap();
+    // Signed past the check of a new name, as another machine could.
+    let mut policy = there.policy().next(now());
+    for member in &mut policy.members {
+        if member.id == there.id() {
+            member.name = "at\u{1b}[2J\u{202e}tic".into();
+        }
+    }
+    let theirs = there.store.publish(policy, now()).unwrap();
+    here.recover(&paper).unwrap();
+    assert!(here.hear(&theirs));
+
+    let asked = here.recover_with(&paper, &[], &[]).unwrap_err();
+    let MeshError::ConfirmAdmins(_, names) = &asked else {
+        panic!("not asked: {asked}")
+    };
+    assert!(names.contains("at[2Jtic"), "{names:?}");
+    assert!(
+        !asked.to_string().contains(['\u{1b}', '\u{202e}']),
+        "{asked:?}"
+    );
+}

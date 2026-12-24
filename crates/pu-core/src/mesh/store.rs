@@ -232,9 +232,12 @@ pub fn stays_here(name: &str) -> String {
 }
 
 /// `text`, which may hold another machine's words, with nothing in it that a
-/// terminal would obey.
+/// terminal would obey or that changes the direction it reads in.
 pub fn printable(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).collect()
+    let turns = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    text.chars()
+        .filter(|c| !c.is_control() && !turns(*c))
+        .collect()
 }
 
 /// Whether `revoked` is of this machine or its certificate.
@@ -2012,7 +2015,8 @@ impl MeshStore {
                 None => admin.rival_name.clone().unwrap_or_default(),
             };
             let names = others.iter().map(name).collect::<Vec<_>>().join(", ");
-            return Err(MeshError::ConfirmAdmins(others, names));
+            // They can be the other side's.
+            return Err(MeshError::ConfirmAdmins(others, printable(&names)));
         }
 
         let current = self.admins()?.unverified()?;
