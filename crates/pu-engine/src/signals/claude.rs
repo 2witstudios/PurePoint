@@ -1505,6 +1505,15 @@ mod tests {
         assert!(open_row(&sessions, "missing.json").is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn given_a_registry_row_of_another_owner_should_refuse_it() {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(open_row(Path::new("/etc"), "passwd").is_none());
+        }
+    }
+
     /// What the apps are told about a terminal Claude agent started under umask 0002.
     #[cfg(unix)]
     #[tokio::test]
