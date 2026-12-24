@@ -141,7 +141,7 @@ async fn daemon_run() {
     // One daemon per socket, in every mode. Binding unlinks the socket file, so
     // a second daemon (a racing app launch, or the CLI auto-starting one) would
     // steal the path and strand every agent the first one is running.
-    let _daemon_lock = match daemon_lifecycle::try_acquire_daemon_lock(&socket) {
+    let daemon_lock = match daemon_lifecycle::try_acquire_daemon_lock(&socket) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             eprintln!(
@@ -197,6 +197,11 @@ async fn daemon_run() {
             }
         }
     }
+    // Before anything writes a manifest: that would drop the old fields.
+    let owned_home = global_dir
+        .as_deref()
+        .filter(|dir| socket.parent() == Some(*dir));
+    engine.migrate_all_triggers(owned_home).await;
     // Which runs disclaim macOS responsibility (C14 Rev 2.2.6), and the
     // trampoline chats and sidecars start through when they do.
     pu_engine::run_responsibility::set(pu_engine::run_responsibility::configured());
@@ -250,7 +255,7 @@ async fn daemon_run() {
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();
 
-    // Refresh managed Git hooks and evaluate idle triggers
+    // Refresh managed Git hooks, convert old trigger files and let chats' triggers run
     server
         .engine()
         .start_project_upkeep(paths::global_pu_dir().ok());
@@ -359,6 +364,12 @@ async fn daemon_run() {
         .await;
 
     daemon_lifecycle::cleanup_files(&pid_path, &socket);
+    // Explicitly, in this order: a restart keeps this process, and a child
+    // between fork and exec would still hold both for a daemon that exits.
+    if let Some(state) = engine.engine_state() {
+        state.release();
+    }
+    drop(daemon_lock);
 
     tracing::info!("pu-engine stopped");
 

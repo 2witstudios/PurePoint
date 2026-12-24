@@ -754,7 +754,15 @@ struct AgentChatUserBubble: View {
         layout {
             VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
                 if let sender = item.sender?.label(meshMemberNames: meshMemberNames) {
-                    Text(sender).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textSecondary)
+                    if item.sender?.source == "trigger" {
+                        HStack(spacing: 5) {
+                            Image(systemName: "bolt.fill").imageScale(.small).accessibilityHidden(true)
+                            Text(sender)
+                        }
+                        .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.accentText)
+                    } else {
+                        Text(sender).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textSecondary)
+                    }
                 }
                 if let status = delivery?.label {
                     Text(status).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textSecondary)

@@ -23,6 +23,10 @@ SOURCES = [
     root / 'ChatRegexHighlighter.swift',
     root / 'ChatFuzzyMatch.swift',
     root / 'AgentConversationControls.swift',
+    root / 'TriggerTypes.swift',
+    root / 'AgentChatTriggersModel.swift',
+    root / 'AgentChatTriggers.swift',
+    root / 'CommitChecksModel.swift',
     root / 'AgentChatApprovalModel.swift',
     root / 'AgentChatHeaderModel.swift',
     root / 'AgentChatComposerModel.swift',
@@ -36,10 +40,12 @@ VIEWS = [
     root / 'AgentChatTranscriptViews.swift', root / 'AgentChatVirtualTranscript.swift',
     root / 'AgentChatApprovalCards.swift', root / 'AgentChatHeaderBar.swift', root / 'AgentChatSessionViews.swift',
     root / 'AgentChatComposerBox.swift', root / 'AgentChatReviewViews.swift',
-    root / 'AgentChatScreen.swift',
+    root / 'AgentChatTriggersViews.swift', root / 'AgentChatScreen.swift',
 ]
-TESTS = ['AgentChatTests.swift', 'AgentChatControlsTests.swift', 'AgentChatTranscriptTests.swift']
+TESTS = ['AgentChatTests.swift', 'AgentChatControlsTests.swift', 'AgentChatTranscriptTests.swift', 'AgentChatTriggersTests.swift']
 env = dict(os.environ)
+# The tests run from a copy: this is where the shared fixtures are.
+env['PU_REPO_ROOT'] = str(root.parents[2])
 env.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
 
 with tempfile.TemporaryDirectory(prefix='agent-chat-checks-') as folder:

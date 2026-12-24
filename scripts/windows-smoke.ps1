@@ -7,8 +7,8 @@
 .DESCRIPTION
     Creates a throwaway git repository and a throwaway HOME/USERPROFILE, then
     drives every headless row of docs/reference/cli-commands-map.csv (plus the
-    newer commands: bench/play, workspace/pane/tab, prompt/agent/swarm/trigger
-    definitions, gate, daemon, projects ...) through `pu ... --json`,
+    newer commands: bench/play, workspace/pane/tab, prompt/agent/swarm
+    definitions, trigger presets, commit checks, daemon, projects ...) through `pu ... --json`,
     asserting on the parsed JSON at every step. Midway it stops and restarts
     the daemon and checks that benched agents come back suspended and resume.
 
@@ -69,6 +69,7 @@ $SkippedRows = [ordered]@{
     'pu approve'          = 'chat agents need an agent CLI that is installed and signed in'
     'pu deny'             = 'chat agents need an agent CLI that is installed and signed in'
     'pu answer'           = 'chat agents need an agent CLI that is installed and signed in'
+    'pu trigger add'      = 'chat agents need an agent CLI that is installed and signed in'
 }
 # CSV rows that name planning-era commands this CLI does not have. The script
 # verifies each is still absent (clap rejects it), so a new command fails the
@@ -662,33 +663,66 @@ function Invoke-Scenario {
         [void](Wait-ReadMarker $s.swarmAgent 'smoke-agentdef-ok')
     }
 
-    Step 'pu trigger create' {
-        $r = Invoke-PuJson @('trigger', 'create', 'smoke-gate-pass', '--on', 'pre_push', '--gate', 'exit 0', '--description', 'passes')
+    # Triggers belong to chats, and no chat agent runs here, so a terminal must be refused.
+    Step 'pu trigger list (terminal agent)' {
+        $r = Invoke-PuJson @('trigger', 'list', $s.term) -AllowFail
+        Assert ($r.type -eq 'error' -and $r.code -eq 'NOT_A_CHAT') "answer is $($r | ConvertTo-Json -Compress)"
+    }
+
+    Step 'pu trigger preset create' {
+        $r = Invoke-PuJson @('trigger', 'preset', 'create', 'smoke-preset', '--on', 'turn-finished', '--run', 'exit 0',
+            '--repeat', 'until-passes', '--limit', '3', '--description', 'passes')
         Assert ($r.type -eq 'ok') "type is $($r.type)"
-        $r = Invoke-PuJson @('trigger', 'create', 'smoke-gate-fail', '--on', 'pre_commit', '--gate', 'exit 3')
-        Assert ($r.type -eq 'ok') "type is $($r.type)"
     }
 
-    Step 'pu trigger list' {
-        $r = Invoke-PuJson @('trigger', 'list')
-        Assert ($r.type -eq 'machine_triggers') "type is $($r.type)"
-        $names = @($r.projects[0].triggers | ForEach-Object { $_.name })
-        Assert ($names -contains 'smoke-gate-pass' -and $names -contains 'smoke-gate-fail') "triggers are $($names -join ',')"
+    Step 'pu trigger preset list' {
+        $r = Invoke-PuJson @('trigger', 'preset', 'list')
+        Assert ($r.type -eq 'machine_presets') "type is $($r.type)"
+        $d = @($r.projects[0].presets | Where-Object name -eq 'smoke-preset')
+        Assert ($d.Count -eq 1) 'smoke-preset not listed'
+        Assert ($null -eq $d[0].error) "smoke-preset is invalid: $($d[0].error)"
     }
 
-    Step 'pu trigger show' {
-        $r = Invoke-PuJson @('trigger', 'show', 'smoke-gate-pass')
-        Assert ($r.type -eq 'trigger_detail') "type is $($r.type)"
-        Assert ($r.on -eq 'pre_push' -and $r.description -eq 'passes') "on/description is $($r.on)/$($r.description)"
-        Assert (@($r.sequence)[0].gate.run -eq 'exit 0') 'gate step missing'
+    Step 'pu trigger preset show' {
+        $r = Invoke-PuJson @('trigger', 'preset', 'show', 'smoke-preset')
+        Assert ($r.type -eq 'trigger_preset') "type is $($r.type)"
+        Assert ($r.preset.description -eq 'passes') "description is $($r.preset.description)"
+        $t = @($r.preset.triggers)[0]
+        Assert ($t.event -eq 'turn_finished' -and $t.repeat -eq 'until_passes' -and $t.limit -eq 3) "trigger is $($t | ConvertTo-Json -Compress)"
+        Assert ($t.action.kind -eq 'run' -and $t.action.command -eq 'exit 0') "action is $($t.action | ConvertTo-Json -Compress)"
     }
 
-    Step 'pu gate' {
-        $pass = Invoke-Pu @('gate', 'pre_push') -AllowFail
-        Assert ($pass.Code -eq 0) "passing gate exited $($pass.Code): $($pass.Err)"
-        $fail = Invoke-Pu @('gate', 'pre_commit') -AllowFail
-        Assert ($fail.Code -ne 0) 'failing gate (exit 3) passed'
-        Assert ($fail.Err -match 'gate check failed') "failing gate said: $($fail.Err)"
+    Step 'pu gate list' {
+        Add-Content -LiteralPath (Join-Path $Repo '.pu\config.yaml') -Encoding utf8NoBOM -Value @(
+            '', 'commitChecks:', '  beforeCommit: ["exit 3"]', '  beforePush: ["exit 0"]')
+        $r = Invoke-PuJson @('gate', 'list')
+        Assert ($r.type -eq 'commit_checks') "type is $($r.type)"
+        Assert ((@($r.checks | ForEach-Object { "$($_.phase) $($_.command)" }) -join ',') -eq 'before_commit exit 3,before_push exit 0') "checks are $($r.checks | ConvertTo-Json -Compress)"
+        Assert (@($r.checks | Where-Object enabled).Count -eq 0) 'a check was on before anyone turned it on'
+        $off = Invoke-Pu @('gate', 'pre-commit') -AllowFail
+        Assert ($off.Code -eq 0) "a check that is off ran: $($off.Err)"
+    }
+
+    Step 'pu gate on' {
+        $null = Invoke-PuJson @('gate', 'on', 'before-commit', 'exit 3')
+        $r = Invoke-PuJson @('gate', 'on', 'before-push', 'exit 0')
+        Assert (@($r.checks | Where-Object enabled).Count -eq 2) "checks are $($r.checks | ConvertTo-Json -Compress)"
+        Assert ($r.hooks -eq 'installed') "hooks are $($r.hooks)"
+    }
+
+    Step 'pu gate pre-commit / pre-push' {
+        $pass = Invoke-Pu @('gate', 'pre-push') -AllowFail
+        Assert ($pass.Code -eq 0) "passing check exited $($pass.Code): $($pass.Err)"
+        $fail = Invoke-Pu @('gate', 'pre-commit') -AllowFail
+        Assert ($fail.Code -ne 0) 'failing check (exit 3) passed'
+        Assert ($fail.Err -match 'commit check `exit 3` exited 3') "failing check said: $($fail.Err)"
+    }
+
+    Step 'pu gate off' {
+        $null = Invoke-PuJson @('gate', 'off', 'before-commit', 'exit 3')
+        $r = Invoke-PuJson @('gate', 'off', 'before-push', 'exit 0')
+        Assert (@($r.checks | Where-Object enabled).Count -eq 0) "checks are $($r.checks | ConvertTo-Json -Compress)"
+        Assert ($r.hooks -eq 'not_installed') "hooks are $($r.hooks)"
     }
 
     # --- bench / play and a daemon restart -------------------------------
@@ -805,7 +839,7 @@ function Invoke-Scenario {
     }
 
     foreach ($d in @(
-            @{ Name = 'pu trigger delete'; Del = @('trigger', 'delete', 'smoke-gate-pass'); List = @('trigger', 'list'); Field = 'triggers'; Item = 'smoke-gate-pass' },
+            @{ Name = 'pu trigger preset delete'; Del = @('trigger', 'preset', 'delete', 'smoke-preset'); List = @('trigger', 'preset', 'list'); Field = 'presets'; Item = 'smoke-preset' },
             @{ Name = 'pu swarm delete'; Del = @('swarm', 'delete', 'smoke-swarm'); List = @('swarm', 'list'); Field = 'swarm_defs'; Item = 'smoke-swarm' },
             @{ Name = 'pu agent delete'; Del = @('agent', 'delete', 'smoke-agent'); List = @('agent', 'list'); Field = 'agent_defs'; Item = 'smoke-agent' },
             @{ Name = 'pu prompt delete'; Del = @('prompt', 'delete', 'smoke-prompt'); List = @('prompt', 'list'); Field = 'templates'; Item = 'smoke-prompt' })) {

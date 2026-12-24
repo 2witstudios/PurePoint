@@ -1,29 +1,100 @@
+//! Runs the commands that must pass: a chat trigger's checks, and the commit
+//! checks Git waits for in a hook.
+
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use pu_core::git_hook::{self, GitHookInput};
-use pu_core::trigger_def::TriggerDef;
+use pu_core::types::CommitCheck;
 
-/// Default timeout for individual gate commands (60 seconds).
-const GATE_TIMEOUT: Duration = Duration::from_secs(60);
+mod running;
+pub use running::RunningChecks;
 
-/// Default timeout for the entire gate evaluation (5 minutes).
-/// Prevents git hooks from blocking the user indefinitely when many gates/retries exist.
-const GATE_TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// How much of a check's output is kept: the end, where commands say what
+/// went wrong.
+const OUTPUT_KEPT: u64 = 64 * 1024;
 
-/// Default max retries for gate commands.
-pub const DEFAULT_GATE_MAX_RETRIES: u32 = 0;
-
+/// How a check ended.
 #[derive(Debug)]
-pub struct GateEvalResult {
-    pub passed: bool,
+pub struct CheckRun {
+    /// `None` when it was killed, by its time limit or by something else.
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    /// Its chat or the daemon stopped, so how it ended means nothing.
+    pub stopped: bool,
+    /// What it printed, both streams in the order written; the end of it when
+    /// it is long.
     pub output: String,
-    /// The interpreter gate commands ran under (`"sh"`, or on Windows without
-    /// Git's `sh.exe`, `"pwsh"` / `"powershell"`).
-    pub shell: &'static str,
+}
+
+/// Whether the commit checks passed, and what to tell the person if not.
+#[derive(Debug)]
+pub(crate) struct CommitCheckReport {
+    pub(crate) passed: bool,
+    pub(crate) output: String,
+}
+
+/// Run `checks` one after another, up to the first that fails.
+pub(crate) async fn run_commit_checks(
+    running: &RunningChecks,
+    checks: &[CommitCheck],
+    cwd: &Path,
+    env: &[(String, String)],
+    hook: Option<&HookSnapshot>,
+) -> io::Result<CommitCheckReport> {
+    let hook_env = hook.map_or_else(Vec::new, HookSnapshot::env);
+    for check in checks {
+        let limit = Duration::from_secs(check.timeout_secs);
+        let run = running
+            .start(None, &check.command, cwd, env, &hook_env)?
+            .finish(limit)
+            .await?;
+        if let Some(hook) = hook
+            && !hook.unchanged(cwd).await?
+        {
+            return Err(io::Error::other(
+                "Git hook state changed while commit checks were running",
+            ));
+        }
+        let ended = match run.exit_code {
+            Some(0) => continue,
+            _ if run.timed_out => format!("timed out after {}", in_words(check.timeout_secs)),
+            Some(code) => format!("exited {code}"),
+            None => "was killed".into(),
+        };
+        return Ok(CommitCheckReport {
+            passed: false,
+            output: format!("commit check `{}` {ended}\n{}", check.command, run.output),
+        });
+    }
+    Ok(CommitCheckReport {
+        passed: true,
+        output: String::new(),
+    })
+}
+
+fn in_words(seconds: u64) -> String {
+    if seconds.is_multiple_of(60) {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn end_of(output: &mut std::fs::File) -> io::Result<String> {
+    let start = output.metadata()?.len().saturating_sub(OUTPUT_KEPT);
+    output.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    output.take(OUTPUT_KEPT).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(if start == 0 {
+        text.into_owned()
+    } else {
+        let whole_lines = text.split_once('\n').map_or(&*text, |(_, rest)| rest);
+        format!("[earlier output left out]\n{whole_lines}")
+    })
 }
 
 /// How gate commands run: `sh -c` everywhere it exists. On Windows that is
@@ -111,171 +182,6 @@ fn resolve_gate_shell(
         name: "powershell",
         program: PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
     }
-}
-
-/// Evaluate all gate actions across the given trigger definitions.
-/// Returns passed=true only if every gate command exits with its expected code (default 0).
-/// The entire evaluation is bounded by `GATE_TOTAL_TIMEOUT` to prevent blocking git hooks.
-pub async fn evaluate_trigger_gates(
-    triggers: &[TriggerDef],
-    worktree_path: &Path,
-) -> Result<GateEvalResult, Box<dyn std::error::Error + Send + Sync>> {
-    evaluate_with_context(triggers, worktree_path, None).await
-}
-
-pub(crate) async fn evaluate_with_context(
-    triggers: &[TriggerDef],
-    worktree_path: &Path,
-    context: Option<&HookSnapshot>,
-) -> Result<GateEvalResult, Box<dyn std::error::Error + Send + Sync>> {
-    match tokio::time::timeout(
-        GATE_TOTAL_TIMEOUT,
-        evaluate_trigger_gates_inner(triggers, worktree_path, context),
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => Ok(GateEvalResult {
-            passed: false,
-            output: format!(
-                "gate evaluation timed out after {}s\n",
-                GATE_TOTAL_TIMEOUT.as_secs()
-            ),
-            shell: gate_shell().name,
-        }),
-    }
-}
-
-async fn evaluate_trigger_gates_inner(
-    triggers: &[TriggerDef],
-    worktree_path: &Path,
-    context: Option<&HookSnapshot>,
-) -> Result<GateEvalResult, Box<dyn std::error::Error + Send + Sync>> {
-    let mut all_output = String::new();
-    let env = context.map_or_else(Vec::new, HookSnapshot::env);
-
-    for trigger in triggers {
-        for action in &trigger.sequence {
-            if let Some(ref gate) = action.gate {
-                let resolved_run =
-                    pu_core::trigger_def::substitute_variables(&gate.run, &trigger.variables);
-                let max_retries = action.max_retries.unwrap_or(DEFAULT_GATE_MAX_RETRIES);
-                let expect_exit = gate.expect_exit.unwrap_or(0);
-                let mut passed = false;
-
-                for attempt in 0..=max_retries {
-                    if attempt > 0 {
-                        all_output.push_str(&format!(
-                            "  retry {attempt}/{max_retries}: {resolved_run}\n"
-                        ));
-                    }
-
-                    let result =
-                        run_with_context(gate_shell(), &resolved_run, worktree_path, &env).await;
-                    if let Some(context) = context
-                        && !context.unchanged(worktree_path).await?
-                    {
-                        return Err(io::Error::other(
-                            "Git hook state changed while gates were running",
-                        )
-                        .into());
-                    }
-                    match result {
-                        Ok((exit_code, stdout, stderr)) => {
-                            if exit_code == expect_exit {
-                                passed = true;
-                                break;
-                            }
-                            all_output.push_str(&format!(
-                                "gate '{resolved_run}' exited {exit_code} (expected {expect_exit})\n"
-                            ));
-                            if !stdout.is_empty() {
-                                all_output.push_str(&stdout);
-                            }
-                            if !stderr.is_empty() {
-                                all_output.push_str(&stderr);
-                            }
-                        }
-                        Err(e) => {
-                            all_output.push_str(&format!("gate '{resolved_run}' error: {e}\n"));
-                        }
-                    }
-                }
-
-                if !passed {
-                    return Ok(GateEvalResult {
-                        passed: false,
-                        output: all_output,
-                        shell: gate_shell().name,
-                    });
-                }
-            }
-        }
-    }
-
-    Ok(GateEvalResult {
-        passed: true,
-        output: all_output,
-        shell: gate_shell().name,
-    })
-}
-
-pub async fn run_gate_command(
-    command: &str,
-    cwd: &Path,
-) -> Result<(i32, String, String), Box<dyn std::error::Error + Send + Sync>> {
-    run_with(gate_shell(), command, cwd).await
-}
-
-async fn run_with(
-    shell: &GateShell,
-    command: &str,
-    cwd: &Path,
-) -> Result<(i32, String, String), Box<dyn std::error::Error + Send + Sync>> {
-    run_with_context(shell, command, cwd, &[]).await
-}
-
-async fn run_with_context(
-    shell: &GateShell,
-    command: &str,
-    cwd: &Path,
-    env: &[(&str, &std::ffi::OsStr)],
-) -> Result<(i32, String, String), Box<dyn std::error::Error + Send + Sync>> {
-    let mut child = shell.command(command);
-    if !env.is_empty() {
-        crate::git::clear_hook_git_env(&mut child);
-        for name in [
-            "PU_GIT_HOOK",
-            "PU_GIT_PUSH_UPDATES_FILE",
-            "PU_GIT_REMOTE_NAME",
-        ] {
-            child.env_remove(name);
-        }
-        child.env("GIT_OPTIONAL_LOCKS", "0");
-        child.envs(env.iter().copied());
-    }
-    let output = tokio::time::timeout(
-        GATE_TIMEOUT,
-        child
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| {
-        format!(
-            "gate command timed out after {}s: {command}",
-            GATE_TIMEOUT.as_secs()
-        )
-    })??;
-
-    let exit_code = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    Ok((exit_code, stdout, stderr))
 }
 
 pub(crate) struct HookSnapshot {
@@ -383,109 +289,215 @@ impl HookSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pu_core::trigger_def::{GateDef, TriggerAction, TriggerEvent};
+    use pu_core::types::CommitCheckPhase;
 
-    fn make_gate_trigger(command: &str, expect_exit: Option<i32>) -> TriggerDef {
-        TriggerDef {
-            name: "test-gate".into(),
-            description: None,
-            on: TriggerEvent::PreCommit,
-            sequence: vec![TriggerAction {
-                inject: None,
-                gate: Some(GateDef {
-                    run: command.into(),
-                    expect_exit,
-                }),
-                max_retries: None,
-            }],
-            variables: std::collections::HashMap::new(),
-            scope: String::new(),
+    fn env() -> Vec<(String, String)> {
+        std::env::vars().collect()
+    }
+
+    async fn run_check(
+        command: &str,
+        cwd: &Path,
+        timeout: Duration,
+        env: &[(String, String)],
+    ) -> io::Result<CheckRun> {
+        RunningChecks::default()
+            .start(None, command, cwd, env, &[])?
+            .finish(timeout)
+            .await
+    }
+
+    async fn run(command: &str, timeout: Duration) -> CheckRun {
+        run_check(command, &std::env::temp_dir(), timeout, &env())
+            .await
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    async fn run_in(shell: &GateShell, command: &str) -> CheckRun {
+        RunningChecks::default()
+            .start_in(shell, None, command, &std::env::temp_dir(), &env(), &[])
+            .unwrap()
+            .finish(LONG)
+            .await
+            .unwrap()
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn check(command: &str, timeout_secs: u64) -> CommitCheck {
+        CommitCheck {
+            phase: CommitCheckPhase::BeforeCommit,
+            command: command.into(),
+            timeout_secs,
+            enabled: true,
+            error: None,
         }
     }
 
-    #[tokio::test]
-    async fn given_passing_gate_should_return_passed() {
-        let trigger = make_gate_trigger("true", None);
-        let result = evaluate_trigger_gates(&[trigger], &std::env::temp_dir())
-            .await
-            .unwrap();
-        assert!(result.passed);
+    async fn report(checks: &[CommitCheck]) -> CommitCheckReport {
+        run_commit_checks(
+            &RunningChecks::default(),
+            checks,
+            &std::env::temp_dir(),
+            &env(),
+            None,
+        )
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
-    async fn given_failing_gate_should_return_not_passed() {
-        let trigger = make_gate_trigger("false", None);
-        let result = evaluate_trigger_gates(&[trigger], &std::env::temp_dir())
-            .await
-            .unwrap();
-        assert!(!result.passed);
-        assert!(result.output.contains("exited 1"));
-    }
-
-    #[tokio::test]
-    async fn given_custom_expect_exit_should_match() {
-        let trigger = make_gate_trigger("exit 2", Some(2));
-        let result = evaluate_trigger_gates(&[trigger], &std::env::temp_dir())
-            .await
-            .unwrap();
-        assert!(result.passed);
-    }
-
-    #[tokio::test]
-    async fn given_no_gates_should_pass() {
-        let trigger = TriggerDef {
-            name: "inject-only".into(),
-            description: None,
-            on: TriggerEvent::PreCommit,
-            sequence: vec![TriggerAction {
-                inject: Some("text".into()),
-                gate: None,
-                max_retries: None,
-            }],
-            variables: std::collections::HashMap::new(),
-            scope: String::new(),
-        };
-        let result = evaluate_trigger_gates(&[trigger], &std::env::temp_dir())
-            .await
-            .unwrap();
-        assert!(result.passed);
-    }
-
-    #[tokio::test]
-    async fn given_retry_should_attempt_multiple_times() {
-        let trigger = TriggerDef {
-            name: "retry-gate".into(),
-            description: None,
-            on: TriggerEvent::PreCommit,
-            sequence: vec![TriggerAction {
-                inject: None,
-                gate: Some(GateDef {
-                    run: "false".into(),
-                    expect_exit: None,
-                }),
-                max_retries: Some(2),
-            }],
-            variables: std::collections::HashMap::new(),
-            scope: String::new(),
-        };
-        let result = evaluate_trigger_gates(&[trigger], &std::env::temp_dir())
-            .await
-            .unwrap();
-        assert!(!result.passed);
-        // Should have retry output
-        assert!(result.output.contains("retry"));
-    }
-
-    #[tokio::test]
-    async fn given_gate_should_record_the_shell_it_ran_under() {
-        let trigger = make_gate_trigger("exit 0", None);
-        let result = evaluate_trigger_gates(&[trigger], &std::env::temp_dir())
-            .await
-            .unwrap();
-        assert!(result.passed);
-        assert_eq!(result.shell, gate_shell().name);
+    async fn given_a_command_should_give_its_exit_code_and_both_streams_in_order() {
+        let run = run("echo one; echo two >&2; echo three; exit 4", LONG).await;
+        assert_eq!(run.exit_code, Some(4));
+        assert!(!run.timed_out);
+        assert_eq!(run.output.replace('\r', ""), "one\ntwo\nthree\n");
         // Unix always has sh; Windows CI and dev machines have Git's sh.exe.
-        assert_eq!(result.shell, "sh");
+        assert_eq!(gate_shell().name, "sh");
+    }
+
+    #[tokio::test]
+    async fn given_only_the_env_it_is_passed_a_command_should_see_nothing_else() {
+        let mut env = env();
+        env.push(("CHECK_ENV".into(), "passed".into()));
+        env.push(("GIT_DIR".into(), "/elsewhere".into()));
+        env.retain(|(name, _)| name != "CARGO_MANIFEST_DIR");
+        let run = run_check(
+            "echo \"$CHECK_ENV,$GIT_DIR,$CARGO_MANIFEST_DIR\"",
+            &std::env::temp_dir(),
+            LONG,
+            &env,
+        )
+        .await
+        .unwrap();
+        assert_eq!(run.output.trim(), "passed,,");
+    }
+
+    #[tokio::test]
+    async fn given_long_output_should_keep_the_end_from_a_whole_line() {
+        let run = run(
+            "i=0; while [ $i -lt 9000 ]; do echo \"line $i\"; i=$((i+1)); done",
+            LONG,
+        )
+        .await;
+        let mut lines = run.output.lines();
+        assert_eq!(lines.next(), Some("[earlier output left out]"));
+        assert!(lines.next().unwrap().starts_with("line "));
+        assert_eq!(lines.last(), Some("line 8999"));
+        assert!(run.output.len() as u64 <= OUTPUT_KEPT + 64);
+    }
+
+    #[tokio::test]
+    async fn given_something_left_running_should_not_wait_for_it() {
+        let started = std::time::Instant::now();
+        let run = run("sleep 20 & echo done", LONG).await;
+        assert_eq!(run.output.trim(), "done");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Runs a command whose background child would create a file two seconds
+    /// after it started, and tells whether it did.
+    #[cfg(unix)]
+    async fn child_outlived(stop: impl AsyncFnOnce(&str, &Path)) -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        stop(
+            "echo started; touch started; (sleep 2; touch outlived) & wait",
+            dir.path(),
+        )
+        .await;
+        assert!(dir.path().join("started").exists());
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        dir.path().join("outlived").exists()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_timeout_should_kill_the_whole_tree_and_keep_the_output_so_far() {
+        let outlived = child_outlived(async |command, dir| {
+            let run = run_check(command, dir, Duration::from_secs(1), &env())
+                .await
+                .unwrap();
+            assert!(run.timed_out);
+            assert_eq!(run.exit_code, None);
+            assert_eq!(run.output, "started\n");
+        })
+        .await;
+        assert!(!outlived);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_caller_that_stops_waiting_should_kill_the_whole_tree() {
+        let outlived = child_outlived(async |command, dir| {
+            let env = env();
+            let run = run_check(command, dir, LONG, &env);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), run)
+                    .await
+                    .is_err()
+            );
+        })
+        .await;
+        assert!(!outlived);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_the_daemon_is_stopping_should_kill_every_tree_and_start_no_more() {
+        let checks = RunningChecks::default();
+        let outlived = child_outlived(async |command, dir| {
+            let running = checks.start(None, command, dir, &env(), &[]).unwrap();
+            let run = tokio::spawn(running.finish(LONG));
+            while !dir.join("started").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            checks.close().await;
+            let run = run.await.unwrap().unwrap();
+            assert!(run.stopped);
+            assert!(!run.timed_out);
+            assert!(checks.start(None, command, dir, &env(), &[]).is_err());
+        })
+        .await;
+        assert!(!outlived);
+    }
+
+    #[tokio::test]
+    async fn given_commit_checks_should_stop_at_the_first_that_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let checks = [
+            check("touch first", 60),
+            check("echo why; exit 3", 60),
+            check("touch third", 60),
+        ];
+        let report =
+            run_commit_checks(&RunningChecks::default(), &checks, dir.path(), &env(), None)
+                .await
+                .unwrap();
+        assert!(!report.passed);
+        assert_eq!(
+            report.output.replace('\r', ""),
+            "commit check `echo why; exit 3` exited 3\nwhy\n"
+        );
+        assert!(dir.path().join("first").exists());
+        assert!(!dir.path().join("third").exists());
+    }
+
+    #[tokio::test]
+    async fn given_commit_checks_that_pass_should_say_nothing() {
+        let report = report(&[check("echo fine", 60), check("true", 60)]).await;
+        assert!(report.passed);
+        assert_eq!(report.output, "");
+    }
+
+    #[tokio::test]
+    async fn given_a_commit_check_past_its_own_limit_should_fail_with_the_output_so_far() {
+        let report = report(&[check("echo started; sleep 20", 1)]).await;
+        assert!(!report.passed);
+        assert_eq!(
+            report.output.replace('\r', ""),
+            "commit check `echo started; sleep 20` timed out after 1s\nstarted\n"
+        );
     }
 
     #[cfg(windows)]
@@ -494,10 +506,8 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         let shell = resolve_gate_shell(empty.path().as_os_str().to_owned(), None);
         assert_eq!(shell.name, "powershell");
-        let (code, _, _) = run_with(&shell, "exit 3", &std::env::temp_dir())
-            .await
-            .unwrap();
-        assert_eq!(code, 3);
+        let run = run_in(&shell, "exit 3").await;
+        assert_eq!(run.exit_code, Some(3));
     }
 
     #[cfg(windows)]
@@ -530,18 +540,8 @@ mod tests {
             eprintln!("pwsh not installed; skipping");
             return;
         }
-        let (code, stdout, _) = run_with(&shell, "Write-Output ok; exit 4", &std::env::temp_dir())
-            .await
-            .unwrap();
-        assert_eq!(code, 4);
-        assert_eq!(stdout.trim(), "ok");
-    }
-
-    #[tokio::test]
-    async fn given_empty_triggers_should_pass() {
-        let result = evaluate_trigger_gates(&[], &std::env::temp_dir())
-            .await
-            .unwrap();
-        assert!(result.passed);
+        let run = run_in(&shell, "Write-Output ok; exit 4").await;
+        assert_eq!(run.exit_code, Some(4));
+        assert_eq!(run.output.trim(), "ok");
     }
 }

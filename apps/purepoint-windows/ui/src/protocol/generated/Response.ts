@@ -8,9 +8,11 @@ import type { AgentMode } from './AgentMode';
 import type { AgentPulseEntry } from './AgentPulseEntry';
 import type { AgentStatus } from './AgentStatus';
 import type { AgentStatusReport } from './AgentStatusReport';
+import type { AgentTriggers } from './AgentTriggers';
 import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
 import type { ClonePhase } from './ClonePhase';
+import type { CommitChecks } from './CommitChecks';
 import type { CompanionHealth } from './CompanionHealth';
 import type { DataPart } from './DataPart';
 import type { Delivery } from './Delivery';
@@ -52,7 +54,7 @@ import type { Snapshot } from './Snapshot';
 import type { SwarmDefInfo } from './SwarmDefInfo';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
 import type { TemplateInfo } from './TemplateInfo';
-import type { TriggerInfo } from './TriggerInfo';
+import type { TriggerPreset } from './TriggerPreset';
 import type { UnboundMachineSocket } from './UnboundMachineSocket';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
@@ -327,7 +329,7 @@ export type Response =
   | { type: 'status_subscribed' }
   | { type: 'status_event'; worktrees: Array<WorktreeEntry>; agents: Array<AgentStatusReport> }
   | { type: 'rename_result'; agent_id: string; name: string }
-  | { type: 'assign_trigger_result'; agent_id: string; trigger_name: string; sequence_len: number }
+  | ({ type: 'agent_triggers' } & AgentTriggers)
   | { type: 'create_worktree_result'; worktree_id: string }
   | {
       type: 'delete_worktree_result';
@@ -412,8 +414,9 @@ export type Response =
       default_agent: string;
       agents: Array<AgentConfigInfo>;
     }
-  | { type: 'trigger_list'; triggers: Array<TriggerInfo> }
-  | ({ type: 'trigger_detail' } & TriggerInfo)
+  | { type: 'trigger_presets'; presets: Array<TriggerPreset> }
+  | { type: 'trigger_preset'; preset: TriggerPreset }
+  | ({ type: 'commit_checks' } & CommitChecks)
   | { type: 'gate_result'; passed: boolean; output: string }
   | { type: 'diff_result'; diffs: Array<WorktreeDiffEntry> }
   | {

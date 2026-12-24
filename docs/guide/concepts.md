@@ -75,21 +75,15 @@ Swarm defs live in `.pu/swarms/` (local) or `~/.pu/swarms/` (global).
 
 ## Trigger
 
-A trigger defines event-driven automation. When a trigger event fires, a sequence of actions executes:
+A trigger makes one chat act when something happens: when its turn finishes, send a message, or run a command and send back its output if it fails. It can do so once, every time, or in a loop until a check passes or the agent says it is done. See [Triggers](workflows/triggers.md).
 
-| Event | When it fires |
-|---|---|
-| `agent_idle` | Agent finishes work and awaits input |
-| `pre_commit` | Git pre-commit hook runs |
-| `pre_push` | Git pre-push hook runs |
+Commands that must pass before Git commits or pushes are [commit checks](workflows/commit-checks.md), set per project.
 
-Actions can **inject** text into an agent's terminal or run **gate** commands (shell commands that must pass before proceeding). Gates support retries.
-
-Trigger defs live in `.pu/triggers/` (local) or `~/.pu/triggers/` (global).
+A trigger preset is a saved list of triggers. Presets live in `.pu/triggers/` (local) or `~/.pu/triggers/` (global).
 
 ## Scope
 
-All definitions (templates, agent defs, swarm defs, triggers) follow the same scoping pattern:
+All definitions (templates, agent defs, swarm defs, trigger presets) follow the same scoping pattern:
 
 | Scope | Location | Applies to |
 |---|---|---|

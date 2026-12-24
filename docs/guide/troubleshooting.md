@@ -82,12 +82,15 @@ The macOS app watches `.pu/manifest.json` for changes. If agents exist but don't
 2. Ensure you're looking at the right project
 3. Try spawning a new agent from the command palette (`Cmd+N`)
 
-## Trigger gate timeout
+## A commit or push is refused by a commit check
 
-Gate commands have a 60-second per-command and 5-minute total timeout. If your tests take longer:
-- Optimize the test suite
-- Run a subset of tests in the gate
-- Consider moving slow checks to `pre_push` instead of `pre_commit`
+The message names the command and shows its output.
+
+- **It timed out.** Give the check its own `timeout` in `.pu/config.yaml`, or move it from `beforeCommit` to `beforePush`.
+- **It can't run.** Fix what the message says in `.pu/config.yaml`.
+- **You don't want it on this machine.** Turn it off with the `pu gate off` command, or in Settings.
+
+If a check that is on never runs, `pu gate list` says whether the Git hooks are installed. See [Commit checks](workflows/commit-checks.md).
 
 ## Terminal rendering issues
 

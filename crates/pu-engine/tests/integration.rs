@@ -961,7 +961,7 @@ async fn given_point_guard_folder_without_git_should_spawn_split_agents_in_that_
     ] {
         let request = serde_json::from_value(serde_json::json!({
             "type": "spawn", "project_root": root_s, "agent": agent, "prompt": "",
-            "root": true, "command": custom, "no_trigger": true
+            "root": true, "command": custom
         }))
         .unwrap();
         let id = match engine.handle_request(request).await {

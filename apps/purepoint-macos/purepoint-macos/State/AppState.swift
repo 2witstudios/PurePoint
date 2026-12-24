@@ -110,6 +110,8 @@ final class AppState {
     var unsavedRecoveryKey: String?
     /// The section Settings shows; it opens where it was left.
     var settingsSection = SettingsSection.general
+    /// The tab Settings › Agents shows.
+    var agentsHubTab = AgentsHubTab.general
     #if os(macOS)
     /// The dialogs of the sidebar's machine menus, which work as Machines & devices' do. What fails is
     /// shown in the toast: the sidebar has no page to say it on.
@@ -150,7 +152,7 @@ final class AppState {
     var agentsHubState = AgentsHubState()
     var skillsState = SkillsState()
     var agentConfigState = AgentConfigState()
-    var triggersState = TriggersState()
+    var triggerSettingsState = TriggerSettingsState()
     #else
     /// The machine the library screens use when the selection names none (IPAD-012).
     var pickedLibraryMachineId: UUID?
@@ -1182,6 +1184,12 @@ final class AppState {
     func openSettings(_ section: SettingsSection) {
         settingsSection = section
         showSettings = true
+    }
+
+    /// Show the presets and commit checks (a chat's Triggers panel opens them this way).
+    func openTriggerSettings() {
+        agentsHubTab = .triggers
+        openSettings(.agents)
     }
 
     /// Show Settings where it was left.

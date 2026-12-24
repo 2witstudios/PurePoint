@@ -132,6 +132,7 @@ export const SF_SYMBOLS = {
   'arrow.up.right.square': ['square-arrow-up-right-exit', SquareArrowUpRightExit],
   'arrow.uturn.backward': ['undo-2', Undo2],
   bolt: ['zap', Zap],
+  'bolt.fill': ['zap', Zap],
   'bubble.left': ['message-circle', MessageCircle],
   'bubble.left.and.bubble.right': ['messages-square', MessagesSquare],
   'bubble.left.and.bubble.right.fill': ['messages-square', MessagesSquare],

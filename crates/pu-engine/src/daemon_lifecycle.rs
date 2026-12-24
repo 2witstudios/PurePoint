@@ -13,8 +13,18 @@ use nix::unistd::Pid;
 /// dies, so a crashed daemon never leaves a stale lock behind.
 pub struct DaemonLock {
     /// Locked with `flock` (Unix) or `LockFileEx` (Windows) through fs4;
-    /// closing the handle releases it.
-    _lock: File,
+    /// see `Drop` for how it is released.
+    file: File,
+}
+
+impl Drop for DaemonLock {
+    /// Unlocks rather than only closing: a child between fork and exec holds
+    /// the same open file, and would keep the lock from a restarted daemon.
+    fn drop(&mut self) {
+        if let Err(error) = fs4::FileExt::unlock(&self.file) {
+            tracing::warn!("can't release the daemon lock: {error}");
+        }
+    }
 }
 
 /// Lock file guarding `socket_path` (`daemon.sock` -> `daemon.sock.lock`).
@@ -118,7 +128,7 @@ pub fn prepare_socket_dir(socket_path: &Path, global_dir: Option<&Path>) -> std:
 pub fn try_acquire_daemon_lock(socket_path: &Path) -> Result<Option<DaemonLock>, std::io::Error> {
     let file = open_lock_file(&lock_path_for(socket_path))?;
     match fs4::FileExt::try_lock(&file) {
-        Ok(()) => Ok(Some(DaemonLock { _lock: file })),
+        Ok(()) => Ok(Some(DaemonLock { file })),
         Err(fs4::TryLockError::WouldBlock) => Ok(None),
         Err(fs4::TryLockError::Error(e)) => Err(e),
     }
@@ -638,6 +648,19 @@ mod tests {
         let sock = tmp.path().join("daemon.sock");
 
         drop(try_acquire_daemon_lock(&sock).unwrap());
+
+        assert!(try_acquire_daemon_lock(&sock).unwrap().is_some());
+    }
+
+    #[test]
+    fn given_a_forked_child_still_holding_the_lock_file_should_allow_next_daemon() {
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("daemon.sock");
+        let lock = try_acquire_daemon_lock(&sock).unwrap().unwrap();
+        // What a child has between fork and exec: the same open file.
+        let _inherited = lock.file.try_clone().unwrap();
+
+        drop(lock);
 
         assert!(try_acquire_daemon_lock(&sock).unwrap().is_some());
     }

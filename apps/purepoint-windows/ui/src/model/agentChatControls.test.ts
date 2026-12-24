@@ -664,11 +664,22 @@ describe('header at each width', () => {
       cost: '$47.96',
       plan: { done: 1, total: 2 },
       shellCount: 1,
+      triggers: { on: 2, paused: 1 },
     };
     const tight = headerOverflow({ ...options, tier: 'tight' });
-    expect(tight.map((item) => item.kind)).toEqual(['usage', 'plan', 'shells']);
-    expect(tight.map((item) => item.title)).toEqual(['Usage…', 'Plan', 'Background shells']);
-    expect(tight.map((item) => item.detail)).toEqual(['35% · $47.96', '1 of 2', '1']);
+    expect(tight.map((item) => item.kind)).toEqual(['usage', 'triggers', 'plan', 'shells']);
+    expect(tight.map((item) => item.title)).toEqual([
+      'Usage…',
+      'Triggers…',
+      'Plan',
+      'Background shells',
+    ]);
+    expect(tight.map((item) => item.detail)).toEqual([
+      '35% · $47.96',
+      '2 on, 1 paused',
+      '1 of 2',
+      '1',
+    ]);
     expect(tight[0]?.accessibleLabel).toBe('Usage…, 35% · $47.96');
     expect(headerOverflow({ ...options, tier: 'minimal', cost: null })[0]?.detail).toBe('35%');
     expect(headerOverflow({ ...options, tier: 'minimal', contextPercent: null })[0]?.detail).toBe(
@@ -680,6 +691,7 @@ describe('header at each width', () => {
       cost: null,
       plan: null,
       shellCount: 0,
+      triggers: null,
     });
     expect(empty.map((item) => item.detail)).toEqual([null]);
     expect(empty[0]?.accessibleLabel).toBe('Usage…');

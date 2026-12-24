@@ -560,23 +560,19 @@ describe('Parity walkthrough', () => {
     await shot('agents-hub');
   });
 
-  it('16 creates a trigger', async () => {
+  it('16 creates a trigger preset', async () => {
     await openAgentsHub('Triggers');
-    await $('button[aria-label="New trigger"]').click();
+    await $('button[aria-label="New preset"]').click();
     const dialog = hubSheet();
-    await dialog.$('[aria-label="Name"]').setValue('walk-idle');
-    await dialog.$('button[role="radio"]=Agent Idle').click();
-    await dialog.$('[aria-label="Inject text 1"]').setValue('echo walk-nudge');
-    await expect($('[data-testid="trigger-preview"]')).toHaveText(
-      expect.stringContaining('On Agent Idle →'),
-    );
+    await dialog.$('[aria-label="Name"]').setValue('walk-tidy');
+    await dialog.$('textarea').setValue('Tidy up.');
     await dialog.$('button=Create').click();
     await dialog.waitForExist({ reverse: true });
-    await expect($('[data-testid="hub-row"][data-id$=":walk-idle"]')).toBeDisplayed({
+    await expect($('[data-testid="hub-row"][data-id$=":walk-tidy"]')).toBeDisplayed({
       wait: 15_000,
     });
-    const { stdout } = await fixture.pu(['trigger', 'list', '--json']);
-    expect(stdout).toContain('walk-idle');
+    const { stdout } = await fixture.pu(['trigger', 'preset', 'list', '--json']);
+    expect(stdout).toContain('walk-tidy');
     await shot('triggers');
     await browser.keys(['Escape']);
     await expect($('[data-testid="settings-view"]')).not.toBeExisting({ wait: 10_000 });

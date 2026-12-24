@@ -828,8 +828,8 @@ fn given_ancestor_of_a_root_should_refuse_delete() {
     let worktree = base.join("trees/wt-1");
     std::fs::create_dir_all(&worktree).unwrap();
     std::fs::create_dir_all(pu_core::paths::pu_dir(&project)).unwrap();
-    let manifest = pu_core::paths::manifest_path(&project);
-    std::fs::write(&manifest, "{}").unwrap();
+    let notes = pu_core::paths::pu_dir(&project).join("notes.txt");
+    std::fs::write(&notes, "").unwrap();
     let roots = FsRoots {
         writable: vec![worktree.clone(), project.clone()],
         all: vec![worktree.clone(), project.clone()],
@@ -838,7 +838,7 @@ fn given_ancestor_of_a_root_should_refuse_delete() {
         assert_error(fs_delete(&p(&path), &roots), "path_not_allowed");
     }
     assert!(worktree.exists());
-    let resp = fs_delete(&p(&manifest), &roots);
+    let resp = fs_delete(&p(&notes), &roots);
     assert!(matches!(resp, Response::Ok), "{resp:?}");
 }
 
@@ -2214,6 +2214,71 @@ async fn given_executable_pu_definitions_should_refuse_fs_writes() {
     assert!(matches!(resp, Response::FsWriteResult { .. }), "{resp:?}");
 }
 
+/// Its own `.pu`, and what is inside, can be links to other folders of the
+/// project: the files there are its definitions all the same.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn given_definitions_reached_through_a_link_should_refuse_their_real_paths() {
+    use std::os::unix::fs::symlink;
+    let (engine, _tmp, root, _outside) = setup().await;
+    let _ = std::fs::remove_dir_all(root.join(".pu"));
+    for dir in ["settings/agents", "shared/swarms"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("shared/config.yaml"), "").unwrap();
+    symlink("settings", root.join(".pu")).unwrap();
+    symlink("../shared/swarms", root.join("settings/swarms")).unwrap();
+    symlink("../shared/config.yaml", root.join("settings/config.yaml")).unwrap();
+    // Links inside a folder of definitions, one to a file not there yet.
+    std::fs::create_dir(root.join("notes")).unwrap();
+    std::fs::write(root.join("notes/linked.yaml"), "").unwrap();
+    symlink(
+        "../../notes/linked.yaml",
+        root.join("settings/agents/a.yaml"),
+    )
+    .unwrap();
+    symlink("../../notes/later.yaml", root.join("shared/swarms/b.yaml")).unwrap();
+    let write = async |path: &str| {
+        let request = Request::FsWrite {
+            path: p(&root.join(path)),
+            data_base64: b64(b"x"),
+            expected_modified_ms: None,
+            create_dirs: true,
+        };
+        engine.handle_request(request).await
+    };
+    for path in [
+        "settings/agents/x.yaml",
+        "settings/manifest-v2.json",
+        "settings/triggers/x.yaml",
+        "shared/swarms/x.yaml",
+        "shared/config.yaml",
+        "notes/linked.yaml",
+        "notes/later.yaml",
+        ".pu/agents/x.yaml",
+    ] {
+        assert_error(write(path).await, "path_not_allowed");
+    }
+    for path in [
+        "settings",
+        "settings/agents",
+        "shared",
+        "shared/config.yaml",
+        "notes",
+    ] {
+        let path = p(&root.join(path));
+        let deleted = engine.handle_request(Request::FsDelete { path }).await;
+        assert_error(deleted, "path_not_allowed");
+    }
+    for path in ["settings/notes.txt", "shared/notes.txt", "notes/other.yaml"] {
+        let written = write(path).await;
+        assert!(
+            matches!(written, Response::FsWriteResult { .. }),
+            "{written:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn given_operand_symlink_pointing_outside_should_diff_the_link_itself() {
@@ -2313,6 +2378,47 @@ async fn given_dot_pu_config_yaml_should_refuse_fs_write() {
         })
         .await;
     assert_error(resp, "path_not_allowed");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn given_the_manifest_or_saved_chats_should_refuse_fs_write_and_delete() {
+    let (engine, _tmp, root, _outside) = setup().await;
+    let manifest = pu_core::paths::manifest_path(&root);
+    let before = std::fs::read(&manifest).unwrap();
+    for path in [
+        manifest.clone(),
+        pu_core::paths::legacy_manifest_path(&root),
+        pu_core::paths::manifest_lock_path(&root),
+        pu_core::paths::manifest_backup_path(&root),
+        root.join(".pu/Manifest-V2.json"),
+        root.join(".pu/conversations/ag-1.launch.json"),
+    ] {
+        let write = Request::FsWrite {
+            path: p(&path),
+            data_base64: b64(b"{}"),
+            expected_modified_ms: None,
+            create_dirs: true,
+        };
+        assert_error(engine.handle_request(write).await, "path_not_allowed");
+    }
+    let chats = root.join(".pu/conversations");
+    std::fs::create_dir_all(&chats).unwrap();
+    let delete = Request::FsDelete { path: p(&chats) };
+    assert_error(engine.handle_request(delete).await, "path_not_allowed");
+    for path in [
+        &manifest,
+        &pu_core::paths::manifest_lock_path(&root),
+        &chats.join("ag-1.json"),
+    ] {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        let delete = Request::FsDelete { path: p(path) };
+        assert_error(engine.handle_request(delete).await, "path_not_allowed");
+    }
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
 }
 
 #[cfg(unix)]

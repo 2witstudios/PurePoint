@@ -1,16 +1,17 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
+use pu_core::error::PuError;
 use pu_core::paths;
+use pu_core::trigger_migration::{self, Migration};
 
 use super::Engine;
 
 impl Engine {
-    /// Start the per-project background work: managed Git hooks are refreshed
-    /// once, and idle triggers are evaluated every second. `global_pu_dir`
-    /// (`~/.pu` for the daemon, `None` in tests) has its schedule definitions
-    /// removed too.
+    /// Start the per-project background work: Git hooks are brought in line
+    /// with the commit checks once, and chats run their triggers from here on.
+    /// `global_pu_dir` (`~/.pu` for the daemon, `None` in tests) has its
+    /// schedule definitions removed too.
     pub fn start_project_upkeep(self: &Arc<Self>, global_pu_dir: Option<std::path::PathBuf>) {
         let _ = self.chat_trigger_engine.set(Arc::downgrade(self));
         let migrator = Arc::clone(self);
@@ -18,34 +19,60 @@ impl Engine {
             remove_schedule_definitions(global_pu_dir).await;
             for root in migrator.registered_projects() {
                 remove_schedule_definitions(Some(paths::pu_dir(Path::new(&root)))).await;
-                migrator.refresh_git_hooks(&root).await;
-            }
-        });
-        let idle_engine = Arc::clone(self);
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(1));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                for root in idle_engine.registered_projects() {
-                    idle_engine.evaluate_idle_triggers(&root).await;
-                }
+                migrator.migrate_hook_triggers(&root).await;
+                migrator.sync_project_hooks(&root).await;
             }
         });
     }
+}
 
-    pub(super) async fn refresh_git_hooks(&self, root: &str) {
-        if let Ok(manifest) = self.read_manifest_async(root).await {
-            for worktree in manifest.worktrees.values() {
-                if Path::new(&worktree.path).is_dir()
-                    && let Err(error) =
-                        crate::git::install_hooks(Path::new(&worktree.path), Path::new(root)).await
-                {
-                    tracing::warn!(worktree = %worktree.id, %error, "could not update managed Git hooks");
-                }
+impl Engine {
+    /// Convert every project's old triggers, and the global files in
+    /// `global_pu_dir`, which agents in any project may be using.
+    pub async fn migrate_all_triggers(&self, global_pu_dir: Option<&Path>) {
+        for root in self.agent_storage_roots() {
+            if let Err(error) = self.migrate_triggers(&root, false).await {
+                tracing::warn!(root, %error, "could not convert triggers");
+            }
+        }
+        if let Some(dir) = global_pu_dir.map(|dir| dir.join("triggers")) {
+            let shown = dir.display().to_string();
+            if let Err(error) =
+                migrate(&shown, move || trigger_migration::migrate_files(&dir)).await
+            {
+                tracing::warn!(place = shown, %error, "could not convert triggers");
             }
         }
     }
+
+    /// `added` says the project is only now being added to this computer.
+    pub(super) async fn migrate_triggers(
+        &self,
+        project_root: &str,
+        added: bool,
+    ) -> Result<(), PuError> {
+        let root = std::path::PathBuf::from(project_root);
+        migrate(project_root, move || {
+            trigger_migration::migrate_project(&root, added)
+        })
+        .await
+    }
+}
+
+async fn migrate(
+    place: &str,
+    migration: impl FnOnce() -> Result<Migration, PuError> + Send + 'static,
+) -> Result<(), PuError> {
+    let migration = tokio::task::spawn_blocking(migration)
+        .await
+        .map_err(|error| PuError::Io(std::io::Error::other(error)))??;
+    for file in migration.converted {
+        tracing::info!(file = %file.display(), "converted a trigger to a preset");
+    }
+    for (what, reason) in migration.left {
+        tracing::warn!(place, what, reason, "could not convert a trigger");
+    }
+    Ok(())
 }
 
 /// Schedules were removed: delete the `schedules/` definitions a previous
@@ -78,5 +105,21 @@ mod tests {
 
         assert!(!pu.join("schedules").exists());
         assert!(pu.join("triggers").is_dir());
+    }
+
+    #[tokio::test]
+    async fn given_an_old_global_trigger_should_become_a_preset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("triggers/tidy.yaml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let old = "name: tidy\non: agent_idle\nsequence:\n  - inject: /simplify\n";
+        std::fs::write(&file, old).unwrap();
+
+        let engine = crate::engine::Engine::new();
+        engine.migrate_all_triggers(Some(tmp.path())).await;
+
+        let new = std::fs::read_to_string(&file).unwrap();
+        assert!(new.contains("on: turn_finished"), "{new}");
+        assert!(new.contains("/simplify"), "{new}");
     }
 }

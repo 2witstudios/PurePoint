@@ -106,6 +106,8 @@ nonisolated struct ControlledAgent: Codable, Identifiable, Sendable {
     var mode: String? = nil
     /// The folder it works in: its worktree's, or the project's.
     var cwd: String? = nil
+    /// How many of its triggers are on and paused; nil when it can't have any.
+    var triggers: TriggerSummary? = nil
     var isChat: Bool { mode == "chat" }
 
     func signalPresentation(available: Bool = true, now: Date = Date()) -> AgentSignalPresentation {
@@ -740,7 +742,7 @@ nonisolated struct AgentDestinationContext: Equatable, Sendable {
 
 nonisolated extension ControlledAgent {
     enum CodingKeys: String, CodingKey {
-        case id, name, agentType, state, projectRoot, worktreeId, screenAware, phase, idleSeconds, startedAt, signal, mode, cwd
+        case id, name, agentType, state, projectRoot, worktreeId, screenAware, phase, idleSeconds, startedAt, signal, mode, cwd, triggers
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -757,6 +759,7 @@ nonisolated extension ControlledAgent {
         signal = try? c.decodeIfPresent(AgentSignalSnapshot.self, forKey: .signal)
         mode = try? c.decodeIfPresent(String.self, forKey: .mode)
         cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
+        triggers = try? c.decodeIfPresent(TriggerSummary.self, forKey: .triggers)
     }
 }
 
