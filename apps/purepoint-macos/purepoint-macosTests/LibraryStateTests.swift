@@ -227,6 +227,50 @@ struct LibraryStateTests {
         #expect(library.section(.prompts).rows.map(\.title) == ["tidy"] && !library.hasUnsavedEdits(tidy))
     }
 
+    /// The iPad's machine drops out of the mesh, or a project closes and opens again.
+    @Test func givenProjectsThatGoAwayForAMomentShouldKeepTheEditsThroughout() async throws {
+        daemon.prompt("tidy", root: "/p/app", body: "Tidy it.")
+        daemon.swarm("team", root: "/p/app")
+        let team = LibraryItemID.swarm("/p/app:team")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let swarm = try await open(team, in: library)
+        guard case .swarm(var def) = swarm.item else { return }
+        def.worktreeCount = 5
+        swarm.item = .swarm(def)
+        let prompt = try await open(tidy, in: library)
+        prompt.editor?.updateContent(content: "Mine")
+
+        await library.load(projectRoots: [])
+        #expect(library.selection == tidy && library.hasUnsavedEdits(tidy) && library.hasUnsavedEdits(team))
+        await library.load(projectRoots: roots)
+        #expect(library.selection == tidy && library.drafts[tidy] === prompt && library.drafts[team] === swarm)
+        #expect(library.section(.prompts).rows.count == 1 && library.section(.swarms).rows.count == 1, "listed once")
+
+        await prompt.save()
+        await swarm.save()
+        #expect(daemon.fields("template", "tidy", root: "/p/app")?["body"] as? String == "Mine")
+        #expect(daemon.fields("swarm_def", "team", root: "/p/app")?["worktree_count"] as? Int == 5)
+    }
+
+    /// One saved by its fields says so itself; for a prompt's text the editor does.
+    @Test func givenAGoneSwarmWithUnsavedEditsASaveShouldAskAndOverwriteShouldWriteItBack() async throws {
+        daemon.swarm("team", root: "/p/app")
+        let library = library()
+        await library.load(projectRoots: roots)
+        let draft = try await open(.swarm("/p/app:team"), in: library)
+        guard case .swarm(var def) = draft.item else { return }
+        def.worktreeCount = 5
+        draft.item = .swarm(def)
+        daemon.put("swarm_def", "team", root: "/p/app", nil)
+        await library.load(projectRoots: roots)
+        await draft.save()
+        #expect(draft.hasConflict && daemon.fields("swarm_def", "team", root: "/p/app") == nil)
+        await draft.save(overwriting: true)
+        #expect(!draft.hasConflict && !draft.isDirty)
+        #expect(daemon.fields("swarm_def", "team", root: "/p/app")?["worktree_count"] as? Int == 5)
+    }
+
     @Test func givenAGoneItemWithUnsavedEditsDeleteShouldDropThem() async throws {
         daemon.swarm("team", root: "/p/app")
         let id = LibraryItemID.swarm("/p/app:team")
