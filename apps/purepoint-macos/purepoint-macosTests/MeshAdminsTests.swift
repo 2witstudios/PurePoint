@@ -408,6 +408,32 @@ struct MeshAdminsTests {
         #expect(await page.becomeAdmin(recoveryKey: "PAPER", others: .init(), use: .settle(becomesAdmin: false), appState: app) == nil)
         #expect(page.notice
             == "The conflict is settled. Machines that are off find out when they are back on. \(den)")
+
+        // Removing an admin with the key settles it too.
+        page.notice = nil
+        _ = record(app)
+        #expect(await page.removeAdmin(
+            "m-attic", name: "attic", recoveryKey: "PAPER", others: .init(), appState: app) == nil)
+        #expect(page.notice == den)
+        app.meshRoster.conflict = nil
+        #expect(await page.removeAdmin(
+            "m-attic", name: "attic", recoveryKey: "PAPER", others: .init(), appState: app) == nil)
+        #expect(page.notice == nil)
+    }
+
+    /// The daemon leaves the same characters out of its sentence (`store_admin_tests.rs` has this list too).
+    @Test func givenANameTheDaemonCleanedOrOneThatEndsAnotherShouldFindJustTheOneItNamed() {
+        func found(_ names: [String], told: String) -> [String] {
+            var roster = MeshRoster.none
+            roster.members = names.map { .init(id: "m-\($0)", kind: "computer", name: $0, admin: false) }
+            return roster.stillHere(after: .init(message: "Two admins changed the mesh. \(line(told)) Run it.", recovery: true))
+        }
+        func line(_ name: String) -> String { Words.text(Words.settleStays, name: name) }
+        let hidden = "\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\u{1b}\r\n\u{85}"
+        for scalar in hidden.unicodeScalars {
+            #expect(found(["at\(scalar)tic"], told: "attic") == [line("attic")], "\(scalar.value)")
+        }
+        #expect(found(["mini", "old mini"], told: "old mini") == [line("old mini")])
     }
 
     @Test func givenAnAddedAdminUsesTheKeyShouldSayWhatItCanDoNow() async throws {

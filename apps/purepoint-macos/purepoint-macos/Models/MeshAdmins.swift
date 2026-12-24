@@ -203,8 +203,16 @@ nonisolated extension MeshRoster {
     /// once the key settled it: only the conflict's own message named them.
     func stillHere(after conflict: PolicyConflict?) -> [String] {
         guard let conflict else { return [] }
-        return current.map { Words.text(Words.settleStays, name: $0.name) }
+        // From its start: "mini" isn't meant where "old mini" is.
+        return current.map { Words.text(Words.settleStays, name: Self.printable($0.name)) }
             .filter { conflict.message.contains(". " + $0) }
+    }
+
+    /// `name` as the daemon writes it in a sentence: without controls, and without what turns the text.
+    private static func printable(_ name: String) -> String {
+        String(String.UnicodeScalarView(name.unicodeScalars.filter {
+            $0.properties.generalCategory != .control && !$0.properties.isBidiControl
+        }))
     }
 
     /// A refused recovery key: what to say, and the admins to ask about again on `CONFIRM_ADMINS`.

@@ -44,7 +44,7 @@ struct MachinesSheetView: View {
                 message: MeshGrants.Text.named(MeshGrants.Text.recoveryMessage, name),
                 confirm: MeshGrants.Text.recoveryConfirm, isDestructive: true,
                 admins: appState.meshRoster.adminChoices(removing: member)
-            ) { await appState.meshRemoveAdmin(member, name: name, recoveryKey: $0, others: $1) }
+            ) { await page.removeAdmin(member, name: name, recoveryKey: $0, others: $1, appState: appState) }
         case .becomeAdmin(let use):
             let makers = appState.meshRoster.foundingNames
             RecoveryKeySheet(

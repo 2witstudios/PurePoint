@@ -127,6 +127,20 @@ extension MachinesPageModel {
         return nil
     }
 
+    /// Removes `member`, an admin the recovery key made, with that key: why it was refused, for the
+    /// dialog, or nil. The key settles a conflict too, so the page names who is still here after it.
+    func removeAdmin(
+        _ member: String, name: String, recoveryKey: String, others: MeshKeepAndDrop, appState: AppState
+    ) async -> MeshRoster.RecoveryRefusal? {
+        let conflict = appState.meshRoster.conflict
+        if let refusal = await appState.meshRemoveAdmin(member, name: name, recoveryKey: recoveryKey, others: others) {
+            return refusal
+        }
+        let stays = appState.meshRoster.stillHere(after: conflict)
+        notice = stays.isEmpty ? nil : stays.joined(separator: " ")
+        return nil
+    }
+
     /// Makes `member` an admin: what stands in the way, for the dialog, or nil with the page saying so.
     func makeAdmin(
         _ member: String, name: String, anyway: Bool, appState: AppState
