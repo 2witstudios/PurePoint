@@ -117,6 +117,15 @@ export function RecoveryKeyDialog({
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const trimmed = key.trim();
+  const submit = () => {
+    if (sending || trimmed === '') return;
+    setSending(true);
+    setRefusal(null);
+    void onSubmit(trimmed).then((refused) => {
+      setSending(false);
+      setRefusal(refused);
+    });
+  };
   return (
     <Dialog title={title} testId="machines-recovery-field" onCancel={sending ? null : onCancel}>
       <p className="sidebar-confirm-message">{message}</p>
@@ -129,10 +138,14 @@ export function RecoveryKeyDialog({
         aria-label={MESH_ADMIN_TEXTS.recoveryField}
         placeholder={MESH_ADMIN_TEXTS.recoveryField}
         value={key}
-        disabled={sending}
+        // Not disabled: it would lose the focus, and Escape would close Settings.
+        readOnly={sending}
         onChange={(event) => {
           setKey(event.target.value);
           setRefusal(null);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') submit();
         }}
       />
       {refusal !== null && (
@@ -143,14 +156,7 @@ export function RecoveryKeyDialog({
       <DialogButtons
         confirm={sending ? PAGE_WORDS.recoveryWorking : confirm}
         disabled={sending || trimmed === ''}
-        onConfirm={() => {
-          setSending(true);
-          setRefusal(null);
-          void onSubmit(trimmed).then((refused) => {
-            setSending(false);
-            setRefusal(refused);
-          });
-        }}
+        onConfirm={submit}
         onCancel={sending ? null : onCancel}
       />
     </Dialog>

@@ -35,6 +35,9 @@ private struct MachinesPageView: View {
                 title: SettingsSection.devices.title,
                 subtitle: membership.membership == nil ? nil : MachinesPage.count(machines: machines.count, devices: 1))
             if let current = membership.membership {
+                if let error = membership.error {
+                    SettingsNotice(title: "Something went wrong", text: error).modifier(OverPanes())
+                }
                 MachinesSplit {
                     list(machines, current)
                 } detail: {
@@ -148,7 +151,6 @@ private struct TabletDetail: View {
         if let notice = mesh.connection.policyNotice {
             SettingsNotice(title: "This iPad's copy of the mesh policy is old", text: notice.message, tone: .warn)
         }
-        if let error = membership.error { SettingsNotice(title: "Something went wrong", text: error) }
         SettingsCard(title: "Connection") {
             SettingsCardRow(name: "Status", value: mesh.statusText)
         }

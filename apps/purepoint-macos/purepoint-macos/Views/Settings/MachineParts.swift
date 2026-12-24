@@ -27,6 +27,13 @@ struct MachinesSplit<List: View, Detail: View>: View {
     }
 }
 
+/// The answer to an action, above `MachinesSplit`: in sight however far its panes are scrolled.
+struct OverPanes: ViewModifier {
+    func body(content: Content) -> some View {
+        content.padding(.horizontal, 20).padding(.top, 12)
+    }
+}
+
 /// "Machines 4", over its rows.
 struct MachinesGroupHeader: View {
     let title: String

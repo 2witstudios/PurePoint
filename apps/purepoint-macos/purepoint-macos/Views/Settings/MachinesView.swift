@@ -23,13 +23,15 @@ struct MachinesView: View {
                     if inMesh { addButtons }
                 }
                 if inMesh {
+                    // Over both panes: inside one, it would be scrolled out of sight of what was clicked.
+                    if let failure = page.failure { failureNotice(failure).modifier(OverPanes()) }
+                    if let notice = page.notice {
+                        SettingsNotice(title: notice, tone: .ok).accessibilityIdentifier("machines-notice")
+                            .modifier(OverPanes())
+                    }
                     MachinesSplit {
                         list(machines: machines, devices: devices)
                     } detail: {
-                        if let failure = page.failure { failureNotice(failure) }
-                        if let notice = page.notice {
-                            SettingsNotice(title: notice, tone: .ok).accessibilityIdentifier("machines-notice")
-                        }
                         detail(machines: machines, devices: devices)
                     }
                 } else {

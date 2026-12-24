@@ -894,6 +894,23 @@ describe('this PC', () => {
       expect(within(detail).queryByRole('button', { name: 'Make this PC an admin…' })).toBeNull();
     });
 
+    it('given Enter, should send it once, and keep the field while waiting', async () => {
+      const mesh = meshFollower(rosterReply({ admin: false }), () => new Promise(() => undefined));
+      renderPage({ mesh: mesh.follower });
+      const detail = await screen.findByTestId('machines-this-pc');
+      fireEvent.click(within(detail).getByRole('button', { name: 'Make this PC an admin…' }));
+      const field = screen.getByLabelText('Recovery key');
+      fireEvent.keyDown(field, { key: 'Enter' });
+      expect(sent(mesh)).toEqual([]);
+      fireEvent.change(field, { target: { value: 'paper' } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      expect(sent(mesh)).toEqual([{ type: 'mesh_recover', recovery_key: 'paper' }]);
+      // Disabled, it would lose the focus, and Escape would then close Settings with the answer.
+      expect(field).toBeEnabled();
+      expect(field).toHaveAttribute('readonly');
+    });
+
     it.each([
       ['RECOVERY_KEY_INVALID', "That isn't a recovery key. Check it for a typo."],
       ['RECOVERY_KEY_OTHER_MESH', "That is another mesh's recovery key."],

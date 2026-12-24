@@ -123,6 +123,8 @@ relaunch. If recovery already ran, you're done.
 - **`pu spawn --template` works on another machine** in your mesh without an extra grant.
 - **The recovery key makes a machine an admin the first time.** On a machine that had missed even one change to the mesh, the right key was refused. A machine that was removed from the mesh while it was off accepted the key, but no other machine did; now it says that it was removed.
 - **A wrong recovery key says so where you entered it**, on the Mac and Windows: whether it isn't a recovery key or belongs to another mesh. The dialog stays open until the key is accepted, then the page says that the machine is an admin.
+- **Enter sends the recovery key on Windows.** It did nothing before.
+- **A change that is refused in Settings › Machines & devices says so in view** on the Mac and iPad. The message was at the top of the page, out of sight when you had scrolled down to the button.
 - **Access given to a device on v0.16 shows as View, Control or Full access again** in Settings › Machines & devices, instead of a list of operations.
 
 ## [0.18.5] — 2026-12-23
