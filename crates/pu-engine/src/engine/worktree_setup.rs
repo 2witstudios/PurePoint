@@ -4,7 +4,9 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
+use pu_core::canon::CanonicalPath;
 use pu_core::config::SETUP_TIMEOUT;
 use pu_core::protocol::Response;
 use pu_core::types::Config;
@@ -16,20 +18,107 @@ use crate::git;
 /// commands say what went wrong.
 const OUTPUT_KEPT: u64 = 4 * 1024;
 
+/// Whether a link Git tracks in the checkout `root` is on the way to `source`:
+/// the repository chose where that leads. A person's own link is theirs, and
+/// so is all beyond one that leaves the checkout.
+fn through_tracked_link(root: &Path, source: &Path) -> std::io::Result<bool> {
+    let root_folder = root.canonical()?;
+    for link in source.ancestors().take_while(|path| *path != root) {
+        let Some(folder) = link.parent().filter(|_| link.is_symlink()) else {
+            continue;
+        };
+        let folder = folder.canonical()?;
+        if !folder.starts_with(&root_folder) {
+            continue;
+        }
+        // Asked in the link's own folder, which may be a submodule's.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let tracked = git::local_git_blocking(&["ls-files", "-s", "-z"], &folder, deadline)
+            .ok_or_else(|| std::io::Error::other("Git can't say whether it tracks a link"))?;
+        let mut links = tracked.split('\0').filter_map(|entry| {
+            let (mode, name) = entry.split_once('\t')?;
+            (mode.starts_with("120000 ") && !name.contains('/')).then_some(name)
+        });
+        // The configuration may spell its name another way.
+        if links.any(|name| same_entry(&folder.join(name), link)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether two paths in one folder name the same entry, itself, not what it
+/// leads to.
+#[cfg(unix)]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let entry = |path: &Path| {
+        let metadata = path.symlink_metadata().ok()?;
+        Some((metadata.dev(), metadata.ino()))
+    };
+    entry(a).is_some() && entry(a) == entry(b)
+}
+
+#[cfg(windows)]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    let name = |path: &Path| Some(path.file_name()?.to_string_lossy().to_lowercase());
+    name(a) == name(b)
+}
+
+/// Copy `file` of the checkout `root` to `worktree`, and nowhere a link leads:
+/// what is there came with the repository. A link at `file` stays, as a file
+/// in its place would show the values as a change to commit.
+fn copy_env_file(root: &Path, worktree: &Path, file: &str) -> std::io::Result<()> {
+    let source = root.join(file);
+    if through_tracked_link(root, &source)? {
+        return Err(std::io::Error::other("the repository has it as a link"));
+    }
+    let target = worktree.join(file);
+    let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    let folder = folder.canonical()?;
+    if !folder.starts_with(worktree.canonical()?) {
+        return Err(std::io::Error::other(format!(
+            "{} is outside the worktree",
+            folder.display()
+        )));
+    }
+    let target = folder.join(name);
+    if target.is_symlink() {
+        return Err(std::io::Error::other("the repository has a link there"));
+    }
+    pu_core::private_fs::copy_file(&source, &target)
+}
+
 impl Engine {
     /// The Git hooks, while a commit check is on, and the env files that git
-    /// doesn't carry, copied from the project's checkout.
-    pub(super) async fn furnish_worktree(&self, root: &Path, worktree: &Path, cfg: &Config) {
+    /// doesn't carry, copied from the project's checkout. Returns those of
+    /// the checkout's that could not be copied.
+    pub(super) async fn furnish_worktree(
+        &self,
+        root: &Path,
+        worktree: &Path,
+        cfg: &Config,
+    ) -> Vec<String> {
         self.sync_hooks(worktree, root).await;
-        for env_file in &cfg.env_files {
-            let src = root.join(env_file);
-            let dst = worktree.join(env_file);
-            match tokio::fs::copy(&src, &dst).await {
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !src.exists() => {}
-                Err(e) => tracing::warn!("failed to copy {env_file} to worktree: {e}"),
-            }
-        }
+        let (root, worktree) = (root.to_owned(), worktree.to_owned());
+        let env_files = cfg.env_files.clone();
+        let named = env_files.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut not_copied = env_files;
+            not_copied.retain(|file| {
+                if !root.join(file).exists() {
+                    return false;
+                }
+                copy_env_file(&root, &worktree, file)
+                    .inspect_err(|error| tracing::warn!(file, %error, "env file not copied"))
+                    .is_err()
+            });
+            not_copied
+        })
+        .await
+        .unwrap_or(named)
     }
 
     /// Run the project's `setup` in a new worktree, if it has one. It can

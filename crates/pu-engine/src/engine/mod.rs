@@ -2940,7 +2940,7 @@ mod workspace_catalog_tests {
                 .await,
             Response::InitResult { .. }
         ));
-        let Response::CreateWorktreeResult { worktree_id } = engine
+        let Response::CreateWorktreeResult { worktree_id, .. } = engine
             .handle_request(Request::CreateWorktree {
                 project_root: root.clone(),
                 name: Some("terminal-fixture".into()),

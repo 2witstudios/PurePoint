@@ -93,6 +93,7 @@ relaunch. If recovery already ran, you're done.
 - **Restarting the daemon always starts it again.** If it was starting another program at that moment, it could stop and not come back.
 - **Adding a project starts nothing by itself.** Messages that were waiting in its chats are not sent; their text stays in the chat. Its terminals show as ended, so removing a project and adding it again no longer resumes them. A project whose `.pu` folder, or a folder in it that adding changes, is a link is not added; the error names the folder.
 - Saving a project's settings, agents, swarms, templates or presets never writes through a link in its `.pu` folder: the link is replaced with a file.
+- Copying env files into a new worktree never writes through a link in the repository. A file is not copied where the repository has a link, or in a folder that is a link out of the worktree, and not read through a link the repository tracks. `pu spawn` says so; your own untracked links keep working.
 
 ## [0.18.6] — 2026-12-23
 

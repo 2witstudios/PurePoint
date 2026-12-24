@@ -273,6 +273,21 @@ pub async fn run(
             missing_env.join(", ")
         );
     }
+    if let Response::SpawnResult {
+        env_files_not_copied,
+        ..
+    }
+    | Response::CreateWorktreeResult {
+        env_files_not_copied,
+        ..
+    } = &resp
+        && !env_files_not_copied.is_empty()
+    {
+        eprintln!(
+            "not copied to the new worktree: {}",
+            env_files_not_copied.join(", ")
+        );
+    }
     output::print_response(&resp, json)?;
     Ok(())
 }

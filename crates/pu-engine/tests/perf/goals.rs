@@ -435,7 +435,7 @@ async fn ag7(ctx: &Ctx) -> Result<Samples> {
                 base_commit: None,
             })
             .await?;
-        let Response::CreateWorktreeResult { worktree_id } = reply else {
+        let Response::CreateWorktreeResult { worktree_id, .. } = reply else {
             return Err(format!("create worktree: unexpected {reply:?}"));
         };
         let path = worktree_path(&p, &worktree_id)?;

@@ -319,7 +319,7 @@ impl Engine {
                 )
                 .await
             {
-                Response::CreateWorktreeResult { worktree_id } => {
+                Response::CreateWorktreeResult { worktree_id, .. } => {
                     worktrees.push((wt_index, wt_name, worktree_id));
                 }
                 Response::Error {

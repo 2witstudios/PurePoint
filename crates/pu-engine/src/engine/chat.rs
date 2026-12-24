@@ -3816,7 +3816,7 @@ mod tests {
                 base_commit: None,
             })
             .await;
-        let Response::CreateWorktreeResult { worktree_id } = worktree else {
+        let Response::CreateWorktreeResult { worktree_id, .. } = worktree else {
             panic!("expected worktree, got {worktree:?}");
         };
         let request = serde_json::from_value(serde_json::json!({

@@ -182,6 +182,10 @@ export type Response =
        * Variables the project's `env` names that the machine doesn't set.
        */
       missing_env?: Array<string>;
+      /**
+       * The project's env files a new worktree did not get.
+       */
+      env_files_not_copied?: Array<string>;
     }
   | { type: 'status_report'; worktrees: Array<WorktreeEntry>; agents: Array<AgentStatusReport> }
   | ({ type: 'agent_status' } & AgentStatusReport)
@@ -330,7 +334,14 @@ export type Response =
   | { type: 'status_event'; worktrees: Array<WorktreeEntry>; agents: Array<AgentStatusReport> }
   | { type: 'rename_result'; agent_id: string; name: string }
   | ({ type: 'agent_triggers' } & AgentTriggers)
-  | { type: 'create_worktree_result'; worktree_id: string }
+  | {
+      type: 'create_worktree_result';
+      worktree_id: string;
+      /**
+       * The project's env files a new worktree did not get.
+       */
+      env_files_not_copied?: Array<string>;
+    }
   | {
       type: 'delete_worktree_result';
       worktree_id: string;

@@ -341,7 +341,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
             local_tip,
             ..
         } => system::print_worktree_fetch_failed(base, reason, local_tip.as_deref()),
-        Response::CreateWorktreeResult { worktree_id } => {
+        Response::CreateWorktreeResult { worktree_id, .. } => {
             agents::print_create_worktree_result(worktree_id);
         }
         Response::DeleteWorktreeResult {

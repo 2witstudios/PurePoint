@@ -414,7 +414,8 @@ pub fn missing_env(
     let files: Vec<String> = config
         .env_files
         .iter()
-        .filter_map(|file| std::fs::read_to_string(project_root.join(file)).ok())
+        .filter_map(|file| private_fs::open_regular(&project_root.join(file)).ok())
+        .filter_map(|file| std::io::read_to_string(file).ok())
         .collect();
     let in_files = |name: &str| {
         files.iter().flat_map(|file| file.lines()).any(|line| {

@@ -662,6 +662,8 @@ The client sends `browser` requests on the same connection. They act as the pers
 
 **Response**: `{"type": "create_worktree_result", "worktree_id": "wt-abc12345"}`
 
+`env_files_not_copied` here and in `spawn_result` names the project's `envFiles` a new worktree did not get, for one because the repository tracks them as a link or has one there, or their folder is a link out of the worktree. Left out when there are none.
+
 ### NestedWorktree
 
 **Request**:

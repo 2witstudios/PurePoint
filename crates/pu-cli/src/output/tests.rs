@@ -118,6 +118,7 @@ fn given_spawn_result_with_worktree_should_not_panic() {
         agent_id: "ag-xyz".into(),
         status: AgentStatus::Running,
         missing_env: vec![],
+        env_files_not_copied: vec![],
     };
     print_response(&resp, false).unwrap();
 }
@@ -129,6 +130,7 @@ fn given_spawn_result_without_worktree_should_not_panic() {
         agent_id: "ag-xyz".into(),
         status: AgentStatus::Running,
         missing_env: vec![],
+        env_files_not_copied: vec![],
     };
     print_response(&resp, false).unwrap();
 }

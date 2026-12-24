@@ -9,8 +9,8 @@
 //! user (or SYSTEM/Administrators, which already have full control of the
 //! machine) and rejects any allow entry for another principal.
 //!
-//! [`write_file`] and [`lock_file`] are for the files of a project's `.pu`:
-//! not private, in a folder whose entries came with the project, so a link
+//! [`write_file`], [`copy_file`] and [`lock_file`] are for the files of a
+//! project: not private, in a folder whose entries came with it, so a link
 //! found there is never followed.
 
 use std::fs::{File, OpenOptions};
@@ -183,17 +183,63 @@ pub(crate) fn write_file_with<T>(
     written: impl FnOnce(&File) -> T,
 ) -> io::Result<T> {
     use std::io::Write;
+    replace_with(path, None, |file| {
+        file.write_all(contents)?;
+        file.sync_all()?;
+        Ok(written(file))
+    })
+}
+
+/// Open `path` to read it, through a link too. Anything but a regular file is
+/// refused, a pipe without waiting for its writer.
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    require_regular(&file, path)?;
+    Ok(file)
+}
+
+/// Copy the file `from`, with its permissions, to `to` as [`write_file`]
+/// writes: `from` is only read, also when `to` is a link to it.
+pub fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = open_regular(from)?;
+    let permissions = source.metadata()?.permissions();
+    replace_with(to, Some(permissions), |file| {
+        io::copy(&mut source, file)?;
+        file.sync_all()
+    })
+}
+
+/// Replace `path` with a new file that `fill` writes, with `permissions`
+/// from the start.
+fn replace_with<T>(
+    path: &Path,
+    permissions: Option<std::fs::Permissions>,
+    fill: impl FnOnce(&mut File) -> io::Result<T>,
+) -> io::Result<T> {
     let mut temp = path.as_os_str().to_owned();
     temp.push(format!(".tmp.{}", uuid::Uuid::new_v4()));
     let write = || -> io::Result<T> {
         // `create_new` never opens what is there, a link included.
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        let result = written(&file);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(permissions) = &permissions {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(permissions.mode());
+        }
+        let mut file = options.open(&temp)?;
+        if let Some(permissions) = permissions {
+            // Without what the umask took.
+            file.set_permissions(permissions)?;
+        }
+        let result = fill(&mut file)?;
         drop(file);
         crate::fs_retry::rename(&temp, path)?;
         Ok(result)
@@ -800,6 +846,25 @@ mod tests {
         fs4::FileExt::try_lock(&other).unwrap();
         drop(other);
         assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_copy_onto_a_link_to_its_source_should_replace_the_link_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (source, link) = (tmp.path().join("source"), tmp.path().join("link"));
+        std::fs::write(&source, b"kept").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&source, &link).unwrap();
+
+        copy_file(&source, &link).unwrap();
+
+        let copied = link.symlink_metadata().unwrap();
+        assert!(copied.is_file());
+        assert_eq!(copied.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&link).unwrap(), b"kept");
+        assert_eq!(std::fs::read(&source).unwrap(), b"kept");
     }
 
     /// Everyone finds the link at once, and still only one at a time holds

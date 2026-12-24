@@ -602,7 +602,7 @@ async fn given_published_worktrees_should_only_delete_the_explicitly_selected_re
     let remote = bare_fixture_remote(&root);
 
     for (name, local_only) in [("keep-published", true), ("delete-published", false)] {
-        let Response::CreateWorktreeResult { worktree_id } = h
+        let Response::CreateWorktreeResult { worktree_id, .. } = h
             .send(&Request::CreateWorktree {
                 project_root: h.project_root(),
                 name: Some(name.into()),
@@ -687,7 +687,7 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
         })
         .await;
     let wt_id = match resp {
-        Response::CreateWorktreeResult { worktree_id } => worktree_id,
+        Response::CreateWorktreeResult { worktree_id, .. } => worktree_id,
         other => panic!("expected CreateWorktreeResult, got {other:?}"),
     };
 

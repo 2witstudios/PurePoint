@@ -330,7 +330,7 @@ impl Engine {
             };
         }
 
-        self.furnish_worktree(root_path, &wt_path, &cfg).await;
+        let env_files_not_copied = self.furnish_worktree(root_path, &wt_path, &cfg).await;
         // Setup can take minutes, and the project lock would hold up its
         // removal and every other new worktree.
         drop(activity);
@@ -386,7 +386,10 @@ impl Engine {
 
         self.notify_status_change(project_root).await;
 
-        Response::CreateWorktreeResult { worktree_id: wt_id }
+        Response::CreateWorktreeResult {
+            worktree_id: wt_id,
+            env_files_not_copied,
+        }
     }
 
     pub(super) async fn handle_delete_worktree(
@@ -1194,7 +1197,10 @@ mod tests {
                 Some("refs/heads/pu/locked"),
             ))
             .await;
-        let Response::CreateWorktreeResult { worktree_id: child } = response else {
+        let Response::CreateWorktreeResult {
+            worktree_id: child, ..
+        } = response
+        else {
             panic!("{response:?}");
         };
         let snapshot = manifest::read_manifest(project).unwrap();
