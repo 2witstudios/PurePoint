@@ -465,21 +465,19 @@ pub struct PullRequestLink {
 }
 
 /// What "Subscribe to PR events" adds (TRIG-2.7): checks fail, review or
-/// comment and merge conflict, each every time, with these words. Every app
-/// and the CLI add exactly these.
+/// comment and merge conflict, each every time, with the starter words of
+/// contract C4 (`tests/fixtures/triggers/starters.json`, which the apps read
+/// too). Every app and the CLI add exactly these.
 pub fn pr_event_subscription() -> Vec<TriggerDraft> {
     [
         (
             TriggerEvent::ChecksFailed,
-            "Checks failed on your pull request. Fix them, then push.",
+            "Fix the failing checks, then push.",
         ),
-        (
-            TriggerEvent::Review,
-            "Your pull request has a new review or comment. Address it, push, and reply.",
-        ),
+        (TriggerEvent::Review, "Address the new feedback, then push."),
         (
             TriggerEvent::Conflict,
-            "Your pull request has a merge conflict. Bring in its base branch, resolve it, then push.",
+            "Merge the base branch and resolve the conflicts.",
         ),
     ]
     .into_iter()
@@ -541,6 +539,27 @@ mod tests {
                 })
                 .unwrap();
             assert!(spec.validate().is_ok(), "{draft:?}");
+        }
+    }
+
+    #[test]
+    fn given_the_pr_event_subscription_should_use_the_starter_words_every_app_shows() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/triggers/starters.json"
+        );
+        let starters: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for draft in pr_event_subscription() {
+            let event = serde_json::to_value(draft.event).unwrap();
+            let event = event.as_str().unwrap();
+            let TriggerAction::Send {
+                message: MessageDraft::Text { text, .. },
+            } = &draft.action
+            else {
+                panic!("{draft:?} should send a text");
+            };
+            assert_eq!(Some(text), starters.get(event), "{event}");
         }
     }
 
