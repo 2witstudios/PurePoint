@@ -1003,23 +1003,98 @@ fn check_regular_file(path: &Path, meta: &std::fs::Metadata) -> Result<(), Respo
 }
 
 /// Daemon definitions under `<project>/.pu/` that make it run agents or commands
-/// (agents, triggers, swarms, templates). Writing them is as strong
+/// (agents, chats, triggers, swarms, templates, the manifest). Writing them is as strong
 /// as `Spawn`, so fs writes and deletes leave them to the CLI; the app only
 /// writes layout files there.
 fn is_executable_pu_config(path: &Path) -> bool {
-    const DIRS: [&str; 4] = ["agents", "triggers", "swarms", "templates"];
+    // `conversations` holds what each chat is started with.
+    const DIRS: [&str; 5] = ["agents", "conversations", "triggers", "swarms", "templates"];
     let parts: Vec<_> = path
         .components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect();
-    // Both set the command each agent type runs; `config.yaml` also sets the
-    // one that prepares each new worktree.
     parts.windows(2).any(|w| {
-        w[0] == ".pu"
-            && (DIRS.iter().any(|d| w[1].eq_ignore_ascii_case(d))
-                || w[1].eq_ignore_ascii_case("config.yaml")
-                || w[1].eq_ignore_ascii_case("config.local.yaml"))
+        let name = w[1].to_ascii_lowercase();
+        w[0].eq_ignore_ascii_case(".pu")
+            && (DIRS.contains(&name.as_str())
+                // Both set the command each agent type runs; `config.yaml`
+                // also sets the one that prepares each new worktree.
+                || name == "config.yaml"
+                || name == "config.local.yaml"
+                // It holds the commands chat triggers run. Every version of
+                // it, its lock, backup and half-written copies.
+                || name.starts_with("manifest"))
     })
+}
+
+/// [`is_executable_pu_config`], also for the real path of what a root's `.pu`,
+/// or a definition in it, links to.
+fn reaches_executable_pu_config(path: &Path, roots: &[PathBuf]) -> bool {
+    is_executable_pu_config(path)
+        || roots.iter().any(|root| {
+            real_pu_dir(root).is_some_and(|pu| {
+                let inside = path.strip_prefix(&pu);
+                inside.is_ok_and(|rest| is_executable_pu_config(&Path::new(".pu").join(rest)))
+                    || linked_pu_config(&pu)
+                        .iter()
+                        .any(|target| path.starts_with(target))
+            })
+        })
+}
+
+/// Whether deleting `path` takes a root's `.pu`, or definitions it links to,
+/// with it.
+fn holds_pu_config(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().filter_map(|root| real_pu_dir(root)).any(|pu| {
+        pu.starts_with(path) || linked_pu_config(&pu).iter().any(|to| to.starts_with(path))
+    })
+}
+
+fn real_pu_dir(root: &Path) -> Option<PathBuf> {
+    pu_core::paths::pu_dir(root).canonical().ok()
+}
+
+/// What the links among the daemon definitions in the folder `pu` lead to.
+fn linked_pu_config(pu: &Path) -> Vec<PathBuf> {
+    // A chat's earlier sessions are the deepest: `conversations/<chat>/<session>`.
+    const DEPTH: usize = 3;
+    let mut targets = Vec::new();
+    let mut folders = vec![pu.to_owned()];
+    for depth in 0..DEPTH {
+        let entries = folders.iter().filter_map(|dir| std::fs::read_dir(dir).ok());
+        let mut inside = Vec::new();
+        for entry in entries.flatten().flatten() {
+            if depth == 0 && !is_executable_pu_config(&Path::new(".pu").join(entry.file_name())) {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_symlink() => {
+                    if let Some(target) = link_target(&entry.path(), 0) {
+                        inside.push(target.clone());
+                        targets.push(target);
+                    }
+                }
+                Ok(kind) if kind.is_dir() => inside.push(entry.path()),
+                _ => {}
+            }
+        }
+        folders = inside;
+    }
+    targets
+}
+
+/// The real path `link` leads to, even when nothing is there yet.
+fn link_target(link: &Path, followed: usize) -> Option<PathBuf> {
+    // As many as Linux follows.
+    const MOST: usize = 40;
+    if let Ok(real) = link.canonical() {
+        return Some(real);
+    }
+    let target = link.parent()?.join(std::fs::read_link(link).ok()?);
+    if target.is_symlink() && followed < MOST {
+        return link_target(&target, followed + 1);
+    }
+    resolve_existing_prefix(&target).ok()
 }
 
 /// Whether `path` is inside git metadata (any component git would read as
@@ -1073,7 +1148,7 @@ fn fs_write(
         return io_error(Path::new(path), &error);
     }
     if is_git_metadata(&resolved)
-        || is_executable_pu_config(&resolved)
+        || reaches_executable_pu_config(&resolved, roots)
         || pu_core::private_fs::is_workspace_layout_lock(Path::new(path))
         || pu_core::private_fs::is_workspace_layout_lock(&resolved)
     {
@@ -1276,7 +1351,8 @@ fn fs_delete(path: &str, roots: &FsRoots) -> Response {
     // as a worktree home, is never deletable here.
     if roots.all.iter().any(|root| root.starts_with(&resolved))
         || is_git_metadata(&resolved)
-        || is_executable_pu_config(&resolved)
+        || reaches_executable_pu_config(&resolved, &roots.writable)
+        || holds_pu_config(&resolved, &roots.writable)
         || pu_core::private_fs::is_workspace_layout_lock(&resolved)
         // Refuse the layout lock's parent even before its first writer.
         || resolved

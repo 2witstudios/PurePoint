@@ -87,7 +87,17 @@
       "queuedLabel": "CLI"
     },
     {
-      "name": "a trigger",
+      "name": "a trigger shows its title",
+      "sender": {
+        "source": "trigger",
+        "id": "tr-1",
+        "name": "Turn finishes"
+      },
+      "label": "Sent by trigger: Turn finishes",
+      "queuedLabel": "Sent by trigger: Turn finishes"
+    },
+    {
+      "name": "a trigger without a title",
       "sender": {
         "source": "trigger"
       },

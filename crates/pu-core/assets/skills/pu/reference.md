@@ -15,7 +15,7 @@ pu --project /absolute/project init              # initialize/register, includin
 pu skills                                        # the skills every agent gets (PurePoint's, yours, the project's)
 ```
 
-The three list commands are global by default and ignore cwd and PU_PROJECT_ROOT. --project narrows them to one project. Project commands resolve --project first, then PU_PROJECT_ROOT, then cwd. Targeted status, kill, bench, play and trigger assign resolve IDs globally unless --project is supplied; logs/send/attach already address daemon sessions globally, and --project constrains them. `pu agent` manages saved definitions; `pu agents` queries instances. `--socket PATH` selects another daemon.
+The three list commands are global by default and ignore cwd and PU_PROJECT_ROOT. --project narrows them to one project. Project commands resolve --project first, then PU_PROJECT_ROOT, then cwd. Targeted status, kill, bench and play resolve IDs globally unless --project is supplied; logs/send/attach already address daemon sessions globally, and --project constrains them. `pu agent` manages saved definitions; `pu agents` queries instances. `--socket PATH` selects another daemon.
 
 Inventory responses contain a compact summary plus projects and the requested flat records. Check `complete` and per-project errors before treating totals as exhaustive. `running` counts daemon-owned live processes; `running_ai_agents` excludes terminals and `running_terminals` counts them separately. Suspended, broken and unknown states are separate. Unknown means persisted state has no matching owned session and has not been reconciled. Agent-state filters only filter records; summary counts cover the entire scope. Standalone shells have null project_root and support status/logs/send/attach/kill. Queries omit full prompts and logs and perform no git diff scans. No manifest discovery is required by callers.
 
@@ -161,62 +161,61 @@ pu diff --stat                     # file summary instead of full diff
 pu diff --json                     # machine-readable
 ```
 
-### Triggers and gates
+### Triggers
 
-Triggers fire actions when events occur. Each trigger has an ordered sequence of inject/gate actions.
-
-`agent_idle` runs on a chat’s turn completion or after terminal output goes idle. Chat injections are conversation messages. Git hooks run the `pre_commit` and `pre_push` events.
+A trigger makes one chat act when its turn finishes: send a message, or run a check and send its output back if it fails.
 
 ```bash
-# Inject commands when agent finishes work
-pu trigger create post-task \
-  --on agent_idle \
-  --inject "/simplify" \
-  --inject "/review" \
-  --inject "/commit-push-pr"
-
-# Block commits unless tests pass
-pu trigger create quality-gate \
-  --on pre_commit \
-  --gate "cargo test" \
-  --gate "cargo clippy -- -D warnings"
-
-# Manage triggers
-pu trigger list                              # list all triggers
-pu trigger show <name>                       # show trigger details
-pu trigger delete <name> --scope local       # delete (local or global)
+pu trigger add <agent-id> --on turn-finished --send "/simplify"
+pu trigger add <agent-id> --on turn-finished --run "cargo test" --repeat until-passes --limit 5
+pu trigger add <agent-id> --on turn-finished --prompt <name> --var KEY=VALUE --repeat until-done
+pu trigger list [<agent-id>]                 # yours without an ID
+pu trigger pause|resume|remove <agent-id> <trigger-id>
 ```
 
-**Scope**: `--scope local` (default, `.pu/triggers/`) or `--scope global` (`~/.pu/triggers/`).
+`--repeat`: `once` (default), `every`, `until-passes` (3 rounds) or `until-done` (20 rounds); `--limit` changes the rounds. Triggers run in list order, one turn at a time, and a loop holds the ones below it. A check has 10 minutes unless you set `--timeout`.
 
-For complex triggers with gates + retries + variables, write YAML directly:
+**In a loop yourself?** Its messages say so. Run `pu trigger done` when all of the work is finished, or `pu trigger stuck "<reason>"` if you can't go on: that pauses the loop and notifies the person. `done` can't end an `until-passes` loop; its check does.
+
+**Presets** are saved lists of triggers in `.pu/triggers/` (`--scope local`, default) or `~/.pu/triggers/` (`--scope global`):
 
 ```yaml
-# .pu/triggers/gated-flow.yaml
-name: gated-flow
-description: Review, gate on tests, then commit
-on: agent_idle
-sequence:
-  - inject: "/simplify"
-  - inject: "/review"
-    gate:
-      run: "cargo test"
-      expect_exit: 0
-    max_retries: 3
-  - inject: "/commit-push-pr"
-variables:
-  BRANCH: main
+# .pu/triggers/ship-it.yaml
+name: ship-it
+triggers:
+  - on: turn_finished
+    send: { text: "/simplify" }
+  - on: turn_finished
+    run: "cargo test"
+    timeout: 15m
+    repeat: until_passes
 ```
 
-**Gate timeouts**: 60s per command, 5 minutes total. Gates run first; inject follows on success.
-
-**Disable per agent**: `pu spawn "quick fix" --no-trigger --name hotfix`
-
-**Manual gate evaluation** (usually called by auto-installed git hooks):
 ```bash
-pu gate pre-commit
-pu gate pre-push
+pu trigger preset list                       # invalid files are listed with the reason
+pu trigger add <agent-id> --preset ship-it
+pu spawn "Build the login page" --chat --trigger ship-it
 ```
+
+### Commit checks
+
+Commands that must pass before Git commits or pushes, listed in the project's `.pu/config.yaml`:
+
+```yaml
+commitChecks:
+  beforeCommit: ["cargo fmt --check"]
+  beforePush: [{ run: "cargo clippy", timeout: 10m }]
+```
+
+Each is off on a machine until the person turns it on there. Don't turn one on or off unless they ask.
+
+```bash
+pu gate list                                    # the checks, and which are on
+pu gate on|off before-commit "cargo fmt --check"
+pu gate pre-commit                              # run those that are on (or pre-push)
+```
+
+If a commit or push is refused, fix what the output shows and try again.
 
 ### Agent and swarm definitions
 ```bash

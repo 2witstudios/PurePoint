@@ -35,6 +35,8 @@ use crate::chat_revision::RevisionWindow;
 
 #[path = "chat_sessions.rs"]
 mod sessions;
+#[cfg(all(test, unix))]
+pub(crate) use sessions::tests::CODEX as FAKE_CODEX;
 #[path = "chat_transfer.rs"]
 mod transfer;
 pub(crate) use transfer::{Ask, TransferError};
@@ -129,12 +131,76 @@ pub struct Update {
     pub event: Event,
 }
 
+/// The start of the request ID of every message a trigger sends.
+pub(crate) const TRIGGER_REQUEST: &str = "trigger:";
+
+/// Where a chat keeps the ID of the turn that came with the session it was
+/// last switched to.
+const SESSION_TURN: &str = "triggers.session_turn";
+
+/// What a chat's triggers need to know about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TriggerView {
+    native_session: Option<String>,
+    /// The running turn, or the last one.
+    pub turn: Option<TriggerTurn>,
+    pub running: bool,
+    /// A person's answer or a queued message comes before any trigger, and
+    /// so does a trigger's message whose turn has yet to start.
+    pub waiting: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TriggerTurn {
+    pub id: String,
+    pub status: TurnStatus,
+    pub error: Option<String>,
+    /// The chat was switched to the session it ended in.
+    pub came_with_session: bool,
+    /// A trigger's message started it.
+    pub by_trigger: bool,
+}
+
+impl TriggerView {
+    fn of(inner: &Inner) -> Self {
+        let snapshot = inner.conversation.snapshot();
+        let came_with_session = inner.host_state.get(SESSION_TURN);
+        Self {
+            native_session: snapshot.thread.native_session_id.clone(),
+            turn: snapshot.turn.as_ref().map(|turn| TriggerTurn {
+                id: turn.id.clone(),
+                status: turn.status,
+                error: turn.error.clone(),
+                came_with_session: came_with_session
+                    .is_some_and(|id| id.as_str() == Some(&turn.id)),
+                by_trigger: snapshot.deliveries.iter().any(|(request, delivery)| {
+                    request.starts_with(TRIGGER_REQUEST) && delivery.effective_turn_id() == turn.id
+                }),
+            }),
+            running: snapshot.is_running(),
+            waiting: !snapshot.requests.is_empty()
+                || !inner.queue.is_empty()
+                || snapshot.deliveries.iter().any(|(request, delivery)| {
+                    request.starts_with(TRIGGER_REQUEST) && delivery.pending()
+                }),
+        }
+    }
+
+    /// The last turn that ended, or nothing: a running one is still to come.
+    pub fn ended_turn(&self) -> String {
+        match &self.turn {
+            Some(turn) if !self.running => turn.id.clone(),
+            _ => String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum SubmitMode<'a> {
     Fifo,
+    /// Only while the chat is still as `idle` says.
     Trigger {
-        native_session: &'a str,
-        idle_turn: &'a str,
+        idle: &'a TriggerView,
     },
     FollowUp {
         expected_turn: Option<&'a str>,
@@ -721,6 +787,14 @@ pub struct ChatSession {
     /// Called when the turn state or pending requests change.
     on_change: Notify,
     pub(crate) trigger_changes: std::sync::OnceLock<tokio::sync::mpsc::Sender<()>>,
+    /// Held while a trigger's message is handed over, and by what must not
+    /// come in between: the person's edits and Stop.
+    pub(crate) trigger_send: Mutex<()>,
+    /// Stop was pressed, but the pause it means could not be saved yet.
+    pub(crate) stop_unsaved: AtomicBool,
+    /// Since when a loop of its is stuck, and why: it asks for the person like
+    /// a question does.
+    pub(crate) stuck: StdMutex<Option<(i64, String)>>,
     /// Where a chat nobody named reports what it could be called.
     pub(crate) name_hints: std::sync::OnceLock<mpsc::UnboundedSender<crate::naming::Hint>>,
     pub(crate) signal_launch_id: String,
@@ -978,6 +1052,9 @@ impl ChatSession {
             updates,
             on_change,
             trigger_changes: std::sync::OnceLock::new(),
+            trigger_send: Mutex::default(),
+            stop_unsaved: AtomicBool::default(),
+            stuck: StdMutex::default(),
             name_hints: std::sync::OnceLock::new(),
             signal_launch_id: pu_core::id::session_id(),
             runs: std::sync::OnceLock::new(),
@@ -1145,24 +1222,14 @@ impl ChatSession {
         Ok(receipt)
     }
 
-    /// Old daemons didn't record the trigger's queue identity in the manifest.
-    pub(crate) async fn has_untracked_trigger_input(&self) -> bool {
-        let inner = self.inner.lock().await;
-        let snapshot = inner.conversation.snapshot();
-        let untracked = |id: &str, sender: Option<&pu_core::conversation::Sender>| {
-            sender
-                .is_some_and(|sender| sender.source == pu_core::conversation::SenderSource::Trigger)
-                && !snapshot
-                    .deliveries
-                    .values()
-                    .any(|receipt| receipt.message_id == id)
-        };
-        snapshot.queued.iter().any(|queued| untracked(&queued.id, queued.sender.as_ref()))
-            || snapshot.items.iter().any(|item| {
-                matches!(&item.body, ItemBody::UserMessage { .. }
-                    if item.turn_id.as_deref() == snapshot.turn.as_ref().map(|turn| turn.id.as_str())
-                        && untracked(&item.id, item.sender.as_ref()))
-            })
+    /// Since when a loop of its is stuck, and why. True when that is news.
+    pub(crate) fn set_stuck(&self, stuck: Option<(i64, String)>) -> bool {
+        let mut known = self.stuck.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *known, stuck.clone()) != stuck
+    }
+
+    pub(crate) async fn trigger_view(&self) -> TriggerView {
+        TriggerView::of(&*self.inner.lock().await)
     }
 
     /// The current state and every change after it, with no gap between.
@@ -1376,20 +1443,10 @@ impl ChatSession {
             self.persist_delivery(&mut inner).await?;
             return Ok(inner.conversation.snapshot().deliveries[request_id].clone());
         }
-        if let SubmitMode::Trigger {
-            native_session,
-            idle_turn,
-        } = mode
+        if let SubmitMode::Trigger { idle } = mode
+            && (idle.running || idle.waiting || TriggerView::of(&inner) != *idle)
         {
-            let snapshot = inner.conversation.snapshot();
-            if snapshot.thread.native_session_id.as_deref() != Some(native_session)
-                || !snapshot.requests.is_empty()
-                || !snapshot.turn.as_ref().is_some_and(|turn| {
-                    turn.id == idle_turn && turn.status == TurnStatus::Completed
-                })
-            {
-                return Err(ChatError::TriggerNotIdle);
-            }
+            return Err(ChatError::TriggerNotIdle);
         }
         if message.text.trim().is_empty()
             && message.attachments.is_empty()
@@ -2380,8 +2437,9 @@ impl ChatSession {
         Ok(turn_id)
     }
 
-    /// Send what was waiting behind a turn after its forced interrupt.
-    async fn resume_queue(self: &Arc<Self>) {
+    /// Send what was waiting: behind a turn, after its forced interrupt, or
+    /// in a suspended chat.
+    pub(crate) async fn resume_queue(self: &Arc<Self>) {
         let mut inner = self.inner.lock().await;
         if let Err(e) = self.pump(&mut inner).await {
             Self::fail_queue(self, &mut inner, &e.to_string());
@@ -4089,7 +4147,12 @@ impl ChatSession {
                     }
                     if matches!(
                         &event,
-                        Event::TurnEnded { .. } | Event::Delivery { .. } | Event::Request { .. }
+                        Event::TurnStarted { .. }
+                            | Event::TurnEnded { .. }
+                            | Event::Delivery { .. }
+                            | Event::Request { .. }
+                            | Event::Queued { .. }
+                            | Event::Unqueued { .. }
                     ) && inner.process.as_ref().is_none_or(|p| !p.background)
                     {
                         trigger_changed = true;

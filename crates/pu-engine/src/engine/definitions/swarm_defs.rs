@@ -499,7 +499,6 @@ pub(in crate::engine) fn swarm_spawn_params(
         no_auto: false,
         extra_args: vec![],
         plan_mode: false,
-        no_trigger: false,
         trigger: None,
         placement: None,
         fetch_base: false,

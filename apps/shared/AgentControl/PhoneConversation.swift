@@ -114,6 +114,7 @@ final class PhoneConversation: AgentConversationControls {
         didSet { if draft != oldValue { onDraftChange(draft) } }
     }
     private(set) var answering: Set<String> = []
+    let triggers: AgentChatTriggers?
     private(set) var access: PhoneConversationAccess
     var canAct: Bool { access == .act }
     var signedIn: Bool? {
@@ -163,6 +164,11 @@ final class PhoneConversation: AgentConversationControls {
         agentType = agent.agentType
         projectRoot = agent.projectRoot
         cwd = agent.cwd
+        triggers = agent.projectRoot.map { root in
+            let service = TriggerService(projectRoot: root) { try await Self.answer(client, replyLimit, $0) }
+            return AgentChatTriggers(source: service.source(agentId: agent.id))
+        }
+        triggers?.show(agent.triggers)
         self.onDraftChange = onDraftChange
     }
 
@@ -198,6 +204,7 @@ final class PhoneConversation: AgentConversationControls {
         access = value
         if value == .off {
             stop()
+            triggers?.show(nil)
             snapshot = nil
             answering = []
             files = nil
@@ -479,10 +486,11 @@ final class PhoneConversation: AgentConversationControls {
         var prompts: [ConversationSavedPrompt] = []
         for template in templates {
             guard canAct else { return [] }
-            guard case let .templateDetail(_, _, _, body, _, _, _)? = try? await answer(
+            guard case let .templateDetail(_, _, _, body, _, variables, _)? = try? await answer(
                 .getTemplate(projectRoot: projectRoot, name: template.name)) else { continue }
             prompts.append(ConversationSavedPrompt(
-                name: template.name, description: template.description, body: body, file: "\(template.name).md"))
+                name: template.name, description: template.description, body: body, file: "\(template.name).md",
+                variables: variables))
         }
         return prompts
     }

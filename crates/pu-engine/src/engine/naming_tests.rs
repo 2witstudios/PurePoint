@@ -582,9 +582,7 @@ sleep 30
         ),
     )
     .unwrap();
-    let id = f
-        .spawn(json!({"agent": "codex", "mode": "terminal", "no_trigger": true}))
-        .await;
+    let id = f.spawn(json!({"agent": "codex", "mode": "terminal"})).await;
 
     for _ in 0..500 {
         // A new one each time, so that no wait is left between reads.

@@ -4,7 +4,7 @@ import type { AgentStatus } from './AgentStatus';
 import type { LaunchedBy } from './LaunchedBy';
 import type { SignalSnapshot } from './SignalSnapshot';
 import type { SpawnPlacement } from './SpawnPlacement';
-import type { TriggerState } from './TriggerState';
+import type { TriggerSummary } from './TriggerSummary';
 
 export type AgentEntry = {
   id: string;
@@ -34,21 +34,15 @@ export type AgentEntry = {
    * responsibility under the `remote` policy (C14 Rev 2.2.6).
    */
   launchedBy?: LaunchedBy;
-  triggerSeqIndex?: number | null;
-  triggerState?: TriggerState | null;
-  triggerTotal?: number | null;
-  gateAttempts?: number | null;
-  noTrigger?: boolean;
+  /**
+   * In status reports only, for a chat; never saved.
+   */
+  triggerSummary?: TriggerSummary;
   /**
    * Spawned with `--no-auto`: resume also launches the bare command,
    * ignoring configured launch args.
    */
   bareLaunch?: boolean;
-  /**
-   * Name of the trigger definition this agent is bound to.
-   * Set at spawn time so the sequence is stable across ticks.
-   */
-  triggerName?: string | null;
   /**
    * Live observation snapshot; never use persisted observations without reconciliation.
    */

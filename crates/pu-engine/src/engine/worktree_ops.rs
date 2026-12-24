@@ -1008,7 +1008,7 @@ mod tests {
         let command = "powershell.exe -NoProfile -NonInteractive -Command Start-Sleep 30";
         serde_json::from_value(serde_json::json!({
             "type": "spawn", "project_root": root, "worktree": worktree_id,
-            "agent": "terminal", "prompt": "", "no_trigger": true, "command": command,
+            "agent": "terminal", "prompt": "", "command": command,
         }))
         .unwrap()
     }
@@ -1124,7 +1124,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "type": "spawn", "project_root": root, "worktree": worktree,
                 "name": "chat-child", "agent": "fake", "mode": "chat",
-                "prompt": "/new unexpected", "no_trigger": true,
+                "prompt": "/new unexpected",
             }))
             .unwrap()
         };

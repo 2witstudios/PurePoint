@@ -112,6 +112,37 @@ async fn given_a_v1_project_should_preview_then_apply_its_migration() {
 }
 
 #[tokio::test]
+async fn given_a_v1_project_with_triggers_on_should_come_out_with_them_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, root) = v1_project(tmp.path()).await;
+    let project = Path::new(&root);
+    let legacy_path = paths::legacy_manifest_path(project);
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&legacy_path).unwrap()).unwrap();
+    legacy["agents"] = serde_json::json!({"ag-1": {
+        "id": "ag-1", "name": "a", "agentType": "claude", "status": "idle",
+        "startedAt": "2026-01-01T00:00:00Z", "mode": "chat",
+        "triggers": [{
+            "id": "tr-1", "enabled": true, "round": 0, "due": true,
+            "spec": {"event": "turn_finished", "repeat": "every",
+                     "action": {"kind": "run", "command": "touch ran"}}
+        }]
+    }});
+    std::fs::write(&legacy_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+    let migrated = migrate(&engine, &root, true).await;
+    assert!(
+        matches!(&migrated, Response::WorktreeMigration { report, .. } if report.applied),
+        "{migrated:?}"
+    );
+    let manifest = pu_core::manifest::read_manifest(project).unwrap();
+    let [stored] = &manifest.agents["ag-1"].triggers[..] else {
+        panic!("{manifest:?}");
+    };
+    assert!(!stored.trigger.enabled && !stored.due, "{stored:?}");
+}
+
+#[tokio::test]
 async fn given_a_folder_without_a_project_should_refuse_the_migration() {
     let tmp = tempfile::tempdir().unwrap();
     let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();

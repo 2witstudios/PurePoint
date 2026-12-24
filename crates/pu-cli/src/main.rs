@@ -111,11 +111,8 @@ enum Commands {
         /// Launch agent in plan/architect mode (read-only research)
         #[arg(long, alias = "plan-mode")]
         plan: bool,
-        /// Disable event triggers for this agent
-        #[arg(long)]
-        no_trigger: bool,
-        /// Bind an idle trigger to this agent (name of trigger in .pu/triggers/)
-        #[arg(long, conflicts_with_all = ["no_trigger", "home"])]
+        /// Add a trigger preset to the new chat (name in .pu/triggers/)
+        #[arg(long, conflicts_with = "home")]
         trigger: Option<String>,
         /// Run the agent as a chat the daemon drives, with no terminal
         #[arg(long, conflicts_with = "terminal")]
@@ -501,22 +498,15 @@ enum Commands {
         #[command(subcommand)]
         action: commands::workspace::TabAction,
     },
-    /// Manage event-driven triggers
+    /// Make a chat react when its turn ends or its pull request changes
     Trigger {
         #[command(subcommand)]
-        action: TriggerAction,
+        action: commands::trigger::Command,
     },
-    /// Evaluate git hook gates
+    /// List, switch and run the project's commit checks
     Gate {
-        /// Event type: pre-commit or pre-push
-        event: String,
-        /// Project root path
-        #[arg(long)]
-        project_root: Option<String>,
-        #[arg(long, hide = true, requires = "project_root")]
-        git_hook: bool,
-        #[arg(long, hide = true, requires = "git_hook")]
-        remote_name: Option<String>,
+        #[command(subcommand)]
+        action: GateAction,
     },
     /// Workspace pulse — agents, runtimes, and git stats at a glance
     Pulse {
@@ -853,65 +843,21 @@ enum ProjectsAction {
 }
 
 #[derive(Subcommand)]
-enum TriggerAction {
-    /// List triggers
+enum GateAction {
+    /// List the project's commit checks and which are on here
     List {
         /// Output as JSON
         #[arg(long)]
         json: bool,
     },
-    /// Show a trigger
-    Show {
-        /// Trigger name
-        name: String,
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Create a trigger
-    Create {
-        /// Trigger name
-        name: String,
-        /// Event type: agent_idle, pre_commit, pre_push
-        #[arg(long = "on")]
-        event: String,
-        /// Description
-        #[arg(long)]
-        description: Option<String>,
-        /// Inject text (repeatable, creates sequence steps)
-        #[arg(long)]
-        inject: Vec<String>,
-        /// Gate command (repeatable, creates gate-only sequence steps)
-        #[arg(long)]
-        gate: Vec<String>,
-        /// Scope: local or global
-        #[arg(long, default_value = "local")]
-        scope: String,
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Delete a trigger
-    Delete {
-        /// Trigger name
-        name: String,
-        /// Scope: local or global
-        #[arg(long, default_value = "local")]
-        scope: String,
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Assign a trigger to an idle agent
-    Assign {
-        /// Agent ID
-        agent_id: String,
-        /// Trigger name
-        trigger_name: String,
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+    /// Turn a commit check on, on this machine
+    On(commands::gate_checks::Switch),
+    /// Turn a commit check off, on this machine
+    Off(commands::gate_checks::Switch),
+    /// Run the checks that are on for a commit
+    PreCommit(commands::gate::Gate),
+    /// Run the checks that are on for a push
+    PrePush(commands::gate::Gate),
 }
 
 /// Let legacy conhost render the ANSI colours `pu` prints. Windows Terminal
@@ -1247,7 +1193,6 @@ async fn async_main() {
             no_auto,
             agent_args,
             plan,
-            no_trigger,
             trigger,
             chat,
             terminal,
@@ -1277,7 +1222,6 @@ async fn async_main() {
                 no_auto,
                 agent_args,
                 plan,
-                no_trigger,
                 trigger,
                 mode,
                 cli.home,
@@ -1621,49 +1565,14 @@ async fn async_main() {
             commands::workspace::run(&socket, target, commands::workspace::tab_command(action))
                 .await
         }
-        Commands::Trigger { action } => match action {
-            TriggerAction::List { json } => commands::trigger::run_list(&socket, json).await,
-            TriggerAction::Show { name, json } => {
-                commands::trigger::run_show(&socket, &name, json).await
-            }
-            TriggerAction::Create {
-                name,
-                event,
-                description,
-                inject,
-                gate,
-                scope,
-                json,
-            } => {
-                commands::trigger::run_create(
-                    &socket,
-                    commands::trigger::CreateTriggerParams {
-                        name,
-                        event,
-                        description,
-                        injects: inject,
-                        gates: gate,
-                        scope,
-                        json,
-                    },
-                )
-                .await
-            }
-            TriggerAction::Delete { name, scope, json } => {
-                commands::trigger::run_delete(&socket, &name, &scope, json).await
-            }
-            TriggerAction::Assign {
-                agent_id,
-                trigger_name,
-                json,
-            } => commands::trigger::run_assign(&socket, &agent_id, &trigger_name, json).await,
+        Commands::Trigger { action } => commands::trigger::run(&socket, action).await,
+        Commands::Gate { action } => match action {
+            GateAction::List { json } => commands::gate_checks::list(&socket, json).await,
+            GateAction::On(check) => check.set(&socket, true).await,
+            GateAction::Off(check) => check.set(&socket, false).await,
+            GateAction::PreCommit(gate) => gate.run(&socket, "pre-commit").await,
+            GateAction::PrePush(gate) => gate.run(&socket, "pre-push").await,
         },
-        Commands::Gate {
-            event,
-            project_root,
-            git_hook,
-            remote_name,
-        } => commands::gate::run(&socket, &event, project_root, git_hook, remote_name).await,
         Commands::Pulse { json } => commands::pulse::run(&socket, json).await,
         Commands::Diff {
             worktree,
@@ -1705,7 +1614,12 @@ async fn async_main() {
 fn local_only_command(command: &Commands) -> Option<&'static str> {
     match command {
         Commands::Init { .. } => Some("init"),
-        Commands::Gate { .. } => Some("gate"),
+        Commands::Gate {
+            action: GateAction::PreCommit(_),
+        } => Some("gate pre-commit"),
+        Commands::Gate {
+            action: GateAction::PrePush(_),
+        } => Some("gate pre-push"),
         Commands::Mesh { .. } => Some("mesh"),
         _ => None,
     }
@@ -2140,14 +2054,21 @@ mod tests {
     fn given_local_file_commands_should_be_rejected_for_machines() {
         for (args, name) in [
             (vec!["pu", "init"], "init"),
-            (vec!["pu", "gate", "pre-commit"], "gate"),
+            (vec!["pu", "gate", "pre-commit"], "gate pre-commit"),
+            (vec!["pu", "gate", "pre-push"], "gate pre-push"),
             (vec!["pu", "mesh", "status"], "mesh"),
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
             assert_eq!(local_only_command(&cli.command), Some(name));
         }
-        let cli = Cli::try_parse_from(["pu", "status"]).unwrap();
-        assert_eq!(local_only_command(&cli.command), None);
+        for args in [
+            vec!["pu", "status"],
+            vec!["pu", "gate", "list"],
+            vec!["pu", "gate", "on", "before-push", "make test"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(local_only_command(&cli.command), None);
+        }
     }
 
     #[test]

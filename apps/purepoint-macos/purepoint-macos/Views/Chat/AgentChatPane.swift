@@ -44,7 +44,7 @@ struct AgentChatPane: View {
             agentName: agentLabel, project: place.project, branch: place.branch,
             codeHighlighter: .treeSitter, isFocused: isFocused,
             dropHost: place.workspace?.host.identity, welcomeBanner: banner, onSignIn: signIn,
-            openAgent: onOpenAgent
+            openAgent: onOpenAgent, openCommitChecks: openCommitChecks
         ) {
             #if os(macOS)
             if AgentChatVirtualTranscriptPreference.isEnabled {
@@ -64,10 +64,12 @@ struct AgentChatPane: View {
         .onDisappear { conversation.leaveTranscript() }
         .task(id: clientSocket) {
             conversation.workspace = place.workspace
+            conversation.triggers?.show(agent.triggers)
             if let client = appState.client(forAgentId: agent.id) {
                 conversation.start(client: client)
             }
         }
+        .onChange(of: agent.triggers) { _, summary in conversation.triggers?.show(summary) }
         .task(id: MeshRosterNeed(socket: clientSocket, machines: conversation.snapshot?.meshPeerMachines ?? [])) {
             // Only a chat showing a message from another computer asks; an older daemon, or one in
             // no mesh, leaves the labels on member IDs.
@@ -121,6 +123,15 @@ struct AgentChatPane: View {
             root: location?.worktreePath ?? project.projectRoot, projectRoot: project.projectRoot, host: project.host,
             client: project.client, baseBranch: location?.baseBranch)
         return (project.projectName, location?.branch, workspace)
+    }
+
+    /// Settings switches the checks of the daemon it talks to; a chat elsewhere shows them in its panel.
+    private var openCommitChecks: (() -> Void)? {
+        guard let root = appState.observedProject(forAgentId: agent.id)?.projectRoot,
+            place.workspace?.client.socketPath == appState.triggerSettingsState.socketPath,
+            appState.libraryProjectRoots.contains(root)
+        else { return nil }
+        return { appState.openTriggerSettings() }
     }
 
     private var agentNames: [String: String] {

@@ -317,6 +317,7 @@ impl Engine {
                     agent.status = status;
                     agent.exit_code = exit_code;
                     agent.signal = self.signal_snapshot(&agent.id, Some(&wt.id));
+                    agent.report_triggers();
                 }
                 wt
             })
