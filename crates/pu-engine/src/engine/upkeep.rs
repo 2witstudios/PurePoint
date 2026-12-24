@@ -97,4 +97,20 @@ mod tests {
         assert!(!pu.join("schedules").exists());
         assert!(pu.join("triggers").is_dir());
     }
+
+    #[tokio::test]
+    async fn given_an_old_global_trigger_should_become_a_preset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("triggers/tidy.yaml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let old = "name: tidy\non: agent_idle\nsequence:\n  - inject: /simplify\n";
+        std::fs::write(&file, old).unwrap();
+
+        let engine = crate::engine::Engine::new();
+        engine.migrate_all_triggers(Some(tmp.path())).await;
+
+        let new = std::fs::read_to_string(&file).unwrap();
+        assert!(new.contains("on: turn_finished"), "{new}");
+        assert!(new.contains("/simplify"), "{new}");
+    }
 }
