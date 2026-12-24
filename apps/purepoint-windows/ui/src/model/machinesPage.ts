@@ -346,6 +346,16 @@ export const PAGE_WORDS = {
   hubStopConfirm: 'Stop Being the Hub',
   adminOpen: 'Make <here> an admin…',
   adminConfirm: 'Make Admin',
+  adminText:
+    "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. <this> can then add, rename and remove machines and devices, and change access.",
+  adminDone: '<this> is now an admin. Machines that are off find out when they are back on.',
+  settleTitle: 'Settle with the recovery key',
+  settleText:
+    "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now, admins included.",
+  settleConfirm: 'Settle',
+  settleDone:
+    'The mesh keeps what <here> has. Machines that are off find out when they are back on.',
+  recoveryWorking: 'Checking…',
   waitingTitle: 'Waiting for an admin to approve <here>',
   waitingCancel: 'Cancel Request',
   joinWorking: 'Contacting the other machine…',
@@ -367,6 +377,8 @@ export const PAGE_WORDS = {
     "It is the mesh's hub. Machines and phones that meet through it lose touch until another machine is the hub.",
   leaveOnlyAdmin:
     "It is the mesh's only admin. Without the recovery key, nobody can approve, change or remove anything in the mesh after this.",
+  leaveAlone:
+    'No other machine is in it, so the mesh ends here and its recovery key no longer works. Your phones stop reaching <here>. Its own agents and projects stay.',
   leaveConfirm: 'Leave',
   accessKept: '<name> still has <access> on <where>.',
   accessMaybeKept: '<name> may still have <access> on <where>.',
@@ -397,10 +409,13 @@ export const PAGE_WORDS = {
   firstDeviceText: 'Install the PurePoint app there, then scan the code <here> shows.',
   firstJoinTitle: 'Join a mesh',
   firstJoinText: 'PurePoint already runs on your other machines? Paste a code from one of them.',
+  createElsewhere: 'If PurePoint is already set up on another machine, join that one instead.',
   joinSheetText:
     'On a machine already in the mesh, open Settings › Machines & devices, choose Add a machine and copy its code. Paste it here.',
   joinSheetAccess:
     'Once <here> is approved, it can use every machine in the mesh, and they can use it.',
+  joinSheetOldKey:
+    'If you made a mesh on <here> alone before, its recovery key no longer works. The mesh you join has its own.',
   waitingText:
     'On an admin machine, open Settings › Machines & devices and approve <here>. Check that it shows the same characters.',
   waitingKeeps:
@@ -423,7 +438,7 @@ export const PAGE_WORDS = {
   adminsText: 'Admins approve what joins, and change or remove it.',
   adminsHere:
     '<this> already has full access. An admin can also add and remove devices, and change access.',
-  recoveryKeyText: 'The key you saved when you made the mesh',
+  recoveryKeyText: 'Shown once, on the machine where the mesh was made',
   recoveryKeyNote:
     "It makes any machine in the mesh an admin, and removing an admin takes it. PurePoint doesn't keep it, so it can't be shown again.",
   leaveNote: '<this> and the others stop reaching each other.',
@@ -447,6 +462,16 @@ export const PRESET_HELP: Readonly<Record<MeshPreset, string>> = {
 export function pageWords(text: string, values: Readonly<Record<string, string>> = {}): string {
   const all: Readonly<Record<string, string>> = { this: 'This PC', here: 'this PC', ...values };
   return text.replace(/<(\w+)>/g, (placeholder, key: string) => all[key] ?? placeholder);
+}
+
+/** What leaving does here: more when it is the hub, or the only admin; alone, the mesh ends. */
+export function leaveMessage(isHub: boolean, isOnlyAdmin: boolean, isAlone: boolean): string {
+  if (isAlone) return pageWords(PAGE_WORDS.leaveAlone);
+  return [
+    pageWords(PAGE_WORDS.leaveText),
+    ...(isHub ? [PAGE_WORDS.leaveHub] : []),
+    ...(isOnlyAdmin ? [PAGE_WORDS.leaveOnlyAdmin] : []),
+  ].join('\n\n');
 }
 
 /** What an admin is for, beside Make this PC an admin… where this PC isn't one (`access`: its own). */

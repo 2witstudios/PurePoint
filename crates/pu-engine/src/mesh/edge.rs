@@ -1221,25 +1221,35 @@ async fn serve_tls<S>(
             };
             audit("-", &format!("error:{code}"));
             use crate::engine_state::codes;
-            // An unlisted machine still gets no session and no policy, but
-            // it is told why: the policy that added it may not be here yet.
-            if !link && code == codes::PEER_IDENTITY && cert.mesh_id == identity.trust.mesh_id {
-                let name = engine
-                    .mesh_policy()
-                    .and_then(|policy| {
-                        policy
-                            .member(&identity.me.member_id)
-                            .map(|m| m.name.clone())
+            // A machine of this mesh still gets no session and no policy, but
+            // it is told why: the policy that added it may not be here yet,
+            // or the one that removed it not there.
+            let closing = match code.as_str() {
+                codes::PEER_IDENTITY => {
+                    let name = engine
+                        .mesh_policy()
+                        .and_then(|policy| {
+                            policy
+                                .member(&identity.me.member_id)
+                                .map(|m| m.name.clone())
+                        })
+                        .unwrap_or_else(|| "The other machine".into());
+                    Some(super::peer::Closing {
+                        code: codes::NOT_IN_ROSTER.into(),
+                        message: Some(format!(
+                            "{name} doesn't know this machine yet. It will once it gets the mesh policy that added this machine."
+                        )),
                     })
-                    .unwrap_or_else(|| "The other machine".into());
-                let closing = super::peer::Closing {
-                    code: codes::NOT_IN_ROSTER.into(),
-                    message: Some(format!(
-                        "{name} doesn't know this machine yet. It will once it gets the mesh policy that added this machine."
-                    )),
-                };
+                }
+                codes::REVOKED => Some(super::peer::Closing::new(codes::REVOKED)),
+                _ => None,
+            };
+            if let Some(closing) = closing
+                && !link
+                && cert.mesh_id == identity.trust.mesh_id
+            {
                 let budget = engine.mesh_budget().member(&member);
-                super::peer::refuse_unlisted(tls, budget, closing, shared.limits.hello).await;
+                super::peer::turn_away(tls, budget, closing, shared.limits.hello).await;
             }
             return;
         }

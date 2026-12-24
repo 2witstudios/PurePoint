@@ -48,6 +48,7 @@ import {
   countLine,
   deviceAccess,
   deviceLine,
+  leaveMessage,
   machineLine,
   machineStatus,
 } from '../../model/machinesPage.ts';
@@ -86,7 +87,8 @@ type Sheet =
   | { readonly kind: 'approve'; readonly row: PendingRow }
   | { readonly kind: 'refuse'; readonly row: PendingRow }
   | MemberSheet
-  | { readonly kind: 'becomeAdmin' }
+  /** The recovery key: to make this PC an admin, or (`settle`) on one, to end a conflict. */
+  | { readonly kind: 'becomeAdmin'; readonly settle: boolean }
   | { readonly kind: 'customize'; readonly row: MeshDeviceRow }
   | { readonly kind: 'targets'; readonly row: MeshDeviceRow }
   /** A preset chosen over access that was customized, which it would replace. */
@@ -249,6 +251,9 @@ export function MachinesView({
             onCreated={() => {
               setSheet({ kind: 'invite', of: sheet.then });
             }}
+            onJoin={() => {
+              open({ kind: 'join' });
+            }}
             onCancel={close}
           />
         );
@@ -305,19 +310,21 @@ export function MachinesView({
         return (
           <RecoveryKeyDialog
             title={
-              admin
-                ? 'Settle with the recovery key'
+              sheet.settle
+                ? PAGE_WORDS.settleTitle
                 : pageWords(PAGE_WORDS.adminOpen).replace('…', '')
             }
-            message={
-              admin
-                ? 'Enter the recovery key you saved when you made the mesh. The mesh keeps what this PC has now, admins included.'
-                : 'Enter the recovery key you saved when you made the mesh. This PC can then add, rename and remove machines and devices.'
-            }
-            confirm={admin ? 'Settle' : PAGE_WORDS.adminConfirm}
-            onSubmit={(recoveryKey) => {
+            message={pageWords(sheet.settle ? PAGE_WORDS.settleText : PAGE_WORDS.adminText)}
+            confirm={sheet.settle ? PAGE_WORDS.settleConfirm : PAGE_WORDS.adminConfirm}
+            onSubmit={async (recoveryKey) => {
+              const done = pageWords(sheet.settle ? PAGE_WORDS.settleDone : PAGE_WORDS.adminDone);
+              const refusal = await mesh.adminRequests([
+                { type: 'mesh_recover', recovery_key: recoveryKey },
+              ]);
+              if (refusal !== null) return refusalMessage(refusal, thisName, mesh.roster);
               close();
-              void run([{ type: 'mesh_recover', recovery_key: recoveryKey }], thisName);
+              setNotice(done);
+              return null;
             }}
             onCancel={close}
           />
@@ -425,7 +432,7 @@ export function MachinesView({
               className="settings-button"
               disabled={busy}
               onClick={() => {
-                open({ kind: 'becomeAdmin' });
+                open({ kind: 'becomeAdmin', settle: admin });
               }}
             >
               Use the recovery key…
@@ -652,23 +659,20 @@ export function MachinesView({
         );
       }}
       onBecomeAdmin={() => {
-        open({ kind: 'becomeAdmin' });
+        open({ kind: 'becomeAdmin', settle: admin });
       }}
       onLeave={() => {
-        const onlyAdmin =
-          admin &&
-          !roster.members.some(
-            (member) =>
-              member.admin && member.id !== roster.thisMember && !roster.revoked.has(member.id),
-          );
+        const others = roster.members.filter(
+          ({ id }) => id !== roster.thisMember && !roster.revoked.has(id),
+        );
         confirm(
           {
             title: pageWords(PAGE_WORDS.leaveTitle),
-            message: [
-              pageWords(PAGE_WORDS.leaveText),
-              ...(roster.hub?.isHub === true ? [PAGE_WORDS.leaveHub] : []),
-              ...(onlyAdmin ? [PAGE_WORDS.leaveOnlyAdmin] : []),
-            ].join('\n\n'),
+            message: leaveMessage(
+              roster.hub?.isHub === true,
+              admin && !others.some((member) => member.admin),
+              !others.some((member) => member.kind === 'computer'),
+            ),
             confirmTitle: PAGE_WORDS.leaveConfirm,
           },
           // The daemon refuses to leave with the mesh's root key on disk unless told to forget it,

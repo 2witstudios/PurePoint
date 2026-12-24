@@ -50,8 +50,11 @@ pub(super) fn mesh_error_box(error: MeshError) -> Refusal {
 }
 
 pub(super) fn mesh_error(error: MeshError) -> Response {
+    use crate::engine_state::codes;
     let code = match error {
-        MeshError::RecoveryKeyNeeded(_) => crate::engine_state::codes::RECOVERY_KEY_NEEDED,
+        MeshError::RecoveryKeyNeeded(_) => codes::RECOVERY_KEY_NEEDED,
+        MeshError::Recovery(_) => codes::RECOVERY_KEY_INVALID,
+        MeshError::RecoveryOtherMesh => codes::RECOVERY_KEY_OTHER_MESH,
         _ => "MESH",
     };
     Response::Error {
@@ -349,6 +352,64 @@ impl Engine {
              wait for it to arrive, then try again",
             self.mesh_policy_rank()
         )))))
+    }
+
+    /// Before a recovery-key change: refuse when this machine was removed
+    /// from the mesh and never heard it. Every machine that answers then
+    /// turns it away, so its new admin set would reach none of them. One
+    /// that lets it in hands the change on, and with no answer there is
+    /// nothing to go by: both go ahead. Nothing to ask with a hub link up.
+    async fn refuse_if_removed(&self) -> Result<(), Box<Response>> {
+        let (Some(engine), Some(policy)) = (self.mesh_arc(), self.mesh_policy()) else {
+            return Ok(());
+        };
+        if self.mesh_link().hub_rank().is_some() {
+            return Ok(());
+        }
+        let me = self.member_key()?.machine_id();
+        let mut answers: futures_util::stream::FuturesUnordered<_> = policy
+            .members
+            .iter()
+            .filter(|m| m.kind == pu_core::mesh::root::MemberKind::Computer && m.id != me)
+            .map(|member| {
+                let engine = engine.clone();
+                async move {
+                    let answer =
+                        crate::mesh::enroll::call(&engine, &member.id, &Request::Health).await;
+                    let code = match answer {
+                        Ok(Response::Error { code, .. }) => Some(code),
+                        Ok(_) => None,
+                        Err(error) => Some(error.code),
+                    };
+                    (member, code)
+                }
+            })
+            .collect();
+        let deadline = tokio::time::Instant::now() + CATCH_UP;
+        let mut removed_by = None;
+        while let Ok(Some((member, code))) =
+            tokio::time::timeout_at(deadline, futures_util::StreamExt::next(&mut answers)).await
+        {
+            match code.as_deref() {
+                None => return Ok(()),
+                Some(REVOKED) => removed_by = Some(member.id.clone()),
+                Some(_) => {}
+            }
+        }
+        let Some(member) = removed_by else {
+            return Ok(());
+        };
+        let error = Response::Error {
+            code: REVOKED.into(),
+            message: "this machine was removed from the mesh".into(),
+            detail: None,
+        };
+        Err(Box::new(error.with_detail(
+            pu_core::protocol::ErrorDetail {
+                member_id: Some(member),
+                ..Default::default()
+            },
+        )))
     }
 
     /// Where the policy in force stands in the order policies supersede
@@ -1876,6 +1937,17 @@ impl Engine {
 
     async fn mesh_request(&self, request: Request) -> Result<Response, Refusal> {
         let store = self.mesh_store()?.clone();
+        if let Request::MeshRecover { recovery_key }
+        | Request::MeshRevoke {
+            recovery_key: Some(recovery_key),
+            ..
+        } = &request
+        {
+            store.check_recovery_key(recovery_key).map_err(mesh_error)?;
+            // Before the lock below, which applying the hub's policy takes.
+            self.catch_up_with_hub().await?;
+            self.refuse_if_removed().await?;
+        }
         // Every mesh request but a status or a join request changes the
         // state: one at a time (A2).
         let _edit = match request {
@@ -2052,9 +2124,6 @@ impl Engine {
                 reason,
                 recovery_key,
             } => {
-                if recovery_key.is_some() {
-                    self.catch_up_with_hub().await?;
-                }
                 let (envelope, revoked) = store
                     .revoke(
                         &member,
@@ -2070,7 +2139,6 @@ impl Engine {
                 policy_result(envelope, ids)?
             }
             Request::MeshRecover { recovery_key } => {
-                self.catch_up_with_hub().await?;
                 let key = self.member_key()?;
                 store.recover(&recovery_key, now).map_err(mesh_error)?;
                 Response::MeshResult {

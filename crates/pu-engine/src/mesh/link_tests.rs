@@ -1227,6 +1227,51 @@ async fn given_a_new_admin_epoch_below_the_hubs_version_should_still_reach_the_h
     .await;
 }
 
+/// A recovery-key change on a machine one version behind the hub waits for
+/// that version, which can be applied meanwhile, and then goes ahead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_the_hubs_policy_on_its_way_should_take_it_then_use_the_recovery_key() {
+    let hub = MeshComputer::create();
+    let a = MeshComputer::join(&hub, "alpha");
+    let renamed = hub
+        .engine
+        .handle_request(Request::MeshRename {
+            member: a.member_id.clone(),
+            name: "den".into(),
+        })
+        .await;
+    assert!(
+        matches!(renamed, Response::MeshPolicyResult { .. }),
+        "{renamed:?}"
+    );
+    let ahead = hub.engine.mesh_policy_rank();
+    assert!(a.engine.mesh_policy_rank() < ahead);
+    a.engine.mesh_link().up(
+        &hub.member_id,
+        "127.0.0.1:9".parse().unwrap(),
+        [0; 32],
+        tokio::sync::mpsc::channel(1).0,
+        ahead,
+    );
+    let envelope = hub.engine.mesh_envelope().unwrap();
+    let recovery_key = hub.paper.clone().unwrap();
+    let (recovered, _) = tokio::join!(
+        a.engine
+            .handle_request(Request::MeshRecover { recovery_key }),
+        async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            a.engine.learn_mesh_policy(&envelope).await
+        }
+    );
+    assert!(
+        matches!(recovered, Response::MeshResult { .. }),
+        "{recovered:?}"
+    );
+    let policy = a.engine.mesh_policy().unwrap();
+    assert_eq!(policy.admin_epoch, 2);
+    assert_eq!(policy.member(&a.member_id).unwrap().name, "den");
+}
+
 /// MESH-PROJ.6: with no hub, a computer keeps its own project settings:
 /// a change is kept on disk, told to `SubscribeMesh` once, and a bad one
 /// is refused.

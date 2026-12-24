@@ -104,6 +104,14 @@ struct MachineDetail: View {
 }
 
 extension MachinesPageModel {
+    /// Gives the daemon the recovery key, to make this Mac an admin or (`settle`) to end a conflict:
+    /// why it was refused, for the dialog, or nil with the page saying what it did.
+    func becomeAdmin(recoveryKey: String, settle: Bool, appState: AppState) async -> String? {
+        if let failure = await appState.meshBecomeAdmin(recoveryKey: recoveryKey) { return failure }
+        notice = MachinesPage.Words.text(settle ? MachinesPage.Words.settleDone : MachinesPage.Words.adminDone)
+        return nil
+    }
+
     /// Remove from mesh…: an admin member then takes the recovery key.
     func confirmRemoval(of member: String, name: String, appState: AppState) {
         confirming = MachinesConfirmation(
@@ -224,7 +232,7 @@ struct ThisMachineDetail: View {
             if let name = roster.meshName, !name.isEmpty { SettingsCardRow(name: "Name", value: name) }
             SettingsCardRow(name: "Admins", value: admins, detail: adminsNote) {
                 if !roster.isAdmin {
-                    Button(Words.text(Words.adminOpen)) { page.sheet = .becomeAdmin }.buttonStyle(SettingsButtonStyle())
+                    Button(Words.text(Words.adminOpen)) { page.sheet = .becomeAdmin(settle: false) }.buttonStyle(SettingsButtonStyle())
                 }
             }
             SettingsCardRow(
@@ -249,10 +257,12 @@ struct ThisMachineDetail: View {
     }
 
     private func confirmLeaving() {
-        let others = roster.current.contains { $0.admin && $0.id != roster.thisMember }
+        let others = roster.current.filter { $0.id != roster.thisMember }
         page.confirming = MachinesConfirmation(
             title: Words.text(Words.leaveTitle),
-            message: Words.leave(isHub: roster.hub?.isHub == true, isOnlyAdmin: roster.isAdmin && !others),
+            message: Words.leave(
+                isHub: roster.hub?.isHub == true, isOnlyAdmin: roster.isAdmin && !others.contains(where: \.admin),
+                isAlone: !others.contains { $0.kind == "computer" }),
             button: Words.leaveConfirm, isDestructive: true
         ) { await appState.meshLeave() }
     }

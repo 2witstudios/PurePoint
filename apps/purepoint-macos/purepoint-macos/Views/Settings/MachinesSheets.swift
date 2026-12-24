@@ -6,6 +6,8 @@ import SwiftUI
 
 /// The dialog `sheet` names.
 struct MachinesSheetView: View {
+    private typealias Words = MachinesPage.Words
+
     let sheet: MachinesSheet
     let page: MachinesPageModel
     @Environment(AppState.self) private var appState
@@ -47,12 +49,12 @@ struct MachinesSheetView: View {
                 case .failed(let message): message
                 }
             }
-        case .becomeAdmin:
+        case .becomeAdmin(let settle):
             RecoveryKeySheet(
-                title: "Make this Mac an admin",
-                message: "Enter the recovery key you saved when you made the mesh. This Mac can then approve, change and remove machines and devices.",
-                confirm: MachinesPage.Words.adminConfirm
-            ) { await appState.meshBecomeAdmin(recoveryKey: $0) }
+                title: settle ? Words.settleTitle : Words.text(Words.adminOpen).replacingOccurrences(of: "…", with: ""),
+                message: Words.text(settle ? Words.settleText : Words.adminText),
+                confirm: settle ? Words.settleConfirm : Words.adminConfirm
+            ) { await page.becomeAdmin(recoveryKey: $0, settle: settle, appState: appState) }
         case .connectionLog(let machine):
             MachineConnectionLogView(machine: machine) { dismiss() }
         }
@@ -127,7 +129,7 @@ private struct AddMemberSheet: View {
     var body: some View {
         switch MachinesPage.addStep(unsavedKey: appState.unsavedRecoveryKey, inMesh: inMesh) {
         case .create:
-            CreateMeshSheet()
+            CreateMeshSheet { page.sheet = .join }
         case .saveKey(let key):
             SaveRecoveryKeySheet(recoveryKey: key, again: again) {
                 inMesh = true
@@ -140,6 +142,8 @@ private struct AddMemberSheet: View {
 }
 
 private struct CreateMeshSheet: View {
+    /// Join the mesh another machine already has, instead of making one.
+    let join: () -> Void
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @State private var creating = false
@@ -149,6 +153,9 @@ private struct CreateMeshSheet: View {
         SettingsSheet(title: "Connect your machines and devices") {
             Text("PurePoint first makes your mesh: a private network of your own machines, phones and tablets. This Mac becomes its admin, and approves everything that joins.")
                 .sheetText()
+            Text(MachinesPage.Words.createElsewhere).sheetText()
+            Button(MachinesPage.Words.firstJoinTitle, action: join).buttonStyle(SettingsButtonStyle()).disabled(creating)
+                .accessibilityIdentifier("machines-create-join")
             SheetFailure(message: failure)
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(creating)
@@ -329,6 +336,7 @@ private struct JoinMeshSheet: View {
                 .onChange(of: pasted) { failure = nil }
                 .accessibilityIdentifier("machines-join-code")
             Text(MachinesPage.Words.text(MachinesPage.Words.joinSheetAccess)).sheetText()
+            Text(MachinesPage.Words.text(MachinesPage.Words.joinSheetOldKey)).sheetText()
             SheetFailure(message: failure)
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(joining)
@@ -619,16 +627,17 @@ private struct RecoveryKeySheet: View {
     var body: some View {
         SettingsSheet(title: title) {
             Text(message).sheetText()
-            SecureField(MeshGrants.Text.recoveryField, text: $key).textFieldStyle(.roundedBorder)
+            SecureField(MeshGrants.Text.recoveryField, text: $key).textFieldStyle(.roundedBorder).disabled(sending)
                 .onChange(of: key) { failure = nil }
                 .accessibilityIdentifier("machines-recovery-field")
             SheetFailure(message: failure)
         } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(confirm, action: send).keyboardShortcut(.defaultAction)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
+            Button(sending ? MachinesPage.Words.recoveryWorking : confirm, action: send).keyboardShortcut(.defaultAction)
                 .buttonStyle(SettingsButtonStyle(kind: isDestructive ? .destructive : .primary))
                 .disabled(sending || trimmed.isEmpty)
         }
+        .interactiveDismissDisabled(sending)
     }
 
     private func send() {

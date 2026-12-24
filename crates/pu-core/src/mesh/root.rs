@@ -121,6 +121,9 @@ pub enum MeshError {
     Certificate(String),
     #[error("recovery key: {0}")]
     Recovery(String),
+    /// A well-formed recovery key, but not this mesh's.
+    #[error("recovery key: this key is another mesh's")]
+    RecoveryOtherMesh,
     /// The change needs the paper recovery key, and none was given.
     #[error("{0}")]
     RecoveryKeyNeeded(String),
@@ -511,7 +514,7 @@ impl MeshRoot {
         let (root_scalar, recovery_scalar) = parse_paper_key(paper_key)?;
         let (_, cert) = x509_parser::parse_x509_certificate(pinned_root_der).map_err(cert_error)?;
         let pinned_spki = cert.public_key().raw.to_vec();
-        let not_ours = || MeshError::Recovery("this key is not the mesh's".into());
+        let not_ours = || MeshError::RecoveryOtherMesh;
         let point = p256_point(&pinned_spki)
             .ok_or_else(|| MeshError::Recovery("the pinned root is not a P-256 key".into()))?;
         let mut root = Self::load(&pkcs8_from(&root_scalar, point)?, pinned_root_der)

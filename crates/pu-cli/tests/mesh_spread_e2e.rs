@@ -26,9 +26,18 @@ struct Daemon {
 
 impl Daemon {
     async fn start(name: &str) -> Self {
+        Self::start_on(name, 0).await
+    }
+
+    /// [`Self::start`], listening on `port`: the same one after a stop.
+    async fn start_on(name: &str, port: u16) -> Self {
         let home = TempDir::new_in("/tmp").unwrap();
         std::fs::create_dir_all(home.path().join(".pu")).unwrap();
-        std::fs::write(home.path().join(".pu/agent-settings.yaml"), "meshPort: 0\n").unwrap();
+        std::fs::write(
+            home.path().join(".pu/agent-settings.yaml"),
+            format!("meshPort: {port}\n"),
+        )
+        .unwrap();
         let mut daemon = Self {
             name: name.into(),
             home,
@@ -95,6 +104,14 @@ impl Daemon {
     async fn id(&self) -> String {
         let status = self.ok(json!({"type": "mesh_status"})).await;
         status["mesh"]["member_id"].as_str().unwrap().to_string()
+    }
+
+    /// Make this machine, an admin, the hub.
+    async fn be_the_hub(&self) {
+        let addresses = self.ok(json!({"type": "mesh_status"})).await["listening"].clone();
+        self.ok(json!({"type": "mesh_hub_set", "member": self.id().await,
+                       "addresses": addresses}))
+            .await;
     }
 
     /// Join `admin`'s mesh with its code, which leaves its address here.
@@ -240,4 +257,140 @@ async fn given_a_machine_out_of_reach_should_catch_up_once_it_is_reachable() {
     assert_eq!(c.version().await, old, "nobody can reach charlie yet");
     c.can_dial(&a).await;
     c.has(&a.version().await).await;
+}
+
+/// Both `admins`, as every one of `machines` lists them, and no conflict.
+async fn all_list(machines: &[&Daemon], admins: &[&str]) {
+    let mut admins = admins.to_vec();
+    admins.sort_unstable();
+    for machine in machines {
+        eventually(&format!("{} lists {admins:?}", machine.name), async || {
+            let status = machine.ok(json!({"type": "mesh_status"})).await;
+            let mut listed: Vec<&str> = status["policy"]["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|member| member["admin"] == true)
+                .map(|member| member["id"].as_str().unwrap())
+                .collect();
+            listed.sort_unstable();
+            assert!(status["policy_conflict"].is_null(), "{status}");
+            listed == admins
+        })
+        .await;
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+async fn recover(daemon: &Daemon, key: &str) -> Value {
+    daemon
+        .send(json!({"type": "mesh_recover", "recovery_key": key}))
+        .await
+}
+
+/// The recovery key makes a machine that joined with a code an admin, and
+/// every machine then lists both, through the hub, which can be the other
+/// admin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_the_recovery_key_on_a_joined_machine_should_make_every_machine_list_both_admins() {
+    let (a, b, c) = tokio::join!(
+        Daemon::start("alpha"),
+        Daemon::start("bravo"),
+        Daemon::start("charlie")
+    );
+    let made = a.ok(json!({"type": "mesh_create", "name": "home"})).await;
+    let key = made["recovery_key"].as_str().unwrap();
+    b.join(&a).await;
+    c.join(&a).await;
+    a.be_the_hub().await;
+    b.has(&a.version().await).await;
+    let (a_id, b_id) = (a.id().await, b.id().await);
+
+    let answer = recover(&b, key).await;
+    assert_eq!(answer["mesh"]["admin"], true, "{answer}");
+    all_list(&[&a, &b, &c], &[&a_id, &b_id]).await;
+    // Either admin's next change reaches every machine.
+    for (admin, name) in [(&b, "den"), (&a, "attic")] {
+        admin
+            .ok(json!({"type": "mesh_rename", "member": c.id().await, "name": name}))
+            .await;
+        let version = admin.version().await;
+        for machine in [&a, &b, &c] {
+            machine.has(&version).await;
+        }
+    }
+}
+
+/// The other admin, and hub, is off when the key is used: it takes the new
+/// admins when it is back, even over a change of its own nobody had seen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_the_other_admin_off_should_list_both_admins_once_it_is_back() {
+    let (mut a, mut b, c) = tokio::join!(
+        Daemon::start_on("alpha", free_port()),
+        Daemon::start_on("bravo", free_port()),
+        Daemon::start("charlie")
+    );
+    let made = a.ok(json!({"type": "mesh_create", "name": "home"})).await;
+    let key = made["recovery_key"].as_str().unwrap();
+    b.join(&a).await;
+    c.join(&a).await;
+    a.be_the_hub().await;
+    b.has(&a.version().await).await;
+    c.has(&a.version().await).await;
+    let (a_id, b_id) = (a.id().await, b.id().await);
+
+    b.stop().await;
+    a.ok(json!({"type": "mesh_rename", "member": b_id, "name": "den"}))
+        .await;
+    a.stop().await;
+    b.run().await;
+    let answer = recover(&b, key).await;
+    assert_eq!(answer["mesh"]["admin"], true, "{answer}");
+    a.run().await;
+    all_list(&[&a, &b, &c], &[&a_id, &b_id]).await;
+}
+
+/// A machine removed while it was off never heard it: no other machine
+/// would take its admin set, so the key is refused and says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_machine_removed_while_off_should_refuse_the_recovery_key_and_say_so() {
+    let (a, mut b) = tokio::join!(
+        Daemon::start_on("alpha", free_port()),
+        Daemon::start_on("bravo", free_port())
+    );
+    let made = a.ok(json!({"type": "mesh_create", "name": "home"})).await;
+    let key = made["recovery_key"].as_str().unwrap();
+    b.join(&a).await;
+    let a_id = a.id().await;
+    let b_id = b.id().await;
+    b.stop().await;
+    a.ok(json!({"type": "mesh_revoke", "member": b_id, "reason": "lost"}))
+        .await;
+    b.run().await;
+    let refused = recover(&b, key).await;
+    assert_eq!(refused["code"], "REVOKED", "{refused}");
+    assert_eq!(refused["detail"]["member_id"], a_id, "{refused}");
+    let status = b.ok(json!({"type": "mesh_status"})).await;
+    assert_eq!(status["mesh"]["admin"], false, "{status}");
+}
+
+/// A key that isn't one, and another mesh's, are told apart, at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_wrong_recovery_key_should_say_which_way_it_is_wrong() {
+    let (a, b, c) = tokio::join!(
+        Daemon::start("alpha"),
+        Daemon::start("bravo"),
+        Daemon::start("charlie")
+    );
+    a.ok(json!({"type": "mesh_create", "name": "home"})).await;
+    let other = c.ok(json!({"type": "mesh_create", "name": "other"})).await;
+    b.join(&a).await;
+    let refused = recover(&b, "ABCDE-FGHIJ").await;
+    assert_eq!(refused["code"], "RECOVERY_KEY_INVALID", "{refused}");
+    let refused = recover(&b, other["recovery_key"].as_str().unwrap()).await;
+    assert_eq!(refused["code"], "RECOVERY_KEY_OTHER_MESH", "{refused}");
 }

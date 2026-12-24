@@ -135,6 +135,10 @@ nonisolated enum MeshErrors {
         Row(code: "MESH_GRANT_NOT_FOUND", title: "This grant already changed",
             message: "The grant is no longer in the policy. Showing the current grants.", offline: false,
             retry: .none, action: nil, devicesOnly: true),
+        Row(code: "RECOVERY_KEY_INVALID", title: "That isn't a recovery key", message: "Check it for a typo.",
+            offline: false, retry: .none, action: nil),
+        Row(code: "RECOVERY_KEY_OTHER_MESH", title: "That is another mesh's recovery key",
+            message: "This mesh has its own, shown once when it was made.", offline: false, retry: .none, action: nil),
     ]
 
     /// The table's row for a code (matched exactly), or nil for a code it doesn't hold.

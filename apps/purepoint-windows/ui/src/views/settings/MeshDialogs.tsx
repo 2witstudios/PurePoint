@@ -4,7 +4,12 @@
 import { useState } from 'react';
 import { MESH_ADMIN_TEXTS, meshAdminText } from '../../model/meshGrants.ts';
 import { meshNameProblem } from '../../model/meshName.ts';
-import { type DeviceAccess, EVERY_MACHINE, customizeGroups } from '../../model/machinesPage.ts';
+import {
+  type DeviceAccess,
+  EVERY_MACHINE,
+  PAGE_WORDS,
+  customizeGroups,
+} from '../../model/machinesPage.ts';
 import { Dialog, DialogButtons } from './settingsParts.tsx';
 
 /** A machine a device may be let use. */
@@ -90,7 +95,10 @@ export function MeshRenameDialog({
   );
 }
 
-/** The mesh's recovery key, typed in once: to remove an admin, or to make this PC one. */
+/**
+ * The mesh's recovery key, typed in once: to remove an admin, or to make this PC one. It stays open
+ * until the daemon answers; a refusal shows under the field, for another key.
+ */
 export function RecoveryKeyDialog({
   title,
   message,
@@ -101,13 +109,16 @@ export function RecoveryKeyDialog({
   title: string;
   message: string;
   confirm: string;
-  onSubmit: (recoveryKey: string) => void;
+  /** Sends the key: the daemon's refusal as a line, or null once it is done and this can close. */
+  onSubmit: (recoveryKey: string) => Promise<string | null>;
   onCancel: () => void;
 }) {
   const [key, setKey] = useState('');
+  const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const trimmed = key.trim();
   return (
-    <Dialog title={title} testId="machines-recovery-field" onCancel={onCancel}>
+    <Dialog title={title} testId="machines-recovery-field" onCancel={sending ? null : onCancel}>
       <p className="sidebar-confirm-message">{message}</p>
       <input
         className="settings-text-field"
@@ -118,17 +129,29 @@ export function RecoveryKeyDialog({
         aria-label={MESH_ADMIN_TEXTS.recoveryField}
         placeholder={MESH_ADMIN_TEXTS.recoveryField}
         value={key}
+        disabled={sending}
         onChange={(event) => {
           setKey(event.target.value);
+          setRefusal(null);
         }}
       />
+      {refusal !== null && (
+        <p className="settings-error" role="alert">
+          {refusal}
+        </p>
+      )}
       <DialogButtons
-        confirm={confirm}
-        disabled={trimmed === ''}
+        confirm={sending ? PAGE_WORDS.recoveryWorking : confirm}
+        disabled={sending || trimmed === ''}
         onConfirm={() => {
-          onSubmit(trimmed);
+          setSending(true);
+          setRefusal(null);
+          void onSubmit(trimmed).then((refused) => {
+            setSending(false);
+            setRefusal(refused);
+          });
         }}
-        onCancel={onCancel}
+        onCancel={sending ? null : onCancel}
       />
     </Dialog>
   );

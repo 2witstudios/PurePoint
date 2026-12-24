@@ -104,7 +104,7 @@ fn given_the_paper_key_should_restore_the_root_and_recovery_key_and_refuse_a_typ
     let other = MeshRoot::generate().unwrap();
     assert!(matches!(
         MeshRoot::recover(&key, other.cert_der()),
-        Err(MeshError::Recovery(_))
+        Err(MeshError::RecoveryOtherMesh)
     ));
 }
 
