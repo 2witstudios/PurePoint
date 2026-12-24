@@ -18,6 +18,8 @@ struct FakeGh {
     /// On the next read, suspend this chat in this project: as if it was
     /// suspended while the read was on its way.
     suspend_on_read: Mutex<Option<(String, String)>>,
+    /// Never answer for anything run in this folder: a hanging `gh`.
+    hang_in: Mutex<Option<std::path::PathBuf>>,
 }
 
 fn answer(value: Value) -> io::Result<Output> {
@@ -51,6 +53,7 @@ impl FakeGh {
             finds: Mutex::new(0),
             reads: Mutex::new(0),
             suspend_on_read: Mutex::new(None),
+            hang_in: Mutex::new(None),
         }
     }
 
@@ -69,7 +72,11 @@ impl FakeGh {
 }
 
 impl Runner for FakeGh {
-    async fn run(&self, program: &str, _cwd: &Path, args: &[String]) -> io::Result<Output> {
+    async fn run(&self, program: &str, cwd: &Path, args: &[String]) -> io::Result<Output> {
+        let hangs = self.hang_in.lock().unwrap().as_deref() == Some(cwd);
+        if hangs {
+            std::future::pending::<()>().await;
+        }
         let has = |needle: &str| args.iter().any(|a| a.contains(needle));
         match program {
             "git" => Ok(Output {
@@ -147,38 +154,45 @@ struct Project {
     _tmp: TempDir,
 }
 
+/// A project under `dir` with one worktree on `feature` holding `chats`:
+/// its root and the worktree's path.
+async fn project_in(engine: &Engine, dir: &Path, chats: &[&str]) -> (String, std::path::PathBuf) {
+    let root = dir.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.to_string_lossy().into_owned();
+    engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    let worktree = dir.join("wt");
+    std::fs::create_dir_all(&worktree).unwrap();
+    pu_core::manifest::update_manifest(Path::new(&root), |mut manifest| {
+        let mut wt: pu_core::types::WorktreeEntry = serde_json::from_value(json!({
+            "id": "wt-1", "name": "w", "path": worktree.to_string_lossy(), "branch": "feature",
+            "status": "active", "createdAt": "2026-01-01T00:00:00Z", "agents": {},
+        }))
+        .unwrap();
+        for id in chats {
+            let agent: AgentEntry = serde_json::from_value(json!({
+                "id": id, "name": id, "agentType": "fake", "status": "running",
+                "startedAt": "2026-01-01T00:00:00Z", "mode": "chat",
+            }))
+            .unwrap();
+            wt.agents.insert((*id).into(), agent);
+        }
+        manifest.worktrees.insert("wt-1".into(), wt);
+        manifest
+    })
+    .unwrap();
+    (root, worktree)
+}
+
 impl Project {
     async fn new() -> Self {
         let tmp = TempDir::new().unwrap();
-        let root = tmp.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        let root = root.to_string_lossy().into_owned();
         let engine = Engine::new();
-        engine
-            .handle_request(Request::Init {
-                project_root: root.clone(),
-            })
-            .await;
-        let worktree = tmp.path().join("wt");
-        std::fs::create_dir_all(&worktree).unwrap();
-        pu_core::manifest::update_manifest(Path::new(&root), |mut manifest| {
-            let mut wt: pu_core::types::WorktreeEntry = serde_json::from_value(json!({
-                "id": "wt-1", "name": "w", "path": worktree.to_string_lossy(), "branch": "feature",
-                "status": "active", "createdAt": "2026-01-01T00:00:00Z", "agents": {},
-            }))
-            .unwrap();
-            for id in ["a", "b"] {
-                let agent: AgentEntry = serde_json::from_value(json!({
-                    "id": id, "name": id, "agentType": "fake", "status": "running",
-                    "startedAt": "2026-01-01T00:00:00Z", "mode": "chat",
-                }))
-                .unwrap();
-                wt.agents.insert(id.into(), agent);
-            }
-            manifest.worktrees.insert("wt-1".into(), wt);
-            manifest
-        })
-        .unwrap();
+        let (root, _) = project_in(&engine, tmp.path(), &["a", "b"]).await;
         Self {
             engine,
             root,
@@ -661,4 +675,37 @@ async fn given_one_readings_events_should_save_them_together_or_none_for_a_suspe
         .unwrap();
     assert!(!kept);
     assert_eq!(p.trigger("a", "review").await.waiting.len(), 2);
+}
+
+#[tokio::test]
+async fn given_one_project_whose_gh_hangs_should_still_watch_the_others() {
+    let tmp = TempDir::new().unwrap();
+    let engine = Arc::new(Engine::new());
+    let (_, stuck) = project_in(&engine, &tmp.path().join("stuck"), &["a"]).await;
+    let (root, _) = project_in(&engine, &tmp.path().join("fine"), &["c"]).await;
+    let gh = FakeGh::new(pull("OPEN", "SUCCESS"));
+    *gh.hang_in.lock().unwrap() = Some(stuck);
+    let turns = FakeTurns::default();
+    turns.end("a", "turn-1");
+    turns.end("c", "turn-1");
+    let watch = tokio::spawn(run_pr_watch(
+        Arc::downgrade(&engine),
+        Arc::new(gh),
+        Arc::new(turns),
+        Duration::from_millis(20),
+    ));
+    let linked = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let manifest = engine.read_manifest_async(&root).await.unwrap();
+            if let Some(AgentLocation::Worktree { agent, .. }) = manifest.find_agent("c")
+                && agent.pull_request.is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    watch.abort();
+    assert!(linked.is_ok(), "the other project's chat was linked");
 }

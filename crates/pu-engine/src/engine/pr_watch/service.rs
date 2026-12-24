@@ -2,10 +2,11 @@
 //! turn ends in a worktree whose branch has none linked, keeps the link on
 //! the chat, and runs the scheduler against the engine.
 
+use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use pu_core::types::{
@@ -34,12 +35,13 @@ pub(crate) trait Turns: Send + Sync {
     fn ended(&self, agent_id: &str) -> impl Future<Output = Option<String>> + Send;
 }
 
-struct LiveTurns<'a>(&'a Engine);
+struct LiveTurns(Weak<Engine>);
 
-impl Turns for LiveTurns<'_> {
+impl Turns for LiveTurns {
     async fn ended(&self, agent_id: &str) -> Option<String> {
         let turn = self
             .0
+            .upgrade()?
             .live_chat(agent_id)?
             .trigger_view()
             .await
@@ -258,35 +260,13 @@ impl Engine {
     /// Watch the pull requests of every registered project's chats, until
     /// the engine goes.
     pub fn start_pr_watch(self: &Arc<Self>) {
-        let engine = Arc::downgrade(self);
+        let engine = Arc::clone(self);
         tokio::spawn(async move {
-            let mut schedulers: BTreeMap<String, Scheduler> = BTreeMap::new();
-            let mut ticks = tokio::time::interval(TICK);
-            let mut programs = None;
-            loop {
-                ticks.tick().await;
-                let Some(engine) = engine.upgrade() else {
-                    break;
-                };
-                if programs.is_none() {
-                    programs = Some(engine.watch_programs().await);
-                }
-                let programs = programs.as_ref().expect("set above");
-                let roots = engine.registered_projects();
-                schedulers.retain(|root, _| roots.contains(root));
-                for root in roots {
-                    let scheduler = schedulers.entry(root.clone()).or_default();
-                    engine
-                        .watch_project(
-                            &root,
-                            scheduler,
-                            programs,
-                            &LiveTurns(&engine),
-                            Instant::now(),
-                        )
-                        .await;
-                }
-            }
+            let programs = Arc::new(engine.watch_programs().await);
+            let weak = Arc::downgrade(&engine);
+            drop(engine);
+            let turns = Arc::new(LiveTurns(weak.clone()));
+            run_pr_watch(weak, programs, turns, TICK).await;
         });
     }
 
@@ -549,6 +529,71 @@ async fn to_look(manifest: &Manifest, file: &WatchFile, turns: &impl Turns) -> V
         }
     }
     looks
+}
+
+/// Each registered project is watched by a task of its own, so one whose
+/// `gh` is slow or hangs holds up no other (C3.5). A project no longer
+/// registered loses its task; one whose task ended gets a new one.
+pub(super) async fn run_pr_watch<R, T>(
+    engine: Weak<Engine>,
+    runner: Arc<R>,
+    turns: Arc<T>,
+    tick: Duration,
+) where
+    R: Runner + 'static,
+    T: Turns + 'static,
+{
+    let mut projects: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let Some(roots) = engine.upgrade().map(|engine| engine.registered_projects()) else {
+            break;
+        };
+        projects.retain(|root, task| {
+            let keep = roots.contains(root) && !task.is_finished();
+            if !keep {
+                task.abort();
+            }
+            keep
+        });
+        for root in roots {
+            projects.entry(root.clone()).or_insert_with(|| {
+                tokio::spawn(watch_one_project(
+                    engine.clone(),
+                    root,
+                    Arc::clone(&runner),
+                    Arc::clone(&turns),
+                    tick,
+                ))
+            });
+        }
+    }
+    for task in projects.into_values() {
+        task.abort();
+    }
+}
+
+async fn watch_one_project<R: Runner, T: Turns>(
+    engine: Weak<Engine>,
+    root: String,
+    runner: Arc<R>,
+    turns: Arc<T>,
+    tick: Duration,
+) {
+    let mut scheduler = Scheduler::default();
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let Some(engine) = engine.upgrade() else {
+            break;
+        };
+        engine
+            .watch_project(&root, &mut scheduler, &*runner, &*turns, Instant::now())
+            .await;
+    }
 }
 
 /// The `PATH` the watch runs `gh` on: the login shell's. A debug build takes
