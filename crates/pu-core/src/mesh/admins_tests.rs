@@ -289,7 +289,21 @@ const REFUSED: &[(&str, Change, usize)] = &[
         "a founding admin added",
         |m| {
             m.add(0, 1);
-            m.forge(1, 0, None);
+            m.forge(0, 0, None);
+        },
+        0,
+    ),
+    (
+        "an addition signed by one admin and naming a member as its maker",
+        |m| {
+            m.add(0, 1);
+            let via = m.founders.hash_of(&m.policy.admins_added[0]).unwrap();
+            m.forge(1, 3, Some(via));
+            let mut forged = m.policy.admins_added.remove(1);
+            forged.by = m.id(2);
+            let body = m.founders.addition_body(&forged);
+            forged.sig = sign(m.keys[1].as_ref(), &body).unwrap();
+            m.policy.admins_added.push(forged);
         },
         0,
     ),
@@ -351,6 +365,17 @@ const REFUSED: &[(&str, Change, usize)] = &[
             m.add(0, 1);
             let added = m.policy.admins_added.remove(0);
             m.stop(added, 3);
+            m.flag(&[0]);
+        },
+        0,
+    ),
+    (
+        "an admin stopped by a member in a founding admin's name",
+        |m| {
+            m.add(0, 1);
+            let added = m.policy.admins_added.remove(0);
+            m.stop(added, 3);
+            m.policy.admins_withdrawn[0].by = m.id(0);
             m.flag(&[0]);
         },
         0,

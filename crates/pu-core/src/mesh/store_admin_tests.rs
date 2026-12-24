@@ -598,6 +598,25 @@ fn given_an_added_admin_far_ahead_the_founding_ones_signature_should_still_reach
     all[3].store.apply(&stopped).unwrap();
 }
 
+/// What an added admin says counts only where it is an admin: a machine that
+/// knows it was stopped takes no removal from it, new to it or not.
+#[test]
+fn given_a_stopped_added_admin_its_later_removals_should_count_nowhere_it_is_stopped() {
+    let (all, _) = fleet(5);
+    add(&all[0], &all[1], &all);
+    add(&all[0], &all[2], &all);
+    let stopped = all[1].store.stop_admin(&all[2].id(), now()).unwrap();
+    all[4].store.apply(&stopped).unwrap();
+    all[2]
+        .store
+        .revoke(&all[3].id(), "lost", None, now())
+        .unwrap();
+
+    all[4].hear(&all[2].envelope());
+
+    assert!(all[4].sees().contains(&(all[3].id(), false)));
+}
+
 /// An older policy never comes back because of who signed the one held.
 #[test]
 fn given_an_older_policy_from_a_founding_admin_should_not_roll_back_a_later_admin() {
