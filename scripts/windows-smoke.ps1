@@ -69,7 +69,7 @@ $SkippedRows = [ordered]@{
     'pu approve'          = 'chat agents need an agent CLI that is installed and signed in'
     'pu deny'             = 'chat agents need an agent CLI that is installed and signed in'
     'pu answer'           = 'chat agents need an agent CLI that is installed and signed in'
-    'pu trigger'          = 'a chat''s own triggers need a chat agent; presets are covered below'
+    'pu trigger add'      = 'chat agents need an agent CLI that is installed and signed in'
 }
 # CSV rows that name planning-era commands this CLI does not have. The script
 # verifies each is still absent (clap rejects it), so a new command fails the
@@ -661,6 +661,12 @@ function Invoke-Scenario {
         $a = Get-AgentReport $s.swarmAgent
         Assert ($a.agent_type -eq 'terminal' -and [bool]$a.worktree_id -and $a.worktree_id -ne $s.wtId) "swarm agent is $($a.agent_type) in $($a.worktree_id)"
         [void](Wait-ReadMarker $s.swarmAgent 'smoke-agentdef-ok')
+    }
+
+    # Triggers belong to chats, and no chat agent runs here, so a terminal must be refused.
+    Step 'pu trigger list (terminal agent)' {
+        $r = Invoke-PuJson @('trigger', 'list', $s.term) -AllowFail
+        Assert ($r.type -eq 'error' -and $r.code -eq 'NOT_A_CHAT') "answer is $($r | ConvertTo-Json -Compress)"
     }
 
     Step 'pu trigger preset create' {
