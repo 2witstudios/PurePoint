@@ -455,3 +455,10 @@ async fn given_more_checks_than_one_page_should_mark_the_list_incomplete() {
     let reading = read(&reader(ok(value)), &cwd(), &pr(), &[]).await.unwrap();
     assert!(!reading.checks_complete);
 }
+
+#[tokio::test]
+async fn given_a_deleted_folder_should_fail_the_read_without_calling_gh_missing() {
+    let gone = tempfile::TempDir::new().unwrap().path().join("gone");
+    let error = Programs.run("git", &gone, &[]).await.unwrap_err();
+    assert!(matches!(spawn_error(error), GhError::Failed(detail) if detail.ends_with("is gone")));
+}

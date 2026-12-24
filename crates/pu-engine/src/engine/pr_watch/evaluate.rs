@@ -158,12 +158,7 @@ pub(crate) fn evaluate(
         let settled = same_head && prev.passing.as_ref() == Some(&names);
         if settled && !next.passed {
             next.passed = true;
-            out.push(Occurrence {
-                event: PrEvent::ChecksPassed,
-                key: format!("checks_passed:{}", reading.head_sha),
-                facts: format!("Checks passed on {pr} at {sha}."),
-                comment: false,
-            });
+            out.push(checks_passed(reading));
         }
         next.passing = Some(names);
     }
@@ -178,6 +173,30 @@ pub(crate) fn evaluate(
     }
 
     (out, next)
+}
+
+/// The current state for a chat that wasn't following: what `evaluate` gives
+/// with no history, plus checks passed when `watch` (the state after this
+/// reading) has already settled it on this commit.
+pub(crate) fn current(watch: &WatchState, reading: &PrReading) -> Vec<Occurrence> {
+    let mut out = evaluate(None, reading).0;
+    if watch.passed && reading.state == PrState::Open && watch.head_sha == reading.head_sha {
+        out.push(checks_passed(reading));
+    }
+    out
+}
+
+fn checks_passed(reading: &PrReading) -> Occurrence {
+    Occurrence {
+        event: PrEvent::ChecksPassed,
+        key: format!("checks_passed:{}", reading.head_sha),
+        facts: format!(
+            "Checks passed on {} at {}.",
+            pr_line(reading),
+            short_sha(&reading.head_sha)
+        ),
+        comment: false,
+    }
 }
 
 /// The newest time among the previous watermark and every review, comment

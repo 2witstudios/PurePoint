@@ -12,6 +12,7 @@ struct Fake {
     followers: Mutex<Vec<Follower>>,
     answers: Mutex<HashMap<u64, Result<PrReading, GhError>>>,
     reads: Mutex<Vec<u64>>,
+    roots: Mutex<Vec<PathBuf>>,
     published: Mutex<Vec<(String, Vec<String>)>>,
     paused: Mutex<Vec<(String, Pause)>>,
     stored: Mutex<HashMap<PrRef, StoredWatch>>,
@@ -22,8 +23,9 @@ impl Host for Fake {
         self.followers.lock().unwrap().clone()
     }
 
-    async fn read(&self, _cwd: &Path, pr: &PrRef) -> Result<PrReading, GhError> {
+    async fn read(&self, root: &Path, pr: &PrRef) -> Result<PrReading, GhError> {
         self.reads.lock().unwrap().push(pr.number);
+        self.roots.lock().unwrap().push(root.to_path_buf());
         self.answers.lock().unwrap()[&pr.number].clone()
     }
 
@@ -55,8 +57,8 @@ impl Fake {
         followers.push(Follower {
             agent_id: agent.into(),
             pr: pr(number),
-            cwd: PathBuf::from("."),
-            suspended,
+            root: PathBuf::from("/project"),
+            active: !suspended,
         });
     }
 
@@ -296,4 +298,96 @@ async fn given_ten_comment_wakes_in_a_row_should_pause_that_chat_after_the_tenth
     }
     assert_eq!(host.published().len(), COMMENT_WAKES_LIMIT as usize);
     assert_eq!(host.paused(), [("a".into(), Pause::CommentLimit)]);
+}
+
+fn passing(number: u64) -> PrReading {
+    let mut r = reading(number);
+    r.checks = vec![Check {
+        name: "build".into(),
+        outcome: CheckOutcome::Passed,
+        required: false,
+        url: None,
+    }];
+    r
+}
+
+#[tokio::test]
+async fn given_a_read_should_run_in_the_project_root() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Ok(reading(1)));
+    Scheduler::default().tick(&host, Instant::now()).await;
+    assert_eq!(*host.roots.lock().unwrap(), [PathBuf::from("/project")]);
+}
+
+#[tokio::test]
+async fn given_a_sole_follower_resumed_should_get_the_current_state_not_what_it_missed() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Ok(reading(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    host.follow("a", 1, true);
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    // While nobody reads: a comment and a failure arrive.
+    host.answer(1, Ok(with_comment(failing(1), "c1", 1)));
+    host.follow("a", 1, false);
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert_eq!(host.reads(), [1, 1]);
+    assert_eq!(host.published(), [wake("a", &["checks_failed:lint:abc"])]);
+}
+
+#[tokio::test]
+async fn given_a_newcomer_to_a_green_pull_request_should_hear_checks_passed() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Ok(passing(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(host.published(), [wake("a", &["checks_passed:abc"])]);
+    host.follow("b", 1, false);
+    scheduler.tick(&host, start + READ_INTERVAL * 2).await;
+    assert_eq!(host.published(), [wake("b", &["checks_passed:abc"])]);
+}
+
+#[tokio::test]
+async fn given_a_newcomer_before_checks_settle_should_hear_on_the_second_reading() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    host.answer(1, Ok(passing(1)));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    host.follow("b", 1, false);
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(
+        host.published(),
+        [
+            wake("a", &["checks_passed:abc"]),
+            wake("b", &["checks_passed:abc"])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn given_a_reopened_pull_request_linked_again_should_watch_it_afresh() {
+    let host = Fake::default();
+    host.follow("a", 1, false);
+    let mut merged = reading(1);
+    merged.state = PrState::Closed;
+    host.answer(1, Ok(merged));
+    let mut scheduler = Scheduler::default();
+    let start = Instant::now();
+    scheduler.tick(&host, start).await;
+    assert_eq!(host.published(), [wake("a", &["closed:1"])]);
+    host.answer(1, Ok(failing(1)));
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(host.reads(), [1]);
+    scheduler.link(&host, &pr(1));
+    scheduler.tick(&host, start + READ_INTERVAL).await;
+    assert_eq!(host.reads(), [1]);
+    assert_eq!(host.published(), [wake("a", &["checks_failed:lint:abc"])]);
 }

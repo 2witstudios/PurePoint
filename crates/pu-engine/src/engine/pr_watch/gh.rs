@@ -57,6 +57,11 @@ pub(crate) struct Programs;
 
 impl Runner for Programs {
     async fn run(&self, program: &str, cwd: &Path, args: &[String]) -> io::Result<Output> {
+        // Spawning in a missing folder fails with NotFound too: say which
+        // went missing, so a deleted folder never reads as gh missing.
+        if !cwd.is_dir() {
+            return Err(io::Error::other(format!("{} is gone", cwd.display())));
+        }
         let mut command = tokio::process::Command::from(pu_core::process::command(program));
         command
             .args(args)
