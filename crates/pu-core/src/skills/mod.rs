@@ -306,11 +306,18 @@ pub fn list(home: &SkillHome, project_root: Option<&Path>) -> Vec<SkillInfo> {
 }
 
 /// Where the skill `name` lives: the person's folder, or the project's.
-fn skill_dir(home: &SkillHome, name: &str, project_root: Option<&Path>) -> PathBuf {
+pub fn skill_dir(home: &SkillHome, name: &str, project_root: Option<&Path>) -> PathBuf {
     match project_root {
         Some(root) => project_dirs(root).0.join(name),
         None => home.agents.join(name),
     }
+}
+
+/// Whether `name` can be the name of a skill's folder: one plain file name
+/// (on Windows without a drive, a stream or a device), not a hidden one.
+fn is_entry_name(name: &str) -> bool {
+    let special = cfg!(windows) && crate::validation::has_windows_meaning(name);
+    !special && !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
 }
 
 /// The skill `name`, with its `SKILL.md` and the other files in its folder.
@@ -320,7 +327,7 @@ pub fn read(
     project_root: Option<&Path>,
 ) -> io::Result<(SkillInfo, String, Vec<String>)> {
     let dir = skill_dir(home, name, project_root);
-    if name.starts_with('.') || name.contains(['/', '\\']) || !is_skill_dir(&dir) {
+    if !is_entry_name(name) || !is_skill_dir(&dir) {
         return Err(not_found(name));
     }
     let scope = match (project_root, builtin::is_managed(&dir)) {
@@ -436,7 +443,7 @@ pub fn duplicate(
     validate_name(new_name)
         .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
     let source = skill_dir(home, name, from_project);
-    if name.starts_with('.') || name.contains(['/', '\\']) || !is_skill_dir(&source) {
+    if !is_entry_name(name) || !is_skill_dir(&source) {
         return Err(not_found(name));
     }
     if is_taken(home, new_name, project_root) {
@@ -450,9 +457,18 @@ pub fn duplicate(
     }
     let skill_md = dir.join("SKILL.md");
     let content = std::fs::read_to_string(&skill_md)?;
-    std::fs::write(&skill_md, with_name(&content, new_name))?;
+    write_skill_md(&skill_md, &with_name(&content, new_name))?;
     relink(home, project_root)?;
     Ok(info(&dir, new_name, scope_of(project_root), project_root))
+}
+
+/// Write a copied skill's `SKILL.md`. One that is a link was copied as a
+/// link: it is replaced, so the file it points at is never written.
+fn write_skill_md(path: &Path, content: &str) -> io::Result<()> {
+    if tree::is_link(path) {
+        tree::remove_link(path)?;
+    }
+    std::fs::write(path, content)
 }
 
 /// What [`import`] brought in.
@@ -540,7 +556,7 @@ fn copy_skill(from: &Path, dir: &Path, name: &str) -> io::Result<()> {
     let skill_md = dir.join("SKILL.md");
     let content = std::fs::read_to_string(&skill_md)?;
     if frontmatter(&content).name.as_deref() != Some(name) {
-        std::fs::write(&skill_md, with_name(&content, name))?;
+        write_skill_md(&skill_md, &with_name(&content, name))?;
     }
     Ok(())
 }
@@ -550,7 +566,7 @@ fn copy_skill(from: &Path, dir: &Path, name: &str) -> io::Result<()> {
 /// deleted.
 pub fn delete(home: &SkillHome, name: &str, project_root: Option<&Path>) -> io::Result<()> {
     let dir = skill_dir(home, name, project_root);
-    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) {
+    if !is_entry_name(name) {
         return Err(not_found(name));
     }
     if dir.symlink_metadata().is_err() {
@@ -667,6 +683,15 @@ pub fn conflicts(home: &SkillHome, project_root: Option<&Path>) -> Vec<SkillConf
     out
 }
 
+/// The project whose skills conflict `id` is about; `None` for the person's
+/// (a built-in's name among them) and for a conflict that does not exist.
+pub fn conflict_project(home: &SkillHome, id: &str) -> Option<String> {
+    if !is_entry_name(id) || builtin::builtin(id).is_some() {
+        return None;
+    }
+    migrate::read_record(&home.conflicts().join(id).join(migrate::CONFLICT_RECORD))?.project_root
+}
+
 fn copy(source: &str, dir: &Path, found_at: Option<&str>) -> SkillCopy {
     SkillCopy {
         source: source.to_owned(),
@@ -685,11 +710,7 @@ fn copy(source: &str, dir: &Path, found_at: Option<&str>) -> SkillCopy {
 /// in a built-in conflict, [`SKILL_BUILTIN`] puts PurePoint's in place. The
 /// copies not chosen are deleted (a link loses only the link).
 pub fn resolve_conflict(home: &SkillHome, id: &str, keep: &str) -> io::Result<()> {
-    if id.is_empty()
-        || id.starts_with('.')
-        || id.contains(['/', '\\'])
-        || (cfg!(windows) && crate::validation::has_windows_meaning(id))
-    {
+    if !is_entry_name(id) {
         return Err(no_conflict(id));
     }
     if let Some(builtin) = builtin::builtin(id)

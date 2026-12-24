@@ -6,10 +6,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{Request, Response, SkillConflict, SkillInfo};
 use pu_core::skills::{self, SkillHome};
 
 use super::Engine;
+use super::fs_ops::SkillReach;
+use crate::principal::{Need, Principal, ResolvedProject};
 
 /// The Claude plugin earlier versions installed: a local marketplace the apps
 /// registered with Claude Code, and the CLI's direct copy before that.
@@ -162,7 +164,147 @@ impl Engine {
             })
     }
 
-    pub(super) async fn handle_skills_request(&self, request: Request) -> Response {
+    /// The project root a skills request names, or the registered project of
+    /// the conflict it settles. `None` is the person's own skills.
+    pub(super) async fn skills_project(&self, request: &Request) -> Option<String> {
+        match request {
+            Request::SkillsList { project_root }
+            | Request::SkillRead { project_root, .. }
+            | Request::SkillCreate { project_root, .. }
+            | Request::SkillDuplicate { project_root, .. }
+            | Request::SkillDelete { project_root, .. } => {
+                project_root.clone().filter(|root| !root.is_empty())
+            }
+            Request::SkillResolveConflict { id, .. } => {
+                let (home, id) = (self.skill_home()?, id.clone());
+                let root =
+                    tokio::task::spawn_blocking(move || skills::conflict_project(&home, &id))
+                        .await
+                        .ok()??;
+                // A project no longer open here is nobody's to grant.
+                self.skill_project(Some(root))
+                    .ok()?
+                    .map(|root| root.display().to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a file or git request is about the person's skills folder.
+    pub(super) async fn in_persons_skills(&self, request: &Request) -> bool {
+        let (Some(home), Some(path)) = (self.skill_home(), super::mesh::addressed_path(request))
+        else {
+            return false;
+        };
+        let path = path.to_string();
+        let removes = matches!(request, Request::FsDelete { .. });
+        tokio::task::spawn_blocking(move || {
+            super::fs_ops::in_persons_skills(&path, &home.agents, removes)
+        })
+        .await
+        // Unanswered is the stricter answer: it takes `machine_home`.
+        .unwrap_or(true)
+    }
+
+    /// What a mesh member needs for a request about agent skills (`project`:
+    /// the request's own, resolved); `None` for any other request. Reading
+    /// comes with `spawn` in the same place. Changing a project's skills is
+    /// changing its files; changing the person's is as strong as a shell,
+    /// since every agent here follows them.
+    pub(super) async fn skill_needs(
+        &self,
+        request: &Request,
+        project: &ResolvedProject,
+    ) -> Option<Vec<Need>> {
+        let machine_home = || {
+            Need::grant(
+                pu_core::mesh::policy::OP_MACHINE_HOME,
+                ResolvedProject::None,
+            )
+        };
+        let read_persons = || Need::read("skill_read", ResolvedProject::None);
+        let mut needs = Vec::new();
+        let removes = match request {
+            Request::SkillsList { .. } => {
+                return Some(vec![Need::read("skills_list", project.clone())]);
+            }
+            Request::SkillRead { .. } => {
+                return Some(vec![Need::read("skill_read", project.clone())]);
+            }
+            Request::SkillCreate { .. } => false,
+            Request::SkillDuplicate {
+                from_project_root, ..
+            } => {
+                let source = match from_project_root.as_deref().filter(|root| !root.is_empty()) {
+                    Some(root) => self.project_at(root).await,
+                    None => ResolvedProject::None,
+                };
+                needs.push(Need::read("skill_read", source));
+                false
+            }
+            // Settling a conflict deletes the copies not kept.
+            Request::SkillDelete { .. } | Request::SkillResolveConflict { .. } => true,
+            _ if !self.in_persons_skills(request).await => return None,
+            Request::FsWrite { .. } | Request::FsDelete { .. } => {
+                return Some(vec![machine_home()]);
+            }
+            Request::GitExec { .. } => {
+                return Some(vec![
+                    Need::grant("git_exec", ResolvedProject::None),
+                    read_persons(),
+                ]);
+            }
+            _ => return Some(vec![read_persons()]),
+        };
+        if self.skills_project(request).await.is_none() {
+            needs.push(machine_home());
+        } else {
+            needs.push(Need::grant("fs_write", project.clone()));
+            if removes {
+                needs.push(Need::grant("fs_delete", project.clone()));
+            }
+        }
+        Some(needs)
+    }
+
+    /// What a mesh member's request reaches; `None` for a local client.
+    async fn skill_member(
+        &self,
+        principal: &Principal,
+        home: &SkillHome,
+    ) -> Result<Option<Member>, Response> {
+        let Principal::Peer(peer) = principal else {
+            return Ok(None);
+        };
+        // Asked about the person's skills, not the project of this request.
+        let mut peer = peer.clone();
+        peer.project = None;
+        let all = Request::SkillsList { project_root: None };
+        let reads_persons = self
+            .authorize_request(&Principal::Peer(peer), &all)
+            .await
+            .is_ok();
+        let (skills, projects, user) = (
+            home.agents.clone(),
+            self.registered_projects(),
+            self.home.clone(),
+        );
+        let reach = tokio::task::spawn_blocking(move || {
+            SkillReach::new(&skills, &projects, user.as_deref())
+        })
+        .await
+        .map_err(|error| Response::error("INTERNAL_ERROR", format!("task join error: {error}")))?;
+        Ok(Some(Member {
+            reads_persons,
+            reach,
+        }))
+    }
+
+    pub(super) async fn handle_skills_request(
+        &self,
+        principal: &Principal,
+        request: Request,
+    ) -> Response {
         let Some(home) = self.skill_home() else {
             return Response::error(
                 "UNSUPPORTED",
@@ -196,10 +338,33 @@ impl Engine {
             },
             _ => None,
         };
+        let member = match self.skill_member(principal, &home).await {
+            Ok(member) => member,
+            Err(error) => return error,
+        };
+        // A conflict's project, for a member: where settling it writes.
+        let settles = match &member {
+            Some(_) => self.skills_project(&request).await.map(PathBuf::from),
+            None => None,
+        };
         let lock = self.skills_lock.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             let project = project.as_deref();
+            if let Some(member) = &member
+                && !member.reaches(
+                    &home,
+                    &request,
+                    from_project.as_deref(),
+                    project.or(settles.as_deref()),
+                )
+            {
+                return Response::error(
+                    "path_not_allowed",
+                    "this skill, or the folder it goes in, is or holds a link that leads \
+                     elsewhere; use it on the machine itself",
+                );
+            }
             let detail = |skill: pu_core::protocol::SkillInfo| {
                 let scope_root = skill.project_root.as_deref().map(Path::new);
                 match skills::read(&home, &skill.name, scope_root) {
@@ -212,6 +377,14 @@ impl Engine {
                 }
             };
             match request {
+                Request::SkillsList { .. } if member.is_some() => {
+                    let mut skills = skills::list(&home, project);
+                    let mut conflicts = skills::conflicts(&home, project);
+                    if let Some(member) = &member {
+                        member.narrow(&home, &mut skills, &mut conflicts);
+                    }
+                    Response::SkillList { skills, conflicts }
+                }
                 Request::SkillsList { .. } => {
                     // Skills added by hand (a `skills add`, a copied folder)
                     // get their Claude links here too.
@@ -286,6 +459,81 @@ impl Engine {
     }
 }
 
+/// A mesh member at the skills: what it may see, and the folders its requests
+/// stay inside. Authorization judged the place it asked for; this holds the
+/// files to it, links included.
+struct Member {
+    /// It may read the person's own skills and the built-ins.
+    reads_persons: bool,
+    reach: SkillReach,
+}
+
+impl Member {
+    /// Whether everything `request` reads and writes is in the place it names:
+    /// `source` for a skill copied, `place` otherwise (`None`: the person's).
+    fn reaches(
+        &self,
+        home: &SkillHome,
+        request: &Request,
+        source: Option<&Path>,
+        place: Option<&Path>,
+    ) -> bool {
+        let reads = |name: &str, root| {
+            let skill = skills::skill_dir(home, name, root).join("SKILL.md");
+            self.reach.holds(&skill, root)
+        };
+        // A change also rewrites a project's links for Claude.
+        let writes = || match place {
+            None => self.reach.holds(&home.agents, None),
+            Some(root) => {
+                let (shared, claude) = skills::project_dirs(root);
+                self.reach.holds(&shared, place) && self.reach.holds(&claude, place)
+            }
+        };
+        match request {
+            Request::SkillsList { .. } => place.is_some() || self.reach.holds(&home.agents, None),
+            Request::SkillRead { name, .. } => reads(name, place),
+            Request::SkillDuplicate { name, .. } => {
+                reads(name, source)
+                    && self
+                        .reach
+                        .holds_links(&skills::skill_dir(home, name, source), source)
+                    && writes()
+            }
+            _ => writes(),
+        }
+    }
+
+    /// Leave out what this member could not open: the person's skills without
+    /// the right to read them, and a skill that is a link to elsewhere.
+    fn narrow(
+        &self,
+        home: &SkillHome,
+        skills: &mut Vec<SkillInfo>,
+        conflicts: &mut Vec<SkillConflict>,
+    ) {
+        let may_read = |root: Option<&Path>| root.is_some() || self.reads_persons;
+        skills.retain(|skill| {
+            let root = skill.project_root.as_deref().map(Path::new);
+            may_read(root) && self.reach.holds(Path::new(&skill.path), root)
+        });
+        conflicts.retain(|conflict| may_read(conflict.project_root.as_deref().map(Path::new)));
+        let parked = pu_core::canon::canonicalize(home.conflicts()).ok();
+        for conflict in conflicts {
+            let root = conflict.project_root.as_deref().map(Path::new);
+            for copy in std::iter::once(&mut conflict.current).chain(&mut conflict.parked) {
+                let file = Path::new(&copy.path).join("SKILL.md");
+                let ours = parked.as_ref().is_some_and(|parked| {
+                    pu_core::canon::canonicalize(&file).is_ok_and(|file| file.starts_with(parked))
+                });
+                if !ours && !self.reach.holds(&file, root) {
+                    copy.description.clear();
+                }
+            }
+        }
+    }
+}
+
 fn io_error(error: &std::io::Error) -> Response {
     let code = match error.kind() {
         std::io::ErrorKind::NotFound => "NOT_FOUND",
@@ -298,27 +546,43 @@ fn io_error(error: &std::io::Error) -> Response {
 }
 
 #[cfg(test)]
+#[path = "skills_mesh_tests.rs"]
+mod mesh_tests;
+
+#[cfg(test)]
 mod tests {
     use base64::Engine as _;
     use pu_core::canon::CanonicalPath;
-    use pu_core::protocol::{SkillInfo, SkillScope};
+    use pu_core::protocol::SkillScope;
 
     use super::*;
 
+    /// A repository at `root` whose remote gives it a project ID.
+    pub(super) fn git_project(root: &Path) {
+        std::fs::create_dir_all(root).unwrap();
+        let name = root.file_name().unwrap().to_string_lossy();
+        let remote = format!("https://example.invalid/{name}.git");
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", remote.as_str()],
+        ] {
+            let status = pu_core::git_env::git()
+                .args(args)
+                .current_dir(root)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    }
+
     /// An engine keeping the skills of a home in a temporary folder, with one
     /// open project.
-    async fn setup() -> (Engine, tempfile::TempDir, SkillHome, PathBuf) {
+    pub(super) async fn setup() -> (Engine, tempfile::TempDir, SkillHome, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonical().unwrap();
         let home = SkillHome::under(&base.join("home"), None);
         let project = base.join("project");
-        std::fs::create_dir_all(&project).unwrap();
-        let status = pu_core::git_env::git()
-            .args(["init", "-q"])
-            .current_dir(&project)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        git_project(&project);
         let engine = Engine::new();
         engine
             .login_env

@@ -311,14 +311,23 @@ const GROUPED: &[&str] = &[
     "PushUnregister",
 ];
 
+/// The variants no grant names: changing a project's skills is `fs_write`
+/// there, and the person's `machine_home` ([`Need`]).
+const SKILL_CHANGES: &[&str] = &[
+    "SkillCreate",
+    "SkillDuplicate",
+    "SkillDelete",
+    "SkillResolveConflict",
+];
+
 /// Whether a grant naming `op` can allow anything: an operation's name, or
 /// one of C42's group names (a grant hint is offered only for these).
 pub fn is_grantable(op: &str) -> bool {
     use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_PROJECTS, OP_PUSH_REGISTER};
     [OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER].contains(&op)
-        || PEER_OPERATIONS
-            .iter()
-            .any(|name| !GROUPED.contains(name) && snake(name) == op)
+        || PEER_OPERATIONS.iter().any(|name| {
+            !GROUPED.contains(name) && !SKILL_CHANGES.contains(name) && snake(name) == op
+        })
 }
 
 /// `FsWrite` → `fs_write`.
@@ -410,14 +419,8 @@ request_classes! {
         SaveTriggerPreset,
         DeleteTriggerPreset,
         CommitCheckSet,
-        // Agent skills: the person's own folders on this computer.
-        SkillsList,
-        SkillRead,
-        SkillCreate,
-        SkillDuplicate,
-        SkillDelete,
+        // Copies skills from a path on this computer.
         SkillImport,
-        SkillResolveConflict,
         // Push devices: listing them and test pushes stay local; a client
         // registering its own token is the `push_register` grant (C42).
         PushDevices,
@@ -506,6 +509,14 @@ request_classes! {
         ListTriggerPresets,
         GetTriggerPreset,
         CommitChecksGet,
+        // Agent skills: listing and reading come with `spawn`; a change is
+        // judged by where the skills are ([`Need`]), never by its own name.
+        SkillsList,
+        SkillRead,
+        SkillCreate,
+        SkillDuplicate,
+        SkillDelete,
+        SkillResolveConflict,
         // Files, confined to registered projects (MACH-007).
         FsList,
         FsStat,
@@ -584,12 +595,34 @@ impl Principal {
         grants: Option<&Grants>,
         project: ProjectScope<'_>,
     ) -> Result<(), Denied> {
-        let Principal::Peer(peer) = self else {
+        if !self.is_peer() {
             return Ok(());
-        };
+        }
         if classify(request) != RequestClass::Operation || is_browser_sign_in(request) {
             return Err(Denied::NotGranted);
         }
+        // Only [`Self::authorize_needs`] allows one, even to an admin.
+        if SKILL_CHANGES.contains(&variant_name(request)) {
+            return Err(Denied::NotGranted);
+        }
+        self.holds(&operation_name(request), grants, project)?;
+        match request {
+            Request::NestedWorktree { request, .. } => self.authorize(request, grants, project),
+            _ => Ok(()),
+        }
+    }
+
+    /// `Ok` when this principal, and the computer relaying for it, may use
+    /// `op` on `project` under `grants`.
+    fn holds(
+        &self,
+        op: &str,
+        grants: Option<&Grants>,
+        project: ProjectScope<'_>,
+    ) -> Result<(), Denied> {
+        let Principal::Peer(peer) = self else {
+            return Ok(());
+        };
         let Some(grants) = grants else {
             return Err(Denied::PolicyUnavailable);
         };
@@ -605,7 +638,7 @@ impl Principal {
                 &grants.local,
                 cert,
                 &grants.me,
-                &operation_name(request),
+                op,
                 project,
                 grants.now,
             ) {
@@ -614,11 +647,73 @@ impl Principal {
                 Decision::NotGranted => return Err(Denied::NotGranted),
             }
         }
-        match request {
-            Request::NestedWorktree { request, .. } => {
-                self.authorize(request, Some(grants), project)
+        Ok(())
+    }
+
+    /// `Ok` when this principal may call `request`, on `project`, by holding
+    /// every one of `needs`, and no local deny names the request's own
+    /// operation. A refusal comes with the need it names and whether a grant
+    /// of it could help.
+    pub fn authorize_needs<'a>(
+        &self,
+        request: &Request,
+        needs: &'a [Need],
+        grants: Option<&Grants>,
+        project: ProjectScope<'_>,
+    ) -> Result<(), (Denied, &'a Need, bool)> {
+        let Principal::Peer(peer) = self else {
+            return Ok(());
+        };
+        let own = operation_name(request);
+        let certs = || std::iter::once(&peer.cert).chain(peer.relay.as_deref());
+        let denied = |op: &str, scope| {
+            grants.is_some_and(|grants| {
+                certs().any(|cert| policy::denied_locally(&grants.local, cert, op, scope))
+            })
+        };
+        for need in needs {
+            let scope = need.project.scope();
+            if let Err(why) = self.holds(need.op, grants, scope) {
+                let grantable = why == Denied::NotGranted
+                    && !denied(need.op, scope)
+                    && !denied(need.grant, scope)
+                    && !denied(&own, project);
+                return Err((why, need, grantable));
             }
+        }
+        match needs.first() {
+            Some(need) if denied(&own, project) => Err((Denied::NotGranted, need, false)),
             _ => Ok(()),
+        }
+    }
+}
+
+/// What a request about agent skills takes, where that is not a grant of the
+/// request's own name: the operation `op` on `project`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Need {
+    pub op: &'static str,
+    /// The operation a refusal names: the grant that would allow `op`.
+    pub grant: &'static str,
+    pub project: ResolvedProject,
+}
+
+impl Need {
+    /// Listing or reading skills (`op`), which comes with `spawn` there.
+    pub fn read(op: &'static str, project: ResolvedProject) -> Self {
+        Self {
+            op,
+            grant: "spawn",
+            project,
+        }
+    }
+
+    /// The grant of `op` itself.
+    pub fn grant(op: &'static str, project: ResolvedProject) -> Self {
+        Self {
+            op,
+            grant: op,
+            project,
         }
     }
 }

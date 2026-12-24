@@ -149,7 +149,7 @@ pub const GROUP_OPS: &[&str] = &[
 ];
 
 /// What an action reads first, which its grant allows too, in the same
-/// projects: the agents and saved prompts a launch picks from, the prompt
+/// projects: the agents, saved prompts and skills a launch picks from, the prompt
 /// templates a message is filled in from, and the branches and commits a
 /// review action lists. Whoever may act learns nothing more from these (a
 /// `spawn` runs any command). Decided here and not signed into a preset, so
@@ -165,7 +165,10 @@ pub const GROUP_OPS: &[&str] = &[
 /// mesh-grants fixture's `implied`, checked against this list.
 pub const IMPLIED: &[(&str, &[&str])] = &[
     (OP_PROJECTS, &["mesh_project_settings_update"]),
-    ("spawn", &["get_config", "list_agent_defs"]),
+    (
+        "spawn",
+        &["get_config", "list_agent_defs", "skills_list", "skill_read"],
+    ),
     ("conversation_get", &["agent_triggers_get"]),
     (
         "conversation_submit",

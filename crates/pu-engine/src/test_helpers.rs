@@ -187,7 +187,7 @@ pub(crate) fn fake_submits(project_root: &str, agent_id: &str) -> Vec<String> {
 pub(crate) struct TestMesh {
     _dir: TempDir,
     pub home: std::path::PathBuf,
-    store: pu_core::mesh::store::MeshStore,
+    pub(crate) store: pu_core::mesh::store::MeshStore,
     pub me: String,
     /// This computer's machine key, an admin's.
     pub key: std::sync::Arc<TestKey>,

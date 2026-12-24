@@ -654,6 +654,7 @@ fn given_any_policy_should_show_exactly_what_authorize_allows() {
         "fs_write",
         "get_config",
         "list_agent_defs",
+        "skill_read",
         "conversation_submit",
         "list_templates",
         OP_PROJECTS,
@@ -1210,7 +1211,10 @@ fn given_a_granted_action_should_allow_what_comes_with_it_and_nothing_else() {
     };
     let one = ProjectScope::Id("p-one");
     for (action, reads) in [
-        ("spawn", ["get_config", "list_agent_defs"].as_slice()),
+        (
+            "spawn",
+            ["get_config", "list_agent_defs", "skills_list", "skill_read"].as_slice(),
+        ),
         ("conversation_get", &["agent_triggers_get"]),
         (
             "conversation_submit",

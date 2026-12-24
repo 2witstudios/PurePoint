@@ -59,7 +59,30 @@ The iPad's library has no Skills tab yet.
 
 ## Protocol and CLI
 
-`skills_list` (with an optional `project_root`) answers `skill_list`: the skills, grouped as built-in, the person's and the project's, and the conflicts waiting. `skill_read`, `skill_create` and `skill_duplicate` answer `skill_detail` (the skill, its `SKILL.md` and its files); `skill_delete` and `skill_resolve_conflict` answer `ok`; `skill_import` (a folder's `path`, and an optional `project_root`) answers `skill_import_result` (the names imported, skipped and failed). They are local requests only. The hub edits a skill's files with the ordinary file requests: `~/.agents/skills` is a root for them, and so is the folder a skill in it links to, when that folder is a skill (it holds a `SKILL.md`) and is not `$HOME`, above it or in one of its dot-directories, and writes into a built-in are refused (`read_only`). The Windows app reads and saves skill files itself: its file commands take `~\.agents\skills` as a root from startup, with the same rule for linked folders, and refuse any write, rename or delete inside a built-in.
+`skills_list` (with an optional `project_root`) answers `skill_list`: the skills, grouped as built-in, the person's and the project's, and the conflicts waiting. `skill_read`, `skill_create` and `skill_duplicate` answer `skill_detail` (the skill, its `SKILL.md` and its files); `skill_delete` and `skill_resolve_conflict` answer `ok`; `skill_import` (a folder's `path`, and an optional `project_root`) answers `skill_import_result` (the names imported, skipped and failed). `skill_import` is a local request only, since it takes a path on the machine; the others also answer other members of the mesh (below). The hub edits a skill's files with the ordinary file requests: `~/.agents/skills` is a root for them, and so is the folder a skill in it links to, when that folder is a skill (it holds a `SKILL.md`) and is not `$HOME`, above it or in one of its dot-directories, and writes into a built-in are refused (`read_only`). The Windows app reads and saves skill files itself: its file commands take `~\.agents\skills` as a root from startup, with the same rule for linked folders, and refuse any write, rename or delete inside a built-in.
+
+### From another machine
+
+A member of the mesh uses the same requests on a machine it works on. They come with access the member already has, so nothing is signed again:
+
+| What | Takes |
+|---|---|
+| List or read a project's skills | `spawn` on that project |
+| List or read the person's own skills and the built-ins | `spawn` on the whole machine |
+| Create, copy or edit a project's skill | `fs_write` on that project |
+| Delete a project's skill, or settle its conflict (which deletes the copies not kept) | `fs_write` and `fs_delete` on that project |
+| Create, copy, edit or delete the person's own skill, or settle its conflict | `machine_home`: every agent there follows these files, so changing them is as strong as a shell |
+| Import | never: only on the machine itself |
+
+- A copy takes the reading right where it comes from and the writing right where it goes.
+- A local deny still holds, of the access or of the request by its own name (`skill_read`, `skill_delete`).
+- A project's skill files are edited with the ordinary file requests, like its other files. For the person's folder the same requests follow the table instead of their own names (`fs_read` takes `spawn`, `fs_write` and `fs_delete` take `machine_home`, and `git_exec` takes `spawn` as well as itself), by whatever path or link they reach it, and also when an open project contains the folder.
+- Built-ins are read-only: a write or delete answers `read_only` or `READ_ONLY`.
+- A member never follows a link out of the folder. A skill that is a link to elsewhere, or whose `SKILL.md` is, is left out of its list, and reading it answers `path_not_allowed`; so does copying a skill that holds such a link. If the person's folder is itself a link, it is open to members unless it leads to `$HOME`, above it, or into another of its dot-directories.
+- A member limited to one project gets that project's skills and conflicts in the list, without the person's.
+- Listing for a member changes nothing on disk; the links for Claude are renewed by the next local list.
+
+A refusal is `not_granted`, and its `detail.op` names the access that is missing (`spawn`, `fs_write`, `fs_delete` or `machine_home`), never the skills request. A daemon from before this refuses with the request's own name in `detail.op`, or with no `detail` when it only relays the call: that machine needs an update. One from before skills answers `PARSE_ERROR`.
 
 ```bash
 pu skills                 # the skills every agent gets, grouped
@@ -67,4 +90,4 @@ pu skills conflicts       # copies that differed when the folders were merged
 pu skills resolve review claude
 ```
 
-Code: `crates/pu-core/src/skills/`, `crates/pu-engine/src/engine/skills.rs`, `crates/pu-cli/src/commands/skills.rs`.
+Code: `crates/pu-core/src/skills/`, `crates/pu-engine/src/engine/skills.rs` (`skill_needs` has the rules for other machines), `crates/pu-cli/src/commands/skills.rs`.

@@ -1565,11 +1565,12 @@ impl Engine {
         // What a refusal names (C43): the operation, this computer, and the
         // project when the channel resolved one and the caller may see it
         // (review #4: it holds a grant there and no local deny names it).
-        let detail = |grants: Option<&Grants>,
-                      me: Option<String>,
-                      whose: Option<&str>,
-                      refused: Option<(String, bool)>| {
-            let project_id = match (&peer.project, grants) {
+        let detail_on = |project: Option<&ResolvedProject>,
+                         grants: Option<&Grants>,
+                         me: Option<String>,
+                         whose: Option<&str>,
+                         refused: Option<(String, bool)>| {
+            let project_id = match (project, grants) {
                 (Some(ResolvedProject::Id(id)), Some(grants))
                     if pu_core::mesh::policy::may_name_project(
                         &grants.policy,
@@ -1597,6 +1598,9 @@ impl Engine {
                 grantable,
             }
         };
+        let detail = |grants: Option<&Grants>, me, whose: Option<&str>, refused| {
+            detail_on(peer.project.as_ref(), grants, me, whose, refused)
+        };
         if let Err(refusal) = self.refuse_revoked(principal) {
             let me = self.mesh_identity().ok().map(|id| id.me.member_id);
             return Err(Box::new(refusal.with_detail(detail(None, me, None, None))));
@@ -1618,6 +1622,21 @@ impl Engine {
             (Some(_), None) => self.project_of(request).await,
             (None, _) => ResolvedProject::None,
         };
+        // Agent skills are judged by where they are, not by the request's name.
+        if let Some(needs) = self.skill_needs(request, &project).await {
+            return principal
+                .authorize_needs(request, &needs, grants.as_ref(), project.scope())
+                .map_err(|(denied, need, grantable)| {
+                    let expired = denied == crate::principal::Denied::CertExpired;
+                    Box::new(denied.into_response().with_detail(detail_on(
+                        Some(&need.project),
+                        grants.as_ref(),
+                        grants.as_ref().map(|grants| grants.me.clone()),
+                        expired.then_some("self"),
+                        Some((need.grant.to_string(), grantable)),
+                    )))
+                });
+        }
         let authorized = principal
             .authorize(request, grants.as_ref(), project.scope())
             .map_err(|denied| {
@@ -1765,6 +1784,9 @@ impl Engine {
         if let Some(root) = non_empty_root {
             return self.project_at(root).await;
         }
+        if let Some(root) = self.skills_project(request).await {
+            return self.project_at(&root).await;
+        }
         if let Some(path) = addressed_path(request) {
             let follow_leaf = !matches!(request, Request::FsDelete { .. });
             let (path, projects, home) = (
@@ -1780,6 +1802,8 @@ impl Engine {
             .flatten();
             return match root {
                 Some(root) => self.identified(&root).await,
+                // The person's skills are no project's.
+                None if self.in_persons_skills(request).await => ResolvedProject::None,
                 None => ResolvedProject::Unknown,
             };
         }
@@ -1797,7 +1821,7 @@ impl Engine {
     }
 
     /// The project at `root` as a request sent it (canonicalized first).
-    async fn project_at(&self, root: &str) -> ResolvedProject {
+    pub(super) async fn project_at(&self, root: &str) -> ResolvedProject {
         let path = std::path::PathBuf::from(root);
         let canonical = tokio::task::spawn_blocking(move || {
             pu_core::canon::CanonicalPath::canonical(path.as_path()).ok()
@@ -2369,7 +2393,7 @@ fn addressed_agent(request: &Request) -> Option<&str> {
 }
 
 /// The path a file or git request is about (confined by MACH-007).
-fn addressed_path(request: &Request) -> Option<&str> {
+pub(super) fn addressed_path(request: &Request) -> Option<&str> {
     match request {
         Request::FsList { path, .. }
         | Request::FsStat { path, .. }

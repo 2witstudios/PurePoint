@@ -76,8 +76,11 @@ relaunch. If recovery already ran, you're done.
 - **A chat can act by itself when its turn finishes.** Add triggers to it from its header or with `pu trigger add`: send a message, or run a check and send its output back if it fails, once, every time, or in a loop until the check passes or the agent says it is done. A loop always has a limit, and pauses with a reason when it reaches it, when the agent is stuck, or when you press Stop. This replaces the Ralph Loop plugin. See [Triggers](docs/guide/workflows/triggers.md).
 - **`pu mode <agent> [mode]` changes a chat agent's mode**, its permission mode among them, on this machine or another with `--machine`. An agent that asks before every command can be moved on in one step instead of a `pu approve` per prompt. Without a mode it lists the ones the agent offers.
 
+- A machine's skills can be listed, read and changed from other machines in its mesh, with the access they already have. Whoever may start agents in a place may read the skills there. Changing a project's skills takes file access to that project, and changing your own takes the access that opens a shell in Home. Built-in skills stay read-only.
+
 ### Changed
 
+- **Another machine can no longer change your own skills with file access alone.** Files in `~/.agents/skills` now take the same access as a shell in Home to change, and the access to start agents to read, and links in that folder lead other machines nowhere outside it.
 - **Trigger files are now presets**: lists of triggers to add to a chat with `pu trigger add --preset` or `pu spawn --trigger`. The daemon converts your old `agent_idle` files, and chats part way through one, when it starts. A file it can't convert stays where it is, and `pu trigger preset list` says why.
 - **`pu trigger assign` and `pu spawn --no-trigger` are gone**, and `pu trigger list` now lists a chat's triggers. Use `pu trigger preset list` for the files.
 - **Starting an agent never asks for a name**, on the Mac, iPad and Windows. Choose an agent, type a prompt or leave it empty, and press Enter. New worktrees still ask for theirs.

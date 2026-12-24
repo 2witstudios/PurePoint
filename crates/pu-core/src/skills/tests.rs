@@ -394,6 +394,51 @@ fn given_a_project_should_merge_its_claude_skills_and_link_them_relatively() {
     assert!(!tree::is_link(&claude.join("mine")));
 }
 
+/// A `SKILL.md` that is a link is copied as one: the copy's new name must not
+/// be written into the file it points at.
+#[cfg(unix)]
+#[test]
+fn given_a_linked_skill_md_should_copy_it_without_writing_through_the_link() {
+    let f = Fixture::new();
+    let original = f.root.join("shared.md");
+    let text = "---\nname: shared\n---\n\nbody\n";
+    std::fs::write(&original, text).unwrap();
+    let from = f.root.join("elsewhere/linked");
+    symlink(&original, &from.join("SKILL.md"));
+    symlink(&original, &f.home.agents.join("mine/SKILL.md"));
+
+    duplicate(&f.home, "mine", None, "copy", None).unwrap();
+    import(&f.home, &from, None).unwrap();
+
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), text);
+    for name in ["copy", "linked"] {
+        let copy = f.home.agents.join(name).join("SKILL.md");
+        assert!(!tree::is_link(&copy), "{name}");
+        assert!(body(&f.home.agents.join(name)).contains(&format!("name: {name}")));
+    }
+}
+
+#[test]
+fn given_a_conflict_id_should_name_its_project_only_when_it_has_one() {
+    let f = Fixture::new();
+    let record = |id: &str, project: Option<&str>| {
+        let dir = f.home.conflicts().join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = migrate::ConflictRecord {
+            name: "review".into(),
+            project_root: project.map(str::to_owned),
+            ..Default::default()
+        };
+        migrate::write_record(&dir.join(migrate::CONFLICT_RECORD), &record).unwrap();
+    };
+    record("review", None);
+    record("review@1", Some("/a"));
+    assert_eq!(conflict_project(&f.home, "review@1").as_deref(), Some("/a"));
+    for id in ["review", "missing", "pu", "", "../skill-conflicts/review@1"] {
+        assert_eq!(conflict_project(&f.home, id), None, "{id}");
+    }
+}
+
 #[test]
 fn given_create_duplicate_and_delete_should_manage_the_persons_skills() {
     let f = Fixture::new();
