@@ -88,6 +88,7 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
+- **Restarting the daemon always starts it again.** If it was starting another program at that moment, it could stop and not come back.
 
 ## [0.18.6] — 2026-12-23
 

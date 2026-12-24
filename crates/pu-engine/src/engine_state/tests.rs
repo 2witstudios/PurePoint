@@ -873,6 +873,18 @@ async fn given_two_daemons_on_different_sockets_should_never_touch_each_others_r
     assert!(reopened.run(&run_id).await.unwrap().is_some());
 }
 
+#[tokio::test]
+async fn given_a_released_state_should_open_for_the_next_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    // What a child has between fork and exec: the same open file.
+    let _inherited = state.lock.0.try_clone().unwrap();
+
+    state.release();
+
+    open(dir.path());
+}
+
 /// P0 gate C3: a daemon start compacts expired receipts before it serves.
 #[tokio::test]
 async fn given_expired_receipts_should_compact_them_at_startup() {

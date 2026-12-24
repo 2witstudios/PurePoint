@@ -141,7 +141,7 @@ async fn daemon_run() {
     // One daemon per socket, in every mode. Binding unlinks the socket file, so
     // a second daemon (a racing app launch, or the CLI auto-starting one) would
     // steal the path and strand every agent the first one is running.
-    let _daemon_lock = match daemon_lifecycle::try_acquire_daemon_lock(&socket) {
+    let daemon_lock = match daemon_lifecycle::try_acquire_daemon_lock(&socket) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             eprintln!(
@@ -364,6 +364,12 @@ async fn daemon_run() {
         .await;
 
     daemon_lifecycle::cleanup_files(&pid_path, &socket);
+    // Explicitly, in this order: a restart keeps this process, and a child
+    // between fork and exec would still hold both for a daemon that exits.
+    if let Some(state) = engine.engine_state() {
+        state.release();
+    }
+    drop(daemon_lock);
 
     tracing::info!("pu-engine stopped");
 
