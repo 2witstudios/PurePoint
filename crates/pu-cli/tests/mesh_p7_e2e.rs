@@ -709,11 +709,11 @@ async fn wait_for_pids(files: &[PathBuf]) -> Vec<u32> {
 
 fn alive(pid: u32) -> bool {
     // A zombie waiting for its parent is dead for this proof.
-    let state = std::process::Command::new("ps")
+    let ps = std::process::Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
+        .expect("ps runs");
+    let state = String::from_utf8_lossy(&ps.stdout).trim().to_string();
     !state.is_empty() && !state.starts_with('Z')
 }
 
@@ -908,7 +908,16 @@ async fn given_a_remote_spawned_run_should_not_outlive_its_daemon() {
     let files: Vec<PathBuf> = names.iter().map(|n| marks.path().join(n)).collect();
     let mut pids = wait_for_pids(&files).await;
     pids.push(status["pid"].as_u64().expect("the agent has a process") as u32);
-    assert!(pids.iter().all(|p| alive(*p)), "the tree is up: {pids:?}");
+    let down: Vec<_> = pids
+        .iter()
+        .zip(names.iter().chain(["agent"].iter()))
+        .filter(|(pid, _)| !alive(**pid))
+        .collect();
+    assert!(
+        down.is_empty(),
+        "the tree is up, but for {down:?} of {pids:?}\nalpha's log:\n{}",
+        w.a.log()
+    );
     // macOS: the run disclaimed responsibility only because a peer launched
     // it (alpha keeps the default `remote`), so every process in it names
     // the run's root responsible, however it detached; a run alpha starts
