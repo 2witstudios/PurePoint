@@ -130,6 +130,19 @@ impl Engine {
     /// The person pressed Stop. True when that stopped a loop or a check.
     pub(super) async fn stop_chat_triggers(&self, chat: &Arc<ChatSession>) -> bool {
         let _sending = chat.trigger_send.lock().await;
+        let has_triggers = match self.read_manifest_async(&chat.project_root).await {
+            Ok(manifest) => match manifest.find_agent(&chat.agent_id) {
+                Some(AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. }) => {
+                    !agent.triggers.is_empty()
+                }
+                None => false,
+            },
+            // One that has any is watched.
+            Err(_) => chat.trigger_changes.get().is_some(),
+        };
+        if !has_triggers {
+            return false;
+        }
         let stopped = self
             .change_triggers(&chat.project_root, &chat.agent_id, |agent| {
                 state::stopped(agent, now())

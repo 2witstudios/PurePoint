@@ -169,7 +169,7 @@ impl Engine {
             agent_entry.trigger_turn = Some(String::new());
         }
         for spec in triggers {
-            super::trigger_state::add(&mut agent_entry, spec, !prompt.is_empty());
+            super::trigger_state::add(&mut agent_entry, spec, !prompt.trim().is_empty());
         }
         if let Some(origin) = &origin
             && let Err(e) = Self::save_chat_origin(root_path, &agent_id, origin).await
@@ -212,15 +212,11 @@ impl Engine {
                 return e;
             }
         };
+        let has_trigger = !agent_entry.triggers.is_empty();
         // In the map before the manifest names it, so a client that reacts to
-        // the manifest write finds the session.
-        let session = match self.open_chat(
-            &project_root,
-            &agent_id,
-            launch,
-            None,
-            !agent_entry.triggers.is_empty(),
-        ) {
+        // the manifest write finds the session. Its triggers are read from the
+        // manifest, so they wait for that write.
+        let session = match self.open_chat(&project_root, &agent_id, launch, None, false) {
             Ok(session) => session,
             Err(error) => {
                 forget_origin().await;
@@ -300,6 +296,9 @@ impl Engine {
 
         if let Err(e) = manifest_result {
             return undo_unregistered(format!("failed to update manifest: {e}")).await;
+        }
+        if has_trigger {
+            self.watch_chat_triggers(&session);
         }
         if !prompt.trim().is_empty()
             && let Err(e) = session.send(&prompt).await

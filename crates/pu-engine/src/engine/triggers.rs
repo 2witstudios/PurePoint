@@ -144,14 +144,14 @@ impl Engine {
                 trigger_id,
                 state: switch,
             } => {
-                let mut agent = self.chat_entry(&project_root, &agent_id).await?;
-                if switch != TriggerSwitch::Off {
-                    let spec = &stored(&mut agent, &trigger_id)?.trigger.spec;
-                    self.may_run(principal, &project_root, std::slice::from_ref(spec))
-                        .await?;
-                }
+                let may_spawn = self.may_spawn(principal, &project_root).await;
                 self.edit(&project_root, &agent_id, move |agent| {
-                    state::switch(stored(agent, &trigger_id)?, switch);
+                    let stored = stored(agent, &trigger_id)?;
+                    // Asked of what is stored now, whatever it was before.
+                    if switch != TriggerSwitch::Off && stored.trigger.spec.command().is_some() {
+                        may_spawn?;
+                    }
+                    state::switch(stored, switch);
                     Ok(())
                 })
                 .await
@@ -266,6 +266,10 @@ impl Engine {
         if specs.iter().all(|spec| spec.command().is_none()) {
             return Ok(());
         }
+        self.may_spawn(principal, project_root).await
+    }
+
+    async fn may_spawn(&self, principal: &Principal, project_root: &str) -> Result<(), Refused> {
         let spawn = serde_json::from_value(serde_json::json!({
             "type": "spawn", "project_root": project_root, "agent": "", "prompt": "",
         }))
@@ -293,7 +297,8 @@ impl Engine {
         .await
     }
 
-    /// Change a chat's triggers and look at them again. Answers the new list.
+    /// Change a chat's triggers and look at them again, loading the chat if one
+    /// is on. Answers the new list.
     async fn edit(
         &self,
         project_root: &str,
@@ -312,9 +317,10 @@ impl Engine {
                 .map_err(|error| Self::error_response(&error))?
                 .ok_or_else(|| Self::agent_not_found(agent_id))??;
         }
-        if let Some(chat) = &chat {
-            self.watch_chat_triggers(chat);
+        let agent = self.chat_entry(project_root, agent_id).await?;
+        if agent.triggers.iter().any(|stored| stored.trigger.is_on()) {
+            self.watch_chat_triggers(&self.chat(agent_id).await?);
         }
-        Ok(listed(&self.chat_entry(project_root, agent_id).await?))
+        Ok(listed(&agent))
     }
 }

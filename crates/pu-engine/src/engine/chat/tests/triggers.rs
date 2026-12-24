@@ -201,6 +201,12 @@ impl Chat {
 
     /// Stop the daemon and start another on the same project.
     async fn restart(&mut self) {
+        self.reopen().await;
+        self.engine.start_chat_recovery();
+    }
+
+    /// The same once startup recovery is over: it loads no chat after this.
+    async fn reopen(&mut self) {
         self.engine.stop_all_chats(Duration::from_secs(5)).await;
         let engine = Arc::new(Engine::new());
         let init = Request::Init {
@@ -208,7 +214,6 @@ impl Chat {
         };
         engine.handle_request(init).await;
         engine.start_project_upkeep(None);
-        engine.start_chat_recovery();
         self.engine = engine;
     }
 }
@@ -978,6 +983,103 @@ async fn given_a_mesh_peer_should_need_spawn_as_well_to_add_or_resume_a_command(
     triggers(ask(&sender, set("off")).await);
     assert_eq!(refused(ask(&sender, set("on")).await), "spawn");
     triggers(ask(&runner, set("on")).await);
+}
+
+#[tokio::test]
+async fn given_a_trigger_that_became_a_command_should_ask_for_spawn_when_it_is_switched_on() {
+    let chat = Chat::new().await;
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let sender = mesh.peer("sender", &["conversation_submit"]);
+    mesh.install(&chat.engine);
+    let id = &chat.add(json!([send("a", "every")])).await[0];
+    chat.set(id, TriggerSwitch::Off).await;
+    let live = chat.engine.live_chat(&chat.id).unwrap();
+    // The change waits its turn here, after anything read before it.
+    let held = live.trigger_send.lock().await;
+    let on = json!({"type": "agent_trigger_set", "project_root": chat.pr(),
+                    "agent_id": chat.id, "trigger_id": id, "state": "on"});
+    let on = serde_json::from_value(on).unwrap();
+    let switching = chat.engine.handle_request_as(&sender, on);
+    tokio::pin!(switching);
+    tokio::select! {
+        early = &mut switching => panic!("{early:?}"),
+        () = chat.settle() => {}
+    }
+    let command = serde_json::from_value(check("true", "every")).unwrap();
+    pu_core::manifest::update_manifest(&chat.root, |mut manifest| {
+        let agent = manifest.find_agent_mut(&chat.id).unwrap();
+        agent.triggers[0].trigger.spec = command;
+        manifest
+    })
+    .unwrap();
+    drop(held);
+    let refused = within("the switch", switching).await;
+    assert_eq!(code(&refused), crate::principal::NOT_GRANTED);
+    assert!(!chat.trigger(id).await.enabled);
+}
+
+#[tokio::test]
+async fn given_a_chat_not_loaded_since_a_restart_should_load_it_for_a_resumed_trigger() {
+    let mut chat = Chat::new().await;
+    let id = chat
+        .add(json!([limited(send("work", "until_done"), 1)]))
+        .await
+        .remove(0);
+    chat.paused(&id, PauseReason::Limit).await;
+    chat.heard(&["work"]).await;
+    chat.reopen().await;
+    assert!(chat.engine.live_chat(&chat.id).is_none());
+    chat.set(&id, TriggerSwitch::Resume).await;
+    chat.reaches(&id, |t| t.round == 1).await;
+    chat.heard(&["work", "work"]).await;
+}
+
+#[tokio::test]
+async fn given_a_chat_spawned_with_a_loop_and_a_blank_prompt_should_start_the_loop() {
+    let chat = Chat::new().await;
+    let save = json!({"type": "save_trigger_preset", "project_root": chat.pr(), "name": "go",
+                      "description": "", "scope": "local",
+                      "triggers": [{"event": "turn_finished", "repeat": "until_done", "limit": 1,
+                                    "action": {"kind": "send", "message": {"text": "work"}}}]});
+    let saved = chat
+        .engine
+        .handle_request(serde_json::from_value(save).unwrap())
+        .await;
+    assert!(matches!(saved, Response::Ok), "{saved:?}");
+    for prompt in ["", " \n"] {
+        let spawn = json!({"type": "spawn", "project_root": chat.pr(), "agent": "fake",
+                           "root": true, "prompt": prompt, "trigger": "go"});
+        let request = serde_json::from_value(spawn).unwrap();
+        let Response::SpawnResult { agent_id, .. } = chat.engine.handle_request(request).await
+        else {
+            panic!("not spawned");
+        };
+        let heard = until(&chat.engine, &agent_id, |s| !messages(s).is_empty()).await;
+        assert_eq!(first_lines(&heard), ["work"], "{prompt:?}");
+    }
+}
+
+#[tokio::test]
+async fn given_a_client_that_uses_a_triggers_request_id_should_refuse_it() {
+    let chat = Chat::new().await;
+    for kind in ["conversation_submit", "conversation_submit_steered"] {
+        let request = json!({"type": kind, "request_id": "trigger:mine", "text": "hi"});
+        assert_eq!(code(&chat.ask(request).await), "INVALID_STATE", "{kind}");
+    }
+    chat.settle().await;
+    assert_eq!(chat.lines("prompts"), 0);
+}
+
+#[tokio::test]
+async fn given_stop_on_a_chat_without_triggers_should_leave_the_manifest_alone() {
+    let chat = Chat::new().await;
+    let manifest = pu_core::paths::manifest_path(&chat.root);
+    let before = std::fs::read(&manifest).unwrap();
+    let stopped = within("stop", chat.engine.handle_conversation_interrupt(&chat.id)).await;
+    assert_eq!(code(&stopped), "INVALID_STATE");
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    let live = chat.engine.live_chat(&chat.id).unwrap();
+    assert!(live.trigger_changes.get().is_none());
 }
 
 /// No reply shows more of a chat's triggers than the summary (C2.2).

@@ -1097,6 +1097,12 @@ impl Engine {
         peer: Option<&str>,
     ) -> Response {
         use pu_core::conversation::{Sender, SenderSource};
+        if request_id.starts_with(crate::chat::TRIGGER_REQUEST) {
+            return chat_error(ChatError::InvalidState(format!(
+                "request IDs that start with {} are the daemon's own",
+                crate::chat::TRIGGER_REQUEST
+            )));
+        }
         if self.sessions.lock().await.contains_key(agent_id) {
             return not_chat(agent_id);
         }
