@@ -148,10 +148,8 @@ pub enum InvalidTrigger {
     UntilDone,
     #[error("limit only applies to until_passes and until_done")]
     LimitWithoutLoop,
-    #[error("limit must be {MAX_ROUNDS} at most")]
+    #[error("limit must be from 1 to {MAX_ROUNDS}")]
     LimitOutOfRange,
-    #[error("until_done needs a limit of 1 or more")]
-    NoRounds,
     #[error("the message is empty")]
     EmptyMessage,
     #[error("a trigger can't send /new, /clear or /resume")]
@@ -290,6 +288,9 @@ pub enum PauseReason {
     /// The daemon ended, or the chat was suspended, while the agent worked on
     /// the message.
     CutShort,
+    /// Converted from a trigger whose check had no retries: a loop has at
+    /// least one round, so the person decides.
+    NoRetries,
     /// The name it has in manifests is from when only comments counted.
     #[serde(rename = "comment_limit")]
     WakeLimit,
@@ -350,12 +351,28 @@ impl Trigger {
         self.enabled && self.paused.is_none()
     }
 
+    /// Something other than the person paused it, so its step isn't finished
+    /// and the turn-finished triggers below wait until a person resumes it,
+    /// turns it off or removes it (TRIG-003).
+    pub fn holds(&self) -> bool {
+        self.spec.event == TriggerEvent::TurnFinished
+            && self.enabled
+            && self
+                .paused
+                .as_ref()
+                .is_some_and(|pause| pause.reason != PauseReason::Stopped)
+    }
+
     /// The one short line under its title, or `None` when a person switched
     /// it off or it has not fired. `tests/fixtures/triggers/rows.json` has
     /// the words.
     pub fn status(&self, now_ms: i64) -> Option<String> {
         if let Some(pause) = &self.paused {
-            return Some(self.pause_words(pause));
+            let mut words = self.pause_words(pause);
+            if pause.holds {
+                words.push_str(" · those below wait for it");
+            }
+            return Some(words);
         }
         if let Some(limit) = self.spec.round_limit()
             && self.enabled
@@ -395,6 +412,7 @@ impl Trigger {
             PauseReason::CheckError => "the check couldn't start",
             PauseReason::DeliveryUncertain => "the message may not have arrived",
             PauseReason::CutShort => "its turn was cut short",
+            PauseReason::NoRetries => "its old trigger allowed no retries",
             PauseReason::WakeLimit => "10 pull request updates in a row",
             PauseReason::GithubFailures => "can't read GitHub",
             PauseReason::GithubUnavailable => "gh is missing or signed out",
@@ -705,14 +723,11 @@ mod tests {
         assert_eq!(case(turn, send(), "until_passes", None), Err(UntilPasses));
         assert_eq!(case(turn, run(), "until_done", None), Err(UntilDone));
         assert_eq!(case(turn, run(), "every", Some(3)), Err(LimitWithoutLoop));
-        // One check and no message.
-        assert_eq!(case(turn, run(), "until_passes", Some(0)), Ok(()));
-        for (action, repeat, limit, error) in [
-            (run(), "until_passes", 101, LimitOutOfRange),
-            (send(), "until_done", 101, LimitOutOfRange),
-            (send(), "until_done", 0, NoRounds),
-        ] {
-            assert_eq!(case(turn, action, repeat, Some(limit)), Err(error));
+        for limit in [0, 101] {
+            assert_eq!(
+                case(turn, run(), "until_passes", Some(limit)),
+                Err(LimitOutOfRange)
+            );
         }
         let blank = json!({"text": " "});
         for (action, error) in [

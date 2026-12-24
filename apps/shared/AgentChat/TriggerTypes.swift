@@ -139,6 +139,8 @@ nonisolated struct TriggerPause: Decodable, Equatable, Sendable {
         case turnFailed = "turn_failed"
         case checkError = "check_error"
         case deliveryUncertain = "delivery_uncertain"
+        case cutShort = "cut_short"
+        case noRetries = "no_retries"
         case commentLimit = "comment_limit"
         case githubFailures = "github_failures"
         case githubUnavailable = "github_unavailable"
@@ -148,6 +150,8 @@ nonisolated struct TriggerPause: Decodable, Equatable, Sendable {
 
     let reason: Reason
     let detail: String?
+    /// Triggers below wait for it.
+    let holds: Bool?
 }
 
 nonisolated struct ChatTrigger: Decodable, Equatable, Identifiable, Sendable {

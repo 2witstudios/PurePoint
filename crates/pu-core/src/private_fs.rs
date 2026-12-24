@@ -251,7 +251,35 @@ fn replace_with<T>(
 
 /// Remove what a [`write_file`] of a YAML file in `dir` left when its process
 /// was killed: `<name>.yaml.tmp.<uuid>`, once it is an hour old.
-pub fn remove_stale_temporaries(_dir: &Path) {}
+pub fn remove_stale_temporaries(dir: &Path) {
+    const STALE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+    let ours = |name: &str| {
+        name.split_once(".yaml.tmp.").is_some_and(|(stem, id)| {
+            !stem.is_empty()
+                && uuid::Uuid::try_parse(id).is_ok_and(|uuid| {
+                    uuid.get_version_num() == 4 && uuid.hyphenated().to_string() == id
+                })
+        })
+    };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        // The entry itself, not what a link there points to.
+        let is_stale = entry.metadata().is_ok_and(|metadata| {
+            metadata.is_file()
+                && metadata
+                    .modified()
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE))
+        });
+        if is_stale && entry.file_name().to_str().is_some_and(ours) {
+            let path = entry.path();
+            match crate::fs_retry::remove_file(&path) {
+                Ok(()) => tracing::info!(file = %path.display(), "removed an unfinished write"),
+                Err(error) => {
+                    tracing::warn!(file = %path.display(), %error, "could not remove an unfinished write");
+                }
+            }
+        }
+    }
+}
 
 /// Lock the file `path`, created when missing, until the result is dropped.
 /// Its contents are never touched. A link there is replaced with a file. The

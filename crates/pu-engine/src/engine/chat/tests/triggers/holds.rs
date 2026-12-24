@@ -55,7 +55,10 @@ async fn given_a_check_at_its_limit_should_hold_the_message_below_over_turns_and
     let (mut chat, ids) = Chat::at_its_limit().await;
     chat.say("one").await;
     assert_eq!(chat.all().await, [FAILED, "one"]);
-    assert!(chat.holds(&ids[0]).await);
+    assert_eq!(
+        chat.trigger(&ids[0]).await.status(0).as_deref(),
+        Some("Paused: 1 round reached · those below wait for it")
+    );
     chat.restart().await;
     chat.say("two").await;
     assert_eq!(chat.all().await, [FAILED, "one", "two"]);
@@ -255,20 +258,21 @@ async fn given_a_messages_turn_the_person_stopped_should_not_pause_it_or_hold() 
 }
 
 #[tokio::test]
-async fn given_a_check_with_no_rounds_should_run_once_say_nothing_and_hold() {
-    let chat = Chat::new().await;
-    let ids = chat
-        .add(json!([
-            limited(check("echo run >> runs; false", "until_passes"), 0),
-            send("push", "once"),
-        ]))
-        .await;
-    let paused = chat.paused(&ids[0], PauseReason::Limit).await;
-    assert_eq!(
-        paused.status(0).as_deref(),
-        Some("Paused: the check failed · those below wait for it")
-    );
-    chat.say("mine").await;
-    assert_eq!(chat.all().await, ["mine"]);
-    assert_eq!(chat.lines("runs"), 1);
+async fn given_a_loop_the_agent_reports_on_should_hold_when_stuck_and_let_go_when_done() {
+    for report in ["stuck", "done"] {
+        let chat = Chat::new().await;
+        chat.add(json!([send("HOLD", "until_done"), send("after", "once")]))
+            .await;
+        chat.acknowledged().await;
+        let request = json!({"type": "agent_trigger_report", "report": report});
+        triggers(chat.ask(request).await);
+        chat.touch("release");
+        chat.heard(&["HOLD"]).await;
+        chat.say("mine").await;
+        if report == "done" {
+            chat.heard(&["HOLD", "mine", "after"]).await;
+        } else {
+            assert_eq!(chat.all().await, ["HOLD", "mine"]);
+        }
+    }
 }

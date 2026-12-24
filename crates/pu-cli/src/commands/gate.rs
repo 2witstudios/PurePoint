@@ -52,7 +52,19 @@ async fn run(socket: &Path, event: &str, gate: Gate) -> Result<(), CliError> {
             worktree_path,
         }
     };
-    daemon_ctrl::ensure_daemon(socket).await?;
+    daemon_ctrl::ensure_daemon(socket)
+        .await
+        .map_err(|error| match error {
+            // Git says nothing itself when its hook refuses.
+            CliError::Incompatible(why) if git_hook => {
+                let refused = match event {
+                    "pre-push" => "push",
+                    _ => "commit",
+                };
+                CliError::Incompatible(format!("{why}\nThe {refused} was not made."))
+            }
+            error => error,
+        })?;
     match client::send_request(socket, &request).await? {
         Response::GateResult { passed, output } => {
             if !output.is_empty() {

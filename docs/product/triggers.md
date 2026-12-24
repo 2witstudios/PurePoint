@@ -31,11 +31,13 @@ The types are in `pu-core/src/types/trigger.rs`. In the engine, `trigger_state.r
 
 ! [TRIG-003] A new pass starts when a turn that no trigger started completes. Triggers run in list order, one at a time. A message ends the step until its turn is over. An unfinished loop holds the triggers below it. `every` therefore never fires on a turn a trigger started.
 
+  A paused turn-finished trigger holds every turn-finished trigger below it, unless the person paused it: its step isn't finished, and nothing below may act as if it were. That includes a loop its agent reported `stuck`; one reported `done` is over and lets them go. The hold lasts, over later turns and restarts, until the person resumes it, turns it off or removes it. One the person paused or turned off holds nothing. Resuming one runs its step again before anything below it; turning it off or removing it lets those that were waiting go. Pull request triggers neither hold nor are held. The paused trigger's words say that those below wait for it (`TriggerPause.holds`, worked out for each answer and never stored).
+
 ! [TRIG-004] A loop always has a limit: 3 rounds for `until_passes`, 20 for `until_done`, 100 at most. Reaching it pauses the loop. A loop added to an idle chat, or resumed, starts at once.
 
 ! [TRIG-005] `pu trigger done` can't end an `until_passes` loop: the agent's opinion never replaces the check. Every loop message says how to end the loop or report being stuck.
 
-! [TRIG-006] A trigger never does anything twice to be safe. The request ID is saved before its message is sent, and the receipt says what became of it. Without a receipt nothing was handed over, so the step is undone and tried again. A message that was handed over and not acknowledged may not have arrived. It is never resent: the trigger pauses. A check interrupted by a restart runs again.
+! [TRIG-006] A trigger never does anything twice to be safe. The request ID is saved before its message is sent, and the receipt says what became of it. Without a receipt nothing was handed over, so the step is undone and tried again. A message that was handed over and not acknowledged may not have arrived. It is never resent by itself: the trigger pauses, and only the person resuming it sends it again. A message whose turn the daemon ending or a suspension cut short had arrived, but its work may be half done: a loop goes on with its next round, and any other turn-finished trigger pauses (`cut_short`). A check interrupted by a restart runs again.
 
 ! [TRIG-007] A person comes first. Their message goes before a trigger's, a turn is never interrupted, and Stop pauses the running loop and ends its check. Switching a trigger off or removing it ends its check too. A Stop that can't be saved is tried again, and nothing is sent until it is. A suspended chat keeps its triggers and does nothing. When it is resumed, messages the person had queued go first.
 
@@ -49,7 +51,7 @@ The types are in `pu-core/src/types/trigger.rs`. In the engine, `trigger_state.r
 
 ## Pauses
 
-Each has a reason the apps and `pu trigger list` show, and can be resumed. Only a trigger that is on pauses, and a pause never replaces an earlier one. A `once` trigger whose message failed or may not have arrived stays on and paused. Resuming it waits for the next event and resends nothing.
+Each has a reason the apps and `pu trigger list` show, and can be resumed. Only a trigger that is on pauses, and a pause never replaces an earlier one. A `once` trigger whose message failed, was cut short or may not have arrived stays on and paused. Resuming a turn-finished trigger runs the step it had not finished at once; one that had no step to do, and a pull request trigger, wait for the next event.
 
 | Reason | When |
 |---|---|
@@ -59,7 +61,8 @@ Each has a reason the apps and `pu trigger list` show, and can be resumed. Only 
 | `turn_failed` | The turn ended in an error |
 | `check_error` | The check couldn't start |
 | `delivery_uncertain` | The message was handed over and not acknowledged, so it may not have arrived |
-
+| `cut_short` | The daemon ended, or the chat was suspended, while the agent worked on the message (not for a loop, which goes on) |
+| `no_retries` | Converted from an old trigger with `max_retries: 0`. Resuming gives it the default rounds |
 | `comment_limit` | The pull request woke the chat ten times in a row with no message from the person (every pull request trigger) |
 | `github_failures` | Eight reads of the pull request in a row failed (every pull request trigger) |
 | `github_unavailable` | `gh` is missing or signed out (every pull request trigger) |
@@ -100,8 +103,8 @@ every ~2 min, while wanted ──gh──► one reading ──evaluate──►
 - REQ-TRIG-009: Given a preset file with an unknown field, an empty entry or an impossible combination, should list it as invalid with the reason.
 - REQ-TRIG-010: Given a saved prompt with variables that are not filled in, should refuse to add it and name them.
 - REQ-TRIG-011: Given a peer without `spawn`, should refuse to add, change or resume a trigger that runs a command.
-- REQ-TRIG-012: Given an old `agent_idle` file, should turn it into a preset with one trigger per step, two for a step with both a check and a message. Given one it can't convert, should leave it in place, listed as invalid.
-- REQ-TRIG-013: Given an agent part way through an old sequence, should drop its finished steps and keep the receipt of a message in flight.
+- REQ-TRIG-012: Given an old `agent_idle` file, should turn it into a preset with one trigger per step, two for a step with both a check and a message. Given one it can't convert, such as one with a written `max_retries: 0`, should leave it in place, listed as invalid with what is wrong with it.
+- REQ-TRIG-013: Given an agent part way through an old sequence, should drop its finished steps and keep the receipt of a message in flight, which then settles as REQ-TRIG-021 says. Given a check with a written `max_retries: 0`, should pause it (`no_retries`): a loop has at least one round, so the person decides.
 - REQ-TRIG-014: Given a chat whose worktree branch has an open pull request, should link it after a turn ends and show it in the triggers list (TRIG-2.1).
 - REQ-TRIG-015: Given a newly failed check, should wake the chat once per check and head commit, with its name and link but no logs (TRIG-2.2).
 - REQ-TRIG-016: Given a review or comment from someone else who can write to the repository, or from a bot, should wake the chat, quoting only trusted authors, and fence all GitHub text so nothing in it can end the fence (TRIG-2.3).
@@ -109,6 +112,10 @@ every ~2 min, while wanted ──gh──► one reading ──evaluate──►
 - REQ-TRIG-018: Given a daemon restart, should not repeat events already delivered. Given a suspended chat, should keep nothing for it and, once resumed, act on the current state only (TRIG-2.5).
 - REQ-TRIG-019: Given ten wakes in a row from a pull request with no message from the person, eight failed reads, or `gh` missing or signed out, should pause with that reason (TRIG-2.6).
 - REQ-TRIG-020: Given a chat whose branch gains a pull request, should offer "Subscribe to PR events" once, and add failed checks, reviews and conflicts only when the person accepts (TRIG-2.7).
-- REQ-TRIG-021: Given a daemon that ended before the chat took a message, should send it once. Given one that ended after the agent acknowledged it, should treat the turn as cut short and go on.
+- REQ-TRIG-021: Given a daemon that ended before the chat took a message, should send it once. Given one that ended after the agent acknowledged it, should treat the turn as cut short: a loop goes on with its next round, and any other trigger pauses.
 - REQ-TRIG-022: Given a switch to an earlier session, should not take that session's last turn as a finished turn.
 - REQ-TRIG-023: Given a message that starts with `/new`, `/clear` or `/resume`, should refuse the trigger: the chat takes these for itself.
+- REQ-TRIG-024: Given a turn-finished trigger paused by anything but the person (out of rounds, stuck, turn failed, turn cut short, delivery uncertain, check couldn't start, or the manifest in Git), should run no turn-finished trigger below it, over later turns and restarts, until the person resumes it, turns it off or removes it. Given one the person paused or turned off, or a pull request trigger, should hold nothing.
+- REQ-TRIG-025: Given a resumed trigger, should run its step again before anything below it, and never resend a message that may have arrived without that.
+- REQ-TRIG-026: Given a trigger that others wait for, should say so in its words on every client.
+- REQ-TRIG-027: Given a leftover of a killed write of a YAML file (`<name>.yaml.tmp.<uuid>`) in `.pu/` or its `triggers/` older than an hour, should remove it when the daemon starts, and nothing else.

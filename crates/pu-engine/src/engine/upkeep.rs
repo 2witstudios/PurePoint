@@ -32,8 +32,18 @@ impl Engine {
     /// `global_pu_dir`. An agent reads the steps it has left from its file, so
     /// those wait until no project's agents may still need them.
     pub async fn migrate_all_triggers(&self, global_pu_dir: Option<&Path>) {
+        let roots = self.agent_storage_roots();
+        let mut folders: Vec<_> = roots
+            .iter()
+            .map(|root| paths::pu_dir(Path::new(root)))
+            .chain(global_pu_dir.map(Path::to_path_buf))
+            .collect();
+        folders.extend(folders.clone().iter().map(|dir| dir.join("triggers")));
+        for folder in folders {
+            pu_core::private_fs::remove_stale_temporaries(&folder);
+        }
         let mut all_converted = true;
-        for root in self.agent_storage_roots() {
+        for root in roots {
             if let Err(error) = self.migrate_triggers(&root).await {
                 tracing::warn!(root, %error, "could not convert triggers");
                 all_converted = false;

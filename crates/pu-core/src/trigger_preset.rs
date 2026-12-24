@@ -11,7 +11,7 @@ use crate::protocol::TriggerPreset;
 use crate::types::{
     MessageDraft, TriggerAction, TriggerDraft, TriggerEvent, TriggerMessage, TriggerRepeat,
 };
-use crate::{commit_checks, duration, paths};
+use crate::{commit_checks, duration, paths, trigger_migration};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,7 +159,7 @@ impl From<TriggerDraft> for Entry {
 fn parse(content: &str) -> Result<PresetFile, String> {
     serde_yaml_ng::from_str(content).map_err(|error| match commit_checks::old_event(content) {
         Some(event) => commit_checks::moved(event),
-        None => error.to_string(),
+        None => trigger_migration::why_left(content).unwrap_or_else(|| error.to_string()),
     })
 }
 

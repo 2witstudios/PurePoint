@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 
 use crate::error::PuError;
 use crate::types::{
-    AgentEntry, AgentMode, AgentStatus, MessageDraft, StoredTrigger, Trigger, TriggerAction,
-    TriggerDraft, TriggerEvent, TriggerMessage, TriggerOutcome, TriggerRepeat, TriggerResult,
-    TriggerSpec,
+    AgentEntry, AgentMode, AgentStatus, MessageDraft, PauseReason, StoredTrigger, Trigger,
+    TriggerAction, TriggerDraft, TriggerEvent, TriggerMessage, TriggerOutcome, TriggerPause,
+    TriggerRepeat, TriggerResult, TriggerSpec,
 };
 use crate::{manifest, paths, trigger_preset};
 
@@ -104,6 +104,12 @@ fn switch_off(agent: &mut AgentEntry) -> bool {
     true
 }
 
+/// Why an `agent_idle` file could not become a preset. `None` for any other.
+pub(crate) fn why_left(content: &str) -> Option<String> {
+    let preset = IdleFile::parse(content)?.and_then(|file| file.preset());
+    preset.err()
+}
+
 /// Turn the `agent_idle` files in `dir` into presets. One that can't be
 /// converted stays as it is, and is listed as an invalid preset.
 pub fn migrate_files(dir: &Path) -> Result<Migration, PuError> {
@@ -118,7 +124,7 @@ pub fn migrate_files(dir: &Path) -> Result<Migration, PuError> {
         };
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let saved = file.and_then(|file| {
-            let steps = file.steps()?.into_iter().flatten().map(draft).collect();
+            let steps = file.preset()?.into_iter().map(draft).collect();
             let description = file.description.unwrap_or_default();
             trigger_preset::save(dir, &name, &description, steps).map_err(|e| e.to_string())
         });
@@ -161,8 +167,7 @@ struct IdleFile {
 struct Step {
     inject: Option<String>,
     gate: Option<Gate>,
-    #[serde(default)]
-    max_retries: u32,
+    max_retries: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -172,6 +177,13 @@ struct Gate {
     expect_exit: Option<i32>,
 }
 
+impl Step {
+    /// Its check was to run once and send nothing.
+    fn has_no_retries(&self) -> bool {
+        self.gate.is_some() && self.max_retries == Some(0)
+    }
+}
+
 impl IdleFile {
     /// The file, or why it is not a usable one. `None` when it is not an
     /// `agent_idle` file at all.
@@ -179,6 +191,19 @@ impl IdleFile {
         let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(content).ok()?;
         (value.get("on")?.as_str()? == "agent_idle")
             .then(|| serde_yaml_ng::from_value(value).map_err(|error| error.to_string()))
+    }
+
+    /// The triggers of the preset it becomes. A preset can't say that a
+    /// trigger is paused, so one with a check without retries stays a file.
+    fn preset(&self) -> Result<Vec<TriggerSpec>, String> {
+        let steps = self.steps()?;
+        match self.sequence.iter().position(Step::has_no_retries) {
+            Some(index) => Err(format!(
+                "step {}: a check needs at least 1 retry now; change `max_retries: 0`, or leave it out for 3",
+                index + 1
+            )),
+            None => Ok(steps.into_iter().flatten().collect()),
+        }
     }
 
     /// The triggers each step becomes: its check, then its message.
@@ -209,7 +234,10 @@ impl IdleFile {
                 on_fail: None,
             },
             repeat: TriggerRepeat::UntilPasses,
-            limit: (step.max_retries > 0).then(|| step.max_retries.min(100)),
+            limit: step
+                .max_retries
+                .filter(|retries| *retries > 0)
+                .map(|retries| retries.min(100)),
         });
         let message = step.inject.as_ref().map(|text| TriggerSpec {
             event: TriggerEvent::TurnFinished,
@@ -315,16 +343,35 @@ fn remaining(project_root: &Path, old: OldAgent) -> Result<Vec<StoredTrigger>, S
     if !old.mode.is_chat() {
         return Err(format!("its trigger '{name}' only works in a chat now"));
     }
-    let mut steps = find(project_root, &name)?.steps()?.into_iter();
+    let file = find(project_root, &name)?;
+    let mut steps = file.steps()?.into_iter().zip(&file.sequence);
     let started = old.trigger_seq_index > 0 || old.trigger_checkpoint.is_some();
-    let stored = |spec| StoredTrigger {
-        due: started,
-        ..Trigger::new(spec).into()
+    let at_ms = chrono::Utc::now().timestamp_millis();
+    let stored = |(specs, step): (Vec<TriggerSpec>, &Step)| -> Vec<StoredTrigger> {
+        let no_retries = step.has_no_retries().then_some(TriggerPause {
+            reason: PauseReason::NoRetries,
+            detail: None,
+            at_ms,
+            holds: false,
+        });
+        let specs = specs.into_iter();
+        specs
+            .map(|spec| {
+                let mut trigger = Trigger::new(spec);
+                if trigger.spec.repeat.is_loop() {
+                    trigger.paused.clone_from(&no_retries);
+                }
+                StoredTrigger {
+                    due: started,
+                    ..trigger.into()
+                }
+            })
+            .collect()
     };
     let Some(current) = steps.nth(old.trigger_seq_index) else {
         return Ok(Vec::new());
     };
-    let mut current: Vec<StoredTrigger> = current.into_iter().map(stored).collect();
+    let mut current = stored(current);
     let checks = current[0].trigger.spec.repeat.is_loop();
     if checks {
         current[0].trigger.round = old.gate_attempts;
@@ -349,7 +396,7 @@ fn remaining(project_root: &Path, old: OldAgent) -> Result<Vec<StoredTrigger>, S
                 sent.due = !advance;
                 sent.trigger.enabled = !advance;
                 sent.trigger.last = Some(TriggerResult {
-                    at_ms: chrono::Utc::now().timestamp_millis(),
+                    at_ms,
                     outcome: if advance {
                         TriggerOutcome::Sent
                     } else {
@@ -360,7 +407,7 @@ fn remaining(project_root: &Path, old: OldAgent) -> Result<Vec<StoredTrigger>, S
         }
         _ => {}
     }
-    current.extend(steps.flatten().map(stored));
+    current.extend(steps.flat_map(stored));
     Ok(current)
 }
 
@@ -488,25 +535,58 @@ variables: { WHAT: "src" }
         assert_eq!(triggers[3].trigger.spec.limit, None);
     }
 
+    fn with_retries(retries: &str) -> String {
+        format!(
+            "name: ship\non: agent_idle\nsequence:\n  - gate: {{ run: x }}\n    inject: Push\n    {retries}\n"
+        )
+    }
+
     #[test]
-    fn given_no_retries_written_out_should_check_once_and_left_out_should_use_the_default() {
+    fn given_retries_should_keep_them_and_use_the_default_when_left_out() {
         for (retries, limit) in [
             ("", None),
-            ("max_retries: 0", Some(0)),
             ("max_retries: 1", Some(1)),
             ("max_retries: 500", Some(100)),
         ] {
             let project = Project::new(at(0, 0, Value::Null));
-            project.file(
-                "ship",
-                &format!(
-                    "name: ship\non: agent_idle\nsequence:\n  - gate: {{ run: x }}\n    {retries}\n"
-                ),
+            project.file("ship", &with_retries(retries));
+            let check = project.migrated().remove(0).trigger;
+            assert_eq!(
+                (check.spec.limit, check.is_on()),
+                (limit, true),
+                "{retries}"
             );
-            let limits = project.migrated().remove(0).trigger.spec.limit;
             let preset = trigger_preset::find(project.root(), "ship").unwrap();
-            assert_eq!((limits, preset.error), (limit, None), "{retries}");
-            assert_eq!(preset.triggers[0].limit, limit, "{retries}");
+            assert_eq!((preset.triggers[0].limit, preset.error), (limit, None));
+        }
+    }
+
+    #[test]
+    fn given_no_retries_written_out_should_pause_the_check_and_leave_the_file() {
+        for old in [
+            at(0, 0, Value::Null),
+            at(0, 0, json!({"phase": "gate", "owner": "old"})),
+        ] {
+            let project = Project::new(old);
+            let content = with_retries("max_retries: 0");
+            let path = project.file("ship", &content);
+            let migration = migrate_project(project.root(), false).unwrap();
+            let triggers = project.agent().triggers;
+            assert_eq!(works(&triggers), ["x", "Push"]);
+            assert_eq!(
+                triggers[0].trigger.paused.as_ref().unwrap().reason,
+                PauseReason::NoRetries
+            );
+            assert!(triggers[0].trigger.holds() && triggers[1].trigger.is_on());
+            // A preset has no paused triggers.
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+            let reason = "step 1: a check needs at least 1 retry now; change `max_retries: 0`, or leave it out for 3";
+            assert_eq!(
+                migration.left,
+                [(path.display().to_string(), reason.to_owned())]
+            );
+            let preset = trigger_preset::find(project.root(), "ship").unwrap();
+            assert_eq!(preset.error.as_deref(), Some(reason));
         }
     }
 

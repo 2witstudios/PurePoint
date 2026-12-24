@@ -763,26 +763,25 @@
   },
   {
     "trigger": {
-      "id": "tr-one-check",
+      "id": "tr-no-retries",
       "spec": {
         "event": "turn_finished",
         "action": {
           "kind": "run",
           "command": "cargo test"
         },
-        "repeat": "until_passes",
-        "limit": 0
+        "repeat": "until_passes"
       },
       "enabled": true,
       "round": 0,
       "paused": {
-        "reason": "limit",
+        "reason": "no_retries",
         "at_ms": 1766499940000
       }
     },
     "now_ms": 1766500000000,
     "title": "Turn finishes",
-    "status": "Paused: the check failed",
+    "status": "Paused: its old trigger allowed no retries",
     "paused": true
   },
   {

@@ -36,13 +36,12 @@ fn stored<'a>(agent: &'a mut AgentEntry, id: &str) -> Result<&'a mut StoredTrigg
 }
 
 fn listed(agent: &AgentEntry) -> Response {
-    let triggers = agent.triggers.iter();
     Response::AgentTriggers(AgentTriggers {
         agent_id: agent.id.clone(),
         revision: agent.trigger_revision,
         pull_request: agent.pull_request.as_ref().map(|pr| pr.link.clone()),
         offer_pr_events: agent.offers_pr_events(),
-        triggers: triggers.map(|stored| stored.trigger.clone()).collect(),
+        triggers: state::shown(agent),
     })
 }
 

@@ -25,6 +25,10 @@ pub enum CliError {
     #[error("{0}")]
     WorkspaceManifest(pu_core::error::PuError),
 
+    /// The daemon and this CLI don't speak the same protocol version.
+    #[error("{0}")]
+    Incompatible(String),
+
     #[error("{0}")]
     Other(String),
 

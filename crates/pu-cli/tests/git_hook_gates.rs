@@ -425,3 +425,57 @@ async fn given_a_check_switched_with_the_cli_should_decide_whether_git_commits()
     gate(&["off", "before-commit", "exit 7"]).await;
     assert!(fixture.git(&commit).await.status.success());
 }
+
+#[tokio::test]
+async fn given_a_daemon_of_another_version_should_refuse_and_say_nothing_was_made() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut fixture = Fixture::new().await;
+    let remote = fixture.root.join("remote.git");
+    fixture
+        .git_ok(&["init", "-q", "--bare", remote.to_str().unwrap()])
+        .await;
+    fixture.socket = fixture.root.join("other.sock");
+    let listener = tokio::net::UnixListener::bind(&fixture.socket).unwrap();
+    let version = pu_core::protocol::PROTOCOL_VERSION - 1;
+    let reply = format!(
+        "{{\"type\":\"health_report\",\"pid\":1,\"uptime_seconds\":0,\"protocol_version\":{version},\"projects\":[],\"agent_count\":0}}\n"
+    );
+    let daemon = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut stream = BufReader::new(stream);
+            stream.read_line(&mut String::new()).await.ok();
+            stream.write_all(reply.as_bytes()).await.ok();
+        }
+    });
+    fixture.hook("pre-commit");
+    fixture.hook("pre-push");
+    let head = fixture.git_ok(&["rev-parse", "HEAD"]).await;
+
+    std::fs::write(fixture.root.join("tracked"), "new\n").unwrap();
+    let commit = fixture.git(&["commit", "-qam", "new"]).await;
+    let push = fixture
+        .git(&["push", remote.to_str().unwrap(), "HEAD:refs/heads/main"])
+        .await;
+
+    for (output, says) in [
+        (&commit, "\nThe commit was not made."),
+        (&push, "\nThe push was not made."),
+    ] {
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{error}");
+        assert!(error.contains("restart it: pu daemon stop"), "{error}");
+        assert!(error.contains(says), "{error}");
+    }
+    assert_eq!(fixture.git_ok(&["rev-parse", "HEAD"]).await, head);
+    let pushed = fixture
+        .git(&[
+            "--git-dir",
+            remote.to_str().unwrap(),
+            "rev-parse",
+            "--verify",
+            "main",
+        ])
+        .await;
+    assert!(!pushed.status.success());
+    daemon.abort();
+}
