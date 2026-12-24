@@ -118,13 +118,20 @@ pub(crate) fn trigger_files(dir: &Path) -> Result<Vec<PathBuf>, PuError> {
     Ok(files)
 }
 
+/// The event of an old commit or push trigger file, `None` for any other file.
+pub(crate) fn old_event(content: &str) -> Option<&'static str> {
+    let value: Value = serde_yaml_ng::from_str(content).ok()?;
+    let event = value.get("on")?.as_str()?;
+    ["pre_commit", "pre_push"]
+        .into_iter()
+        .find(|old| *old == event)
+}
+
 /// The checks in a trigger file, or why it can't become checks. `None` for a
 /// file that is not a commit or push trigger.
 fn convert(content: &str) -> Option<Result<Vec<(CommitCheckPhase, String)>, String>> {
+    old_event(content)?;
     let value: Value = serde_yaml_ng::from_str(content).ok()?;
-    if !matches!(value.get("on")?.as_str()?, "pre_commit" | "pre_push") {
-        return None;
-    }
     let trigger: HookTrigger = match serde_yaml_ng::from_value(value) {
         Ok(trigger) => trigger,
         Err(error) => return Some(Err(error.to_string())),

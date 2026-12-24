@@ -11,7 +11,7 @@ use crate::protocol::TriggerPreset;
 use crate::types::{
     MessageDraft, TriggerAction, TriggerDraft, TriggerEvent, TriggerMessage, TriggerRepeat,
 };
-use crate::{duration, paths};
+use crate::{commit_checks, duration, paths};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,7 +157,12 @@ impl From<TriggerDraft> for Entry {
 }
 
 fn parse(content: &str) -> Result<PresetFile, String> {
-    serde_yaml_ng::from_str(content).map_err(|error| error.to_string())
+    serde_yaml_ng::from_str(content).map_err(|error| match commit_checks::old_event(content) {
+        Some(event) => format!(
+            "{event} is no longer a trigger: commit checks now live in each project's .pu/config.yaml"
+        ),
+        None => error.to_string(),
+    })
 }
 
 fn drafts(entries: Vec<Entry>) -> Result<Vec<TriggerDraft>, String> {
@@ -412,6 +417,33 @@ triggers:
             let error = presets[0].error.as_deref().unwrap();
             assert!(error.contains(reason), "{content}: {error}");
         }
+    }
+
+    #[test]
+    fn given_an_old_commit_trigger_should_say_where_commit_checks_live() {
+        let tmp = project(&[]);
+        let global = paths::global_triggers_dir().unwrap();
+        std::fs::create_dir_all(&global).unwrap();
+        for event in ["pre_commit", "pre_push"] {
+            let content =
+                format!("name: {event}\non: {event}\nsequence:\n  - gate: {{ run: x }}\n");
+            let path = global.join(format!("{event}.yaml"));
+            std::fs::write(&path, &content).unwrap();
+            crate::commit_checks::migrate_triggers(tmp.path()).unwrap();
+            crate::trigger_migration::migrate_files(&global).unwrap();
+
+            let preset = find(tmp.path(), event).unwrap();
+            assert_eq!(preset.scope, "global");
+            assert_eq!(preset.triggers, []);
+            assert_eq!(
+                preset.error.unwrap(),
+                format!(
+                    "{event} is no longer a trigger: commit checks now live in each project's .pu/config.yaml"
+                )
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        }
+        assert!(!paths::config_path(tmp.path()).exists());
     }
 
     #[test]

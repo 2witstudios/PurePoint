@@ -41,7 +41,8 @@ Config domains:
 - Given old `pre_commit` or `pre_push` trigger files, daemon start should add
   their commands to `commitChecks`, turned off, keep every other line of
   `config.yaml` as written, and delete the files. A file that can't be
-  converted stays in place.
+  converted stays in place. Files in `~/.pu/triggers/` are never converted;
+  they are listed as invalid presets that say where commit checks live now.
 - Given at least one check on for this machine, PurePoint's Git hooks should be
   in the project; turning the last one off should remove the hooks it wrote.
   With none on, `core.hooksPath` is never changed. A hook whose `pu` is gone
