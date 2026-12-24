@@ -4,11 +4,13 @@
 use std::ffi::OsStr;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use pu_core::git_hook::{self, GitHookInput};
 use pu_core::types::CommitCheck;
+
+mod running;
+pub use running::RunningChecks;
 
 /// How much of a check's output is kept: the end, where commands say what
 /// went wrong.
@@ -20,20 +22,11 @@ pub struct CheckRun {
     /// `None` when it was killed, by its time limit or by something else.
     pub exit_code: Option<i32>,
     pub timed_out: bool,
+    /// Its chat or the daemon stopped, so how it ended means nothing.
+    pub stopped: bool,
     /// What it printed, both streams in the order written; the end of it when
     /// it is long.
     pub output: String,
-}
-
-/// Run `command` in the machine's check shell with exactly `env`. At `timeout`,
-/// or when the caller stops waiting, everything it started is killed.
-pub async fn run_check(
-    command: &str,
-    cwd: &Path,
-    timeout: Duration,
-    env: &[(String, String)],
-) -> io::Result<CheckRun> {
-    run_in(gate_shell(), command, cwd, timeout, env, &[]).await
 }
 
 /// Whether the commit checks passed, and what to tell the person if not.
@@ -45,6 +38,7 @@ pub(crate) struct CommitCheckReport {
 
 /// Run `checks` one after another, up to the first that fails.
 pub(crate) async fn run_commit_checks(
+    running: &RunningChecks,
     checks: &[CommitCheck],
     cwd: &Path,
     env: &[(String, String)],
@@ -53,7 +47,10 @@ pub(crate) async fn run_commit_checks(
     let hook_env = hook.map_or_else(Vec::new, HookSnapshot::env);
     for check in checks {
         let limit = Duration::from_secs(check.timeout_secs);
-        let run = run_in(gate_shell(), &check.command, cwd, limit, env, &hook_env).await?;
+        let run = running
+            .start(None, &check.command, cwd, env, &hook_env)?
+            .finish(limit)
+            .await?;
         if let Some(hook) = hook
             && !hook.unchanged(cwd).await?
         {
@@ -83,84 +80,6 @@ fn in_words(seconds: u64) -> String {
         format!("{}m", seconds / 60)
     } else {
         format!("{seconds}s")
-    }
-}
-
-async fn run_in(
-    shell: &GateShell,
-    command: &str,
-    cwd: &Path,
-    timeout: Duration,
-    env: &[(String, String)],
-    hook_env: &[(&str, &OsStr)],
-) -> io::Result<CheckRun> {
-    // A file, not a pipe: something the command leaves running can't hold it
-    // open.
-    let mut output = tempfile::tempfile()?;
-    let mut child = shell.command(command);
-    child
-        .current_dir(cwd)
-        .env_clear()
-        .envs(env.iter().map(|(name, value)| (name, value)))
-        .stdin(Stdio::null())
-        .stdout(output.try_clone()?)
-        .stderr(output.try_clone()?)
-        .kill_on_drop(true);
-    crate::git::clear_hook_git_env(&mut child);
-    for name in [
-        "PU_GIT_HOOK",
-        "PU_GIT_PUSH_UPDATES_FILE",
-        "PU_GIT_REMOTE_NAME",
-    ] {
-        child.env_remove(name);
-    }
-    if !hook_env.is_empty() {
-        child.env("GIT_OPTIONAL_LOCKS", "0");
-        child.envs(hook_env.iter().copied());
-    }
-    // Its own session, so killing its group reaches everything it started.
-    #[cfg(unix)]
-    // SAFETY: setsid(2) is async-signal-safe.
-    unsafe {
-        child.pre_exec(|| nix::unistd::setsid().map(drop).map_err(io::Error::from));
-    }
-    let mut child = child.spawn()?;
-    // Declared after the child, so on a drop it kills the tree while the
-    // child still holds its process ID.
-    let mut tree = ProcessTree(child.id());
-    let status = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(status) => {
-            tree.0 = None;
-            Some(status?)
-        }
-        Err(_) => {
-            drop(tree);
-            child.wait().await?;
-            None
-        }
-    };
-    Ok(CheckRun {
-        exit_code: status.and_then(|status| status.code()),
-        timed_out: status.is_none(),
-        output: end_of(&mut output)?,
-    })
-}
-
-/// A running command and everything it started, killed on drop unless its ID
-/// was taken out.
-struct ProcessTree(Option<u32>);
-
-impl Drop for ProcessTree {
-    fn drop(&mut self) {
-        let Some(pid) = self.0 else { return };
-        #[cfg(unix)]
-        if let Ok(pid) = i32::try_from(pid) {
-            let group = nix::unistd::Pid::from_raw(pid);
-            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
-        }
-        // It blocks, and this may run on the runtime.
-        #[cfg(windows)]
-        std::thread::spawn(move || crate::pty_manager::stop_process_tree(pid));
     }
 }
 
@@ -376,6 +295,18 @@ mod tests {
         std::env::vars().collect()
     }
 
+    async fn run_check(
+        command: &str,
+        cwd: &Path,
+        timeout: Duration,
+        env: &[(String, String)],
+    ) -> io::Result<CheckRun> {
+        RunningChecks::default()
+            .start(None, command, cwd, env, &[])?
+            .finish(timeout)
+            .await
+    }
+
     async fn run(command: &str, timeout: Duration) -> CheckRun {
         run_check(command, &std::env::temp_dir(), timeout, &env())
             .await
@@ -395,9 +326,15 @@ mod tests {
     }
 
     async fn report(checks: &[CommitCheck]) -> CommitCheckReport {
-        run_commit_checks(checks, &std::env::temp_dir(), &env(), None)
-            .await
-            .unwrap()
+        run_commit_checks(
+            &RunningChecks::default(),
+            checks,
+            &std::env::temp_dir(),
+            &env(),
+            None,
+        )
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
@@ -495,6 +432,26 @@ mod tests {
         assert!(!outlived);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_the_daemon_is_stopping_should_kill_every_tree_and_start_no_more() {
+        let checks = RunningChecks::default();
+        let outlived = child_outlived(async |command, dir| {
+            let running = checks.start(None, command, dir, &env(), &[]).unwrap();
+            let run = tokio::spawn(running.finish(LONG));
+            while !dir.join("started").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            checks.close().await;
+            let run = run.await.unwrap().unwrap();
+            assert!(run.stopped);
+            assert!(!run.timed_out);
+            assert!(checks.start(None, command, dir, &env(), &[]).is_err());
+        })
+        .await;
+        assert!(!outlived);
+    }
+
     #[tokio::test]
     async fn given_commit_checks_should_stop_at_the_first_that_fails() {
         let dir = tempfile::tempdir().unwrap();
@@ -503,9 +460,10 @@ mod tests {
             check("echo why; exit 3", 60),
             check("touch third", 60),
         ];
-        let report = run_commit_checks(&checks, dir.path(), &env(), None)
-            .await
-            .unwrap();
+        let report =
+            run_commit_checks(&RunningChecks::default(), &checks, dir.path(), &env(), None)
+                .await
+                .unwrap();
         assert!(!report.passed);
         assert_eq!(
             report.output.replace('\r', ""),

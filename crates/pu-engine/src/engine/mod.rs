@@ -301,6 +301,8 @@ pub struct Engine {
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
     chat_shutdown: std::sync::atomic::AtomicBool,
     chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
+    /// The commit checks and chats' checks running now.
+    checks: crate::gate::RunningChecks,
     /// What the last passive look at each agent's program found, by command.
     agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
     /// This machine's load (MESH-LOAD): the 2 s cache and its subscribers.
@@ -588,6 +590,7 @@ impl Engine {
             chat_heartbeat: Arc::default(),
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
             chat_trigger_engine: std::sync::OnceLock::new(),
+            checks: Default::default(),
             agent_probes: Arc::default(),
             machine_stats: Arc::default(),
             agent_probe_flights: Default::default(),
@@ -717,13 +720,15 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    /// Everything a daemon does on its way out, within `budget`: chat agents
-    /// are stopped and their conversations saved while terminal agents get
-    /// `pty_grace` to exit. They stay resumable.
+    /// Everything a daemon does on its way out, within `budget`: running
+    /// checks are killed, and chat agents are stopped and their conversations
+    /// saved while terminal agents get `pty_grace` to exit. They stay resumable.
     pub async fn shutdown(&self, budget: Duration, pty_grace: Duration) {
         let _ = tokio::time::timeout(budget, async {
             tokio::join!(
+                // First: a chat then takes no killed check for a failed one.
                 self.stop_all_chats(budget),
+                self.checks.close(),
                 self.kill_all_sessions(pty_grace),
                 self.shutdown_routes()
             )

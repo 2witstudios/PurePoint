@@ -194,7 +194,10 @@ async fn given_a_worktree_should_run_checks_with_its_own_build_cache() {
     let mut env = env;
     env.push(("EXPECTED".into(), target));
     let limit = Duration::from_secs(60);
-    let run = gate::run_check(command, &project.root, limit, &env)
+    let run = gate::RunningChecks::default()
+        .start(None, command, &project.root, &env, &[])
+        .unwrap()
+        .finish(limit)
         .await
         .unwrap();
     assert_eq!(run.exit_code, Some(0), "{}", run.output);

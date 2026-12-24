@@ -20,12 +20,16 @@ fn is_running_loop(stored: &StoredTrigger) -> bool {
     is_loop(stored) && stored.trigger.is_on() && (stored.trigger.round > 0 || stored.due)
 }
 
+/// Pause a trigger that is on. One that is done, off or already paused stays so.
 pub(super) fn pause(
     stored: &mut StoredTrigger,
     reason: PauseReason,
     detail: Option<String>,
     at_ms: i64,
 ) {
+    if !stored.trigger.is_on() {
+        return;
+    }
     stored.due = false;
     stored.trigger.paused = Some(TriggerPause {
         reason,
@@ -66,6 +70,7 @@ pub(super) fn update(stored: &mut StoredTrigger, spec: TriggerSpec) {
     let old = std::mem::replace(&mut stored.trigger.spec, spec);
     let new = &stored.trigger.spec;
     if (old.event, old.repeat) != (new.event, new.repeat) {
+        forget_message(stored);
         stored.waiting.clear();
         stored.trigger.round = 0;
         stored.trigger.last = None;
@@ -74,16 +79,24 @@ pub(super) fn update(stored: &mut StoredTrigger, spec: TriggerSpec) {
     }
 }
 
+/// What becomes of the message it sent is no longer about this trigger.
+fn forget_message(stored: &mut StoredTrigger) {
+    stored.sending = None;
+    stored.sent = None;
+}
+
 pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
     match state {
         TriggerSwitch::On if stored.trigger.is_on() => {}
         TriggerSwitch::On => {
+            forget_message(stored);
             stored.trigger.enabled = true;
             stored.trigger.paused = None;
             stored.trigger.round = 0;
             stored.due = is_loop(stored);
         }
         TriggerSwitch::Off => {
+            forget_message(stored);
             stored.trigger.enabled = false;
             stored.trigger.paused = None;
             stored.trigger.round = 0;
@@ -204,20 +217,48 @@ pub(super) fn out_of_rounds(stored: &StoredTrigger) -> bool {
     limit.is_some_and(|limit| stored.trigger.round >= limit)
 }
 
-/// Its message is about to be sent as `request_id`, saved first so that a
-/// restart can't send it again.
-pub(super) fn sending(
-    stored: &mut StoredTrigger,
+/// The chat has the message sent as `request_id`, or never got it: then the
+/// step is undone, to be tried again.
+pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool, at_ms: i64) {
+    for stored in &mut agent.triggers {
+        let Some(send) = stored.sending.take_if(|send| send.request_id == request_id) else {
+            continue;
+        };
+        if !has_it {
+            continue;
+        }
+        stored.sent = Some(send.request_id);
+        stored.waiting.clear();
+        if is_loop(stored) {
+            stored.trigger.round += 1;
+        }
+        // The agent may already have reported its loop done.
+        if stored.trigger.enabled {
+            finish(stored, send.outcome, at_ms);
+        }
+    }
+}
+
+/// The turn of the message sent as `request_id` is over. `undelivered` says
+/// why, when the message never got one.
+pub(super) fn settled(
+    agent: &mut AgentEntry,
     request_id: &str,
-    outcome: TriggerOutcome,
+    undelivered: Option<(PauseReason, Option<String>)>,
     at_ms: i64,
 ) {
-    stored.sent = Some(request_id.to_owned());
-    stored.waiting.clear();
-    if is_loop(stored) {
-        stored.trigger.round += 1;
+    for stored in &mut agent.triggers {
+        if stored.sent.take_if(|sent| sent == request_id).is_none() {
+            continue;
+        }
+        if let Some((reason, detail)) = &undelivered {
+            // It switched off when it was sent, but it has not done its work.
+            if stored.trigger.spec.repeat == TriggerRepeat::Once {
+                stored.trigger.enabled = true;
+            }
+            pause(stored, *reason, detail.clone(), at_ms);
+        }
     }
-    finish(stored, outcome, at_ms);
 }
 
 pub(super) fn passed(stored: &mut StoredTrigger, at_ms: i64) {

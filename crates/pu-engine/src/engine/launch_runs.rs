@@ -173,6 +173,7 @@ impl Engine {
                 );
             }
         }
+        self.checks.record_in(state.clone());
         let _ = self.engine_state.set(state);
         Ok(report)
     }

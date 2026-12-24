@@ -35,9 +35,9 @@ The types are in `pu-core/src/types/trigger.rs`. In the engine, `trigger_state.r
 
 ! [TRIG-005] `pu trigger done` can't end an `until_passes` loop: the agent's opinion never replaces the check. Every loop message says how to end the loop or report being stuck.
 
-! [TRIG-006] A trigger never does anything twice to be safe. The request ID is saved before its message is sent, and the receipt says what became of it. A message that may not have arrived is never resent: the trigger pauses. A check interrupted by a restart runs again.
+! [TRIG-006] A trigger never does anything twice to be safe. The request ID is saved before its message is sent, and the receipt says what became of it. Without a receipt nothing was handed over, so the step is undone and tried again. A message that was handed over and not acknowledged may not have arrived. It is never resent: the trigger pauses. A check interrupted by a restart runs again.
 
-! [TRIG-007] A person comes first. Their message goes before a trigger's, a turn is never interrupted, and Stop pauses the running loop and ends its check. A suspended chat keeps its triggers and does nothing.
+! [TRIG-007] A person comes first. Their message goes before a trigger's, a turn is never interrupted, and Stop pauses the running loop and ends its check. A Stop that can't be saved is tried again, and nothing is sent until it is. A suspended chat keeps its triggers and does nothing. When it is resumed, messages the person had queued go first.
 
 ! [TRIG-008] Adding a preset or a saved prompt copies it, with its variables filled in. Later edits don't change chats that have it.
 
@@ -49,7 +49,7 @@ The types are in `pu-core/src/types/trigger.rs`. In the engine, `trigger_state.r
 
 ## Pauses
 
-Each has a reason the apps and `pu trigger list` show, and can be resumed.
+Each has a reason the apps and `pu trigger list` show, and can be resumed. Only a trigger that is on pauses, and a pause never replaces an earlier one. A `once` trigger whose message failed or may not have arrived stays on and paused. Resuming it waits for the next event and resends nothing.
 
 | Reason | When |
 |---|---|
@@ -58,7 +58,7 @@ Each has a reason the apps and `pu trigger list` show, and can be resumed.
 | `stopped` | The person pressed Stop |
 | `turn_failed` | The turn ended in an error |
 | `check_error` | The check couldn't start |
-| `delivery_uncertain` | The message may not have arrived |
+| `delivery_uncertain` | The message was handed over and not acknowledged, so it may not have arrived |
 
 | `comment_limit` | Ten wakes in a row brought only comments (review triggers) |
 | `github_failures` | Eight reads of the pull request in a row failed (every pull request trigger) |
@@ -98,10 +98,13 @@ every ~2 min, while wanted ──gh──► one reading ──evaluate──►
 - REQ-TRIG-011: Given a peer without `spawn`, should refuse to add, change or resume a trigger that runs a command.
 - REQ-TRIG-012: Given an old `agent_idle` file, should turn it into a preset with one trigger per step, two for a step with both a check and a message. Given one it can't convert, should leave it in place, listed as invalid.
 - REQ-TRIG-013: Given an agent part way through an old sequence, should drop its finished steps and keep the receipt of a message in flight.
-- REQ-TRIG-014: Given a chat whose worktree branch has an open pull request, should link it after a turn ends and show it in the triggers list (TRIG-2.1).
-- REQ-TRIG-015: Given a newly failed check, should wake the chat once per check and head commit, with its name and link but no logs (TRIG-2.2).
-- REQ-TRIG-016: Given a review or comment from someone else, should wake the chat, quoting only trusted authors (TRIG-2.3).
-- REQ-TRIG-017: Given checks passed, a conflict, a merge or a close, should fire the matching trigger, and stop reading after a merge or close (TRIG-2.4).
-- REQ-TRIG-018: Given a daemon restart, should not repeat events already delivered (TRIG-2.5).
-- REQ-TRIG-019: Given ten comment-only wakes in a row, eight failed reads, or `gh` missing or signed out, should pause with that reason (TRIG-2.6).
-- REQ-TRIG-020: Given a chat whose branch gains a pull request, should offer "Subscribe to PR events" once, and add failed checks, reviews and conflicts only when the person accepts (TRIG-2.7).
+- REQ-TRIG-014: Given a daemon that ended before the chat took a message, should send it once. Given one that ended after the agent acknowledged it, should treat the turn as cut short and go on.
+- REQ-TRIG-015: Given a switch to an earlier session, should not take that session's last turn as a finished turn.
+- REQ-TRIG-016: Given a message that starts with `/new`, `/clear` or `/resume`, should refuse the trigger: the chat takes these for itself.
+- REQ-TRIG-017: Given a chat whose worktree branch has an open pull request, should link it after a turn ends and show it in the triggers list (TRIG-2.1).
+- REQ-TRIG-018: Given a newly failed check, should wake the chat once per check and head commit, with its name and link but no logs (TRIG-2.2).
+- REQ-TRIG-019: Given a review or comment from someone else, should wake the chat, quoting only trusted authors (TRIG-2.3).
+- REQ-TRIG-020: Given checks passed, a conflict, a merge or a close, should fire the matching trigger, and stop reading after a merge or close (TRIG-2.4).
+- REQ-TRIG-021: Given a daemon restart, should not repeat events already delivered (TRIG-2.5).
+- REQ-TRIG-022: Given ten comment-only wakes in a row, eight failed reads, or `gh` missing or signed out, should pause with that reason (TRIG-2.6).
+- REQ-TRIG-023: Given a chat whose branch gains a pull request, should offer "Subscribe to PR events" once, and add failed checks, reviews and conflicts only when the person accepts (TRIG-2.7).

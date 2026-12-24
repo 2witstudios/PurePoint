@@ -219,7 +219,8 @@ impl Engine {
         };
         let worktree = (!pu_core::canon::same_path(root, cwd)).then_some(cwd);
         let env = self.check_env(worktree).await;
-        let report = gate::run_commit_checks(&checks, cwd, &env, hook.as_ref()).await?;
+        let report =
+            gate::run_commit_checks(&self.checks, &checks, cwd, &env, hook.as_ref()).await?;
         Ok((!report.passed).then_some(report.output))
     }
 

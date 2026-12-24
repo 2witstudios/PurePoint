@@ -152,6 +152,8 @@ pub enum InvalidTrigger {
     LimitOutOfRange,
     #[error("the message is empty")]
     EmptyMessage,
+    #[error("a trigger can't send /new, /clear or /resume")]
+    SessionCommand,
     #[error("the command is empty")]
     EmptyCommand,
     #[error("timeout must be more than 0")]
@@ -190,10 +192,12 @@ impl TriggerSpec {
             } => return Err(InvalidTrigger::ZeroTimeout),
             TriggerAction::Run { on_fail, .. } => on_fail.as_ref(),
         };
-        if message.is_some_and(|message| message.text.trim().is_empty()) {
-            return Err(InvalidTrigger::EmptyMessage);
+        match message.map(|message| message.text.split_whitespace().next()) {
+            Some(None) => Err(InvalidTrigger::EmptyMessage),
+            // The chat takes these for itself: they reach no agent.
+            Some(Some("/new" | "/clear" | "/resume")) => Err(InvalidTrigger::SessionCommand),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// The most rounds this loop runs; `None` when it isn't a loop.
@@ -401,6 +405,13 @@ pub struct TriggerOccurrence {
     pub facts: String,
 }
 
+/// A message on its way to the chat, and what sending it means.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerSend {
+    pub request_id: String,
+    pub outcome: TriggerOutcome,
+}
+
 /// A trigger with what only the daemon needs to run it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredTrigger {
@@ -409,8 +420,11 @@ pub struct StoredTrigger {
     /// Its turn in the current pass over the turn-finished triggers.
     #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
     pub due: bool,
-    /// The request ID of its message whose turn has not ended yet. Saved
-    /// before the message is sent, so it is never sent twice.
+    /// Its message is being handed to the chat. Saved first, so that after a
+    /// restart the chat's receipt says whether it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sending: Option<TriggerSend>,
+    /// The request ID of its message whose turn has not ended yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<String>,
     /// Occurrences to act on once the chat is idle.
@@ -426,6 +440,7 @@ impl From<Trigger> for StoredTrigger {
         Self {
             trigger,
             due: false,
+            sending: None,
             sent: None,
             waiting: Vec::new(),
             taken: Vec::new(),
@@ -629,6 +644,14 @@ mod tests {
         let blank = json!({"text": " "});
         for (action, error) in [
             (json!({"kind": "send", "message": blank}), EmptyMessage),
+            (
+                json!({"kind": "send", "message": {"text": " /clear\n"}}),
+                SessionCommand,
+            ),
+            (
+                json!({"kind": "run", "command": "x", "on_fail": {"text": "/resume ses-1"}}),
+                SessionCommand,
+            ),
             (json!({"kind": "run", "command": " "}), EmptyCommand),
             (
                 json!({"kind": "run", "command": "x", "on_fail": blank}),

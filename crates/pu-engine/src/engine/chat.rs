@@ -776,6 +776,7 @@ impl Engine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&chat.agent_id);
+            self.checks.stop(std::slice::from_ref(&chat.agent_id)).await;
         }
     }
 
@@ -797,6 +798,7 @@ impl Engine {
                 })
                 .collect()
         };
+        self.checks.stop(agent_ids).await;
         for session in sessions {
             session.stop().await;
         }
@@ -818,6 +820,7 @@ impl Engine {
                 })
                 .collect()
         };
+        self.checks.stop(agent_ids).await;
         for session in sessions {
             // Forgotten first, so nothing the stop saves can outlive the kill.
             session.forget();

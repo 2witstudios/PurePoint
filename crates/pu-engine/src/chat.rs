@@ -35,6 +35,8 @@ use crate::chat_revision::RevisionWindow;
 
 #[path = "chat_sessions.rs"]
 mod sessions;
+#[cfg(all(test, unix))]
+pub(crate) use sessions::tests::CODEX as FAKE_CODEX;
 #[path = "chat_transfer.rs"]
 mod transfer;
 pub(crate) use transfer::{Ask, TransferError};
@@ -132,6 +134,10 @@ pub struct Update {
 /// The start of the request ID of every message a trigger sends.
 pub(crate) const TRIGGER_REQUEST: &str = "trigger:";
 
+/// Where a chat keeps the ID of the turn that came with the session it was
+/// last switched to.
+const SESSION_TURN: &str = "triggers.session_turn";
+
 /// What a chat's triggers need to know about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TriggerView {
@@ -139,7 +145,8 @@ pub(crate) struct TriggerView {
     /// The running turn, or the last one.
     pub turn: Option<TriggerTurn>,
     pub running: bool,
-    /// A person's answer or a queued message comes before any trigger.
+    /// A person's answer or a queued message comes before any trigger, and
+    /// so does a trigger's message whose turn has yet to start.
     pub waiting: bool,
 }
 
@@ -148,6 +155,8 @@ pub(crate) struct TriggerTurn {
     pub id: String,
     pub status: TurnStatus,
     pub error: Option<String>,
+    /// The chat was switched to the session it ended in.
+    pub came_with_session: bool,
     /// A trigger's message started it.
     pub by_trigger: bool,
 }
@@ -155,18 +164,25 @@ pub(crate) struct TriggerTurn {
 impl TriggerView {
     fn of(inner: &Inner) -> Self {
         let snapshot = inner.conversation.snapshot();
+        let came_with_session = inner.host_state.get(SESSION_TURN);
         Self {
             native_session: snapshot.thread.native_session_id.clone(),
             turn: snapshot.turn.as_ref().map(|turn| TriggerTurn {
                 id: turn.id.clone(),
                 status: turn.status,
                 error: turn.error.clone(),
+                came_with_session: came_with_session
+                    .is_some_and(|id| id.as_str() == Some(&turn.id)),
                 by_trigger: snapshot.deliveries.iter().any(|(request, delivery)| {
                     request.starts_with(TRIGGER_REQUEST) && delivery.effective_turn_id() == turn.id
                 }),
             }),
             running: snapshot.is_running(),
-            waiting: !snapshot.requests.is_empty() || !inner.queue.is_empty(),
+            waiting: !snapshot.requests.is_empty()
+                || !inner.queue.is_empty()
+                || snapshot.deliveries.iter().any(|(request, delivery)| {
+                    request.starts_with(TRIGGER_REQUEST) && delivery.pending()
+                }),
         }
     }
 
@@ -771,6 +787,11 @@ pub struct ChatSession {
     /// Called when the turn state or pending requests change.
     on_change: Notify,
     pub(crate) trigger_changes: std::sync::OnceLock<tokio::sync::mpsc::Sender<()>>,
+    /// Held while a trigger's message is handed over, and by what must not
+    /// come in between: the person's edits and Stop.
+    pub(crate) trigger_send: Mutex<()>,
+    /// Stop was pressed, but the pause it means could not be saved yet.
+    pub(crate) stop_unsaved: AtomicBool,
     /// When its agent last said a loop is stuck, and why: pushed like a question.
     pub(crate) stuck: StdMutex<Option<(i64, String)>>,
     pub(crate) signal_launch_id: String,
@@ -1028,6 +1049,8 @@ impl ChatSession {
             updates,
             on_change,
             trigger_changes: std::sync::OnceLock::new(),
+            trigger_send: Mutex::default(),
+            stop_unsaved: AtomicBool::default(),
             stuck: StdMutex::default(),
             signal_launch_id: pu_core::id::session_id(),
             runs: std::sync::OnceLock::new(),
@@ -2381,8 +2404,9 @@ impl ChatSession {
         Ok(turn_id)
     }
 
-    /// Send what was waiting behind a turn after its forced interrupt.
-    async fn resume_queue(self: &Arc<Self>) {
+    /// Send what was waiting: behind a turn, after its forced interrupt, or
+    /// in a suspended chat.
+    pub(crate) async fn resume_queue(self: &Arc<Self>) {
         let mut inner = self.inner.lock().await;
         if let Err(e) = self.pump(&mut inner).await {
             Self::fail_queue(self, &mut inner, &e.to_string());
@@ -4084,9 +4108,11 @@ impl ChatSession {
                     }
                     if matches!(
                         &event,
-                        Event::TurnEnded { .. }
+                        Event::TurnStarted { .. }
+                            | Event::TurnEnded { .. }
                             | Event::Delivery { .. }
                             | Event::Request { .. }
+                            | Event::Queued { .. }
                             | Event::Unqueued { .. }
                     ) && inner.process.as_ref().is_none_or(|p| !p.background)
                     {
