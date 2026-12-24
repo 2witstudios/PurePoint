@@ -92,6 +92,8 @@ relaunch. If recovery already ran, you're done.
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
 - A machine that joins a mesh with no hub and no discovery always keeps the address of the machine that invited it. It used to show as joined a moment before it kept that address, and a crash or failed write in that moment left it unable to reach any member.
 - A chat whose loop is stuck asks for you until you resume, switch off or remove the loop. It could miss the question, lose it when the daemon restarted, or go on asking after the loop was gone.
+- When a project sets its own command for OpenCode, a stored OpenCode chat starts it once the chat runs, not when you open the chat to read it.
+- `pu-engine &` in a terminal no longer stops as soon as it starts, waiting for the terminal.
 - **Restarting the daemon always starts it again.** If it was starting another program at that moment, it could stop and not come back.
 - **Adding a project starts nothing by itself.** Messages that were waiting in its chats are not sent; their text stays in the chat. Its terminals show as ended, so removing a project and adding it again no longer resumes them. A project whose `.pu` folder, or a folder in it that PurePoint keeps chats, triggers or agent output in, is a link is not added; the error names the folder.
 - Saving a project's settings, agents, swarms, templates or presets never writes through a link in its `.pu` folder: the link is replaced with a file.
