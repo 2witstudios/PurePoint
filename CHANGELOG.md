@@ -91,7 +91,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
-- **A browser tab opens again on the iPhone after its machine closed it.** A machine stops its browser after 30 unused minutes, and the iPhone then showed "no tab" with a Reopen button that did nothing. It now opens the page again by itself, in one tab that it shares with your machines. With View only, it says where to open the page. A workspace holding only browser tabs also stays in the iPhone's list.
+- **A browser tab opens again on the iPhone after its machine closed it to save memory.** It used to show "no tab" and a Reopen button that did nothing.
 - **A machine with Full access can put the mesh's projects in order.** Only an admin could, so a move on another machine was refused. Update the hub first: until then, the other machines say that it needs a newer PurePoint.
 - **"Remove from <machine>…" works.** The Mac, Windows, iPhone and iPad offered it for a project on another machine, and it was always refused. It needs Full access there, asks first as before, and keeps the folder, its worktrees and `.pu/`. Update that machine first.
 - **An iPad with Full access puts the mesh's projects in order.** A move was lost when the app quit. It now shows and changes the order the hub keeps, as your machines do. Update the hub first.
