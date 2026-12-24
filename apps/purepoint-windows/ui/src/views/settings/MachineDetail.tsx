@@ -236,7 +236,11 @@ function RoleFact({
       action={
         run === undefined ? undefined : (
           <button type="button" className="settings-button" onClick={run}>
-            {onMake === undefined ? PAGE_WORDS.adminStop : PAGE_WORDS.adminMake}
+            {onMake !== undefined
+              ? PAGE_WORDS.adminMake
+              : member === roster.thisMember
+                ? PAGE_WORDS.adminStop
+                : PAGE_WORDS.adminRemove}
           </button>
         )
       }
@@ -714,7 +718,9 @@ export function ThisPcDetail({
           />
           <Fact
             label="Recovery key"
-            note={pageWords(PAGE_WORDS.recoveryKeyNote, { admins: makers })}
+            note={
+              makers === '' ? undefined : pageWords(PAGE_WORDS.recoveryKeyNote, { admins: makers })
+            }
             action={
               roster.founding ? undefined : (
                 <button type="button" className="settings-button" onClick={onRecover}>

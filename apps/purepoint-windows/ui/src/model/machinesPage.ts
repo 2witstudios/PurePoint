@@ -373,10 +373,13 @@ export const PAGE_WORDS = {
   adminOnly: 'Only <admins> can make another machine an admin. Open this page there.',
   adminHow: 'To make <here> an admin, open its page on <admins> and choose Make Admin.',
   adminStop: 'Stop Being an Admin…',
-  adminStopTitle: 'Stop <name> being an admin?',
+  adminStopTitle: 'Stop <here> being an admin?',
   adminStopText:
     'It stays in the mesh and keeps its access, but can no longer approve, change or remove machines and devices. It can be made an admin again on <admins>.',
   adminStopConfirm: 'Stop Being an Admin',
+  adminRemove: 'Remove as Admin…',
+  adminRemoveTitle: 'Remove <name> as an admin?',
+  adminRemoveConfirm: 'Remove as Admin',
   adminStopDone: '<name> is no longer an admin. It is still in the mesh.',
   adminApprove: 'Also make <name> an admin',
   adminApproveText: 'It can then approve, change and remove machines and devices.',
@@ -388,6 +391,7 @@ export const PAGE_WORDS = {
   joinNeedsUpdate: 'It runs an older PurePoint. Update PurePoint on it, then use a new code.',
   adminWaiting:
     "<this> is an admin, but can't approve joins yet. It is waiting for a key from <admins>, and gets it by itself once it reaches one of them.",
+  adminWaitingShort: 'Approve it on <admins>. <this> is still waiting for its key.',
   machineNeedsUpdate:
     '<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it.',
   settleTitle: 'Settle with the recovery key',
@@ -490,9 +494,8 @@ export const PAGE_WORDS = {
   adminsText: 'Admins approve what joins, and change or remove it.',
   adminsHere:
     '<this> already has full access. An admin can also add and remove devices, and change access.',
-  recoveryKeyText: 'Shown once, on the machine where the mesh was made',
-  recoveryKeyNote:
-    "You need it to remove <admins>, for example after a theft, or when no machine that can make admins is left. If the key is lost too, only a new mesh can have another admin. PurePoint doesn't keep it, and can't show it again or replace it.",
+  recoveryKeyText: 'Shown once, on the machine where the mesh was made.',
+  recoveryKeyNote: 'Only needed if <admins> is lost or stolen.',
   leaveNote: '<this> and the others stop reaching each other.',
   daemonWaiting: "Waiting for PurePoint's daemon on <here>…",
   policyNewer: "Version <version> · newer than <here>'s",
