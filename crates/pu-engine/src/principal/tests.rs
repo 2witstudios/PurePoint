@@ -591,6 +591,9 @@ fn given_the_signed_policy_should_apply_scope_expiry_denies_and_revocation() {
         cert_serial: None,
         at: 500,
         reason: "lost".into(),
+        by: None,
+        via: None,
+        sig: None,
     });
     assert_eq!(
         peer().authorize(&health, Some(&revoked), ProjectScope::None),

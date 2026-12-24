@@ -1,0 +1,609 @@
+//! What one policy may say about admins (A2), as vectors the iPhone and iPad
+//! check too. What machines do with several policies: `store_admin_tests.rs`.
+
+use std::sync::Arc;
+
+use super::*;
+use crate::identity::MemoryKey;
+use crate::mesh::policy::RosterEntry;
+use crate::mesh::root::MeshRoot;
+
+const FIXTURE: &str = include_str!("../../../../docs/reference/fixtures/mesh-admins/policies.json");
+
+/// A mesh: `keys[0]` its founding admin, the others in the roster, and one
+/// device.
+struct Mesh {
+    root: MeshRoot,
+    keys: Vec<Arc<MemoryKey>>,
+    admins: SignedAdminSet,
+    founders: Founders,
+    policy: Policy,
+}
+
+fn entry(id: String, kind: MemberKind, serial: &str, admin: bool) -> RosterEntry {
+    RosterEntry {
+        name: format!("n{serial}"),
+        id,
+        kind,
+        cert_serial: serial.into(),
+        admin,
+        cert_not_after: None,
+    }
+}
+
+const DEVICE: &str = "d-aaaaaaaaaaaaaaaa";
+
+impl Mesh {
+    fn new() -> Self {
+        let root = MeshRoot::generate().unwrap();
+        let keys: Vec<_> = (0..5).map(|_| MemoryKey::generate()).collect();
+        let admins = AdminSet {
+            mesh_id: root.mesh_id().into(),
+            epoch: 1,
+            admins: vec![AdminKey::of(keys[0].public_key_spki())],
+        }
+        .sign(root.recovery().unwrap())
+        .unwrap();
+        let first = entry(
+            member_of(keys[0].as_ref()),
+            MemberKind::Computer,
+            "00",
+            true,
+        );
+        let mut policy = Policy::initial(root.mesh_id(), "home", first, 100);
+        for (n, key) in keys.iter().enumerate().skip(1) {
+            let id = member_of(key.as_ref());
+            let member = entry(id, MemberKind::Computer, &format!("0{n}"), false);
+            policy.members.push(member);
+        }
+        let device = entry(DEVICE.into(), MemberKind::Device, "d0", false);
+        policy.members.push(device);
+        Self {
+            founders: Founders::of(&admins).unwrap(),
+            root,
+            keys,
+            admins,
+            policy,
+        }
+    }
+
+    fn id(&self, n: usize) -> String {
+        member_of(self.keys[n].as_ref())
+    }
+
+    /// `by` makes `new` an admin.
+    fn add(&mut self, by: usize, new: usize) {
+        let spki = self.keys[new].public_key_spki().to_vec();
+        let key = self.keys[by].clone();
+        self.founders
+            .add(&mut self.policy, &spki, key.as_ref())
+            .unwrap();
+        self.founders.mark(&mut self.policy);
+    }
+
+    fn revoke(&mut self, member: usize) {
+        let id = self.id(member);
+        self.policy.members.retain(|m| m.id != id);
+        let serial = Some(format!("0{member}"));
+        let revoked = Revoked::new(Some(id), serial, 200, "lost");
+        self.policy.revoked.push(revoked);
+    }
+
+    fn settle(&mut self, by: usize) {
+        let key = self.keys[by].clone();
+        self.founders
+            .settle(&mut self.policy, key.as_ref())
+            .unwrap();
+    }
+
+    /// The policy as it is, signed by `by`, whoever that is.
+    fn sign(&self, by: usize) -> Envelope {
+        let policy = serde_json::to_value(&self.policy).unwrap();
+        Envelope {
+            format: 2,
+            alg: "ES256".into(),
+            sig: sign(self.keys[by].as_ref(), &policy).unwrap(),
+            policy,
+            signer: self.id(by),
+            admins: self.admins.clone(),
+            beside: Entries::default(),
+        }
+    }
+}
+
+type Change = fn(&mut Mesh);
+
+/// Policies every machine accepts: what they are, how they came to be, who
+/// signs, and which of the five are admins.
+const ACCEPTED: &[(&str, Change, usize, &[usize])] = &[
+    ("no added admin", |_| {}, 0, &[0]),
+    ("one added, signed by it", |m| m.add(0, 1), 1, &[0, 1]),
+    (
+        "a chain of three, signed by the last",
+        |m| {
+            m.add(0, 1);
+            m.add(1, 2);
+            m.add(2, 3);
+        },
+        3,
+        &[0, 1, 2, 3],
+    ),
+    (
+        "one added by two admins",
+        |m| {
+            m.add(0, 1);
+            m.add(0, 2);
+            m.add(1, 2);
+        },
+        0,
+        &[0, 1, 2],
+    ),
+    (
+        "one stopped, and another it had added with it",
+        |m| {
+            m.add(0, 1);
+            m.add(1, 2);
+            let (id, key) = (m.id(1), m.keys[0].clone());
+            m.founders
+                .withdraw(&mut m.policy, &id, key.as_ref())
+                .unwrap();
+            m.settle(0);
+        },
+        0,
+        &[0],
+    ),
+    (
+        "one stopped and added again",
+        |m| {
+            m.add(0, 1);
+            let (id, key) = (m.id(1), m.keys[0].clone());
+            m.founders
+                .withdraw(&mut m.policy, &id, key.as_ref())
+                .unwrap();
+            m.add(0, 1);
+            m.settle(0);
+        },
+        1,
+        &[0, 1],
+    ),
+    (
+        "one that stops itself, signed by it",
+        |m| {
+            m.add(0, 1);
+            m.revoke(4);
+            m.settle(1);
+            let (id, key) = (m.id(1), m.keys[1].clone());
+            m.founders
+                .withdraw(&mut m.policy, &id, key.as_ref())
+                .unwrap();
+            m.settle(1);
+        },
+        1,
+        &[0],
+    ),
+    (
+        "a member revoked by an added admin",
+        |m| {
+            m.add(0, 1);
+            m.revoke(4);
+            m.settle(1);
+        },
+        1,
+        &[0, 1],
+    ),
+    (
+        "an added admin revoked, its removals taken over",
+        |m| {
+            m.add(0, 1);
+            m.add(0, 2);
+            m.revoke(4);
+            m.settle(1);
+            m.revoke(1);
+            m.settle(2);
+        },
+        2,
+        &[0, 2],
+    ),
+];
+
+/// Policies every machine refuses, each signed by a machine that could, or
+/// that has something to gain.
+const REFUSED: &[(&str, Change, usize)] = &[
+    (
+        "a member adds itself as a founding admin would",
+        |m| m.forge(1, 1, None),
+        1,
+    ),
+    ("a member adds another", |m| m.forge(1, 2, None), 0),
+    (
+        "a member adds itself by an addition of another",
+        |m| {
+            m.add(0, 1);
+            let via = m.founders.hash_of(&m.policy.admins_added[0]).unwrap();
+            m.forge(2, 2, Some(via));
+        },
+        2,
+    ),
+    (
+        "two added by nothing but each other",
+        |m| {
+            m.forge(1, 2, Some("11".repeat(32)));
+            let via = m.founders.hash_of(&m.policy.admins_added[0]).unwrap();
+            m.forge(2, 1, Some(via));
+        },
+        1,
+    ),
+    (
+        "an addition with another key",
+        |m| {
+            m.add(0, 1);
+            m.policy.admins_added[0].admin = AdminKey::of(m.keys[2].public_key_spki());
+            m.flag(&[0, 2]);
+        },
+        2,
+    ),
+    (
+        "an addition with an ID that isn't its key's",
+        |m| {
+            m.add(0, 1);
+            m.policy.admins_added[0].admin.id = m.id(2);
+            m.flag(&[0, 2]);
+        },
+        0,
+    ),
+    (
+        "an addition by another admin than its signer",
+        |m| {
+            m.add(0, 1);
+            m.add(0, 2);
+            m.policy.admins_added[1].by = m.id(1);
+        },
+        0,
+    ),
+    (
+        "an addition with another nonce",
+        |m| {
+            m.add(0, 1);
+            m.policy.admins_added[0].nonce = "0".repeat(32);
+        },
+        0,
+    ),
+    (
+        "an addition made under another admin set",
+        |m| {
+            let hash = std::mem::replace(&mut m.founders.hash, "22".repeat(32));
+            m.add(0, 1);
+            m.founders.hash = hash;
+        },
+        0,
+    ),
+    (
+        "one addition twice",
+        |m| {
+            m.add(0, 1);
+            m.policy.admins_added.push(m.policy.admins_added[0].clone());
+        },
+        0,
+    ),
+    (
+        "a founding admin added",
+        |m| {
+            m.add(0, 1);
+            m.forge(1, 0, None);
+        },
+        0,
+    ),
+    (
+        "an admin nobody added",
+        |m| {
+            m.add(0, 1);
+            m.flag(&[0, 1, 2]);
+        },
+        0,
+    ),
+    ("an admin nobody added, and no list", |m| m.flag(&[0, 2]), 0),
+    (
+        "an added admin the roster doesn't mark",
+        |m| {
+            m.add(0, 1);
+            m.flag(&[0]);
+        },
+        0,
+    ),
+    (
+        "an added admin that isn't in the roster",
+        |m| {
+            m.add(0, 1);
+            let id = m.id(1);
+            m.policy.members.retain(|member| member.id != id);
+        },
+        0,
+    ),
+    (
+        "a stopped admin still listed",
+        |m| {
+            m.add(0, 1);
+            let added = m.policy.admins_added.clone();
+            let (id, key) = (m.id(1), m.keys[0].clone());
+            m.founders
+                .withdraw(&mut m.policy, &id, key.as_ref())
+                .unwrap();
+            m.policy.admins_added = added;
+        },
+        0,
+    ),
+    (
+        "one that hangs from a stopped admin",
+        |m| {
+            m.add(0, 1);
+            m.add(1, 2);
+            let (id, key) = (m.id(1), m.keys[0].clone());
+            m.founders
+                .withdraw(&mut m.policy, &id, key.as_ref())
+                .unwrap();
+            m.flag(&[0, 2]);
+        },
+        0,
+    ),
+    (
+        "an admin stopped by a member",
+        |m| {
+            m.add(0, 1);
+            let added = m.policy.admins_added.remove(0);
+            m.stop(added, 3);
+            m.flag(&[0]);
+        },
+        0,
+    ),
+    (
+        "an admin stopped twice",
+        |m| {
+            m.add(0, 1);
+            let added = m.policy.admins_added.remove(0);
+            m.stop(added.clone(), 0);
+            m.stop(added, 0);
+            m.flag(&[0]);
+        },
+        0,
+    ),
+    (
+        "signed by an admin another one stopped",
+        |m| {
+            m.add(0, 1);
+            let (id, key) = (m.id(1), m.keys[0].clone());
+            m.founders
+                .withdraw(&mut m.policy, &id, key.as_ref())
+                .unwrap();
+            m.settle(0);
+        },
+        1,
+    ),
+    ("signed by a member", |m| m.add(0, 1), 2),
+    (
+        "a removal nobody vouches for",
+        |m| {
+            m.add(0, 1);
+            m.revoke(4);
+        },
+        1,
+    ),
+    (
+        "a removal vouched for by a member",
+        |m| {
+            m.add(0, 1);
+            m.revoke(4);
+            m.vouch(3);
+        },
+        0,
+    ),
+    (
+        "a removal by an admin since stopped",
+        |m| {
+            m.add(0, 1);
+            m.revoke(4);
+            m.settle(1);
+            let (id, key) = (m.id(1), m.keys[0].clone());
+            m.founders
+                .withdraw(&mut m.policy, &id, key.as_ref())
+                .unwrap();
+            m.flag(&[0]);
+        },
+        0,
+    ),
+    (
+        "a removal with another reason",
+        |m| {
+            m.add(0, 1);
+            m.revoke(4);
+            m.settle(1);
+            m.policy.revoked[0].id = Some(m.id(3));
+        },
+        0,
+    ),
+    (
+        "a founding admin removed",
+        |m| {
+            m.add(0, 1);
+            let founder = Revoked::new(Some(m.id(0)), None, 200, "mine");
+            m.policy.revoked.push(founder);
+            m.settle(1);
+        },
+        1,
+    ),
+    (
+        "an added admin's certificate removed, and not its role",
+        |m| {
+            m.add(0, 1);
+            let serial = Revoked::new(None, Some("01".into()), 200, "half");
+            m.policy.revoked.push(serial);
+            m.settle(0);
+        },
+        0,
+    ),
+    (
+        "a removal that names its maker, with no added admin",
+        |m| {
+            m.revoke(4);
+            m.vouch(0);
+        },
+        0,
+    ),
+    (
+        "more added admins than a policy may list",
+        |m| {
+            for n in 0..=MAX_ADMIN_ENTRIES {
+                let key = MemoryKey::generate();
+                let id = member_of(key.as_ref());
+                let member = entry(id, MemberKind::Computer, &format!("e{n}"), true);
+                m.policy.members.push(member);
+                m.founders
+                    .add(&mut m.policy, key.public_key_spki(), m.keys[0].as_ref())
+                    .unwrap();
+            }
+        },
+        0,
+    ),
+];
+
+impl Mesh {
+    /// An addition of `new` that `by` signs with no right to.
+    fn forge(&mut self, by: usize, new: usize, via: Option<String>) {
+        let mut addition = Addition {
+            admin: AdminKey::of(self.keys[new].public_key_spki()),
+            by: self.id(by),
+            via,
+            nonce: "ab".repeat(16),
+            sig: String::new(),
+        };
+        let body = self.founders.addition_body(&addition);
+        addition.sig = sign(self.keys[by].as_ref(), &body).unwrap();
+        self.policy.admins_added.push(addition);
+        let id = self.id(new);
+        for member in &mut self.policy.members {
+            member.admin |= member.id == id;
+        }
+    }
+
+    fn stop(&mut self, addition: Addition, by: usize) {
+        let hash = self.founders.hash_of(&addition).unwrap();
+        let maker = Maker {
+            id: self.id(by),
+            via: None,
+        };
+        let body = self.founders.withdrawal_body(&hash, &maker);
+        self.policy.admins_withdrawn.push(Withdrawal {
+            addition,
+            by: maker.id,
+            via: None,
+            sig: sign(self.keys[by].as_ref(), &body).unwrap(),
+        });
+    }
+
+    /// `by` signs every revocation as a founding admin would.
+    fn vouch(&mut self, by: usize) {
+        let maker = Maker {
+            id: self.id(by),
+            via: None,
+        };
+        for entry in &mut self.policy.revoked {
+            let body = self.founders.revocation_body(entry, &maker);
+            entry.sig = Some(sign(self.keys[by].as_ref(), &body).unwrap());
+            entry.by = Some(maker.id.clone());
+        }
+    }
+
+    fn flag(&mut self, admins: &[usize]) {
+        let ids: Vec<String> = admins.iter().map(|&n| self.id(n)).collect();
+        for member in &mut self.policy.members {
+            member.admin = ids.contains(&member.id);
+        }
+    }
+}
+
+fn admins_of(policy: &Policy) -> BTreeSet<String> {
+    let admins = policy.members.iter().filter(|m| m.admin);
+    admins.map(|m| m.id.clone()).collect()
+}
+
+#[test]
+fn given_a_policy_should_accept_only_admins_a_founding_one_stands_behind() {
+    for (what, change, signer, admins) in ACCEPTED {
+        let mut mesh = Mesh::new();
+        change(&mut mesh);
+        let policy = mesh
+            .sign(*signer)
+            .verify(mesh.root.cert_der(), mesh.root.mesh_id())
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        let expected = admins.iter().map(|&n| mesh.id(n)).collect();
+        assert_eq!(admins_of(&policy), expected, "{what}");
+    }
+    for (what, change, signer) in REFUSED {
+        let mut mesh = Mesh::new();
+        change(&mut mesh);
+        let verdict = mesh
+            .sign(*signer)
+            .verify(mesh.root.cert_der(), mesh.root.mesh_id());
+        assert!(verdict.is_err(), "{what} was accepted");
+    }
+}
+
+#[test]
+fn given_the_shared_policies_should_judge_each_as_the_fixture_says() {
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    let cases = fixture["policies"].as_array().unwrap();
+    assert_eq!(cases.len(), ACCEPTED.len() + REFUSED.len());
+    for case in cases {
+        let what = case["name"].as_str().unwrap();
+        let root = base64::engine::general_purpose::STANDARD
+            .decode(case["root_cert_der_b64"].as_str().unwrap())
+            .unwrap();
+        let envelope: Envelope = serde_json::from_value(case["envelope"].clone()).unwrap();
+        let verdict = envelope.verify(&root, case["mesh_id"].as_str().unwrap());
+        match case["admins"].as_array() {
+            Some(admins) => {
+                let admins = admins.iter().map(|id| id.as_str().unwrap().to_string());
+                assert_eq!(admins_of(&verdict.unwrap()), admins.collect(), "{what}");
+            }
+            None => assert!(verdict.is_err(), "{what} was accepted"),
+        }
+    }
+}
+
+/// Writes `docs/reference/fixtures/mesh-admins/policies.json` afresh:
+/// `cargo test -p pu-core --lib -- --ignored write_admins_fixture`.
+#[test]
+#[ignore = "writes the shared admins fixture; run by hand to regenerate it"]
+fn write_admins_fixture() {
+    let case = |what: &str, change: &Change, signer: usize, admins: Option<&[usize]>| {
+        let mut mesh = Mesh::new();
+        change(&mut mesh);
+        let admins: Option<Vec<String>> =
+            admins.map(|admins| admins.iter().map(|&n| mesh.id(n)).collect());
+        json!({
+            "name": what,
+            "root_cert_der_b64":
+                base64::engine::general_purpose::STANDARD.encode(mesh.root.cert_der()),
+            "mesh_id": mesh.root.mesh_id(),
+            "device": { "id": DEVICE, "cert_serial": "d0" },
+            "envelope": mesh.sign(signer),
+            "admins": admins,
+        })
+    };
+    let accepted = ACCEPTED
+        .iter()
+        .map(|(what, change, signer, admins)| case(what, change, *signer, Some(admins)));
+    let refused = REFUSED
+        .iter()
+        .map(|(what, change, signer)| case(what, change, *signer, None));
+    let fixture = json!({
+        "about": "Policies with admins another admin added, stopped or removed. Loaded by pu-core (crates/pu-core/src/mesh/admins_tests.rs) and the iPhone and iPad apps (MeshEnrollmentTests.swift). Each case is its own mesh, with test keys only. `admins` lists the admins of a policy every machine accepts; null is one every machine refuses. `device` is the device each roster lists.",
+        "policies": accepted.chain(refused).collect::<Vec<_>>(),
+    });
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/reference/fixtures/mesh-admins/policies.json"
+    );
+    let mut text = serde_json::to_string_pretty(&fixture).unwrap();
+    text.push('\n');
+    std::fs::write(path, text).unwrap();
+}

@@ -763,6 +763,104 @@ async fn given_a_peer_outside_the_roster_should_refuse_its_session() {
     assert!(dialed.is_ok(), "listed once B has the newer policy");
 }
 
+/// A15: the root key issues certificates that verify, and nothing more. For a
+/// machine nobody approved, and for a removed admin that kept the key, with
+/// its own machine key or a new one: no session, no read, no announcing of a
+/// join.
+#[tokio::test]
+async fn given_a_certificate_from_the_root_key_alone_should_admit_nobody() {
+    use pu_core::mesh::policy::{
+        BASELINE_READS, DEFAULT_READS, Decision, LocalRestrictions, ProjectScope, authorize,
+    };
+    use pu_core::mesh::root::MemberKind;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let key = b.engine.machine_identity().unwrap().unwrap();
+    let spki = key.public_key_spki().to_vec();
+    a.store.add_admin(&spki, super::unix_now()).unwrap();
+    a.store
+        .revoke(&b.member_id, "lost", None, super::unix_now())
+        .unwrap();
+    a.engine.invalidate_mesh_edge();
+    let root = a.store.root().unwrap().unwrap();
+    let removed = super::edge::Credentials {
+        cert_der: root.issue(MemberKind::Computer, &spki).unwrap(),
+        member_id: b.member_id.clone(),
+        key,
+    };
+    let (_listener, address) = listen(
+        &a,
+        Limits {
+            hello: Duration::from_millis(500),
+            ..Limits::default()
+        },
+    )
+    .await;
+    let trust = a.engine.mesh_identity().unwrap().trust;
+    let policy = a.store.policy().unwrap().unwrap();
+    for me in [
+        member_of(&a, MemberKind::Computer),
+        member_of(&a, MemberKind::Computer),
+        removed,
+    ] {
+        let cert = trust.verify(&me.cert_der, super::unix_now()).unwrap();
+        assert!(a.engine.admit_peer(&cert).is_err());
+        for op in BASELINE_READS.iter().chain(DEFAULT_READS) {
+            let decision = authorize(
+                &policy,
+                &LocalRestrictions::default(),
+                &cert,
+                &a.member_id,
+                op,
+                ProjectScope::None,
+                super::unix_now(),
+            );
+            assert_ne!(decision, Decision::Allowed, "{op}");
+        }
+        let alpn = vec![super::ALPN_PEER.to_vec()];
+        let received = handshake_to(&a, address, &me, alpn).await;
+        let received = String::from_utf8_lossy(&received);
+        assert!(!received.contains("hello"), "{received}");
+        assert!(a.engine.mesh_sessions().list().is_empty());
+        let refused = |line: &str| line.contains(&me.member_id) && line.contains("outcome=error:");
+        let audit = audit_lines(&a, |text| text.lines().any(refused)).await;
+        assert!(audit.lines().any(refused), "{audit}");
+    }
+}
+
+/// A15: a machine a removed admin lets in, with the root key it kept, is in
+/// nobody else's roster.
+#[tokio::test]
+async fn given_a_join_through_a_removed_admin_should_reach_no_other_machine() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let key = b.engine.machine_identity().unwrap().unwrap();
+    let added = a
+        .store
+        .add_admin(key.public_key_spki(), super::unix_now())
+        .unwrap();
+    b.store.apply(&added).unwrap();
+    let mesh = |of: &MeshComputer| pu_core::mesh::store::mesh_dir(&of.home).join("root.key");
+    std::fs::copy(mesh(&a), mesh(&b)).unwrap();
+    a.store
+        .revoke(&b.member_id, "lost", None, super::unix_now())
+        .unwrap();
+    let c = MeshComputer::join(&b, "c");
+    let (_listener, address) = listen(&a, Limits::default()).await;
+
+    let dialed = dial(&c.engine, &a.member_id, &[address], DialLimits::default()).await;
+
+    let refused = dialed.err().expect("no session with an unlisted machine");
+    assert_eq!(refused.code, crate::engine_state::codes::NOT_IN_ROSTER);
+    // Nor does what let it in spread to anyone.
+    assert!(
+        a.engine
+            .apply_mesh_policy(&c.store.envelope().unwrap().unwrap())
+            .await
+            .is_err()
+    );
+}
+
 /// MESH-ISSUE.23: a peer the roster in force no longer lists gets nothing,
 /// not even the default reads, on its open session's next request.
 #[tokio::test]

@@ -5,16 +5,17 @@
 //! canonical bytes with its machine key, and the admin set that names that
 //! key (MESH-ISSUE.23). The admin set `{mesh_id, epoch, admins}` is signed by
 //! the recovery key the pinned root certificate names, which exists only on
-//! paper: adding or removing an admin takes the paper key, so a removed
-//! admin's copy of the root key signs nothing anyone accepts.
+//! paper: adding or removing one of these founding admins takes the paper
+//! key, so a removed one's copy of the root key signs nothing anyone accepts.
+//! They may add admins of their own, in the policy ([`super::admins`]).
 //!
 //! A computer applies a policy only if the admin set verifies against the
-//! pinned root, the signer is in it, the policy's `admin_epoch` is the set's,
-//! the roster's admins are exactly the set's, and it names the pinned mesh.
-//! Policies are ordered by (admin epoch, version): a rollback is refused, and
-//! within an epoch every revocation the cached one had must be kept (a
-//! policy signed from a stale copy cannot undo one). A new epoch starts from
-//! the recovery key's holder, so it may drop what a removed admin added.
+//! pinned root, the signer is in it or added under it, the policy's
+//! `admin_epoch` is the set's, the roster's admins are exactly those, and it
+//! names the pinned mesh. Policies are ordered by (admin epoch, version): a
+//! rollback is refused, and within an epoch no revocation is lost (a policy
+//! signed from a stale copy cannot undo one). A new epoch starts from the
+//! recovery key's holder, so it may drop what a removed admin added.
 //! `local.json` (unsigned) can only take grants away.
 
 use base64::Engine as _;
@@ -22,6 +23,7 @@ use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::admins::{Addition, Entries, FOUNDER_REVOKED, Founders, Withdrawal};
 use super::jcs;
 use super::root::{MemberCert, MemberKind, MeshError, RecoveryKey, member_id_from_spki};
 use crate::identity::{MachineIdentity, p256_point};
@@ -470,6 +472,12 @@ pub struct Envelope {
     pub sig: String,
     /// The admin set in force, signed by the recovery key.
     pub admins: SignedAdminSet,
+    /// What the machine that hands this on holds beside the policy: signed
+    /// entries another admin made that it doesn't list yet, each checked by
+    /// itself. Nothing signs that this is all of them.
+    #[serde(default, skip_serializing_if = "Entries::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub beside: Entries,
 }
 
 /// The computers whose machine keys may sign policies (MESH-ISSUE.23).
@@ -510,7 +518,7 @@ impl AdminKey {
         }
     }
 
-    fn spki_der(&self) -> Option<Vec<u8>> {
+    pub(super) fn spki_der(&self) -> Option<Vec<u8>> {
         base64::engine::general_purpose::STANDARD
             .decode(&self.spki)
             .ok()
@@ -562,7 +570,7 @@ impl SignedAdminSet {
 
 /// Whether `sig` (base64 ASN.1 DER) by `spki` verifies over `value`'s
 /// canonical bytes.
-fn verify_es256(spki: &[u8], value: &Value, sig: &str) -> Result<(), MeshError> {
+pub(super) fn verify_es256(spki: &[u8], value: &Value, sig: &str) -> Result<(), MeshError> {
     let point = p256_point(spki).ok_or_else(|| MeshError::Policy("not a P-256 key".into()))?;
     let bytes = jcs::canonicalize(value).map_err(policy_error)?;
     let sig = base64::engine::general_purpose::STANDARD
@@ -593,6 +601,16 @@ pub struct Policy {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub hub_addresses: Vec<String>,
     pub members: Vec<RosterEntry>,
+    /// The admins other admins added ([`super::admins`]); the founding ones
+    /// are in the admin set. A machine from before v0.19 refuses a policy
+    /// that lists any: its roster has an admin the set doesn't.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub admins_added: Vec<Addition>,
+    /// The additions undone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub admins_withdrawn: Vec<Withdrawal>,
     pub revoked: Vec<Revoked>,
     pub grants: Vec<Grant>,
 }
@@ -638,6 +656,48 @@ pub struct Revoked {
     pub cert_serial: Option<String>,
     pub at: i64,
     pub reason: String,
+    /// The admin that revoked it, the addition that makes it one (none for a
+    /// founding admin) and its signature, base64: only in a mesh with added
+    /// admins ([`super::admins`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sig: Option<String>,
+}
+
+impl Revoked {
+    pub fn new(id: Option<String>, cert_serial: Option<String>, at: i64, reason: &str) -> Self {
+        Self {
+            id,
+            cert_serial,
+            at,
+            reason: reason.to_string(),
+            by: None,
+            via: None,
+            sig: None,
+        }
+    }
+
+    /// Whether both say the same, whoever vouches for it.
+    pub fn same(&self, other: &Self) -> bool {
+        (&self.id, &self.cert_serial, self.at, &self.reason)
+            == (&other.id, &other.cert_serial, other.at, &other.reason)
+    }
+
+    /// The same, vouched for by nobody.
+    pub(super) fn unsigned(&self) -> Self {
+        Self::new(
+            self.id.clone(),
+            self.cert_serial.clone(),
+            self.at,
+            &self.reason,
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -673,7 +733,7 @@ pub struct Deny {
     pub projects: Option<Vec<String>>,
 }
 
-fn policy_error(error: impl std::fmt::Display) -> MeshError {
+pub(super) fn policy_error(error: impl std::fmt::Display) -> MeshError {
     MeshError::Policy(error.to_string())
 }
 
@@ -690,6 +750,8 @@ impl Policy {
             hub: None,
             hub_addresses: Vec::new(),
             members: vec![creator],
+            admins_added: Vec::new(),
+            admins_withdrawn: Vec::new(),
             revoked: Vec::new(),
             grants: vec![Self::full_use_between_computers()],
         }
@@ -725,24 +787,17 @@ impl Policy {
             return Err(MeshError::Policy("the policy names another mesh".into()));
         }
         let signer = member_id_from_spki(MemberKind::Computer, key.public_key_spki());
-        if !set.contains(&signer) {
-            return Err(MeshError::Key(
-                "this machine is not a mesh admin: an admin with the recovery key can make it one"
-                    .into(),
-            ));
-        }
+        Founders::of(admins)?.check_signer(self, &signer)?;
         let policy = serde_json::to_value(self).map_err(policy_error)?;
-        let bytes = jcs::canonicalize(&policy).map_err(policy_error)?;
-        let sig = key
-            .sign(&bytes)
-            .map_err(|e| MeshError::Key(e.to_string()))?;
+        let sig = super::admins::sign(key, &policy)?;
         Ok(Envelope {
             format: FORMAT,
             alg: ALG.into(),
             policy,
             signer,
-            sig: base64::engine::general_purpose::STANDARD.encode(sig),
+            sig,
             admins: admins.clone(),
+            beside: Entries::default(),
         })
     }
 
@@ -753,12 +808,20 @@ impl Policy {
         }
     }
 
+    /// Whether any admin was ever added by another in this epoch, and not
+    /// removed for good: every entry then names who made it.
+    pub fn names_added_admins(&self) -> bool {
+        !self.admins_added.is_empty() || !self.admins_withdrawn.is_empty()
+    }
+
     /// Mark exactly the admin set's members as admins in the roster. A new
-    /// epoch starts its versions again at 1.
+    /// epoch starts its versions again at 1, and with no added admins.
     pub fn set_admins(&mut self, set: &AdminSet) {
         if set.epoch != self.admin_epoch {
             self.version = 1;
         }
+        self.admins_added.clear();
+        self.admins_withdrawn.clear();
         self.admin_epoch = set.epoch;
         for member in &mut self.members {
             member.admin = set.contains(&member.id);
@@ -808,11 +871,17 @@ impl Policy {
 }
 
 impl Envelope {
-    /// The signed policy's SHA-256 over its canonical bytes, in hex. The
-    /// signature is left out: signing one policy twice gives one digest.
+    /// The signed policy's SHA-256 over its canonical bytes, in hex, and
+    /// with it what is held beside the policy, if anything: two machines that
+    /// hold different entries tell each other. The signature is left out:
+    /// signing one policy twice gives one digest.
     pub fn digest(&self) -> Result<String, MeshError> {
         use sha2::Digest as _;
-        let bytes = jcs::canonicalize(&self.policy).map_err(policy_error)?;
+        let mut bytes = jcs::canonicalize(&self.policy).map_err(policy_error)?;
+        if !self.beside.is_empty() {
+            let beside = serde_json::to_value(self.beside.unsigned()).map_err(policy_error)?;
+            bytes.extend(jcs::canonicalize(&beside).map_err(policy_error)?);
+        }
         Ok(sha2::Sha256::digest(&bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -830,8 +899,9 @@ impl Envelope {
 
     /// The policy, if this envelope is well formed, its admin set is
     /// signed by the recovery key the pinned root certificate `root_der`
-    /// names, and its signer is an admin of that set, for `mesh_id`. Fails
-    /// closed on an unknown format or algorithm.
+    /// names, and its signer is an admin of that set or added under it
+    /// ([`super::admins`]), for `mesh_id`. Fails closed on an unknown format
+    /// or algorithm. What is beside the policy is not looked at.
     pub fn verify(&self, root_der: &[u8], mesh_id: &str) -> Result<Policy, MeshError> {
         if self.format != FORMAT {
             return Err(MeshError::Policy(format!("unknown format {}", self.format)));
@@ -841,14 +911,12 @@ impl Envelope {
         }
         let recovery = super::root::recovery_spki(root_der)?;
         let set = self.admins.verify(&recovery, mesh_id)?;
-        let signer = set
-            .admins
-            .iter()
-            .find(|admin| admin.id == self.signer)
-            .and_then(AdminKey::spki_der)
-            .ok_or_else(|| MeshError::Policy(format!("{} is not an admin", self.signer)))?;
-        verify_es256(&signer, &self.policy, &self.sig)?;
+        // What has no canonical form was signed by nobody.
+        jcs::canonicalize(&self.policy).map_err(policy_error)?;
         let policy: Policy = serde_json::from_value(self.policy.clone()).map_err(policy_error)?;
+        let founders = Founders::of(&self.admins)?;
+        let signer = founders.signer_key(&policy, &self.signer)?;
+        verify_es256(&signer, &self.policy, &self.sig)?;
         if policy.mesh_id != mesh_id {
             return Err(MeshError::Policy(format!(
                 "the policy is for {}, not {mesh_id}",
@@ -860,108 +928,31 @@ impl Envelope {
                 "the policy was signed under another admin set".into(),
             ));
         }
-        let roster_admins: std::collections::BTreeSet<&str> = policy
+        let admins = founders.check(&policy, &self.signer)?;
+        let roster_admins: std::collections::BTreeSet<String> = policy
             .members
             .iter()
             .filter(|member| member.admin)
-            .map(|member| member.id.as_str())
+            .map(|member| member.id.clone())
             .collect();
-        let set_admins: std::collections::BTreeSet<&str> =
-            set.admins.iter().map(|admin| admin.id.as_str()).collect();
-        if roster_admins != set_admins {
+        if roster_admins != admins {
             return Err(MeshError::Policy(
                 "the roster's admins are not the admin set's".into(),
             ));
         }
-        // Only the recovery key removes an admin (a new set without it): no
-        // admin may lock another out by revoking it.
-        let admin_serials: std::collections::BTreeSet<&str> = policy
-            .members
-            .iter()
-            .filter(|member| member.admin)
-            .map(|member| member.cert_serial.as_str())
-            .collect();
-        if policy.revoked.iter().any(|revoked| {
-            revoked
-                .id
-                .as_deref()
-                .is_some_and(|id| set_admins.contains(id))
-                || revoked
-                    .cert_serial
-                    .as_deref()
-                    .is_some_and(|serial| admin_serials.contains(serial))
-        }) {
-            return Err(MeshError::Policy(
-                "the policy revokes an admin: removing one takes the recovery key".into(),
-            ));
-        }
-        Ok(policy)
-    }
-
-    /// [`Self::verify`], newer than `cached` by [`Rank`] (a rollback is
-    /// refused). A newer epoch, which the recovery key signed, starts at
-    /// most at [`MAX_VERSION_STEP`] and is not held to `cached`'s
-    /// revocations: the store carries those it drops (delta review N1).
-    /// Within an epoch the version rises by at most that step, the admin
-    /// set is the cached one and every revocation stays, so a policy
-    /// signed from a stale copy cannot undo one.
-    pub fn verify_newer(
-        &self,
-        root_der: &[u8],
-        mesh_id: &str,
-        cached: Option<&Policy>,
-    ) -> Result<Policy, MeshError> {
-        let policy = self.verify(root_der, mesh_id)?;
-        let Some(cached) = cached else {
-            return Ok(policy);
+        // Only the recovery key removes a founding admin (a new set without
+        // it): no admin may lock it out by revoking it. An added one's
+        // revocation, by ID, ends its role, so it is no admin here; one by
+        // certificate alone would leave it half in.
+        let revokes_an_admin = |revoked: &Revoked| {
+            founders.names_a_founder(revoked)
+                || revoked.cert_serial.as_deref().is_some_and(|serial| {
+                    let mut admins = policy.members.iter().filter(|member| member.admin);
+                    admins.any(|member| member.cert_serial == serial)
+                })
         };
-        if policy.admin_epoch < cached.admin_epoch {
-            return Err(MeshError::Policy(format!(
-                "admin set {} is older than {}: rollback refused",
-                policy.admin_epoch, cached.admin_epoch
-            )));
-        }
-        if policy.admin_epoch > cached.admin_epoch {
-            if policy.version > MAX_VERSION_STEP {
-                return Err(MeshError::Policy(format!(
-                    "admin set {} starts at version {}: a new set starts at 1",
-                    policy.admin_epoch, policy.version
-                )));
-            }
-            return Ok(policy);
-        }
-        if policy.version <= cached.version {
-            return Err(MeshError::Policy(format!(
-                "version {} is not newer than {}: rollback refused",
-                policy.version, cached.version
-            )));
-        }
-        if !cached.revoked.iter().all(|r| policy.revoked.contains(r)) {
-            return Err(MeshError::Policy(
-                "this policy drops a revocation: pull the newest policy first".into(),
-            ));
-        }
-        if policy.version - cached.version > MAX_VERSION_STEP {
-            return Err(MeshError::Policy(format!(
-                "version {} jumps too far past {}",
-                policy.version, cached.version
-            )));
-        }
-        // One epoch, one admin set: two recovery-key changes made from the
-        // same stale copy can't replace each other by version.
-        let admins = |policy: &Policy| -> std::collections::BTreeSet<String> {
-            policy
-                .members
-                .iter()
-                .filter(|member| member.admin)
-                .map(|member| member.id.clone())
-                .collect()
-        };
-        if admins(&policy) != admins(cached) {
-            return Err(MeshError::Policy(format!(
-                "admin set {} differs from the one this machine holds: pull the newest policy first",
-                policy.admin_epoch
-            )));
+        if policy.revoked.iter().any(revokes_an_admin) {
+            return Err(MeshError::Policy(FOUNDER_REVOKED.into()));
         }
         Ok(policy)
     }

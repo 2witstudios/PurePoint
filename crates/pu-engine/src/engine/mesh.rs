@@ -270,6 +270,21 @@ impl Engine {
             .extend(members.iter().map(|id| peer_key(id)));
     }
 
+    /// Let in again whoever the policy in force lists and no longer revokes:
+    /// an added admin's removals end with its role when a founding one that
+    /// never heard of them ends that (A13).
+    fn admit_members_again(&self, policy: &Policy) {
+        self.revocations
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|refused| {
+                !policy.members.iter().any(|member| {
+                    peer_key(&member.id) == *refused
+                        && !policy.is_revoked(&member.id, &member.cert_serial)
+                })
+            });
+    }
+
     fn mesh_store(&self) -> Result<&MeshStore, Refusal> {
         self.mesh.get().ok_or_else(|| {
             Box::new(Response::Error {
@@ -465,6 +480,10 @@ impl Engine {
     /// The policy conflict `pu mesh status` and the apps show (V9).
     fn mesh_policy_conflict(&self) -> Option<pu_core::protocol::MeshPolicyConflict> {
         let conflict = self.mesh.get()?.conflict().ok()??;
+        // Only what a machine that is no admin here signed: nothing to do.
+        if conflict.digests.is_empty() && !conflict.recovery {
+            return None;
+        }
         let policy = self.mesh_policy()?;
         let signer = policy
             .member(&conflict.signer)
@@ -2026,7 +2045,7 @@ impl Engine {
                 Response::MeshResult {
                     mesh: Some(mesh),
                     recovery_key: Some(recovery_key),
-                    policy: store.policy().map_err(mesh_error)?,
+                    policy: store.policy().map_err(mesh_error)?.map(Box::new),
                     sessions: None,
                     listening: None,
                     hub: None,
@@ -2044,7 +2063,7 @@ impl Engine {
                 Response::MeshResult {
                     mesh,
                     recovery_key: None,
-                    policy: store.policy().map_err(mesh_error)?,
+                    policy: store.policy().map_err(mesh_error)?.map(Box::new),
                     sessions: Some(self.mesh_session_list()),
                     listening: Some(self.mesh_listening()),
                     hub: self.mesh_hub_status(),
@@ -2198,7 +2217,7 @@ impl Engine {
                 Response::MeshResult {
                     mesh: summary(&store, key.as_ref())?,
                     recovery_key: None,
-                    policy: store.policy().map_err(mesh_error)?,
+                    policy: store.policy().map_err(mesh_error)?.map(Box::new),
                     sessions: None,
                     listening: None,
                     hub: None,
@@ -2280,6 +2299,9 @@ impl Engine {
         for id in &ids {
             self.revoke_member(id).await;
         }
+        if let Some(policy) = &after {
+            self.admit_members_again(policy);
+        }
         // A member the new roster drops loses its push devices too.
         self.prune_mesh_push();
         policy_result(envelope.clone(), ids)
@@ -2304,11 +2326,16 @@ impl Engine {
         let roster = store.policy().ok().flatten();
         match store.note_conflict(envelope) {
             Ok(Some(revoked)) => {
-                tracing::warn!(signer = %envelope.signer, "another admin's mesh policy conflicts with this one: sign again on one admin machine");
+                if self.mesh_policy_conflict().is_some() {
+                    tracing::warn!(signer = %envelope.signer, "another admin's mesh policy conflicts with this one: sign again on one admin machine");
+                }
                 self.invalidate_mesh_edge();
                 let rosters: Vec<&Policy> = roster.iter().collect();
                 for id in revoked_members(&revoked, &rosters) {
                     self.revoke_member(&id).await;
+                }
+                if let Ok(Some(policy)) = store.policy() {
+                    self.admit_members_again(&policy);
                 }
                 self.mesh_pending_changed();
                 self.prune_mesh_push();

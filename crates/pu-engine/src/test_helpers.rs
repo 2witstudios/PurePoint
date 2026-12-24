@@ -448,6 +448,9 @@ impl MeshComputer {
                 cert_serial: None,
                 at: policy.issued_at,
                 reason: "lost".into(),
+                by: None,
+                via: None,
+                sig: None,
             });
         })
         .await;

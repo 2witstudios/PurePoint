@@ -44,6 +44,20 @@ impl Signer {
         policy.sign(self.key.as_ref(), &self.admins)
     }
 
+    /// What a machine holding `cached`, signed by this admin, takes from
+    /// `envelope`.
+    fn taken(&self, envelope: &Envelope, cached: &Policy) -> Result<Policy, MeshError> {
+        let mut admins = self.admins.clone();
+        let mut set = admins.unverified().unwrap();
+        if cached.admin_epoch != set.epoch {
+            set.epoch = cached.admin_epoch;
+            admins = set.sign(self.root.recovery().unwrap()).unwrap();
+        }
+        let held = cached.sign(self.key.as_ref(), &admins).unwrap();
+        crate::mesh::admins::take(self.der(), self.mesh_id(), &held, envelope)
+            .map(|(_, policy)| policy)
+    }
+
     fn der(&self) -> &[u8] {
         self.root.cert_der()
     }
@@ -89,20 +103,16 @@ fn given_a_forked_lineage_should_refuse_a_higher_version_that_drops_a_revocation
         cert_serial: Some("02".into()),
         at: 300,
         reason: "lost".into(),
+        by: None,
+        via: None,
+        sig: None,
     });
     let b7 = root.envelope(&v5.next(310).next(320)).unwrap();
-    let error = b7
-        .verify_newer(root.der(), root.mesh_id(), Some(&a6))
-        .unwrap_err();
+    let error = root.taken(&b7, &a6).unwrap_err();
     assert!(error.to_string().contains("drops a revocation"), "{error}");
     // A later policy that keeps it is applied.
     let a7 = root.envelope(&a6.next(330)).unwrap();
-    assert_eq!(
-        a7.verify_newer(root.der(), root.mesh_id(), Some(&a6))
-            .unwrap()
-            .version,
-        7
-    );
+    assert_eq!(root.taken(&a7, &a6).unwrap().version, 7);
 }
 
 fn policy() -> Policy {
@@ -136,26 +146,11 @@ fn given_a_signed_policy_should_verify_it_and_refuse_tampering_rollback_or_unkno
     assert!(envelope.verify(other.der(), root.mesh_id()).is_err());
     assert!(envelope.verify(root.der(), other.mesh_id()).is_err());
 
-    assert!(
-        envelope
-            .verify_newer(root.der(), root.mesh_id(), Some(&policy))
-            .is_err(),
-        "same version"
-    );
+    assert!(root.taken(&envelope, &policy).is_err(), "same version");
     let v2 = policy.next(200);
-    assert!(
-        envelope
-            .verify_newer(root.der(), root.mesh_id(), Some(&v2))
-            .is_err(),
-        "rollback"
-    );
+    assert!(root.taken(&envelope, &v2).is_err(), "rollback");
     let next = root.envelope(&v2).unwrap();
-    assert_eq!(
-        next.verify_newer(root.der(), root.mesh_id(), Some(&policy))
-            .unwrap()
-            .version,
-        2
-    );
+    assert_eq!(root.taken(&next, &policy).unwrap().version, 2);
 
     for (format, alg) in [(1, ALG), (FORMAT, "ES384")] {
         let mut unknown = envelope.clone();
@@ -310,6 +305,9 @@ fn given_a_revoked_or_unknown_certificate_should_refuse_mutations() {
         cert_serial: None,
         at: 5,
         reason: "lost".into(),
+        by: None,
+        via: None,
+        sig: None,
     });
     let local = LocalRestrictions::default();
     let two = peer("m-two", MemberKind::Computer, "02");
@@ -700,6 +698,9 @@ fn given_any_policy_should_show_exactly_what_authorize_allows() {
                 cert_serial: Some("02".into()),
                 at: 0,
                 reason: "lost".into(),
+                by: None,
+                via: None,
+                sig: None,
             });
         }
         if next(4) == 0 {
@@ -779,6 +780,9 @@ fn given_a_refusal_should_name_only_a_project_the_caller_may_see() {
         cert_serial: Some("02".into()),
         at: 0,
         reason: "lost".into(),
+        by: None,
+        via: None,
+        sig: None,
     });
     assert!(!may_name_project(
         &revoked, &none, &two, "m-two", "p-two", 0
@@ -955,6 +959,9 @@ fn given_a_new_admin_epoch_should_supersede_the_old_one() {
         cert_serial: None,
         at: 1,
         reason: "lost".into(),
+        by: None,
+        via: None,
+        sig: None,
     });
     let mut set = mesh.admins.unverified().unwrap();
     set.epoch = 2;
@@ -965,26 +972,16 @@ fn given_a_new_admin_epoch_should_supersede_the_old_one() {
     // revocation the cached policy has (the store carries that one; delta
     // review N1).
     let envelope = next.sign(mesh.key.as_ref(), &admins).unwrap();
-    assert_eq!(
-        envelope
-            .verify_newer(mesh.der(), mesh.mesh_id(), Some(&old))
-            .unwrap()
-            .admin_epoch,
-        2
-    );
+    assert_eq!(mesh.taken(&envelope, &old).unwrap().admin_epoch, 2);
     // Within an epoch a policy still keeps every revocation.
     let mut dropping = old.next(10);
     dropping.revoked.clear();
     let error = mesh
-        .envelope(&dropping)
-        .unwrap()
-        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&old))
+        .taken(&mesh.envelope(&dropping).unwrap(), &old)
         .unwrap_err();
     assert!(error.to_string().contains("drops a revocation"), "{error}");
     let stale = mesh.envelope(&old.next(10)).unwrap();
-    let error = stale
-        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&next))
-        .unwrap_err();
+    let error = mesh.taken(&stale, &next).unwrap_err();
     assert!(error.to_string().contains("rollback"), "{error}");
 }
 
@@ -998,18 +995,11 @@ fn given_a_version_past_the_step_should_refuse_it_and_a_new_epoch_restart_the_co
     let mut far = cached.clone();
     far.version = cached.version + MAX_VERSION_STEP + 1;
     let error = mesh
-        .envelope(&far)
-        .unwrap()
-        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&cached))
+        .taken(&mesh.envelope(&far).unwrap(), &cached)
         .unwrap_err();
     assert!(error.to_string().contains("too far"), "{error}");
     far.version = cached.version + MAX_VERSION_STEP;
-    assert!(
-        mesh.envelope(&far)
-            .unwrap()
-            .verify_newer(mesh.der(), mesh.mesh_id(), Some(&cached))
-            .is_ok()
-    );
+    assert!(mesh.taken(&mesh.envelope(&far).unwrap(), &cached).is_ok());
 
     let mut set = mesh.admins.unverified().unwrap();
     set.epoch = 2;
@@ -1025,10 +1015,8 @@ fn given_a_version_past_the_step_should_refuse_it_and_a_new_epoch_restart_the_co
         }
     );
     next.version = MAX_VERSION_STEP + 1;
-    let error = next
-        .sign(mesh.key.as_ref(), &admins)
-        .unwrap()
-        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&far))
+    let error = mesh
+        .taken(&next.sign(mesh.key.as_ref(), &admins).unwrap(), &far)
         .unwrap_err();
     assert!(error.to_string().contains("starts at"), "{error}");
 }
@@ -1038,13 +1026,20 @@ fn given_a_version_past_the_step_should_refuse_it_and_a_new_epoch_restart_the_co
 #[test]
 fn given_another_admin_set_in_the_same_epoch_should_refuse_it() {
     let mesh = signer();
-    let mut cached = mesh.policy();
-    cached.members[1].admin = true;
-    let error = mesh
-        .envelope(&mesh.policy().next(200))
-        .unwrap()
-        .verify_newer(mesh.der(), mesh.mesh_id(), Some(&cached))
-        .unwrap_err();
+    let cached = mesh.policy();
+    let other = MemoryKey::generate();
+    let mut set = mesh.admins.unverified().unwrap();
+    set.admins.push(AdminKey::of(other.public_key_spki()));
+    let mut rival = mesh.policy().next(200);
+    rival.members[1].id = set.admins[1].id.clone();
+    rival.set_admins(&set);
+    let rival = rival
+        .sign(
+            mesh.key.as_ref(),
+            &set.sign(mesh.root.recovery().unwrap()).unwrap(),
+        )
+        .unwrap();
+    let error = mesh.taken(&rival, &cached).unwrap_err();
     assert!(error.to_string().contains("pull the newest"), "{error}");
 }
 
@@ -1056,12 +1051,9 @@ fn given_a_policy_revoking_an_admin_should_refuse_it() {
     let mesh = signer();
     for (id, serial) in [(Some(mesh.admin()), None), (None, Some("01".to_string()))] {
         let mut policy = mesh.policy();
-        policy.revoked.push(Revoked {
-            id,
-            cert_serial: serial,
-            at: 5,
-            reason: "locked out".into(),
-        });
+        policy
+            .revoked
+            .push(Revoked::new(id, serial, 5, "locked out"));
         let error = mesh
             .envelope(&policy)
             .unwrap()

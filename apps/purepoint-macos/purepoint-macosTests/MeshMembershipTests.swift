@@ -228,6 +228,59 @@ final class MeshMembershipTests: XCTestCase {
         XCTAssertTrue(listing.trust.revokedSerials.contains("0e"))
     }
 
+    /// An admin another admin made, as `pu_core` applies it: it signs policies until it is stopped, and
+    /// no later policy brings it back by leaving that out.
+    func testGivenAnAddedAdminTheDeviceShouldHoldItsPoliciesOnlyUntilItIsStopped() throws {
+        let now = try XCTUnwrap(X509(der: F.deviceCert)).notBefore
+        let serial = try XCTUnwrap(X509(der: F.deviceCert)).serialHex
+        let founder = try P256.Signing.PrivateKey(rawRepresentation: F.computerKey), added = P256.Signing.PrivateKey()
+        let addedID = MeshMemberID.derive(.computer, spki: added.publicKey.derRepresentation)
+        let set: [String: Any] = ["mesh_id": F.meshId, "epoch": 1,
+                                  "admins": [["id": F.computer, "spki": founder.publicKey.derRepresentation.base64EncodedString()]]]
+        func signed(_ type: String, _ fields: [String: Any]) throws -> String {
+            var body = fields
+            body["type"] = type
+            body["mesh_id"] = F.meshId
+            body["set"] = MeshCertificates.hexSHA256(try MeshJSON.canonical(set))
+            return try founder.signature(for: MeshJSON.canonical(body)).derRepresentation.base64EncodedString()
+        }
+        var addition: [String: Any] = ["admin": ["id": addedID, "spki": added.publicKey.derRepresentation.base64EncodedString()],
+                                       "by": F.computer, "nonce": String(repeating: "5a", count: 16)]
+        var body = addition
+        body["type"] = "pu-admin-add/1"
+        body["mesh_id"] = F.meshId
+        body["set"] = MeshCertificates.hexSHA256(try MeshJSON.canonical(set))
+        addition["sig"] = try signed("pu-admin-add/1", addition)
+        let hash = MeshCertificates.hexSHA256(try MeshJSON.canonical(body))
+        let withdrawal: [String: Any] = ["addition": addition, "by": F.computer,
+                                         "sig": try signed("pu-admin-withdraw/1", ["addition": hash, "by": F.computer])]
+        func policy(_ version: Int64, added isAdmin: Bool, stopped: Bool = false, by signer: String = F.computer) throws -> Data {
+            var policy: [String: Any] = ["mesh_id": F.meshId, "version": version, "admin_epoch": 1, "revoked": [[String: Any]](),
+                                         "members": [
+                                             ["id": F.computer, "kind": "computer", "name": "studio", "cert_serial": "0b", "admin": true],
+                                             ["id": addedID, "kind": "computer", "name": "den", "cert_serial": "0a", "admin": isAdmin],
+                                             ["id": F.device, "kind": "device", "name": "phone", "cert_serial": serial],
+                                         ] as [[String: Any]]]
+            if isAdmin { policy["admins_added"] = [addition] }
+            if stopped { policy["admins_withdrawn"] = [withdrawal] }
+            return try F.envelope(policy: policy, signerKey: signer == addedID ? added.rawRepresentation : F.computerKey,
+                                  signer: signer)
+        }
+
+        let held = try Fixture.membership(policy: policy(7, added: false))
+            .adopting(policy: policy(8, added: true), now: now).get()
+            .adopting(policy: policy(9, added: true, by: addedID), now: now).get()
+        XCTAssertEqual(held.policy.version, 9, "the added admin's own policy")
+
+        let stopped = try held.adopting(policy: policy(10, added: false, stopped: true), now: now).get()
+        for (name, next) in [("its own policy", try policy(11, added: true, by: addedID)),
+                             ("a policy that lists it again", try policy(11, added: true)),
+                             ("a policy that leaves out that it was stopped", try policy(11, added: false))] {
+            XCTAssertThrowsError(try stopped.adopting(policy: next, now: now).get(), name)
+        }
+        XCTAssertNoThrow(try stopped.adopting(policy: policy(11, added: false, stopped: true), now: now).get())
+    }
+
     @MainActor func testGivenPresenceTheDeviceShouldDialOnlyRuleCheckedReportedAddresses() {
         let model = MeshMembershipModel(store: MemoryMembershipStore(Fixture.membership()), enrollStore: EmptyEnrollStore())
         model.learnPresence([

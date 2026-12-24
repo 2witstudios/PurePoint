@@ -319,6 +319,9 @@ async fn given_a_revocation_by_serial_only_should_revoke_its_member() {
         cert_serial: Some(entry.cert_serial.clone()),
         at: now(),
         reason: "lost".into(),
+        by: None,
+        via: None,
+        sig: None,
     });
     let applied = engine
         .apply_mesh_policy(&admin.sign(&policy).unwrap())
@@ -1384,4 +1387,32 @@ async fn given_a_v017_view_grant_on_a_member_should_leave_the_policy_alone() {
     b.engine.invalidate_mesh_edge();
     b.engine.upgrade_v017_grants().await;
     assert_eq!(b.store.envelope().unwrap().unwrap(), envelope);
+}
+
+/// A13: an added admin removes a member as a founding one, which hasn't
+/// heard, ends its role. A machine that had taken the removal lets the
+/// member in again, like everyone else.
+#[tokio::test]
+async fn given_a_removal_that_ends_with_its_maker_should_let_the_member_in_again() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let x = MeshComputer::join(&a, "x");
+    let m = MeshComputer::join(&a, "m");
+    let at = crate::mesh::unix_now();
+    let key = b.engine.machine_identity().unwrap().unwrap();
+    let added = a.store.add_admin(key.public_key_spki(), at).unwrap();
+    for machine in [&b, &m] {
+        machine.engine.apply_mesh_policy(&added).await.unwrap();
+    }
+    let (spite, _) = b.store.revoke(&x.member_id, "spite", None, at).unwrap();
+    m.engine.learn_mesh_policy(&spite).await;
+    let cert = x.store.own_member(at).unwrap().unwrap();
+    assert!(m.engine.admit_peer(&cert).is_err());
+
+    let stopped = a.store.stop_admin(&b.member_id, at).unwrap();
+    m.engine.learn_mesh_policy(&stopped).await;
+
+    assert!(m.engine.admit_peer(&cert).is_ok());
+    assert_eq!(m.store.envelope().unwrap(), a.store.envelope().unwrap());
 }

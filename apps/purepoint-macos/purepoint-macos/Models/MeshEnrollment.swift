@@ -393,9 +393,9 @@ nonisolated enum MeshCertificates {
 
     /// The policy's rank (its admin set's epoch and its version), when the envelope is `pu_core::mesh::policy::Envelope::verify`'s: format 2
     /// and ES256; its admin set signed by the recovery key the root names (MESH-ISSUE.23) and for
-    /// this mesh; its signer in that set and its signature over the policy's JCS bytes (C19); the
-    /// policy for this mesh under the set's epoch, with the set's admins as the roster's; and the
-    /// roster listing `member` with its certificate and not revoking it.
+    /// this mesh; its signer in that set, or added under it (`MeshAdminEntries`), and its signature
+    /// over the policy's JCS bytes (C19); the policy for this mesh under the set's epoch, with those
+    /// admins as the roster's; and the roster listing `member` with its certificate and not revoking it.
     static func verifyPolicy(_ envelope: Data, rootDER: Data, meshID: String,
                              member: MeshMemberCertificate) -> Result<MeshPolicyRank, MeshCertificateFailure> {
         guard let object = (try? JSONSerialization.jsonObject(with: envelope)) as? [String: Any],
@@ -422,7 +422,14 @@ nonisolated enum MeshCertificates {
             else { return .failure(.policy("the admin set is malformed")) }
             adminKeys[id] = spki
         }
-        guard let signerKey = adminKeys[signer] else { return .failure(.policy("\(signer) is not an admin")) }
+        guard let setBytes = try? MeshJSON.canonical(set) else { return .failure(.policy("the admin set is malformed")) }
+        let made: MeshAdminEntries
+        do {
+            made = try MeshAdminEntries(policy: policy, meshID: meshID, setHash: hexSHA256(setBytes), founders: adminKeys)
+        } catch {
+            return .failure(.policy("its list of admins doesn't check out"))
+        }
+        guard let signerKey = made.key(of: signer) else { return .failure(.policy("\(signer) is not an admin")) }
         guard verifyES256(spki: signerKey, object: policy, sig: sig) else {
             return .failure(.policy("the signature does not verify"))
         }
@@ -436,12 +443,17 @@ nonisolated enum MeshCertificates {
         // pu-core's `Policy.members` is the roster.
         let roster = policy["members"] as? [[String: Any]] ?? []
         let rosterAdmins = Set(roster.filter { $0["admin"] as? Bool == true }.compactMap { $0["id"] as? String })
-        guard rosterAdmins == Set(adminKeys.keys) else { return .failure(.policy("the roster's admins are not the admin set's")) }
+        guard rosterAdmins == made.admins else { return .failure(.policy("the roster's admins are not the admin set's")) }
         guard roster.contains(where: {
             $0["id"] as? String == member.memberID && $0["kind"] as? String == "device"
                 && $0["cert_serial"] as? String == member.serial
         }) else { return .failure(.policy("the roster doesn't list this device")) }
         let revoked = policy["revoked"] as? [[String: Any]] ?? []
+        let adminSerials = Set(roster.filter { $0["admin"] as? Bool == true }.compactMap { $0["cert_serial"] as? String })
+        guard !revoked.contains(where: { entry in
+            (entry["id"] as? String).map { adminKeys[$0] != nil } == true
+                || (entry["cert_serial"] as? String).map(adminSerials.contains) == true
+        }) else { return .failure(.policy("it revokes an admin")) }
         guard !revoked.contains(where: { $0["id"] as? String == member.memberID || $0["cert_serial"] as? String == member.serial })
         else { return .failure(.policy("this device is revoked")) }
         return .success(MeshPolicyRank(adminEpoch: epoch, version: version))
@@ -459,7 +471,7 @@ nonisolated enum MeshCertificates {
     }
 
     /// Whether `sig` (base64 ASN.1 DER ECDSA) by `spki` verifies over `object`'s JCS bytes.
-    private static func verifyES256(spki: Data, object: [String: Any], sig: String) -> Bool {
+    static func verifyES256(spki: Data, object: [String: Any], sig: String) -> Bool {
         guard let bytes = try? MeshJSON.canonical(object), let der = Data(base64Encoded: sig),
               let key = try? P256.Signing.PublicKey(derRepresentation: spki),
               let signature = try? P256.Signing.ECDSASignature(derRepresentation: der)
@@ -497,6 +509,172 @@ nonisolated enum MeshCertificates {
         else { return "trust setup failed" }
         var error: CFError?
         return SecTrustEvaluateWithError(trust, &error) ? nil : (error.map { CFErrorCopyDescription($0) as String } ?? "untrusted")
+    }
+}
+
+// MARK: - Admins another admin made
+
+/// The admins one policy names beyond the founding ones, whom the recovery key signed: additions,
+/// additions withdrawn, and who revoked whom, each signed by an admin (`pu_core::mesh::admins`,
+/// `Founders::check`). Building it checks every entry; a policy with one that doesn't hold is refused.
+nonisolated struct MeshAdminEntries {
+    enum Failure: Error { case malformed, limit, unfounded, unvouched }
+
+    /// The most additions, and the most withdrawals, one policy lists.
+    static let limit = 64
+
+    private struct Addition {
+        let hash: String
+        let admin: String
+        let key: Data
+        let by: String
+        /// The hash of the addition that makes `by` an admin; nil for a founding one.
+        let via: String?
+        let body: [String: Any]
+        let sig: String
+    }
+
+    private struct Withdrawal {
+        let addition: Addition
+        let by: String
+        let via: String?
+        let sig: String
+    }
+
+    /// Every admin of the policy, founding and added.
+    let admins: Set<String>
+    private let signers: [String: Data]
+
+    /// The key `signer` may sign the policy with: an admin's, or that of a machine that stops being
+    /// one in this very policy, by its own word.
+    func key(of signer: String) -> Data? { signers[signer] }
+
+    init(policy: [String: Any], meshID: String, setHash: String, founders: [String: Data]) throws {
+        let listed = try Self.objects(policy["admins_added"])
+        let undone = try Self.objects(policy["admins_withdrawn"])
+        let revoked = try Self.objects(policy["revoked"])
+        guard !listed.isEmpty || !undone.isEmpty else {
+            // Founding admins only: the signature on the policy is enough.
+            guard !revoked.contains(where: { entry in ["by", "via", "sig"].contains { !Self.isNull(entry[$0]) } })
+            else { throw Failure.unvouched }
+            admins = Set(founders.keys)
+            signers = founders
+            return
+        }
+        guard listed.count <= Self.limit, undone.count <= Self.limit else { throw Failure.limit }
+
+        func statement(_ type: String, _ fields: [String: Any], by: String, via: String?) -> [String: Any] {
+            var body = fields
+            body["type"] = type
+            body["mesh_id"] = meshID
+            body["set"] = setHash
+            body["by"] = by
+            if let via { body["via"] = via }
+            return body
+        }
+        func addition(_ entry: [String: Any]) throws -> Addition {
+            guard let admin = entry["admin"] as? [String: Any] else { throw Failure.malformed }
+            let id = try Self.text(admin["id"]), spki = try Self.text(admin["spki"])
+            let by = try Self.text(entry["by"]), via = try Self.optionalText(entry["via"])
+            let body = statement("pu-admin-add/1", ["admin": ["id": id, "spki": spki], "nonce": try Self.text(entry["nonce"])],
+                                 by: by, via: via)
+            return Addition(hash: MeshCertificates.hexSHA256(try MeshJSON.canonical(body)), admin: id,
+                            key: Data(base64Encoded: spki) ?? Data(), by: by, via: via, body: body, sig: try Self.text(entry["sig"]))
+        }
+        let additions = try listed.map(addition)
+        let withdrawals = try undone.map { entry in
+            guard let undone = entry["addition"] as? [String: Any] else { throw Failure.malformed }
+            return Withdrawal(addition: try addition(undone), by: try Self.text(entry["by"]),
+                              via: try Self.optionalText(entry["via"]), sig: try Self.text(entry["sig"]))
+        }
+
+        // The additions signed all the way up from a founding admin.
+        var genuine: [String: Addition] = [:]
+        func key(of id: String, via: String?) -> Data? {
+            guard let via else { return founders[id] }
+            return genuine[via].flatMap { $0.admin == id ? $0.key : nil }
+        }
+        var left = (additions + withdrawals.map(\.addition)).filter { entry in
+            guard let nonce = entry.body["nonce"] as? String, nonce.utf8.count == 32,
+                  nonce.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
+                  (try? P256.Signing.PublicKey(derRepresentation: entry.key)) != nil
+            else { return false }
+            return MeshMemberID.derive(.computer, spki: entry.key) == entry.admin && founders[entry.admin] == nil
+        }
+        var before = -1
+        while left.count != before {
+            before = left.count
+            left = left.filter { entry in
+                if genuine[entry.hash] != nil { return false }
+                guard let maker = key(of: entry.by, via: entry.via) else { return true }
+                if MeshCertificates.verifyES256(spki: maker, object: entry.body, sig: entry.sig) { genuine[entry.hash] = entry }
+                return false
+            }
+        }
+
+        // The additions that count: each hangs from a founding admin or from another that counts.
+        let withdrawn = Set(withdrawals.map(\.addition.hash))
+        let gone = Set(try revoked.compactMap { try Self.optionalText($0["id"]) })
+        func counting(without withdrawn: Set<String>) -> Set<String> {
+            var counting = Set<String>(), before = -1
+            while counting.count != before {
+                before = counting.count
+                for (hash, entry) in genuine where !withdrawn.contains(hash) && !gone.contains(entry.admin) {
+                    if entry.via.map(counting.contains) ?? true { counting.insert(hash) }
+                }
+            }
+            return counting
+        }
+        let current = counting(without: withdrawn)
+        guard Set(additions.map(\.hash)).count == additions.count, withdrawn.count == withdrawals.count,
+              additions.allSatisfy({ current.contains($0.hash) })
+        else { throw Failure.unfounded }
+
+        // A maker's word holds while its own addition counts, or when it withdrew that itself.
+        var standing: [String: Bool] = [:]
+        func stands(_ via: String?) -> Bool {
+            guard let via else { return true }
+            if let known = standing[via] { return known }
+            let itself = withdrawals.contains { $0.via == via && $0.addition.hash == via }
+            let stands = current.contains(via) || (itself && counting(without: withdrawn.subtracting([via])).contains(via))
+            standing[via] = stands
+            return stands
+        }
+        for entry in withdrawals {
+            let body = statement("pu-admin-withdraw/1", ["addition": entry.addition.hash], by: entry.by, via: entry.via)
+            guard let maker = key(of: entry.by, via: entry.via), stands(entry.via),
+                  MeshCertificates.verifyES256(spki: maker, object: body, sig: entry.sig)
+            else { throw Failure.unvouched }
+        }
+        for entry in revoked {
+            let by = try Self.text(entry["by"]), via = try Self.optionalText(entry["via"])
+            let body = statement("pu-revoke/1", ["id": entry["id"] ?? NSNull(), "cert_serial": entry["cert_serial"] ?? NSNull(),
+                                                 "at": entry["at"] ?? NSNull(), "reason": entry["reason"] ?? NSNull()], by: by, via: via)
+            guard let maker = key(of: by, via: via), stands(via),
+                  MeshCertificates.verifyES256(spki: maker, object: body, sig: try Self.text(entry["sig"]))
+            else { throw Failure.unvouched }
+        }
+        admins = Set(founders.keys).union(current.compactMap { genuine[$0]?.admin })
+        var signers = founders
+        for (hash, entry) in genuine where stands(hash) { signers[entry.admin] = entry.key }
+        self.signers = signers
+    }
+
+    private static func isNull(_ value: Any?) -> Bool { value == nil || value is NSNull }
+
+    private static func objects(_ value: Any?) throws -> [[String: Any]] {
+        if isNull(value) { return [] }
+        guard let list = value as? [[String: Any]] else { throw Failure.malformed }
+        return list
+    }
+
+    private static func text(_ value: Any?) throws -> String {
+        guard let text = value as? String else { throw Failure.malformed }
+        return text
+    }
+
+    private static func optionalText(_ value: Any?) throws -> String? {
+        isNull(value) ? nil : try text(value)
     }
 }
 
