@@ -89,6 +89,8 @@ pub mod codes {
     pub const RECOVERY_KEY_INVALID: &str = "RECOVERY_KEY_INVALID";
     /// A recovery key, but another mesh's.
     pub const RECOVERY_KEY_OTHER_MESH: &str = "RECOVERY_KEY_OTHER_MESH";
+    /// The hub has newer changes to the mesh, which haven't arrived here.
+    pub const RECOVERY_KEY_BEHIND: &str = "RECOVERY_KEY_BEHIND";
     /// The wake packets could not be sent from this computer (C51).
     pub const WAKE_FAILED: &str = "WAKE_FAILED";
 }

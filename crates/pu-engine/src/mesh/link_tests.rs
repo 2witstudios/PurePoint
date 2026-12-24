@@ -1200,7 +1200,10 @@ async fn given_a_new_admin_epoch_below_the_hubs_version_should_still_reach_the_h
     };
     let refused = a.engine.handle_request(recover()).await;
     assert!(
-        matches!(&refused, Response::Error { message, .. } if message.contains("newer policy")),
+        matches!(&refused, Response::Error { code, message, detail: Some(detail) }
+            if code == "RECOVERY_KEY_BEHIND"
+                && message.contains("turn a off")
+                && detail.member_id.as_ref() == Some(&hub.member_id)),
         "{refused:?}"
     );
 
@@ -1270,6 +1273,110 @@ async fn given_the_hubs_policy_on_its_way_should_take_it_then_use_the_recovery_k
     let policy = a.engine.mesh_policy().unwrap();
     assert_eq!(policy.admin_epoch, 2);
     assert_eq!(policy.member(&a.member_id).unwrap().name, "den");
+}
+
+/// `a`, an admin, and what another admin, `target`, made of the mesh
+/// without `a` hearing of it: `a` is removed, and `other` knows.
+async fn removed_unheard() -> (MeshComputer, MeshComputer, MeshComputer) {
+    let a = MeshComputer::create();
+    a.engine.set_mesh_self_for_test();
+    let target = MeshComputer::join(&a, "target");
+    let other = MeshComputer::join(&a, "other");
+    target.learn(&a).await;
+    let recovered = target
+        .engine
+        .handle_request(Request::MeshRecover {
+            recovery_key: a.paper.clone().unwrap(),
+        })
+        .await;
+    assert!(
+        matches!(recovered, Response::MeshResult { .. }),
+        "{recovered:?}"
+    );
+    a.learn(&target).await;
+    let removed = remove(&target, &a, &a).await;
+    assert!(
+        matches!(removed, Response::MeshPolicyResult { .. }),
+        "{removed:?}"
+    );
+    other.learn(&target).await;
+    (a, target, other)
+}
+
+/// `by` removes `member` with the recovery key of `creator`'s mesh.
+async fn remove(by: &MeshComputer, member: &MeshComputer, creator: &MeshComputer) -> Response {
+    by.engine
+        .handle_request(Request::MeshRevoke {
+            member: member.member_id.clone(),
+            reason: Some("lost".into()),
+            recovery_key: creator.paper.clone(),
+        })
+        .await
+}
+
+/// Whether `response` says that `by` has this machine removed.
+fn says_removed(response: &Response, by: &MeshComputer) -> bool {
+    matches!(response, Response::Error { code, detail: Some(detail), .. }
+        if code == "REVOKED" && detail.member_id.as_ref() == Some(&by.member_id))
+}
+
+/// The machine being removed has no say: its answer alone, that this one
+/// was removed, stops a recovery but not its own removal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_only_the_machine_being_removed_answering_should_remove_it() {
+    let (a, target, _other) = removed_unheard().await;
+    let address = listen(&target).await;
+    a.store
+        .add_peer(&target.member_id, &address.to_string())
+        .unwrap();
+    let recover = Request::MeshRecover {
+        recovery_key: a.paper.clone().unwrap(),
+    };
+    let refused = a.engine.handle_request(recover).await;
+    assert!(says_removed(&refused, &target), "{refused:?}");
+
+    let removed = remove(&a, &target, &a).await;
+    assert!(
+        matches!(removed, Response::MeshPolicyResult { .. }),
+        "{removed:?}"
+    );
+    let policy = a.engine.mesh_policy().unwrap();
+    assert!(policy.member(&target.member_id).is_none());
+}
+
+/// The machine being removed is the hub and names a policy it never sends:
+/// its removal goes ahead. What every other machine says still counts, link
+/// or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_the_hub_being_removed_should_not_need_the_policy_it_names() {
+    let (a, target, other) = removed_unheard().await;
+    let address = listen(&other).await;
+    a.engine.mesh_link().up(
+        &target.member_id,
+        "127.0.0.1:9".parse().unwrap(),
+        [0; 32],
+        tokio::sync::mpsc::channel(1).0,
+        pu_core::mesh::policy::Rank {
+            admin_epoch: 9,
+            version: 1,
+        },
+    );
+    let policy = || a.engine.mesh_policy().unwrap();
+    a.store
+        .add_peer(&other.member_id, &address.to_string())
+        .unwrap();
+    let refused = remove(&a, &target, &a).await;
+    assert!(says_removed(&refused, &other), "{refused:?}");
+    assert!(policy().member(&target.member_id).is_some());
+
+    // The other one is away: nothing to go by but the hub's claim.
+    a.store.remove_peer(&other.member_id).unwrap();
+    let removed = remove(&a, &target, &a).await;
+    assert!(
+        matches!(removed, Response::MeshPolicyResult { .. }),
+        "{removed:?}"
+    );
+    assert!(policy().member(&target.member_id).is_none());
 }
 
 /// MESH-PROJ.6: with no hub, a computer keeps its own project settings:

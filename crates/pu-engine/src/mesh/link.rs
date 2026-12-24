@@ -238,12 +238,12 @@ impl LinkState {
         };
     }
 
-    /// Where the hub's policy stands, as far as the link has said, while a
-    /// link is up: a recovery-key change waits until this computer holds at
+    /// The hub, and where its policy stands as far as the link has said,
+    /// while a link is up: a recovery-key change waits until this computer holds at
     /// least that (MESH-ISSUE.23).
-    pub fn hub_rank(&self) -> Option<Rank> {
+    pub fn hub_rank(&self) -> Option<(String, Rank)> {
         let inner = self.lock();
-        inner.hub.as_ref().map(|_| inner.hub_rank)
+        Some((inner.hub.clone()?, inner.hub_rank))
     }
 
     fn heard(&self, rank: Rank) {

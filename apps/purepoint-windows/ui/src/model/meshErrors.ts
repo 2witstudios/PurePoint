@@ -174,6 +174,15 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     retry: 'none',
     action: null,
   },
+  {
+    code: 'RECOVERY_KEY_BEHIND',
+    title: '<name> has newer changes to the mesh',
+    message:
+      "They haven't reached this machine. Try again, or turn <name> off and use the key without it.",
+    offline: false,
+    retry: 'none',
+    action: null,
+  },
 ];
 
 const BY_CODE = new Map(MESH_ERRORS.map((row) => [row.code, row]));

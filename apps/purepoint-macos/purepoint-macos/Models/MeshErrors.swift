@@ -139,6 +139,9 @@ nonisolated enum MeshErrors {
             offline: false, retry: .none, action: nil),
         Row(code: "RECOVERY_KEY_OTHER_MESH", title: "That is another mesh's recovery key",
             message: "This mesh has its own, shown once when it was made.", offline: false, retry: .none, action: nil),
+        Row(code: "RECOVERY_KEY_BEHIND", title: "<name> has newer changes to the mesh",
+            message: "They haven't reached this machine. Try again, or turn <name> off and use the key without it.",
+            offline: false, retry: .none, action: nil),
     ]
 
     /// The table's row for a code (matched exactly), or nil for a code it doesn't hold.
