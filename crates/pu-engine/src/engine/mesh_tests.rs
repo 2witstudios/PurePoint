@@ -319,6 +319,9 @@ async fn given_a_revocation_by_serial_only_should_revoke_its_member() {
         cert_serial: Some(entry.cert_serial.clone()),
         at: now(),
         reason: "lost".into(),
+        by: None,
+        via: None,
+        sig: None,
     });
     let applied = engine
         .apply_mesh_policy(&admin.sign(&policy).unwrap())
@@ -1384,4 +1387,86 @@ async fn given_a_v017_view_grant_on_a_member_should_leave_the_policy_alone() {
     b.engine.invalidate_mesh_edge();
     b.engine.upgrade_v017_grants().await;
     assert_eq!(b.store.envelope().unwrap().unwrap(), envelope);
+}
+
+/// A13: an added admin removes a member as a founding one, which hasn't
+/// heard, ends its role. A machine that had taken the removal lets the
+/// member in again, like everyone else.
+#[tokio::test]
+async fn given_a_removal_that_ends_with_its_maker_should_let_the_member_in_again() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let x = MeshComputer::join(&a, "x");
+    let m = MeshComputer::join(&a, "m");
+    let at = crate::mesh::unix_now();
+    let key = b.engine.machine_identity().unwrap().unwrap();
+    let added = a.store.add_admin(key.public_key_spki(), at).unwrap();
+    for machine in [&b, &m] {
+        machine.engine.apply_mesh_policy(&added).await.unwrap();
+    }
+    let (spite, _) = b.store.revoke(&x.member_id, "spite", None, at).unwrap();
+    m.engine.learn_mesh_policy(&spite).await;
+    let cert = x.store.own_member(at).unwrap().unwrap();
+    assert!(m.engine.admit_peer(&cert).is_err());
+
+    let stopped = a.store.stop_admin(&b.member_id, at).unwrap();
+    m.engine.learn_mesh_policy(&stopped).await;
+
+    assert!(m.engine.admit_peer(&cert).is_ok());
+    assert_eq!(m.store.envelope().unwrap(), a.store.envelope().unwrap());
+}
+
+/// A founding admin is let in by its key: whatever an added admin's roster
+/// says of its certificate, it keeps its sessions.
+#[tokio::test]
+async fn given_a_changed_roster_entry_should_still_let_a_founding_admin_in() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let m = MeshComputer::join(&a, "m");
+    let at = crate::mesh::unix_now();
+    let key = b.engine.machine_identity().unwrap().unwrap();
+    let added = a.store.add_admin(key.public_key_spki(), at).unwrap();
+    for machine in [&b, &m] {
+        machine.engine.apply_mesh_policy(&added).await.unwrap();
+    }
+    let mut policy = b.store.policy().unwrap().unwrap().next(at);
+    let entry = policy.members.iter_mut().find(|e| e.id == a.member_id);
+    entry.unwrap().cert_serial = "00".repeat(16);
+    let changed = policy.sign(key.as_ref(), &added.admins).unwrap();
+    m.engine.apply_mesh_policy(&changed).await.unwrap();
+
+    let cert = a.store.own_member(at).unwrap().unwrap();
+    assert!(m.engine.admit_peer(&cert).is_ok());
+    // Revoked by its certificate, as an entry held from before might be.
+    let revoked = Revoked::new(None, Some("00".repeat(16)), at, "held");
+    let policy = m.store.policy().unwrap().unwrap();
+    assert!(super::revoked_members(&[revoked], Some(&policy), None).is_empty());
+}
+
+/// Only the recovery key shuts a founding admin out, and it does, though its
+/// certificate is still valid.
+#[tokio::test]
+async fn given_the_recovery_key_should_refuse_a_founding_admins_valid_certificate() {
+    use crate::test_helpers::MeshComputer;
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let m = MeshComputer::join(&a, "m");
+    let at = crate::mesh::unix_now();
+    let paper = a.paper.clone().unwrap();
+    let recovered = b.store.recover(&paper, at).unwrap();
+    m.engine.apply_mesh_policy(&recovered).await.unwrap();
+    let cert = a.store.own_member(at).unwrap().unwrap();
+    assert!(m.engine.admit_peer(&cert).is_ok());
+
+    let (removed, _) = b
+        .store
+        .revoke(&a.member_id, "lost", Some(&paper), at)
+        .unwrap();
+    m.engine.apply_mesh_policy(&removed).await.unwrap();
+    let trust = m.engine.mesh_identity().unwrap().trust;
+    let own = a.engine.mesh_identity().unwrap();
+    assert!(trust.verify(&own.me.cert_der, at).is_ok(), "still valid");
+    assert!(m.engine.admit_peer(&cert).is_err());
 }

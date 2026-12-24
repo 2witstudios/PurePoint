@@ -1387,6 +1387,9 @@ fn revoked_entry(serial: &str) -> Revoked {
         cert_serial: Some(serial.into()),
         at: now(),
         reason: "raced".into(),
+        by: None,
+        via: None,
+        sig: None,
     }
 }
 
@@ -1949,3 +1952,9 @@ fn given_an_ancestor_or_a_forgery_should_note_no_conflict() {
     member.store.leave(false, now()).unwrap();
     assert!(member.store.conflict().unwrap().is_none());
 }
+
+#[path = "store_admin_tests.rs"]
+mod admins;
+
+#[path = "store_admin_rules_tests.rs"]
+mod admin_rules;

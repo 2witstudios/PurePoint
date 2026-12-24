@@ -19,7 +19,9 @@
 //! - Two admins who sign at the same time make two policies of which neither
 //!   replaces the other. Each machine that meets both notes the conflict and
 //!   enforces both policies' revocations
-//!   ([`pu_core::mesh::store::MeshStore::note_conflict`]). The one holding
+//!   ([`pu_core::mesh::store::MeshStore::note_conflict`]). In a mesh with
+//!   added admins it also holds the other's signed entries beside its policy
+//!   and hands them on ([`pu_core::mesh::admins`]). The one holding
 //!   the lower version sends it unasked, as it only looks old to the other
 //!   ([`rival`]).
 

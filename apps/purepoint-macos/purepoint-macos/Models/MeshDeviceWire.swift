@@ -15,15 +15,18 @@ nonisolated struct MeshDeviceTrust: Equatable, Sendable {
     let rootCertDER: Data
     let revokedMembers: Set<String>
     let revokedSerials: Set<String>
+    /// The founding admins, by the key the recovery key signed: never revoked within an admin set.
+    let founding: Set<String>
     let policy: MeshPolicyRank
 
     init(meshID: String, memberID: String, rootCertDER: Data, revokedMembers: Set<String> = [],
-         revokedSerials: Set<String> = [], policy: MeshPolicyRank) {
+         revokedSerials: Set<String> = [], founding: Set<String> = [], policy: MeshPolicyRank) {
         self.meshID = meshID
         self.memberID = memberID
         self.rootCertDER = rootCertDER
         self.revokedMembers = revokedMembers
         self.revokedSerials = revokedSerials
+        self.founding = founding
         self.policy = policy
     }
 
@@ -31,25 +34,23 @@ nonisolated struct MeshDeviceTrust: Equatable, Sendable {
     /// was stored (`MeshCertificates.verifyBundle`), so only its revocations are read here, with the
     /// `carried` ones (each a revocation's canonical JSON) still in force from an earlier admin set.
     init(enrollment: MeshEnrollment, carried: [Data]) {
-        let policy = ((try? JSONSerialization.jsonObject(with: enrollment.policyEnvelope)) as? [String: Any])?["policy"]
-            as? [String: Any]
-        let revoked = (policy?["revoked"] as? [[String: Any]] ?? [])
-            + carried.compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        let revoked = MeshRevocations(envelope: enrollment.policyEnvelope, carried: carried)
         self.init(meshID: enrollment.meshID, memberID: enrollment.memberID, rootCertDER: enrollment.rootCertDER,
-                  revokedMembers: Set(revoked.compactMap { $0["id"] as? String }),
-                  revokedSerials: Set(revoked.compactMap { $0["cert_serial"] as? String }),
+                  revokedMembers: revoked.members, revokedSerials: revoked.serials, founding: revoked.founding,
                   policy: enrollment.policy)
     }
 
     /// The computer's TLS chain on `pu-device/3` (C45): its leaf chains to the pinned root, carries
     /// both EKUs and the `pu://<mesh>/computer/<id>` binding, its key derives `computer`, it is valid
-    /// with A2's leeway, and neither its ID nor its serial is revoked in the cached policy.
+    /// with A2's leeway, and, unless it is a founding
+    /// admin, neither its ID nor its serial is revoked in the cached policy.
     func verifyComputer(chain: [Data], computer: String, now: Int64) -> Result<MeshMemberCertificate, MeshCertificateFailure> {
         guard let leaf = chain.first else { return .failure(.malformed) }
         return MeshCertificates.verifySessionMember(root: rootCertDER, member: leaf, meshID: meshID, now: now)
             .flatMap { member in
                 guard member.kind == .computer, member.memberID == computer else { return .failure(.wrongComputer) }
-                guard !revokedMembers.contains(member.memberID), !revokedSerials.contains(member.serial) else {
+                guard founding.contains(member.memberID)
+                    || (!revokedMembers.contains(member.memberID) && !revokedSerials.contains(member.serial)) else {
                     return .failure(.policy("this machine is revoked"))
                 }
                 return .success(member)

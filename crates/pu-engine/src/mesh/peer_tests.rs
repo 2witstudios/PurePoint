@@ -242,6 +242,68 @@ async fn given_a_saturating_attach_should_not_delay_a_status_on_the_same_session
     );
 }
 
+/// The recovery key shuts a founding admin out of what it has open too: an
+/// attach ends, and the machine is refused from then on.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_the_recovery_key_should_end_a_founding_admins_open_attach() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let m = MeshComputer::join(&a, "m");
+    let paper = a.paper.clone().unwrap();
+    let at = crate::mesh::unix_now();
+    b.learn(&a).await;
+    let recovered = b.store.recover(&paper, at).unwrap();
+    for machine in [&a, &m] {
+        machine.engine.apply_mesh_policy(&recovered).await.unwrap();
+    }
+    let (_listener, address) = listen(&m).await;
+    let session = dial(&a.engine, &m.member_id, &[address], DialLimits::default())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = pu_core::canon::CanonicalPath::canonical(dir.path())
+        .unwrap()
+        .display()
+        .to_string();
+    let agent = spawn_terminal(&m, &root, "/bin/cat").await;
+    let (read, mut write) = session.open().await.unwrap();
+    write
+        .write_all(&line(&Request::Attach {
+            agent_id: agent,
+            replay: None,
+            client_id: None,
+        }))
+        .await
+        .unwrap();
+    let mut read = BufReader::new(read);
+    let mut ready = String::new();
+    read.read_line(&mut ready).await.unwrap();
+    assert!(ready.contains("attach_ready"), "{ready}");
+    let peer = crate::test_helpers::unchecked_peer(&a.member_id);
+    let revoked = m.engine.revocation_fence(&peer);
+    assert!(!revoked());
+
+    let (removed, _) = b
+        .store
+        .revoke(&a.member_id, "lost", Some(&paper), at)
+        .unwrap();
+    m.engine.apply_mesh_policy(&removed).await.unwrap();
+
+    let fenced = revoked();
+    let mut rest = Vec::new();
+    let ended = tokio::time::timeout(Duration::from_secs(10), read.read_to_end(&mut rest)).await;
+    m.engine
+        .handle_request(Request::Kill {
+            project_root: root,
+            target: pu_core::protocol::KillTarget::All,
+            exclude: Vec::new(),
+        })
+        .await;
+    assert!(fenced, "it is refused from now on");
+    assert!(ended.is_ok(), "the attach is still open");
+}
+
 /// Closing a request channel mid-clone cancels the clone, as a local
 /// hang-up does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

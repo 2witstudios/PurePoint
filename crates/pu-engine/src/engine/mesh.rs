@@ -159,7 +159,9 @@ impl Engine {
             tracing::warn!(%error, "the mesh directory cannot be made private");
         }
         match store.policy() {
-            Ok(Some(policy)) => self.refuse_members(&revoked_members(&policy.revoked, &[&policy])),
+            Ok(Some(policy)) => {
+                self.refuse_members(&revoked_members(&policy.revoked, Some(&policy), None))
+            }
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "the mesh policy does not verify"),
         }
@@ -199,7 +201,7 @@ impl Engine {
         let Some(Ok(Some(policy))) = self.mesh.get().map(MeshStore::policy) else {
             return;
         };
-        for id in revoked_members(&policy.revoked, &[&policy]) {
+        for id in revoked_members(&policy.revoked, Some(&policy), None) {
             self.revoke_member(&id).await;
         }
         self.prune_mesh_push();
@@ -268,6 +270,21 @@ impl Engine {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend(members.iter().map(|id| peer_key(id)));
+    }
+
+    /// Let in again whoever the policy in force lists and no longer revokes:
+    /// an added admin's removals end with its role when a founding one that
+    /// never heard of them ends that (A13).
+    fn admit_members_again(&self, policy: &Policy) {
+        self.revocations
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|refused| {
+                !policy.members.iter().any(|member| {
+                    peer_key(&member.id) == *refused
+                        && !policy.is_revoked(&member.id, &member.cert_serial)
+                })
+            });
     }
 
     fn mesh_store(&self) -> Result<&MeshStore, Refusal> {
@@ -465,6 +482,10 @@ impl Engine {
     /// The policy conflict `pu mesh status` and the apps show (V9).
     fn mesh_policy_conflict(&self) -> Option<pu_core::protocol::MeshPolicyConflict> {
         let conflict = self.mesh.get()?.conflict().ok()??;
+        // Only what a machine that is no admin here signed: nothing to do.
+        if conflict.digests.is_empty() && !conflict.recovery {
+            return None;
+        }
         let policy = self.mesh_policy()?;
         let signer = policy
             .member(&conflict.signer)
@@ -610,7 +631,7 @@ impl Engine {
                 now(),
             )?;
             if let Ok(Some(policy)) = store.policy() {
-                self.refuse_members(&revoked_members(&policy.revoked, &[&policy]));
+                self.refuse_members(&revoked_members(&policy.revoked, Some(&policy), None));
             }
             self.refresh_mesh_edge();
         }
@@ -1445,18 +1466,14 @@ impl Engine {
                 detail: None,
             }));
         }
-        if policy
-            .revoked
-            .iter()
-            .any(|entry| entry.cert_serial.as_deref() == Some(cert.serial.as_str()))
-        {
+        if policy.is_revoked(&cert.member_id, &cert.serial) {
             return Err(Box::new(Response::Error {
                 code: REVOKED.into(),
                 message: "this mesh certificate is revoked".into(),
                 detail: None,
             }));
         }
-        if !listed(&policy, cert) {
+        if !policy.lists(&cert.member_id, &cert.serial) {
             return Err(Box::new(Response::Error {
                 code: crate::engine_state::codes::PEER_IDENTITY.into(),
                 message: format!("{} is not in this machine's roster", cert.member_id),
@@ -2026,7 +2043,7 @@ impl Engine {
                 Response::MeshResult {
                     mesh: Some(mesh),
                     recovery_key: Some(recovery_key),
-                    policy: store.policy().map_err(mesh_error)?,
+                    policy: store.policy().map_err(mesh_error)?.map(Box::new),
                     sessions: None,
                     listening: None,
                     hub: None,
@@ -2044,7 +2061,7 @@ impl Engine {
                 Response::MeshResult {
                     mesh,
                     recovery_key: None,
-                    policy: store.policy().map_err(mesh_error)?,
+                    policy: store.policy().map_err(mesh_error)?.map(Box::new),
                     sessions: Some(self.mesh_session_list()),
                     listening: Some(self.mesh_listening()),
                     hub: self.mesh_hub_status(),
@@ -2198,7 +2215,7 @@ impl Engine {
                 Response::MeshResult {
                     mesh: summary(&store, key.as_ref())?,
                     recovery_key: None,
-                    policy: store.policy().map_err(mesh_error)?,
+                    policy: store.policy().map_err(mesh_error)?.map(Box::new),
                     sessions: None,
                     listening: None,
                     hub: None,
@@ -2275,10 +2292,12 @@ impl Engine {
         // A join the new policy lists or revokes leaves the list (ruling 31).
         self.mesh_pending_changed();
         let after = store.policy().ok().flatten();
-        let rosters: Vec<&Policy> = before.iter().chain(after.iter()).collect();
-        let ids = revoked_members(&applied.newly_revoked, &rosters);
+        let ids = revoked_members(&applied.newly_revoked, after.as_ref(), before.as_ref());
         for id in &ids {
             self.revoke_member(id).await;
+        }
+        if let Some(policy) = &after {
+            self.admit_members_again(policy);
         }
         // A member the new roster drops loses its push devices too.
         self.prune_mesh_push();
@@ -2301,14 +2320,19 @@ impl Engine {
         let Ok(store) = self.mesh_store() else {
             return Learned::Nothing;
         };
-        let roster = store.policy().ok().flatten();
+        let before = store.policy().ok().flatten();
         match store.note_conflict(envelope) {
             Ok(Some(revoked)) => {
-                tracing::warn!(signer = %envelope.signer, "another admin's mesh policy conflicts with this one: sign again on one admin machine");
+                if self.mesh_policy_conflict().is_some() {
+                    tracing::warn!(signer = %envelope.signer, "another admin's mesh policy conflicts with this one: sign again on one admin machine");
+                }
                 self.invalidate_mesh_edge();
-                let rosters: Vec<&Policy> = roster.iter().collect();
-                for id in revoked_members(&revoked, &rosters) {
+                let after = store.policy().ok().flatten();
+                for id in revoked_members(&revoked, after.as_ref(), before.as_ref()) {
                     self.revoke_member(&id).await;
+                }
+                if let Some(policy) = &after {
+                    self.admit_members_again(policy);
                 }
                 self.mesh_pending_changed();
                 self.prune_mesh_push();
@@ -2387,21 +2411,28 @@ impl Engine {
 }
 
 /// The member IDs `revoked` names: its ID, or else the member holding its
-/// certificate serial in one of `rosters` (P1 gate N2). A serial no roster
-/// knows names no member here; matching a peer's own certificate serial per
-/// request comes with MESH-ISSUE.24.
-fn revoked_members(revoked: &[Revoked], rosters: &[&Policy]) -> Vec<String> {
+/// certificate serial in the policy in force `now` or the one `before` it
+/// (P1 gate N2). A serial neither knows names no member here; matching a
+/// peer's own certificate serial per request comes with MESH-ISSUE.24.
+fn revoked_members(
+    revoked: &[Revoked],
+    now: Option<&Policy>,
+    before: Option<&Policy>,
+) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for entry in revoked {
         let id = entry.id.clone().or_else(|| {
             let serial = entry.cert_serial.as_deref()?;
+            let rosters = before.into_iter().chain(now);
             rosters
-                .iter()
                 .flat_map(|policy| &policy.members)
                 .find(|member| member.cert_serial == serial)
                 .map(|member| member.id.clone())
         });
         match id {
+            // A founding admin now is never revoked; one that was is, with
+            // the recovery key.
+            Some(id) if now.is_some_and(|policy| policy.is_founding(&id)) => {}
             Some(id) if !ids.contains(&id) => ids.push(id),
             Some(_) => {}
             None => tracing::warn!(
@@ -2502,14 +2533,6 @@ pub(super) fn addressed_path(request: &Request) -> Option<&str> {
         Request::GitExec { cwd, .. } => Some(cwd),
         _ => None,
     }
-}
-
-/// Whether `policy`'s roster holds `cert` (its member ID with this serial).
-fn listed(policy: &Policy, cert: &MemberCert) -> bool {
-    policy
-        .members
-        .iter()
-        .any(|member| member.id == cert.member_id && member.cert_serial == cert.serial)
 }
 
 /// The hub addresses this computer's daemon config names (`hubAddresses`,

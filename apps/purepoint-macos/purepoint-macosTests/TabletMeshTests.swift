@@ -153,8 +153,12 @@ final class TabletMeshTests: TabletMeshTestCase {
         let mesh = try mesh(sessions: MeshMachineSessions())
         mesh.start()
         try await until("a session") { mesh.connection.isOpen }
-        XCTAssertNil(mesh.membership.adoptPolicy(try MeshFleet.policy(version: 8, revoked: [MeshFleet.studio])))
+        // The studio is the mesh's admin, which no policy of its own admin set can remove.
+        mesh.reach(MeshFleet.laptop)
         try await until("the laptop's session") { mesh.connection.isOpen && mesh.connection.computer?.id == MeshFleet.laptop }
+        XCTAssertNil(mesh.membership.adoptPolicy(try MeshFleet.policy(version: 8, revoked: [MeshFleet.laptop])))
+        try await until("the studio's session") { mesh.connection.isOpen && mesh.connection.computer?.id == MeshFleet.studio }
+        XCTAssertEqual(fleet.dials, [MeshFleet.studio, MeshFleet.laptop, MeshFleet.studio])
     }
 
     func testGivenNoMeshNothingShouldDialAndLeavingShouldEndTheSession() async throws {

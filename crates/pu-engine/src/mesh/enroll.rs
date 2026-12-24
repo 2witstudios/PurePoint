@@ -166,7 +166,7 @@ pub enum ToDevice {
     JoinApproved {
         member_cert_pem: String,
         root_cert_pem: String,
-        policy_envelope: pu_core::mesh::policy::Envelope,
+        policy_envelope: Box<pu_core::mesh::policy::Envelope>,
     },
     JoinRefused {
         reason: String,
@@ -967,7 +967,7 @@ fn approved(bundle: JoinBundle) -> ToDevice {
     ToDevice::JoinApproved {
         member_cert_pem: bundle.member_cert_pem,
         root_cert_pem: bundle.root_cert_pem,
-        policy_envelope: bundle.policy_envelope,
+        policy_envelope: Box::new(bundle.policy_envelope),
     }
 }
 

@@ -657,7 +657,7 @@ async fn follow(
                 let bundle = JoinBundle {
                     member_cert_pem,
                     root_cert_pem,
-                    policy_envelope,
+                    policy_envelope: *policy_envelope,
                 };
                 match engine.join_approved(joining, &bundle).await {
                     Ok(true) => session.received().await,
@@ -720,4 +720,32 @@ fn end(engine: &Arc<Engine>, hint: &str, state: JoiningState, failure: Failure) 
         audit_end(engine, &via, code);
     }
     engine.mesh_joining_changed();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::MeshComputer;
+
+    /// A15: a certificate from the root key can't stand in for the machine
+    /// that made the code.
+    #[test]
+    fn given_another_machine_with_a_valid_certificate_a_join_should_refuse_it() {
+        let a = MeshComputer::create();
+        let b = MeshComputer::join(&a, "b");
+        let root = a.store.pinned_root().unwrap().unwrap();
+        let verifier = CodeVerifier {
+            root_sha256: hex(&sha256(&root)),
+            computer: a.member_id.clone(),
+        };
+        let verify = |of: &MeshComputer| {
+            let cert = CertificateDer::from(of.store.member_cert().unwrap().unwrap());
+            let name = ServerName::try_from("any.mesh.pu").unwrap();
+            let chain = [CertificateDer::from(root.clone())];
+            verifier.verify_server_cert(&cert, &chain, &name, &[], UnixTime::now())
+        };
+        assert!(verify(&a).is_ok());
+        let error = verify(&b).unwrap_err();
+        assert!(error.to_string().contains("another machine"), "{error}");
+    }
 }

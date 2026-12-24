@@ -131,6 +131,9 @@ pub enum MeshError {
     Request(String),
     #[error("policy: {0}")]
     Policy(String),
+    /// A policy no machine takes, for its size.
+    #[error("policy: {0}")]
+    TooLarge(String),
     #[error("mesh peer: {0}")]
     Peer(String),
 }

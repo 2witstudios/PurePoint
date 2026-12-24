@@ -2217,7 +2217,7 @@ pub enum Response {
         recovery_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
-        policy: Option<crate::mesh::policy::Policy>,
+        policy: Option<Box<crate::mesh::policy::Policy>>,
         /// The live mesh sessions (`MeshStatus` only, C22).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
