@@ -273,6 +273,15 @@ fn health_verdict(probe: HealthProbe, socket: &Path) -> Result<bool, CliError> {
     match probe {
         HealthProbe::Healthy => Ok(true),
         HealthProbe::NotAnswering => Ok(false),
+        // After an update the old daemon keeps running, and with it every
+        // command here is refused: a commit's hook too.
+        HealthProbe::Incompatible { protocol_version }
+            if protocol_version < PROTOCOL_VERSION && !is_virtual_machine_socket(socket) =>
+        {
+            Err(CliError::Other(format!(
+                "the running daemon is older than this pu and incompatible with it (protocol v{protocol_version}, not v{PROTOCOL_VERSION}) — restart it: pu daemon stop && pu daemon start (this stops running agents, so let them finish first)"
+            )))
+        }
         HealthProbe::Incompatible { protocol_version } => Err(CliError::Other(format!(
             "daemon protocol v{protocol_version} is incompatible with CLI protocol v{PROTOCOL_VERSION} at {} — update pu and pu-engine together and restart the daemon after saving active agent work",
             socket.display()
@@ -792,6 +801,23 @@ mod windows_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_daemon_older_than_the_cli_should_say_how_to_restart_it() {
+        let verdict = |protocol_version| {
+            let probe = HealthProbe::Incompatible { protocol_version };
+            let refused = health_verdict(probe, Path::new("daemon.sock"));
+            refused.unwrap_err().to_string()
+        };
+        let older = verdict(PROTOCOL_VERSION - 1);
+        assert!(
+            older.contains("pu daemon stop && pu daemon start"),
+            "{older}"
+        );
+        assert!(older.contains("stops running agents"), "{older}");
+        let newer = verdict(PROTOCOL_VERSION + 1);
+        assert!(newer.contains("update pu"), "{newer}");
+    }
 
     #[test]
     fn given_find_daemon_binary_should_return_path_or_none() {

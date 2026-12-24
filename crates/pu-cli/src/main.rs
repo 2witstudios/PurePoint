@@ -1607,14 +1607,8 @@ async fn async_main() {
 
     if let Err(e) = result {
         if !matches!(e, error::CliError::Reported) {
-            // An error from the remote call names the machine it came from
-            // (C29); one raised here doesn't (review nit).
-            match (address::routed_member(), &e) {
-                (Some((_, name)), error::CliError::DaemonError { .. }) => {
-                    eprintln!("error: {name}: {e}")
-                }
-                _ => eprintln!("error: {e}"),
-            }
+            let machine = address::routed_member().map(|(_, name)| name);
+            eprintln!("error: {}", e.line(machine));
         }
         std::process::exit(1);
     }

@@ -512,6 +512,7 @@ function Invoke-Install {
         Say "  $installDir\pu.exe daemon install --now   # start the daemon at sign-in (HKCU Run, no admin)"
         Say "  cd <repo>; $installDir\pu.exe init        # register each project"
         Say 'If the daemon is already running, restart it to pick up the new version (pu daemon stop; pu daemon start).'
+        Say "Until you do, commits and pushes can be refused in projects that use PurePoint's Git hooks. A restart stops running agents, so let them finish first."
     } finally {
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
