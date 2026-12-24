@@ -2,8 +2,8 @@ import Foundation
 
 // A project's saved workspaces, `<root>/.pu/workspaces.json`, which the desktops own (macOS:
 // `WorkspaceStore`; Windows: `ui/src/model/workspaceLayout.ts`): what an iPhone or iPad reads of it
-// for the sidebar and the agent screen, and the two changes it makes there, a launch placed in a
-// pane and the selected tab. Fields it doesn't know stay as they were. The iPhone and the iPad both
+// for the sidebar and the agent screen, and the changes it makes there: a launch placed in a
+// pane, the selected tab, and the daemon tab a browser tab shows. Fields it doesn't know stay as they were. The iPhone and the iPad both
 // compile this.
 
 nonisolated struct WorkspaceLayoutFile {
@@ -83,7 +83,28 @@ nonisolated struct WorkspaceLayoutFile {
         return Self.projected(workspace)
     }
 
+    /// A workspace's browser tab: the daemon tab it names, its page, and the daemon tabs that the
+    /// layout's other browser tabs show.
+    func browser(at place: BrowserPlace) throws -> (tab: String?, url: String?, others: Set<String>) {
+        let found = try browserNode(place)
+        let others = all.flatMap(Self.panes).flatMap(Self.tabs).filter { $0 !== found }.compactMap(Self.browserTab)
+        return (Self.browserTab(found), found["url"] as? String, Set(others))
+    }
+
+    private func browserNode(_ place: BrowserPlace) throws -> NSMutableDictionary {
+        let workspace = all.first { $0["id"] as? String == place.workspace }
+        guard let tab = workspace.map(Self.panes)?.flatMap(Self.tabs).first(where: { Self.integer($0["id"]) == place.surface }),
+              tab["kind"] as? String == "browser"
+        else { throw AgentControlFailure(message: "This browser tab is no longer in its workspace.") }
+        return tab
+    }
+
     // MARK: Changing
+
+    /// Shows the daemon tab `tab` in a browser tab.
+    func setBrowser(_ tab: String, at place: BrowserPlace) throws {
+        try browserNode(place)["browserTab"] = tab
+    }
 
     /// Shows a tab. False when it is already the one shown.
     func select(_ selection: AgentWorkspaceLayout.Selection, workspace: String, anchor: String, worktree: String?) throws -> Bool {

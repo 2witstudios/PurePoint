@@ -39,6 +39,13 @@ import UserNotifications
     private var service: (any AgentService)?
     private var terminal: (any AgentTerminalStream)?
     private var opening = false
+    /// Browser tabs that closed, and the tab that took their place. Kept because a device without Full
+    /// access can't save that tab in the layout, and must not open another at each visit.
+    private struct ReopenedBrowser {
+        var gone: Set<String> = []
+        var tab: String?
+    }
+    private var reopenedBrowsers: [BrowserPlace: ReopenedBrowser] = [:]
     /// What was typed last, which the next input waits for: keys arrive in order.
     private var lastInput: Task<Void, Never>?
     private var generation = 0
@@ -391,6 +398,37 @@ import UserNotifications
     /// A saved workspace by its ID, for one holding no agent (browser tabs only, PHBR-12).
     func workspaceLayout(machine: String, project: String, workspaceId: String) async throws -> AgentWorkspaceLayout {
         try await read(machine, "workspace tabs") { try await $0.layout(machine: machine, project: project, workspace: workspaceId) }
+    }
+
+    /// Shows the browser tab at `place`, which was last known to be `tab`. When the machine has closed
+    /// it (its browser stops after a while unused), its page opens again if this device may do that.
+    func openBrowser(at place: BrowserPlace, tab: String) async throws -> (tab: BrowserTabInfo, stream: any AgentBrowserStream) {
+        var known = reopenedBrowsers[place] ?? ReopenedBrowser()
+        var next = known.gone.contains(tab) ? known.tab : tab
+        for _ in 0..<4 {
+            if let current = next {
+                do { return try await openBrowser(machine: place.machine, project: place.project, tab: current) }
+                catch let error as AgentControlFailure where error.isMissingBrowserTab {
+                    known.gone.insert(current)
+                    known.tab = nil
+                    reopenedBrowsers[place] = known
+                }
+            }
+            guard connected, let service else { throw AgentControlFailure(message: "Not connected to that machine.") }
+            let token = generation
+            next = try await service.replaceBrowser(
+                at: place, gone: known.gone, opening: permission(on: place.machine) == .control, saving: canManage(place.machine))
+            guard token == generation else {
+                throw AgentControlFailure(message: "Connection changed. Reopen the browser.", code: "PEER_CHANGED")
+            }
+            guard next != nil else {
+                let name = machines.first { $0.id == place.machine }?.name ?? "That machine"
+                throw AgentControlFailure(message: "\(name) closed this page to save memory. Open it on that machine to see it here.")
+            }
+            known.tab = next
+            reopenedBrowsers[place] = known
+        }
+        throw AgentControlFailure(message: "This page closed again as it opened. Try again.")
     }
 
     func openBrowser(machine: String, project: String, tab: String) async throws -> (tab: BrowserTabInfo, stream: any AgentBrowserStream) {

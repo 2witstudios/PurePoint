@@ -32,6 +32,10 @@ nonisolated protocol AgentService: Sendable {
     /// Sends a file to `machine`, answered with where it is there.
     func attach(machine: String, file: AgentAttachment) async throws -> String
     func openBrowser(machine: String, project: String, tab: String) async throws -> (tab: BrowserTabInfo, stream: any AgentBrowserStream)
+    /// The tab to show at `place` now that those in `gone` have closed: the one its layout names by
+    /// now, one already open on its page, or, when `opening`, a new one. `saving` puts it in the
+    /// layout. Nil when there is none and this may not open one.
+    func replaceBrowser(at place: BrowserPlace, gone: Set<String>, opening: Bool, saving: Bool) async throws -> String?
     /// The machine's daemon, for what speaks to it directly (a chat's conversation).
     func client(for machine: String) -> DaemonClient
 }

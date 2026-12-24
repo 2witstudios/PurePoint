@@ -25,6 +25,8 @@ nonisolated final class DeviceMachines: AgentService {
         static let change = 65.0
         /// A launch and a prompt wait until the agent takes its input.
         static let delivery = 360.0
+        /// The machine's browser may have to start, then load the page.
+        static let browser = 120.0
     }
     /// How many machines that answered send their inventory at once.
     private let turns = Turns(4)
@@ -132,7 +134,7 @@ nonisolated final class DeviceMachines: AgentService {
         }
         async let projects = try? inventory(machine.id, "projects")
         async let worktrees = try? inventory(machine.id, "worktrees")
-        async let layouts = layouts(machine.id, agents)
+        async let layouts = layouts(machine.id, agents.projects)
         async let home = home(machine.id, grants)
         let metadata = ProjectMetadata(projects: await projects, worktrees: await worktrees, agents: agents, layouts: await layouts)
         let homeFound = await home
@@ -154,38 +156,15 @@ nonisolated final class DeviceMachines: AgentService {
 
     /// Each available project's saved workspaces. One that can't be read is left out, and its
     /// agents are listed instead.
-    private func layouts(_ machine: String, _ report: InventoryReportPayload) async -> [String: [SavedWorkspace]] {
-        let agents = Set(report.agents.map(\.id))
-        return await withTaskGroup(of: (String, [SavedWorkspace])?.self) { group in
-            for project in report.projects.filter(\.available).prefix(Self.maxLayouts) {
+    private func layouts(_ machine: String, _ projects: [InventoryProjectPayload]) async -> [String: [SavedWorkspace]] {
+        await withTaskGroup(of: (String, [SavedWorkspace])?.self) { group in
+            for project in projects.filter(\.available).prefix(Self.maxLayouts) {
                 group.addTask {
                     guard let layout = try? await self.layoutFile(machine, project.projectRoot) else { return nil }
-                    let saved = await self.withOpenBrowsers(layout.file.summaries, machine: machine, project: project.projectRoot, agents: agents)
-                    return (project.projectRoot, saved)
+                    return (project.projectRoot, layout.file.summaries)
                 }
             }
             return await group.reduce(into: [:]) { found, one in if let one { found[one.0] = one.1 } }
-        }
-    }
-
-    /// `saved` with only the browser tabs the machine still has open: a saved tab outlives its
-    /// browser. Asked only when a workspace has nothing else to show, and as saved if it can't be
-    /// told.
-    private func withOpenBrowsers(
-        _ saved: [SavedWorkspace], machine: String, project: String, agents: Set<String>
-    ) async -> [SavedWorkspace] {
-        let browserOnly = saved.contains { workspace in
-            workspace.browserTabs?.isEmpty == false
-                && !workspace.panes.joined().contains { $0.map(agents.contains) ?? false }
-        }
-        guard browserOnly,
-              case let .browserTabs(tabs)? = try? await ask(machine, .browser(projectRoot: project, op: .list), within: Limit.layout)
-        else { return saved }
-        let open = Set(tabs.map(\.tabId))
-        return saved.map { workspace in
-            var workspace = workspace
-            workspace.browserTabs = workspace.browserTabs?.filter(open.contains)
-            return workspace
         }
     }
 
@@ -558,6 +537,46 @@ nonisolated final class DeviceMachines: AgentService {
         return (info, DeviceBrowserStream(project: project, connection: connection))
     }
 
+    func replaceBrowser(at place: BrowserPlace, gone: Set<String>, opening: Bool, saving: Bool) async throws -> String? {
+        let (machine, project) = (place.machine, place.project)
+        let saved = try await layoutFile(machine, project).file.browser(at: place)
+        if let tab = saved.tab, !gone.contains(tab) { return tab }
+        let url = saved.url.flatMap { $0.isEmpty || $0 == "about:blank" ? nil : $0 }
+        // Another device may have opened the page without saving its tab (yet).
+        var found: String?
+        if let url {
+            let list = DaemonRequest.browser(projectRoot: project, op: .list)
+            // Opening without knowing what is open could make a second tab, so then this must answer.
+            let answer = opening ? try await ask(machine, list) : try? await ask(machine, list)
+            guard case let .browserTabs(tabs) = answer ?? .browserTabs([]) else { throw Self.unexpected() }
+            func address(_ url: String) -> String { url.hasSuffix("/") ? String(url.dropLast()) : url }
+            found = tabs.last {
+                address($0.url) == address(url) && !gone.contains($0.tabId) && !saved.others.contains($0.tabId)
+            }?.tabId
+        }
+        try Task.checkCancellation()
+        var opened = false
+        if found == nil, opening {
+            guard case let .browserTab(info) = try await ask(
+                machine, .browser(projectRoot: project, op: .open(url: url)), within: Limit.browser)
+            else { throw Self.unexpected() }
+            (found, opened) = (info.tabId, true)
+        }
+        guard let tab = found, saving else { return found }
+        // The page shows even if this fails: only the next visit has to look for it again.
+        var newer: String?
+        try? await updateLayout(machine, project) { file in
+            newer = try file.browser(at: place).tab.flatMap { gone.contains($0) ? nil : $0 }
+            guard newer == nil else { return false }
+            try file.setBrowser(tab, at: place)
+            return true
+        }
+        guard let newer, newer != tab else { return tab }
+        // A desktop opened the page at the same moment and saved its tab first: share that one.
+        if opened { _ = try? await ask(machine, .browser(projectRoot: project, op: .close(tabId: tab))) }
+        return newer
+    }
+
     /// Starts a stream and reads its first answer; a refusal throws.
     private func open(_ machine: String, _ request: DaemonRequest) async throws -> (DeviceStream, DaemonResponse) {
         let client = clients(machine)
@@ -692,6 +711,8 @@ private nonisolated final class DeviceBrowserStream: AgentBrowserStream, @unchec
             case let .browserFrame(frame): return .frame(frame)
             case let .browserTabState(tab): return .state(tab)
             case let .error(code, message, _):
+                // An op that met the tab closing: that it closed follows.
+                if AgentControlFailure.missingBrowserTab.contains(code) { continue }
                 guard MeshErrors.sessionCodes.contains(code) else { return .error(message) }
                 over = true
                 connection.close()

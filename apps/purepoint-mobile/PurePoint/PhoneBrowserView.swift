@@ -17,9 +17,10 @@ import UIKit
     @Published private(set) var drivingMine = false
     @Published private(set) var notice: String?
 
-    let machine: String
-    let project: String
-    let tabId: String
+    let place: BrowserPlace
+    var machine: String { place.machine }
+    /// The daemon's tab, which is another one after its page was opened again.
+    private(set) var tabId: String
     private weak var model: AgentControlModel?
     private var stream: (any AgentBrowserStream)?
     private var wanted = false
@@ -31,11 +32,16 @@ import UIKit
     private var noticeTask: Task<Void, Never>?
     private static let retryDelays: [Double] = [1, 2, 4, 8, 15]
 
-    init(model: AgentControlModel, machine: String, project: String, tabId: String) {
+    init(model: AgentControlModel, place: BrowserPlace, tabId: String) {
         self.model = model
-        self.machine = machine
-        self.project = project
+        self.place = place
         self.tabId = tabId
+    }
+
+    /// Whether there is a page, which someone drives.
+    var hasPage: Bool {
+        if case .closed = phase { return false }
+        return tab != nil
     }
 
     // MARK: Lifecycle
@@ -67,6 +73,17 @@ import UIKit
         start()
     }
 
+    /// The layout names another tab here, such as one a desktop opened. The tab this session opened
+    /// itself is already the one shown.
+    func follow(_ tabId: String) {
+        guard tabId != self.tabId else { return }
+        let watching = wanted
+        stop(handBack: true)
+        self.tabId = tabId
+        (tab, frame) = (nil, nil)
+        if watching { start() }
+    }
+
     /// Whether opening the tab again could help without the person doing something first.
     nonisolated static func passes(_ error: Error) -> Bool {
         guard let failure = error as? AgentControlFailure else { return true }
@@ -81,10 +98,11 @@ import UIKit
             var lost = false, reason = "Browser closed."
             do {
                 guard let model else { return }
-                let opened = try await model.openBrowser(machine: machine, project: project, tab: tabId)
+                let opened = try await model.openBrowser(at: place, tab: tabId)
                 guard wanted, !Task.isCancelled else { opened.stream.close(); return }
                 attempt = 0
                 stream = opened.stream
+                tabId = opened.tab.tabId
                 adopt(opened.tab)
                 phase = .live
                 while let event = await opened.stream.next() {
@@ -247,6 +265,8 @@ import UIKit
 /// back, forward, reload and an address field.
 struct PhoneBrowserView: View {
     @ObservedObject var model: AgentControlModel
+    /// The daemon's tab, as the layout names it.
+    private let tabId: String
     @StateObject private var session: PhoneBrowserSession
     @State private var address = ""
     @FocusState private var addressFocused: Bool
@@ -254,9 +274,10 @@ struct PhoneBrowserView: View {
     @State private var dismissedSignIn: String?
     @Environment(\.scenePhase) private var scenePhase
 
-    init(model: AgentControlModel, machine: String, project: String, tabId: String, url: String?) {
+    init(model: AgentControlModel, place: BrowserPlace, tabId: String, url: String?) {
         self.model = model
-        _session = StateObject(wrappedValue: PhoneBrowserSession(model: model, machine: machine, project: project, tabId: tabId))
+        self.tabId = tabId
+        _session = StateObject(wrappedValue: PhoneBrowserSession(model: model, place: place, tabId: tabId))
         _address = State(initialValue: url ?? "")
     }
 
@@ -294,12 +315,15 @@ struct PhoneBrowserView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider().overlay(Theme.line)
-            bottomBar
+            if session.hasPage {
+                Divider().overlay(Theme.line)
+                bottomBar
+            }
         }
         .background(Theme.ground)
         .onAppear { if scenePhase == .active { session.start() } }
         .onDisappear { session.stop(handBack: true) }
+        .onChange(of: tabId) { _, tabId in session.follow(tabId) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { session.start() } else if phase == .background { session.stop(handBack: false) }
         }
@@ -427,7 +451,7 @@ struct PhoneBrowserView: View {
         VStack(spacing: 12) {
             Image(systemName: "globe").font(.title).foregroundStyle(Theme.faint)
             Text(reason).font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
-            Button("Reopen") { session.reopen() }.buttonStyle(.bordered).tint(Theme.ink)
+            Button(canControl ? "Reopen" : "Try Again") { session.reopen() }.buttonStyle(.bordered).tint(Theme.ink)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -439,43 +463,47 @@ struct PhoneBrowserRoute: Hashable {
     let machine: String
     let project: String
     let workspaceId: String
-    let browserTabs: [String]
 }
 
 /// The browser-only workspace screen: its browser tabs, one shown at a time.
 struct PhoneBrowserWorkspaceScreen: View {
     @ObservedObject var model: AgentControlModel
     let route: PhoneBrowserRoute
-    @State private var tabs: [AgentWorkspaceLayout.Tab] = []
-    @State private var selected: String?
+    /// Nil until the layout is read.
+    @State private var tabs: [AgentWorkspaceLayout.Tab]?
+    @State private var selected: Int?
     @State private var error: String?
 
-    private var choices: [(id: String, label: String)] {
-        let known = tabs.compactMap { tab in tab.browserTab.map { ($0, tab.url) } }
-        let ids = known.isEmpty ? route.browserTabs.map { ($0, String?.none) } : known
-        return ids.enumerated().map { index, item in
-            let host = item.1.flatMap { $0.isEmpty ? nil : PhoneBrowserAddress.host(of: $0) }
-            return (item.0, host ?? (ids.count > 1 ? "Browser \(index + 1)" : "Browser"))
-        }
+    private func label(_ tab: AgentWorkspaceLayout.Tab, _ index: Int, of count: Int) -> String {
+        if let url = tab.url, !url.isEmpty { return PhoneBrowserAddress.host(of: url) }
+        return count > 1 ? "Browser \(index + 1)" : "Browser"
     }
 
     var body: some View {
-        let current = selected ?? choices.first?.id
+        let tabs = tabs ?? []
+        let current = tabs.first { $0.id == selected } ?? tabs.first
         VStack(spacing: 0) {
-            if choices.count > 1 {
-                Picker("Browser tab", selection: Binding(get: { current ?? "" }, set: { selected = $0 })) {
-                    ForEach(choices, id: \.id) { Text($0.label).tag($0.id) }
+            if tabs.count > 1 {
+                Picker("Browser tab", selection: Binding(get: { current?.id ?? 0 }, set: { selected = $0 })) {
+                    ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                        Text(label(tab, index, of: tabs.count)).tag(tab.id)
+                    }
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Theme.chrome)
             }
-            if let current {
-                PhoneBrowserView(model: model, machine: route.machine, project: route.project, tabId: current,
-                                 url: tabs.first { $0.browserTab == current }?.url)
-                    .id(current)
+            if let current, let browserTab = current.browserTab {
+                let place = BrowserPlace(
+                    machine: route.machine, project: route.project, workspace: route.workspaceId, surface: current.id)
+                PhoneBrowserView(model: model, place: place, tabId: browserTab, url: current.url).id(place)
+            } else if let error {
+                message(error) { Button("Try Again") { Task { await load() } }.buttonStyle(.bordered).tint(Theme.ink) }
+            } else if self.tabs == nil, model.connected {
+                ProgressView("Opening browser…").tint(Theme.muted).foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                message(error ?? "This workspace has no browser tab open.")
+                message(self.tabs == nil ? "Not connected to that machine." : "This workspace has no browser tab open.") {}
             }
         }
         .background(Theme.ground)
@@ -496,8 +524,11 @@ struct PhoneBrowserWorkspaceScreen: View {
         }
     }
 
-    private func message(_ text: String) -> some View {
-        Text(text).font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
-            .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func message(_ text: String, @ViewBuilder action: () -> some View) -> some View {
+        VStack(spacing: 12) {
+            Text(text).font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+            action()
+        }
+        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
