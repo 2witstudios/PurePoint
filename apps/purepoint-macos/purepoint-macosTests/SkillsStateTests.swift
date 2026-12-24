@@ -151,6 +151,13 @@ struct SkillsStateTests {
         #expect(state.loadFailed && state.hasLoaded)
         #expect(state.error == "Update PurePoint on this machine to work with its skills.")
         #expect(!state.showsFirstRun)
+        // A machine in between that is too old refuses in the other's place, so either may need it.
+        let relayed = SkillsState(client: daemon.client, isRelayed: { true })
+        await relayed.load(projectRoots: ["/p/alpha"])
+        #expect(
+            relayed.error
+                == "To work with this machine's skills, update PurePoint on it and on the machine your iPad connects through."
+        )
     }
 
     @Test func testMissingAccessIsNamedAndTheProjectsSkillsStillShow() async {

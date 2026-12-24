@@ -82,6 +82,17 @@ final class TabletMeshTests: TabletMeshTestCase {
         XCTAssertEqual(fleet.dials.last, MeshFleet.laptop)
     }
 
+    func testOnlyTheSessionsOwnMachineShouldBeReachedDirectly() async throws {
+        let sessions = MeshMachineSessions(), mesh = try mesh(sessions: sessions)
+        let studio = MeshMachineTransport(machineId: MeshMachines.uuid(memberId: MeshFleet.studio), sessions: sessions)
+        let laptop = MeshMachineTransport(machineId: MeshMachines.uuid(memberId: MeshFleet.laptop), sessions: sessions)
+        XCTAssertFalse(laptop.isRelayed, "nothing is in between without a session")
+        mesh.start()
+        try await until("the studio's session") { mesh.connection.isOpen && mesh.connection.computer?.id == MeshFleet.studio }
+        XCTAssertFalse(studio.isRelayed)
+        XCTAssertTrue(laptop.isRelayed)
+    }
+
     func testGivenAMachineThatCannotBeReachedTheNextShouldBeOpenedAtOnce() async throws {
         fleet.refuse(MeshFleet.studio, .refused(code: "PEER_IDENTITY", message: ""))
         let sessions = MeshMachineSessions(), mesh = try mesh(sessions: sessions)

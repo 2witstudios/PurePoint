@@ -63,7 +63,9 @@ final class LibraryStates {
             } else {
                 UnavailableProjectHost()
             }
-        library = LibraryState(definitions: definitions, triggers: triggers, skills: SkillsState(client: client, host: host))
+        let relay = endpoint?.machineId.map { MeshMachineTransport(machineId: $0) }
+        let skills = SkillsState(client: client, host: host, isRelayed: { relay?.isRelayed == true })
+        library = LibraryState(definitions: definitions, triggers: triggers, skills: skills)
     }
 }
 

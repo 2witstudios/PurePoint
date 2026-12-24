@@ -55,10 +55,14 @@ final class SkillsState {
     /// The latest load: an older reply must not replace what a later one listed.
     @ObservationIgnored private var loadGeneration = 0
 
+    /// Whether the daemon is reached through another machine's now.
+    @ObservationIgnored private let isRelayed: () -> Bool
+
     init(
-        client: DaemonClient = DaemonEndpoint.local.makeClient(), host: any ProjectHost = LocalProjectHost.shared
+        client: DaemonClient = DaemonEndpoint.local.makeClient(), host: any ProjectHost = LocalProjectHost.shared,
+        isRelayed: @escaping () -> Bool = { false }
     ) {
-        (self.client, self.host) = (client, host)
+        (self.client, self.host, self.isRelayed) = (client, host, isRelayed)
     }
 
     var groups: [SkillGroup] { Self.groups(skills) }
@@ -229,7 +233,8 @@ final class SkillsState {
                 let isRefusal = (error as? AgentControlFailure)?.code == Self.refusal
                 if failure == nil, root == nil || isRefusal {
                     let words = error.localizedDescription
-                    failure = words == Self.updateMachine ? words : "Could not load skills: \(words)"
+                    let isTooOld = (error as? AgentControlFailure)?.code == Self.tooOld
+                    failure = isTooOld ? words : "Could not load skills: \(words)"
                 }
             }
         }
@@ -243,23 +248,29 @@ final class SkillsState {
 
     private func list(root: String?) async throws -> (skills: [SkillInfo], conflicts: [SkillConflict]) {
         let response = try await client.send(.skillsList(projectRoot: root))
-        guard case .skillList(let skills, let conflicts) = response else { throw Self.failure(response) }
+        guard case .skillList(let skills, let conflicts) = response else { throw failure(response) }
         return (skills, conflicts)
     }
 
     /// The daemon's code when the mesh refuses a request.
     private static let refusal = "not_granted"
-    private static let updateMachine = "Update PurePoint on this machine to work with its skills."
+    /// Ours, for a machine from before it shared its skills.
+    private static let tooOld = "too_old"
 
     /// Why the daemon didn't do it. It names the access that is missing; a machine from before it shared
-    /// its skills names the request instead, or nothing, or doesn't know the request at all.
-    private static func failure(_ response: DaemonResponse) -> AgentControlFailure {
+    /// its skills names the request instead, or nothing, or doesn't know the request at all. One in between
+    /// answers the same in its place.
+    private func failure(_ response: DaemonResponse) -> AgentControlFailure {
         guard case .error(let code, let message, let detail) = response else {
             return AgentControlFailure(message: "Unexpected reply from the daemon")
         }
-        let isTooOld = code == "PARSE_ERROR" || code == refusal && detail?.op?.hasPrefix("skill") != false
+        let isTooOld = code == "PARSE_ERROR" || code == Self.refusal && detail?.op?.hasPrefix("skill") != false
         guard isTooOld else { return AgentControlFailure(message: message, code: code) }
-        return AgentControlFailure(message: updateMachine)
+        return AgentControlFailure(
+            message: isRelayed()
+                ? "To work with this machine's skills, update PurePoint on it and on the machine your iPad connects through."
+                : "Update PurePoint on this machine to work with its skills.",
+            code: Self.tooOld)
     }
 
     private func apply(skills loaded: [SkillInfo], conflicts loadedConflicts: [SkillConflict]) {
@@ -335,7 +346,7 @@ final class SkillsState {
             case .ok:
                 break
             case let response:
-                throw Self.failure(response)
+                throw failure(response)
             }
             done()
         } catch {
