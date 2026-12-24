@@ -91,6 +91,7 @@ relaunch. If recovery already ran, you're done.
 - The worktree trash only ever deletes worktrees PurePoint put there, also when `worktrees.dir` names a folder that had a `.trash` of its own or is a link.
 - On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
 - A machine that joins a mesh with no hub and no discovery always keeps the address of the machine that invited it. It used to show as joined a moment before it kept that address, and a crash or failed write in that moment left it unable to reach any member.
+- A chat whose loop is stuck asks for you until you resume, switch off or remove the loop. It could miss the question, lose it when the daemon restarted, or go on asking after the loop was gone.
 - **Restarting the daemon always starts it again.** If it was starting another program at that moment, it could stop and not come back.
 - **A finished command's output stays readable** with `pu read` until you remove its agent or worktree, after a daemon restart too. Before, it was gone about 30 seconds after the command ended. The last 1 MiB is kept, in a file only you can read.
 - **A command that ended with exit code 0 shows as done**, not broken, and one that ended with another code as failed with that code, in `pu status`, `pu watch` and the apps' sidebars. A very quick command could also lose its exit code entirely and show as broken.

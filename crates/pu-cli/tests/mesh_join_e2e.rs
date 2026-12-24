@@ -354,7 +354,11 @@ async fn given_a_code_that_does_not_work_should_say_why() {
     assert_eq!(b.refusal(&forged).await.0, "JOIN_UNKNOWN_CODE");
     let held = ask(&b.socket, json!({"type": "mesh_join", "code": second})).await;
     assert_eq!(held["joining"]["state"], "waiting", "{held}");
-    let again = ask(&b.socket, json!({"type": "mesh_join", "code": second})).await;
+    let mut again = ask(&b.socket, json!({"type": "mesh_join", "code": second})).await;
+    // Asking again renews how long it waits.
+    let expires = |reply: &Value| reply["joining"]["expires_at"].as_i64().unwrap();
+    assert!(expires(&again) >= expires(&held), "{again} after {held}");
+    again["joining"]["expires_at"] = held["joining"]["expires_at"].clone();
     assert_eq!(again["joining"], held["joining"], "the same join");
     let c = Daemon::start("charlie", 0, true).await;
     assert_eq!(c.refusal(&second).await.0, "JOIN_USED");

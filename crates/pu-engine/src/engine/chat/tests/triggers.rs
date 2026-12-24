@@ -171,6 +171,15 @@ impl Chat {
         })
     }
 
+    async fn until_it_asks(&self) {
+        within("the chat to ask", async {
+            while !self.asks_for_the_person().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    }
+
     async fn paused(&self, id: &str, reason: PauseReason) -> Trigger {
         let because = |t: &Trigger| t.paused.as_ref().map(|pause| pause.reason);
         let trigger = self.reaches(id, |t| t.paused.is_some()).await;
@@ -422,15 +431,46 @@ async fn given_a_restart_should_still_ask_for_the_person_until_the_stuck_loop_is
     let stuck = json!({"type": "agent_trigger_report", "report": "stuck"});
     triggers(chat.ask(stuck).await);
     chat.restart().await;
-    within("the chat to ask", async {
-        while !chat.asks_for_the_person().await {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
+    chat.until_it_asks().await;
     let remove = json!({"type": "agent_trigger_remove", "trigger_id": id});
     triggers(chat.ask(remove).await);
     assert!(!chat.asks_for_the_person().await);
+}
+
+/// A step reads the triggers, then says whether one is stuck. The person can
+/// remove the loop in between.
+#[tokio::test]
+async fn given_a_stuck_loop_read_before_it_was_removed_should_not_ask_again() {
+    let chat = Chat::new().await;
+    let id = &chat.add(json!([send("HOLD", "until_done")])).await[0];
+    chat.running().await;
+    let stuck = json!({"type": "agent_trigger_report", "report": "stuck"});
+    triggers(chat.ask(stuck).await);
+    let live = chat.engine.live_chat(&chat.id).unwrap();
+    let read = (chat.list().await.revision, live.stuck());
+    assert!(read.1.is_some());
+    let remove = json!({"type": "agent_trigger_remove", "trigger_id": id});
+    triggers(chat.ask(remove).await);
+
+    assert!(!live.set_stuck(read.0, read.1));
+
+    assert!(!chat.asks_for_the_person().await);
+    chat.touch("release");
+}
+
+#[tokio::test]
+async fn given_a_stuck_loop_whose_agent_was_stopped_should_still_ask_after_a_restart() {
+    let mut chat = Chat::new().await;
+    chat.add(json!([send("HOLD", "until_done")])).await;
+    chat.acknowledged().await;
+    let stuck = json!({"type": "agent_trigger_report", "report": "stuck"});
+    triggers(chat.ask(stuck).await);
+    chat.touch("release");
+    chat.heard(&["HOLD"]).await;
+    // As it is after a while with nothing to do.
+    chat.engine.live_chat(&chat.id).unwrap().stop().await;
+    chat.restart().await;
+    chat.until_it_asks().await;
 }
 
 #[tokio::test]
@@ -589,7 +629,7 @@ async fn given_a_restart_while_its_message_is_with_the_agent_should_not_send_it_
 #[tokio::test]
 async fn given_an_old_trigger_with_its_message_in_flight_should_go_on_without_resending() {
     let mut chat = Chat::new().await;
-    chat.add(json!([send("HOLD", "once")])).await;
+    let id = &chat.add(json!([send("HOLD", "once")])).await[0];
     chat.say("start").await;
     within("the second prompt", async {
         while chat.lines("prompts") < 2 {
@@ -598,6 +638,8 @@ async fn given_an_old_trigger_with_its_message_in_flight_should_go_on_without_re
     })
     .await;
     chat.acknowledged().await;
+    // The agent can answer before the trigger's own record says it was sent.
+    chat.reaches(id, |t| !t.enabled).await;
     chat.engine.stop_all_chats(Duration::from_secs(5)).await;
     let path = pu_core::paths::manifest_path(&chat.root);
     let mut manifest: Value =

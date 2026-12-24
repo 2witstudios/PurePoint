@@ -193,7 +193,7 @@ impl Engine {
         let result = tokio::task::spawn_blocking(move || {
             let mut result = None;
             let mut stop_saved = false;
-            let mut stuck = None;
+            let mut shown_stuck = None;
             manifest::update_manifest(&root, |mut manifest| {
                 if let Some(agent) = manifest.find_agent_mut(&id) {
                     let shown = |agent: &AgentEntry| -> Vec<_> {
@@ -211,7 +211,7 @@ impl Engine {
                     if shown(agent) != before {
                         agent.trigger_revision += 1;
                     }
-                    stuck = state::stuck(agent, now());
+                    shown_stuck = Some((agent.trigger_revision, state::stuck(agent, now())));
                 }
                 manifest
             })?;
@@ -219,7 +219,9 @@ impl Engine {
                 if stop_saved {
                     chat.stop_unsaved.store(false, Ordering::Release);
                 }
-                chat.set_stuck(stuck);
+                if let Some((revision, stuck)) = shown_stuck {
+                    chat.set_stuck(revision, stuck);
+                }
             }
             Ok::<_, PuError>(result)
         })
@@ -283,7 +285,7 @@ impl Engine {
             return Step::Wait;
         };
         // A chat just loaded after a restart has yet to say its loop is stuck.
-        if chat.set_stuck(state::stuck(&agent, now())) {
+        if chat.set_stuck(agent.trigger_revision, state::stuck(&agent, now())) {
             self.notify_status_change(&chat.project_root).await;
         }
         if let Some(send) = agent.triggers.iter().find_map(|s| s.sending.clone()) {
