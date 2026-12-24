@@ -7,6 +7,7 @@ use serde_json::value::{RawValue, to_raw_value};
 
 use crate::error::PuError;
 use crate::paths;
+use crate::trigger_migration::convert_switched_off;
 use crate::types::{Manifest, WORKTREE_MANIFEST_VERSION};
 
 use super::{lock_manifest, read_manifest, write_atomic};
@@ -137,6 +138,7 @@ pub fn migrate_worktrees(
                 .branch;
             fields.insert("baseBranch".into(), to_raw_value(branch)?);
         }
+        switch_triggers_off(project_root, fields)?;
         report.worktrees.push(WorktreeMigrationEntry {
             worktree_id: id.clone(),
             branch: entry.branch.clone(),
@@ -146,6 +148,7 @@ pub fn migrate_worktrees(
         });
     }
 
+    switch_triggers_off(project_root, &mut document)?;
     document.shift_remove("worktrees");
     document.insert("version".into(), to_raw_value(&WORKTREE_MANIFEST_VERSION)?);
     document.insert("worktreesById".into(), to_raw_value(&entries)?);
@@ -187,6 +190,27 @@ pub fn migrate_worktrees(
     }
     report.backup = Some(backup_path);
     Ok(report)
+}
+
+/// Nobody could see the triggers of `owner`'s agents until now: a person
+/// switches on the ones they want.
+fn switch_triggers_off(project_root: &Path, owner: &mut Object) -> Result<(), PuError> {
+    if !owner.contains_key("agents") {
+        return Ok(());
+    }
+    let mut agents: Object = field(owner, "agents")?;
+    let mut left = Vec::new();
+    for raw in agents.values_mut() {
+        let mut agent = serde_json::from_str(raw.get())?;
+        if convert_switched_off(project_root, &mut agent, &mut left)? {
+            *raw = to_raw_value(&agent)?;
+        }
+    }
+    for (agent, reason) in left {
+        tracing::warn!(agent, reason, "could not convert a trigger");
+    }
+    owner.insert("agents".into(), to_raw_value(&agents)?);
+    Ok(())
 }
 
 pub(super) fn install_legacy_guard(legacy: &Path) -> Result<(), PuError> {
@@ -290,6 +314,7 @@ fn repository_refs(project_root: &Path) -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::AgentLocation;
     use serde_json::json;
 
     fn git(root: &Path, args: &[&str]) {
@@ -334,6 +359,62 @@ mod tests {
         std::fs::create_dir_all(paths::pu_dir(root)).unwrap();
         std::fs::write(paths::legacy_manifest_path(root), &original).unwrap();
         original
+    }
+
+    #[test]
+    fn given_an_old_manifest_with_triggers_on_should_convert_it_with_them_off() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let agent = |id: &str, more: serde_json::Value| {
+            let mut agent = json!({
+                "id": id, "name": id, "agentType": "claude", "mode": "chat",
+                "status": "waiting", "startedAt": "2026-01-01T00:00:00Z",
+            });
+            let fields = agent.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            agent
+        };
+        let on = json!({"triggerTurn": "", "triggers": [{
+            "id": "tr-1", "enabled": true, "round": 0, "due": true,
+            "spec": {"event": "turn_finished", "repeat": "every",
+                     "action": {"kind": "run", "command": "touch ran"}},
+        }]});
+        // As a chat part way through an old trigger file has it.
+        let older = json!({"triggerName": "ship", "triggerState": "active", "triggerSeqIndex": 0});
+        let mut worktree = legacy_worktree("wt-a", "pu/a", "main");
+        worktree["agents"]["ag-in"] = agent("ag-in", on.clone());
+        let original = write_legacy(path, json!({"wt-a": worktree}));
+        let mut original: serde_json::Value = serde_json::from_str(&original).unwrap();
+        original["agents"] =
+            json!({"ag-on": agent("ag-on", on), "ag-older": agent("ag-older", older)});
+        // Serde reads a struct from a list of its fields as well.
+        original["agents"]["ag-list"] = json!([
+            "ag-list", "ag-list", null, "claude", "waiting", null, "2026-01-01T00:00:00Z", null,
+            null, null, null, null, null, false, null, false, {"kind": "local"},
+            original["agents"]["ag-on"]["triggers"], 1, "", null, null, false, false, null, null, "chat"
+        ]);
+        std::fs::write(paths::legacy_manifest_path(path), original.to_string()).unwrap();
+        std::fs::create_dir_all(paths::triggers_dir(path)).unwrap();
+        std::fs::write(
+            paths::triggers_dir(path).join("ship.yaml"),
+            "name: ship\non: agent_idle\nsequence:\n  - inject: ship it\n",
+        )
+        .unwrap();
+
+        let report = migrate_worktrees(path, true, &BTreeMap::new()).unwrap();
+        assert!(report.applied);
+        // What the daemon does when it next starts.
+        crate::trigger_migration::migrate_project(path, false).unwrap();
+        let manifest = read_manifest(path).unwrap();
+        for id in ["ag-in", "ag-on", "ag-older", "ag-list"] {
+            let (AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. }) =
+                manifest.find_agent(id).unwrap();
+            let [stored] = &agent.triggers[..] else {
+                panic!("{agent:?}");
+            };
+            assert!(!stored.trigger.enabled && !stored.due, "{stored:?}");
+            assert_eq!(agent.trigger_turn, None);
+        }
     }
 
     #[test]

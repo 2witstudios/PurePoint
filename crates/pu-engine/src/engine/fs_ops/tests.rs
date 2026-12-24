@@ -2229,6 +2229,15 @@ async fn given_definitions_reached_through_a_link_should_refuse_their_real_paths
     symlink("settings", root.join(".pu")).unwrap();
     symlink("../shared/swarms", root.join("settings/swarms")).unwrap();
     symlink("../shared/config.yaml", root.join("settings/config.yaml")).unwrap();
+    // Links inside a folder of definitions, one to a file not there yet.
+    std::fs::create_dir(root.join("notes")).unwrap();
+    std::fs::write(root.join("notes/linked.yaml"), "").unwrap();
+    symlink(
+        "../../notes/linked.yaml",
+        root.join("settings/agents/a.yaml"),
+    )
+    .unwrap();
+    symlink("../../notes/later.yaml", root.join("shared/swarms/b.yaml")).unwrap();
     let write = async |path: &str| {
         let request = Request::FsWrite {
             path: p(&root.join(path)),
@@ -2244,6 +2253,8 @@ async fn given_definitions_reached_through_a_link_should_refuse_their_real_paths
         "settings/triggers/x.yaml",
         "shared/swarms/x.yaml",
         "shared/config.yaml",
+        "notes/linked.yaml",
+        "notes/later.yaml",
         ".pu/agents/x.yaml",
     ] {
         assert_error(write(path).await, "path_not_allowed");
@@ -2253,12 +2264,13 @@ async fn given_definitions_reached_through_a_link_should_refuse_their_real_paths
         "settings/agents",
         "shared",
         "shared/config.yaml",
+        "notes",
     ] {
         let path = p(&root.join(path));
         let deleted = engine.handle_request(Request::FsDelete { path }).await;
         assert_error(deleted, "path_not_allowed");
     }
-    for path in ["settings/notes.txt", "shared/notes.txt"] {
+    for path in ["settings/notes.txt", "shared/notes.txt", "notes/other.yaml"] {
         let written = write(path).await;
         assert!(
             matches!(written, Response::FsWriteResult { .. }),
@@ -2817,4 +2829,30 @@ fn given_skill_links_should_open_only_skill_folders_outside_home_and_its_dot_dir
     add_skill_roots(&mut roots, &skills, Some(&home));
     assert_eq!(roots.writable, [skills.canonical().unwrap(), checkout]);
     assert_eq!(roots.all, roots.writable);
+}
+
+#[test]
+fn given_a_git_path_should_judge_it_by_the_platforms_separators() {
+    for path in ["src/a.rs", "HEAD", "HEAD:src/a.rs", ":2:a.rs", "a..b"] {
+        assert!(has_plain_segments(path, false), "{path}");
+        assert!(has_plain_segments(path, true), "{path}");
+    }
+    for path in ["", "/a", "a/", "../a", "a/../b", "./a"] {
+        assert!(!has_plain_segments(path, false), "{path:?}");
+        assert!(!has_plain_segments(path, true), "{path:?}");
+    }
+    assert!(has_plain_segments("src\\a.rs", true));
+    for path in [
+        "\\a",
+        "..\\a",
+        "src\\..\\..\\a",
+        "a\\",
+        "C:\\a",
+        "c:/a",
+        "C:a",
+    ] {
+        assert!(!has_plain_segments(path, true), "{path}");
+    }
+    // Elsewhere a backslash is part of a name.
+    assert!(has_plain_segments("odd\\name", false));
 }

@@ -209,10 +209,13 @@ pub fn update_manifest(
 }
 
 /// Change agents' entries as JSON, for fields [`AgentEntry`] no longer has.
-/// `rewrite` says whether it changed the entry. No manifest is no agents.
+/// `rewrite` says whether it changed the entry, and so does `settle`, which
+/// then sees every entry as a reader does: a manifest that can't be read is
+/// an error. No manifest is no agents.
 pub(crate) fn rewrite_agents(
     project_root: &Path,
     mut rewrite: impl FnMut(&mut serde_json::Value) -> bool,
+    settle: Option<fn(&mut AgentEntry) -> bool>,
 ) -> Result<(), PuError> {
     if !paths::pu_dir(project_root).try_exists()? {
         return Ok(());
@@ -223,6 +226,9 @@ pub(crate) fn rewrite_agents(
         Err(PuError::NotInitialized) => return Ok(()),
         Err(error) => return Err(error),
     };
+    if settle.is_some() {
+        serde_json::from_str::<Manifest>(&content)?;
+    }
     let mut manifest: serde_json::Value = serde_json::from_str(&content)?;
     let mut changed = false;
     let mut rewrite_all = |owner: &mut serde_json::Value| {
@@ -240,8 +246,17 @@ pub(crate) fn rewrite_agents(
     {
         rewrite_all(worktree);
     }
+    if !changed && settle.is_none() {
+        return Ok(());
+    }
+    let mut manifest: Manifest = serde_json::from_value(manifest)?;
+    if let Some(settle) = settle {
+        for agent in agents_mut(&mut manifest) {
+            changed |= settle(agent);
+        }
+    }
     if changed {
-        write_manifest(project_root, &serde_json::from_value(manifest)?)?;
+        write_manifest(project_root, &manifest)?;
     }
     Ok(())
 }

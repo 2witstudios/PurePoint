@@ -382,9 +382,15 @@ impl Engine {
         let mut output = remote_git_output(&args, root).await;
         // A fetch outside PurePoint (an agent's own) can hold the ref lock
         // for a moment: once, wait and try again.
-        if matches!(&output, Ok(o) if !o.status.success()
-            && String::from_utf8_lossy(&o.stderr).contains("cannot lock ref"))
-        {
+        // Git 2.51 to 2.53 call a held lock "reference already exists".
+        let ref_locked = |o: &std::process::Output| {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            !o.status.success()
+                && ["cannot lock ref", "reference already exists"]
+                    .iter()
+                    .any(|wording| stderr.contains(wording))
+        };
+        if matches!(&output, Ok(o) if ref_locked(o)) {
             tokio::time::sleep(FETCH_LOCK_RETRY).await;
             output = remote_git_output(&args, root).await;
         }

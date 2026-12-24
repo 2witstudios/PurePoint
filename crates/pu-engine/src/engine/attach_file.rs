@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use pu_core::protocol::{Request, Response};
+use pu_core::validation;
 
 use super::Engine;
 
@@ -39,26 +40,34 @@ fn is_valid_upload_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// A plain file name from whatever the client called the file: no directory
-/// parts, control characters or leading dots, so it can't escape the upload
-/// directory or collide with `.partial`.
+/// A plain file name from whatever the client called the file, the same on
+/// every platform: no directory parts, control characters, or dots and spaces
+/// around it, and nothing Windows gives a meaning to.
 fn sanitize_name(name: &str) -> String {
-    let base = name.rsplit('/').next().unwrap_or_default();
+    let around = |c: char| c == '.' || c.is_whitespace();
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = base
         .chars()
         .filter(|c| !c.is_control())
         .collect::<String>()
-        .trim()
-        .trim_start_matches('.')
-        .to_string();
+        .replace(validation::WINDOWS_RESERVED_CHARS, "_");
+    let cleaned = cleaned.trim_matches(around);
     let mut end = cleaned.len().min(NAME_MAX_BYTES);
     while !cleaned.is_char_boundary(end) {
         end -= 1;
     }
-    match &cleaned[..end] {
+    match cleaned[..end].trim_end_matches(around) {
         "" => "attachment".into(),
+        name if validation::is_windows_device(name) => format!("_{name}"),
         name => name.into(),
     }
+}
+
+/// Where a file called `name` goes: directly in `upload_dir`, or nowhere.
+fn target_in(upload_dir: &Path, name: &str) -> Option<PathBuf> {
+    let target = upload_dir.join(name);
+    (target.parent() == Some(upload_dir) && target.file_name() == Some(name.as_ref()))
+        .then_some(target)
 }
 
 fn io_error(path: &Path, e: &std::io::Error) -> Response {
@@ -144,7 +153,9 @@ fn attach_chunk(
             path: None,
         };
     }
-    let target = upload_dir.join(sanitize_name(name));
+    let Some(target) = target_in(&upload_dir, &sanitize_name(name)) else {
+        return attach_error("invalid_name", "this file name can't be used");
+    };
     if let Err(e) = pu_core::fs_retry::rename(&partial, &target) {
         return io_error(&target, &e);
     }
@@ -321,6 +332,46 @@ mod tests {
         assert_eq!(sanitize_name(""), "attachment");
         assert_eq!(sanitize_name("dir/"), "attachment");
         assert_eq!(sanitize_name("a\nb.png"), "ab.png");
+    }
+
+    #[test]
+    fn given_any_platforms_name_should_clean_it_the_same_way() {
+        for (name, cleaned) in [
+            ("dir\\a.png", "a.png"),
+            ("..\\..\\a.png", "a.png"),
+            ("C:\\dir/a.png", "a.png"),
+            ("dir\\", "attachment"),
+            ("..", "attachment"),
+            ("C:a.png", "C_a.png"),
+            ("a.txt:b", "a.txt_b"),
+            ("Ready? 10:30.png", "Ready_ 10_30.png"),
+            ("a.png. .", "a.png"),
+            (" . a.png ", "a.png"),
+            ("nul", "_nul"),
+            ("Con.tar.gz", "_Con.tar.gz"),
+            ("COM1 .txt", "_COM1 .txt"),
+            ("console.log", "console.log"),
+            ("Résumé (1).pdf", "Résumé (1).pdf"),
+        ] {
+            assert_eq!(sanitize_name(name), cleaned, "{name:?}");
+        }
+        let cut = format!("{}. b", "a".repeat(NAME_MAX_BYTES - 1));
+        assert_eq!(sanitize_name(&cut), "a".repeat(NAME_MAX_BYTES - 1));
+    }
+
+    #[test]
+    fn given_a_target_outside_the_upload_folder_should_refuse_it() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        assert_eq!(target_in(dir, "a.png"), Some(dir.join("a.png")));
+        let absolute = dir.join("a.png").display().to_string();
+        for name in ["", ".", "..", "../a", "b/a", "/a", &absolute] {
+            assert_eq!(target_in(dir, name), None, "{name:?}");
+        }
+        #[cfg(windows)]
+        for name in ["b\\a", "..\\a", "\\a", "C:a", "C:\\a"] {
+            assert_eq!(target_in(dir, name), None, "{name:?}");
+        }
     }
 
     #[test]

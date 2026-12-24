@@ -1032,14 +1032,16 @@ fn is_executable_pu_config(path: &Path) -> bool {
 }
 
 /// [`is_executable_pu_config`], also for the real path of what a root's `.pu`,
-/// or an entry in it, links to.
+/// or a definition in it, links to.
 fn reaches_executable_pu_config(path: &Path, roots: &[PathBuf]) -> bool {
     is_executable_pu_config(path)
         || roots.iter().any(|root| {
             real_pu_dir(root).is_some_and(|pu| {
                 let inside = path.strip_prefix(&pu);
                 inside.is_ok_and(|rest| is_executable_pu_config(&Path::new(".pu").join(rest)))
-                    || linked_pu_config(&pu).any(|target| path.starts_with(target))
+                    || linked_pu_config(&pu)
+                        .iter()
+                        .any(|target| path.starts_with(target))
             })
         })
 }
@@ -1047,22 +1049,56 @@ fn reaches_executable_pu_config(path: &Path, roots: &[PathBuf]) -> bool {
 /// Whether deleting `path` takes a root's `.pu`, or definitions it links to,
 /// with it.
 fn holds_pu_config(path: &Path, roots: &[PathBuf]) -> bool {
-    roots
-        .iter()
-        .filter_map(|root| real_pu_dir(root))
-        .any(|pu| pu.starts_with(path) || linked_pu_config(&pu).any(|to| to.starts_with(path)))
+    roots.iter().filter_map(|root| real_pu_dir(root)).any(|pu| {
+        pu.starts_with(path) || linked_pu_config(&pu).iter().any(|to| to.starts_with(path))
+    })
 }
 
 fn real_pu_dir(root: &Path) -> Option<PathBuf> {
     pu_core::paths::pu_dir(root).canonical().ok()
 }
 
-/// The real paths of the daemon definitions directly in the folder `pu`.
-fn linked_pu_config(pu: &Path) -> impl Iterator<Item = PathBuf> {
-    let entries = std::fs::read_dir(pu).into_iter().flatten().flatten();
-    entries
-        .filter(|entry| is_executable_pu_config(&Path::new(".pu").join(entry.file_name())))
-        .filter_map(|entry| entry.path().canonical().ok())
+/// What the links among the daemon definitions in the folder `pu` lead to.
+fn linked_pu_config(pu: &Path) -> Vec<PathBuf> {
+    // A chat's earlier sessions are the deepest: `conversations/<chat>/<session>`.
+    const DEPTH: usize = 3;
+    let mut targets = Vec::new();
+    let mut folders = vec![pu.to_owned()];
+    for depth in 0..DEPTH {
+        let entries = folders.iter().filter_map(|dir| std::fs::read_dir(dir).ok());
+        let mut inside = Vec::new();
+        for entry in entries.flatten().flatten() {
+            if depth == 0 && !is_executable_pu_config(&Path::new(".pu").join(entry.file_name())) {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_symlink() => {
+                    if let Some(target) = link_target(&entry.path(), 0) {
+                        inside.push(target.clone());
+                        targets.push(target);
+                    }
+                }
+                Ok(kind) if kind.is_dir() => inside.push(entry.path()),
+                _ => {}
+            }
+        }
+        folders = inside;
+    }
+    targets
+}
+
+/// The real path `link` leads to, even when nothing is there yet.
+fn link_target(link: &Path, followed: usize) -> Option<PathBuf> {
+    // As many as Linux follows.
+    const MOST: usize = 40;
+    if let Ok(real) = link.canonical() {
+        return Some(real);
+    }
+    let target = link.parent()?.join(std::fs::read_link(link).ok()?);
+    if target.is_symlink() && followed < MOST {
+        return link_target(&target, followed + 1);
+    }
+    resolve_existing_prefix(&target).ok()
 }
 
 /// Whether `path` is inside git metadata (any component git would read as
@@ -1351,16 +1387,18 @@ fn fs_delete(path: &str, roots: &FsRoots) -> Response {
 
 /// A relative path made only of plain names (no `..`, no root).
 fn is_plain_relative(path: &str) -> bool {
-    !path.starts_with('/') && has_plain_segments(path)
+    has_plain_segments(path, cfg!(windows))
 }
 
-/// Every `/`-separated segment is a real name: no empty segment (so no
-/// trailing `/`, which makes git follow a final symlink), `.` or `..`.
-/// Judged on the raw text, since `Path` silently drops a trailing `/` or `/.`.
-fn has_plain_segments(path: &str) -> bool {
-    !path.is_empty()
+/// Every segment is a real name: no empty segment (so no root, and no trailing
+/// `/`, which makes git follow a final symlink), `.` or `..`. On Windows `\`
+/// separates too, and a drive is refused. Judged on the raw text, since `Path`
+/// silently drops a trailing `/` or `/.`.
+fn has_plain_segments(path: &str, windows: bool) -> bool {
+    let drive = matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    !(windows && drive)
         && path
-            .split('/')
+            .split(|c| c == '/' || (windows && c == '\\'))
             .all(|s| !s.is_empty() && s != "." && s != "..")
 }
 
@@ -1445,7 +1483,7 @@ fn check_git_args(args: &[String]) -> Result<(), String> {
     let after_separator = separator.map_or(&rest[rest.len()..], |s| &rest[s + 1..]);
     let operands = operands_before.into_iter().chain(after_separator);
     for arg in operands {
-        if arg != "/dev/null" && (arg.starts_with('/') || !has_plain_segments(arg)) {
+        if arg != "/dev/null" && !is_plain_relative(arg) {
             return Err(format!("git path {arg:?} is outside the repository"));
         }
     }
