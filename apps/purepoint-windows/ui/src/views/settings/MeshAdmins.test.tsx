@@ -875,7 +875,7 @@ describe('the recovery key and who stays an admin', () => {
       expect(mesh.sent().at(-1)).toMatchObject({ keep: ['m-studio', 'm-far'], drop: [] });
     });
 
-    const REMOVED = { ...rival(founding('m-attic'), 'attic'), removed_there: true };
+    const REMOVED = { ...founding('m-attic'), removed_there: true };
     const LEAVES = "attic was removed on the other side. If you don't keep it, it leaves the mesh.";
 
     it('given the other side removed one, should not keep it unless the person says so', async () => {

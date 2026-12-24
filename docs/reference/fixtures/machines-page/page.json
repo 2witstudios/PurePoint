@@ -1529,7 +1529,6 @@
           "member_id": "m-studio",
           "founding": false,
           "added_by": "m-attic",
-          "rival_name": "studio",
           "removed_there": true
         }
       ],
@@ -1551,7 +1550,7 @@
       ]
     },
     {
-      "name": "a founding admin removed on the other side, by its name here",
+      "name": "a founding admin here that the other side removed",
       "members": {
         "m-attic": "attic"
       },
@@ -1565,7 +1564,6 @@
         {
           "member_id": "m-attic",
           "founding": true,
-          "rival_name": "old attic",
           "removed_there": true
         }
       ],
@@ -1616,15 +1614,17 @@
       ]
     },
     {
-      "name": "removed on the other side, a member but no admin here: no note",
+      "name": "an admin only another side has, removed by a third; a member here",
       "members": {
-        "m-studio": "studio"
+        "m-studio": "studio",
+        "m-attic": "attic"
       },
       "admins": [],
       "rivals": [
         {
           "member_id": "m-studio",
           "founding": false,
+          "added_by": "m-attic",
           "rival_name": "studio",
           "removed_there": true
         }
@@ -1634,7 +1634,7 @@
           "id": "m-studio",
           "name": "studio",
           "ticked": false,
-          "note": "",
+          "note": "Added by attic",
           "warning": "studio was removed on the other side. If you don't keep it, it leaves the mesh."
         }
       ]

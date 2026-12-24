@@ -153,7 +153,7 @@ export function joinedWithoutAdmin(
 export interface AdminChoice {
   readonly id: string;
   readonly name: string;
-  /** Who added it, or that only the key removes it; empty when the daemon says neither. */
+  /** Who added it, or that only the key removes it. */
   readonly how: string;
   /** Only the other side of a conflict has it: it joins this machine's roster only when kept. */
   readonly unknownHere: boolean;
@@ -190,15 +190,13 @@ export function adminChoices(
   const named = (id: string) => nameThere(id) ?? nameOf(roster, id);
   return admins
     .filter(({ memberId }) => memberId !== roster?.thisMember && memberId !== removed)
-    .map(({ memberId, founding, addedBy, removedThere }) => ({
+    .map(({ memberId, addedBy, removedThere }) => ({
       id: memberId,
       name: named(memberId),
       how:
-        addedBy !== null
-          ? pageWords(PAGE_WORDS.keepAdded, { admin: named(addedBy) })
-          : founding
-            ? PAGE_WORDS.keepFounding
-            : '',
+        addedBy === null
+          ? PAGE_WORDS.keepFounding
+          : pageWords(PAGE_WORDS.keepAdded, { admin: named(addedBy) }),
       unknownHere: nameThere(memberId) !== null,
       removedThere,
     }));
@@ -211,7 +209,7 @@ export function choiceText(
 ): { readonly note: string; readonly warning: string | null } {
   return {
     note: [
-      ...(how === '' ? [] : [how]),
+      how,
       ...(unknownHere && !removedThere ? [pageWords(PAGE_WORDS.keepOther)] : []),
       ...(isNew ? [PAGE_WORDS.keepNew] : []),
     ].join(' · '),

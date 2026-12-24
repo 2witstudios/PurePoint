@@ -248,7 +248,7 @@ function StayingAdmins({
             />
             <span>
               {name}
-              {note !== '' && <small>{note}</small>}
+              <small>{note}</small>
               {warning !== null && <small className="machines-staying-warning">{warning}</small>}
             </span>
           </label>
