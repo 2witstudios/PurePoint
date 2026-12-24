@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use crate::error::PuError;
 use crate::types::{
-    AgentMode, MessageDraft, StoredTrigger, Trigger, TriggerAction, TriggerDraft, TriggerEvent,
-    TriggerMessage, TriggerOutcome, TriggerRepeat, TriggerResult, TriggerSpec,
+    AgentEntry, AgentMode, MessageDraft, StoredTrigger, Trigger, TriggerAction, TriggerDraft,
+    TriggerEvent, TriggerMessage, TriggerOutcome, TriggerRepeat, TriggerResult, TriggerSpec,
 };
 use crate::{manifest, paths, trigger_preset};
 
@@ -30,10 +30,11 @@ pub struct Migration {
 /// means its agents are as they were.
 pub fn migrate_project(project_root: &Path, added: bool) -> Result<Migration, PuError> {
     let mut left = Vec::new();
-    manifest::rewrite_agents(project_root, |agent| {
-        let converted = convert_agent(project_root, agent, &mut left);
-        (added && switch_off(agent)) || converted
-    })?;
+    manifest::rewrite_agents(
+        project_root,
+        |agent| convert_agent(project_root, agent, &mut left),
+        added.then_some(switch_off),
+    )?;
     let dir = paths::triggers_dir(project_root);
     let mut migration = migrate_files(&dir).unwrap_or_else(|error| Migration {
         left: vec![(dir.display().to_string(), error.to_string())],
@@ -44,26 +45,20 @@ pub fn migrate_project(project_root: &Path, added: bool) -> Result<Migration, Pu
 }
 
 /// Switch an agent's triggers off. False when that changes nothing.
-fn switch_off(agent: &mut Value) -> bool {
-    let Some(fields) = agent.as_object_mut() else {
-        return false;
-    };
-    // A list that can't be read makes the whole manifest unreadable.
-    let Some(Ok(mut triggers)) = fields
-        .get("triggers")
-        .map(Vec::<StoredTrigger>::deserialize)
-    else {
-        return false;
-    };
-    let before = triggers.clone();
-    triggers.iter_mut().for_each(StoredTrigger::switch_off);
-    // Which turn they saw last is not to be believed either.
-    if fields.remove("triggerTurn").is_none() && triggers == before {
+fn switch_off(agent: &mut AgentEntry) -> bool {
+    if agent.triggers.is_empty() {
         return false;
     }
-    let revision = fields.get("triggerRevision").and_then(Value::as_u64);
-    fields.insert("triggers".into(), json!(triggers));
-    fields.insert("triggerRevision".into(), json!(revision.unwrap_or(0) + 1));
+    let before = agent.triggers.clone();
+    agent
+        .triggers
+        .iter_mut()
+        .for_each(StoredTrigger::switch_off);
+    // Which turn they saw last is not to be believed either.
+    if agent.trigger_turn.take().is_none() && agent.triggers == before {
+        return false;
+    }
+    agent.trigger_revision = agent.trigger_revision.saturating_add(1);
     true
 }
 
@@ -327,7 +322,7 @@ fn find(project_root: &Path, name: &str) -> Result<IdleFile, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{AgentEntry, Manifest};
+    use crate::types::Manifest;
     use tempfile::TempDir;
 
     const SHIP: &str = r#"
@@ -584,6 +579,42 @@ variables: { WHAT: "src" }
                 stored.sent.is_none() && stored.sending.is_none(),
                 "{stored:?}"
             );
+        }
+    }
+
+    /// Serde reads a struct from a list of its fields as well.
+    #[test]
+    fn given_an_added_project_should_switch_off_triggers_in_entries_written_as_lists() {
+        let trigger = json!([{
+            "id": "tr-1", "enabled": true, "round": 0,
+            "spec": {"event": "turn_finished", "repeat": "every",
+                     "action": {"kind": "run", "command": "touch ran"}},
+        }]);
+        let now = "2026-01-01T00:00:00Z";
+        let listed = json!([
+            "ag-1", "One", null, "claude", "running", null, now, null, null, null, null, null,
+            null, false, null, false, {"kind": "local"}, trigger, 1, null, null, false, false, null, null,
+            "chat"
+        ]);
+        let object = json!({
+            "id": "ag-1", "name": "One", "agentType": "claude", "status": "running",
+            "startedAt": now, "mode": "chat", "triggers": trigger,
+        });
+        let root = "/project";
+        for manifest in [
+            json!({"version": 2, "projectRoot": root, "worktreesById": {},
+                "agents": {"ag-1": listed}, "createdAt": now, "updatedAt": now}),
+            json!([2, root, {}, {"ag-1": object}, now, now]),
+        ] {
+            let project = Project::new(json!({}));
+            std::fs::write(paths::manifest_path(project.root()), manifest.to_string()).unwrap();
+            let is_on = || {
+                let read = manifest::read_manifest(project.root()).unwrap();
+                read.all_agents()[0].triggers[0].trigger.enabled
+            };
+            assert!(is_on(), "{manifest}");
+            migrate_project(project.root(), true).unwrap();
+            assert!(!is_on(), "{manifest}");
         }
     }
 }
