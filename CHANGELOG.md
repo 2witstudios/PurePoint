@@ -91,6 +91,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A message to a working Claude chat reaches it at its next step again**, whether you or another agent sent it. With Claude Code 2.1.336 or later, each one waited for the turn to end and then took a turn of its own, so messages piled up.
+
 ## [0.19.0] — 2026-12-24
 
 This release lets a chat carry on by itself: until its tests pass, until it says it is done, or while its pull request needs work.
