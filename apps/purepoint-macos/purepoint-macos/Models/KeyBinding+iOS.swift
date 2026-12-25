@@ -101,12 +101,38 @@ extension KeyBinding {
         if let special = SpecialKey.all.first(where: { $0.keyboardUsage == keyCode }) {
             bindingKey = .special(special)
         } else if let c = charactersIgnoringModifiers.lowercased().first {
-            bindingKey = .character(c)
+            // UIKit can apply Shift here and give "{" for ⇧[; the default bindings name the key "[".
+            let isShifted = modifiers.contains(.shift) && usKeys[keyCode]?.shifted == c
+            bindingKey = .character(isShifted ? usKeys[keyCode]?.plain ?? c : c)
         } else {
             return nil
         }
 
         return KeyBinding(key: bindingKey, modifiers: modifiers)
+    }
+
+    /// The keys of a US keyboard that Shift turns into another character. iOS doesn't say what a key
+    /// types unshifted, but a key in the US place that types the US shifted character is the US key;
+    /// any other key keeps what it types.
+    private static let usKeys: [UIKeyboardHIDUsage: (plain: Character, shifted: Character)] = [
+        .keyboard1: ("1", "!"), .keyboard2: ("2", "@"), .keyboard3: ("3", "#"), .keyboard4: ("4", "$"),
+        .keyboard5: ("5", "%"), .keyboard6: ("6", "^"), .keyboard7: ("7", "&"), .keyboard8: ("8", "*"),
+        .keyboard9: ("9", "("), .keyboard0: ("0", ")"), .keyboardHyphen: ("-", "_"),
+        .keyboardEqualSign: ("=", "+"), .keyboardOpenBracket: ("[", "{"), .keyboardCloseBracket: ("]", "}"),
+        .keyboardBackslash: ("\\", "|"), .keyboardSemicolon: (";", ":"), .keyboardQuote: ("'", "\""),
+        .keyboardComma: (",", "<"), .keyboardPeriod: (".", ">"), .keyboardSlash: ("/", "?"),
+        .keyboardGraveAccentAndTilde: ("`", "~"),
+    ]
+
+    /// The character that shortcuts saved before the recorder read unshifted keys should have for
+    /// `shifted`. The key wasn't saved and iOS doesn't list the person's keyboard layouts, so only
+    /// the two that Latin layouts agree on: ⇧/ is "?" on a US keyboard, but ⇧, is on a French one.
+    static func unshifted(_ shifted: Character) -> Character? {
+        switch shifted {
+        case "{": "["
+        case "}": "]"
+        default: nil
+        }
     }
 
     /// Create from a hardware key press (for recording).

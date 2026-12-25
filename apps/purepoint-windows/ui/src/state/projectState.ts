@@ -269,6 +269,8 @@ export class ProjectState {
   private openTask: Token | null = null;
   private refreshTask: Token | null = null;
   private refreshPending = false;
+  /** How many status events the stream has delivered. */
+  private statusEvents = 0;
   private remoteLayoutTask: Token | null = null;
   private resubscribeTask: Token | null = null;
   private manifestWatch: Promise<WatchId | null> | null = null;
@@ -619,6 +621,7 @@ export class ProjectState {
     agents: readonly AgentStatusReport[],
   ): void {
     const snapshot = workspaceSnapshot(worktrees, agents);
+    this.statusEvents += 1;
     const task = this.openTask;
     void this.layoutReady.then(() => {
       if (
@@ -633,6 +636,8 @@ export class ProjectState {
   /** `subscription-state` for this project's status stream. */
   handleSubscriptionState(event: SubscriptionStateEvent): void {
     if (event.kind !== 'status' || event.state !== 'daemon_lost') return;
+    // A project stopped as its stream dropped stays stopped.
+    if (!this.subscribed) return;
     // The daemon is gone (crashed, or exited with the instance that launched it). startWatching
     // inits and resumes, so this project's agents come back on the new one.
     this.invalidateSignals();
@@ -688,7 +693,18 @@ export class ProjectState {
       this.refreshPending = true;
       return;
     }
-    this.startRefresh(root);
+    void this.startRefresh(root);
+  }
+
+  /**
+   * Re-reads a remote project's status, in case its stream missed a change: nothing else would
+   * notice. Nothing to do while a load is running or the project isn't followed.
+   */
+  async pollStatus(): Promise<void> {
+    if (!this.isRemote || this.isUnavailable || !this.subscribed || this.refreshTask !== null) {
+      return;
+    }
+    await this.startRefresh(this.projectRoot, true);
   }
 
   private cancelRefresh(): void {
@@ -696,11 +712,13 @@ export class ProjectState {
     this.refreshPending = false;
   }
 
-  private startRefresh(root: string): void {
+  /** `polling`: a status event that arrives during the load is newer than its answer. */
+  private startRefresh(root: string, polling = false): Promise<void> {
+    const statusEvents = this.statusEvents;
     const task: Token = {};
     this.refreshTask = task;
     this.refreshPending = false;
-    void (async () => {
+    return (async () => {
       try {
         const snapshot = await this.service.loadWorkspace(root);
         await this.layoutReady;
@@ -709,8 +727,9 @@ export class ProjectState {
           this.startWatching();
           return;
         }
+        if (polling && this.statusEvents !== statusEvents) return;
         this.apply(snapshot);
-        this.store.setState({ hasLoadedWorktrees: true });
+        if (!this.hasLoadedWorktrees) this.store.setState({ hasLoadedWorktrees: true });
       } catch (error) {
         if (this.refreshTask === task) {
           this.captureWorktreeMigration(error);
@@ -719,7 +738,7 @@ export class ProjectState {
       } finally {
         if (this.refreshTask === task) {
           this.refreshTask = null;
-          if (this.refreshPending) this.startRefresh(root);
+          if (this.refreshPending) void this.startRefresh(root);
         }
       }
     })();
@@ -1196,6 +1215,19 @@ export class ProjectState {
     );
   }
 
+  /**
+   * The daemon has no such worktree: it was removed elsewhere and this copy is stale. Drop the
+   * row, then reload in case more is.
+   */
+  private dropMissingWorktree(worktreeId: string): void {
+    const worktrees = this.worktrees.filter((worktree) => worktree.id !== worktreeId);
+    if (worktrees.length !== this.worktrees.length) {
+      this.store.setState({ worktrees });
+      this.reconcile();
+    }
+    this.refresh();
+  }
+
   killWorktreeAgents(worktreeId: string): void {
     this.sendDaemonCommand({
       type: 'kill',
@@ -1337,7 +1369,14 @@ export class ProjectState {
   ): void {
     void this.sendRetryingOnce(request).then(
       (response) => {
-        if (response.type === 'error') {
+        if (
+          response.type === 'error' &&
+          response.code === 'WORKTREE_NOT_FOUND' &&
+          (request.type === 'delete_worktree' || request.type === 'delete_worktree_local')
+        ) {
+          // What was asked for is already so.
+          this.dropMissingWorktree(request.worktree_id);
+        } else if (response.type === 'error') {
           this.owner?.showError(
             request.type === 'delete_worktree_local' && response.code === 'PARSE_ERROR'
               ? 'Update the daemon to remove worktrees locally only.'

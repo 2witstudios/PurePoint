@@ -15,6 +15,8 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{self, ForkResult, Pid};
 use tokio::sync::watch;
 
+#[cfg(unix)]
+use crate::engine_state::ProcessIdentity;
 use crate::output_buffer::OutputBuffer;
 
 #[cfg(windows)]
@@ -309,14 +311,25 @@ const CLAUDE_INTERRUPT_GAP: Duration = Duration::from_millis(300);
 #[cfg(windows)]
 const STOP_EXIT_REPORT_WAIT: Duration = Duration::from_millis(500);
 
-/// A running agent to stop: its process group and the descendants that
-/// escaped it.
+/// A running agent to stop: its process group and its descendants, which may
+/// have left the group or outlive the agent.
 #[cfg(unix)]
-type KillTarget = (Pid, Vec<i32>);
+type KillTarget = (Pid, Vec<ProcessIdentity>);
+
+/// Whether `process` is still running: not ended, nor its pid reused.
+#[cfg(unix)]
+fn is_running(process: &ProcessIdentity) -> bool {
+    process.is_alive() && !crate::os::is_zombie(process.pid() as i32)
+}
 
 /// Unix stop sequence: after SIGKILL, how long to wait for the exit report.
 #[cfg(unix)]
 const KILL_REPORT_WAIT: Duration = Duration::from_millis(100);
+
+/// Unix stop sequence: how often to check on descendants that outlive their
+/// agent during the grace period.
+#[cfg(unix)]
+const DESCENDANT_POLL: Duration = Duration::from_millis(20);
 
 /// Wait until the agent's exit is reported or `deadline` passes. Returns
 /// whether it exited.
@@ -956,10 +969,11 @@ impl NativePtyHost {
                 let raw_pid: i32 = handle.pid.try_into().map_err(|_| {
                     std::io::Error::new(std::io::ErrorKind::InvalidInput, "PID out of i32 range")
                 })?;
-                Ok(Some((
-                    Pid::from_raw(raw_pid),
-                    descendants_from_tree(&tree, raw_pid),
-                )))
+                let descendants = descendants_from_tree(&tree, raw_pid)
+                    .into_iter()
+                    .filter_map(|pid| ProcessIdentity::capture(pid as u32))
+                    .collect();
+                Ok(Some((Pid::from_raw(raw_pid), descendants)))
             })
             .collect();
 
@@ -970,35 +984,42 @@ impl NativePtyHost {
             // shell) that would otherwise be reparented to launchd and leak.
             signal::killpg(*pid, Signal::SIGTERM).ok();
             // SIGTERM any escaped descendants (separate process groups).
-            for &desc in descendants {
+            for desc in descendants {
                 unsafe {
-                    libc::kill(desc, libc::SIGTERM);
+                    libc::kill(desc.pid() as i32, libc::SIGTERM);
                 }
             }
         }
 
-        // Every tree is exiting at once; wait for their reports together.
+        // Every tree is exiting at once; wait for their reports together, then
+        // for descendants still shutting down after their agent.
         futures_util::future::join_all(handles.iter().map(|h| wait_for_exit(h, deadline))).await;
+        while tokio::time::Instant::now() < deadline
+            && targets
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|(_, descendants)| descendants.iter().any(is_running))
+        {
+            tokio::time::sleep(DESCENDANT_POLL).await;
+        }
 
         let mut forced = false;
         for (handle, target) in handles.iter().zip(&targets) {
             let Ok(Some((pid, descendants))) = target else {
                 continue;
             };
-            if handle.exit_rx.borrow().is_some() {
-                continue;
+            // Force kill the whole group, unless the agent has exited: its pid
+            // may name another group by now.
+            if handle.exit_rx.borrow().is_none() {
+                forced = true;
+                signal::killpg(*pid, Signal::SIGKILL).ok();
             }
-            forced = true;
-            // Force kill the whole group.
-            signal::killpg(*pid, Signal::SIGKILL).ok();
-            // Force kill escaped descendants. Check liveness first
-            // (kill(pid, 0)) to avoid SIGKILL hitting a recycled PID that
-            // replaced the original process during the grace period.
-            for &desc in descendants {
+            // Force kill the descendants left, also those that outlived their
+            // agent, but never a process that reused a pid during the grace.
+            for desc in descendants.iter().filter(|desc| is_running(desc)) {
                 unsafe {
-                    if libc::kill(desc, 0) == 0 {
-                        libc::kill(desc, libc::SIGKILL);
-                    }
+                    libc::kill(desc.pid() as i32, libc::SIGKILL);
                 }
             }
         }
@@ -1632,6 +1653,102 @@ mod tests {
         for pid in escaped {
             assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "escaped {pid} survived");
         }
+    }
+
+    /// Start an agent that exits on SIGTERM with one perl child per script in
+    /// the background. Returns it and the children's pids, each recorded once
+    /// its script has run.
+    async fn agent_with_children(
+        host: &NativePtyHost,
+        dir: &std::path::Path,
+        scripts: &[&str],
+    ) -> (AgentHandle, Vec<i32>) {
+        let files: Vec<_> = (0..scripts.len())
+            .map(|n| dir.join(format!("pid-{n}")))
+            .collect();
+        let children: String = scripts
+            .iter()
+            .zip(&files)
+            .map(|(script, file)| {
+                format!(
+                    "perl -MPOSIX -e '$SIG{{HUP}} = q(IGNORE); {script}; open my $f, q(>), q({}); print $f $$; close $f; sleep 60' & ",
+                    file.display()
+                )
+            })
+            .collect();
+        let handle = host
+            .spawn(shell(&format!("{children} wait")))
+            .await
+            .unwrap();
+        let mut pids = Vec::new();
+        for file in &files {
+            let pid = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let text = std::fs::read_to_string(file).unwrap_or_default();
+                    if let Ok(pid) = text.parse::<i32>() {
+                        return pid;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("child recorded its pid");
+            pids.push(pid);
+        }
+        (handle, pids)
+    }
+
+    /// The agent exits at once on SIGTERM; its children, in its process group
+    /// and out of it, ignore the signal.
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_descendants_that_outlive_their_agent_should_force_kill_them_after_the_grace() {
+        let host = NativePtyHost::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, pids) = agent_with_children(
+            &host,
+            dir.path(),
+            &[
+                "$SIG{TERM} = q(IGNORE)",
+                "$SIG{TERM} = q(IGNORE); POSIX::setsid()",
+            ],
+        )
+        .await;
+
+        let state = host
+            .kill(&handle, Duration::from_millis(500))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert!(state.exit_code.is_some());
+        let survivors: Vec<i32> = pids
+            .into_iter()
+            .filter(|&pid| unsafe { libc::kill(pid, 0) } == 0)
+            .collect();
+        for &pid in &survivors {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(survivors.is_empty(), "{survivors:?} survived");
+    }
+
+    /// A child that is still shutting down when its agent has exited keeps the
+    /// rest of the grace period.
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_a_descendant_that_shuts_down_after_its_agent_should_let_it_finish() {
+        let host = NativePtyHost::new();
+        let dir = tempfile::tempdir().unwrap();
+        let done = dir.path().join("done");
+        let script = format!(
+            "$SIG{{TERM}} = sub {{ select(undef, undef, undef, 0.3); open my $d, q(>), q({}); close $d; exit }}",
+            done.display()
+        );
+        let (handle, _) = agent_with_children(&host, dir.path(), &[&script]).await;
+
+        let started = std::time::Instant::now();
+        host.kill(&handle, Duration::from_secs(10)).await.unwrap();
+
+        assert!(done.exists(), "the child was cut off");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test(flavor = "current_thread")]

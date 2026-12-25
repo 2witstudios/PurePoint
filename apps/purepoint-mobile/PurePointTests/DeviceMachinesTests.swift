@@ -232,11 +232,27 @@ final class DeviceMachinesTests: XCTestCase {
 
     func testGivenAnAgentOfAnotherProjectNothingShouldBeSent() async throws {
         serve(studio)
-        for action in [WorkspaceRequest.Action.stop(agent: "ag-9"), .rename(agent: "ag-9", name: "x"), .removeWorktreeLocal(worktree: "wt-9")] {
+        for action in [WorkspaceRequest.Action.stop(agent: "ag-9"), .rename(agent: "ag-9", name: "x")] {
             let result = await perform(action)
             XCTAssertEqual(result.state, "failed")
         }
         XCTAssertEqual(Set(studio.kinds), ["inventory"])
+    }
+
+    func testGivenAWorktreeAlreadyRemovedElsewhereRemovingItShouldSucceed() async throws {
+        serve(studio)
+        // Gone before the tap, so nothing is sent.
+        let gone = await perform(.removeWorktreeLocal(worktree: "wt-9"))
+        XCTAssertEqual(gone.state, "succeeded")
+        XCTAssertEqual(Set(studio.kinds), ["inventory"])
+        // Gone between the check and the request.
+        studio.fail("delete_worktree_local", "worktree wt-1 not found", code: "WORKTREE_NOT_FOUND")
+        let raced = await perform(.removeWorktreeLocal(worktree: "wt-1"))
+        XCTAssertEqual(raced.state, "succeeded")
+        XCTAssertNil(raced.message)
+        studio.fail("delete_worktree_local", "it has nested worktrees", code: "CONFLICT")
+        let refused = await perform(.removeWorktreeLocal(worktree: "wt-1"))
+        XCTAssertNotEqual(refused.state, "succeeded")
     }
 
     func testGivenAFailedFetchTheLocalTipShouldBeOffered() async throws {

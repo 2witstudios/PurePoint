@@ -297,9 +297,13 @@ nonisolated final class DeviceMachines: AgentService {
             WorkspaceOperation(operationId: request.id, state: state, message: message, detail: detail)
         }
         let prepared: Prepared
-        do { prepared = try await prepare(request) } catch { return result("failed", error.localizedDescription) }
+        do { prepared = try await prepare(request) } catch {
+            if Self.alreadyRemoved(error, request) { return result("succeeded", nil) }
+            return result("failed", error.localizedDescription)
+        }
         let reply: DaemonResponse
         do { reply = try await ask(request.machine, prepared.request, within: prepared.limit) } catch {
+            if Self.alreadyRemoved(error, request) { return result("succeeded", nil) }
             if Self.neverRan(error, request) { return result("failed", error.localizedDescription) }
             return result("uncertain", "\(error.localizedDescription) The change may still have been made. Refresh the workspace before trying again.")
         }
@@ -343,6 +347,12 @@ nonisolated final class DeviceMachines: AgentService {
         default:
             return result("uncertain", "\(Self.unexpected().message) The change may still have been made.")
         }
+    }
+
+    /// The worktree to remove is gone already, removed on another machine: what was asked for is so.
+    private static func alreadyRemoved(_ error: Error, _ request: WorkspaceRequest) -> Bool {
+        guard case .removeWorktreeLocal = request.action else { return false }
+        return (error as? AgentControlFailure)?.code == worktreeNotFound
     }
 
     /// Codes a machine answers before it runs anything.
@@ -449,7 +459,9 @@ nonisolated final class DeviceMachines: AgentService {
         }
     }
 
-    private static let worktreeGone = AgentControlFailure(message: "That worktree is no longer active. Refresh and try again.")
+    private static let worktreeNotFound = "WORKTREE_NOT_FOUND"
+    private static let worktreeGone = AgentControlFailure(
+        message: "That worktree is no longer active. Refresh and try again.", code: worktreeNotFound)
 
     private func active(_ worktree: String, _ request: WorkspaceRequest) async throws {
         let worktrees = try await scoped(request.machine, "worktrees", project: request.project).worktrees

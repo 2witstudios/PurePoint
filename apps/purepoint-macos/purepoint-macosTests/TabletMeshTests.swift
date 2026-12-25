@@ -352,7 +352,7 @@ final class TabletMeshAppTests: TabletMeshTestCase {
 
     // MARK: Push
 
-    private let config = PushConfig(relay: URL(string: "https://relay.test")!, topic: "t", environment: "sandbox", keychainGroup: nil)
+    private let config = PushConfig(relay: URL(string: "https://relay.test")!, topic: "t", environment: "development", keychainGroup: nil)
 
     /// A registrar holding a ticket for its token already, so it asks no relay.
     private func registrar(_ app: AppState, _ defaults: UserDefaults) -> PushRegistrar {

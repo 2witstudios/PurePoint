@@ -549,20 +549,77 @@ struct DaemonStreamTransportTests {
         let client = DaemonClient(transport: confirmThenClose(#"{"type":"status_subscribed"}"#, opens: opens))
         let subscription = DaemonStatusSubscription(projectRoot: "/p", client: client)
         let lost = OpenCounter()
-        await subscription.start(onEvent: { _, _ in }, onDaemonLost: { _ = lost.increment() })
+        await subscription.start(
+            onEvent: { _, _ in }, onInterrupted: {}, onDaemonLost: { _ = lost.increment() })
         #expect(lost.value == 1)
         #expect(opens.value == 1)
     }
 
-    @Test func statusSubscriptionSurfacesSubscribeErrorWithoutRetrying() async throws {
+    /// An error reply ends the stream, not the subscription: a relay answers one while it can't
+    /// reach the machine, and a daemon one when a status is too large to send.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        [#"{"type":"error","code":"PEER_UNREACHABLE","message":"no route"}"#],
+        [#"{"type":"error","code":"BUSY","message":"too many connections"}"#],
+        [#"{"type":"status_subscribed"}"#, #"{"type":"error","code":"REPLY_TOO_LARGE","message":"too large"}"#],
+    ])
+    func statusSubscriptionOpensAgainAfterAnErrorReply(refusal: [String]) async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: InMemoryTransport { server in
+            // More refusals than the failures that mean a lost daemon.
+            let lines = opens.increment() <= 6
+                ? refusal : [#"{"type":"status_subscribed"}"#, #"{"type":"status_event","worktrees":[],"agents":[]}"#]
+            let reader = DaemonLineReader(stream: server)
+            _ = try await reader.readLine()
+            for line in lines { try await server.send(Data(line.utf8) + [0x0A]) }
+            // Open until the client closes it, as the daemon leaves it.
+            _ = try await reader.readLine()
+        })
+        let subscription = DaemonStatusSubscription(projectRoot: "/p", client: client, firstBackoff: .milliseconds(1))
+        let lost = OpenCounter(), events = OpenCounter()
+        let task = Task {
+            await subscription.start(
+                onEvent: { _, _ in _ = events.increment() }, onInterrupted: {}, onDaemonLost: { _ = lost.increment() })
+        }
+        await waitUntil { events.value == 1 }
+        await subscription.stop()
+        await task.value
+        #expect(events.value == 1)
+        #expect(lost.value == 0)
+        #expect(opens.value == 7)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func statusSubscriptionStoppedWhileWaitingOpensNoMore() async throws {
         let opens = OpenCounter()
         let client = DaemonClient(
             transport: confirmThenClose(#"{"type":"error","code":"NOPE","message":"no"}"#, opens: opens))
-        let subscription = DaemonStatusSubscription(projectRoot: "/p", client: client)
-        let lost = OpenCounter()
-        await subscription.start(onEvent: { _, _ in }, onDaemonLost: { _ = lost.increment() })
-        #expect(lost.value == 0)
+        let subscription = DaemonStatusSubscription(projectRoot: "/p", client: client, firstBackoff: .milliseconds(200))
+        let task = Task { await subscription.start(onEvent: { _, _ in }, onInterrupted: {}, onDaemonLost: {}) }
+        await waitUntil { opens.value == 1 }
+        await subscription.stop()
+        await task.value
         #expect(opens.value == 1)
+    }
+
+    /// Only the machine's supervisor reaches for a machine that is down.
+    @Test(.timeLimit(.minutes(1))) func statusSubscriptionRefusedWhileItsMachineIsDownWaitsForIt() async throws {
+        let opens = OpenCounter()
+        let transport = confirmThenClose(#"{"type":"error","code":"PEER_UNREACHABLE","message":"no route"}"#, opens: opens)
+        let client = DaemonEndpoint.$transportOverride.withValue({ _ in transport }) {
+            DaemonEndpoint.machine(UUID()).makeClient()
+        }
+        // The client names its machine by its socket path.
+        let machine = try #require(client.machineId)
+        let subscription = DaemonStatusSubscription(projectRoot: "/p", client: client, firstBackoff: .milliseconds(1))
+        let task = Task { await subscription.start(onEvent: { _, _ in }, onInterrupted: {}, onDaemonLost: {}) }
+        await waitUntil { opens.value == 1 }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(opens.value == 1)
+        MachineConnectivity.shared.setConnected(true, machineId: machine)
+        await waitUntil { opens.value >= 2 }
+        #expect(opens.value >= 2)
+        await subscription.stop()
+        task.cancel()
+        MachineConnectivity.shared.setConnected(false, machineId: machine)
     }
 
     @MainActor @Test func attachSessionEndsWithoutReattachWhenDaemonClosesStream() async throws {

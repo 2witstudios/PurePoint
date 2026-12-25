@@ -8376,7 +8376,7 @@ while IFS= read -r frame; do
           printf '%s\n' "$result" ;;
       esac ;;
     *'"type":"user"'*)
-      printf '%s\n' '{"type":"system","subtype":"init","session_id":"claude-session","claude_code_version":"2.1.335","capabilities":["msg_lifecycle_v1","interrupt_send_now_v1","interrupt_cancel_queued_v1"]}'
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"claude-session","claude_code_version":"2.1.358","capabilities":["msg_lifecycle_v1","interrupt_send_now_v1","interrupt_cancel_queued_v1"]}'
       if [ -f text-only ]; then
         printf '%s\n' '{"type":"system","subtype":"status","status":"requesting"}'
       else

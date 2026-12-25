@@ -100,7 +100,7 @@ export type ProjectsChanged = EventSource & Omit<ProjectsChangedResponse, 'type'
 export type SubscriptionKind = 'status' | 'workspace' | 'projects' | 'mesh';
 
 /**
- * `subscription-state`. `daemon_lost` (status only) and `failed` end the stream: after
+ * `subscription-state`. `daemon_lost` (status only) and `failed` (never status) end the stream: after
  * `daemon_lost` the app ensures a daemon, inits the project and starts it again.
  */
 export type SubscriptionStateEvent = EventSource & {

@@ -86,11 +86,11 @@ struct PushPayloadTests {
 
     @Test func givenInfoPlistShouldTakeOnlyASafeRelay() {
         let config = PushConfig.from(
-            ["PPPushRelayURL": "https://relay.example/", "PPPushEnvironment": "sandbox", "PPPushKeychainGroup": "G.x"],
+            ["PPPushRelayURL": "https://relay.example/", "PPPushEnvironment": "development", "PPPushKeychainGroup": "G.x"],
             bundleID: "com.example.app")
         #expect(config?.relayString == "https://relay.example")
         #expect(config?.topic == "com.example.app")
-        #expect(config?.environment == "sandbox")
+        #expect(config?.environment == "development")
         #expect(config?.keychainGroup == "G.x")
         #expect(PushConfig.from(["PPPushRelayURL": "http://relay.example"], bundleID: "a") == nil)
         #expect(PushConfig.from(["PPPushRelayURL": "http://localhost:3000"], bundleID: "a") != nil)
@@ -105,6 +105,8 @@ struct PushPayloadTests {
         let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String]
         #expect(body?["apnsToken"] == "ab01")
         #expect(body?["topic"] == "a.b")
+        // Tests are a debug build; the relay knows its environment only by this name.
+        #expect(body?["environment"] == "development")
         #expect(try PushRelay.ticket(from: Data(#"{"ticket":"T"}"#.utf8), status: 200) == "T")
         #expect(throws: PushRelay.Failure.rejected(status: 400, error: "unknown_topic")) {
             try PushRelay.ticket(from: Data(#"{"error":"unknown_topic"}"#.utf8), status: 400)
