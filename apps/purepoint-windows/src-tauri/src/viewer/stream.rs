@@ -105,6 +105,11 @@ pub trait Viewer: Send + 'static {
     /// The size the pane asks for, when `op` is one: kept, and replayed on each attach.
     fn is_resize(op: &Self::Op) -> bool;
 
+    /// Whether the kept size is replayed on the next attach (a viewer refused it may not send it).
+    fn replays_size(&self) -> bool {
+        true
+    }
+
     fn live() -> Self::Event;
 
     fn retrying(attempt: u32, delay_ms: u64, message: String) -> Self::Event;
@@ -325,7 +330,7 @@ impl<V: Viewer> Worker<V> {
         self.live_since = Some(tokio::time::Instant::now());
         self.streams += 1;
         (self.sink)(V::live());
-        if let Some(size) = self.size.clone() {
+        if let Some(size) = self.size.clone().filter(|_| self.viewer.replays_size()) {
             let request = self.viewer.request(size);
             if let Err(message) =
                 write_within(self.timing.write_timeout, &mut writer, &request).await
