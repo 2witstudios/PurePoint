@@ -72,6 +72,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - **Android outlines** cannot be read while something on the screen keeps moving. Take a screenshot instead.
 - **Android app names** are package names: its shell does not tell what an icon is called.
 - **An emulator the person started without its control port** has to be turned off and opened from PurePoint.
+- **A daemon that is a systemd service** (Linux) takes the emulators it started with it when the service stops: systemd ends everything the service started.
 - Real phones, audio, camera, location and biometrics are not there.
 
 ## How it is tested
