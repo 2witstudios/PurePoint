@@ -7,8 +7,7 @@ impl Chat {
     /// Every message so far, by its first line, once nothing more happens.
     async fn all(&self) -> Vec<String> {
         self.settle().await;
-        let snapshot = conversation(&self.engine, &self.id).await;
-        assert!(!snapshot.is_running());
+        let snapshot = self.until("an idle chat", |s| !s.is_running()).await;
         first_lines(&snapshot).into_iter().map(Into::into).collect()
     }
 
@@ -42,6 +41,17 @@ impl Chat {
                 triggers(self.ask(update).await);
             }
         }
+    }
+
+    /// Press Retry on the last turn, once `id` is paused over it.
+    async fn retry(&self, id: &str) {
+        self.paused(id, PauseReason::TurnFailed).await;
+        let retried = Box::pin(self.engine.handle_conversation_retry(&self.id));
+        let retried = within("retry", retried).await;
+        assert!(
+            matches!(retried, Response::ConversationSent { .. }),
+            "{retried:?}"
+        );
     }
 
     async fn holds(&self, id: &str) -> bool {
@@ -198,6 +208,100 @@ async fn given_a_message_whose_turn_failed_should_pause_and_hold_the_ones_below(
         chat.say("mine").await;
         assert_eq!(chat.all().await, ["start", "BOOM", "mine"], "{repeat}");
     }
+}
+
+#[tokio::test]
+async fn given_a_failed_message_retried_should_go_on_once_its_turn_completes() {
+    for repeat in ["once", "every"] {
+        let chat = Chat::new().await;
+        let ids = chat
+            .add(json!([send("BOOM", repeat), send("after", "every")]))
+            .await;
+        chat.say("start").await;
+        let first = chat.paused(&ids[0], PauseReason::TurnFailed).await.paused;
+        chat.retry(&ids[0]).await;
+        chat.reaches(&ids[0], |t| t.paused.is_some() && t.paused != first)
+            .await;
+        chat.heard(&["start", "BOOM", "BOOM"]).await;
+        assert!(chat.holds(&ids[0]).await);
+
+        chat.touch("mended");
+        chat.retry(&ids[0]).await;
+        let heard = ["start", "BOOM", "BOOM", "BOOM", "after"];
+        chat.heard(&heard).await;
+        assert_eq!(chat.all().await, heard, "{repeat}");
+        let done = chat.trigger(&ids[0]).await;
+        assert_eq!(done.paused, None);
+        assert_eq!(done.enabled, repeat == "every");
+    }
+}
+
+#[tokio::test]
+async fn given_a_failed_round_retried_should_go_on_with_the_next_round() {
+    let chat = Chat::new().await;
+    let ids = chat
+        .add(json!([limited(send("BOOM", "until_done"), 2)]))
+        .await;
+    chat.paused(&ids[0], PauseReason::TurnFailed).await;
+    chat.touch("mended");
+    chat.retry(&ids[0]).await;
+    let paused = chat.reaches(&ids[0], |t| t.round == 2 && !t.is_on()).await;
+    assert_eq!(paused.paused.unwrap().reason, PauseReason::Limit);
+    assert_eq!(chat.all().await, ["BOOM", "BOOM", "BOOM"]);
+}
+
+/// A message ends its step only when its turn is over (REQ-TRIG-025).
+#[tokio::test]
+async fn given_a_message_let_go_during_its_turn_should_run_the_ones_below_after_the_next_turn() {
+    for (repeat, how) in [
+        ("once", "off"),
+        ("every", "off"),
+        ("once", "removed"),
+        ("every", "changed"),
+    ] {
+        let chat = Chat::new().await;
+        let ids = chat
+            .add(json!([send("HOLD", repeat), send("after", "once")]))
+            .await;
+        chat.say("start").await;
+        chat.prompts(2).await;
+        chat.acknowledged().await;
+        chat.reaches(&ids[0], |t| t.last.is_some()).await;
+        chat.edit(&ids[0], how, &check("true", "once")).await;
+        chat.touch("release");
+        assert_eq!(chat.all().await, ["start", "HOLD"], "{repeat} {how}");
+        chat.touch("release");
+        chat.say("mine").await;
+        chat.until("the one below", |s| {
+            !s.is_running() && first_lines(s).last() == Some(&"after")
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn given_a_pause_with_no_step_to_do_resumed_should_keep_the_step_below() {
+    let mut chat = Chat::new().await;
+    let ids = chat
+        .add(json!([send("upper", "every"), send("lower", "every")]))
+        .await;
+    chat.settle().await;
+    left_behind(&mut chat, |triggers| {
+        for stored in &mut *triggers {
+            stored.trigger.paused = Some(TriggerPause {
+                reason: PauseReason::GitUnreadable,
+                detail: None,
+                at_ms: 1,
+                holds: false,
+            });
+        }
+        triggers[1].due = true;
+    })
+    .await;
+    chat.set(&ids[1], TriggerSwitch::Resume).await;
+    assert_eq!(chat.all().await, [""; 0]);
+    chat.set(&ids[0], TriggerSwitch::Resume).await;
+    chat.heard(&["lower"]).await;
 }
 
 /// The person's message waits behind the turn that fails, so its own end is

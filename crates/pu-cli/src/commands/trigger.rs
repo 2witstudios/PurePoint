@@ -22,7 +22,14 @@ pub enum Command {
         /// Agent ID
         agent: String,
         /// Add this preset's triggers
-        #[arg(long, conflicts_with = "event", required_unless_present = "event")]
+        // A flag that needs --on asks for it by itself.
+        #[arg(
+            long,
+            conflicts_with = "event",
+            required_unless_present_any = [
+                "event", "action", "vars", "on_fail_prompt", "limit", "timeout",
+            ]
+        )]
         preset: Option<String>,
         #[command(flatten)]
         trigger: TriggerFlags,
@@ -549,6 +556,21 @@ mod tests {
         ] {
             let error = draft(flags).unwrap_err();
             assert!(error.contains(reason), "{flags:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn given_no_event_should_ask_only_for_it() {
+        for flags in [
+            &["--send", "x"][..],
+            &["--prompt", "x"],
+            &["--run", "x"],
+            &["--limit", "3"],
+        ] {
+            let error = draft(flags).unwrap_err();
+            let (asked, _) = error.split_once("Usage").unwrap();
+            assert!(asked.contains("--on"), "{flags:?}: {error}");
+            assert!(!asked.contains("--preset"), "{flags:?}: {error}");
         }
     }
 }

@@ -158,7 +158,8 @@ export function useChatTriggers(
         : (summary ?? NO_COUNTS),
     triggers: reply?.triggers ?? null,
     pullRequest: reply?.pull_request ?? null,
-    offer: offered && reply?.offer_pr_events ? reply.pull_request : null,
+    // The status can withdraw it before the answer comes: the bar, and the focus in it, stay until then.
+    offer: (offered || busy) && reply?.offer_pr_events ? reply.pull_request : null,
     ...library,
     error,
     busy,
