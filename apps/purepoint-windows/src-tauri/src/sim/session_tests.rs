@@ -307,3 +307,33 @@ async fn given_a_refused_size_should_not_replay_it_after_a_reconnect() {
         }),
     );
 }
+
+#[tokio::test]
+async fn given_a_refusal_that_passes_should_attach_again_not_end() {
+    for code in crate::viewer::stream::PASSING_CODES {
+        let mut daemon = FakeDaemon::start();
+        let (sink, mut seen) = sink();
+        let _session = SimSession::start(daemon.client(), options(), sink);
+        let mut conn = daemon.accept().await;
+        conn.request().await;
+        conn.send(&Response::Error {
+            code: code.into(),
+            message: "for now".into(),
+            detail: None,
+        })
+        .await;
+        assert!(
+            matches!(next(&mut seen).await, SimEvent::Retrying { attempt: 1, .. }),
+            "{code}"
+        );
+        let mut again = daemon.accept().await;
+        again.request().await;
+        again
+            .send(&Response::SimAttached {
+                sim: sim(SimPower::On),
+            })
+            .await;
+        next(&mut seen).await;
+        assert_eq!(next(&mut seen).await, SimEvent::Live, "{code}");
+    }
+}
