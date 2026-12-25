@@ -404,16 +404,21 @@ impl Pane {
     /// From `act` to the first frame that differs.
     #[track_caller]
     fn until_it_changes(&mut self, act: impl FnOnce(&mut Self)) -> Duration {
+        self.change_after(act).expect("no changed frame in 20 s")
+    }
+
+    fn change_after(&mut self, act: impl FnOnce(&mut Self)) -> Option<Duration> {
         let seen = self.seen.clone();
         seen.lock().unwrap().changed = None;
         let start = Instant::now();
         act(self);
-        let mut when = None;
-        eventually("a changed frame", Duration::from_secs(20), || {
-            when = seen.lock().unwrap().changed;
-            when.is_some()
-        });
-        when.unwrap() - start
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Some(when) = seen.lock().unwrap().changed {
+                return Some(when - start);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
     }
 
     /// Waits until the picture has stood still, so the next change answers the next touch.
@@ -431,14 +436,23 @@ impl Pane {
 
     /// How long a finger down at `(x, y)`, on something that then changes at once and is still
     /// otherwise, takes to show: the middle time of 50, which has a limit, and the slowest
-    /// but for one in twenty.
+    /// but for one in twenty. `count` tells how many touches got there: when one does not
+    /// show, whether the touch was lost or the picture.
     #[track_caller]
-    fn times_taps(&mut self, (x, y): (f64, f64)) {
+    fn times_taps(&mut self, (x, y): (f64, f64), count: impl Fn() -> String) {
         const TAPS: usize = 50;
         let mut times = Vec::new();
-        for _ in 0..TAPS {
+        for tap in 1..=TAPS {
             self.settles();
-            times.push(self.until_it_changes(|pane| pane.tap(x, y)));
+            let before = self.seen.lock().unwrap().frames;
+            let Some(took) = self.change_after(|pane| pane.tap(x, y)) else {
+                let frames = self.seen.lock().unwrap().frames - before;
+                panic!(
+                    "tap {tap} did not show: {} got there, {frames} frames came",
+                    count()
+                );
+            };
+            times.push(took);
         }
         times.sort();
         let (median, p95) = (times[TAPS / 2], times[(TAPS * 95).div_ceil(100) - 1]);
@@ -1037,7 +1051,10 @@ fn ios_simulator_through_pu_sim() {
     assert_eq!(pad["element"]["label"], "Pad", "{pad}");
     let mut pane = Pane::attach(&world, &sim_id);
     pane.shows();
-    pane.times_taps((x, y));
+    pane.times_taps((x, y), || {
+        let pick = json!({"action": "pick", "sim_id": sim_id, "x": x, "y": y});
+        world.ask(pick)["element"]["value"].to_string()
+    });
     drop(pane);
 
     // Turned: what is tapped is what is seen.
