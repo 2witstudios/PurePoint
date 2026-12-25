@@ -84,6 +84,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/EditorTab.swift` | 142 | `ui/src/model/editorTab.ts` (`EditorTab`, `editorLanguageIcon`), `ui/src/model/editorLanguage.ts` (`detect`) | WIN-8.5 | ported | — |
 | `Models/FileNode.swift` | 38 | `ui/src/model/fileNode.ts` (immutable nodes, rebuilt each refresh; path helpers) | WIN-8.4 | ported | — |
 | `Models/KeyBinding+iOS.swift` | 128 | — | — | excluded | `+iOS` file (iPad build only) |
+| `Models/KeyBinding+macOS.swift` | 45 | — | — | excluded | Corrects Mac shortcuts saved by the character Shift gives, from the Mac's keyboard layouts. Windows saves the physical key (`event.code`), which Shift doesn't change. |
 | `Models/KeyBinding.swift` | 449 | `ui/src/model/keyBinding.ts` | WIN-6.7 | ported | — |
 | `Models/LibraryList.swift` | 124 | `ui/src/model/library.ts`, `ui/src/views/library/LibraryList.tsx`, `ui/src/views/library/library.css` | WIN-8.7 | ported | — |
 | `Models/MachinesPage.swift` | 548 | `ui/src/model/machinesPage.ts` | WIN-9.5 | ported | V5: what Machines & devices says; the shared `docs/reference/fixtures/machines-page` table |
@@ -423,6 +424,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `HotkeyKeyCommandTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `HotkeyRecorderTests.swift` | all | — | — | ios-only | Windows recorder tests: `ui/src/views/settings/hotkeyRecorder.test.ts`, `ui/src/views/settings/SettingsView.test.tsx` (WIN-8.11) |
 | `IPadWindowingTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
+| `KeyBindingRecorderTests.swift` | all | — | — | excluded | Tests how the Mac recorder names a key pressed with Shift (`NSEvent`). Windows records the physical key (`event.code`), which Shift doesn't change. |
 | `KeyBindingStateTests.swift` | all | `ui/src/state/keyBindingStore.test.ts` | WIN-6.7 | ported | — |
 | `LocalFilePresenterIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `MachineConnectionHardeningTests.swift` | all | `ui/src/model/machineConnectionPolicy.test.ts`, `ui/src/services/networkMonitor.test.ts`, `src-tauri/src/attach/session_tests.rs`, `src-tauri/src/subscriptions/tests.rs` | WIN-8.14 | ported | Tests reachability, equal jitter, cause, log history and attach recovery. |

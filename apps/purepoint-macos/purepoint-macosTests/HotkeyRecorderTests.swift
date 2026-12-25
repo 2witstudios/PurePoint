@@ -38,6 +38,29 @@ import UIKit
                 == .binding(KeyBinding(key: .character("1"), modifiers: [.control, .option])))
     }
 
+    @Test func shiftedKeysRecordAsTheDefaultBindingsNameThem() {
+        #expect(input(.keyboardOpenBracket, "{", [.command, .shift]) == .binding(HotkeyAction.previousTab.defaultBinding))
+        #expect(input(.keyboardOpenBracket, "[", [.command, .shift]) == .binding(HotkeyAction.previousTab.defaultBinding))
+        #expect(input(.keyboardCloseBracket, "}", [.command, .shift]) == .binding(HotkeyAction.nextTab.defaultBinding))
+        #expect(
+            input(.keyboardBackslash, "|", [.control, .shift])
+                == .binding(KeyBinding(key: .character("\\"), modifiers: [.control, .shift])))
+    }
+
+    @Test func keysOfOtherKeyboardsRecordWhatTheyType() {
+        // German: ⇧7 is "/", and ⇧2 is a quote, which a US keyboard has on another key.
+        #expect(input(.keyboard7, "/", [.command, .shift]) == .binding(KeyBinding(key: .character("/"), modifiers: [.command, .shift])))
+        #expect(input(.keyboard2, "\"", [.command, .shift]) == .binding(KeyBinding(key: .character("\""), modifiers: [.command, .shift])))
+        // Latin American: "{" is the key itself.
+        #expect(input(.keyboardQuote, "{", .command) == .binding(KeyBinding(key: .character("{"), modifiers: [.command])))
+    }
+
+    @Test func onlyBracketsAreCertainForSavedShortcuts() {
+        #expect(KeyBinding.unshifted("{") == "[")
+        #expect(KeyBinding.unshifted("}") == "]")
+        #expect(KeyBinding.unshifted("?") == nil)
+    }
+
     @Test func specialKeysRecordByKeyCode() {
         let cases: [(UIKeyboardHIDUsage, SpecialKey)] = [
             (.keyboardUpArrow, .upArrow), (.keyboardDownArrow, .downArrow), (.keyboardLeftArrow, .leftArrow),

@@ -379,8 +379,7 @@ struct KeyBinding: Codable, Equatable, Hashable {
         // Check key
         switch key {
         case .character(let c):
-            let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
-            return chars == String(c).lowercased()
+            return Self.unshiftedCharacters(of: event) == String(c).lowercased()
         case .special(let s):
             return event.keyCode == s.keyCode
         }
@@ -406,7 +405,7 @@ struct KeyBinding: Codable, Equatable, Hashable {
         let bindingKey: KeyBindingKey
         if let special = specialKey(from: event.keyCode) {
             bindingKey = .special(special)
-        } else if let chars = event.charactersIgnoringModifiers?.lowercased(), let c = chars.first {
+        } else if let c = unshiftedCharacters(of: event)?.first {
             bindingKey = .character(c)
         } else {
             return nil
@@ -415,7 +414,14 @@ struct KeyBinding: Codable, Equatable, Hashable {
         return KeyBinding(key: bindingKey, modifiers: modifiers)
     }
 
-    private static func specialKey(from keyCode: UInt16) -> SpecialKey? {
+    /// What the key types with no modifiers held, as the default bindings name it: "[" for ⇧[.
+    /// `charactersIgnoringModifiers` still applies Shift and gives "{".
+    private static func unshiftedCharacters(of event: NSEvent) -> String? {
+        if let chars = event.characters(byApplyingModifiers: []), !chars.isEmpty { return chars.lowercased() }
+        return event.charactersIgnoringModifiers?.lowercased()
+    }
+
+    static func specialKey(from keyCode: UInt16) -> SpecialKey? {
         for s in [SpecialKey.upArrow, .downArrow, .leftArrow, .rightArrow, .escape, .return, .tab, .space, .delete] {
             if s.keyCode == keyCode { return s }
         }
