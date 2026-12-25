@@ -229,6 +229,7 @@ export class SimSession {
 
   /** Boots it (it is off, or stopped with a problem); a stream that ended attaches again. */
   turnOn(): void {
+    if (this.watching) return;
     this.ask(
       () => openSim(this.request, this.projectRoot, { sim: this.simId }),
       (sim) => {
@@ -292,7 +293,7 @@ export class SimSession {
     if (last !== null && last.width === width && last.height === height) return;
     this.drawnSize = { width, height };
     // A viewer that only watches sends nothing but acks: the daemon refuses even its size.
-    if (!this.mayDrive || this.state.refused) return;
+    if (this.watching) return;
     this.connection.resize(this.resizeOp(this.drawnSize));
   }
 
@@ -314,7 +315,15 @@ export class SimSession {
     else this.tookControl = true;
   }
 
+  /** Whether this viewer may only watch: then it sends nothing but frame acks. */
+  private get watching(): boolean {
+    return !this.mayDrive || this.state.refused;
+  }
+
   private send(op: SimOp): void {
+    // The daemon refuses a watcher everything but acks, and the refusal would be news to a
+    // person who did nothing.
+    if (this.watching) return;
     this.acted = true;
     this.connection.send(op);
   }

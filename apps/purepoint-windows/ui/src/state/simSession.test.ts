@@ -237,22 +237,66 @@ describe('SimSession', () => {
     expect(stream?.sent.at(-1)).toEqual({ action: 'resize', width: 600, height: 1300 });
   });
 
-  it('watches only after a not_granted refusal, and says so only when the person acted', async () => {
+  it('as a watcher sends nothing but frame acks, whatever it is asked to do', async () => {
+    const { s, backend, requests } = session({ mayDrive: false });
+    s.resize(600, 1300);
+    s.start();
+    await settle();
+    const stream = backend.streams[0];
+    stream?.emit({ type: 'sim', sim: sim({ claim: { agent_id: 'ag-1' } }) });
+    stream?.emit({ type: 'live' });
+    s.input({ kind: 'touch', phase: 'begin', x: 0.5, y: 0.5 });
+    s.paste('hello');
+    s.setHumanDriving(true);
+    s.rotate();
+    s.toggleAppearance();
+    s.screenshot();
+    s.setRecording(true);
+    s.resize(700, 1400);
+    s.turnOn();
+    s.frameDrawn(1);
+    await settle();
+    expect(stream?.sent).toEqual([{ action: 'frame_ack', seq: 1 }]);
+    expect(requests).toEqual([]);
+    expect(s.state.notice).toBeNull();
+  });
+
+  it('says nothing when the daemon refuses a size the person never asked for', async () => {
+    // Grants not known yet: the size goes out, and the daemon refuses it.
     const { s, backend } = session();
+    s.resize(600, 1300);
     s.start();
     await settle();
     const stream = backend.streams[0];
     stream?.emit({ type: 'live' });
-    stream?.emit({ type: 'notice', code: 'not_granted', message: 'Not granted' });
+    s.frameDrawn(1);
+    stream?.emit({ type: 'notice', code: 'not_granted', message: 'Not allowed' });
     expect(s.state.refused).toBe(true);
     expect(s.state.notice).toBeNull();
     stream?.emit({ type: 'sim', sim: sim() });
+    s.input({ kind: 'text', text: 'x' });
+    s.resize(700, 1400);
+    s.frameDrawn(2);
+    expect(stream?.sent).toEqual([
+      { action: 'resize', width: 600, height: 1300 },
+      { action: 'frame_ack', seq: 1 },
+      { action: 'frame_ack', seq: 2 },
+    ]);
+  });
+
+  it('watches only after a not_granted refusal, and says so when the person had acted', async () => {
+    const { s, backend } = session();
+    s.start();
+    await settle();
+    const stream = backend.streams[0];
+    stream?.emit({ type: 'sim', sim: sim() });
+    stream?.emit({ type: 'live' });
     s.rotate();
     stream?.emit({ type: 'notice', code: 'not_granted', message: 'Not granted' });
+    expect(s.state.refused).toBe(true);
     expect(s.state.notice).toEqual({ kind: 'text', text: 'Not granted' });
-    const sent = stream?.sent.length ?? 0;
-    s.resize(10, 20);
-    expect(stream?.sent).toHaveLength(sent);
+    s.rotate();
+    expect(stream?.sent).toEqual([{ action: 'rotate' }]);
   });
 
   it('says You’re driving only once the state confirms this pane took control', async () => {
