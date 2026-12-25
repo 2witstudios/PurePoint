@@ -7,7 +7,10 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pu_core::protocol::{SimApp, SimAppearance, SimButton, SimPlatform};
+use pu_core::protocol::{
+    SimApp, SimAppearance, SimButton, SimDecision, SimPermission, SimPlace, SimPlatform,
+    SimTextSize,
+};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStdout, Command};
@@ -34,6 +37,16 @@ const TAGS: [&str; 3] = ["google_apis_playstore", "google_apis", "default"];
 const OTHERS: [&str; 6] = ["wear", "tv", "automotive", "desktop", "xr", "glass"];
 /// The first Android whose recorder takes a limit of more than three minutes.
 const RECORDS_ON: u32 = 34;
+/// Where a new emulator says it is. It always says something.
+const HOME_PLACE: SimPlace = SimPlace {
+    latitude: 37.421998,
+    longitude: -122.084,
+};
+/// A shake: this many pushes from side to side, in m/s², each this long. Apps look for
+/// several changes of direction, and may look only ten times a second.
+const PUSHES: usize = 16;
+const PUSH: f64 = 25.0;
+const PUSH_FOR: Duration = Duration::from_millis(100);
 
 fn failed(what: impl std::fmt::Display) -> SimError {
     SimError::new("SIM_FAILED", what.to_string())
@@ -409,6 +422,8 @@ impl Adb {
     }
 }
 
+/// The first Android whose apps must ask before they show notifications.
+const ASKS_TO_TELL: u32 = 33;
 const NO_SDK: &str = "Android emulators need the Android SDK: install Android Studio, and add \
     a phone in its Device Manager once.";
 
@@ -657,6 +672,87 @@ impl Android {
         refusal(&started).map_or(Ok(()), |why| Err(failed(why)))
     }
 
+    /// Asks the emulator's console, which says so when it refuses but ends well.
+    async fn console(&self, serial: &str, words: &[&str]) -> SimResult<String> {
+        let args = [&["-s", serial, "emu"], words].concat();
+        let said = self.adb.run(&args, QUICK).await?.text();
+        match said.lines().find_map(|line| line.trim().strip_prefix("KO")) {
+            Some(why) => Err(failed(why.trim_start_matches(':').trim())),
+            None => Ok(said),
+        }
+    }
+
+    async fn permission_now(
+        &self,
+        id: &str,
+        app: &str,
+        permission: SimPermission,
+        decision: SimDecision,
+    ) -> SimResult<()> {
+        let serial = self.adb.serial(id).await?;
+        let dump = format!("dumpsys package {app}");
+        let dump = self.adb.shell(&serial, &dump).await?;
+        if !dump.contains(&format!("Package [{app}]")) {
+            return Err(no_app(app));
+        }
+        let names = asked_for(&dump, permissions(permission));
+        if names.is_empty() {
+            let version = self
+                .adb
+                .shell(&serial, "getprop ro.build.version.sdk")
+                .await?;
+            let old = version
+                .trim()
+                .parse()
+                .is_ok_and(|sdk: u32| sdk < ASKS_TO_TELL);
+            if old && permission == SimPermission::Notifications {
+                return Err(SimError::new(
+                    "SIM_UNSUPPORTED",
+                    "Android before 13 has no permission for notifications: apps may send them",
+                ));
+            }
+            return Err(failed(format!(
+                "{app} does not ask for that permission in its manifest"
+            )));
+        }
+        let script = settle(app, &names, decision);
+        let done = self.adb.try_shell(&serial, &script).await?;
+        if done.ok {
+            return Ok(());
+        }
+        let said = format!("{}\n{}", done.stderr, done.text());
+        // Below it is only where in Android that was.
+        let why = said.lines().find(|line| line.contains("Exception:"));
+        Err(failed(
+            why.map_or_else(|| done.complaint(), |why| why.trim().into()),
+        ))
+    }
+
+    async fn shake_now(&self, id: &str) -> SimResult<()> {
+        let serial = self.adb.serial(id).await?;
+        let get = ["sensor", "get", "acceleration"];
+        let still = self.console(&serial, &get).await?;
+        let still = acceleration(&still)
+            .ok_or_else(|| failed("the emulator did not say how it is held"))?;
+        let set = async |[x, y, z]: [f64; 3]| {
+            let to = format!("{x:.3}:{y:.3}:{z:.3}");
+            self.console(&serial, &["sensor", "set", "acceleration", &to])
+                .await
+        };
+        let [x, y, z] = still;
+        let mut shaken = Ok(());
+        for push in 0..PUSHES {
+            let side = if push % 2 == 0 { PUSH } else { -PUSH };
+            shaken = set([x + side, y, z]).await.map(|_| ());
+            if shaken.is_err() {
+                break;
+            }
+            tokio::time::sleep(PUSH_FOR).await;
+        }
+        // Held still again, whatever happened.
+        shaken.and(set(still).await.map(|_| ()))
+    }
+
     async fn logs_now(&self, id: &str, app: Option<&str>, lines: usize) -> SimResult<Vec<String>> {
         let serial = self.adb.serial(id).await?;
         let script = match app {
@@ -680,6 +776,76 @@ impl Android {
             .map(|line| (*line).to_string())
             .collect())
     }
+}
+
+/// Android's names for a permission, some of which only some versions have.
+fn permissions(permission: SimPermission) -> &'static [&'static str] {
+    match permission {
+        SimPermission::Camera => &["CAMERA"],
+        SimPermission::Microphone => &["RECORD_AUDIO"],
+        SimPermission::Photos => &[
+            "READ_MEDIA_IMAGES",
+            "READ_MEDIA_VIDEO",
+            "READ_MEDIA_VISUAL_USER_SELECTED",
+            "READ_EXTERNAL_STORAGE",
+        ],
+        SimPermission::Contacts => &["READ_CONTACTS", "WRITE_CONTACTS"],
+        SimPermission::Calendar => &["READ_CALENDAR", "WRITE_CALENDAR"],
+        SimPermission::Location => &["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"],
+        SimPermission::Notifications => &["POST_NOTIFICATIONS"],
+    }
+}
+
+/// Those of `names` that `dumpsys package` says the app asks for.
+fn asked_for(dump: &str, names: &[&'static str]) -> Vec<&'static str> {
+    let requested = dump
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "requested permissions:")
+        .skip(1)
+        // Until the next heading. A name may have remarks after it.
+        .take_while(|line| line.contains('.'))
+        .map(|line| line.split(':').next().unwrap_or(line));
+    let requested: Vec<&str> = requested
+        .filter_map(|name| name.strip_prefix("android.permission."))
+        .collect();
+    let mut names = names.to_vec();
+    names.retain(|name| requested.contains(name));
+    names
+}
+
+/// What settles `names` for `app`. Once revoked it may not ask again, as on an iPhone, until
+/// it is reset.
+fn settle(app: &str, names: &[&str], decision: SimDecision) -> String {
+    let steps = names.iter().map(|name| {
+        let to = format!("{app} android.permission.{name}");
+        // Android before 11 has no such flags, and does without.
+        let flags = |set: &str| format!("pm {set}-permission-flags {to} user-set user-fixed");
+        match decision {
+            SimDecision::Grant => format!("pm grant {to}"),
+            SimDecision::Revoke => {
+                format!(
+                    "pm revoke {to} && {{ {} 2>/dev/null; true; }}",
+                    flags("set")
+                )
+            }
+            SimDecision::Reset => {
+                format!(
+                    "pm revoke {to} && {{ {} 2>/dev/null; true; }}",
+                    flags("clear")
+                )
+            }
+        }
+    });
+    steps.collect::<Vec<_>>().join(" && ")
+}
+
+/// The three numbers in `acceleration = 0:9.77:0.81`.
+fn acceleration(said: &str) -> Option<[f64; 3]> {
+    let (_, numbers) = said.split_once("acceleration =")?;
+    let numbers = numbers.lines().next()?.split(':');
+    let numbers: Vec<f64> = numbers.filter_map(|n| n.trim().parse().ok()).collect();
+    numbers.try_into().ok()
 }
 
 fn no_app(app: &str) -> SimError {
@@ -877,6 +1043,61 @@ impl Host for Android {
         })
     }
 
+    fn set_location<'a>(&'a self, id: &'a str, at: Option<SimPlace>) -> Fut<'a, ()> {
+        Box::pin(async move {
+            let serial = self.adb.serial(id).await?;
+            let at = at.unwrap_or(HOME_PLACE);
+            // East first.
+            let (east, north) = (
+                format!("{:.7}", at.longitude),
+                format!("{:.7}", at.latitude),
+            );
+            self.console(&serial, &["geo", "fix", &east, &north])
+                .await
+                .map(|_| ())
+        })
+    }
+
+    fn set_text_size<'a>(&'a self, id: &'a str, size: SimTextSize) -> Fut<'a, ()> {
+        Box::pin(async move {
+            // The steps of Android's own settings.
+            let scale = match size {
+                SimTextSize::Small => "0.85",
+                SimTextSize::Default => "1.0",
+                SimTextSize::Large => "1.15",
+                SimTextSize::ExtraLarge => "1.3",
+                SimTextSize::Accessibility => "2.0",
+            };
+            let serial = self.adb.serial(id).await?;
+            let script = format!("settings put system font_scale {scale}");
+            self.adb.shell(&serial, &script).await.map(|_| ())
+        })
+    }
+
+    fn set_permission<'a>(
+        &'a self,
+        id: &'a str,
+        app: &'a str,
+        permission: SimPermission,
+        decision: SimDecision,
+    ) -> Fut<'a, ()> {
+        Box::pin(self.permission_now(id, app, permission, decision))
+    }
+
+    fn push<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, ()> {
+        Box::pin(async {
+            Err(SimError::new(
+                "SIM_UNSUPPORTED",
+                "an Android emulator cannot be handed a push: only Google's servers send them, \
+                 to an app that registered there; send one from your own server",
+            ))
+        })
+    }
+
+    fn shake<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
+        Box::pin(self.shake_now(id))
+    }
+
     fn logs<'a>(&'a self, id: &'a str, app: Option<&'a str>, lines: usize) -> Fut<'a, Vec<String>> {
         Box::pin(self.logs_now(id, app, lines))
     }
@@ -936,6 +1157,8 @@ case "$*" in
     *"emu avd name") echo Phone;;
     *boot_completed*) echo boot-1;;
     *version.sdk*) echo 34;;
+    *"sensor get"*) printf 'acceleration = 0:9.77:0.81\r\nOK\r\n';;
+    *"geo fix 9"*) printf 'KO: no such place\r\n';;
     *"kill -INT"*) touch interrupted;;
     *screenrecord*) echo 4242; while [ ! -e interrupted ]; do sleep 0.02; done; rm interrupted;;
     *" pull "*) [ -e pulls ] || { echo 'no space left' >&2; exit 1; };;
@@ -976,6 +1199,22 @@ esac
         assert!(said().contains("WAKEUP") && !said().contains("stayon"));
         host.prepare("Phone", true).await.unwrap();
         assert!(said().contains("stayon true"));
+        // Shaken, and then held as it was.
+        host.shake("Phone").await.unwrap();
+        let moves = said();
+        let moves: Vec<_> = moves.lines().filter(|l| l.contains("sensor set")).collect();
+        assert_eq!(moves.len(), PUSHES + 1);
+        assert!(moves[0].ends_with("acceleration 25.000:9.770:0.810"));
+        assert!(moves[PUSHES].ends_with("acceleration 0.000:9.770:0.810"));
+        // The console ends well when it refuses, too.
+        let at = |longitude| SimPlace {
+            latitude: -33.861,
+            longitude,
+        };
+        host.set_location("Phone", Some(at(151.209))).await.unwrap();
+        assert!(said().contains("geo fix 151.2090000 -33.8610000"));
+        let refused = host.set_location("Phone", Some(at(9.0))).await.unwrap_err();
+        assert_eq!(refused.message, "no such place");
         let to = dir.join("new.mp4");
         let recording = host.record("Phone", &to).await.unwrap();
         // Neither the daemon's death nor its own leaves it running for good.
@@ -1110,6 +1349,39 @@ esac
               Package [com.b] (2):\n    lastUpdateTime=2026-01-03 09:00:00\n\
               Package [com.c] (3):\n    lastUpdateTime=2025-12-31 23:00:00\n";
         assert_eq!(newest_package(dump).as_deref(), Some("com.b"));
+    }
+
+    #[test]
+    fn given_a_permission_should_settle_only_what_the_app_asks_for() {
+        let dump = "  Package [com.a] (1):\n    declared permissions:\n      android.permission.CAMERA: prot=normal\n    \
+            requested permissions:\n      android.permission.INTERNET\n      \
+            android.permission.READ_CONTACTS\n      \
+            android.permission.READ_EXTERNAL_STORAGE: restricted=true\n    \
+            install permissions:\n      android.permission.RECORD_AUDIO: granted=true\n";
+        let asked = |permission| asked_for(dump, permissions(permission));
+        assert_eq!(asked(SimPermission::Contacts), ["READ_CONTACTS"]);
+        assert_eq!(asked(SimPermission::Photos), ["READ_EXTERNAL_STORAGE"]);
+        assert!(asked(SimPermission::Camera).is_empty());
+        assert!(asked(SimPermission::Microphone).is_empty());
+        let settle = |decision| settle("com.a", &["CAMERA"], decision);
+        let to = "com.a android.permission.CAMERA";
+        assert_eq!(settle(SimDecision::Grant), format!("pm grant {to}"));
+        for (decision, flags) in [(SimDecision::Revoke, "set"), (SimDecision::Reset, "clear")] {
+            let script = settle(decision);
+            assert!(
+                script.starts_with(&format!("pm revoke {to} && ")),
+                "{script}"
+            );
+            let flags = format!("pm {flags}-permission-flags {to} user-set user-fixed");
+            assert!(script.contains(&flags), "{script}");
+        }
+    }
+
+    #[test]
+    fn given_what_the_console_says_should_read_how_the_phone_is_held() {
+        let said = "acceleration = 0:9.77622:-0.813417\r\nOK\r\n";
+        assert_eq!(acceleration(said), Some([0.0, 9.77622, -0.813417]));
+        assert_eq!(acceleration("KO: unknown sensor"), None);
     }
 
     #[test]

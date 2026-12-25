@@ -791,6 +791,8 @@ fn given_each_preset_should_cover_its_user_facing_actions_end_to_end() {
             vec![
                 json!({"type": "sim", "project_root": "/p", "op": {"action": "open"}}),
                 json!({"type": "sim", "project_root": "/p", "op": {"action": "screenshot"}}),
+                json!({"type": "sim", "project_root": "/p",
+                       "op": {"action": "pick", "x": 0.5, "y": 0.5}}),
             ],
         ),
         (

@@ -1,11 +1,13 @@
 //! `pu sim`: show and drive a phone simulator on the daemon's machine.
 
+use std::io::Read;
 use std::path::Path;
 
 use clap::{Subcommand, ValueEnum};
 use pu_core::protocol::{
-    Request, Response, SimAppearance, SimButton, SimDirection, SimDriver, SimOp, SimOrientation,
-    SimPlatform, SimPoint, SimTarget, WorkspaceCommand, WorkspaceOutcome,
+    Request, Response, SimAppearance, SimButton, SimDecision, SimDirection, SimDriver, SimOp,
+    SimOrientation, SimPermission, SimPlace, SimPlatform, SimPoint, SimTarget, SimTextSize,
+    WorkspaceCommand, WorkspaceOutcome,
 };
 
 use crate::client;
@@ -48,6 +50,8 @@ pub enum SimAction {
     Type {
         /// A ref (e5), a label, or "focused"
         target: String,
+        /// Or "-" to read it from standard input, for what no process list or shell history
+        /// should show
         #[arg(allow_hyphen_values = true)]
         text: String,
         /// Press Return afterwards
@@ -71,12 +75,34 @@ pub enum SimAction {
     },
     /// Press a key: Enter, Backspace, Tab, Escape, ArrowDown, a
     Press { key: String },
-    /// Press one of the phone's buttons ("back" is Android only)
+    /// Press one of the phone's buttons, or shake it ("back" and the volume are Android only)
     Button { button: Button },
     /// Turn it (without an orientation, a quarter turn clockwise)
     Rotate { orientation: Option<Orientation> },
     /// Switch between light and dark
     Appearance { appearance: Appearance },
+    /// Choose how large text is, for apps that follow the phone's setting
+    TextSize { size: TextSize },
+    /// Say where the phone is
+    Location {
+        /// Latitude and longitude, e.g. -33.861,151.209, or "clear"
+        #[arg(allow_hyphen_values = true)]
+        at: String,
+    },
+    /// Let an app use something, or not, as if it had asked ("reset": it asks again)
+    Permission {
+        decision: Decision,
+        permission: Permission,
+        /// Its bundle id or package name (`pu sim apps`)
+        app: String,
+    },
+    /// Deliver a notification to an app (iOS only)
+    Push {
+        /// Its bundle id (`pu sim apps`)
+        app: String,
+        /// A JSON file like {"aps":{"alert":"Hello"}}, or "-" for standard input
+        payload: String,
+    },
     /// Save a PNG on the daemon's machine and print its path
     Screenshot {
         /// Where to save it (default: ~/.pu/sim/screenshots/). Never replaces a file
@@ -113,6 +139,9 @@ pub enum SimAction {
     /// Wait until some text is on the screen
     Wait {
         text: String,
+        /// Wait until it is no longer there instead
+        #[arg(long)]
+        gone: bool,
         /// Give up after this many milliseconds (default 10000, max 60000)
         #[arg(long)]
         timeout: Option<u64>,
@@ -148,7 +177,12 @@ macro_rules! choices {
 
 choices!(Platform => SimPlatform { Ios, Android });
 choices!(Direction => SimDirection { Up, Down, Left, Right });
-choices!(Button => SimButton { Home, Back, AppSwitcher, Lock });
+choices!(Button => SimButton { Home, Back, AppSwitcher, Lock, VolumeUp, VolumeDown, Shake });
+choices!(TextSize => SimTextSize { Small, Default, Large, ExtraLarge, Accessibility });
+choices!(Decision => SimDecision { Grant, Revoke, Reset });
+choices!(Permission => SimPermission {
+    Camera, Microphone, Photos, Contacts, Calendar, Location, Notifications
+});
 choices!(Appearance => SimAppearance { Light, Dark });
 choices!(Driver => SimDriver { Human, Agent });
 choices!(Orientation => SimOrientation { Portrait, PortraitUpsideDown, LandscapeLeft, LandscapeRight });
@@ -176,7 +210,47 @@ fn target(text: &str) -> SimTarget {
     }
 }
 
-/// The daemon op for a subcommand. `cwd` makes a relative path absolute; with
+/// Puts what `-` or a file stands for in its place. None of it is ever printed.
+fn read_input(action: SimAction, mut input: impl Read) -> Result<SimAction, CliError> {
+    let mut all = |what: &str| {
+        let mut text = String::new();
+        let read = input.read_to_string(&mut text);
+        read.map_err(|error| CliError::Other(format!("cannot read the {what}: {error}")))?;
+        Ok::<_, CliError>(text)
+    };
+    Ok(match action {
+        SimAction::Type {
+            target,
+            text,
+            submit,
+        } if text == "-" => {
+            let mut text = all("text")?;
+            // The end of the line is the pipe's, not the text's.
+            if text.ends_with('\n') {
+                text.pop();
+                if text.ends_with('\r') {
+                    text.pop();
+                }
+            }
+            SimAction::Type {
+                target,
+                text,
+                submit,
+            }
+        }
+        SimAction::Push { app, payload } => {
+            let payload = match payload.as_str() {
+                "-" => all("notification")?,
+                file => std::fs::read_to_string(file)
+                    .map_err(|error| CliError::Other(format!("cannot read {file}: {error}")))?,
+            };
+            SimAction::Push { app, payload }
+        }
+        other => other,
+    })
+}
+
+/// The daemon op for a subcommand, once [`read_input`] has seen it. `cwd` makes a relative path absolute; with
 /// `--machine` it is `None` and paths are sent as given.
 pub fn op_for(
     action: SimAction,
@@ -243,6 +317,40 @@ pub fn op_for(
             sim_id,
             appearance: appearance.into(),
         },
+        SimAction::TextSize { size } => SimOp::TextSize {
+            sim_id,
+            size: size.into(),
+        },
+        SimAction::Location { at } => SimOp::Location {
+            sim_id,
+            at: match at.as_str() {
+                "clear" => None,
+                at => {
+                    let place = point(at).ok_or_else(|| {
+                        CliError::Other(format!("{at:?} is not a place like -33.861,151.209"))
+                    })?;
+                    Some(SimPlace {
+                        latitude: place.x,
+                        longitude: place.y,
+                    })
+                }
+            },
+        },
+        SimAction::Permission {
+            decision,
+            permission,
+            app,
+        } => SimOp::Permission {
+            sim_id,
+            app,
+            permission: permission.into(),
+            decision: decision.into(),
+        },
+        SimAction::Push { app, payload } => SimOp::Push {
+            sim_id,
+            app,
+            payload,
+        },
         SimAction::Screenshot { path } => SimOp::Screenshot {
             sim_id,
             path: path.map(place),
@@ -279,10 +387,14 @@ pub fn op_for(
             app_id: app,
             lines: Some(lines),
         },
-        SimAction::Wait { text, timeout } => SimOp::Wait {
+        SimAction::Wait {
+            text,
+            gone,
+            timeout,
+        } => SimOp::Wait {
             sim_id,
             text,
-            gone: false,
+            gone,
             timeout_ms: timeout,
         },
         SimAction::Control { driver } => SimOp::Control {
@@ -298,6 +410,7 @@ pub async fn run(
     sim: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
+    let action = read_input(action, std::io::stdin())?;
     daemon_ctrl::ensure_daemon(socket).await?;
     daemon_ctrl::ensure_protocol(socket, daemon_ctrl::SIM_PROTOCOL, "simulators").await?;
     let project_root = crate::commands::project_root_string()?;
@@ -405,6 +518,64 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn given_a_dash_should_type_what_is_on_standard_input() {
+        let read = |text: &str, input: &str| {
+            let action = SimAction::Type {
+                target: "focused".into(),
+                text: text.into(),
+                submit: true,
+            };
+            match op_for(read_input(action, input.as_bytes()).unwrap(), None, None) {
+                Ok(SimOp::Type { text, .. }) => text,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(read("-", "pass word\n"), "pass word");
+        assert_eq!(read("-", "two\r\nlines\r\n"), "two\r\nlines");
+        assert_eq!(read("--", "no"), "--");
+        let bad = SimAction::Type {
+            target: "focused".into(),
+            text: "-".into(),
+            submit: false,
+        };
+        let error = read_input(bad, &b"secret\xff"[..]).unwrap_err().to_string();
+        assert!(!error.contains("secret"), "{error}");
+    }
+
+    #[test]
+    fn given_a_notification_should_read_its_file_or_standard_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("push.json");
+        std::fs::write(&file, "from a file").unwrap();
+        for (from, wanted) in [
+            (file.to_str().unwrap(), "from a file"),
+            ("-", "from a pipe"),
+        ] {
+            let action = SimAction::Push {
+                app: "com.x".into(),
+                payload: from.into(),
+            };
+            let read = read_input(action, &b"from a pipe"[..]).unwrap();
+            assert!(matches!(read, SimAction::Push { payload, .. } if payload == wanted));
+        }
+    }
+
+    #[test]
+    fn given_a_place_should_take_two_numbers_or_clear() {
+        let place = |at: &str| op_for(SimAction::Location { at: at.into() }, None, None);
+        assert!(matches!(
+            place("-33.861,151.209").unwrap(),
+            SimOp::Location { at: Some(at), .. }
+                if (at.latitude, at.longitude) == (-33.861, 151.209)
+        ));
+        assert!(matches!(
+            place("clear").unwrap(),
+            SimOp::Location { at: None, .. }
+        ));
+        assert!(place("Sydney").is_err());
     }
 
     #[test]

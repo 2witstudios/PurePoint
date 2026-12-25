@@ -8,6 +8,7 @@
 mod agent_device;
 mod android;
 mod android_screen;
+mod cut;
 pub mod device;
 mod files;
 mod hub;
@@ -30,8 +31,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use pu_core::protocol::{
-    Response, SimButton, SimDirection, SimDriver, SimInfo, SimInputEvent, SimKeyAction, SimOp,
-    SimPlatform, SimPoint, SimPower, SimSupport, SimTarget, SimTouchPhase,
+    Response, SimButton, SimDirection, SimDriver, SimElement, SimInfo, SimInputEvent, SimKeyAction,
+    SimOp, SimPlace, SimPlatform, SimPoint, SimPower, SimSupport, SimTarget, SimTouchPhase,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -76,6 +77,10 @@ const ARRIVES_IN: Duration = Duration::from_secs(2);
 const FILLS_IN: Duration = Duration::from_secs(4);
 /// How long a turned simulator gets to turn its screen (some apps never do).
 const TURN_PATIENCE: Duration = Duration::from_millis(1500);
+/// Around the picture of one element, in points.
+const MARGIN: f64 = 16.0;
+/// The most Apple delivers.
+const LARGEST_PUSH: usize = 4096;
 const DEFAULT_LOG_LINES: usize = 200;
 const MOST_LOG_LINES: usize = 2000;
 
@@ -275,7 +280,7 @@ impl SimManager {
     pub fn real(dirs: SimDirs, owner: Owner) -> Self {
         let kits = Arc::new(Kits::new(dirs.shared.clone()).owned_by(owner.clone()));
         let ios = Platform {
-            host: simctl::host(owner.clone()),
+            host: simctl::host(owner.clone(), kits.clone()),
             screens: Arc::new(hub::Hub::new(
                 kits.clone(),
                 dirs.run.join("screens"),
@@ -1129,16 +1134,18 @@ impl SimManager {
                 return Ok(seen());
             }
             SimOp::Input { event, .. } => {
-                let lock = SimInputEvent::Button {
-                    button: SimButton::Lock,
-                };
-                if event == lock {
+                if let SimInputEvent::Button { button } = event
+                    && is_slow(button)
+                {
+                    sim.check_button(button)?;
                     sim.set_driver(SimDriver::Human)?;
                     // Slower than input may be, which runs in the stream's order.
-                    let (control, sim) = (platform.control.clone(), sim.clone());
+                    let (platform, sim) = (platform.clone(), sim.clone());
                     tokio::spawn(async move {
                         let _acting = sim.acting.lock().await;
-                        control.lock(&sim.native).await
+                        if let Err(error) = press_slowly(&platform, &sim, button).await {
+                            tracing::warn!(sim = sim.id, ?button, "{}", error.message);
+                        }
                     });
                 } else if let Some(viewer) = viewer {
                     sim.input(viewer, event)?;
@@ -1161,6 +1168,7 @@ impl SimManager {
         // the simulator meanwhile.
         let _turn = match op {
             SimOp::Snapshot { .. }
+            | SimOp::Pick { .. }
             | SimOp::Tap { .. }
             | SimOp::Swipe { .. }
             | SimOp::Scroll { .. }
@@ -1239,8 +1247,8 @@ impl SimManager {
             }
             SimOp::Button { button, .. } => {
                 sim.check_button(button)?;
-                if button == SimButton::Lock {
-                    platform.control.lock(native).await?;
+                if is_slow(button) {
+                    press_slowly(platform, &sim, button).await?;
                 } else {
                     screen.send(ScreenInput::Button(button))?;
                 }
@@ -1269,6 +1277,10 @@ impl SimManager {
                     sim_id: sim.id.clone(),
                     path: file.keep()?.to_string_lossy().into_owned(),
                 })
+            }
+            SimOp::Pick { x, y, .. } => {
+                let (element, path) = self.pick(platform, &right, (x, y)).await?;
+                Ok(Response::SimPicked { element, path })
             }
             SimOp::Record { on: true, path, .. } => {
                 if sim.info().recording {
@@ -1358,17 +1370,44 @@ impl SimManager {
                     app_id: app,
                 })
             }
-            // Stubs: only the wire types exist in this commit.
-            SimOp::Pick { .. }
-            | SimOp::Location { .. }
-            | SimOp::TextSize { .. }
-            | SimOp::Permission { .. }
-            | SimOp::Push { .. }
-            | SimOp::Wait { gone: true, .. } => {
-                Err(SimError::new("SIM_UNSUPPORTED", "this is not built yet"))
+            SimOp::Location { at, .. } => {
+                let on_earth = |place: &SimPlace| {
+                    // Not what is no number either.
+                    place.latitude.abs() <= 90.0 && place.longitude.abs() <= 180.0
+                };
+                if !at.as_ref().is_none_or(on_earth) {
+                    return Err(SimError::new(
+                        "INVALID_ARGUMENT",
+                        "a latitude is from -90 to 90, a longitude from -180 to 180",
+                    ));
+                }
+                host.set_location(native, at).await?;
+                Ok(Response::Ok)
+            }
+            SimOp::TextSize { size, .. } => {
+                host.set_text_size(native, size).await?;
+                Ok(Response::Ok)
+            }
+            SimOp::Permission {
+                app,
+                permission,
+                decision,
+                ..
+            } => {
+                host.set_permission(native, app_name(&app)?, permission, decision)
+                    .await?;
+                Ok(Response::Ok)
+            }
+            SimOp::Push { app, payload, .. } => {
+                check_push(&payload)?;
+                host.push(native, app_name(&app)?, &payload).await?;
+                Ok(Response::Ok)
             }
             SimOp::Wait {
-                text, timeout_ms, ..
+                text,
+                gone,
+                timeout_ms,
+                ..
             } => {
                 let patience = timeout_ms.map_or(DEFAULT_WAIT, Duration::from_millis);
                 let deadline = Instant::now() + patience.min(LONGEST_WAIT);
@@ -1382,15 +1421,22 @@ impl SimManager {
                     };
                     let late = Instant::now() >= deadline;
                     match nodes {
-                        Ok(nodes) if outline::has_text(&nodes, &text) => return Ok(Response::Ok),
+                        // What cannot be read yet may still be there.
+                        Ok(nodes)
+                            if outline::has_text(&nodes, &text) != gone
+                                && !(gone && outline::is_bare(&nodes)) =>
+                        {
+                            return Ok(Response::Ok);
+                        }
                         // One look may fail while an app starts; the next may not.
                         Err(error) if late || error.code != "SIM_FAILED" => return Err(error),
                         _ => {}
                     }
                     if late {
+                        let what = if gone { "go away" } else { "appear" };
                         return Err(SimError::new(
                             "SIM_TIMEOUT",
-                            format!("{text:?} did not appear; take a snapshot"),
+                            format!("{text:?} did not {what}; take a snapshot"),
                         ));
                     }
                     tokio::time::sleep(LOOK_EVERY).await;
@@ -1425,13 +1471,60 @@ impl SimManager {
         }
     }
 
+    /// The element at a point given in fractions, and where a picture of it was saved.
+    async fn pick(
+        &self,
+        platform: &Platform,
+        right: &Right<'_>,
+        (x, y): (f64, f64),
+    ) -> SimResult<(SimElement, String)> {
+        let sim = right.sim;
+        if !((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)) {
+            return Err(SimError::new(
+                "SIM_OFF_SCREEN",
+                "a point to pick is in fractions of the screen, from 0 to 1",
+            ));
+        }
+        let size = || {
+            let screen = sim.info().screen;
+            screen.map(|screen| (screen.width, screen.height))
+        };
+        let screen = size()
+            .ok_or_else(|| SimError::new("SIM_NOT_READY", "the screen's size is not known yet"))?;
+        let file = self.new_file(right.asker, None, "screenshots", sim, "png")?;
+        // At once, so both are of the same moment.
+        let (nodes, taken) = tokio::join!(
+            self.read(sim),
+            platform.host.screenshot(&sim.native, file.writing())
+        );
+        let nodes = nodes?;
+        taken?;
+        right.check(false)?;
+        let at = (x * screen.0, y * screen.1);
+        let (node, rect) = outline::at(&nodes, at, screen)
+            .ok_or_else(|| SimError::new("SIM_NOT_FOUND", "nothing there says what it is"))?;
+        if size() != Some(screen) {
+            return Err(SimError::new(
+                "SIM_FAILED",
+                "the phone was turned meanwhile; try again",
+            ));
+        }
+        let png = file.writing().to_path_buf();
+        tokio::task::spawn_blocking(move || cut::cut(&png, rect.grown(MARGIN), screen))
+            .await
+            .unwrap_or_else(|_| Err(SimError::new("SIM_FAILED", "its picture failed")))?;
+        right.check(false)?;
+        let path = file.keep()?.to_string_lossy().into_owned();
+        Ok((outline::element(node, rect, screen), path))
+    }
+
     /// Where on the screen `target` is now, as a fraction.
     async fn locate(&self, sim: &Sim, target: &SimTarget) -> SimResult<(f64, f64)> {
         if let SimTarget::Point { point } = target {
             return sim.fraction((point.x, point.y));
         }
         let found = self.find(sim, target).await?;
-        sim.fraction(found.map_or((0.0, 0.0), |node| node.rect.centre()))
+        sim.fraction(found.map_or((0.0, 0.0), |node| node.spot()))
     }
 
     /// The element `target` is now, unless it is no element.
@@ -1479,7 +1572,7 @@ impl SimManager {
                 sim.fraction((point.x, point.y))?
             } else {
                 let found = self.find(sim, target).await?;
-                let at = found.as_ref().map_or((0.0, 0.0), |node| node.rect.centre());
+                let at = found.as_ref().map_or((0.0, 0.0), |node| node.spot());
                 field = found.filter(|node| matches!(&*node.kind, "text-field" | "text-area"));
                 sim.fraction(at)?
             };
@@ -1690,6 +1783,31 @@ async fn stop(platform: &Platform) {
     let _ = platform.control.stop().await;
 }
 
+/// Whether a button takes a program to press, and so more time than input may.
+fn is_slow(button: SimButton) -> bool {
+    matches!(button, SimButton::Lock | SimButton::Shake)
+}
+
+/// Presses one of those. The caller holds `sim.acting`.
+async fn press_slowly(platform: &Platform, sim: &Sim, button: SimButton) -> SimResult<()> {
+    match button {
+        SimButton::Shake => platform.host.shake(&sim.native).await,
+        _ => platform.control.lock(&sim.native).await,
+    }
+}
+
+/// Refuses what is no notification, before a tool does in words of its own.
+fn check_push(payload: &str) -> SimResult<()> {
+    let wrong = |why: &str| Err(SimError::new("INVALID_ARGUMENT", why));
+    if payload.len() > LARGEST_PUSH {
+        return wrong("a notification is at most 4096 bytes");
+    }
+    match serde_json::from_str::<serde_json::Value>(payload) {
+        Ok(payload) if payload["aps"].is_object() => Ok(()),
+        _ => wrong(r#"a notification is a JSON object with "aps", as {"aps":{"alert":"Hello"}}"#),
+    }
+}
+
 /// Types `text` and returns once that is done, or why it was not.
 async fn typed(screen: &dyn seams::Screen, text: &str) -> SimResult<()> {
     let text = seams::Text::from(text);
@@ -1771,12 +1889,22 @@ fn scroll(direction: SimDirection, amount: f64) -> Vec<((f64, f64), (f64, f64))>
 /// The buttons a platform's simulators have.
 pub(crate) fn buttons(platform: SimPlatform) -> Vec<SimButton> {
     match platform {
-        SimPlatform::Ios => vec![SimButton::Home, SimButton::AppSwitcher, SimButton::Lock],
+        // No volume: nothing Apple gives to press it reaches a simulator. The hub sends one, and
+        // iOS 18.5 and 26.3 do not notice (Xcode 27.2).
+        SimPlatform::Ios => vec![
+            SimButton::Home,
+            SimButton::AppSwitcher,
+            SimButton::Lock,
+            SimButton::Shake,
+        ],
         SimPlatform::Android => vec![
             SimButton::Back,
             SimButton::Home,
             SimButton::AppSwitcher,
             SimButton::Lock,
+            SimButton::VolumeUp,
+            SimButton::VolumeDown,
+            SimButton::Shake,
         ],
     }
 }
