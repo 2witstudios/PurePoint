@@ -10,6 +10,8 @@ import {
   groupIndexBefore,
   groupKey,
   groupPrimary,
+  groupSpawnDefault,
+  isLocalLocation,
   stepTarget,
   identitiesByRoot,
   identityFromWire,
@@ -254,6 +256,26 @@ describe('ProjectGroupTests', () => {
     expect(reason).toMatchObject({ type: 'action', isEnabled: false });
     // The local checkout stays the project's primary.
     expect(groupPrimary(group.group)?.projectRoot).toBe('/repo');
+    // New on the project row starts on this computer, even while its daemon is stopped.
+    const stopped = {
+      ...group.group,
+      checkouts: group.group.checkouts.map((checkout) =>
+        isLocalLocation(checkout.location)
+          ? {
+              ...checkout,
+              location: {
+                ...checkout.location,
+                health: { kind: 'offline' as const, detail: 'stopped' },
+              },
+            }
+          : {
+              ...checkout,
+              location: { ...checkout.location, health: { kind: 'online' as const } },
+            },
+      ),
+    };
+    expect(groupPrimary(stopped)?.projectRoot).not.toBe('/repo');
+    expect(groupSpawnDefault(stopped)?.projectRoot).toBe('/repo');
   });
 
   it('given nested worktrees, should keep each child under its parent', () => {

@@ -105,6 +105,26 @@ final class ManagedChatHeaderTests: XCTestCase {
         waitUntil { first.isSelected && self.meter.exists }
     }
 
+    /// MESH-ISSUE.115: a new tab says which machine its agent starts on, and offers the others.
+    func testNewTabShowsItsMachineAndOffersTheOthers() {
+        launch("locations")
+        XCTAssertTrue(add.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        add.tap()
+        XCTAssertTrue(app.staticTexts["New Tab"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Location"].exists)
+        let location = labelled("Mac Studio", type: .button)
+        XCTAssertTrue(location.waitForExistence(timeout: 5))
+        XCTAssertFalse(labelled("own workspace", type: .staticText).exists)
+        capture("iPhone new tab · its own machine")
+
+        location.tap()
+        tapMenuItem(app.buttons["MacBook"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Opens in its own workspace on MacBook."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["MacBook · PurePoint · root"].exists)
+        XCTAssertTrue(app.buttons["Codex"].waitForExistence(timeout: 5))
+        capture("iPhone new tab · another machine")
+    }
+
     func testMoreInDarkNativeMenuAndViewGrant() {
         launch("active")
         XCTAssertTrue(meter.waitForExistence(timeout: 5))

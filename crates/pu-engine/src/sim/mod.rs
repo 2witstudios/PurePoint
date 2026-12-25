@@ -900,10 +900,6 @@ impl SimManager {
         result
     }
 
-    async fn finish_recording(&self, sim: &Sim) -> Option<SimResult<PathBuf>> {
-        Some(sim.take_recording()?.save().await)
-    }
-
     /// Ends claims that are over and lets idle simulators go. `alive` says whether an
     /// agent of this daemon still runs.
     pub async fn upkeep(&self, alive: impl Fn(&str) -> bool) {
@@ -1290,10 +1286,10 @@ impl SimManager {
                 }
                 Ok(seen())
             }
-            SimOp::Record { on: false, .. } => match self.finish_recording(&sim).await {
-                Some(saved) => Ok(Response::SimRecording {
+            SimOp::Record { on: false, .. } => match sim.take_recording() {
+                Some(taping) => Ok(Response::SimRecording {
                     sim_id: sim.id.clone(),
-                    path: saved?.to_string_lossy().into_owned(),
+                    path: taping.save().await?.to_string_lossy().into_owned(),
                 }),
                 None => Err(SimError::new("SIM_NOT_RECORDING", "nothing is recording")),
             },

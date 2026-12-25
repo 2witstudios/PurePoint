@@ -44,7 +44,6 @@ pub struct State {
     pub finished: AtomicUsize,
     /// How long stopping a recording takes.
     pub finish_ms: AtomicU64,
-    pub locks: AtomicUsize,
     /// The boot the engine first knew each simulator by, as the real one keeps it.
     pub kept: Mutex<HashMap<String, Option<String>>>,
     /// Which simulators the engine was made to forget.
@@ -418,7 +417,6 @@ impl Control for Fake {
     }
 
     fn lock<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
-        self.locks.fetch_add(1, Ordering::SeqCst);
         ok(())
     }
 

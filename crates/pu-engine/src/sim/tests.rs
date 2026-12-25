@@ -1232,7 +1232,9 @@ async fn given_a_right_lost_during_a_read_should_answer_nothing_of_it() {
     for json in reads {
         let w = world(&[]);
         let shot = w.dir.path().join("shot.png");
-        let json = json.replace("PATH", &shot.to_string_lossy());
+        // As JSON writes it: a Windows path is full of escapes.
+        let path = serde_json::to_string(&shot).unwrap();
+        let json = json.replace("\"PATH\"", &path);
         let ag = agent("ag-1");
         let sim = w.open(A, &ag, OPEN).await;
         w.fake.show(&[("Email", 100.0)]);

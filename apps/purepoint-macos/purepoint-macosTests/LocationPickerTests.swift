@@ -64,12 +64,16 @@ private final class PickerRecordingTransport: DaemonTransport, @unchecked Sendab
     private let lock = NSLock()
     private var received: [String] = []
     private var placed: [String] = []
+    /// The daemon's answer to every request; nil never answers.
+    private let reply: String?
+
+    init(reply: String? = #"{"type":"create_worktree_result","worktree_id":"wt-new"}"#) { self.reply = reply }
 
     var requests: [String] { lock.withLock { received } }
     var placedWorkspaces: [String] { lock.withLock { placed } }
 
     func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
-        PickerRecordingStream { [weak self] data in
+        PickerRecordingStream(reply: reply) { [weak self] data in
             let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let type = request?["type"] as? String
             let workspace = (request?["placement"] as? [String: Any])?["workspace"] as? String
@@ -82,12 +86,22 @@ private final class PickerRecordingTransport: DaemonTransport, @unchecked Sendab
 }
 
 private final class PickerRecordingStream: DaemonByteStream, @unchecked Sendable {
+    private let reply: String?
     private let record: @Sendable (Data) -> Void
 
-    init(record: @escaping @Sendable (Data) -> Void) { self.record = record }
+    init(reply: String?, record: @escaping @Sendable (Data) -> Void) {
+        self.reply = reply
+        self.record = record
+    }
 
     func send(_ data: Data) async throws { record(data) }
-    func receive() async throws -> Data { Data(#"{"type":"create_worktree_result","worktree_id":"wt-new"}"#.utf8) + [0x0A] }
+    func receive() async throws -> Data {
+        guard let reply else {
+            try await Task.sleep(for: .seconds(60))
+            throw CancellationError()
+        }
+        return Data(reply.utf8) + [0x0A]
+    }
     func close() {}
 }
 
@@ -313,14 +327,32 @@ struct LocationPickerTests {
 
     // MARK: - The machine an agent starts on (MESH-ISSUE.115)
 
-    /// Fills a new tab in studio's workspace with an agent, while this computer's checkout is the
-    /// active project. Returns the requests each got, and the workspace studio's spawn named.
-    private func newTabOnStudio(localWorkspace: String, studioWorkspace: String) async throws
-        -> (local: [String], studio: [String], placed: [String])
-    {
+    private static let started = #"{"type":"spawn_result","worktree_id":null,"agent_id":"ag-new","status":"running"}"#
+
+    /// What filling a tab in studio's workspace came to.
+    private struct FilledTab {
+        let app: AppState
+        let registry: WorkspaceRegistry
+        let studio: ProjectState
+        /// The requests each computer got, and the workspace studio's spawn named.
+        let local: PickerRecordingTransport
+        let remote: PickerRecordingTransport
+        let workspaceId: String
+        let tab: Int
+
+        @MainActor var workspace: Workspace? { registry.workspace(id: workspaceId) }
+    }
+
+    /// Fills a new tab in studio's workspace, while this computer's checkout is the active project,
+    /// with an agent on the computer `choose` leaves chosen. The tab is beside studio's agent, or
+    /// `alone` in a pane of its own.
+    private func newTabOnStudio(
+        localWorkspace: String = "ws-l", studioWorkspace: String = "ws-s", alone: Bool = false,
+        localReply: String? = nil, choose: (SpawnLocationChoice) -> Void = { _ in }
+    ) async throws -> FilledTab {
         let registry = WorkspaceRegistry(loadWorkspaces: { _ in [] })
-        let localTransport = PickerRecordingTransport()
-        let studioTransport = PickerRecordingTransport()
+        let localTransport = PickerRecordingTransport(reply: localReply)
+        let studioTransport = PickerRecordingTransport(reply: nil)
         let local = checkout("/Users/me/notes", identity: notes, transport: localTransport, registry: registry)
         let remote = checkout(
             "/srv/notes", machine: UUID(), identity: notes, transport: studioTransport, registry: registry)
@@ -332,31 +364,131 @@ struct LocationPickerTests {
                 project.projectId, restored: [.adopting(agentId: agent, container: .projectRoot, id: id)]
             ) { _, _ in }
         }
-        defer { for project in [local, remote] { registry.forgetProject(project.projectId) } }
 
         let shown = try #require(registry.workspaces(forProject: remote.projectId).first)
         let tab = try #require(registry.newTab(workspaceId: shown.id, leafId: 0))
+        if alone { registry.breakTab(workspaceId: shown.id, surfaceId: tab, axis: .horizontal) }
         let claude = try #require(AgentVariant.allVariants.first { $0.id == "claude" })
+        let choice = try #require(app.spawnLocationChoice(for: remote, fillsTab: true))
+        // The tab's own computer, unless the person changes it.
+        #expect(choice.selected?.checkoutId == remote.projectId)
+        choose(choice)
         PaneCellView.fillSurface(
             .spawnBuiltIn(variant: claude, prompt: "x"), workspaceId: shown.id, surfaceId: tab,
-            appState: app, registry: registry)
+            at: choice, appState: app, registry: registry)
         await waitUntil { !(localTransport.requests + studioTransport.requests).isEmpty }
-        return (localTransport.requests, studioTransport.requests, studioTransport.placedWorkspaces)
+        return FilledTab(
+            app: app, registry: registry, studio: remote, local: localTransport, remote: studioTransport,
+            workspaceId: shown.id, tab: tab)
     }
 
     @Test func givenANewTabShouldStartItsAgentOnItsWorkspacesMachine() async throws {
-        let sent = try await newTabOnStudio(localWorkspace: "ws-l", studioWorkspace: "ws-s")
-        #expect(sent.local.isEmpty)
-        #expect(sent.studio == ["spawn"])
-        #expect(sent.placed == ["ws-s"])
+        let filled = try await newTabOnStudio()
+        #expect(filled.local.requests.isEmpty)
+        #expect(filled.remote.requests == ["spawn"])
+        #expect(filled.remote.placedWorkspaces == ["ws-s"])
+        // The agent is for this tab.
+        #expect(filled.registry.isReserved(workspaceId: filled.workspaceId, surfaceId: filled.tab))
     }
 
     @Test func givenBothMachinesHoldOneWorkspaceIdShouldStillStartOnTheTabsMachine() async throws {
-        let sent = try await newTabOnStudio(localWorkspace: "ws-x", studioWorkspace: "ws-x")
-        #expect(sent.local.isEmpty)
-        #expect(sent.studio == ["spawn"])
+        let filled = try await newTabOnStudio(localWorkspace: "ws-x", studioWorkspace: "ws-x")
+        #expect(filled.local.requests.isEmpty)
+        #expect(filled.remote.requests == ["spawn"])
         // Its daemon knows the workspace by the saved ID.
-        #expect(sent.placed == ["ws-x"])
+        #expect(filled.remote.placedWorkspaces == ["ws-x"])
+    }
+
+    @Test func givenAnotherMachineChosenInANewTabShouldOpenTheAgentInItsOwnWorkspaceThereAndCloseTheTab() async throws {
+        let filled = try await newTabOnStudio(
+            localReply: Self.started
+        ) { $0.select("local") }
+        #expect(filled.local.requests == ["spawn"])
+        #expect(filled.remote.requests.isEmpty)
+        let placed = try #require(filled.local.placedWorkspaces.first)
+        #expect(placed != "ws-l" && placed != "ws-s")
+        // The app goes to it, and the tab it was asked for in closes once it has opened.
+        #expect(filled.app.pendingSelectWorkspaceId == placed)
+        await waitUntil { filled.workspace?.surface(id: filled.tab) == nil }
+        #expect(filled.workspace?.surface(id: filled.tab) == nil)
+        #expect(filled.workspace?.agentIds == ["ag-s"])
+    }
+
+    @Test func givenTheTabIsAloneInItsPaneShouldKeepItWhenTheAgentOpensElsewhere() async throws {
+        let filled = try await newTabOnStudio(
+            alone: true, localReply: Self.started
+        ) { $0.select("local") }
+        let local = try #require(filled.app.projects.first)
+        await waitUntil { filled.registry.workspaceId(forAgent: "ag-new") != nil }
+        #expect(filled.registry.workspaceId(forAgent: "ag-new").flatMap(filled.registry.projectRoot) == local.projectId)
+        #expect(filled.workspace?.surface(id: filled.tab)?.content == .empty)
+    }
+
+    @Test func givenTheAgentFailsToStartElsewhereShouldKeepTheTab() async throws {
+        let filled = try await newTabOnStudio(
+            localReply: #"{"type":"error","code":"SPAWN_FAILED","message":"no"}"#
+        ) { $0.select("local") }
+        await waitUntil { filled.app.toast != nil }
+        #expect(filled.app.toast?.text.contains("no") == true)
+        #expect(filled.workspace?.surface(id: filled.tab)?.content == .empty)
+    }
+
+    @Test func givenAFilledOrWaitingTabShouldNotCloseItAsALeftover() async throws {
+        let filled = try await newTabOnStudio()
+        // Its own agent is on the way.
+        filled.registry.closeLeftoverTab(workspaceId: filled.workspaceId, surfaceId: filled.tab)
+        #expect(filled.workspace?.surface(id: filled.tab) != nil)
+        let file = try #require(
+            filled.registry.newTab(workspaceId: filled.workspaceId, leafId: 0, content: .file(path: "/srv/notes/a")))
+        filled.registry.closeLeftoverTab(workspaceId: filled.workspaceId, surfaceId: file)
+        #expect(filled.workspace?.surface(id: file) != nil)
+    }
+
+    @Test func givenTheLocationShouldSayWhereEachItemGoes() throws {
+        let local = checkout("/Users/me/notes", identity: notes)
+        let remote = checkout("/srv/notes", machine: UUID(), identity: notes)
+        let studio = machine("studio", projects: [remote])
+        let lab = machine("lab", projects: [])
+        let app = app([local], machines: [studio, lab])
+        let here = app.localMachineName
+        let agent = CommandPaletteItem.builtIn(try #require(AgentVariant.allVariants.first { $0.id == "claude" }))
+
+        let tab = try #require(app.spawnLocationChoice(for: remote, fillsTab: true))
+        #expect(tab.note(for: agent) == nil)
+        #expect(tab.note(for: .files) == nil)
+        tab.select("local")
+        #expect(tab.note(for: agent) == "Opens in its own workspace on \(here), not in this tab.")
+        #expect(tab.note(for: .files) == "Files stays on studio.")
+        tab.select(lab.machine.id.uuidString)
+        #expect(tab.note(for: agent) == "Clones the project on lab, then starts there.")
+
+        let palette = try #require(app.spawnLocationChoice(for: remote))
+        palette.select("local")
+        #expect(palette.note(for: agent) == "Starts on \(here).")
+        var updates = 0
+        palette.onChange = { updates += 1 }
+        palette.update(palette.options.map { option in
+            var option = option
+            option.unavailableReason = "\(option.name) is offline"
+            return option
+        })
+        #expect(updates == 1)
+        #expect(palette.note(for: agent) == "\(here) is offline. Choose another location, or try again later.")
+        // The chosen computer's reason is in the note, the others' in the menu.
+        #expect(palette.options.map { palette.title(of: $0) } == [here, "lab (clones first) — lab is offline", "studio — studio is offline"])
+    }
+
+    @Test func givenTheProjectRowShouldStartOnThisComputerEvenWhileItCannotBeUsed() throws {
+        let local = checkout("/Users/me/notes", identity: notes)
+        let remote = checkout("/srv/notes", machine: UUID(), identity: notes)
+        let app = app([local], machines: [machine("studio", projects: [remote])])
+        app.noteLocalDaemonConnection(false)
+        let group = try #require(app.projectGroup(containing: local))
+        #expect(group.primary === remote)
+        #expect(group.spawnDefault === local)
+        // A project that isn't on this computer starts where it is.
+        let elsewhere = self.app([], machines: [machine("studio", projects: [remote])])
+        #expect(elsewhere.projectGroup(containing: remote)?.spawnDefault === remote)
     }
 
     @Test func givenTheChosenMachineStopsAnsweringWhileThePaletteIsOpenShouldStartNothing() async throws {

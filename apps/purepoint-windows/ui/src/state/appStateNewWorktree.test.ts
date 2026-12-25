@@ -18,7 +18,7 @@ const { fillSurface } = await import('../views/palette/openPalette');
 const { refineLocation, showPalette, shownPaletteId, usePaletteStore } =
   await import('../views/palette/paletteStore');
 const { CLAUDE: CLAUDE_AGENT } = await import('../model/agentVariant');
-const { PROJECT_ROOT, adoptingWorkspace } = await import('../model/workspace');
+const { PROJECT_ROOT, adoptingWorkspace, surfaceById } = await import('../model/workspace');
 const { PROJECT_PLACEMENT_PROTOCOL } = await import('../model/openAtComputer');
 type Request = import('../protocol').Request;
 type Response = import('../protocol').Response;
@@ -528,8 +528,8 @@ describe('the machine an agent starts on', () => {
   const spawns = (sent: Record<string, unknown>[]) => sent.filter((r) => r.type === 'spawn');
 
   /** This PC's checkout holding workspace `localId`, and studio's holding `studioId`. */
-  function withWorkspaces(localId: string, studioId: string) {
-    const s = setup();
+  function withWorkspaces(localId: string, studioId: string, localAnswer?: unknown) {
+    const s = setup({ localAnswers: localAnswer === undefined ? [] : [localAnswer] });
     const registry = new WorkspaceRegistry({
       persistence: new MemoryWorkspacePersistence(),
       scheduler: new ManualScheduler(),
@@ -549,17 +549,41 @@ describe('the machine an agent starts on', () => {
     return { ...s, registry };
   }
 
-  /** A new tab in studio's workspace, filled with an agent; the requests each machine got. */
-  async function newTabOnStudio(s: ReturnType<typeof withWorkspaces>) {
+  const STARTED = {
+    type: 'spawn_result',
+    worktree_id: null,
+    agent_id: 'ag-new',
+    status: 'streaming',
+  };
+
+  /**
+   * A new tab in studio's workspace, filled with an agent on `location` (the tab's own computer
+   * unless the person changes it); the requests each machine got.
+   */
+  async function newTabOnStudio(
+    s: ReturnType<typeof withWorkspaces>,
+    { location, alone = false }: { location?: string; alone?: boolean } = {},
+  ) {
     const shown = s.registry.workspaces(s.remote.project.projectId)[0];
     if (shown === undefined) throw new Error('no workspace');
     const tab = s.registry.newTab(shown.id, 0);
     if (tab === null) throw new Error('no tab');
-    fillSurface(s.app, shown.id, tab, CLAUDE);
+    if (alone) s.registry.breakTab(shown.id, tab, 'horizontal');
+    const choice = s.app.spawnLocationChoice(s.remote.project.projectId, true);
+    if (choice === null) throw new Error('no location');
+    expect(choice.selectedId).toBe('s1');
+    fillSurface(s.app, shown.id, tab, CLAUDE, {
+      ...choice,
+      selectedId: location ?? choice.selectedId,
+    });
     await vi.waitFor(() => {
       expect(spawns(s.local.sent).length + spawns(s.remote.sent).length).toBe(1);
     });
-    return { tab, local: spawns(s.local.sent), studio: spawns(s.remote.sent) };
+    const content = () => {
+      const workspace = s.registry.workspace(shown.id);
+      return workspace === null ? null : (surfaceById(workspace, tab)?.content.kind ?? null);
+    };
+    return { tab, content, local: spawns(s.local.sent), studio: spawns(s.remote.sent) };
   }
 
   it("should start a new tab's agent on its workspace's machine", async () => {
@@ -576,6 +600,58 @@ describe('the machine an agent starts on', () => {
     expect(local).toEqual([]);
     // Its daemon knows the workspace by the saved ID.
     expect(studio[0]?.placement).toEqual({ workspace: 'ws-x', surface: tab });
+  });
+
+  it('should open the agent in its own workspace on another machine chosen, and close the tab', async () => {
+    const s = withWorkspaces('ws-l', 'ws-s', STARTED);
+    const { content, local, studio } = await newTabOnStudio(s, { location: 'local' });
+    expect(studio).toEqual([]);
+    expect(local[0]).toMatchObject({ project_root: ROOT, root: true });
+    expect(local[0]).not.toHaveProperty('placement');
+    await vi.waitFor(() => {
+      expect(content()).toBeNull();
+    });
+    // The app goes to it.
+    expect(s.app.store.getState().pendingSelectAgentId).toBe('ag-new');
+    expect(s.app.store.getState().activeProjectRoot).toBe(s.project.projectId);
+    expect(s.registry.workspaceIdForAgent('ag-s')).toBe('ws-s');
+  });
+
+  it('should keep the tab when it is alone in its pane', async () => {
+    const s = withWorkspaces('ws-l', 'ws-s', STARTED);
+    const { content } = await newTabOnStudio(s, { location: 'local', alone: true });
+    await vi.waitFor(() => {
+      expect(s.app.store.getState().pendingSelectAgentId).toBe('ag-new');
+    });
+    await settle();
+    expect(content()).toBe('empty');
+  });
+
+  it('should keep the tab when the agent fails to start on the other machine', async () => {
+    const s = withWorkspaces('ws-l', 'ws-s', {
+      type: 'error',
+      code: 'SPAWN_FAILED',
+      message: 'no',
+    });
+    const { content } = await newTabOnStudio(s, { location: 'local' });
+    await vi.waitFor(() => {
+      expect(s.app.store.getState().toast).toContain('no');
+    });
+    expect(content()).toBe('empty');
+  });
+
+  it('should not close a tab that is waiting for its own agent, or was filled', () => {
+    const s = withWorkspaces('ws-l', 'ws-s');
+    const waiting = s.registry.newTab('ws-s', 0) ?? -1;
+    s.registry.reserveSurface(s.remote.project.projectId, 'ws-s', waiting);
+    const filled = s.registry.newTab('ws-s', 0) ?? -1;
+    s.registry.openFile('ws-s', filled, '/srv/notes/a');
+    s.registry.closeLeftoverTab('ws-s', waiting);
+    s.registry.closeLeftoverTab('ws-s', filled);
+    const workspace = s.registry.workspace('ws-s');
+    if (workspace === null) throw new Error('no workspace');
+    expect(surfaceById(workspace, waiting)).not.toBeNull();
+    expect(surfaceById(workspace, filled)).not.toBeNull();
   });
 
   it('should start nothing when the chosen machine stops answering while the palette is open', () => {

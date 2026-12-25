@@ -691,6 +691,18 @@ final class PhoneWorktreeLocationTests: XCTestCase {
         XCTAssertEqual(PhoneWorktreeLocations.remembered(g, defaults: defaults), "b")
     }
 
+    func testGivenAnotherLocationShouldStartAtItsMainCheckoutAndOnTheSameOneKeepThePlace() throws {
+        let g = try group([("a", "Alpha", true, 24, true), ("b", "Beta", true, 24, true)])
+        let tab = WorkspaceTarget(
+            host: "h", machine: "a", machineName: "Alpha", project: "/a/repo", projectName: "repo", worktree: "wt-1",
+            branch: "pu/one", placement: .init(workspaceId: "ws-1", anchorAgentId: "ag-1", leafId: 0, action: .tab))
+        XCTAssertEqual(tab.at(g.checkouts[0]), tab)
+        // A worktree, and a tab of a workspace, belong to the machine they are on.
+        XCTAssertEqual(
+            tab.at(g.checkouts[1]),
+            WorkspaceTarget(host: "h", machine: "b", machineName: "Beta", project: "/b/repo", projectName: "repo"))
+    }
+
     func testGivenARemoteOnAProtocol24DaemonShouldFetchTheBaseFirstAndOtherwiseNot() throws {
         let g = try group([("a", "Alpha", true, 24, true), ("b", "Beta", true, 23, true)])
         XCTAssertTrue(PhoneWorktreeLocations.fetchesBase(g.checkouts[0]))
