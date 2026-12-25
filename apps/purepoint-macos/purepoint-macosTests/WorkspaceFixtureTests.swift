@@ -39,7 +39,17 @@ private func text(_ data: Data?) -> String {
 @Suite
 struct WorkspaceFixtureTests {
 
-    @Test func givenVersionFourFixtureShouldReencodeByteIdentically() throws {
+    @Test func givenVersionFiveFixtureWithSimulatorsShouldReencodeByteIdentically() throws {
+        let original = try fixture("v5.json")
+        let workspace = try #require(WorkspacePersistence.workspaces(from: original).first)
+        #expect(workspace.surface(id: 1)?.content == .simulator(simId: "S1", name: "iPhone 17"))
+        #expect(workspace.surface(id: 2)?.content == .simulator(simId: nil, name: nil))
+        let encoded = try reencode(original)
+
+        #expect(encoded == original, "\(text(encoded))")
+    }
+
+    @Test func givenVersionFourOutputInVersionFiveShouldReencodeByteIdentically() throws {
         let original = try fixture("v4.expected.json")
         let encoded = try reencode(original)
 
@@ -55,21 +65,21 @@ struct WorkspaceFixtureTests {
         #expect(try encoded == fixture("v4.expected.json"), "\(text(encoded))")
     }
 
-    @Test func givenVersionThreeFixtureShouldSaveAsTheExpectedVersionFour() throws {
+    @Test func givenVersionThreeFixtureShouldSaveAsTheExpectedVersionFive() throws {
         let encoded = try reencode(try fixture("v3.json"))
         let expected = try fixture("v3.expected.json")
 
         #expect(encoded == expected, "\(text(encoded))")
     }
 
-    @Test func givenVersionTwoFixtureShouldMigrateToTheExpectedVersionFour() throws {
+    @Test func givenVersionTwoFixtureShouldMigrateToTheExpectedVersionFive() throws {
         let encoded = try reencode(try fixture("v2.json"))
         let expected = try fixture("v2.expected.json")
 
         #expect(encoded == expected, "\(text(encoded))")
     }
 
-    @Test func givenLegacyGridLayoutFixtureShouldMigrateToTheExpectedVersionFour() throws {
+    @Test func givenLegacyGridLayoutFixtureShouldMigrateToTheExpectedVersionFive() throws {
         let root = NSTemporaryDirectory() + "pp-workspace-fixture-tests-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: root + "/.pu", withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: root) }

@@ -35,6 +35,8 @@ final class SimSession: ViewerStreamOwner {
     private(set) var isDrivingHere = false
     /// The daemon refused an op because this device or machine may only watch.
     private(set) var isRefused = false
+    /// The machine can't run this simulator's platform, so choosing another won't help.
+    private var isUnavailable = false
     /// The machine's simulators and what it can run; nil until it said.
     private(set) var list: SimListPayload?
     private(set) var listError: String?
@@ -79,6 +81,7 @@ final class SimSession: ViewerStreamOwner {
 
     func start() {
         guard simId != nil else { return }
+        isUnavailable = false
         stream.start()
     }
 
@@ -255,7 +258,9 @@ final class SimSession: ViewerStreamOwner {
     func attached(_ reply: DaemonResponse) throws -> [DaemonRequest] {
         switch reply {
         case .simAttached(let info): adopt(info)
-        case .error(let code, let message, _): throw ViewerStreamError.daemon(code, message)
+        case .error(let code, let message, _):
+            isUnavailable = code == "SIM_UNAVAILABLE"
+            throw ViewerStreamError.daemon(code, message)
         default: throw ViewerStreamError.unexpected
         }
         guard let drawnSize else { return [] }
@@ -327,7 +332,7 @@ final class SimSession: ViewerStreamOwner {
         switch phase {
         case .choosing: return nil
         case .closed(let message): return Cover(text: message, action: .tryAgain)
-        case .failed(let message): return Cover(text: message, action: .tryAgain)
+        case .failed(let message): return Cover(text: message, action: .tryAgain, offersOthers: !isUnavailable)
         case .connecting where frame == nil: return Cover(text: "Connecting to \(name)\u{2026}", isWorking: true)
         case .connecting: return nil
         case .live: break
@@ -352,5 +357,6 @@ final class SimSession: ViewerStreamOwner {
         var isWorking = false
         var percent: Int? = nil
         var action: Action? = nil
+        var offersOthers = true
     }
 }

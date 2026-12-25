@@ -1,0 +1,173 @@
+import XCTest
+@testable import PurePoint
+
+/// A simulator pane's session, against a daemon that answers from a script. The Mac and iPad app
+/// use the same session.
+@MainActor final class SimSessionTests: XCTestCase {
+    private let machine = ScriptedMachine()
+    private var chosen: [String] = []
+    private var session: SimSession!
+
+    /// A 2 by 1 PNG; the session reads any picture the same way.
+    private static let picture = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP4zwACAAYBAQB/9VxdAAAAAElFTkSuQmCC"
+
+    override func tearDown() async throws {
+        session?.stop()
+        session = nil
+    }
+
+    private func sim(_ id: String = "S1", power: String = "on", driver: String = "agent", extra: String = "") -> String {
+        #"{"sim_id":"\#(id)","name":"iPhone 17","platform":"ios","kind":"simulator","os_version":"26.3","power":"\#(power)","driver":"\#(driver)","viewers":1,"buttons":["home"]\#(extra)}"#
+    }
+    private func state(power: String = "on", driver: String = "agent", extra: String = "") -> String {
+        #"{"type":"sim_state","sim":\#(sim(power: power, driver: driver, extra: extra))}"#
+    }
+
+    private func open(_ simId: String? = "S1") {
+        session = SimSession(client: machine.daemon.client(), projectRoot: "/repo", simId: simId, name: nil) { [weak self] id, name in
+            self?.chosen.append("\(id) \(name)")
+        }
+        session.start()
+    }
+    private func attach(power: String = "on", extra: String = "") async {
+        machine.always("sim") { _ in nil }
+        machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim(power: power, extra: extra))}"#)
+        open()
+        await until("live") { self.session.phase == .live }
+    }
+    private func until(_ what: String, line: UInt = #line, _ met: () -> Bool) async {
+        for _ in 0..<400 {
+            if met() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("never \(what)", line: line)
+    }
+    private func ops() -> [[String: Any]] { machine.requests("sim").compactMap { $0["op"] as? [String: Any] } }
+    private func sent(_ action: String) -> [[String: Any]] { ops().filter { $0["action"] as? String == action } }
+
+    func testGivenAFrameItShouldBeTurnedUprightDrawnAndAcknowledged() async {
+        await attach()
+        XCTAssertEqual(session.cover?.isWorking, true, "on, and no picture yet")
+        machine.push("sim_attach", #"{"type":"sim_frame","sim_id":"S1","seq":7,"data":"\#(Self.picture)","width":2,"height":1,"rotation":90}"#)
+        await until("acknowledged") { !self.sent("frame_ack").isEmpty }
+        XCTAssertEqual(sent("frame_ack").first?["seq"] as? Int, 7)
+        XCTAssertEqual(session.frame.map { [$0.width, $0.height] }, [1, 2])
+        XCTAssertNil(session.cover)
+        XCTAssertEqual(chosen, ["S1 iPhone 17"], "the name is kept for the next launch")
+    }
+
+    func testGivenATouchThisPersonShouldDriveUntilTheyHandBack() async {
+        await attach(extra: #","claim":{"agent_id":"ag-1","project_root":"/repo"}"#)
+        XCTAssertEqual(session.driverText(agent: "Fixer"), "Fixer is driving")
+        session.input(.touch(.begin, CGPoint(x: 0.5, y: 0.5)))
+        session.input(.touch(.end, CGPoint(x: 0.5, y: 0.5)))
+        await until("sent") { self.sent("input").count == 2 }
+        XCTAssertTrue(sent("control").isEmpty, "input takes control by itself")
+        machine.push("sim_attach", state(driver: "human"))
+        await until("driving") { self.session.isDrivingHere }
+        XCTAssertEqual(session.driverText(agent: nil), "You\u{2019}re driving")
+        session.setHumanDriving(false)
+        await until("handed back") { self.sent("control").first?["driver"] as? String == "agent" }
+        machine.push("sim_attach", state())
+        await until("agent drives") { !self.session.isHumanDriving }
+        // Another pane's person takes it: this one is not driving.
+        machine.push("sim_attach", state(driver: "human"))
+        await until("someone drives") { self.session.isHumanDriving }
+        XCTAssertFalse(session.isDrivingHere)
+        XCTAssertEqual(session.driverText(agent: nil), "A person is driving")
+    }
+
+    func testGivenARefusalItShouldTurnToWatching() async {
+        await attach()
+        machine.push("sim_attach", #"{"type":"error","code":"not_granted","message":"Watching only."}"#)
+        await until("refused") { self.session.isRefused }
+        XCTAssertNotNil(session.notice, "it says so")
+        XCTAssertEqual(session.phase, .live, "it can still be watched")
+    }
+
+    func testGivenItTurnsOffThePictureShouldGoAndTheReasonShow() async {
+        await attach()
+        machine.push("sim_attach", state(power: "booting", extra: #","progress":{"message":"Downloading","percent":40}"#))
+        await until("progress") { self.session.cover?.percent == 40 }
+        XCTAssertEqual(session.cover?.text, "Downloading")
+        machine.push("sim_attach", state(power: "off", extra: #","problem":{"code":"SIM_OFF","message":"It was turned off."}"#))
+        await until("off") { self.session.cover?.action == .turnOn }
+        XCTAssertEqual(session.cover?.text, "It was turned off.")
+        session.input(.button(.home))
+        XCTAssertTrue(sent("input").isEmpty, "nothing to press while it is off")
+        XCTAssertEqual(session.phase, .live, "the stream stays, to show it starting again")
+    }
+
+    func testGivenTheSimulatorIsClosedItShouldSayWhyAndNotReconnect() async {
+        await attach()
+        machine.push("sim_attach", #"{"type":"sim_closed","sim_id":"S1","reason":"in_use","message":"Another project has it."}"#)
+        await until("closed") { self.session.phase == .closed("Another project has it.") }
+        try? await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(machine.requests("sim_attach").count, 1)
+        // Try Again attaches afresh.
+        machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim())}"#)
+        session.tryAgain()
+        await until("live") { self.session.phase == .live }
+    }
+
+    func testGivenADroppedConnectionItShouldAttachAgainAndAskForItsSize() async {
+        await attach()
+        session.resize(width: 600, height: 1300)
+        session.resize(width: 600, height: 1300)
+        await until("sized") { self.sent("resize").count == 1 }
+        machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim())}"#)
+        machine.streams("sim_attach").forEach { $0.close() }
+        await until("sized again") { self.sent("resize").count == 2 }
+        XCTAssertEqual(machine.requests("sim_attach").count, 2)
+        XCTAssertEqual(session.phase, .live)
+    }
+
+    func testGivenARefusedAttachItShouldOfferAnotherOnlyWhereOneCouldRun() async {
+        machine.fail("sim_attach", "That simulator is gone.", code: "SIM_NOT_FOUND")
+        open()
+        await until("failed") { self.session.phase == .failed("That simulator is gone.") }
+        XCTAssertEqual(session.cover?.offersOthers, true)
+        machine.fail("sim_attach", "Simulators need Xcode.", code: "SIM_UNAVAILABLE")
+        session.tryAgain()
+        await until("unavailable") { self.session.phase == .failed("Simulators need Xcode.") }
+        XCTAssertEqual(session.cover?.offersOthers, false)
+    }
+
+    func testGivenNoSimulatorOneShouldBeChosenTurnedOnAndShown() async {
+        open(nil)
+        XCTAssertEqual(session.phase, .choosing)
+        machine.next("sim", #"{"type":"sim_list","sims":[\#(sim("S2", power: "off"))],"support":[{"platform":"ios","available":true}]}"#)
+        await session.refreshList()
+        guard let off = session.list?.sims.first else { return XCTFail("no list") }
+        machine.next("sim", #"{"type":"sim","sim":\#(sim("S2", power: "booting"))}"#)
+        machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim("S2", power: "booting"))}"#)
+        await session.choose(off)
+        await until("live") { self.session.phase == .live }
+        XCTAssertEqual(sent("open").first?["sim"] as? String, "S2")
+        XCTAssertEqual(sent("open").first?["wait"] as? Bool, false)
+        XCTAssertEqual(machine.requests("sim_attach").first?["sim_id"] as? String, "S2")
+        XCTAssertEqual(chosen.first, "S2 iPhone 17")
+        XCTAssertEqual(session.cover?.isWorking, true)
+    }
+
+    func testGivenItCannotBeTurnedOnTheListShouldStayAndSayWhy() async {
+        open(nil)
+        machine.next("sim", #"{"type":"sim_list","sims":[\#(sim("S2", power: "off"))],"support":[]}"#)
+        await session.refreshList()
+        machine.fail("sim", "Not enough memory.", code: "SIM_FAILED")
+        if let off = session.list?.sims.first { await session.choose(off) }
+        XCTAssertEqual(session.phase, .choosing)
+        XCTAssertEqual(session.notice, .text("Not enough memory."))
+        XCTAssertTrue(chosen.isEmpty)
+    }
+
+    func testGivenTooMuchTextToPasteItShouldSaySoAndSendNothing() async {
+        await attach()
+        session.paste(String(repeating: "x", count: PhoneBrowserPaste.maxBytes + 1))
+        XCTAssertNotNil(session.notice)
+        session.paste("hello")
+        await until("typed") { !self.sent("input").isEmpty }
+        XCTAssertEqual((sent("input").first?["event"] as? [String: Any])?["text"] as? String, "hello")
+        XCTAssertEqual(sent("input").count, 1)
+    }
+}

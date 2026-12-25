@@ -113,9 +113,9 @@ nonisolated struct PersistedFilePane: Codable, Sendable, Equatable {
 /// The whole per-project layout document. This file is the only place pane grouping
 /// is stored — there is no second copy to drift from.
 nonisolated struct PersistedWorkspaceDocument: Codable, Sendable {
-    // Version 4 is kept from when a tab could hold the Point Guard chat (removed): builds that
-    // read version 3 must not overwrite a version 4 document.
-    static let currentVersion = 4
+    // Version 5 added simulator tabs. A build that reads version 4 would load one as an empty tab
+    // and save that, so it must not overwrite a version 5 document.
+    static let currentVersion = 5
 
     let version: Int
     let workspaces: [PersistedWorkspace]

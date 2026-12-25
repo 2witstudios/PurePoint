@@ -151,6 +151,7 @@
 		CC200000000000777E9F1000 /* MuxDaemon.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000777E9F0000 /* MuxDaemon.swift */; };
 		CC2000000000008765F91000 /* DeviceMuxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2000000000008765F90000 /* DeviceMuxTests.swift */; };
 		CC200000000000CC675E1000 /* WorkspaceLayoutFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */; };
+		51A10000000000000000B110 /* SimSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000B10F /* SimSessionTests.swift */; };
 		CC200000000000886C581000 /* AgentStateMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000886C580000 /* AgentStateMigrationTests.swift */; };
 		CC2000000000009F72A91000 /* DeviceMachinesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2000000000009F72A90000 /* DeviceMachinesTests.swift */; };
 		CC0900000000000000001021 /* PhoneMeshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0900000000000000000021 /* PhoneMeshTests.swift */; };
@@ -309,6 +310,7 @@
 		CC200000000000777E9F0000 /* MuxDaemon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MuxDaemon.swift"; path = "../purepoint-macos/purepoint-macosTests/MuxDaemon.swift"; sourceTree = SOURCE_ROOT; };
 		CC2000000000008765F90000 /* DeviceMuxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceMuxTests.swift"; path = "../purepoint-macos/purepoint-macosTests/DeviceMuxTests.swift"; sourceTree = SOURCE_ROOT; };
 		CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceLayoutFileTests.swift"; sourceTree = "<group>"; };
+		51A10000000000000000B10F /* SimSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SimSessionTests.swift"; sourceTree = "<group>"; };
 		CC200000000000886C580000 /* AgentStateMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentStateMigrationTests.swift"; sourceTree = "<group>"; };
 		CC2000000000009F72A90000 /* DeviceMachinesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceMachinesTests.swift"; sourceTree = "<group>"; };
 		CC0900000000000000000021 /* PhoneMeshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PhoneMeshTests.swift"; sourceTree = "<group>"; };
@@ -527,6 +529,7 @@
 				CC0900000000000000000021 /* PhoneMeshTests.swift */,
 				CC200000000000886C580000 /* AgentStateMigrationTests.swift */,
 				CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */,
+				51A10000000000000000B10F /* SimSessionTests.swift */,
 				CC200000000000A174830000 /* ScriptedMachine.swift */,
 				CC0100000000000000000009 /* SecureEnclaveSpikeTests.swift */,
 				CC0600000000000000000003 /* MeshModelsTests.swift */,
@@ -828,6 +831,7 @@
 				CC0900000000000000001021 /* PhoneMeshTests.swift in Sources */,
 				CC200000000000886C581000 /* AgentStateMigrationTests.swift in Sources */,
 				CC200000000000CC675E1000 /* WorkspaceLayoutFileTests.swift in Sources */,
+				51A10000000000000000B110 /* SimSessionTests.swift in Sources */,
 				CC2000000000008765F91000 /* DeviceMuxTests.swift in Sources */,
 				CC200000000000777E9F1000 /* MuxDaemon.swift in Sources */,
 				CC200000000000A174831000 /* ScriptedMachine.swift in Sources */,

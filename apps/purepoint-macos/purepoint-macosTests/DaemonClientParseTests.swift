@@ -26,6 +26,7 @@ struct DaemonClientParseTests {
         #expect(try decode(#"{"action":"close_tab","tab":2}"#) == .closeTab(tab: 2))
         #expect(try decode(#"{"action":"select_tab","tab":4}"#) == .selectTab(tab: 4))
         #expect(try decode(#"{"action":"show_page","browser_tab":"T1"}"#) == .showPage(browserTab: "T1"))
+        #expect(try decode(#"{"action":"show_sim","sim_id":"S1"}"#) == .showSim(simId: "S1"))
         // Encoding omits what the daemon omits.
         let snapshot = try JSONEncoder().encode(WorkspaceCommand.snapshot(all: false))
         #expect(String(decoding: snapshot, as: UTF8.self) == #"{"action":"snapshot"}"#)

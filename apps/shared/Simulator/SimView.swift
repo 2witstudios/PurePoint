@@ -243,7 +243,7 @@ struct SimView: View {
                 case nil:
                     EmptyView()
                 }
-                if cover.action != nil { Button("Choose Another\u{2026}") { showsPicker = true } }
+                if cover.action != nil, cover.offersOthers { Button("Choose Another\u{2026}") { showsPicker = true } }
             }
             .buttonStyle(.bordered)
         }

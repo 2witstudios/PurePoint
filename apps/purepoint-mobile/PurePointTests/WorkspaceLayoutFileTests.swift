@@ -147,7 +147,7 @@ final class WorkspaceLayoutFileTests: XCTestCase {
         refuses("workspace changed") { try empty.place("ag-new", placement("ag-a", 0, .splitBelow), worktree: nil, requireSaved: true) }
         XCTAssertTrue(try empty.place("ag-new", placement("ag-a", 0, .splitBelow), worktree: nil, requireSaved: false))
         let written = try object(empty)
-        XCTAssertEqual(written["version"] as? Int, 4)
+        XCTAssertEqual(written["version"] as? Int, 5)
         XCTAssertEqual(try file(written).summaries.map(\.panes), [[["ag-a"], ["ag-new"]]])
     }
 
@@ -162,9 +162,9 @@ final class WorkspaceLayoutFileTests: XCTestCase {
     }
 
     func testGivenAFileThisAppCannotReadItShouldBeRefusedWhole() throws {
-        refuses("can't read") { try self.file(["version": 5, "workspaces": [Any]()]) }
+        refuses("can't read") { try self.file(["version": 6, "workspaces": [Any]()]) }
         refuses("can't read") { try self.file(["version": 4]) }
-        for version in 2...4 {
+        for version in 2...5 {
             for counter in ["nextLeafId", "nextSurfaceId"] {
                 for bad: Any in ["invalid", -1, 0.5, true, 9_007_199_254_740_992] {
                     var document = try fixture(4)

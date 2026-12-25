@@ -512,6 +512,40 @@ struct WorkspaceRegistryTests {
         #expect(answers[1].message == "Opened the page as t2 in p1, beside your other pages.")
     }
 
+    @Test func showSimShouldOpenBesideTheChatOnceKeepingFocusAndShareThePagesPane() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+
+        let first = registry.answer(event(.showSim(simId: "S1"), caller: "ag-a"), projectId: root)
+        #expect(first.outcome == .applied)
+        #expect(first.message == "Opened the simulator as t1 in a new pane p1 to the right of your chat.")
+        #expect(registry.workspace(id: "ws-ag-a")?.focusedLeafId == 0)
+        let tab = try #require(first.snapshot?.panes.last?.tabs.first)
+        #expect(tab.content == .simulator)
+        #expect(tab.simId == "S1")
+
+        // The pane learns the simulator's name; showing it again still finds it.
+        registry.updateSimulator(workspaceId: "ws-ag-a", surfaceId: 1, simId: "S1", name: "iPhone 17")
+        let again = registry.answer(event(.showSim(simId: "S1"), caller: "ag-a"), projectId: root)
+        #expect(again.outcome == .unchanged)
+        #expect(again.message == "Already open as t1 in p1.")
+
+        _ = registry.answer(event(.showPage(browserTab: "T1"), caller: "ag-a"), projectId: root)
+        _ = registry.answer(event(.showSim(simId: "S2"), caller: "ag-a"), projectId: root)
+        let workspace = try #require(registry.workspace(id: "ws-ag-a"))
+        #expect(workspace.paneCount == 2)
+        #expect(workspace.panes[1]?.tabs.map(\.content) == [
+            .simulator(simId: "S1", name: "iPhone 17"), .browser(tabId: "T1", url: nil), .simulator(simId: "S2", name: nil),
+        ])
+        #expect(workspace.focusedLeafId == 0)
+    }
+
+    @Test func aSimulatorsAnswerShouldNotReplaceWhatTheTabShowsNow() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.newTab(workspaceId: "ws-ag-a", leafId: 0, content: .file(path: "/a"))
+        registry.updateSimulator(workspaceId: "ws-ag-a", surfaceId: 1, simId: "S1", name: "iPhone 17")
+        #expect(registry.workspace(id: "ws-ag-a")?.surface(id: 1)?.content == .file(path: "/a"))
+    }
+
     @Test func givenThreePanesShowPageShouldAddATabBesideTheChatWithoutSplitting() throws {
         let registry = makeRegistry(root: root, agents: ["ag-a"])
         registry.split(workspaceId: "ws-ag-a", leafId: 0, axis: .vertical)

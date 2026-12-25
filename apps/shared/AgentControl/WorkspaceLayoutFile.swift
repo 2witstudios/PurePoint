@@ -7,7 +7,7 @@ import Foundation
 // compile this.
 
 nonisolated struct WorkspaceLayoutFile {
-    static let version = 4
+    static let version = 5
     static let maxPanes = 6
     /// Larger than any real layout; a longer file is refused rather than read in part.
     static let maxReadBytes = 4 * 1024 * 1024
