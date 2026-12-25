@@ -1309,12 +1309,10 @@ impl SimManager {
             },
             SimOp::Install { path, .. } => {
                 let path = files::existing(asker, &path)?;
-                Ok(match host.install(native, &path).await? {
-                    Some(app) => Response::SimApps {
-                        sim_id: sim.id.clone(),
-                        apps: vec![app],
-                    },
-                    None => Response::Ok,
+                let app = host.install(native, &path).await?;
+                Ok(Response::SimApps {
+                    sim_id: sim.id.clone(),
+                    apps: app.into_iter().collect(),
                 })
             }
             SimOp::Apps { .. } => {

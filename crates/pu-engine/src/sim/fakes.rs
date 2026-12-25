@@ -77,6 +77,8 @@ pub struct State {
     pub blind: AtomicUsize,
     /// The PNG its screenshots are, if they are any.
     pub png: Mutex<Vec<u8>>,
+    /// The app an install says it was.
+    pub installs: Mutex<Option<SimApp>>,
     /// What was set or done, in words.
     pub done: Mutex<Vec<String>>,
     /// How often leftovers were cleared, and engines had been made ready by then.
@@ -292,7 +294,7 @@ impl Host for Fake {
     }
 
     fn install<'a>(&'a self, _: &'a str, _: &'a Path) -> Fut<'a, Option<SimApp>> {
-        ok(None)
+        ok(self.installs.lock().unwrap().clone())
     }
 
     fn apps<'a>(&'a self, _: &'a str) -> Fut<'a, Vec<SimApp>> {

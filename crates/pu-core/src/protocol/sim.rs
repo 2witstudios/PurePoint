@@ -545,8 +545,8 @@ pub enum SimOp {
         path: Option<String>,
     },
     /// *Acts.* Install a built app: a `.app` folder or `.ipa` on iOS, an `.apk` on
-    /// Android, on the daemon's machine. → `SimApps` with the installed app, or `Ok` when
-    /// it cannot be told.
+    /// Android, on the daemon's machine. → `SimApps` with the installed app, or
+    /// with none when it is installed but cannot be named.
     Install {
         #[serde(default)]
         sim_id: Option<String>,

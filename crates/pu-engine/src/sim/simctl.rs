@@ -589,7 +589,11 @@ impl Host for Simctl {
                 Ok(output) if output.ok => output.text().trim().to_string(),
                 _ => return Ok(None),
             };
-            let app = installed(id).await?.remove(&app_id);
+            // It is installed by now, whatever listing them says.
+            let app = installed(id)
+                .await
+                .ok()
+                .and_then(|mut apps| apps.remove(&app_id));
             Ok(app.map(|app| app.called(app_id)))
         })
     }
