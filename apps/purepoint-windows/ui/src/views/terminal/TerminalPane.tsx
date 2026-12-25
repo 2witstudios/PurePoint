@@ -7,6 +7,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { terminalHost, type TerminalHost } from './terminals.ts';
 import './terminal.css';
+import { paneMayTakeFocus } from '../panegrid/paneFocus.ts';
 
 export interface TerminalPaneProps {
   agentId: string;
@@ -39,7 +40,7 @@ export function TerminalPane({ agentId, autoFocus = true, onFocus, host }: Termi
       // Deferred like `makeTerminalFirstResponder`, once layout has settled.
       frame = requestAnimationFrame(() => {
         frame = null;
-        view.focus();
+        if (paneMayTakeFocus()) view.focus();
       });
     }
     return () => {
@@ -60,7 +61,7 @@ export function TerminalPane({ agentId, autoFocus = true, onFocus, host }: Termi
     }
     if (!autoFocus) return;
     const frame = requestAnimationFrame(() => {
-      viewRef.current?.focus();
+      if (paneMayTakeFocus()) viewRef.current?.focus();
     });
     return () => {
       cancelAnimationFrame(frame);
