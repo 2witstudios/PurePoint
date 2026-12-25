@@ -117,10 +117,23 @@ nonisolated struct SimKeyPress: Equatable, Sendable {
     var command = false
 
     /// Shortcuts that edit text, which go to the simulator rather than this app.
-    static let editing: Set<String> = ["KeyA", "KeyC", "KeyX", "KeyZ"]
+    private static let editing: Set<String> = ["KeyA", "KeyC", "KeyX", "KeyZ"]
+
+    /// The letter pressed with Command alone (or with Shift), as its key on a US keyboard.
+    /// Shortcuts go by the letter this layout types: Q on a French keyboard is where A is on a US
+    /// one. A layout without Latin letters, such as Russian, keeps them by place.
+    var shortcut: String? {
+        guard command, !control, !option else { return nil }
+        guard characters.unicodeScalars.count == 1, characters.first?.isASCII == true, Self.isPrintable(characters)
+        else { return code }
+        let letter = characters.uppercased()
+        return ("A"..."Z").contains(letter) ? "Key" + letter : nil
+    }
+
+    var isPaste: Bool { shortcut == "KeyV" }
 
     /// A shortcut this app (or the system) may have; the simulator gets only the editing ones.
-    var isAppShortcut: Bool { command && !(code.map(Self.editing.contains) ?? false) }
+    var isAppShortcut: Bool { command && !(shortcut.map(Self.editing.contains) ?? false) }
 
     /// An accent waiting for its letter: it types nothing yet, and where it sits on a US keyboard
     /// is another character.
@@ -135,7 +148,7 @@ nonisolated struct SimKeyPress: Equatable, Sendable {
             if let code, Self.typed(code, shift: shift) == characters { return chord(shift ? ["ShiftLeft"] : [], code) }
             return [.text(characters)]
         }
-        guard let code else { return [] }
+        guard let code = shortcut ?? code else { return [] }
         var modifiers: [String] = []
         // Android's shortcuts use Control.
         if command { modifiers.append(platform == .ios ? "MetaLeft" : "ControlLeft") }

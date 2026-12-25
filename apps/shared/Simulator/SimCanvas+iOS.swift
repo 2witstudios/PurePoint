@@ -246,7 +246,7 @@ class SimCanvasUIView: UIView, UIKeyInput {
                 shift: flags.contains(.shift), control: flags.contains(.control),
                 option: flags.contains(.alternate), command: flags.contains(.command))
             if pressed.isAppShortcut {
-                if key.charactersIgnoringModifiers.lowercased() == "v" {
+                if pressed.isPaste {
                     if let text = UIPasteboard.general.string { onPaste?(text) }
                     continue
                 }
@@ -293,7 +293,8 @@ class SimCanvasUIView: UIView, UIKeyInput {
 
     /// UIKit names arrows and Escape in words ("UIKeyInputUpArrow"), which are not typed text.
     private static func typed(_ key: UIKey) -> String {
-        key.characters.hasPrefix("UIKeyInput") ? "" : key.characters
+        let typed = key.modifierFlags.contains(.command) ? key.charactersIgnoringModifiers : key.characters
+        return typed.hasPrefix("UIKeyInput") ? "" : typed
     }
 }
 #endif

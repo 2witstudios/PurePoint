@@ -147,15 +147,13 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
         guard drives, window?.firstResponder === self,
             event.modifierFlags.intersection([.command, .control, .option]) == .command
         else { return super.performKeyEquivalent(with: event) }
-        if event.charactersIgnoringModifiers?.lowercased() == "v" {
+        let press = Self.press(event)
+        if press.isPaste {
             if let text = NSPasteboard.general.string(forType: .string) { onPaste?(text) }
             return true
         }
-        let press = Self.press(event)
-        guard let code = press.code, SimKeyPress.editing.contains(code) else {
-            return super.performKeyEquivalent(with: event)
-        }
-        press.events(on: platform).forEach { onInput?($0) }
+        guard !press.isAppShortcut else { return super.performKeyEquivalent(with: event) }
+        send(press)
         return true
     }
 
