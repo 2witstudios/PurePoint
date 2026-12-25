@@ -493,6 +493,7 @@ final class PullRequestOfferFocusTests: XCTestCase {
         let triggers: AgentChatTriggers
         let message: NSTextView
         let other: NSTextView
+        let place: (CGRect) -> Void
 
         var body: some View {
             VStack {
@@ -500,6 +501,7 @@ final class PullRequestOfferFocusTests: XCTestCase {
                     PullRequestOfferBar(
                         triggers: triggers, pullRequest: pullRequest,
                         onLeaveFocused: { [message] in message.window?.makeFirstResponder(message) })
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { place($0) }
                 }
                 // As the queued messages' button is: the system moves the focus here by itself.
                 Button("Queued") {}
@@ -515,8 +517,9 @@ final class PullRequestOfferFocusTests: XCTestCase {
     private var window: NSWindow!
     private var triggers: AgentChatTriggers!
     private var asked: [AgentTriggersRequest] = []
+    /// Where the offer is, from the window's top left; nil until it is laid out.
+    private var offer: CGRect?
     private var reply: CheckedContinuation<AgentTriggers, Error>?
-    private var defaults: [String: Any] = [:]
 
     private func list(_ revision: UInt64, offer: Bool) -> AgentTriggers {
         AgentTriggers(
@@ -526,11 +529,10 @@ final class PullRequestOfferFocusTests: XCTestCase {
     }
 
     override func setUp() async throws {
-        // Buttons take the keyboard focus only with keyboard navigation on; this process only.
-        defaults = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        UserDefaults.standard.setVolatileDomain(
-            defaults.merging(["AppleKeyboardUIMode": 2]) { $1 }, forName: UserDefaults.argumentDomain)
-        _ = NSApplication.shared
+        // macOS reads this from the person's settings; a process can't turn it on for itself.
+        try XCTSkipUnless(
+            NSApplication.shared.isFullKeyboardAccessEnabled,
+            "Buttons take the keyboard focus only with System Settings › Keyboard › Keyboard navigation on.")
         triggers = AgentChatTriggers(
             source: .init(
                 ask: { [unowned self] request in
@@ -544,13 +546,13 @@ final class PullRequestOfferFocusTests: XCTestCase {
             contentRect: CGRect(x: -3000, y: -3000, width: 500, height: 200), styleMask: .borderless,
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: Chat(triggers: triggers, message: message, other: other))
+        window.contentView = NSHostingView(
+            rootView: Chat(triggers: triggers, message: message, other: other, place: { [unowned self] in offer = $0 }))
         window.orderFrontRegardless()
     }
 
     override func tearDown() async throws {
-        window.close()
-        UserDefaults.standard.setVolatileDomain(defaults, forName: UserDefaults.argumentDomain)
+        window?.close()
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
@@ -559,18 +561,25 @@ final class PullRequestOfferFocusTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
+    private func isInOffer(_ responder: NSResponder?) -> Bool {
+        guard let offer, let view = responder as? NSView, !(view is NSTextView) else { return false }
+        let frame = view.convert(view.bounds, to: nil)
+        return offer.contains(CGPoint(x: frame.midX, y: window.frame.height - frame.midY))
+    }
+
     /// Tabs into the offer and subscribes; returns with the change in flight. The change is started
     /// here: SwiftUI hears no key press in a window that isn't really key.
     private func subscribeFromTheOffer() async throws -> NSResponder {
-        var focused: NSResponder?
+        try await waitUntil { offer != nil }
+        // From the other field, as a person would: the window may open with the offer focused, and
+        // SwiftUI doesn't tell the bar about that.
+        window.makeFirstResponder(other)
+        try await Task.sleep(for: .milliseconds(100))
         try await waitUntil {
-            guard triggers.offer != nil, focused == nil else { return focused != nil }
-            window.makeFirstResponder(other)
-            window.selectNextKeyView(nil)
-            if let next = window.firstResponder, !(next is NSTextView), next !== window { focused = next }
-            return focused != nil
+            if !isInOffer(window.firstResponder) { window.selectNextKeyView(nil) }
+            return isInOffer(window.firstResponder)
         }
-        let button = try XCTUnwrap(focused)
+        let button = try XCTUnwrap(window.firstResponder)
         try await Task.sleep(for: .milliseconds(100))
         Task { await triggers.change(.subscribe) }
         try await waitUntil { reply != nil }
