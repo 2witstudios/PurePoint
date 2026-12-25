@@ -105,7 +105,8 @@ pub enum ScreenInput {
         action: SimKeyAction,
         code: String,
     },
-    Text(String),
+    /// The engine lets go of the text only once it is typed, so whoever sent it can tell.
+    Text(Arc<str>),
     Button(SimButton),
     Turn(SimOrientation),
 }

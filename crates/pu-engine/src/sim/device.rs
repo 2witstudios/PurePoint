@@ -585,7 +585,7 @@ impl Sim {
                 }
             }
             SimInputEvent::Key { action, code } => ScreenInput::Key { action, code },
-            SimInputEvent::Text { text } => ScreenInput::Text(text),
+            SimInputEvent::Text { text } => ScreenInput::Text(text.into()),
             SimInputEvent::Button { button } => {
                 self.check_button(button)?;
                 ScreenInput::Button(button)

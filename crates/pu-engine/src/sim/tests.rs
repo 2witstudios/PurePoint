@@ -451,6 +451,41 @@ async fn given_text_should_replace_the_targets_then_submit() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn given_a_person_taking_over_during_a_long_text_should_stop_typing() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    let sim = w.open(A, &ag, OPEN).await;
+    let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    // Slower than the pace it is sent at, as real ones are.
+    w.fake.type_ms.store(20, Ordering::SeqCst);
+    let long = "Type this. ".repeat(100);
+    let into = serde_json::json!({ "action": "type", "text": long }).to_string();
+    let typed = || -> String {
+        let inputs = w.fake.inputs.lock().unwrap();
+        let texts = inputs.iter().filter_map(|input| match input {
+            ScreenInput::Text(text) => Some(&**text),
+            _ => None,
+        });
+        texts.collect()
+    };
+    let (code, ()) = tokio::join!(w.code(A, &ag, &into), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        device.set_driver(SimDriver::Human).unwrap();
+    });
+    assert_eq!(code, "SIM_HUMAN_DRIVING");
+    let before = typed();
+    assert!(
+        long.starts_with(&before) && (30..80).contains(&before.len()),
+        "{before}"
+    );
+    // Undisturbed, all of it arrives once.
+    device.detach(&viewer);
+    w.fake.inputs.lock().unwrap().clear();
+    assert_eq!(w.code(A, &ag, &into).await, "ok");
+    assert_eq!(typed(), long);
+}
+
+#[tokio::test(start_paused = true)]
 async fn given_a_wait_should_return_when_the_text_shows_or_time_is_up() {
     let w = world(&[]);
     let ag = agent("ag-1");

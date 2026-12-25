@@ -46,6 +46,8 @@ pub struct State {
     pub locks: AtomicUsize,
     /// How long listing the machine's simulators takes.
     pub list_ms: AtomicU64,
+    /// How long typing a character takes.
+    pub type_ms: AtomicU64,
     pub cannot_ready: AtomicBool,
     /// How long getting ready takes.
     pub ready_ms: AtomicU64,
@@ -276,7 +278,19 @@ impl Screen for FakeScreen {
         if let ScreenInput::Turn(to) = input {
             self.0.emit(ScreenEvent::Turned(to));
         }
-        self.0.inputs.lock().unwrap().push(input);
+        let mut kept = input.clone();
+        if let ScreenInput::Text(text) = &mut kept {
+            // What is kept here is no text still being typed.
+            *text = Arc::from(&**text);
+            let ms = self.0.type_ms.load(Ordering::SeqCst) * text.chars().count() as u64;
+            if ms > 0 {
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    drop(input);
+                });
+            }
+        }
+        self.0.inputs.lock().unwrap().push(kept);
         Ok(())
     }
 

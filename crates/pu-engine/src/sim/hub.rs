@@ -354,7 +354,7 @@ fn messages(input: &ScreenInput, turned: SimOrientation, pasted: &mut u64) -> Ve
                 // iOS asks the person first whether the app may paste.
                 None => {
                     *pasted += 1;
-                    let body = json!({ "requestId": *pasted, "text": text });
+                    let body = json!({ "requestId": *pasted, "text": &**text });
                     vec![message(kind::PASTE, &body)]
                 }
             }

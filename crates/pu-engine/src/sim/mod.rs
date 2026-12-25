@@ -53,6 +53,10 @@ const DRAG_REST: Duration = Duration::from_millis(80);
 const TAP: Duration = Duration::from_millis(40);
 /// How long a tapped field gets to take the keys.
 const FOCUS: Duration = Duration::from_millis(600);
+/// An agent types this many characters at a time: a person who takes over waits for no more.
+const TYPED_AT_ONCE: usize = 16;
+/// How long that may take.
+const TYPING_PATIENCE: Duration = Duration::from_secs(20);
 /// And an app to show what was typed, before the next look at it.
 const SHOWN: Duration = Duration::from_millis(200);
 /// The longest an agent may hold a finger down.
@@ -1240,9 +1244,18 @@ impl SimManager {
         right.check(true)?;
         let screen = sim.live()?;
         if screen.can_type(text) {
-            screen.send(ScreenInput::Text(text.into()))?;
-            let typing = keys::PACE * u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-            tokio::time::sleep(typing + SHOWN).await;
+            // What is pasted goes in one piece.
+            let most = if keys::can_type(text) {
+                TYPED_AT_ONCE
+            } else {
+                usize::MAX
+            };
+            let text: Vec<char> = text.chars().collect();
+            for part in text.chunks(most) {
+                right.check(true)?;
+                typed(&*screen, part.iter().collect::<String>().into()).await?;
+            }
+            tokio::time::sleep(SHOWN).await;
             return Ok(());
         }
         let front = screen.front().await?.ok_or_else(|| {
@@ -1366,6 +1379,22 @@ impl SimManager {
         };
         NewFile::new(&self.0.dirs.run, to, extension)
     }
+}
+
+/// Types `text` and returns once that is done.
+async fn typed(screen: &dyn seams::Screen, text: Arc<str>) -> SimResult<()> {
+    screen.send(ScreenInput::Text(text.clone()))?;
+    let deadline = Instant::now() + TYPING_PATIENCE;
+    while Arc::strong_count(&text) > 1 {
+        if Instant::now() >= deadline {
+            return Err(SimError::new(
+                "SIM_FAILED",
+                "it does not take the text; take a snapshot to see how much it has",
+            ));
+        }
+        tokio::time::sleep(keys::PACE).await;
+    }
+    Ok(())
 }
 
 /// Saves a recording whose owner is not waiting for it.
