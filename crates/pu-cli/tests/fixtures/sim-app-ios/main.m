@@ -71,6 +71,21 @@ static NSString *settled(NSInteger status) {
         [red.widthAnchor constraintEqualToConstant:80],
         [red.heightAnchor constraintEqualToConstant:40],
     ]];
+    // In the other corner, what tells how long a touch takes to show: it changes colour as a
+    // finger comes down, and at no other time.
+    UIControl *pad = [UIControl new];
+    pad.backgroundColor = UIColor.blueColor;
+    pad.isAccessibilityElement = YES;
+    pad.accessibilityLabel = @"Pad";
+    [pad addTarget:self action:@selector(recolour:) forControlEvents:UIControlEventTouchDown];
+    pad.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:pad];
+    [NSLayoutConstraint activateConstraints:@[
+        [pad.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-20],
+        [pad.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [pad.widthAnchor constraintEqualToConstant:120],
+        [pad.heightAnchor constraintEqualToConstant:80],
+    ]];
     _places = [CLLocationManager new];
     _places.delegate = self;
     UNUserNotificationCenter.currentNotificationCenter.delegate = self;
@@ -138,6 +153,11 @@ static NSString *settled(NSInteger status) {
 
 - (void)motionEnded:(UIEventSubtype)motion withEvent:(UIEvent *)event {
     if (motion == UIEventSubtypeMotionShake) _said.text = @"Shaken";
+}
+
+- (void)recolour:(UIControl *)pad {
+    UIColor *blue = UIColor.blueColor;
+    pad.backgroundColor = [pad.backgroundColor isEqual:blue] ? UIColor.greenColor : blue;
 }
 
 - (void)greet {

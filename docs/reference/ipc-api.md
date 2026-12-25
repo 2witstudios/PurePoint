@@ -677,7 +677,7 @@ A phone simulator on the daemon's machine (`docs/product/simulator.md`). It belo
 | `scroll` * | `direction`, `amount`? (0–1, default 0.6) | `ok` |
 | `press` * | `key` (`Enter`, `Backspace`, `a`) | `ok` |
 | `button` * | `button`: `home`/`back`/`app_switcher`/`lock`/`volume_up`/`volume_down`/`shake` | `ok`. `sim.buttons` lists the ones it has |
-| `rotate` * | `orientation`? | `sim` |
+| `rotate` * | `orientation`?, `left`? (default false) | `sim`. Without `orientation`, a quarter turn clockwise, or with `left` counterclockwise; the engine picks the next orientation (an iPhone skips upside down). With `orientation`, `left` is ignored |
 | `appearance` * | `appearance`: `light`/`dark` | `sim` |
 | `location` * | `at`?: `{latitude, longitude}` | `ok`. Without `at`, clears it |
 | `text_size` * | `size`: `small`/`default`/`large`/`extra_large`/`accessibility` | `ok` |

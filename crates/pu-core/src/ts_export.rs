@@ -140,6 +140,7 @@ const REQUEST_INPUTS: &[&str] = &[
     r#"{"type":"sim","project_root":"/test","caller":"ag-abc","op":{"action":"tap","target":{"by":"point","x":10,"y":20.5}}}"#,
     r#"{"type":"sim","project_root":"/test","op":{"action":"button","button":"app_switcher"}}"#,
     r#"{"type":"sim","project_root":"/test","op":{"action":"rotate"}}"#,
+    r#"{"type":"sim","project_root":"/test","op":{"action":"rotate","left":true}}"#,
     r#"{"type":"sim","project_root":"/test","op":{"action":"pick","x":0.5,"y":0.25}}"#,
     r#"{"type":"sim","project_root":"/test","op":{"action":"button","button":"volume_up"}}"#,
     r#"{"type":"sim","project_root":"/test","op":{"action":"button","button":"shake"}}"#,

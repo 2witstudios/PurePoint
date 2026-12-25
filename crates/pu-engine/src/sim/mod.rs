@@ -1254,8 +1254,10 @@ impl SimManager {
                 }
                 Ok(Response::Ok)
             }
-            SimOp::Rotate { orientation, .. } => {
-                let to = orientation.unwrap_or_else(|| sim.next_turn());
+            SimOp::Rotate {
+                orientation, left, ..
+            } => {
+                let to = orientation.unwrap_or_else(|| sim.next_turn(left));
                 let mut info = sim.subscribe_info();
                 screen.send(ScreenInput::Turn(to))?;
                 // An app that does not turn leaves the screen as it was, and says so.

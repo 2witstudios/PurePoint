@@ -199,13 +199,14 @@ fn unit(value: f64) -> f64 {
     }
 }
 
-/// A quarter turn clockwise.
-fn quarter_turn(from: SimOrientation) -> SimOrientation {
-    match from {
-        SimOrientation::Portrait => SimOrientation::LandscapeLeft,
-        SimOrientation::LandscapeLeft => SimOrientation::PortraitUpsideDown,
-        SimOrientation::PortraitUpsideDown => SimOrientation::LandscapeRight,
-        SimOrientation::LandscapeRight => SimOrientation::Portrait,
+/// A quarter turn clockwise, or with `left` the other way.
+fn quarter_turn(from: SimOrientation, left: bool) -> SimOrientation {
+    use SimOrientation::{LandscapeLeft, LandscapeRight, Portrait, PortraitUpsideDown};
+    match (from, left) {
+        (Portrait, false) | (PortraitUpsideDown, true) => LandscapeLeft,
+        (LandscapeLeft, false) | (LandscapeRight, true) => PortraitUpsideDown,
+        (PortraitUpsideDown, false) | (Portrait, true) => LandscapeRight,
+        (LandscapeRight, false) | (LandscapeLeft, true) => Portrait,
     }
 }
 
@@ -859,17 +860,17 @@ impl Sim {
         *lock(&self.typed_by) = None;
     }
 
-    /// What a turn without an orientation asks for: a quarter clockwise from what is shown,
-    /// or from what was asked for last if the screen did not follow.
-    pub fn next_turn(&self) -> SimOrientation {
+    /// What a turn without an orientation asks for: a quarter clockwise, or with
+    /// `left` the other way, from what is shown, or from what was asked for last if the screen did not follow.
+    pub fn next_turn(&self, left: bool) -> SimOrientation {
         let shown = self.orientation();
         let from = match lock(&self.state).untaken {
             Some((asked, instead)) if instead == shown => asked,
             _ => shown,
         };
-        match quarter_turn(from) {
+        match quarter_turn(from, left) {
             SimOrientation::PortraitUpsideDown if self.iphone => {
-                quarter_turn(SimOrientation::PortraitUpsideDown)
+                quarter_turn(SimOrientation::PortraitUpsideDown, left)
             }
             to => to,
         }
