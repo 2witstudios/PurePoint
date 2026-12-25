@@ -429,7 +429,7 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     expect(stream?.sent.at(-1)).toEqual({ action: 'launch', app_id: 'com.x' });
   });
 
-  it('installs a second drop too, and lets the oldest copy go on each sim_apps', async () => {
+  it('installs a second drop too, and keeps every copy until each install is answered', async () => {
     const { s, stream, forgotten } = await live();
     s.installAndLaunch('/d/a.apk', 'a.apk');
     s.installAndLaunch('/d/b.apk', 'b.apk');
@@ -437,14 +437,15 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
       { action: 'install', path: '/d/a.apk' },
       { action: 'install', path: '/d/b.apk' },
     ]);
-    stream?.emit({ type: 'apps', apps: [{ app_id: 'com.a', name: 'A' }] });
-    expect(forgotten).toEqual(['/d/a.apk']);
-    expect(s.state.notice).toEqual({ kind: 'text', text: 'Installed A.' });
+    // Either install may have answered: the other may still read its copy.
     stream?.emit({ type: 'apps', apps: [{ app_id: 'com.b', name: 'B' }] });
+    expect(forgotten).toEqual([]);
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'Installed B.' });
+    stream?.emit({ type: 'apps', apps: [{ app_id: 'com.a', name: 'A' }] });
     expect(forgotten).toEqual(['/d/a.apk', '/d/b.apk']);
     expect(stream?.sent.slice(2)).toEqual([
-      { action: 'launch', app_id: 'com.a' },
       { action: 'launch', app_id: 'com.b' },
+      { action: 'launch', app_id: 'com.a' },
     ]);
   });
 
@@ -457,8 +458,9 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     expect(stream?.sent.at(-1)).toEqual({ action: 'install', path: '/d/b.apk' });
     stream?.emit({ type: 'apps', apps: [{ app_id: 'com.b', name: 'B' }] });
     expect(stream?.sent.at(-1)).toEqual({ action: 'launch', app_id: 'com.b' });
-    expect(forgotten).toEqual(['/d/a.apk']);
-    // stop() lets the copy still waiting go.
+    // The failed install answers nothing more, so which copy is free cannot be told.
+    expect(forgotten).toEqual([]);
+    // stop() lets the copies go.
     s.stop();
     expect(forgotten).toEqual(['/d/a.apk', '/d/b.apk']);
   });
