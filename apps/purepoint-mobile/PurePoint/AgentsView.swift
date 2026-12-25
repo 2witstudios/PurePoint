@@ -813,7 +813,7 @@ struct HomeView: View {
     @ObservedObject var model: AgentControlModel
     @ObservedObject var actions: WorkspaceActions
     let openAgent: (AgentMachine, ControlledAgent) -> Void
-    var openBrowser: (PhoneBrowserRoute) -> Void = { _ in }
+    var openViewer: (PhoneViewerRoute) -> Void = { _ in }
     let openConnections: () -> Void
     /// A connection problem with the device session, shown with the other notices.
     var connectionNotice: AnyView? = nil
@@ -1156,22 +1156,22 @@ struct HomeView: View {
 
     /// `location`: the computer a project's root session names (MESH-FOUNDATION).
     @ViewBuilder private func sidebarRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat, location: PhoneCheckoutLocation? = nil) -> some View {
-        if row.isBrowserOnly {
-            browserRow(machine, project, row, indent: indent)
+        if row.isViewerOnly {
+            viewerRow(machine, project, row, indent: indent)
         } else {
             agentRow(machine, row, indent: indent, location: location)
         }
     }
 
-    /// A saved workspace showing only browser tabs: opens the browser, not an agent (PHBR-12).
-    private func browserRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
+    /// A saved workspace showing only browsers and simulators: opens those, not an agent (PHBR-12).
+    private func viewerRow(_ machine: AgentMachine, _ project: WorkspaceProject, _ row: WorkspaceSidebarRow, indent: CGFloat) -> some View {
         let available = model.connected && machine.online && machine.metadataStatus != "error"
             && model.permission(on: machine.id) != .off
-        let route = PhoneBrowserRoute(machine: machine.id, project: project.id, workspaceId: row.id)
-        return Button { if available { openBrowser(route) } } label: {
+        let route = PhoneViewerRoute(machine: machine.id, project: project.id, workspaceId: row.id)
+        return Button { if available { openViewer(route) } } label: {
             HStack(spacing: 9) {
-                Image(systemName: "globe").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon).frame(width: 14)
-                Text("Browser").font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
+                Image(systemName: row.browserTabs.isEmpty ? "iphone" : "globe").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon).frame(width: 14)
+                Text(row.viewerTitle).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
                 WorkspaceCounts(panes: row.panes, tabs: row.tabs)
                 if !available {
                     Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
@@ -1180,7 +1180,7 @@ struct HomeView: View {
             }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
         }
         .buttonStyle(WorkspaceSidebarButtonStyle(selected: false)).disabled(!available)
-        .accessibilityLabel((["Browser", machine.name] + WorkspaceCounts.descriptions(panes: row.panes, tabs: row.tabs)).joined(separator: ", "))
+        .accessibilityLabel(([row.viewerTitle, machine.name] + WorkspaceCounts.descriptions(panes: row.panes, tabs: row.tabs)).joined(separator: ", "))
     }
 
     /// `location` names the row's computer with its icon: a project's root session.
@@ -1328,6 +1328,14 @@ struct AgentScreen: View {
                         let place = BrowserPlace(
                             machine: scope.machine, project: target.project, workspace: workspace, surface: inactiveSurface.id)
                         PhoneBrowserView(model: model, place: place, tabId: browserTab, url: inactiveSurface.url)
+                            .id(place)
+                    } else if inactiveSurface.kind == "simulator", let scope = model.selected, let target,
+                              let workspace = layoutInScope?.id {
+                        let place = BrowserPlace(
+                            machine: scope.machine, project: target.project, workspace: workspace, surface: inactiveSurface.id)
+                        PhoneSimulatorView(
+                            model: model, machine: scope.machine, project: target.project,
+                            simId: inactiveSurface.simId, name: inactiveSurface.simName)
                             .id(place)
                     } else {
                         VStack(spacing: 6) {
@@ -1523,6 +1531,7 @@ struct AgentScreen: View {
         case "browser":
             guard let url = tab.url, !url.isEmpty else { return "Browser" }
             return full ? url : PhoneBrowserAddress.host(of: url)
+        case "simulator": return tab.simName ?? "Simulator"
         case "empty": return "Empty pane"
         default: return "Workspace tab"
         }

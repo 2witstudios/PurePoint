@@ -68,8 +68,8 @@ final class WorkspaceLayoutFileTests: XCTestCase {
         document["workspaces"] = workspaces(document) + [["id": "ws-ag-c", "tree": leaf(0, [["id": 0, "kind": "agent", "agentId": "ag-c"]])]]
         let summaries = try file(document).summaries
         XCTAssertEqual(summaries, [
-            SavedWorkspace(id: "ws-ag-a", worktreeId: "wt-1", panes: [["ag-a", ""], ["ag-b"], [nil, ""]], browserTabs: []),
-            SavedWorkspace(id: "ws-ag-c", worktreeId: nil, panes: [["ag-c"]], browserTabs: []),
+            SavedWorkspace(id: "ws-ag-a", worktreeId: "wt-1", panes: [["ag-a", ""], ["ag-b"], [nil, ""]], browserTabs: [], simulators: []),
+            SavedWorkspace(id: "ws-ag-c", worktreeId: nil, panes: [["ag-c"]], browserTabs: [], simulators: []),
         ], "Point Guard's old workspace isn't listed")
     }
 
@@ -83,12 +83,25 @@ final class WorkspaceLayoutFileTests: XCTestCase {
                      "second": leaf(1, [["id": 1, "kind": "browser", "browserTab": "T-2", "url": "https://example.com/"], ["id": 2, "kind": "browser"]])] as [String: Any],
         ] as [String: Any]]
         let saved = try file(document)
-        XCTAssertEqual(saved.summaries.last, SavedWorkspace(id: "ws-browser", worktreeId: "wt-1", panes: [[""], ["", ""]], browserTabs: ["T-1", "T-2"]))
+        XCTAssertEqual(saved.summaries.last, SavedWorkspace(id: "ws-browser", worktreeId: "wt-1", panes: [[""], ["", ""]], browserTabs: ["T-1", "T-2"], simulators: []))
         let layout = try saved.layout(workspace: "ws-browser")
         XCTAssertEqual(layout.panes[0].tabs[0].url, "http://localhost:3000/")
         XCTAssertEqual(layout.panes[1].tabs.map(\.browserTab), ["T-2", nil])
         refuses("no longer saved") { try saved.layout(workspace: "ws-missing") }
         refuses("no longer saved") { try saved.layout(workspace: "ws-point-guard:/Users/dev/project") }
+    }
+
+    func testGivenSimulatorTabsTheyShouldBeReadAndKeptAsTheDesktopSavedThem() throws {
+        let document = try fixture(5)
+        let saved = try file(document)
+        XCTAssertEqual(saved.summaries, [
+            SavedWorkspace(id: "ws-ag-a", worktreeId: nil, panes: [["ag-a"], ["", ""]], browserTabs: [], simulators: ["S1"]),
+        ])
+        let tabs = try saved.layout(workspace: "ws-ag-a").panes[1].tabs
+        XCTAssertEqual(tabs.map(\.kind), ["simulator", "simulator"])
+        XCTAssertEqual(tabs.map(\.simId), ["S1", nil], "the second is still choosing")
+        XCTAssertEqual(tabs[0].simName, "iPhone 17")
+        XCTAssertEqual(try object(saved) as NSDictionary, document as NSDictionary)
     }
 
     func testGivenASelectionItShouldBeSavedOnceAndCheckedAgainstTheLayout() throws {

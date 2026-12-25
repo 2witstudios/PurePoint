@@ -30,13 +30,13 @@ struct SimView: View {
                 SimPicker(session: session, drives: drives, agentName: agentName)
                     .contentShape(Rectangle())
                     .simultaneousGesture(TapGesture().onEnded { onFocus() })
+                    .overlay(alignment: .top) { notice.padding(.top, 8) }
             } else {
                 header
                 Divider()
-                screen
+                screen.overlay(alignment: .top) { notice.padding(.top, 8) }
             }
         }
-        .overlay(alignment: .top) { notice.padding(.top, session.phase == .choosing ? 8 : 52) }
     }
 
     // MARK: - Header
@@ -45,6 +45,7 @@ struct SimView: View {
         ViewThatFits(in: .horizontal) {
             bar(wide: true)
             bar(wide: false)
+            stacked
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 8)
@@ -63,6 +64,27 @@ struct SimView: View {
                 #endif
             }
             if session.phase == .live, session.sim != nil { driverControl(wide: wide) }
+        }
+    }
+
+    /// Two rows, for a narrow pane or an iPhone.
+    private var stacked: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                title
+                Spacer(minLength: 4)
+                if session.phase == .live, session.sim != nil { driverControl(wide: true) }
+            }
+            if isOn, drives {
+                HStack(spacing: 20) {
+                    buttons
+                    more
+                    Spacer(minLength: 4)
+                    #if os(iOS)
+                    typing
+                    #endif
+                }
+            }
         }
     }
 

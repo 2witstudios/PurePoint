@@ -27,7 +27,8 @@ import Observation
     }
 
     weak var owner: (any ViewerStreamOwner)?
-    let client: DaemonClient
+    /// Replaced when the app reaches the machine over a new connection; the next attach uses it.
+    var client: DaemonClient
 
     private var task: Task<Void, Never>?
     private var starts = 0

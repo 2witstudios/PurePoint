@@ -92,6 +92,14 @@ final class SimSession: ViewerStreamOwner {
         start()
     }
 
+    /// The app reached the machine over a new connection, which the old client can't use.
+    func use(_ client: DaemonClient) { stream.client = client }
+
+    func reconnect(over client: DaemonClient) {
+        use(client)
+        tryAgain()
+    }
+
     /// The pane's saved layout names another simulator now.
     func follow(_ simId: String?, name: String?) {
         guard let simId, simId != self.simId else { return }

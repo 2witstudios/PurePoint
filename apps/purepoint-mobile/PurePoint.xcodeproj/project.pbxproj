@@ -61,6 +61,7 @@
 		CC0200000000000000000002 /* AgentTerminalView+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000002 /* AgentTerminalView+iOS.swift */; };
 		CC0200000000000000000003 /* AgentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000003 /* AgentsView.swift */; };
 		B7055E1000000000000000C2 /* PhoneBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E1000000000000000C1 /* PhoneBrowserView.swift */; };
+		51A10000000000000000C110 /* PhoneViewerScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000C10F /* PhoneViewerScreen.swift */; };
 		CC0200000000000000000004 /* AgentControlTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000004 /* AgentControlTests.swift */; };
 		CC0300000000000000000001 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = CC0300000000000000000002 /* SwiftTerm */; };
 		CC0200000000000000000006 /* PhoneConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000006 /* PhoneConversation.swift */; };
@@ -242,6 +243,7 @@
 		CC0100000000000000000002 /* AgentTerminalView+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentTerminalView+iOS.swift"; path = "../shared/AgentControl/AgentTerminalView+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		CC0100000000000000000003 /* AgentsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsView.swift; sourceTree = "<group>"; };
 		B7055E1000000000000000C1 /* PhoneBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneBrowserView.swift; sourceTree = "<group>"; };
+		51A10000000000000000C10F /* PhoneViewerScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneViewerScreen.swift; sourceTree = "<group>"; };
 		CC0100000000000000000004 /* AgentControlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentControlTests.swift; sourceTree = "<group>"; };
 		CC0100000000000000000006 /* PhoneConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PhoneConversation.swift"; path = "../shared/AgentControl/PhoneConversation.swift"; sourceTree = SOURCE_ROOT; };
 		CC0100000000000000000007 /* AgentConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConversationView.swift; sourceTree = "<group>"; };
@@ -482,6 +484,7 @@
 				CC0A00000000000000000001 /* PointGuardCleanup.swift */,
 				CC0100000000000000000003 /* AgentsView.swift */,
 				B7055E1000000000000000C1 /* PhoneBrowserView.swift */,
+				51A10000000000000000C10F /* PhoneViewerScreen.swift */,
 				C4D5E61000000000000000D1 /* PhonePush.swift */,
 				CC0100000000000000000002 /* AgentTerminalView+iOS.swift */,
 				CC0100000000000000000001 /* AgentControlModel.swift */,
@@ -788,6 +791,7 @@
 				CC0A00000000000000000101 /* PointGuardCleanup.swift in Sources */,
 				CC0200000000000000000003 /* AgentsView.swift in Sources */,
 				B7055E1000000000000000C2 /* PhoneBrowserView.swift in Sources */,
+				51A10000000000000000C110 /* PhoneViewerScreen.swift in Sources */,
 				C4D5E61000000000000000A2 /* PushPayload.swift in Sources */,
 				C4D5E61000000000000000B2 /* PushKeys.swift in Sources */,
 				C4D5E61000000000000000C2 /* PushDevice.swift in Sources */,

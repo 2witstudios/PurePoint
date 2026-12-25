@@ -66,7 +66,8 @@ nonisolated struct WorkspaceLayoutFile {
                     if tab["kind"] as? String == "agent", let agent = tab["agentId"] as? String { return agent }
                     return tab["kind"] as? String == "empty" ? nil : ""
                 } },
-                browserTabs: panes.joined().compactMap(Self.browserTab))
+                browserTabs: panes.joined().compactMap(Self.browserTab),
+                simulators: panes.joined().compactMap(Self.simulator))
         }
     }
 
@@ -75,7 +76,7 @@ nonisolated struct WorkspaceLayoutFile {
         Self.projected(find(agent: agent, worktree: worktree).workspace)
     }
 
-    /// A saved workspace by its ID, for one that holds no agent (only browser tabs, say).
+    /// A saved workspace by its ID, for one that holds no agent (only browser or simulator tabs, say).
     func layout(workspace id: String) throws -> AgentWorkspaceLayout {
         guard !id.hasPrefix(Self.hiddenPrefix), let workspace = all.first(where: { $0["id"] as? String == id }) else {
             throw AgentControlFailure(message: "That workspace is no longer saved. Refresh and choose it again.")
@@ -212,6 +213,12 @@ nonisolated struct WorkspaceLayoutFile {
         return id
     }
 
+    /// The simulator a simulator tab shows, once one is chosen.
+    private static func simulator(_ tab: NSMutableDictionary) -> String? {
+        guard tab["kind"] as? String == "simulator", let id = tab["simId"] as? String, !id.isEmpty else { return nil }
+        return id
+    }
+
     private static func projected(_ workspace: NSMutableDictionary) -> AgentWorkspaceLayout {
         let panes = panes(of: workspace)
         return AgentWorkspaceLayout(
@@ -221,11 +228,12 @@ nonisolated struct WorkspaceLayoutFile {
                 AgentWorkspaceLayout.Pane(
                     leafId: integer(pane["leafId"]) ?? 0, activeTabId: integer(pane["activeTabId"]),
                     tabs: tabs(pane).map { tab in
-                        let browser = browserTab(tab)
+                        let browser = browserTab(tab), simulator = simulator(tab)
                         return AgentWorkspaceLayout.Tab(
                             id: integer(tab["id"]) ?? 0, kind: tab["kind"] as? String ?? "empty",
                             agentId: tab["agentId"] as? String, path: tab["path"] as? String,
-                            browserTab: browser, url: browser == nil ? nil : tab["url"] as? String)
+                            browserTab: browser, url: browser == nil ? nil : tab["url"] as? String,
+                            simId: simulator, simName: simulator == nil ? nil : tab["simName"] as? String)
                     })
             })
     }

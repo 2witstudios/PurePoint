@@ -69,6 +69,7 @@ import Foundation
               {"id":"ws-c","worktreeId":"w","panes":[["c",""],["e","dead"],[null]]},
               {"id":"ws-web","worktreeId":"w","panes":[["",""]],"browserTabs":["bt-1","bt-2"]},
               {"id":"ws-orphan","worktreeId":"w-gone","panes":[[""]],"browserTabs":["bt-3"]},
+              {"id":"ws-sim","worktreeId":null,"panes":[["",""]],"simulators":["S1"]},
               {"id":"ws-files","worktreeId":null,"panes":[[""]]},
               {"id":"ws-b","worktreeId":null,"panes":[["b"]]}]}]}]}
           """#
@@ -76,12 +77,15 @@ import Foundation
         let sidebar = WorkspaceSidebarRow.rows(
             saved: layoutMachine.registeredProjects?[0].workspaces, agents: layoutMachine.agents, worktrees: ["w"])
         precondition(sidebar["w-gone"] == nil, "A browser saved in a removed worktree has no row")
-        precondition(sidebar[nil]?.map(\.id) == ["ws-d", "ws-b", "agent:a"], "Saved workspace order first, unplaced agents after")
+        precondition(sidebar[nil]?.map(\.id) == ["ws-d", "ws-sim", "ws-b", "agent:a"], "Saved workspace order first, unplaced agents after")
         let split = sidebar["w"]?.first
         precondition(split?.agents.map(\.id) == ["c", "e"] && split?.panes == 3 && split?.tabs == 4, "One row per workspace; departed agents' tabs are not counted")
         let web = sidebar["w"]?.last
-        precondition(sidebar["w"]?.map(\.id) == ["ws-c", "ws-web"] && web?.isBrowserOnly == true
+        precondition(sidebar["w"]?.map(\.id) == ["ws-c", "ws-web"] && web?.isViewerOnly == true && web?.viewerTitle == "Browser"
             && web?.browserTabs == ["bt-1", "bt-2"] && web?.tabs == 2, "A browser-only workspace is its own row (PHBR-12)")
+        let simulator = sidebar[nil]?.first { $0.id == "ws-sim" }
+        precondition(simulator?.isViewerOnly == true && simulator?.viewerTitle == "Simulator" && simulator?.simulators == ["S1"],
+            "A simulator-only workspace is its own row")
         precondition(sidebar[nil]?.contains { $0.id == "ws-files" } == false, "A workspace with no agent or browser stays hidden")
         precondition(PhoneBrowserAddress.normalized("localhost:3000") == "http://localhost:3000")
         precondition(PhoneBrowserAddress.normalized("127.0.0.1:8080/x") == "http://127.0.0.1:8080/x")
