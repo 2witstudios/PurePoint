@@ -366,8 +366,16 @@ async fn update(
         version,
     };
     let mut reply = send(socket, request, json).await?;
+    // By its ID from here on: a machine can be renamed while it updates.
+    let target = match &reply {
+        Response::UpdateStatus {
+            member: Some(id), ..
+        } => id.clone(),
+        _ => member.clone(),
+    };
     let mut shown = None;
     let mut heard = tokio::time::Instant::now();
+    let mut started: Option<String> = None;
     loop {
         let Response::UpdateStatus { update, .. } = &reply else {
             return unexpected(reply);
@@ -381,6 +389,12 @@ async fn update(
             );
             return Ok(());
         };
+        // A machine keeps only its last update.
+        if *started.get_or_insert_with(|| state.id.clone()) != state.id {
+            return Err(CliError::Other(format!(
+                "Another update of {member} was started meanwhile, so how this one ended isn't known."
+            )));
+        }
         if !json && shown != Some(state.phase) {
             println!("{}", update_line(state));
             shown = Some(state.phase);
@@ -398,7 +412,7 @@ async fn update(
         reply = loop {
             tokio::time::sleep(UPDATE_POLL).await;
             let status = Request::MeshUpdateStatus {
-                member: member.clone(),
+                member: target.clone(),
             };
             let why = match client::send_request(socket, &status).await {
                 Ok(
@@ -1568,16 +1582,28 @@ mod tests {
     /// `pu mesh update` against a daemon that gives `replies` in turn.
     #[cfg(unix)]
     async fn update_with(replies: Vec<serde_json::Value>) -> Result<(), CliError> {
+        update_asking(replies).await.0
+    }
+
+    /// The same, and the requests it sent.
+    #[cfg(unix)]
+    async fn update_asking(
+        replies: Vec<serde_json::Value>,
+    ) -> (Result<(), CliError>, Vec<serde_json::Value>) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let dir = tempfile::TempDir::new_in("/tmp").unwrap();
         let sock = dir.path().join("pu.sock");
         let listener = tokio::net::UnixListener::bind(&sock).unwrap();
-        let served = async move {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let served = async {
             for reply in replies {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let (reader, mut writer) = stream.split();
                 let mut line = String::new();
                 BufReader::new(reader).read_line(&mut line).await.unwrap();
+                asked
+                    .borrow_mut()
+                    .push(serde_json::from_str(&line).unwrap());
                 writer
                     .write_all(format!("{reply}\n").as_bytes())
                     .await
@@ -1585,10 +1611,11 @@ mod tests {
             }
             std::future::pending::<()>().await
         };
-        tokio::select! {
+        let ended = tokio::select! {
             ended = super::update(&sock, "desk".into(), None, false) => ended,
             () = served => unreachable!(),
-        }
+        };
+        (ended, asked.into_inner())
     }
 
     #[cfg(unix)]
@@ -1597,6 +1624,31 @@ mod tests {
             "id": "up-1", "phase": phase, "from_version": "0.19.0", "to_version": "0.20.0",
             "message": message, "started_at": 1, "updated_at": 2,
         }})
+    }
+
+    /// The machine may be renamed while it updates.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_update_should_ask_after_it_by_the_machines_id() {
+        let (ended, asked) =
+            update_asking(vec![status("downloading", None), status("done", None)]).await;
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(asked[0]["member"], "desk");
+        assert_eq!(asked[1]["type"], "mesh_update_status");
+        assert_eq!(asked[1]["member"], "m-desk");
+    }
+
+    /// Another update's end is not this one's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_another_update_meanwhile_should_say_this_ones_end_is_not_known() {
+        let mut other = status("done", None);
+        other["update"]["id"] = "up-2".into();
+        let ended = update_with(vec![status("downloading", None), other]).await;
+        let Err(CliError::Other(why)) = &ended else {
+            panic!("{ended:?}");
+        };
+        assert!(why.contains("isn't known"), "{why}");
     }
 
     /// C9: it waits through the restart, and its exit says how it went.

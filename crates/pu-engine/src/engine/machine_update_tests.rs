@@ -58,7 +58,7 @@ fn engine(dir: &Path, app: &Arc<FakeApp>, script: &str, limits: Limits) -> Arc<E
         }),
         limits,
     };
-    engine.init_updates(dir);
+    engine.keep_updates_in(dir);
     let engine = Arc::new(engine);
     engine.set_mesh_self_for_test();
     engine.watch_kept_update();
@@ -237,6 +237,10 @@ async fn given_a_connected_app_should_ask_it_and_follow_its_reports() {
         refused(say(UpdatePhase::Done, Some("9.9.9"))).0,
         "INVALID_ARGUMENT"
     );
+    for to in [None, Some(VERSION)] {
+        let early = refused(say(UpdatePhase::Done, to)).0;
+        assert_eq!(early, "INVALID_ARGUMENT", "{to:?} while 9.9.9 is installed");
+    }
     started(say(UpdatePhase::Restarting, None));
 
     // Past the time an app has to answer, which it did.
@@ -388,6 +392,110 @@ async fn given_an_app_whose_installer_cannot_start_should_keep_its_reason_after_
     drop(back);
     let later = engine(dir.path(), &app, "exit 9", limits());
     assert_eq!(later.updates.state().unwrap().message.as_deref(), kept);
+}
+
+/// The installer is gone by the time its update is called failed, so none
+/// installs after it or beside the next one.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_an_installer_out_of_time_should_be_gone_before_the_update_is_failed() {
+    use nix::{sys::signal::kill, unistd::Pid};
+    let dir = tempfile::tempdir().unwrap();
+    let pids = dir.path().join("pids");
+    // It and a program it started, both deaf to a polite request to stop.
+    let script = format!(
+        "trap '' TERM; echo $$ >> '{0}'; sh -c 'trap \"\" TERM; echo $$ >> \"{0}\"; while :; do sleep 1; done'",
+        pids.display()
+    );
+    let slow_poll = Limits {
+        quiet: Duration::from_millis(700),
+        poll: Duration::from_millis(400),
+        ..limits()
+    };
+    let engine = engine(dir.path(), &Arc::default(), &script, slow_poll);
+    let first = started(update(&engine, None).await).id;
+    // Until it is over, a second request answers the first.
+    let mut seen = Vec::new();
+    while engine.updates.running().is_some() {
+        seen.push(started(update(&engine, None).await).id);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let installers: Vec<i32> = std::fs::read_to_string(&pids)
+        .unwrap()
+        .lines()
+        .map(|pid| pid.parse().unwrap())
+        .collect();
+    assert_eq!(installers.len(), 2, "{installers:?}");
+    for pid in installers {
+        assert!(kill(Pid::from_raw(pid), None).is_err(), "{pid} still runs");
+    }
+    assert!(seen.iter().all(|id| *id == first), "{seen:?}");
+    let state = engine.updates.state().unwrap();
+    assert_eq!((state.id, state.phase), (first, UpdatePhase::Failed));
+}
+
+/// With no record on disk nobody could learn how it went: nothing starts,
+/// and nothing restarts.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_record_that_cannot_be_saved_should_not_start_install_or_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    let gone = root.path().join("gone");
+    let ran = root.path().join("ran");
+    let script = format!("touch '{}'", ran.display());
+    let first = engine(&gone, &app, &script, limits());
+    let (_, why) = refused(update(&first, None).await);
+    assert!(why.starts_with("The update wasn't started: "), "{why}");
+    assert_eq!(first.updates.state(), None);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!ran.exists(), "the installer ran");
+
+    // It could be saved at the start, but not before the restart.
+    let dir = root.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let script = format!("rm -r '{}'", dir.display());
+    let second = engine(&dir, &app, &script, limits());
+    started(update(&second, None).await);
+    let state = record(&second, |state| state.phase.is_over()).await;
+    assert!(state.message.unwrap().contains("installed but not started"));
+    assert!(!second.restart_requested());
+
+    // The app hears it before it stops this daemon.
+    std::fs::create_dir(&dir).unwrap();
+    let third = engine(&dir, &app, "exit 9", limits());
+    let _connection = register(&third, true).await;
+    let id = started(update(&third, None).await).id;
+    std::fs::remove_dir_all(&dir).unwrap();
+    started(third.report_app_update(report(&id, UpdatePhase::Downloading, Some("9.9.9"))));
+    let (_, why) = refused(third.report_app_update(report(&id, UpdatePhase::Installing, None)));
+    assert!(why.starts_with("The update was stopped: "), "{why}");
+    let state = third.updates.state().unwrap();
+    assert_eq!(
+        (state.phase, state.message),
+        (UpdatePhase::Failed, Some(why))
+    );
+}
+
+/// Two daemons in one folder, each on its own socket.
+#[tokio::test]
+async fn given_a_daemon_on_another_socket_should_leave_this_ones_update_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mine, other) = (dir.path().join("daemon.sock"), dir.path().join("dev.sock"));
+    let state_dir = crate::engine_state::state_dir_for_socket(&mine);
+    Engine::new().init_updates(&mine);
+    let engine = engine(&state_dir, &Arc::default(), "sleep 5", limits());
+    let id = started(update(&engine, None).await).id;
+
+    let beside = Engine::new();
+    beside.init_updates(&other);
+
+    assert_eq!(beside.updates.state(), None);
+    let kept: Saved = read_json(&state_dir.join("update.json")).unwrap();
+    assert_eq!(
+        (kept.state.id, kept.state.phase),
+        (id, UpdatePhase::Downloading)
+    );
 }
 
 /// Who asked is still checked by the old daemon that came back.

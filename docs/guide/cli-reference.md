@@ -207,7 +207,8 @@ In `--json`, each of `machines` has its full `stats` (MESH-LOAD): `cpu_count`,
 `load_1m`, `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`,
 `disk_total_bytes` (the volume holding worktrees), `agents_running`,
 `agents_resumable` and `agents_ending` (how many of those can be resumed after
-the machine restarts, and how many end for good; absent from v0.19 and earlier),
+the machine restarts, and how many end for good; absent from v0.19 and earlier, and while a
+registered project there can't be read),
 `heavy_builds_running`, `on_battery` (absent without a battery),
 `agent_clis` (`[{name, installed}]`), `os` (`macos`, `linux` or `windows`) and
 `sampled_at`. A machine that didn't report has no `stats`. In a project, each

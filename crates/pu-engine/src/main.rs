@@ -190,8 +190,6 @@ async fn daemon_run() {
         }
         // This computer's mesh membership and the revocations in force.
         engine.init_mesh(state_dir);
-        // How the update that restarted this daemon went (C51).
-        engine.init_updates(state_dir);
         // The person's agent skills belong to the daemon that owns this home.
         if global_dir.as_deref() == Some(state_dir) {
             match pu_core::skills::SkillHome::from_env() {
@@ -228,6 +226,8 @@ async fn daemon_run() {
             }
         }
     }
+    // How the update that restarted this daemon went (C51).
+    engine.init_updates(&socket);
     // Revocations in force finish their side effects before any request.
     engine.replay_mesh_revocations().await;
     let server = match IpcServer::bind(&socket, engine) {

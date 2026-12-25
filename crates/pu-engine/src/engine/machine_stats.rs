@@ -47,9 +47,11 @@ impl Engine {
             mem_used_bytes: host.mem_used_bytes,
             disk_free_bytes: host.disk_free_bytes,
             disk_total_bytes: host.disk_total_bytes,
-            agents_running: count(running.resumable + running.ending),
-            agents_resumable: Some(count(running.resumable)),
-            agents_ending: Some(count(running.ending)),
+            agents_running: count(running.count),
+            agents_resumable: running.resumable.map(count),
+            agents_ending: running
+                .resumable
+                .map(|resumable| count(running.count.saturating_sub(resumable))),
             heavy_builds_running: host.heavy_builds_running,
             on_battery: host.on_battery,
             agent_clis,
@@ -66,15 +68,18 @@ impl Engine {
             match self.machine_home_scope() {
                 Some(scope) => self.count_running(Some(scope)).await,
                 None => RunningAgents {
-                    resumable: 0,
-                    ending: 0,
+                    count: 0,
+                    resumable: Some(0),
                 },
             }
         };
         let (projects, home) = tokio::join!(self.count_running(None), home);
         RunningAgents {
-            resumable: projects.resumable + home.resumable,
-            ending: projects.ending + home.ending,
+            count: projects.count + home.count,
+            resumable: projects
+                .resumable
+                .zip(home.resumable)
+                .map(|(projects, home)| projects + home),
         }
     }
 
@@ -163,6 +168,21 @@ mod tests {
                 "{agent_type}"
             );
         }
+        engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    /// An agent of a project that can't be read may be resumable: saying it
+    /// ends for good would be a guess.
+    #[tokio::test]
+    async fn given_a_project_that_cannot_be_read_should_not_say_what_a_restart_ends() {
+        let (engine, _terminal, tmp) = crate::test_helpers::init_and_spawn().await;
+        let root = tmp.path().join("project").canonical().unwrap();
+        std::fs::write(pu_core::paths::manifest_path(&root), "not a manifest").unwrap();
+
+        let stats = engine.sample_machine_stats().await.unwrap();
+
+        assert_eq!(stats.agents_running, 1);
+        assert_eq!((stats.agents_resumable, stats.agents_ending), (None, None));
         engine.kill_all_sessions(Duration::from_millis(10)).await;
     }
 
