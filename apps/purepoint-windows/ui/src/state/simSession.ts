@@ -68,9 +68,6 @@ export type SimNotice =
 /** How long a saved file's notice stays (it has a button). */
 export const SIM_SAVED_NOTICE_MS = 8000;
 
-/** The errors that refuse an install itself: an app it cannot read, a path it cannot use. */
-const INSTALL_REFUSALS: readonly string[] = ['SIM_BAD_APP', 'SIM_BAD_PATH'];
-
 /** Select Element, step by step (Swift `SimSelection`). The simulator is only read. */
 export type SimSelection =
   | { readonly kind: 'off' }
@@ -378,8 +375,8 @@ export class SimSession {
   }
 
   /**
-   * One install has answered, with apps or refused: one fewer to wait for, and with none left
-   * every copy goes. Returns what was being installed.
+   * One install has answered with apps: one fewer to wait for, and with none left every copy
+   * goes. Returns what was being installed.
    */
   private answered(): { name: string } | null {
     const installing = this.installing;
@@ -615,9 +612,8 @@ export class SimSession {
         return;
       case 'notice':
         this.tookControl = false;
-        // Only an install is refused for its app or its path on this stream (launch goes with
-        // an id the daemon named): one fewer to wait for. Any other error may be another op's.
-        if (this.installing !== null && INSTALL_REFUSALS.includes(event.code)) this.answered();
+        // Errors carry no op and launch and others raise the same ones, so none ends an install
+        // (C6 v3): after a refused one the copies wait for the stream's end, stop() or a start.
         if (event.code === 'not_granted') this.store.setState({ refused: true });
         if (event.code !== 'not_granted' || this.acted) this.say(event.message);
         return;

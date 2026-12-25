@@ -699,7 +699,7 @@ export function pickChatText(
   let text = `On ${simulator}: ${element.kind}`;
   if (label !== null) text += ` "${label}"`;
   const details = [
-    ...(identifier === null ? [] : [`id ${identifier}`]),
+    ...(identifier === null ? [] : [`id "${identifier}"`]),
     ...(value === null ? [] : [`value "${value}"`]),
   ];
   if (details.length > 0) text += ` (${details.join(', ')})`;
@@ -831,16 +831,15 @@ export function draftAdding(draft: string, text: string): string {
 }
 
 /**
- * A picked element's card: its first text, else its kind; then its kind, and if disabled; then
- * its identifier (C5 v5's `id "…"`), unless that is the title already.
+ * A picked element's card (Swift `SimSelectionView`): its first text, else its kind; then its
+ * kind, and if disabled, and its identifier where the title does not say it (C5 v5).
  */
 export function pickedCard(element: SimElement): {
   readonly title: string;
-  readonly kind: string;
-  readonly identifier: string | null;
+  readonly details: string;
 } {
-  // A kind is named in words, as the Mac's SimSelectionView does: text-field is "Text field"
-  // on the card's kind line, and "Text Field" (Swift's `capitalized`) as a title.
+  // A kind is named in words: text-field is "Text field" on the details line, and "Text Field"
+  // (Swift's `capitalized`) as a title.
   const words = element.kind.replaceAll('-', ' ');
   const kind = words.charAt(0).toUpperCase() + words.slice(1);
   const identifier = pickedText(element.identifier);
@@ -851,10 +850,10 @@ export function pickedCard(element: SimElement): {
     words
       .toLowerCase()
       .replace(/(^|\s)(\S)/g, (_, space: string, letter: string) => space + letter.toUpperCase());
+  const state = element.enabled ? kind : `${kind}, disabled`;
   return {
     title,
-    kind: element.enabled ? kind : `${kind}, disabled`,
-    identifier: said === null ? null : identifier,
+    details: said === null || identifier === null ? state : `${state} \u00B7 ${identifier}`,
   };
 }
 
