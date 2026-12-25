@@ -143,8 +143,26 @@ def embedded_key(path, pattern):
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    # How many of the next downloads of an archive to send nothing after their headers.
+    stalls = 0
+    archives_asked = 0
+
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        if self.path.endswith(".zip"):
+            QuietHandler.archives_asked += 1
+            if QuietHandler.stalls > 0:
+                QuietHandler.stalls -= 1
+                self.send_response(200)
+                self.send_header("Content-Length", "1000")
+                self.end_headers()
+                self.wfile.flush()
+                time.sleep(3)
+                self.close_connection = True
+                return
+        super().do_GET()
 
 
 def zone_identifier(path):
@@ -183,6 +201,7 @@ class InstallPs1Tests(unittest.TestCase):
         self.key = MinisignKey()
         self.use_key(self.key.public)
         self.build_archive(b"MZ fake pu\n")
+        QuietHandler.stalls = QuietHandler.archives_asked = 0
 
     def use_key(self, public):
         self.script = self.work / "install.ps1"
@@ -414,6 +433,31 @@ class InstallPs1Tests(unittest.TestCase):
 
     def test_embeds_the_same_release_key_as_install_sh(self):
         self.assertEqual(embedded_key(INSTALL, "$ReleasePublicKey"), embedded_key(INSTALL_SH, "RELEASE_PUBLIC_KEY="))
+
+    # --- downloads ---
+
+    def stall(self, downloads):
+        """The next `downloads` of the archive send nothing, and half a second is too long."""
+        QuietHandler.stalls = downloads
+        self.script.write_text(self.script.read_text().replace("$StallMs = 30000", "$StallMs = 500"))
+
+    def test_a_stalled_download_is_tried_three_times_then_fails_with_the_reason(self):
+        self.key.sign(self.archive)
+        self.stall(3)
+        self.assertRefused(self.install(), "could not download PurePoint 9.9.9: GitHub sent nothing for 30 seconds")
+        self.assertEqual(QuietHandler.archives_asked, 3)
+
+    @unittest.skipUnless(WINDOWS_POWERSHELL.exists(), "needs Windows PowerShell 5.1")
+    def test_windows_powershell_5_1_retries_a_stalled_download(self):
+        self.key.sign(self.archive)
+        self.stall(1)
+        self.assertInstalled(self.install(shell=str(WINDOWS_POWERSHELL)))
+        self.assertEqual(QuietHandler.archives_asked, 2)
+
+    def test_a_missing_release_is_not_tried_again(self):
+        self.archive.unlink()
+        self.assertRefused(self.install(), "GitHub answered 404")
+        self.assertEqual(QuietHandler.archives_asked, 1)
 
 
 if __name__ == "__main__":

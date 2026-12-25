@@ -346,7 +346,11 @@ async fn admin_op(socket: &Path, request: Request, json: bool) -> Result<(), Cli
 }
 
 /// How often `pu mesh update` asks how it goes.
-const UPDATE_POLL: Duration = Duration::from_secs(2);
+const UPDATE_POLL: Duration = if cfg!(test) {
+    Duration::from_millis(10)
+} else {
+    Duration::from_secs(2)
+};
 /// How long the machine may be out of reach while it updates.
 const UPDATE_AWAY: Duration = Duration::from_secs(180);
 
@@ -1545,6 +1549,8 @@ mod tests {
         assert!(super::catch_up_warning(None).unwrap().contains("no hub"));
     }
 
+    #[cfg(unix)]
+    use super::CliError;
     use super::{ServiceReport, admin_line, preset_split};
 
     #[test]
@@ -1557,6 +1563,73 @@ mod tests {
             admin_line("wake", "d-a", Some("d-hub")),
             "Sent a wake packet to d-a (via d-hub)"
         );
+    }
+
+    /// `pu mesh update` against a daemon that gives `replies` in turn.
+    #[cfg(unix)]
+    async fn update_with(replies: Vec<serde_json::Value>) -> Result<(), CliError> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let dir = tempfile::TempDir::new_in("/tmp").unwrap();
+        let sock = dir.path().join("pu.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let served = async move {
+            for reply in replies {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (reader, mut writer) = stream.split();
+                let mut line = String::new();
+                BufReader::new(reader).read_line(&mut line).await.unwrap();
+                writer
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            std::future::pending::<()>().await
+        };
+        tokio::select! {
+            ended = super::update(&sock, "desk".into(), None, false) => ended,
+            () = served => unreachable!(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn status(phase: &str, message: Option<&str>) -> serde_json::Value {
+        serde_json::json!({"type": "update_status", "member": "m-desk", "update": {
+            "id": "up-1", "phase": phase, "from_version": "0.19.0", "to_version": "0.20.0",
+            "message": message, "started_at": 1, "updated_at": 2,
+        }})
+    }
+
+    /// C9: it waits through the restart, and its exit says how it went.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_update_should_wait_for_its_end_and_exit_by_it() {
+        let away =
+            serde_json::json!({"type": "error", "code": "PEER_UNREACHABLE", "message": "no route"});
+        let done = update_with(vec![
+            status("downloading", None),
+            status("restarting", None),
+            away.clone(),
+            away,
+            status("done", None),
+        ])
+        .await;
+        assert!(done.is_ok(), "{done:?}");
+
+        let failed = update_with(vec![
+            status("downloading", None),
+            status("failed", Some("No.")),
+        ])
+        .await;
+        assert!(matches!(failed, Err(CliError::Reported)), "{failed:?}");
+
+        // C7: v0.19 can't say how it goes.
+        let older =
+            serde_json::json!({"type": "update_status", "member": "m-desk", "update": null});
+        assert!(update_with(vec![older]).await.is_ok());
+
+        let refused =
+            serde_json::json!({"type": "error", "code": "UPDATE_UNSUPPORTED", "message": "no"});
+        assert!(update_with(vec![refused]).await.is_err());
     }
 
     #[test]

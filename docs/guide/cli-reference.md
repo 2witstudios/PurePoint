@@ -361,7 +361,7 @@ pu mesh rename <member> <name> [--json]   # on an admin: the name every machine 
 pu mesh recover [--keep <members>] [--drop <members>] [--json]
                                          # make this machine an admin; reads the recovery key, not echoed
 pu mesh restart <member> [--json]        # restart its daemon (an admin)
-pu mesh update <member> [--version <v>] [--json]
+pu mesh update <member> [--version <v>] [--json]   # update it and wait; exits 1 if it fails
 pu mesh wake <member> [--via <member>] [--json]
 ```
 

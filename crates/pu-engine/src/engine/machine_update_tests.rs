@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicBool;
 
 use super::*;
-use crate::test_helpers::{MeshComputer, TestMesh};
+use crate::test_helpers::TestMesh;
 
 const APP: &str = "/Applications/PurePoint.app";
 
@@ -257,7 +257,7 @@ async fn given_a_closed_app_should_open_it_and_fail_when_it_never_answers() {
 
     let id = started(update(&engine, None).await).id;
     let state = record(&engine, |state| state.phase.is_over()).await;
-    assert_eq!(*app.opened.lock().unwrap(), [id.clone()]);
+    assert_eq!(app.opened.lock().unwrap().as_slice(), [id.as_str()]);
     let message = state.message.as_deref();
     assert_eq!(
         message,
@@ -314,6 +314,7 @@ async fn given_who_installed_the_daemon_should_decide_who_updates_it() {
 }
 
 /// Whoever asked is removed from the mesh meanwhile: nothing more happens.
+#[cfg(unix)]
 #[tokio::test]
 async fn given_a_revoked_caller_should_stop_the_app_and_never_restart() {
     let mesh = TestMesh::new();
@@ -418,6 +419,7 @@ fn given_a_restart_should_settle_the_record_by_the_version_that_runs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_another_machine_should_answer_its_record_over_the_mesh() {
     use crate::mesh::edge::{Limits as EdgeLimits, ListenConfig, Listener};
+    use crate::test_helpers::MeshComputer;
     let admin = MeshComputer::create();
     let mut other = MeshComputer::join(&admin, "desk");
     admin.engine.invalidate_mesh_edge();
@@ -467,4 +469,55 @@ async fn given_another_machine_should_answer_its_record_over_the_mesh() {
     let state = started(ask(status()).await);
     assert_eq!((state.id, state.phase), (first.id, UpdatePhase::Failed));
     assert_eq!(state.message.as_deref(), Some("No room left on the disk."));
+}
+
+/// The app's connection as the app sees it, over the daemon's own socket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_app_on_the_socket_should_answer_ok_then_each_update() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    let mut engine = Engine::new();
+    engine.updates.tools = Tools {
+        app: app.clone(),
+        installer: Box::new(|_| Err("no installer".into())),
+        limits: limits(),
+    };
+    let socket = dir.path().join("pu.sock");
+    let server = crate::ipc_server::IpcServer::bind(&socket, engine).unwrap();
+    let engine = server.engine().clone();
+    engine.set_mesh_self_for_test();
+    let serving = tokio::spawn(async move { server.run().await });
+    let endpoint = pu_transport::Endpoint::for_socket(&socket).unwrap();
+    let stream = pu_transport::connect(&endpoint).await.unwrap();
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut lines = BufReader::new(reader).lines();
+    let mut register = serde_json::to_vec(&Request::RegisterApp {
+        path: APP.into(),
+        version: VERSION.into(),
+        can_update: true,
+    })
+    .unwrap();
+    register.push(b'\n');
+    writer.write_all(&register).await.unwrap();
+    assert_eq!(
+        lines.next_line().await.unwrap().unwrap(),
+        r#"{"type":"ok"}"#
+    );
+
+    let id = started(update(&engine, None).await).id;
+    let asked: Response = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert!(matches!(&asked, Response::AppUpdateRequested { id: asked } if *asked == id));
+
+    // The app quits: from now on it is opened instead.
+    drop((lines, writer));
+    let gone = async {
+        while lock(&engine.updates.apps).connected.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), gone)
+        .await
+        .unwrap();
+    serving.abort();
 }

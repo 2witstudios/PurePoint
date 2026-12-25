@@ -56,8 +56,8 @@ export type Request =
   | {
       type: 'register_app';
       /**
-       * The app to open: the `.app` bundle on a Mac, the `.exe` on
-       * Windows. Absolute.
+       * The app to open: the `.app` bundle on a Mac, the installed
+       * `purepoint-windows.exe` on Windows. Absolute.
        */
       path: string;
       version: string;
