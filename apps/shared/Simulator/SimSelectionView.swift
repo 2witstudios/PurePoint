@@ -71,11 +71,12 @@ struct SimSelectionView: View {
     }
 
     private func title(_ element: SimElement) -> String {
-        [element.label, element.value, element.identifier].lazy.compactMap(SimPicked.said).first ?? element.kind.capitalized
+        [element.label, element.value, element.identifier].lazy.compactMap(SimPicked.said).first ?? element.kind.replacingOccurrences(of: "-", with: " ").capitalized
     }
 
     private func kind(_ element: SimElement) -> String {
-        let kind = element.kind.prefix(1).uppercased() + element.kind.dropFirst()
+        let words = element.kind.replacingOccurrences(of: "-", with: " ")
+        let kind = words.prefix(1).uppercased() + words.dropFirst()
         return element.enabled ? kind : "\(kind), disabled"
     }
 
