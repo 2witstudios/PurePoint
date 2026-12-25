@@ -18,6 +18,7 @@ import type { ProjectSettings } from './ProjectSettings';
 import type { ProjectSettingsChange } from './ProjectSettingsChange';
 import type { PushDeviceRegistration } from './PushDeviceRegistration';
 import type { Replay } from './Replay';
+import type { SimOp } from './SimOp';
 import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
@@ -319,6 +320,17 @@ export type Request =
   | { type: 'answer_workspace'; project_root: string; request_id: string; answer: WorkspaceAnswer }
   | { type: 'browser'; project_root: string; op: BrowserOp }
   | { type: 'browser_attach'; project_root: string; tab_id?: string | null }
+  | {
+      type: 'sim';
+      project_root: string;
+      /**
+       * The agent asking (`PU_AGENT_ID`), which holds the claim; `None` for the person.
+       * Ignored on an attach stream.
+       */
+      caller?: string | null;
+      op: SimOp;
+    }
+  | { type: 'sim_attach'; project_root: string; sim_id: string }
   | { type: 'rename'; project_root: string; agent_id: string; name: string }
   | { type: 'agent_triggers_get'; project_root: string; agent_id: string }
   | {

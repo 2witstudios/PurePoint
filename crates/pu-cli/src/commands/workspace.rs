@@ -349,6 +349,7 @@ fn render_tab(tab: &TabSnapshot, now_ms: i64) -> String {
         TabContent::Agent => "agent",
         TabContent::Page => "page",
         TabContent::File => "file",
+        TabContent::Simulator => "simulator",
         TabContent::Empty => "empty",
     };
     let mut out = format!("  {marker} t{}  {kind}  {}", tab.id, tab.title);
@@ -356,7 +357,8 @@ fn render_tab(tab: &TabSnapshot, now_ms: i64) -> String {
         .agent_id
         .as_deref()
         .or(tab.url.as_deref())
-        .or(tab.path.as_deref());
+        .or(tab.path.as_deref())
+        .or(tab.sim_id.as_deref());
     if let Some(detail) = detail.filter(|d| *d != tab.title) {
         let _ = write!(out, "  {detail}");
     }
@@ -422,6 +424,7 @@ mod tests {
             agent_id: None,
             url: None,
             path: None,
+            sim_id: None,
             opened_by: None,
             opened_at_ms: None,
         }

@@ -15,6 +15,7 @@ export type TabSnapshot = {
   agent_id?: string | null;
   url?: string | null;
   path?: string | null;
+  sim_id?: string | null;
   /**
    * The agent that opened the tab; `None` when the person did (or it predates openers).
    */

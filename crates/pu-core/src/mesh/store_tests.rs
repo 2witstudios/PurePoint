@@ -1396,7 +1396,7 @@ fn given_an_undelivered_approval_should_withdraw_it() {
     let todays = crate::mesh::policy::presets::ops("view").unwrap();
     let mut v017: Vec<String> = todays
         .iter()
-        .filter(|op| !op.ends_with("machine_stats"))
+        .filter(|op| !op.ends_with("machine_stats") && !op.starts_with("sim"))
         .cloned()
         .collect();
     v017.push("point_guard".into());

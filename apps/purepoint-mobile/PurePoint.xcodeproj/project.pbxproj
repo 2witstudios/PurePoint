@@ -61,6 +61,7 @@
 		CC0200000000000000000002 /* AgentTerminalView+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000002 /* AgentTerminalView+iOS.swift */; };
 		CC0200000000000000000003 /* AgentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000003 /* AgentsView.swift */; };
 		B7055E1000000000000000C2 /* PhoneBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7055E1000000000000000C1 /* PhoneBrowserView.swift */; };
+		51A10000000000000000C110 /* PhoneViewerScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000C10F /* PhoneViewerScreen.swift */; };
 		CC0200000000000000000004 /* AgentControlTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000004 /* AgentControlTests.swift */; };
 		CC0300000000000000000001 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = CC0300000000000000000002 /* SwiftTerm */; };
 		CC0200000000000000000006 /* PhoneConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000006 /* PhoneConversation.swift */; };
@@ -151,10 +152,20 @@
 		CC200000000000777E9F1000 /* MuxDaemon.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000777E9F0000 /* MuxDaemon.swift */; };
 		CC2000000000008765F91000 /* DeviceMuxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2000000000008765F90000 /* DeviceMuxTests.swift */; };
 		CC200000000000CC675E1000 /* WorkspaceLayoutFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */; };
+		51A10000000000000000B110 /* SimSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000B10F /* SimSessionTests.swift */; };
 		CC200000000000886C581000 /* AgentStateMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000886C580000 /* AgentStateMigrationTests.swift */; };
 		CC2000000000009F72A91000 /* DeviceMachinesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2000000000009F72A90000 /* DeviceMachinesTests.swift */; };
 		CC0900000000000000001021 /* PhoneMeshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0900000000000000000021 /* PhoneMeshTests.swift */; };
 		CC2000000000007693191000 /* PhonePushTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2000000000007693190000 /* PhonePushTests.swift */; };
+		51A10000000000000000A110 /* ViewerFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A10F /* ViewerFrame.swift */; };
+		51A10000000000000000A210 /* ViewerStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A20F /* ViewerStream.swift */; };
+		51A10000000000000000A310 /* SimTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A30F /* SimTypes.swift */; };
+		51A10000000000000000A410 /* SimInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A40F /* SimInput.swift */; };
+		51A10000000000000000A510 /* SimSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A50F /* SimSession.swift */; };
+		51A10000000000000000A610 /* SimCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A60F /* SimCanvas.swift */; };
+		51A10000000000000000A710 /* SimCanvas+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A70F /* SimCanvas+iOS.swift */; };
+		51A10000000000000000A810 /* SimPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A80F /* SimPicker.swift */; };
+		51A10000000000000000A910 /* SimView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A90F /* SimView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -232,6 +243,7 @@
 		CC0100000000000000000002 /* AgentTerminalView+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentTerminalView+iOS.swift"; path = "../shared/AgentControl/AgentTerminalView+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		CC0100000000000000000003 /* AgentsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsView.swift; sourceTree = "<group>"; };
 		B7055E1000000000000000C1 /* PhoneBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneBrowserView.swift; sourceTree = "<group>"; };
+		51A10000000000000000C10F /* PhoneViewerScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneViewerScreen.swift; sourceTree = "<group>"; };
 		CC0100000000000000000004 /* AgentControlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentControlTests.swift; sourceTree = "<group>"; };
 		CC0100000000000000000006 /* PhoneConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PhoneConversation.swift"; path = "../shared/AgentControl/PhoneConversation.swift"; sourceTree = SOURCE_ROOT; };
 		CC0100000000000000000007 /* AgentConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConversationView.swift; sourceTree = "<group>"; };
@@ -300,10 +312,20 @@
 		CC200000000000777E9F0000 /* MuxDaemon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MuxDaemon.swift"; path = "../purepoint-macos/purepoint-macosTests/MuxDaemon.swift"; sourceTree = SOURCE_ROOT; };
 		CC2000000000008765F90000 /* DeviceMuxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceMuxTests.swift"; path = "../purepoint-macos/purepoint-macosTests/DeviceMuxTests.swift"; sourceTree = SOURCE_ROOT; };
 		CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceLayoutFileTests.swift"; sourceTree = "<group>"; };
+		51A10000000000000000B10F /* SimSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SimSessionTests.swift"; sourceTree = "<group>"; };
 		CC200000000000886C580000 /* AgentStateMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentStateMigrationTests.swift"; sourceTree = "<group>"; };
 		CC2000000000009F72A90000 /* DeviceMachinesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceMachinesTests.swift"; sourceTree = "<group>"; };
 		CC0900000000000000000021 /* PhoneMeshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PhoneMeshTests.swift"; sourceTree = "<group>"; };
 		CC2000000000007693190000 /* PhonePushTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PhonePushTests.swift"; sourceTree = "<group>"; };
+		51A10000000000000000A10F /* ViewerFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ViewerFrame.swift"; path = "../shared/Viewer/ViewerFrame.swift"; sourceTree = SOURCE_ROOT; };
+		51A10000000000000000A20F /* ViewerStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ViewerStream.swift"; path = "../shared/Viewer/ViewerStream.swift"; sourceTree = SOURCE_ROOT; };
+		51A10000000000000000A30F /* SimTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimTypes.swift"; path = "../shared/Simulator/SimTypes.swift"; sourceTree = SOURCE_ROOT; };
+		51A10000000000000000A40F /* SimInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimInput.swift"; path = "../shared/Simulator/SimInput.swift"; sourceTree = SOURCE_ROOT; };
+		51A10000000000000000A50F /* SimSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimSession.swift"; path = "../shared/Simulator/SimSession.swift"; sourceTree = SOURCE_ROOT; };
+		51A10000000000000000A60F /* SimCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimCanvas.swift"; path = "../shared/Simulator/SimCanvas.swift"; sourceTree = SOURCE_ROOT; };
+		51A10000000000000000A70F /* SimCanvas+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimCanvas+iOS.swift"; path = "../shared/Simulator/SimCanvas+iOS.swift"; sourceTree = SOURCE_ROOT; };
+		51A10000000000000000A80F /* SimPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimPicker.swift"; path = "../shared/Simulator/SimPicker.swift"; sourceTree = SOURCE_ROOT; };
+		51A10000000000000000A90F /* SimView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimView.swift"; path = "../shared/Simulator/SimView.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -358,6 +380,15 @@
 				AA11223344556677889900A0 /* AgentChatTheme.swift */,
 				B7055E1000000000000000A1 /* BrowserInput.swift */,
 				B7055E1000000000000000B1 /* BrowserCanvas+iOS.swift */,
+				51A10000000000000000A10F /* ViewerFrame.swift */,
+				51A10000000000000000A20F /* ViewerStream.swift */,
+				51A10000000000000000A30F /* SimTypes.swift */,
+				51A10000000000000000A40F /* SimInput.swift */,
+				51A10000000000000000A50F /* SimSession.swift */,
+				51A10000000000000000A60F /* SimCanvas.swift */,
+				51A10000000000000000A70F /* SimCanvas+iOS.swift */,
+				51A10000000000000000A80F /* SimPicker.swift */,
+				51A10000000000000000A90F /* SimView.swift */,
 				C4D5E61000000000000000A1 /* PushPayload.swift */,
 				C4D5E61000000000000000B1 /* PushKeys.swift */,
 				C4D5E61000000000000000C1 /* PushDevice.swift */,
@@ -453,6 +484,7 @@
 				CC0A00000000000000000001 /* PointGuardCleanup.swift */,
 				CC0100000000000000000003 /* AgentsView.swift */,
 				B7055E1000000000000000C1 /* PhoneBrowserView.swift */,
+				51A10000000000000000C10F /* PhoneViewerScreen.swift */,
 				C4D5E61000000000000000D1 /* PhonePush.swift */,
 				CC0100000000000000000002 /* AgentTerminalView+iOS.swift */,
 				CC0100000000000000000001 /* AgentControlModel.swift */,
@@ -500,6 +532,7 @@
 				CC0900000000000000000021 /* PhoneMeshTests.swift */,
 				CC200000000000886C580000 /* AgentStateMigrationTests.swift */,
 				CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */,
+				51A10000000000000000B10F /* SimSessionTests.swift */,
 				CC200000000000A174830000 /* ScriptedMachine.swift */,
 				CC0100000000000000000009 /* SecureEnclaveSpikeTests.swift */,
 				CC0600000000000000000003 /* MeshModelsTests.swift */,
@@ -713,6 +746,15 @@
 				C35201010000000000000005 /* EditorTheme.swift in Sources */,
 				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
 				B7055E1000000000000000A2 /* BrowserInput.swift in Sources */,
+				51A10000000000000000A110 /* ViewerFrame.swift in Sources */,
+				51A10000000000000000A210 /* ViewerStream.swift in Sources */,
+				51A10000000000000000A310 /* SimTypes.swift in Sources */,
+				51A10000000000000000A410 /* SimInput.swift in Sources */,
+				51A10000000000000000A510 /* SimSession.swift in Sources */,
+				51A10000000000000000A610 /* SimCanvas.swift in Sources */,
+				51A10000000000000000A710 /* SimCanvas+iOS.swift in Sources */,
+				51A10000000000000000A810 /* SimPicker.swift in Sources */,
+				51A10000000000000000A910 /* SimView.swift in Sources */,
 				B7055E1000000000000000B2 /* BrowserCanvas+iOS.swift in Sources */,
 				C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */,
 				BB11223344556677889900A1 /* AgentChatView.swift in Sources */,
@@ -749,6 +791,7 @@
 				CC0A00000000000000000101 /* PointGuardCleanup.swift in Sources */,
 				CC0200000000000000000003 /* AgentsView.swift in Sources */,
 				B7055E1000000000000000C2 /* PhoneBrowserView.swift in Sources */,
+				51A10000000000000000C110 /* PhoneViewerScreen.swift in Sources */,
 				C4D5E61000000000000000A2 /* PushPayload.swift in Sources */,
 				C4D5E61000000000000000B2 /* PushKeys.swift in Sources */,
 				C4D5E61000000000000000C2 /* PushDevice.swift in Sources */,
@@ -792,6 +835,7 @@
 				CC0900000000000000001021 /* PhoneMeshTests.swift in Sources */,
 				CC200000000000886C581000 /* AgentStateMigrationTests.swift in Sources */,
 				CC200000000000CC675E1000 /* WorkspaceLayoutFileTests.swift in Sources */,
+				51A10000000000000000B110 /* SimSessionTests.swift in Sources */,
 				CC2000000000008765F91000 /* DeviceMuxTests.swift in Sources */,
 				CC200000000000777E9F1000 /* MuxDaemon.swift in Sources */,
 				CC200000000000A174831000 /* ScriptedMachine.swift in Sources */,

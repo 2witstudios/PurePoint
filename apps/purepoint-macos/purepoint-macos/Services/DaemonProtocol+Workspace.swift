@@ -29,6 +29,7 @@ nonisolated enum WorkspaceCommand: Codable, Equatable, Sendable {
     case moveTab(tab: Int, toPane: Int?, index: Int?, newPane: PaneSide?)
     case closeTab(tab: Int)
     case showPage(browserTab: String)
+    case showSim(simId: String)
 
     private enum CodingKeys: String, CodingKey {
         case action, all, pane, side, direction, tab, index
@@ -36,6 +37,7 @@ nonisolated enum WorkspaceCommand: Codable, Equatable, Sendable {
         case agentId = "agent_id"
         case toPane = "to_pane"
         case browserTab = "browser_tab"
+        case simId = "sim_id"
     }
 
     init(from decoder: Decoder) throws {
@@ -71,6 +73,8 @@ nonisolated enum WorkspaceCommand: Codable, Equatable, Sendable {
             self = .closeTab(tab: try c.decode(Int.self, forKey: .tab))
         case "show_page":
             self = .showPage(browserTab: try c.decode(String.self, forKey: .browserTab))
+        case "show_sim":
+            self = .showSim(simId: try c.decode(String.self, forKey: .simId))
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .action, in: c, debugDescription: "unknown workspace action \(action)")
@@ -114,6 +118,9 @@ nonisolated enum WorkspaceCommand: Codable, Equatable, Sendable {
         case .showPage(let browserTab):
             try c.encode("show_page", forKey: .action)
             try c.encode(browserTab, forKey: .browserTab)
+        case .showSim(let simId):
+            try c.encode("show_sim", forKey: .action)
+            try c.encode(simId, forKey: .simId)
         }
     }
 }
@@ -159,6 +166,32 @@ nonisolated struct WorkspaceAnswer: Codable, Equatable, Sendable {
     }
 }
 
+nonisolated extension WorkspaceAnswer {
+    /// The first protocol whose daemon knows a simulator tab.
+    static let simulatorProtocol = 27
+
+    var namesSimulator: Bool {
+        snapshot?.panes.contains { $0.tabs.contains { $0.content == .simulator } } ?? false
+    }
+
+    /// The same answer without the one word an older daemon can't read, which would end the
+    /// project's workspace stream. A simulator tab is a page to it, under its own name.
+    var withoutSimulators: WorkspaceAnswer {
+        var answer = self
+        answer.snapshot?.panes = (snapshot?.panes ?? []).map { pane in
+            var pane = pane
+            pane.tabs = pane.tabs.map { tab in
+                guard tab.content == .simulator else { return tab }
+                var tab = tab
+                (tab.content, tab.simId) = (.page, nil)
+                return tab
+            }
+            return pane
+        }
+        return answer
+    }
+}
+
 /// One workspace as an agent sees it (Rust `WorkspaceSnapshot`; this app already has a
 /// `WorkspaceSnapshot`, the project status `WorkspaceService` loads).
 nonisolated struct WorkspaceLayoutSnapshot: Codable, Equatable, Sendable {
@@ -192,6 +225,7 @@ nonisolated enum WorkspaceTabContent: String, Codable, Equatable, Sendable {
     case agent
     case page
     case file
+    case simulator
     case empty
 }
 
@@ -203,12 +237,14 @@ nonisolated struct TabSnapshot: Codable, Equatable, Sendable {
     var agentId: String?
     var url: String?
     var path: String?
+    var simId: String?
     var openedBy: String?
     var openedAtMs: Int64?
 
     private enum CodingKeys: String, CodingKey {
         case id, shown, content, title, url, path
         case agentId = "agent_id"
+        case simId = "sim_id"
         case openedBy = "opened_by"
         case openedAtMs = "opened_at_ms"
     }

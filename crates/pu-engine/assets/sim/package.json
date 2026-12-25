@@ -1,0 +1,9 @@
+{
+  "name": "purepoint-simulator-engines",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "agent-device": "0.22.13",
+    "expo-device-hub": "0.30.0"
+  }
+}

@@ -48,6 +48,7 @@ A managed hook uses `evaluate_hook_gate` with the project root, worktree root, G
   - Terminals: `attach`, `claim_size`, `input`, `resize`.
   - Workspaces and status: `subscribe_workspace`, `subscribe_status`, `workspace`, `answer_workspace`.
   - Browser: `browser`, `browser_attach`.
+  - Simulator: `sim`, `sim_attach`.
   - Conversations: every `conversation_*` request.
   - A chat's triggers: every `agent_trigger_*` request, `agent_triggers_get`, `agent_pr_offer_dismiss` and `agent_pr_subscribe`. Reading needs the `conversation_get` grant and changing `conversation_submit`; a change that adds or resumes a command also needs `spawn` in that project.
   - Read-only configuration and definitions: `get_config`, `list_templates`, `get_template`, `list_agent_defs`, `get_agent_def`, `list_swarm_defs`, `get_swarm_def`, `list_trigger_presets`, `get_trigger_preset`, `commit_checks_get`.

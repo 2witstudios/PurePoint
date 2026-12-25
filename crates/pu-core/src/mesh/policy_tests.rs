@@ -1077,7 +1077,7 @@ fn v017(name: &str, scoped: bool) -> Vec<String> {
     let mut ops: Vec<String> = presets::ops(name)
         .unwrap()
         .into_iter()
-        .filter(|op| op != "machine_stats" && op != "subscribe_machine_stats")
+        .filter(|op| !op.ends_with("machine_stats") && !op.starts_with("sim"))
         .filter(|op| !scoped || !GROUP_OPS.contains(&op.as_str()))
         .collect();
     if !scoped {
@@ -1117,7 +1117,7 @@ fn given_v017_preset_grants_should_sign_them_as_todays_presets_and_keep_the_rest
         grant_of(today("view", false), None),
     ];
     assert_eq!(
-        upgrade_v017_grants(&grants),
+        upgrade_preset_grants(&grants),
         Some(vec![
             grant_of(today("view", false), None),
             grant_of(today("control", false), None),
@@ -1131,8 +1131,8 @@ fn given_v017_preset_grants_should_sign_them_as_todays_presets_and_keep_the_rest
 #[test]
 fn given_no_v017_preset_grant_should_sign_nothing() {
     let today = presets::ops("view").unwrap();
-    assert_eq!(upgrade_v017_grants(&[grant_of(today, None)]), None);
-    assert_eq!(upgrade_v017_grants(&[]), None);
+    assert_eq!(upgrade_preset_grants(&[grant_of(today, None)]), None);
+    assert_eq!(upgrade_preset_grants(&[]), None);
 }
 
 /// v0.16's preset, as its `ops` signed it: v0.17's, plus the project
@@ -1160,7 +1160,7 @@ fn given_v016_preset_grants_should_sign_them_as_todays_presets() {
             .cloned()
             .collect();
         assert_eq!(
-            upgrade_v017_grants(&[
+            upgrade_preset_grants(&[
                 grant_of(v016(name, false), None),
                 grant_of(v016(name, true), scope.clone()),
             ]),
@@ -1182,7 +1182,7 @@ fn given_a_narrowed_preset_grant_should_keep_it() {
         for removed in &full {
             let narrowed: Vec<String> = full.iter().filter(|op| *op != removed).cloned().collect();
             assert_eq!(
-                upgrade_v017_grants(&[grant_of(narrowed, None)]),
+                upgrade_preset_grants(&[grant_of(narrowed, None)]),
                 None,
                 "without {removed}"
             );
@@ -1262,7 +1262,7 @@ fn given_a_granted_action_should_allow_what_comes_with_it_and_nothing_else() {
 ///
 /// The test below failed? You changed a preset. Never edit or remove an
 /// entry here: grants signed with it stay in people's policies. Add the new
-/// lists as the last entry, and teach [`upgrade_v017_grants`] the ones the
+/// lists as the last entry, and teach [`upgrade_preset_grants`] the ones the
 /// last release signed, so an admin's daemon signs them as today's.
 fn released_presets() -> Vec<(&'static str, [Vec<String>; 3])> {
     const VIEW: &str = "status read logs health inventory resolve_agent agent_health \
@@ -1305,6 +1305,10 @@ fn released_presets() -> Vec<(&'static str, [Vec<String>; 3])> {
             "v0.18",
             release("machine_stats subscribe_machine_stats", ""),
         ),
+        (
+            "v0.20",
+            release("machine_stats subscribe_machine_stats sim_attach", "sim"),
+        ),
     ]
 }
 
@@ -1325,7 +1329,7 @@ fn given_every_preset_ever_released_should_sign_it_as_todays() {
         );
         for (release, ops) in &released {
             let grants = [grant_of(ops[index].clone(), None)];
-            let signed = upgrade_v017_grants(&grants).unwrap_or(grants.to_vec());
+            let signed = upgrade_preset_grants(&grants).unwrap_or(grants.to_vec());
             assert_eq!(
                 set(&signed[0].ops),
                 set(&today),

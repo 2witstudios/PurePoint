@@ -103,7 +103,7 @@ struct CommandPaletteNamingTests {
         let search = try #require(views.compactMap { $0 as? NSTextField }.first { $0.isEditable && !$0.isBezeled })
         let table = try #require(views.compactMap { $0 as? NSTableView }.first)
         vc.setItems(items)
-        #expect(table.numberOfRows == 2)
+        #expect(table.numberOfRows == 3)
         var results: [CommandPaletteResult] = []
         vc.onSelect = { results.append($0) }
 

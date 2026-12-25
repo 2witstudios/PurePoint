@@ -65,6 +65,9 @@ pub enum WorkspaceCommand {
     /// a new pane to the right of the caller's chat; no room → a tab beside the chat. Keeps the
     /// person's focus.
     ShowPage { browser_tab: String },
+    /// Put simulator `sim_id` (from `Request::Sim`) on screen beside the caller, placed as
+    /// `ShowPage` places a page. Keeps the person's focus.
+    ShowSim { sim_id: String },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +169,8 @@ pub struct TabSnapshot {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sim_id: Option<String>,
     /// The agent that opened the tab; `None` when the person did (or it predates openers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_by: Option<String>,
@@ -182,6 +187,8 @@ pub enum TabContent {
     Agent,
     Page,
     File,
+    /// A simulator (`TabSnapshot.sim_id`).
+    Simulator,
     Empty,
 }
 

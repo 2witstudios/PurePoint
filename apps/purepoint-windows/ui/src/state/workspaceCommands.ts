@@ -30,6 +30,7 @@ import {
   paneActiveTab,
   paneCount,
   primaryAgentId,
+  simulatorContent,
   splitPane,
   surfaceById,
   tabCount,
@@ -47,6 +48,7 @@ import type {
   WorkspaceSnapshot,
   WorkspaceSummary,
 } from '../protocol';
+import { simTabTitle } from '../model/sim';
 
 /** A split may not leave a pane narrower than this (side by side). */
 export const MIN_PANE_WIDTH = 480;
@@ -76,6 +78,10 @@ export interface WorkspaceCommandEnv {
   /** The size of the area workspaces are shown in, in points; null when unknown. */
   readonly viewport: { readonly width: number; readonly height: number } | null;
   readonly now: number;
+  /** A person drives this simulator now: nothing an agent shows may cover it. */
+  readonly simDriven?: (simId: string) => boolean;
+  /** This simulator's pane lost its stream; showing it again connects to it again. */
+  readonly simEnded?: (simId: string) => boolean;
 }
 
 export interface WorkspaceCommandResult {
@@ -89,6 +95,8 @@ export interface WorkspaceCommandResult {
   readonly removed: readonly number[];
   /** An agent now shown in a new tab: it must leave any other tab still claiming it. */
   readonly bind: { readonly agentId: string; readonly surfaceId: number } | null;
+  /** The simulator tab an agent asked to show: its pane attaches again if its stream ended. */
+  readonly shownSim?: number | null;
 }
 
 // MARK: - Geometry
@@ -213,6 +221,7 @@ function tabSnapshot(
     agent_id: null,
     url: null,
     path: null,
+    sim_id: null,
     opened_by: surface.openedBy ?? null,
     opened_at_ms: surface.openedAtMs ?? null,
   };
@@ -227,6 +236,13 @@ function tabSnapshot(
       };
     case 'browser':
       return { ...base, content: 'page', title: content.url ?? 'Page', url: content.url };
+    case 'simulator':
+      return {
+        ...base,
+        content: 'simulator',
+        title: simTabTitle(content.simName),
+        sim_id: content.simId,
+      };
     case 'file':
       return {
         ...base,
@@ -610,15 +626,33 @@ export function runWorkspaceCommand(
     }
 
     case 'show_page':
-      return showPage(
+      return showBeside(
         workspace,
         name,
         resolved.callerPane,
         request.caller,
-        command.browser_tab,
+        PAGE(command.browser_tab),
         env,
         done,
       );
+
+    case 'show_sim': {
+      const result = showBeside(
+        workspace,
+        name,
+        resolved.callerPane,
+        request.caller,
+        SIMULATOR(command.sim_id),
+        env,
+        done,
+      );
+      const after = result.next ?? workspace;
+      const shownSim = workspaceSurfaces(after).find(
+        ({ surface }) =>
+          surface.content.kind === 'simulator' && surface.content.simId === command.sim_id,
+      );
+      return { ...result, shownSim: shownSim?.surface.id ?? null };
+    }
   }
 }
 
@@ -628,13 +662,46 @@ type Done = (
   next?: Workspace | null,
 ) => WorkspaceCommandResult;
 
-/** The placement rule for a page an agent shows the person. */
-function showPage(
+/** What an agent shows the person beside its chat: a page, or a simulator. */
+interface Shown {
+  /** "page", "simulator": what the answer calls it. */
+  readonly noun: string;
+  readonly content: SurfaceContent;
+  /** A tab already showing it. */
+  readonly isIt: (content: SurfaceContent) => boolean;
+  /** A tab whose pane takes it as another tab: pages and simulators share one (APP-009). */
+  readonly isKind: (content: SurfaceContent) => boolean;
+  /** The simulator shown, whose ended stream showing it again restarts; null for a page. */
+  readonly simId: string | null;
+}
+
+/** Pages and simulators an agent shows share one pane, as on the Mac (APP-009). */
+const shownBeside = (content: SurfaceContent): boolean =>
+  content.kind === 'browser' || content.kind === 'simulator';
+
+const PAGE = (browserTab: string): Shown => ({
+  noun: 'page',
+  content: browserContent(browserTab, null),
+  isIt: (content) => content.kind === 'browser' && content.tabId === browserTab,
+  isKind: shownBeside,
+  simId: null,
+});
+
+const SIMULATOR = (simId: string): Shown => ({
+  noun: 'simulator',
+  content: simulatorContent(simId, null),
+  isIt: (content) => content.kind === 'simulator' && content.simId === simId,
+  isKind: shownBeside,
+  simId,
+});
+
+/** The placement rule for a page or simulator an agent shows the person. */
+function showBeside(
   workspace: Workspace,
   name: string,
   callerPane: number | null,
   caller: string | null,
-  browserTab: string,
+  shown: Shown,
   env: WorkspaceCommandEnv,
   done: Done,
 ): WorkspaceCommandResult {
@@ -643,38 +710,56 @@ function showPage(
     (a, b) => order.indexOf(a.leafId) - order.indexOf(b.leafId),
   );
 
+  // Nothing an agent shows covers a simulator a person is driving: its tab goes in unselected.
+  const covers = (leafId: number): boolean => {
+    const showing = workspace.panes[leafId];
+    const active = showing === undefined ? null : paneActiveTab(showing)?.content;
+    return (
+      active?.kind === 'simulator' &&
+      active.simId !== null &&
+      env.simDriven?.(active.simId) === true
+    );
+  };
+  const behind = ', behind the simulator the person is driving. Ask them to look at it.';
+  const reconnects = shown.simId !== null && env.simEnded?.(shown.simId) === true;
+
   // 1. Already open: bring it forward.
-  const open = surfaces.find(
-    ({ surface }) => surface.content.kind === 'browser' && surface.content.tabId === browserTab,
-  );
+  const open = surfaces.find(({ surface }) => shown.isIt(surface.content));
   if (open !== undefined) {
     const shown = workspace.panes[open.leafId];
+    const where = `Already open as ${tab(open.surface.id)} in ${pane(open.leafId)}`;
     if (shown !== undefined && paneActiveTab(shown)?.id === open.surface.id) {
-      return done('unchanged', `Already open as ${tab(open.surface.id)} in ${pane(open.leafId)}.`);
+      // Its pane attaches again (`shownSim`): the stream had ended.
+      if (reconnects) return done('applied', `${where}; connected to it again.`);
+      return done('unchanged', `${where}.`);
     }
+    if (covers(open.leafId)) return done('unchanged', `${where}${behind}`);
     return done(
       'applied',
-      `Already open as ${tab(open.surface.id)} in ${pane(open.leafId)}; brought it forward.`,
+      `${where}; brought it forward${reconnects ? ' and connected to it again' : ''}.`,
       shownInPane(workspace, open.surface.id),
     );
   }
 
-  const page = browserContent(browserTab, null);
+  const page = shown.content;
+  const noun = shown.noun;
 
-  // 2. A pane already showing this agent's pages (any pages, without an agent), other than the
-  // chat's own: a page put beside the chat must not later be selected over it.
+  // 2. A pane already showing this agent's pages or simulators (any, without an agent), other
+  // than the chat's own: one put beside the chat must not later be selected over it.
   const pages = surfaces.find(
     ({ leafId, surface }) =>
       leafId !== callerPane &&
-      surface.content.kind === 'browser' &&
+      shown.isKind(surface.content) &&
       (caller === null || surface.openedBy === caller),
   );
   if (pages !== undefined) {
-    const result = addedTab(workspace, pages.leafId, page, true);
+    const hidden = covers(pages.leafId);
+    const result = addedTab(workspace, pages.leafId, page, !hidden);
     if (result.surfaceId !== null) {
+      const opened = `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(pages.leafId)}`;
       return done(
         'applied',
-        `Opened the page as ${tab(result.surfaceId)} in ${pane(pages.leafId)}, beside your other pages.`,
+        hidden ? `${opened}${behind}` : `${opened}, beside your other ${noun}s.`,
         stamped(result.workspace, result.surfaceId, caller, env.now),
       );
     }
@@ -689,7 +774,7 @@ function showPage(
       const beside = callerPane === null ? pane(anchor) : 'your chat';
       return done(
         'applied',
-        `Opened the page as ${tab(created.activeTabId)} in a new pane ${pane(result.leafId)} to the right of ${beside}.`,
+        `Opened the ${noun} as ${tab(created.activeTabId)} in a new pane ${pane(result.leafId)} to the right of ${beside}.`,
         stamped(keepingFocus(workspace, result.workspace), created.activeTabId, caller, env.now),
       );
     }
@@ -697,10 +782,13 @@ function showPage(
 
   // 4. No room: a tab beside the chat, left unselected so the chat's pane keeps what it shows.
   const besideChat = callerPane !== null;
-  const result = addedTab(workspace, anchor, page, !besideChat);
+  const hidden = !besideChat && covers(anchor);
+  const result = addedTab(workspace, anchor, page, !besideChat && !hidden);
   if (result.surfaceId === null) return done('not_found', `No pane ${pane(anchor)} in ${name}.`);
-  const message = !besideChat
-    ? `Opened the page as ${tab(result.surfaceId)} in ${pane(anchor)}.`
-    : `Opened the page as ${tab(result.surfaceId)} in ${pane(anchor)}, beside your chat; there is no room for another pane. Ask the person to look at it, or select it with \`pu tab select ${tab(result.surfaceId)}\`.`;
+  const message = hidden
+    ? `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}${behind}`
+    : !besideChat
+      ? `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}.`
+      : `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}, beside your chat; there is no room for another pane. Ask the person to look at it, or select it with \`pu tab select ${tab(result.surfaceId)}\`.`;
   return done('applied', message, stamped(result.workspace, result.surfaceId, caller, env.now));
 }

@@ -1,0 +1,74 @@
+name: Simulator
+
+# A real Android emulator, booted and driven through `pu sim` and a pane
+# (crates/pu-cli/tests/sim_e2e.rs). iOS has the same test, run by hand on a Mac.
+on:
+  push:
+    branches: [main]
+    paths: &sim-paths
+      - "crates/pu-engine/src/sim/**"
+      - "crates/pu-engine/src/ipc_server/viewed.rs"
+      - "crates/pu-engine/assets/sim/**"
+      - "crates/pu-core/src/protocol/sim.rs"
+      - "crates/pu-cli/src/commands/sim.rs"
+      - "crates/pu-cli/tests/sim_e2e.rs"
+      - "crates/pu-cli/tests/fixtures/sim-app/**"
+      - ".github/workflows/simulator.yml"
+  pull_request:
+    paths: *sim-paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner has KVM, but only root may use it. Without it a boot takes most of an hour.
+      - name: Let this user use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      # The runner's SDK has no emulator and no phone image.
+      - name: Add an emulator and a phone image to the Android SDK
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$sdk" --licenses > /dev/null
+          "$sdk" --install platform-tools emulator 'system-images;android-34;google_apis;x86_64' | grep -v '%' || true
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          "$ANDROID_HOME/emulator/emulator" -version | head -1
+          test -f "$ANDROID_HOME/system-images/android-34/google_apis/x86_64/system.img"
+          df -h /
+      - name: Build the test app
+        run: crates/pu-cli/tests/fixtures/sim-app/build.sh "$RUNNER_TEMP/sim-test.apk"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.91"
+      - name: Isolate Rust output
+        run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: simulator
+      - run: cargo build -p pu-engine -p pu-cli
+      - run: cargo test -p pu-cli --test sim_e2e --no-run
+      - name: Drive the emulator through pu sim
+        run: cargo test -p pu-cli --test sim_e2e android -- --ignored --nocapture
+        env:
+          PU_SIM_TEST_APK: ${{ runner.temp }}/sim-test.apk

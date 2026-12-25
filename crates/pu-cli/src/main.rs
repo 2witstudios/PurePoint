@@ -557,6 +557,18 @@ enum Commands {
         #[command(subcommand)]
         action: commands::browser::BrowserAction,
     },
+    /// Show and drive a phone simulator on this machine (shared with simulator panes in
+    /// the app). `pu sim open` first
+    Sim {
+        /// Which one, by id or name (default: the one this agent opened)
+        #[arg(long, global = true)]
+        sim: Option<String>,
+        /// Output as JSON
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: commands::sim::SimAction,
+    },
     /// Check each agent is installed, signed in and usable as a chat.
     /// Changes nothing
     Doctor {
@@ -1694,6 +1706,7 @@ async fn async_main() {
             commands::watch::run(&socket, interval, timeout).await
         }
         Commands::Mesh { action } => commands::mesh::run(&socket, action).await,
+        Commands::Sim { sim, json, action } => commands::sim::run(&socket, action, sim, json).await,
         Commands::Browser { tab, json, action } => {
             commands::browser::run(&socket, action, tab, json).await
         }

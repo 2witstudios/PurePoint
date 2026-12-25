@@ -30,7 +30,7 @@ import Testing
             #expect(restored == [original])
             WorkspacePersistence.save(restored, projectRoot: root, activeWorkspaceId: original.id)
             let upgraded = try JSONDecoder().decode(PersistedWorkspaceDocument.self, from: Data(contentsOf: url))
-            #expect(upgraded.version == 4)
+            #expect(upgraded.version == 5)
             #expect(upgraded.activeWorkspaceId == original.id)
             #expect(WorkspacePersistence.load(projectRoot: root) == [original])
         }

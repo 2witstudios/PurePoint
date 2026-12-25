@@ -752,6 +752,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             case .swarm(let s): result = .runSwarm(def: s)
             case .files: result = .openFilePane(path: nil)
             case .browser: result = .openBrowserPane
+            case .simulator: result = .openSimulatorPane
             case .addProject: result = .addProject
             case .file(let f): result = .openFilePane(path: f.absolutePath)
             case .builtIn: return
@@ -781,6 +782,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         case .swarm(let s): result = .runSwarm(def: s)
         case .files: result = .openFilePane(path: nil)
         case .browser: result = .openBrowserPane
+        case .simulator: result = .openSimulatorPane
         case .addProject: result = .addProject
         case .file(let f): result = .openFilePane(path: f.absolutePath)
         }

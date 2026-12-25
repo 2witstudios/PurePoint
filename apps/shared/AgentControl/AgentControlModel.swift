@@ -395,10 +395,14 @@ import UserNotifications
     func workspaceLayout(machine: String, project: String, agentId: String) async throws -> AgentWorkspaceLayout {
         try await read(machine, "workspace tabs") { try await $0.layout(machine: machine, project: project, agent: agentId) }
     }
-    /// A saved workspace by its ID, for one holding no agent (browser tabs only, PHBR-12).
+    /// A saved workspace by its ID, for one holding no agent (browser or simulator tabs only, PHBR-12).
     func workspaceLayout(machine: String, project: String, workspaceId: String) async throws -> AgentWorkspaceLayout {
         try await read(machine, "workspace tabs") { try await $0.layout(machine: machine, project: project, workspace: workspaceId) }
     }
+
+    /// A machine's daemon, for a simulator's own stream; the daemon says what this device may do.
+    /// Good for this connection: a new `contextToken` needs a new one.
+    func daemon(for machine: String) -> DaemonClient? { connected ? service?.client(for: machine) : nil }
 
     /// Shows the browser tab at `place`, which was last known to be `tab`. When the machine has closed
     /// it (its browser stops after a while unused), its page opens again if this device may do that.

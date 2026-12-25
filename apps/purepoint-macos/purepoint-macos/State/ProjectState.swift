@@ -1032,7 +1032,7 @@ final class ProjectState: Identifiable {
             // level even while a worktree is selected, which is where the selection is left after
             // creating one or spawning into it.
             createWorktree(name: name, parentWorktreeId: nested ? parentWorktreeId : nil)
-        case .openFilePane, .openBrowserPane, .addProject:
+        case .openFilePane, .openBrowserPane, .openSimulatorPane, .addProject:
             break  // Pane-targeted palettes handle these actions.
         }
     }

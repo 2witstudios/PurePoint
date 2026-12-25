@@ -1,0 +1,444 @@
+// One simulator pane's live view of a simulator on the project's machine (SIM), the Windows
+// port of apps/shared/Simulator/SimSession.swift.
+//
+// The stream itself (attach, reconnect) runs in the backend (`src-tauri/src/sim/`, through
+// services/sim.ts) on the loop the browser pane shares; this keeps what the pane shows and
+// turns the person's actions into ops on that stream, where they act as the person.
+//
+// - Frames are acked by the view once it has handled them (`frameDrawn`), as in the browser.
+//   One that arrives before the state saying the simulator is on is kept: a still screen may
+//   send no other, and the cover hides it until then.
+// - Starting or shutting one down is a one-shot request on another connection (`request`):
+//   the stream stays attached while it is off and frames resume on it once it is on.
+// - A viewer that may only watch sends nothing but frame acks (the daemon refuses even its
+//   size); a `not_granted` refusal makes the pane watch-only, and says so only when the person
+//   did something.
+// - Control: input takes it, and the header says "You're driving" once the state confirms it
+//   was this pane's person; "A person is driving" when another pane's took it.
+import { createStore, type StoreApi } from 'zustand/vanilla';
+import type {
+  Request,
+  Response,
+  SimInfo,
+  SimInputEvent,
+  SimOp,
+  SimPlatform,
+  SimSupport,
+} from '../protocol';
+import { SIM_FAILED_AFTER, SIM_NOTICE_MS, SIM_PASTE_MAX_BYTES, type SimPhase } from '../model/sim';
+import { type OpenSimStream, type SimStreamEvent, openSimStream } from '../services/sim';
+import { daemonRequest } from '../services/daemon';
+import { LiveConnection, TimedNotice, errorText } from './liveSession';
+
+/** The frame on screen: a base64 JPEG, its size before turning, and how far to turn it. */
+export interface SimFrame {
+  /** Which attach stream sent it: a new stream numbers frames afresh. */
+  readonly stream: number;
+  readonly seq: number;
+  readonly data: string;
+  readonly width: number;
+  readonly height: number;
+  readonly rotation: number;
+}
+
+/** What the pane says over the picture for a moment. */
+export type SimNotice =
+  | { readonly kind: 'text'; readonly text: string }
+  /** A screenshot or recording saved on the simulator's machine. */
+  | { readonly kind: 'saved'; readonly path: string; readonly recording: boolean };
+
+/** How long a saved file's notice stays (it has a button). */
+export const SIM_SAVED_NOTICE_MS = 8000;
+
+export interface SimSessionFields {
+  readonly phase: SimPhase;
+  readonly sim: SimInfo | null;
+  readonly frame: SimFrame | null;
+  readonly notice: SimNotice | null;
+  /** The attach stream now live (counted from 1). */
+  readonly stream: number;
+  /** This pane's person took control (another pane's may have). */
+  readonly drivingHere: boolean;
+  /** The daemon refused an op because this computer may only watch. */
+  readonly refused: boolean;
+  /** A start or shut-down request is under way. */
+  readonly asking: boolean;
+}
+
+/** Sends one request to the project's daemon (this PC's, or its mesh machine's). */
+export type SimRequest = (request: Request) => Promise<Response>;
+
+export interface SimSessionOptions {
+  readonly projectRoot: string;
+  /** A remote project's machine, whose daemon runs its simulators. */
+  readonly machineId: string | null;
+  readonly simId: string;
+  /** The simulator's name changed (or is first known): record it so the tab keeps its title. */
+  readonly onSim?: (sim: SimInfo) => void;
+  /** Whether this person may do more than watch, as far as the app knows. */
+  readonly mayDrive?: boolean;
+  readonly open?: OpenSimStream;
+  readonly request?: SimRequest;
+  readonly setTimer?: (run: () => void, ms: number) => unknown;
+  readonly clearTimer?: (handle: unknown) => void;
+}
+
+/** What `sim {list}` answered. */
+export interface SimListing {
+  readonly sims: readonly SimInfo[];
+  readonly support: readonly SimSupport[];
+}
+
+/** Lists the simulators of `projectRoot`'s machine; throws the daemon's message on refusal. */
+export async function listSims(request: SimRequest, projectRoot: string): Promise<SimListing> {
+  const reply = await request({ type: 'sim', project_root: projectRoot, op: { action: 'list' } });
+  if (reply.type === 'sim_list') return { sims: reply.sims, support: reply.support };
+  if (reply.type === 'error') throw new Error(reply.message);
+  throw new Error('Unexpected reply from the daemon');
+}
+
+/**
+ * Turns a simulator on without waiting (the pane's stream shows the progress): `sim` by id, or
+ * PurePoint's own on `platform`, made on first use.
+ */
+export async function openSim(
+  request: SimRequest,
+  projectRoot: string,
+  target: { readonly sim: string } | { readonly platform: SimPlatform },
+): Promise<SimInfo> {
+  const reply = await request({
+    type: 'sim',
+    project_root: projectRoot,
+    op: { action: 'open', ...target, wait: false },
+  });
+  if (reply.type === 'sim') return reply.sim;
+  if (reply.type === 'error') throw new Error(reply.message);
+  throw new Error('Unexpected reply from the daemon');
+}
+
+/** Turns a simulator off. */
+export async function shutDownSim(
+  request: SimRequest,
+  projectRoot: string,
+  simId: string,
+): Promise<void> {
+  const reply = await request({
+    type: 'sim',
+    project_root: projectRoot,
+    op: { action: 'shutdown', sim_id: simId },
+  });
+  if (reply.type === 'error') throw new Error(reply.message);
+}
+
+export class SimSession {
+  readonly store: StoreApi<SimSessionFields>;
+  readonly projectRoot: string;
+  readonly simId: string;
+  private onSim: (sim: SimInfo) => void;
+  private readonly request: SimRequest;
+  private readonly connection: LiveConnection<SimOp, SimStreamEvent>;
+  private readonly notices: TimedNotice<SimNotice>;
+  private mayDrive: boolean;
+  /** The person did something here, so a refusal is worth a notice. */
+  private acted = false;
+  /** Input went out that takes control; the state that says so has not come back. */
+  private tookControl = false;
+  private knownName: string | null = null;
+  private drawnSize: { width: number; height: number } | null = null;
+
+  constructor(options: SimSessionOptions) {
+    this.projectRoot = options.projectRoot;
+    this.simId = options.simId;
+    this.onSim = options.onSim ?? (() => undefined);
+    this.mayDrive = options.mayDrive ?? true;
+    this.request = options.request ?? daemonRequest;
+    const open = options.open ?? openSimStream;
+    this.store = createStore<SimSessionFields>()(() => ({
+      phase: { kind: 'connecting' },
+      sim: null,
+      frame: null,
+      notice: null,
+      stream: 0,
+      drivingHere: false,
+      refused: false,
+      asking: false,
+    }));
+    this.connection = new LiveConnection(
+      (onEvent) =>
+        open(this.projectRoot, { simId: this.simId, machineId: options.machineId }, onEvent),
+      {
+        event: (event) => {
+          this.handle(event);
+        },
+        failed: (message) => {
+          this.store.setState({ phase: { kind: 'failed', code: null, message } });
+        },
+      },
+    );
+    this.notices = new TimedNotice<SimNotice>(
+      (notice) => {
+        this.store.setState({ notice });
+      },
+      SIM_NOTICE_MS,
+      {
+        ...(options.setTimer === undefined ? {} : { setTimer: options.setTimer }),
+        ...(options.clearTimer === undefined ? {} : { clearTimer: options.clearTimer }),
+      },
+    );
+  }
+
+  get state(): SimSessionFields {
+    return this.store.getState();
+  }
+
+  get isOn(): boolean {
+    return this.state.sim?.power === 'on';
+  }
+
+  /** Who records the simulator's name (the view keeps it current). */
+  setOnSim(onSim: (sim: SimInfo) => void): void {
+    this.onSim = onSim;
+  }
+
+  /** Whether this person may do more than watch; on gaining it, the pane's size goes out. */
+  setMayDrive(may: boolean): void {
+    const gained = may && !this.mayDrive;
+    this.mayDrive = may;
+    if (!gained) return;
+    this.store.setState({ refused: false });
+    if (this.drawnSize !== null) this.connection.resize(this.resizeOp(this.drawnSize));
+  }
+
+  start(): void {
+    if (!this.connection.start()) return;
+    this.store.setState({ phase: { kind: 'connecting' } });
+  }
+
+  stop(): void {
+    this.connection.stop();
+    this.notices.clear();
+  }
+
+  /** Attaches again after the stream ended or failed. */
+  tryAgain(): void {
+    this.stop();
+    this.start();
+  }
+
+  /** Attaches again if the stream has ended (an agent showed it again); a live one stays. */
+  revive(): void {
+    const phase = this.state.phase.kind;
+    if (phase === 'closed' || phase === 'failed') this.tryAgain();
+  }
+
+  // MARK: - Actions
+
+  /** Boots it (it is off, or stopped with a problem); a stream that ended attaches again. */
+  turnOn(): void {
+    if (this.watching) return;
+    this.ask(
+      () => openSim(this.request, this.projectRoot, { sim: this.simId }),
+      (sim) => {
+        this.adopt(sim);
+        const phase = this.state.phase.kind;
+        if (phase === 'closed' || phase === 'failed') this.tryAgain();
+      },
+    );
+  }
+
+  /** The person's touch, scroll, key or button: it takes control from an agent first. */
+  input(event: SimInputEvent): void {
+    if (!this.isOn) return;
+    this.takeControl();
+    this.send({ action: 'input', event });
+  }
+
+  /** Types `text` as committed text, unless it is too much for one paste. */
+  paste(text: string): void {
+    if (text === '') return;
+    if (new TextEncoder().encode(text).length > SIM_PASTE_MAX_BYTES) {
+      this.say('That’s too much text to paste at once.');
+      return;
+    }
+    this.input({ kind: 'text', text });
+  }
+
+  /** Take it from agents, or hand it back to them. */
+  setHumanDriving(human: boolean): void {
+    if (human) {
+      this.takeControl();
+    } else {
+      this.tookControl = false;
+      this.store.setState({ drivingHere: false });
+    }
+    this.send({ action: 'control', driver: human ? 'human' : 'agent' });
+  }
+
+  rotate(): void {
+    this.send({ action: 'rotate' });
+  }
+
+  toggleAppearance(): void {
+    const appearance = this.state.sim?.appearance ?? null;
+    if (appearance === null) return;
+    this.send({ action: 'appearance', appearance: appearance === 'dark' ? 'light' : 'dark' });
+  }
+
+  screenshot(): void {
+    this.send({ action: 'screenshot' });
+  }
+
+  setRecording(on: boolean): void {
+    this.send({ action: 'record', on });
+  }
+
+  /** How large the pane draws the screen, in physical pixels; frames come no larger. */
+  resize(width: number, height: number): void {
+    if (width <= 0 || height <= 0) return;
+    const last = this.drawnSize;
+    if (last !== null && last.width === width && last.height === height) return;
+    this.drawnSize = { width, height };
+    // A viewer that only watches sends nothing but acks: the daemon refuses even its size.
+    if (this.watching) return;
+    this.connection.resize(this.resizeOp(this.drawnSize));
+  }
+
+  /** The view drew frame `seq`: the daemon may send the next (it keeps at most two ahead). */
+  frameDrawn(seq: number): void {
+    this.connection.send({ action: 'frame_ack', seq });
+  }
+
+  hideNotice(): void {
+    this.notices.hide();
+  }
+
+  private resizeOp(size: { width: number; height: number }): SimOp {
+    return { action: 'resize', width: size.width, height: size.height };
+  }
+
+  private takeControl(): void {
+    if (this.state.sim?.driver === 'human') this.store.setState({ drivingHere: true });
+    else this.tookControl = true;
+  }
+
+  /** Whether this viewer may only watch: then it sends nothing but frame acks. */
+  private get watching(): boolean {
+    return !this.mayDrive || this.state.refused;
+  }
+
+  private send(op: SimOp): void {
+    // The daemon refuses a watcher everything but acks, and the refusal would be news to a
+    // person who did nothing.
+    if (this.watching) return;
+    this.acted = true;
+    this.connection.send(op);
+  }
+
+  /** A request outside the stream; its failure is said over the screen. */
+  private ask<T>(run: () => Promise<T>, then: (value: T) => void): void {
+    this.store.setState({ asking: true });
+    run().then(
+      (value) => {
+        this.store.setState({ asking: false });
+        then(value);
+      },
+      (error: unknown) => {
+        this.store.setState({ asking: false });
+        this.say(errorText(error));
+      },
+    );
+  }
+
+  private say(text: string): void {
+    this.notices.show({ kind: 'text', text });
+  }
+
+  // MARK: - Stream events
+
+  /** One event from the backend session. Exposed for tests. */
+  handle(event: SimStreamEvent): void {
+    switch (event.type) {
+      case 'sim':
+        this.adopt(event.sim);
+        return;
+      case 'live':
+        this.connection.wentLive();
+        this.store.setState({ phase: { kind: 'live' }, stream: this.state.stream + 1 });
+        return;
+      case 'frame':
+        this.store.setState({
+          frame: {
+            stream: this.state.stream,
+            seq: event.seq,
+            data: event.data,
+            width: event.width,
+            height: event.height,
+            rotation: event.rotation,
+          },
+        });
+        return;
+      case 'saved':
+        this.notices.show(
+          { kind: 'saved', path: event.path, recording: event.what === 'recording' },
+          SIM_SAVED_NOTICE_MS,
+        );
+        return;
+      case 'notice':
+        this.tookControl = false;
+        if (event.code === 'not_granted') this.store.setState({ refused: true });
+        if (event.code !== 'not_granted' || this.acted) this.say(event.message);
+        return;
+      case 'retrying':
+        // Control is the stream's: the daemon gives it back when the connection drops.
+        this.tookControl = false;
+        this.store.setState({
+          drivingHere: false,
+          phase:
+            event.attempt > SIM_FAILED_AFTER
+              ? { kind: 'failed', code: null, message: event.message }
+              : { kind: 'connecting' },
+        });
+        return;
+      case 'closed':
+        this.connection.stop();
+        this.tookControl = false;
+        this.store.setState({
+          phase: { kind: 'closed', message: event.message },
+          sim: null,
+          frame: null,
+          drivingHere: false,
+        });
+        return;
+      case 'failed':
+        this.connection.stop();
+        this.tookControl = false;
+        this.store.setState({
+          phase: { kind: 'failed', code: event.code, message: event.message },
+          frame: null,
+          drivingHere: false,
+        });
+        return;
+    }
+  }
+
+  private adopt(sim: SimInfo): void {
+    if (sim.sim_id !== this.simId) return;
+    const renamed = sim.name !== this.knownName;
+    this.knownName = sim.name;
+    let drivingHere = this.state.drivingHere;
+    if (sim.driver === 'human') {
+      if (this.tookControl) {
+        drivingHere = true;
+        this.tookControl = false;
+      }
+    } else {
+      drivingHere = false;
+    }
+    // Off or turning off: the last picture is stale. A frame that came while it was starting
+    // is kept (a still screen may send no other), under the cover until the state says on.
+    const stale = sim.power === 'off' || sim.power === 'shutting_down';
+    const frame = stale ? null : this.state.frame;
+    this.store.setState({ sim, frame, drivingHere });
+    if (renamed) this.onSim(sim);
+  }
+}

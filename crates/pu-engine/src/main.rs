@@ -176,7 +176,8 @@ async fn daemon_run() {
             eprintln!("failed to initialize daemon state: {e}");
             std::process::exit(1);
         })
-        .with_browser_profile_for(&socket);
+        .with_browser_profile_for(&socket)
+        .with_simulators_for(&socket);
     // The default daemon owns this install's machine identity and enrols one if
     // it has none; a daemon on its own socket (tests, development) only uses an
     // existing one, unless PU_MACHINE_KEY asks for it.
@@ -245,6 +246,8 @@ async fn daemon_run() {
     server
         .engine()
         .register_action_route("opencode", std::sync::Arc::new(opencode));
+
+    server.engine().start_simulators();
 
     // The mesh listener, when this computer is in a mesh (C21).
     server.engine().start_mesh_edge();

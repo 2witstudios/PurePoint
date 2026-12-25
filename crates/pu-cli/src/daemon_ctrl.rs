@@ -325,6 +325,9 @@ pub const PROJECT_IDENTITY_PROTOCOL: u32 = 23;
 /// clone`, `pu spawn --fetch`).
 pub const PROJECT_PLACEMENT_PROTOCOL: u32 = 24;
 
+/// The first protocol with simulators (`pu sim`).
+pub const SIM_PROTOCOL: u32 = 27;
+
 /// Refuse, with the versions, a daemon too old to parse the requests behind
 /// `feature`, which first appeared in protocol `needed` (a remote daemon
 /// older than this CLI is otherwise accepted). Anything else is left to the

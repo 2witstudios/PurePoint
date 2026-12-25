@@ -383,28 +383,6 @@ async fn given_a_session_channel_should_answer_the_signed_policy() {
     );
 }
 
-/// A browser stream checks each frame that drives the tab as its own
-/// `browser` operation, so `browser_attach` alone (View) only watches: an
-/// acknowledged frame is all it sends unchecked.
-#[test]
-fn given_a_browser_stream_frame_should_check_all_but_an_ack_as_driving() {
-    use pu_core::protocol::BrowserOp;
-    assert!(!super::streams::drives_tab(&BrowserOp::FrameAck {
-        tab_id: None,
-        seq: 1
-    }));
-    for op in [
-        r#"{"action":"click","ref":"e1"}"#,
-        r#"{"action":"type","text":"x"}"#,
-        r#"{"action":"resize","width":10,"height":10}"#,
-        r#"{"action":"navigate","url":"https://example.com"}"#,
-        r#"{"action":"control","driver":"human"}"#,
-    ] {
-        let op: BrowserOp = serde_json::from_str(op).unwrap();
-        assert!(super::streams::drives_tab(&op), "{op:?}");
-    }
-}
-
 /// One `AsDevice` request from `relay` on a peer channel (MESH-AGG): the
 /// first line it answers.
 async fn as_device(
@@ -968,6 +946,229 @@ async fn given_a_channel_that_asks_nothing_should_be_closed_after_the_first_line
         asked.call(&grants).await,
         Response::DeviceGrants(_)
     ));
+}
+
+/// SIM-5, SIM-9: a phone with control of project A watches and drives a simulator over its
+/// stream, one that may only view only watches, and neither gets at one project B has.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_simulator_stream_should_show_and_drive_only_what_the_device_was_granted() {
+    use crate::sim::seams::{ScreenEvent, ScreenInput};
+    use pu_core::protocol::{SimClosedReason, SimDriver, SimInfo, SimOp, SimPower, SimTouchPhase};
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let dir = tempfile::tempdir().unwrap();
+    let fake = crate::sim::fakes::Fake::with(&[("Mine", true)]);
+    let engine = Arc::new(
+        Engine::new()
+            .with_push_dir(mesh.home.join("push"))
+            .with_sims(fake.manager(dir.path())),
+    );
+    let mut roots = Vec::new();
+    for (name, id) in [("a", "p-a"), ("b", "p-b")] {
+        let root = dir.path().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = pu_core::canon::canonicalize(&root).unwrap();
+        let root = root.to_string_lossy().into_owned();
+        engine.set_project_id_for_test(&root, id);
+        engine
+            .handle_request(Request::Init {
+                project_root: root.clone(),
+            })
+            .await;
+        roots.push(root);
+    }
+    let (a, b) = (roots[0].clone(), roots[1].clone());
+    let mut sessions = Vec::new();
+    let mut closers = Vec::new();
+    for preset in ["control", "view"] {
+        let phone = mesh.member(MemberKind::Device, preset, &[]);
+        let ops = pu_core::mesh::policy::presets::ops(preset).unwrap();
+        let ops: Vec<&str> = ops.iter().map(String::as_str).collect();
+        mesh.grant(&phone, &ops, Some(vec!["p-a".into()]));
+        let Principal::Peer(device) = phone else {
+            unreachable!()
+        };
+        let (close, closed) = watch::channel(None);
+        closers.push(close);
+        let open = engine
+            .mesh_device_sessions()
+            .open_now(device.cert, closed, 7, here());
+        // Held: dropping it ends the session.
+        sessions.push(open);
+    }
+    mesh.install(&engine);
+    let (control, view) = (&sessions[0].id, &sessions[1].id);
+    let op = |root: &str, caller: Option<&str>, json: &str| Request::Sim {
+        project_root: root.into(),
+        caller: caller.map(str::to_owned),
+        op: serde_json::from_str::<SimOp>(json).unwrap(),
+    };
+    let open = r#"{"action":"open"}"#;
+
+    // Opening is driving. An agent the daemon does not run in A is nobody there.
+    let refused = channel(&engine, view).await.call(&op(&a, None, open)).await;
+    assert_eq!(code(&refused), Some(NOT_GRANTED));
+    let mut phone = channel(&engine, control).await;
+    let refused = phone.call(&op(&b, None, open)).await;
+    assert_eq!(code(&refused), Some(NOT_GRANTED));
+    let refused = phone.call(&op(&a, Some("ag-other"), open)).await;
+    assert_eq!(code(&refused), Some("SIM_NOT_YOUR_AGENT"));
+    let Response::Sim { sim } = phone.call(&op(&a, None, open)).await else {
+        panic!()
+    };
+    assert_eq!(sim.power, SimPower::On);
+
+    // Through a link: the project is the same one.
+    let link = dir.path().join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let shown_from = if cfg!(unix) {
+        link.to_str().unwrap()
+    } else {
+        &a
+    };
+    let attach = |sim_id: &str| Request::SimAttach {
+        project_root: shown_from.into(),
+        sim_id: sim_id.into(),
+    };
+    // The person's own is not there for it.
+    let refused = phone.call(&attach("ios:Mine")).await;
+    assert_eq!(code(&refused), Some("SIM_NOT_FOUND"));
+
+    async fn frame(client: &mut Client) -> (u64, String) {
+        loop {
+            match client.next().await.expect("a stream") {
+                Response::SimFrame { seq, data, .. } => return (seq, data),
+                Response::SimState { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    async fn state(client: &mut Client, wanted: impl Fn(&SimInfo) -> bool) {
+        loop {
+            match client.next().await.expect("a stream") {
+                Response::SimState { sim } if wanted(&sim) => return,
+                Response::SimState { .. } | Response::SimFrame { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    let mut watcher = channel(&engine, view).await;
+    for client in [&mut phone, &mut watcher] {
+        let attached = client.call(&attach(&sim.sim_id)).await;
+        assert!(matches!(attached, Response::SimAttached { .. }));
+        state(client, |sim| sim.viewers > 0).await;
+    }
+    state(&mut phone, |sim| sim.viewers == 2).await;
+
+    // Two undrawn frames at most, then the newest.
+    fake.picture("one");
+    assert_eq!(frame(&mut phone).await, (1, "one".into()));
+    fake.picture("two");
+    assert_eq!(frame(&mut phone).await.1, "two");
+    for late in ["three", "four", "five"] {
+        fake.picture(late);
+    }
+    let ack = |seq: u64| {
+        op(
+            &a,
+            None,
+            &format!(r#"{{"action":"frame_ack","seq":{seq}}}"#),
+        )
+    };
+    phone.send(&ack(2)).await;
+    assert_eq!(frame(&mut phone).await, (5, "five".into()));
+
+    // The phone's finger takes over; the watcher's does nothing.
+    let touch = |phase: &str| {
+        let event = format!(r#"{{"kind":"touch","phase":"{phase}","x":0.5,"y":0.25}}"#);
+        op(
+            &a,
+            None,
+            &format!(r#"{{"action":"input","event":{event}}}"#),
+        )
+    };
+    watcher.send(&touch("begin")).await;
+    let refused = loop {
+        match watcher.next().await.expect("the stream stays open") {
+            Response::SimFrame { .. } | Response::SimState { .. } => {}
+            answer => break answer,
+        }
+    };
+    assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+    assert!(fake.touches().is_empty());
+    phone.send(&touch("begin")).await;
+    state(&mut watcher, |sim| sim.driver == SimDriver::Human).await;
+    assert_eq!(fake.touches(), [(SimTouchPhase::Begin, (0.5, 0.25))]);
+
+    // Text that does not arrive is told to the pane that sent it.
+    let text = r#"{"action":"input","event":{"kind":"text","text":"é"}}"#;
+    phone.send(&op(&a, None, text)).await;
+    let sent = || {
+        let inputs = fake.inputs.lock().unwrap();
+        inputs
+            .iter()
+            .any(|input| matches!(input, ScreenInput::Text(_)))
+    };
+    while !sent() {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    fake.emit(ScreenEvent::NotTyped("no clipboard".into()));
+    let failed = loop {
+        match phone.next().await.expect("the stream stays open") {
+            Response::SimFrame { .. } | Response::SimState { .. } => {}
+            answer => break answer,
+        }
+    };
+    assert_eq!(code(&failed), Some("SIM_FAILED"), "{failed:?}");
+
+    // Another simulator is not this stream's.
+    let other = r#"{"action":"snapshot","sim_id":"ios:Mine"}"#;
+    phone.send(&op(&a, None, other)).await;
+    let refused = loop {
+        match phone.next().await.expect("the stream stays open") {
+            Response::SimFrame { .. } | Response::SimState { .. } => {}
+            answer => break answer,
+        }
+    };
+    assert_eq!(code(&refused), Some("SIM_OTHER"));
+
+    // The phone leaving lifts its finger. The other pane still shows it, so the person keeps
+    // it until they hand it back.
+    drop(phone);
+    state(&mut watcher, |sim| sim.viewers == 1).await;
+    assert_eq!(fake.touches().last().unwrap().0, SimTouchPhase::End);
+    let hand_back = format!(
+        r#"{{"action":"control","driver":"agent","sim_id":"{}"}}"#,
+        sim.sim_id
+    );
+    engine.handle_request(op(&a, None, &hand_back)).await;
+    state(&mut watcher, |sim| sim.driver == SimDriver::Agent).await;
+    // A's own agent takes it and lets it go: the watcher stays.
+    for (json, claimed) in [(open, true), (r#"{"action":"close"}"#, false)] {
+        engine.handle_request(op(&a, Some("ag-own"), json)).await;
+        state(&mut watcher, |sim| sim.claim.is_some() == claimed).await;
+    }
+    // B's agent then ends the watching, without saying who it is.
+    let taken = engine.handle_request(op(&b, Some("ag-secret"), open)).await;
+    assert!(matches!(taken, Response::Sim { .. }), "{taken:?}");
+    let closed = loop {
+        match watcher.next().await.expect("why it ended") {
+            Response::SimFrame { .. } => {}
+            Response::SimState { sim } => {
+                let claim = sim.claim.map(|claim| (claim.agent_id, claim.project_root));
+                assert!(matches!(claim, None | Some((None, None))), "{claim:?}");
+            }
+            closed => break closed,
+        }
+    };
+    let Response::SimClosed {
+        reason, message, ..
+    } = closed
+    else {
+        panic!("{closed:?}")
+    };
+    assert_eq!(reason, SimClosedReason::InUse);
+    assert!(!message.contains("ag-secret") && !message.contains(&b));
 }
 
 /// A status too large to send ends the stream with an error, and then the connection: one left

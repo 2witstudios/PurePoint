@@ -35,6 +35,8 @@ const VIEW: readonly string[] = [
   'fs_read',
   // Watch a browser tab; driving it is `browser` (Control).
   'browser_attach',
+  // Watch a simulator; driving it is `sim` (Control).
+  'sim_attach',
 ];
 const CONTROL: readonly string[] = [
   'input',
@@ -63,6 +65,7 @@ const CONTROL: readonly string[] = [
   'conversation_set_setting',
   'conversation_action',
   'browser',
+  'sim',
 ];
 const MANAGE: readonly string[] = [
   'projects',

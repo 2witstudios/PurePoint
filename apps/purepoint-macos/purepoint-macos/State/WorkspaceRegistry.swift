@@ -16,6 +16,15 @@ private struct SurfaceReservation {
     let container: WorkspaceContainer
 }
 
+/// A simulator in view, as far as an agent's request to show something needs to know it.
+@MainActor protocol SimOnScreen: AnyObject {
+    /// Its stream is over, and stays so until `tryAgain`.
+    var hasEnded: Bool { get }
+    /// The person drives it from this tab.
+    var holdsControl: Bool { get }
+    func tryAgain()
+}
+
 /// The single source of truth for pane grouping across every open project.
 ///
 /// The sidebar, the detail view, and the menu commands all read workspaces from here and
@@ -61,6 +70,8 @@ final class WorkspaceRegistry {
     @ObservationIgnored var agentName: ((String, String) -> String?)?
     /// The clock stamped on tabs workspace commands open; tests replace it.
     @ObservationIgnored var now: () -> Date = Date.init
+    /// The simulators in view, by the tab showing each.
+    @ObservationIgnored private var simulators: [SimTab: any SimOnScreen] = [:]
     /// Each workspace's on-screen size in points, reported by its pane grid view.
     @ObservationIgnored private var containerSizes: [String: CGSize] = [:]
 
@@ -642,6 +653,33 @@ final class WorkspaceRegistry {
         mutate(workspaceId) { $0.setContent(.browser(tabId: tabId, url: url), forSurface: surfaceId) }
     }
 
+    /// Show a simulator in a tab, or (with no `simId`) the machine's simulators to choose from.
+    func openSimulator(workspaceId: String, surfaceId: Int, simId: String? = nil, name: String? = nil) {
+        mutate(workspaceId) { $0.setContent(.simulator(simId: simId, name: name), forSurface: surfaceId) }
+    }
+
+    /// Record which simulator a pane shows, so it comes back after a relaunch. Leaves the tab
+    /// alone if it shows something else by now.
+    func updateSimulator(workspaceId: String, surfaceId: Int, simId: String, name: String) {
+        guard case .simulator = workspace(id: workspaceId)?.surface(id: surfaceId)?.content else { return }
+        openSimulator(workspaceId: workspaceId, surfaceId: surfaceId, simId: simId, name: name)
+    }
+
+    func simulatorAppeared(_ shown: any SimOnScreen, workspaceId: String, surfaceId: Int) {
+        simulators[SimTab(workspaceId: workspaceId, surfaceId: surfaceId)] = shown
+    }
+
+    /// A tab moved to another pane appears there before it disappears here.
+    func simulatorDisappeared(_ shown: any SimOnScreen, workspaceId: String, surfaceId: Int) {
+        let tab = SimTab(workspaceId: workspaceId, surfaceId: surfaceId)
+        if simulators[tab] === shown { simulators[tab] = nil }
+    }
+
+    private struct SimTab: Hashable {
+        var workspaceId: String
+        var surfaceId: Int
+    }
+
     /// Show the file navigator in a tab (optionally opened on a file). No daemon involved.
     func openFile(workspaceId: String, surfaceId: Int, path: String?) {
         mutate(workspaceId) { $0.setContent(.file(path: path), forSurface: surfaceId) }
@@ -948,36 +986,56 @@ final class WorkspaceRegistry {
             return (.applied, "Closed t\(tab).")
 
         case .showPage(let browserTab):
-            return showPage(
-                browserTab, in: current, named: currentName, caller: caller, callerLeaf: callerLeaf,
+            return showBeside(
+                .browser(tabId: browserTab, url: nil), called: "the page",
+                isShowing: { if case .browser(let tabId?, _) = $0 { tabId == browserTab } else { false } },
+                in: current, named: currentName, caller: caller, callerLeaf: callerLeaf,
+                containerSize: size, openedAt: openedAt)
+
+        case .showSim(let simId):
+            return showBeside(
+                .simulator(simId: simId, name: nil), called: "the simulator",
+                isShowing: { if case .simulator(let shown?, _) = $0 { shown == simId } else { false } },
+                in: current, named: currentName, caller: caller, callerLeaf: callerLeaf,
                 containerSize: size, openedAt: openedAt)
         }
     }
 
-    /// Put a browser page on screen: already shown → bring it forward; a pane with the
-    /// caller's pages → a tab there; room → a new pane right of the caller's chat; no room → a
-    /// tab beside the chat that does not cover it. Never moves the person's focus.
-    private func showPage(
-        _ browserTab: String, in current: Workspace, named workspaceName: String, caller: String?, callerLeaf: Int,
+    /// Put a page or a simulator on screen: already shown → bring it forward; a pane with the
+    /// caller's pages or simulators → a tab there; room → a new pane right of the caller's chat; no room → a
+    /// tab beside the chat that does not cover it. Never moves the person's focus, and never
+    /// covers a simulator the person is driving: a hidden one would lose their control.
+    private func showBeside(
+        _ content: SurfaceContent, called thing: String, isShowing: (SurfaceContent) -> Bool, in current: Workspace, named workspaceName: String, caller: String?, callerLeaf: Int,
         containerSize: CGSize?, openedAt: Int64
     ) -> (WorkspaceOutcome, String) {
         let workspaceId = current.id
+        func simulator(_ surfaceId: Int?) -> (any SimOnScreen)? {
+            surfaceId.flatMap { simulators[SimTab(workspaceId: workspaceId, surfaceId: $0)] }
+        }
+        func isDriven(_ leafId: Int) -> Bool { simulator(current.panes[leafId]?.activeTabId)?.holdsControl ?? false }
+        let behind = "behind the simulator the person is driving. Ask them to look at it."
         func isPage(_ surface: Surface) -> Bool {
-            if case .browser = surface.content { return true }
-            return false
+            switch surface.content {
+            case .browser, .simulator: true
+            case .empty, .agent, .file: false
+            }
         }
         // 1. Already shown.
-        if let shown = current.surfaces.first(where: {
-            if case .browser(let tabId?, _) = $0.surface.content { return tabId == browserTab }
-            return false
-        }) {
+        if let shown = current.surfaces.first(where: { isShowing($0.surface.content) }) {
             if current.panes[shown.leafId]?.activeTabId == shown.surface.id {
+                if let ended = simulator(shown.surface.id), ended.hasEnded {
+                    ended.tryAgain()
+                    return (.applied, "Already open as t\(shown.surface.id) in p\(shown.leafId); connected to it again.")
+                }
                 return (.unchanged, "Already open as t\(shown.surface.id) in p\(shown.leafId).")
+            }
+            if isDriven(shown.leafId) {
+                return (.unchanged, "Already open as t\(shown.surface.id) in p\(shown.leafId), \(behind)")
             }
             mutate(workspaceId) { $0.panes[shown.leafId]?.activeTabId = shown.surface.id }
             return (.applied, "Already open as t\(shown.surface.id) in p\(shown.leafId); brought it forward.")
         }
-        let content = SurfaceContent.browser(tabId: browserTab, url: nil)
         let callerChatLeaf = caller.flatMap { current.location(ofAgent: $0)?.leafId }
         // 2. A pane already showing the caller's pages (never the pane holding its chat).
         if let pagesLeaf = WorkspaceCommandSupport.readingOrder(of: current.root).first(where: { leafId in
@@ -985,10 +1043,11 @@ final class WorkspaceRegistry {
                 && (current.panes[leafId]?.tabs ?? []).contains(where: { isPage($0) && (caller == nil || $0.openedBy == caller) })
         }),
             let tab = newTabKeepingFocus(
-                workspaceId: workspaceId, leafId: pagesLeaf, content: content, select: true, openedBy: caller,
-                at: openedAt)
+                workspaceId: workspaceId, leafId: pagesLeaf, content: content, select: !isDriven(pagesLeaf),
+                openedBy: caller, at: openedAt)
         {
-            return (.applied, "Opened the page as t\(tab) in p\(pagesLeaf), beside your other pages.")
+            if isDriven(pagesLeaf) { return (.applied, "Opened \(thing) as t\(tab) in p\(pagesLeaf), \(behind)") }
+            return (.applied, "Opened \(thing) as t\(tab) in p\(pagesLeaf), beside your other pages.")
         }
         // 3. Room for a pane to the right of the caller's chat.
         if WorkspaceCommandSupport.splitRefusal(
@@ -999,22 +1058,24 @@ final class WorkspaceRegistry {
             let tab = workspace(id: workspaceId)?.panes[newLeaf]?.tabs.first?.id
         {
             let anchor = callerChatLeaf == callerLeaf ? "your chat" : "p\(callerLeaf)"
-            return (.applied, "Opened the page as t\(tab) in a new pane p\(newLeaf) to the right of \(anchor).")
+            return (.applied, "Opened \(thing) as t\(tab) in a new pane p\(newLeaf) to the right of \(anchor).")
         }
         // 4. No room: a tab beside the chat, left behind it so the chat stays visible.
         let besideChat = callerChatLeaf == callerLeaf
+        let covers = !besideChat && isDriven(callerLeaf)
         guard let tab = newTabKeepingFocus(
-            workspaceId: workspaceId, leafId: callerLeaf, content: content, select: !besideChat, openedBy: caller,
+            workspaceId: workspaceId, leafId: callerLeaf, content: content, select: !besideChat && !covers, openedBy: caller,
             at: openedAt)
         else { return (.notFound, "No pane p\(callerLeaf) in \(workspaceName).") }
         if besideChat {
             return (
                 .applied,
-                "Opened the page as t\(tab) in p\(callerLeaf), beside your chat; there is no room for another pane. "
+                "Opened \(thing) as t\(tab) in p\(callerLeaf), beside your chat; there is no room for another pane. "
                     + "Ask the person to look at it, or select it with `pu tab select t\(tab)`."
             )
         }
-        return (.applied, "Opened the page as t\(tab) in p\(callerLeaf).")
+        if covers { return (.applied, "Opened \(thing) as t\(tab) in p\(callerLeaf), \(behind)") }
+        return (.applied, "Opened \(thing) as t\(tab) in p\(callerLeaf).")
     }
 
     /// Edit a workspace without moving the person's keyboard focus.

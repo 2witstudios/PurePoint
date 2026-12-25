@@ -46,6 +46,7 @@ With `--json`, every row has `machine` (`{member_id, name, local}`) and machines
 | [`pu swarm`](#swarm) | Manage and run swarm compositions |
 | [`pu workspace`](#workspace-pane-tab) | See your workspace in the app |
 | [`pu pane`](#workspace-pane-tab) / [`pu tab`](#workspace-pane-tab) | Arrange panes and tabs in your workspace |
+| [`pu sim`](#sim) | Show and drive a phone simulator |
 | [`pu browser`](#browser) | Drive the project's tabs in the machine's browser |
 | [`pu trigger`](#trigger) | Make a chat react when its turn ends or its pull request changes |
 | [`pu gate`](#gate) | List, switch and run commit checks |
@@ -574,6 +575,39 @@ When a page needs that window, `open`, `show`, `tabs` and `snapshot` say so. Age
 While a person drives the tab from a pane (`control human`, or Take Control in the app), page actions fail with `BROWSER_HUMAN_DRIVING`; `snapshot`, `screenshot` and `console` still work.
 
 The browser is Chrome, Chromium, Edge or Brave on the daemon's machine; set `PU_BROWSER` in the daemon's environment to choose one. Screenshots are saved on the daemon's machine (default `~/.pu/browser/screenshots/`). With `--machine`, pass `--project` and an absolute screenshot path.
+
+## sim
+
+Show and drive a phone simulator on the daemon's machine: an iOS simulator (a Mac with Xcode) or an Android emulator (an Android SDK with an emulator and a phone image). See [Simulator](../product/simulator.md).
+
+```bash
+pu sim list
+pu sim open [<name>] [--platform ios|android] [--no-show]
+pu sim snapshot
+pu sim tap <ref|label|x,y> [--hold <ms>]
+pu sim type <ref|label|x,y|focused> <text> [--submit]
+pu sim swipe <x,y> <x,y> [--duration <ms>]
+pu sim scroll up|down|left|right [<0-1>]
+pu sim press <key>                          # Enter, Backspace, Tab, ArrowDown, a
+pu sim button home|back|app-switcher|lock   # back is Android only
+pu sim wait <text> [--timeout <ms>]
+pu sim screenshot [<path>]
+pu sim record start [<path>] | record stop
+pu sim install <.app|.ipa|.apk>
+pu sim apps | launch <app> [--relaunch] | terminate <app>
+pu sim open-url <address>
+pu sim logs [<app>] [-n <lines>]
+pu sim rotate [portrait|portrait-upside-down|landscape-left|landscape-right]
+pu sim appearance light|dark
+pu sim control human|agent
+pu sim close | shutdown
+```
+
+`open` without a name gives PurePoint's own simulator, made the first time. One agent has it until it closes it, exits or leaves it unused for ten minutes. Another command without `--sim` means the one this agent opened. The first open on a Mac downloads about 200 MB, and a first boot can take minutes; the pane shows how far it is.
+
+`snapshot` prints the screen as an outline. Act on the refs in it (`e5`), and take another after the screen changes. Where Android does not say whether a field's text is typed or its hint, the value is marked `(maybe its hint)`. Points are those of the upright screen.
+
+While a person drives, actions fail with `SIM_HUMAN_DRIVING`; `snapshot`, `screenshot` and `logs` still work. Files are saved on the daemon's machine and never replace one that is there.
 
 ## trigger
 

@@ -1731,6 +1731,46 @@ mod tests {
         assert!(survivors.is_empty(), "{survivors:?} survived");
     }
 
+    /// What the daemon starts because an agent asked, such as the simulator
+    /// engines behind `pu sim open`, is the daemon's child, not the agent's.
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_an_engine_the_daemon_started_should_outlive_the_agent_that_asked_for_it() {
+        let host = NativePtyHost::new();
+        let dir = tempfile::tempdir().unwrap();
+        let asked = dir.path().join("asked");
+        let handle = host
+            .spawn(shell(&format!(
+                "touch '{}'; sleep 60 & wait",
+                asked.display()
+            )))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !asked.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the agent asked");
+        let mut engine = tokio::process::Command::from(pu_core::process::command("/bin/sleep"))
+            .arg("60")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+
+        host.kill(&handle, Duration::from_millis(500))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert!(handle.exit_rx.borrow().is_some());
+        assert!(
+            engine.try_wait().unwrap().is_none(),
+            "the engine was killed"
+        );
+    }
+
     /// A child that is still shutting down when its agent has exited keeps the
     /// rest of the grace period.
     #[tokio::test(flavor = "current_thread")]

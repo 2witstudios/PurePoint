@@ -241,6 +241,8 @@ private struct PaneTab: View {
             Image(systemName: "doc.text").foregroundStyle(.secondary)
         case .browser:
             Image(systemName: "globe").foregroundStyle(.secondary)
+        case .simulator:
+            Image(systemName: "iphone").foregroundStyle(.secondary)
         case .empty:
             Image(systemName: placeholderTitle == nil ? "magnifyingglass" : "hourglass").foregroundStyle(.secondary)
         }
@@ -274,6 +276,8 @@ private struct PaneTab: View {
             return path.map { ($0 as NSString).lastPathComponent } ?? "Files"
         case .browser(_, let url):
             return BrowserAddress.tabTitle(for: url)
+        case .simulator(_, let name):
+            return name ?? "Simulator"
         case .empty:
             return placeholderTitle ?? "New Tab"
         }

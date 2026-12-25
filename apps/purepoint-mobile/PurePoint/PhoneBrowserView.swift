@@ -1,4 +1,3 @@
-import ImageIO
 import SwiftUI
 import UIKit
 
@@ -158,7 +157,7 @@ import UIKit
         decoding = true
         let stream = stream
         Task { [weak self] in
-            let image = await Task.detached(priority: .userInitiated) { Self.decode(next.data) }.value
+            let image = await ViewerFrame.decoded(next.data).image
             guard let self else { return }
             if let image {
                 self.frame = image
@@ -173,12 +172,6 @@ import UIKit
                 self.draw(waiting)
             }
         }
-    }
-
-    nonisolated static func decode(_ base64: String) -> CGImage? {
-        guard let data = Data(base64Encoded: base64),
-              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
     // MARK: Driving
@@ -455,80 +448,5 @@ struct PhoneBrowserView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-/// A saved workspace that holds browser tabs and no agent, opened from its sidebar row (PHBR-12).
-struct PhoneBrowserRoute: Hashable {
-    let machine: String
-    let project: String
-    let workspaceId: String
-}
-
-/// The browser-only workspace screen: its browser tabs, one shown at a time.
-struct PhoneBrowserWorkspaceScreen: View {
-    @ObservedObject var model: AgentControlModel
-    let route: PhoneBrowserRoute
-    /// Nil until the layout is read.
-    @State private var tabs: [AgentWorkspaceLayout.Tab]?
-    @State private var selected: Int?
-    @State private var error: String?
-
-    private func label(_ tab: AgentWorkspaceLayout.Tab, _ index: Int, of count: Int) -> String {
-        if let url = tab.url, !url.isEmpty { return PhoneBrowserAddress.host(of: url) }
-        return count > 1 ? "Browser \(index + 1)" : "Browser"
-    }
-
-    var body: some View {
-        let tabs = tabs ?? []
-        let current = tabs.first { $0.id == selected } ?? tabs.first
-        VStack(spacing: 0) {
-            if tabs.count > 1 {
-                Picker("Browser tab", selection: Binding(get: { current?.id ?? 0 }, set: { selected = $0 })) {
-                    ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
-                        Text(label(tab, index, of: tabs.count)).tag(tab.id)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Theme.chrome)
-            }
-            if let current, let browserTab = current.browserTab {
-                let place = BrowserPlace(
-                    machine: route.machine, project: route.project, workspace: route.workspaceId, surface: current.id)
-                PhoneBrowserView(model: model, place: place, tabId: browserTab, url: current.url).id(place)
-            } else if let error {
-                message(error) { Button("Try Again") { Task { await load() } }.buttonStyle(.bordered).tint(Theme.ink) }
-            } else if self.tabs == nil, model.connected {
-                ProgressView("Opening browser…").tint(Theme.muted).foregroundStyle(Theme.muted)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                message(self.tabs == nil ? "Not connected to that machine." : "This workspace has no browser tab open.") {}
-            }
-        }
-        .background(Theme.ground)
-        .navigationTitle("Browser")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.chrome, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
-        .task(id: model.connected) { await load() }
-    }
-
-    private func load() async {
-        guard model.connected else { return }
-        do {
-            let layout = try await model.workspaceLayout(machine: route.machine, project: route.project, workspaceId: route.workspaceId)
-            tabs = layout.panes.flatMap(\.tabs).filter { $0.kind == "browser" && $0.browserTab != nil }
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func message(_ text: String, @ViewBuilder action: () -> some View) -> some View {
-        VStack(spacing: 12) {
-            Text(text).font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
-            action()
-        }
-        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

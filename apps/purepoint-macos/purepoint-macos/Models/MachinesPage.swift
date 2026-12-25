@@ -480,6 +480,7 @@ nonisolated enum MachinesPage {
         ("Type into terminals and send prompts", ["input", "conversation_send"]),
         ("Start, stop and rename agents", ["spawn", "kill", "rename"]),
         ("Watch and drive browsers", ["browser_attach", "browser"]),
+        ("Watch and drive simulators", ["sim_attach", "sim"]),
         ("Get notifications", ["push_register"]),
         ("Change files and use git", ["fs_write", "git_exec"]),
         ("Create or delete worktrees", ["create_worktree", "delete_worktree"]),

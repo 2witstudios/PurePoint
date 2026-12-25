@@ -51,6 +51,10 @@ import type { ReviewSources } from './ReviewSources';
 import type { RootKey } from './RootKey';
 import type { RuntimeRequest } from './RuntimeRequest';
 import type { SignedJoinRequest } from './SignedJoinRequest';
+import type { SimApp } from './SimApp';
+import type { SimClosedReason } from './SimClosedReason';
+import type { SimInfo } from './SimInfo';
+import type { SimSupport } from './SimSupport';
 import type { SkillConflict } from './SkillConflict';
 import type { SkillInfo } from './SkillInfo';
 import type { Snapshot } from './Snapshot';
@@ -250,6 +254,81 @@ export type Response =
     }
   | { type: 'browser_tab_state'; tab: BrowserTabInfo }
   | { type: 'browser_tab_closed'; tab_id: string }
+  | { type: 'sim'; sim: SimInfo }
+  | {
+      type: 'sim_list';
+      /**
+       * PurePoint's own first, then the ones that are on, then by name.
+       */
+      sims: Array<SimInfo>;
+      /**
+       * One entry per platform.
+       */
+      support: Array<SimSupport>;
+    }
+  | {
+      type: 'sim_snapshot';
+      sim: SimInfo;
+      /**
+       * Indented outline; usable elements carry `[ref=eN]`.
+       */
+      tree: string;
+    }
+  | {
+      type: 'sim_screenshot';
+      sim_id: string;
+      /**
+       * A PNG on the daemon's machine.
+       */
+      path: string;
+    }
+  | {
+      type: 'sim_recording';
+      sim_id: string;
+      /**
+       * An MP4 on the daemon's machine.
+       */
+      path: string;
+    }
+  | { type: 'sim_apps'; sim_id: string; apps: Array<SimApp> }
+  | {
+      type: 'sim_logs';
+      sim_id: string;
+      /**
+       * The app the lines are from, when one was named or is in front.
+       */
+      app_id?: string | null;
+      lines: Array<string>;
+    }
+  | { type: 'sim_attached'; sim: SimInfo }
+  | {
+      type: 'sim_frame';
+      sim_id: string;
+      seq: number;
+      /**
+       * Base64 JPEG, not turned: a simulator in landscape still sends portrait pictures.
+       */
+      data: string;
+      /**
+       * The picture's size in pixels, before turning.
+       */
+      width: number;
+      height: number;
+      /**
+       * Degrees to turn the picture clockwise to show it upright: 0, 90, 180 or 270.
+       */
+      rotation: number;
+    }
+  | { type: 'sim_state'; sim: SimInfo }
+  | {
+      type: 'sim_closed';
+      sim_id: string;
+      reason: SimClosedReason;
+      /**
+       * In words for the person.
+       */
+      message: string;
+    }
   | { type: 'workspace_subscribed' }
   | {
       type: 'workspace_event';

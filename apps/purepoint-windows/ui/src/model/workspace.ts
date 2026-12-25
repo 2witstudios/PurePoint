@@ -73,7 +73,12 @@ export type SurfaceContent =
    * tab (`null` until opened); `url` is the last page shown, so a tab lost to a daemon or browser
    * restart reopens where it was.
    */
-  | { readonly kind: 'browser'; readonly tabId: string | null; readonly url: string | null };
+  | { readonly kind: 'browser'; readonly tabId: string | null; readonly url: string | null }
+  /**
+   * A simulator (or phone) on the project's machine. `simId` is the daemon's; both are `null`
+   * while the pane is still choosing one. `simName` keeps the tab's title across relaunches.
+   */
+  | { readonly kind: 'simulator'; readonly simId: string | null; readonly simName: string | null };
 
 export const EMPTY_CONTENT: SurfaceContent = { kind: 'empty' };
 
@@ -90,6 +95,13 @@ export function browserContent(
   url: string | null = null,
 ): SurfaceContent {
   return { kind: 'browser', tabId, url };
+}
+
+export function simulatorContent(
+  simId: string | null = null,
+  simName: string | null = null,
+): SurfaceContent {
+  return { kind: 'simulator', simId, simName };
 }
 
 export function contentAgentId(content: SurfaceContent): string | null {

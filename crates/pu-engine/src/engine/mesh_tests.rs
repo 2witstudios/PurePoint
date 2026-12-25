@@ -1335,7 +1335,7 @@ async fn given_a_v017_view_grant_on_an_admin_should_sign_it_as_todays_view_once(
         engine.set_machine_identity_for_test(key.clone());
         engine.init_mesh(&home);
         assert!(engine.mesh_spread().caught_up(&engine));
-        engine.upgrade_v017_grants().await;
+        engine.upgrade_preset_grants().await;
     };
     start().await;
     let policy = admin.policy().unwrap().unwrap();
@@ -1387,7 +1387,7 @@ async fn given_a_v017_view_grant_on_a_member_should_leave_the_policy_alone() {
     b.store.apply(&envelope).unwrap();
 
     b.engine.invalidate_mesh_edge();
-    b.engine.upgrade_v017_grants().await;
+    b.engine.upgrade_preset_grants().await;
     assert_eq!(b.store.envelope().unwrap().unwrap(), envelope);
 }
 

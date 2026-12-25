@@ -10,6 +10,7 @@ import { type DragEvent, createContext, useContext, useState, useSyncExternalSto
 import { useStore } from 'zustand';
 import { isAgentStatusAlive } from '../../model/agentStatus.ts';
 import { browserTabTitle } from '../../model/browser.ts';
+import { simTabTitle } from '../../model/sim.ts';
 import { canSplit, topTrailingLeafId } from '../../model/paneSplit.ts';
 import { agentDisplayName, type AgentModel } from '../../model/workspaceModel.ts';
 import { contentAgentId, paneCount, type Surface } from '../../model/workspace.ts';
@@ -197,6 +198,8 @@ function tabIcon(
       return ['doc.text', 'secondary'];
     case 'browser':
       return ['globe', 'secondary'];
+    case 'simulator':
+      return ['iphone', 'secondary'];
     case 'empty':
       return ['magnifyingglass', 'secondary'];
   }
@@ -214,6 +217,8 @@ export function tabTitle(surface: Surface, agent: AgentModel | null): string {
     }
     case 'browser':
       return browserTabTitle(surface.content.url);
+    case 'simulator':
+      return simTabTitle(surface.content.simName);
     case 'empty':
       return 'New Tab';
   }

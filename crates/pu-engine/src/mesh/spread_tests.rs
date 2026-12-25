@@ -614,9 +614,9 @@ fn upgraded(computer: &MeshComputer) -> Option<bool> {
 async fn given_two_admins_signing_v017_grants_apart_should_make_one_policy() {
     let (a, b, _x) = two_admins_with_a_v017_grant().await;
     let before = standing(&a).rank.version;
-    a.engine.upgrade_v017_grants().await;
+    a.engine.upgrade_preset_grants().await;
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    b.engine.upgrade_v017_grants().await;
+    b.engine.upgrade_preset_grants().await;
     assert_eq!((upgraded(&a), upgraded(&b)), (Some(true), Some(true)));
     assert_eq!(standing(&a).rank.version, before + 1);
     assert_eq!(standing(&a), standing(&b));
@@ -914,7 +914,7 @@ async fn given_a_noted_conflict_should_not_sign_v017_grants_until_it_is_settled(
     a.engine.learn_mesh_policy(&rival).await;
     assert!(a.store.conflict().unwrap().is_some());
     let before = standing(&a);
-    a.engine.upgrade_v017_grants().await;
+    a.engine.upgrade_preset_grants().await;
     assert_eq!(standing(&a), before);
     assert_eq!(upgraded(&a), Some(false));
 
@@ -937,7 +937,7 @@ async fn given_a_machine_asleep_should_sign_a_used_meshs_v016_grants_without_it(
     let today = presets::ops("manage").unwrap();
     let mut old: Vec<String> = today
         .iter()
-        .filter(|op| !op.ends_with("machine_stats"))
+        .filter(|op| !op.ends_with("machine_stats") && !op.starts_with("sim"))
         .cloned()
         .collect();
     old.extend(
@@ -950,7 +950,7 @@ async fn given_a_machine_asleep_should_sign_a_used_meshs_v016_grants_without_it(
         ]
         .map(String::from),
     );
-    assert_eq!((old.len(), today.len()), (69, 66));
+    assert_eq!((old.len(), today.len()), (69, 68));
     let grant = |from: &str, ops: &[String]| Grant {
         from: from.into(),
         to: ALL_COMPUTERS.into(),

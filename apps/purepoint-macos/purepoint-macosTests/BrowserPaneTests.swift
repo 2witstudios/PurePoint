@@ -116,6 +116,10 @@ struct BrowserPaneTests {
         #expect(result.panes[0]?.tabs == [Surface(id: 0, content: .agent("ag-terminal")),
                                           Surface(id: newTab, content: browser)])
         #expect(result.panes[splitPane]?.activeTab == Surface(id: splitSurface, content: browser))
+
+        PaneCellView.fillSurface(.openSimulatorPane, workspaceId: id, surfaceId: newTab, at: nil,
+                                 appState: appState, registry: registry)
+        #expect(registry.workspace(id: id)?.surface(id: newTab)?.content == .simulator(simId: nil, name: nil))
         #expect(appState.projectState(forWorkspace: id, registry: registry)?.endpoint.machineId == machineId)
     }
 
@@ -281,7 +285,7 @@ struct BrowserPaneTests {
     }
 
     @Test func aStoppedAttachNeverDisplacesItsReplacementsStream() async throws {
-        let writer = BrowserStreamWriter()
+        let writer = ViewerStreamWriter()
         let replacement = RecordingByteStream()
         let stale = RecordingByteStream()
         // The replacement attach registers first; the stopped one resumes late.

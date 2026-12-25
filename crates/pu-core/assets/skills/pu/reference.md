@@ -253,6 +253,27 @@ pu browser tabs                         # --tab <id> targets a tab; default is t
 ```
 Re-run `snapshot` after the page changes: refs do not survive navigation. `BROWSER_HUMAN_DRIVING` means the person took control of the tab in their pane; wait and retry rather than working around it.
 
+### Simulator
+A phone simulator on this machine, shared with the person's simulator pane. One agent has it at a time.
+```
+pu sim list                            # simulators, and which kinds this machine can run
+pu sim open                            # start PurePoint's own, take it and show it (--platform android, --no-show)
+pu sim snapshot                        # screen outline; each line carries [ref=eN]
+pu sim tap e3                          # or a label ("Sign in") or a point (120,400); --hold 800
+pu sim type e5 "hello" --submit        # replace a field's text, then press Return
+pu sim scroll down                     # also: swipe 200,600 200,200
+pu sim button home                     # back (Android), app-switcher, lock
+pu sim wait "Saved"                    # wait for text (default 10 s)
+pu sim install build/App.app           # .app or .ipa on iOS, .apk on Android
+pu sim launch com.example.app --relaunch
+pu sim logs com.example.app -n 100     # default: the app in front
+pu sim screenshot                      # PNG path on this machine; read it to see the screen
+pu sim record start | record stop      # an MP4
+pu sim rotate | appearance dark | open-url <address>
+pu sim close                           # let go of it; it turns off by itself once idle
+```
+Take a new `snapshot` after the screen changes. `SIM_HUMAN_DRIVING` means the person took over; wait and retry. `SIM_IN_USE` means another agent has it. Name one of the person's own simulators only when they ask for it.
+
 ### Showing work in the app
 ```bash
 pu workspace                            # your workspace: panes p1.., tabs t1.., who opened them, where the person is

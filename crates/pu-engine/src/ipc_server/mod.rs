@@ -37,6 +37,7 @@ mod machines;
 mod relay;
 mod signals;
 mod streams;
+mod viewed;
 
 #[cfg(test)]
 mod device_tests;
@@ -66,6 +67,10 @@ enum StreamMode {
         recursive: bool,
     },
     Browser(String),
+    Sim {
+        project_root: String,
+        sim_id: String,
+    },
     /// An upload with more chunks to come, by upload ID.
     Upload(String),
 }
@@ -89,6 +94,13 @@ impl StreamMode {
                 recursive: *recursive,
             },
             Request::BrowserAttach { project_root, .. } => Self::Browser(project_root.clone()),
+            Request::SimAttach {
+                project_root,
+                sim_id,
+            } => Self::Sim {
+                project_root: project_root.clone(),
+                sim_id: sim_id.clone(),
+            },
             Request::AttachFile {
                 upload_id,
                 done: false,
@@ -847,7 +859,7 @@ impl IpcServer {
             }
             StreamMode::Browser(project_root) => {
                 if let Response::BrowserAttached { tab } = &response {
-                    return Box::pin(streams::handle_browser_stream(
+                    return Box::pin(viewed::handle_browser_stream(
                         reader,
                         pending,
                         writer,
@@ -855,6 +867,23 @@ impl IpcServer {
                         principal,
                         &project_root,
                         &tab.tab_id,
+                    ))
+                    .await;
+                }
+            }
+            StreamMode::Sim {
+                project_root,
+                sim_id,
+            } => {
+                if matches!(response, Response::SimAttached { .. }) {
+                    return Box::pin(viewed::handle_sim_stream(
+                        reader,
+                        pending,
+                        writer,
+                        engine,
+                        principal,
+                        &project_root,
+                        &sim_id,
                     ))
                     .await;
                 }

@@ -408,7 +408,7 @@ nonisolated struct WorkspaceProject: Codable, Identifiable, Sendable {
 }
 
 /// One saved workspace, summarized: each pane's tabs in order, as an agent
-/// ID, `nil` for an empty tab, or `""` for any other tab (a file, a browser).
+/// ID, `nil` for an empty tab, or `""` for any other tab (a file, a browser, a simulator).
 nonisolated struct SavedWorkspace: Codable, Equatable, Sendable {
     let id: String
     let worktreeId: String?
@@ -416,6 +416,8 @@ nonisolated struct SavedWorkspace: Codable, Equatable, Sendable {
     /// The daemon browser tabs its browser tabs show (PHBR-12). One may have closed since: opening
     /// it brings its page back.
     var browserTabs: [String]? = nil
+    /// The simulators its simulator tabs show.
+    var simulators: [String]? = nil
 }
 
 /// One sidebar row, as the desktop draws it: a workspace named after its first agent, with
@@ -423,12 +425,15 @@ nonisolated struct SavedWorkspace: Codable, Equatable, Sendable {
 nonisolated struct WorkspaceSidebarRow: Identifiable {
     let id: String
     /// The workspace's live agents in tab order; the first names the row and opens on tap.
-    /// Empty for a workspace holding only browser tabs, which opens its browser instead.
+    /// Empty for a workspace holding only browsers and simulators, which opens those instead.
     let agents: [ControlledAgent]
     let panes: Int
     let tabs: Int
     var browserTabs: [String] = []
-    var isBrowserOnly: Bool { agents.isEmpty }
+    var simulators: [String] = []
+    var isViewerOnly: Bool { agents.isEmpty }
+    /// What a row without an agent is called.
+    var viewerTitle: String { browserTabs.isEmpty ? "Simulator" : "Browser" }
     var primary: ControlledAgent { agents[0] }
     /// The agent whose status the row shows: one asking for attention, else the first.
     func statusAgent(available: Bool, now: Date = .now) -> ControlledAgent {
@@ -438,7 +443,7 @@ nonisolated struct WorkspaceSidebarRow: Identifiable {
 
     /// Rows for one project's agents, keyed by worktree (`nil` for the project root). Saved
     /// workspaces come first in their saved order, dropping tabs whose agent is gone (as the
-    /// desktop does); agents no workspace holds follow as rows of their own. A browser saved in a
+    /// desktop does); agents no workspace holds follow as rows of their own. A browser or simulator saved in a
     /// worktree not in `worktrees` was left behind by its removal and has no row.
     static func rows(saved: [SavedWorkspace]?, agents: [ControlledAgent], worktrees: Set<String>) -> [String?: [Self]] {
         let byID = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -456,11 +461,12 @@ nonisolated struct WorkspaceSidebarRow: Identifiable {
             }.filter { !$0.isEmpty }
             let tabCount = panes.reduce(0) { $0 + $1.count }
             guard let first = members.first else {
-                // No live agent: still a row when it shows a browser the phone can open.
-                if let browsers = workspace.browserTabs, !browsers.isEmpty,
+                // No live agent: still a row when it shows a browser or simulator the phone can open.
+                let browsers = workspace.browserTabs ?? [], simulators = workspace.simulators ?? []
+                if !browsers.isEmpty || !simulators.isEmpty,
                    workspace.worktreeId.map(worktrees.contains) ?? true {
                     rows[workspace.worktreeId, default: []].append(
-                        Self(id: workspace.id, agents: [], panes: panes.count, tabs: tabCount, browserTabs: browsers))
+                        Self(id: workspace.id, agents: [], panes: panes.count, tabs: tabCount, browserTabs: browsers, simulators: simulators))
                 }
                 continue
             }
@@ -549,6 +555,9 @@ nonisolated struct AgentWorkspaceLayout: Decodable, Equatable, Sendable {
         /// not opened its page yet has neither.
         var browserTab: String? = nil
         var url: String? = nil
+        /// A simulator tab's simulator and its name; neither while one is still being chosen.
+        var simId: String? = nil
+        var simName: String? = nil
     }
 
     let id: String

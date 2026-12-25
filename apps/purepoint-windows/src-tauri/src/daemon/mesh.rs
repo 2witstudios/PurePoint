@@ -363,11 +363,11 @@ mod tests {
     }
 
     /// The fixture's v0.17 grants are what an admin's start signs again (pu_core
-    /// `upgrade_v017_grants`): the policy's grants from d-oldphone, which both apps label as
+    /// `upgrade_preset_grants`): the policy's grants from d-oldphone, which both apps label as
     /// their presets.
     #[test]
     fn given_the_fixtures_v017_grants_should_sign_them_as_its_policy_grants() {
-        use pu_core::mesh::policy::{Grant, upgrade_v017_grants};
+        use pu_core::mesh::policy::{Grant, upgrade_preset_grants};
         let fixture: serde_json::Value = serde_json::from_str(GRANTS).unwrap();
         let old: Vec<Grant> = serde_json::from_value(fixture["v017Grants"].clone()).unwrap();
         let policy: Vec<Grant> =
@@ -377,7 +377,7 @@ mod tests {
             .filter(|grant| grant.from == "d-oldphone")
             .collect();
         assert!(!old.is_empty());
-        assert_eq!(upgrade_v017_grants(&old), Some(signed));
+        assert_eq!(upgrade_preset_grants(&old), Some(signed));
     }
 
     #[test]

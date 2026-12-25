@@ -34,10 +34,27 @@ import UIKit
     @Test func browserIsVisibleByDefaultAndRanksAboveFiles() {
         let paneItems = CommandPaletteItem.buildItems(
             builtInVariants: [], agents: [], swarms: [], includeFiles: true)
-        #expect(CommandPaletteViewController.filter(paneItems, query: "").map(\.id) == ["files", "browser"])
+        #expect(CommandPaletteViewController.filter(paneItems, query: "").map(\.id) == ["files", "browser", "simulator"])
         #expect(CommandPaletteViewController.filter(paneItems, query: "browser").map(\.id) == ["browser", "files"])
         for query in ["web", "url", "page", "site"] {
             #expect(CommandPaletteViewController.filter(paneItems, query: query).first?.id == "browser")
+        }
+    }
+
+    @Test func simulatorIsFoundByWhatItRunsAndOpensImmediately() throws {
+        let paneItems = CommandPaletteItem.buildItems(
+            builtInVariants: [], agents: [], swarms: [], includeFiles: true)
+        for query in ["simulator", "emulator", "iphone", "ipad", "android"] {
+            #expect(CommandPaletteViewController.filter(paneItems, query: query).first?.id == "simulator")
+        }
+        let vc = CommandPaletteViewController()
+        vc.loadViewIfNeeded()
+        var results: [CommandPaletteResult] = []
+        vc.onSelect = { results.append($0) }
+        vc.selectItem(.simulator)
+        guard case .openSimulatorPane = try #require(results.first) else {
+            Issue.record("Expected the Simulator choice to open a simulator immediately")
+            return
         }
     }
 

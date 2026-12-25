@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use pu_core::git_hook::GitHookInput;
-use pu_core::protocol::{Batches, Request, Response};
+use pu_core::protocol::{Batches, Request, Response, SimOp};
 use pu_core::types::CommitCheckPhase;
 
 use crate::error::CliError;
@@ -61,6 +61,10 @@ const DELIVERY_TIMEOUT: Duration = Duration::from_secs(180);
 /// stops answers at once, by closing the connection.
 const SWARM_SETUPS: u32 = 12;
 
+/// Each step of these has a limit of its own in the daemon; this is past them together.
+const SIM_OPEN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+const SIM_TIMEOUT: Duration = Duration::from_secs(6 * 60);
+
 /// How many new worktrees `request` may make, each with a setup command to
 /// finish before the daemon answers.
 fn setups(request: &Request) -> u32 {
@@ -105,6 +109,13 @@ fn timeout_for(request: &Request) -> Duration {
                 prompt, plan_mode, ..
             } if *plan_mode || !prompt.trim().is_empty() => DELIVERY_TIMEOUT,
             Request::NestedWorktree { request, .. } => return timeout_for(request),
+            // The first one downloads what simulators need, then boots.
+            Request::Sim {
+                op: SimOp::Open { .. },
+                ..
+            } => SIM_OPEN_TIMEOUT,
+            // Reading a screen starts a test runner the first time, and an app may be large.
+            Request::Sim { .. } => SIM_TIMEOUT,
             _ => REQUEST_TIMEOUT,
         }
 }

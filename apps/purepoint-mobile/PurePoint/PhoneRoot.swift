@@ -4,10 +4,10 @@ import SwiftUI
 import UIKit
 
 /// Screens pushed over the sidebar home.
-enum MobileRoute: Hashable { case agent, browser(PhoneBrowserRoute) }
+enum MobileRoute: Hashable { case agent, viewer(PhoneViewerRoute) }
 
-/// App root: the home screen is the sidebar of every machine in the mesh; its agents and browsers
-/// push over it. The root owns the device's mesh (`DeviceMesh`), which keeps the one `pu-device/3`
+/// App root: the home screen is the sidebar of every machine in the mesh; its agents, browsers and
+/// simulators push over it. The root owns the device's mesh (`DeviceMesh`), which keeps the one `pu-device/3`
 /// session open by itself and drives the agent model.
 struct PhoneRootView: View {
     @StateObject private var actions = WorkspaceActions()
@@ -23,9 +23,9 @@ struct PhoneRootView: View {
             HomeView(
                 model: mesh.agentControl, actions: actions,
                 openAgent: openAgent,
-                openBrowser: { route in
+                openViewer: { route in
                     mesh.agentControl.cancelPendingAgentRestore()
-                    path = [.browser(route)]
+                    path = [.viewer(route)]
                 },
                 openConnections: {
                     mesh.agentControl.cancelPendingAgentRestore()
@@ -36,8 +36,8 @@ struct PhoneRootView: View {
                 switch route {
                 case .agent:
                     AgentScreen(model: mesh.agentControl, actions: actions, open: openAgent)
-                case .browser(let route):
-                    PhoneBrowserWorkspaceScreen(model: mesh.agentControl, route: route)
+                case .viewer(let route):
+                    PhoneViewerWorkspaceScreen(model: mesh.agentControl, route: route)
                 }
             }
         }
@@ -87,7 +87,7 @@ struct PhoneRootView: View {
         }
     }
 
-    // Inventory polls while the sidebar or an agent is on screen, not under a browser.
+    // Inventory polls while the sidebar or an agent is on screen, not under a browser or simulator.
     private func updateInventoryVisibility() { mesh.agentControl.setInventoryVisible(path.last == nil || path.last == .agent) }
     private func openAgent(_ machine: AgentMachine, _ agent: ControlledAgent) {
         let control = mesh.agentControl

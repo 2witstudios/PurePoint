@@ -26,6 +26,12 @@ import { useAppState } from '../shell/appContext.ts';
 import { TerminalPane } from '../terminal/TerminalPane.tsx';
 import { AgentChatPane } from '../chat/AgentChatView.tsx';
 import { BrowserPaneView } from '../browser/BrowserPaneView.tsx';
+import { SimPaneView } from '../sim/SimPaneView.tsx';
+import { canDriveSims, canOpenProjectSimulator } from '../../model/sim.ts';
+import type { Request, SimInfo } from '../../protocol';
+import { daemonRequest } from '../../services/daemon.ts';
+import { machineDaemonClient } from '../../services/machines.ts';
+import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
 import { PaneTabBar } from './PaneTabBar.tsx';
 import {
   type PaneDropZone,
@@ -175,6 +181,19 @@ function PaneContent({
           registry={registry}
         />
       );
+    case 'simulator':
+      return (
+        <SimTab
+          key={surfaceId}
+          workspaceId={workspaceId}
+          surfaceId={surfaceId}
+          simId={content.simId}
+          simName={content.simName}
+          isFocused={isFocused}
+          onFocus={onFocus}
+          registry={registry}
+        />
+      );
     case 'empty':
       return (
         <EmptyTabView
@@ -277,6 +296,102 @@ function BrowserTab({
   );
 }
 
+/** A simulator of the project's machine (SIM), or the picker while the tab chooses one. */
+function SimTab({
+  workspaceId,
+  surfaceId,
+  simId,
+  simName,
+  isFocused,
+  onFocus,
+  registry,
+  mesh = sharedMeshFollower(),
+}: {
+  workspaceId: string;
+  surfaceId: number;
+  simId: string | null;
+  simName: string | null;
+  isFocused: boolean;
+  onFocus: () => void;
+  registry: WorkspaceRegistry;
+  mesh?: Pick<MeshFollower, 'store'>;
+}) {
+  const app = useAppState();
+  const projectId = registry.projectRoot(workspaceId);
+  const project = useStore(app.store, () =>
+    projectId === null ? null : app.projectState(projectId),
+  );
+  const machineId = project?.machineId ?? null;
+  // A View grant on the project's machine watches without controls.
+  const grants = useStore(mesh.store, (state) =>
+    machineId === null ? null : (state.grants.get(machineId) ?? null),
+  );
+  const request = useMemo(
+    () =>
+      machineId === null
+        ? daemonRequest
+        : (next: Request) => machineDaemonClient(machineId).send(next),
+    [machineId],
+  );
+  const onChoose = useCallback(
+    (sim: SimInfo) => {
+      registry.updateSimulator(workspaceId, surfaceId, sim.sim_id, sim.name);
+    },
+    [registry, surfaceId, workspaceId],
+  );
+  const projectRoot = project?.projectRoot ?? null;
+  const onDriven = useCallback(
+    (driven: boolean) => {
+      if (projectRoot !== null && simId !== null) registry.setSimDriven(projectRoot, simId, driven);
+    },
+    [registry, projectRoot, simId],
+  );
+  const onEnded = useCallback(
+    (ended: boolean) => {
+      if (projectRoot !== null && simId !== null) registry.setSimEnded(projectRoot, simId, ended);
+    },
+    [registry, projectRoot, simId],
+  );
+  // An agent showed this simulator again (`show_sim`): a stream that ended attaches again.
+  const [revive, setRevive] = useState(0);
+  useEffect(
+    () =>
+      registry.onSimShown((shownIn, shown) => {
+        if (shownIn === workspaceId && shown === surfaceId) setRevive((n) => n + 1);
+      }),
+    [registry, surfaceId, workspaceId],
+  );
+  if (project === null) {
+    return (
+      <div className="pane-browser-unavailable" onMouseDown={onFocus}>
+        The project is not connected
+      </div>
+    );
+  }
+  const identity = project.snapshot().identity;
+  return (
+    <SimPaneView
+      // A new project connection is a new session.
+      key={project.projectId}
+      projectRoot={project.projectRoot}
+      machineId={machineId}
+      machineName={app.machine(project)?.machine.name ?? null}
+      simId={simId}
+      simName={simName}
+      onWindows={machineId === null}
+      mayDrive={canDriveSims(grants, identity?.projectId ?? null)}
+      isFocused={isFocused}
+      onFocus={onFocus}
+      onChoose={onChoose}
+      agentName={(agentId) => registry.agentName(project.projectRoot, agentId)}
+      request={request}
+      revive={revive}
+      onDriven={onDriven}
+      onEnded={onEnded}
+    />
+  );
+}
+
 /** Swift `EmptyTabView`: an empty tab, which opens the palette to spawn an agent or open files. */
 function EmptyTabView({
   workspaceId,
@@ -292,6 +407,9 @@ function EmptyTabView({
   const supportsBrowser = useStore(app.store, () =>
     canOpenProjectBrowser(app.projectStateForWorkspace(workspaceId)),
   );
+  const supportsSimulator = useStore(app.store, () =>
+    canOpenProjectSimulator(app.projectStateForWorkspace(workspaceId)),
+  );
   // A split or New Tab marks the tab it created; that tab opens the palette once it is on screen.
   useEffect(() => {
     if (pending !== surfaceId) return;
@@ -305,7 +423,7 @@ function EmptyTabView({
       <span className="pane-empty-tab-title">Empty Tab</span>
       <span className="pane-empty-tab-caption">
         {supportsBrowser
-          ? 'Spawn a new agent, open files, or open a browser'
+          ? 'Spawn a new agent, open files, or open a browser or simulator'
           : 'Spawn a new agent or open files'}
       </span>
       <div className="pane-empty-tab-buttons">
@@ -327,6 +445,17 @@ function EmptyTabView({
             }}
           >
             Open Browser
+          </button>
+        )}
+        {supportsSimulator && (
+          <button
+            type="button"
+            className="pane-empty-tab-button"
+            onClick={() => {
+              registry.openSimulator(workspaceId, surfaceId);
+            }}
+          >
+            Open Simulator
           </button>
         )}
       </div>

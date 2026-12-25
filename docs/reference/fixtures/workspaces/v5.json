@@ -1,0 +1,48 @@
+{
+  "activeWorkspaceId" : "ws-ag-a",
+  "version" : 5,
+  "workspaces" : [
+    {
+      "focusedLeafId" : 0,
+      "id" : "ws-ag-a",
+      "nextLeafId" : 2,
+      "nextSurfaceId" : 3,
+      "tree" : {
+        "axis" : "vertical",
+        "first" : {
+          "activeTabId" : 0,
+          "leafId" : 0,
+          "tabs" : [
+            {
+              "agentId" : "ag-a",
+              "id" : 0,
+              "kind" : "agent"
+            }
+          ],
+          "type" : "leaf"
+        },
+        "ratio" : 0.5,
+        "second" : {
+          "activeTabId" : 1,
+          "leafId" : 1,
+          "tabs" : [
+            {
+              "id" : 1,
+              "kind" : "simulator",
+              "openedAtMs" : 1700000000000,
+              "openedBy" : "ag-a",
+              "simId" : "S1",
+              "simName" : "iPhone 17"
+            },
+            {
+              "id" : 2,
+              "kind" : "simulator"
+            }
+          ],
+          "type" : "leaf"
+        },
+        "type" : "split"
+      }
+    }
+  ]
+}

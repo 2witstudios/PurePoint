@@ -245,6 +245,10 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case browser(projectRoot: String, op: BrowserOp)
     /// Watch and drive a browser tab: frames and tab state until it closes.
     case browserAttach(projectRoot: String, tabId: String?)
+    /// An op on the daemon's machine's simulators, as the person (protocol 27).
+    case sim(projectRoot: String, op: SimOp)
+    /// Watch and drive a simulator: frames and its state until it is gone.
+    case simAttach(projectRoot: String, simId: String)
     /// `fetchBase`: create from the base fetched from the identifying remote; `allowLocalBase`:
     /// the explicit "Use local <base>" retry after `worktreeFetchFailed`, which creates from the
     /// local tip without fetching and is sent without `fetchBase` (C6 Rev 2.1, MESH-PROJ.5). Both
@@ -651,6 +655,14 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode("browser_attach", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encodeIfPresent(tabId, forKey: .key("tab_id"))
+        case .sim(let projectRoot, let op):
+            try container.encode("sim", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(op, forKey: .key("op"))
+        case .simAttach(let projectRoot, let simId):
+            try container.encode("sim_attach", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(simId, forKey: .key("sim_id"))
         case .createWorktree(let projectRoot, let name, let base, let fetchBase, let allowLocalBase, let baseCommit):
             try container.encode("create_worktree", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -955,6 +967,14 @@ nonisolated enum DaemonResponse: Decodable {
     case browserFrame(BrowserFramePayload)
     case browserTabClosed(tabId: String)
     case browserEvalResult(value: String?)
+    case sim(SimInfo)
+    case simList(SimListPayload)
+    case simAttached(SimInfo)
+    case simState(SimInfo)
+    case simFrame(SimFramePayload)
+    case simScreenshot(path: String)
+    case simRecording(path: String)
+    case simClosed(SimClosedPayload)
     case statusSubscribed
     case statusEvent(worktrees: [WorktreeEntry], agents: [AgentStatusReport])
     case createWorktreeResult(worktreeId: String)
@@ -1112,6 +1132,22 @@ nonisolated enum DaemonResponse: Decodable {
             self = .browserTabClosed(tabId: try BrowserTabIdPayload(from: decoder).tabId)
         case "browser_eval_result":
             self = .browserEvalResult(value: try BrowserEvalPayload(from: decoder).value?.string)
+        case "sim":
+            self = .sim(try SimPayload(from: decoder).sim)
+        case "sim_list":
+            self = .simList(try SimListPayload(from: decoder))
+        case "sim_attached":
+            self = .simAttached(try SimPayload(from: decoder).sim)
+        case "sim_state":
+            self = .simState(try SimPayload(from: decoder).sim)
+        case "sim_frame":
+            self = .simFrame(try SimFramePayload(from: decoder))
+        case "sim_screenshot":
+            self = .simScreenshot(path: try SimFilePayload(from: decoder).path)
+        case "sim_recording":
+            self = .simRecording(path: try SimFilePayload(from: decoder).path)
+        case "sim_closed":
+            self = .simClosed(try SimClosedPayload(from: decoder))
         case "create_worktree_result":
             let p = try CreateWorktreeResultPayload(from: decoder)
             self = .createWorktreeResult(worktreeId: p.worktreeId)
@@ -1855,7 +1891,7 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 26
+    static let version = 27
 
     // v18 only adds explicit reopen, v20 the chat controls (effort,
     // settings, actions), which a chat offers only when its daemon's

@@ -229,6 +229,8 @@ pub mod presets {
         "fs_read",
         // List browser tabs and watch one; driving it is `browser` (Control).
         "browser_attach",
+        // List simulators and watch one; driving it is `sim` (Control).
+        "sim_attach",
     ];
     /// View, plus driving agents and terminals.
     pub const CONTROL: &[&str] = &[
@@ -262,6 +264,8 @@ pub mod presets {
         "conversation_action",
         // Drive a browser tab, on a stream or not (listing is `browser_attach`).
         "browser",
+        // Drive a simulator, on a stream or not (listing is `sim_attach`).
+        "sim",
     ];
     /// Control, plus changing the computer: its projects, files, git and
     /// shells (`machine_home` is here, not in Control: ruling 2).
@@ -304,11 +308,19 @@ pub mod presets {
     }
 }
 
-/// The presets as v0.17 signed them (View held `point_guard` and not the
-/// machine-stats reads; `point_guard` was a group op), frozen for
-/// [`upgrade_v017_grants`].
-mod v017 {
-    pub const VIEW: &[&str] = &[
+/// The presets as past releases signed them, frozen for
+/// [`upgrade_preset_grants`].
+mod released {
+    /// What View, Control and Manage each added to the one below it, and the
+    /// group ops then, which a preset scoped to projects was signed without.
+    pub struct Presets {
+        pub view: &'static [&'static [&'static str]],
+        pub control: &'static [&'static [&'static str]],
+        pub manage: &'static [&'static str],
+        pub group_ops: &'static [&'static str],
+    }
+
+    const VIEW: &[&str] = &[
         "status",
         "read",
         "logs",
@@ -331,9 +343,8 @@ mod v017 {
         "fs_stat",
         "fs_read",
         "browser_attach",
-        "point_guard",
     ];
-    pub const CONTROL: &[&str] = &[
+    const CONTROL: &[&str] = &[
         "input",
         "resize",
         "claim_size",
@@ -361,7 +372,7 @@ mod v017 {
         "conversation_action",
         "browser",
     ];
-    pub const MANAGE: &[&str] = &[
+    const MANAGE: &[&str] = &[
         "projects",
         "machine_home",
         "push_register",
@@ -379,7 +390,17 @@ mod v017 {
         "attach_file",
         "mirror_push",
     ];
-    pub const GROUP_OPS: &[&str] = &[
+    const GROUP_OPS: &[&str] = &[
+        "projects",
+        "machine_home",
+        "push_register",
+        "mesh_join",
+        "daemon_restart",
+        "daemon_update",
+        "wake",
+    ];
+    const POINT_GUARD: &[&str] = &["point_guard"];
+    const GROUP_OPS_V017: &[&str] = &[
         "projects",
         "machine_home",
         "push_register",
@@ -389,68 +410,78 @@ mod v017 {
         "wake",
         "point_guard",
     ];
-    /// The project channel's operations, which v0.16's View and Control also
-    /// held. v0.17 kept v0.16's grants as they were.
-    pub const V016_VIEW: &[&str] = &["channel_read"];
-    pub const V016_CONTROL: &[&str] = &["channel_send", "channel_edit", "channel_react"];
+
+    pub const ALL: &[Presets] = &[
+        // v0.18 and v0.19: before the simulators.
+        Presets {
+            view: &[VIEW, &["machine_stats", "subscribe_machine_stats"]],
+            control: &[CONTROL],
+            manage: MANAGE,
+            group_ops: GROUP_OPS,
+        },
+        // v0.17
+        Presets {
+            view: &[VIEW, POINT_GUARD],
+            control: &[CONTROL],
+            manage: MANAGE,
+            group_ops: GROUP_OPS_V017,
+        },
+        // v0.16, with the project channel's operations. v0.17 kept its
+        // grants as they were.
+        Presets {
+            view: &[VIEW, POINT_GUARD, &["channel_read"]],
+            control: &[CONTROL, &["channel_send", "channel_edit", "channel_react"]],
+            manage: MANAGE,
+            group_ops: GROUP_OPS_V017,
+        },
+    ];
 }
 
-/// `grants` with every preset grant a v0.17 mesh holds signed as today's
-/// preset: an op set equal to v0.17's or v0.16's View, Control or Manage
-/// (less its group ops, when scoped to projects, as a preset was signed
-/// then) becomes today's, so both apps name a preset by its exact ops. Every
-/// other grant, such as a preset an admin took an operation from, is kept as
-/// it is. `None` when no grant is such a preset: nothing to sign.
-pub fn upgrade_v017_grants(grants: &[Grant]) -> Option<Vec<Grant>> {
+/// `grants` with every preset grant a past release signed as today's preset:
+/// an op set equal to that release's View, Control or Manage (less its group
+/// ops, when scoped to projects, as a preset was signed then) becomes
+/// today's, so both apps name a preset by its exact ops and a new operation
+/// reaches the people a preset was given to. Every other grant, such as a
+/// preset an admin took an operation from, is kept as it is. `None` when no
+/// grant is such a preset: nothing to sign.
+pub fn upgrade_preset_grants(grants: &[Grant]) -> Option<Vec<Grant>> {
     use std::collections::BTreeSet;
-    let layers = |name: &str, v016: bool| -> (Vec<&'static str>, Vec<String>) {
-        let mut old: Vec<&[&'static str]> = vec![v017::VIEW];
-        if v016 {
-            old.push(v017::V016_VIEW);
-        }
-        if name != "view" {
-            old.push(v017::CONTROL);
-            if v016 {
-                old.push(v017::V016_CONTROL);
-            }
-        }
-        if name == "manage" {
-            old.push(v017::MANAGE);
-        }
-        (old.concat(), presets::ops(name).expect("a preset"))
+    let todays = |grant: &Grant| -> Option<Vec<String>> {
+        let held: BTreeSet<&str> = grant.ops.iter().map(String::as_str).collect();
+        let scoped = grant.projects.is_some();
+        let name = released::ALL.iter().find_map(|release| {
+            let mut ops: BTreeSet<&str> = BTreeSet::new();
+            let manage = [release.manage];
+            [
+                ("view", release.view),
+                ("control", release.control),
+                ("manage", &manage),
+            ]
+            .into_iter()
+            .find_map(|(name, adds)| {
+                ops.extend(adds.iter().copied().flatten().copied());
+                if scoped {
+                    ops.retain(|op| !release.group_ops.contains(op));
+                }
+                (ops == held).then_some(name)
+            })
+        })?;
+        let mut ops = presets::ops(name).expect("a preset");
+        ops.retain(|op| !scoped || !GROUP_OPS.contains(&op.as_str()));
+        Some(ops)
     };
     let mut changed = false;
     let upgraded = grants
         .iter()
-        .map(|grant| {
-            let held: BTreeSet<&str> = grant.ops.iter().map(String::as_str).collect();
-            let scoped = grant.projects.is_some();
-            for (name, v016) in ["manage", "control", "view"]
-                .into_iter()
-                .flat_map(|name| [(name, false), (name, true)])
-            {
-                let (old, now) = layers(name, v016);
-                let (old, now): (BTreeSet<&str>, Vec<String>) = if scoped {
-                    (
-                        old.into_iter()
-                            .filter(|op| !v017::GROUP_OPS.contains(op))
-                            .collect(),
-                        now.into_iter()
-                            .filter(|op| !GROUP_OPS.contains(&op.as_str()))
-                            .collect(),
-                    )
-                } else {
-                    (old.into_iter().collect(), now)
-                };
-                if held == old {
-                    changed = true;
-                    return Grant {
-                        ops: now,
-                        ..grant.clone()
-                    };
+        .map(|grant| match todays(grant) {
+            Some(ops) => {
+                changed = true;
+                Grant {
+                    ops,
+                    ..grant.clone()
                 }
             }
-            grant.clone()
+            None => grant.clone(),
         })
         .collect();
     changed.then_some(upgraded)

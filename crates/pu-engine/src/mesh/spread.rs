@@ -11,7 +11,7 @@
 //!   daemon starts. It retries with a growing wait, and at once after a
 //!   wake, new interface addresses or a new peer address. Nothing is dialled
 //!   once every machine is known to be current.
-//! - **An admin signs v0.17's preset grants again** (MESH-LOAD) only after
+//! - **An admin signs past releases' preset grants again** (MESH-LOAD) only after
 //!   such a round, once it has caught up ([`Spread::caught_up`]), or after
 //!   [`CATCH_UP_LIMIT`].
 //! - The receiver's checks decide (C19): a machine can withhold a policy but
@@ -48,7 +48,7 @@ const DIALS: usize = 8;
 /// One dial, over every address the machine has.
 const DIAL_DEADLINE: Duration = Duration::from_secs(15);
 /// How long an admin that [may stop waiting](Spread::may_stop_waiting)
-/// waits to catch up before it signs v0.17's preset grants again all the
+/// waits to catch up before it signs past releases' preset grants again all the
 /// same, so a hub or another admin that is gone, or a machine that says it
 /// holds a newer policy and never sends it, can't hold that up for ever. A
 /// policy it missed then makes a conflict, which still enforces every
@@ -470,7 +470,7 @@ async fn run_with(engine: Weak<Engine>, catch_up_limit: Duration) {
         let due = left == Some(Duration::ZERO) || strong.mesh_spread().caught_up(&strong);
         // A failure (a full disk) is tried again: with every machine
         // current, nothing else might end the wait below.
-        let again = if due && !strong.upgrade_v017_grants().await {
+        let again = if due && !strong.upgrade_preset_grants().await {
             Some(catch_up_limit)
         } else {
             left.filter(|left| !left.is_zero())
