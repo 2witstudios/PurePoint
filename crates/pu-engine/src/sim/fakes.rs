@@ -395,7 +395,9 @@ impl Screens for Fake {
 
     fn is_stale<'a>(&'a self, id: &'a str, boot: Option<&'a str>) -> Fut<'a, bool> {
         let kept = self.kept.lock().unwrap();
-        ok(kept.get(id).is_some_and(|known| known.as_deref() != boot))
+        ok(kept
+            .get(id)
+            .is_some_and(|known| another_boot(known.as_deref(), boot)))
     }
 
     fn outlives(&self) -> bool {

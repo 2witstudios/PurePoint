@@ -421,8 +421,9 @@ impl SimManager {
             });
             let mut ours = lock(&self.0.ours);
             let all = sim_id(kind, "");
+            // Those kept above are newer than this list.
             ours.starting
-                .retain(|id| !id.starts_with(&all) || here.contains(id));
+                .retain(|id| !id.starts_with(&all) || sims.contains_key(id) || here.contains(id));
             for machine in machines {
                 let id = sim_id(kind, &machine.id);
                 let sim = sims.entry(id.clone()).or_insert_with(|| {

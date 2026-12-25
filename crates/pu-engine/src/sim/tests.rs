@@ -928,12 +928,15 @@ async fn given_an_answer_older_than_the_last_change_should_not_believe_it() {
     tokio::time::advance(Duration::from_millis(1)).await;
     let sim = w.open(A, &agent("ag-1"), OPEN).await;
     let device = w.sims.get(&sim.sim_id).unwrap();
+    let start = || lock(&w.sims.0.ours).starting.insert(sim.sim_id.clone());
+    start();
     // Asked before it was made, and before it was on.
     w.sims.found(&w.sims.0.platforms[0], asked, &[]);
     let off = [super::fakes::machine("made-0", false)];
     w.sims.found(&w.sims.0.platforms[0], asked, &off);
     assert!(w.sims.get(&sim.sim_id).is_some());
     assert!(device.is_on() && device.screen().is_some());
+    assert!(!start(), "nor forget that it is being started");
 }
 
 #[tokio::test(start_paused = true)]
