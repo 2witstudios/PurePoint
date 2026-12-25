@@ -83,9 +83,12 @@ pub mod codes {
     /// No online computer (or not the one named) is on the member's
     /// network (C51).
     pub const NOT_ON_LAN: &str = "NOT_ON_LAN";
-    /// A daemon that wasn't installed from a release (the macOS app's,
-    /// or a development build) can't update itself (C51).
+    /// Neither a desktop app nor the release installer can update this
+    /// daemon, or not to the version asked for (C51).
     pub const UPDATE_UNSUPPORTED: &str = "UPDATE_UNSUPPORTED";
+    /// The desktop app reported an update that isn't running (C51): it
+    /// stops installing it.
+    pub const UPDATE_OVER: &str = "UPDATE_OVER";
     /// Removing an admin takes the paper recovery key (MESH-ISSUE.23).
     pub const RECOVERY_KEY_NEEDED: &str = "RECOVERY_KEY_NEEDED";
     // Making a machine an admin (plan A27).

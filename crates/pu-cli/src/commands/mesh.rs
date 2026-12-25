@@ -3,11 +3,12 @@
 //! surface.
 
 use std::path::Path;
+use std::time::Duration;
 
 use clap::Subcommand;
 use pu_core::mesh::policy::Grant;
 use pu_core::mesh::store::MeshSummary;
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{Request, Response, UpdatePhase, UpdateState};
 
 use crate::client;
 use crate::daemon_ctrl;
@@ -190,7 +191,8 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
-    /// Update a member to a published release, then restart its daemon
+    /// Update a member to a published release and restart its daemon,
+    /// waiting until it is back
     Update {
         /// A member ID or roster name
         member: String,
@@ -328,7 +330,7 @@ const RECOVERY_KEY_NEEDED: &str = "RECOVERY_KEY_NEEDED";
 /// ... and for a list that isn't the other admins now (plan A26).
 const CONFIRM_ADMINS: &str = "CONFIRM_ADMINS";
 
-/// A restart, update or wake: one answer, printed as a line.
+/// A restart or wake: one answer, printed as a line.
 async fn admin_op(socket: &Path, request: Request, json: bool) -> Result<(), CliError> {
     let reply = send(socket, request, json).await?;
     if json {
@@ -343,11 +345,101 @@ async fn admin_op(socket: &Path, request: Request, json: bool) -> Result<(), Cli
     }
 }
 
+/// How often `pu mesh update` asks how it goes.
+const UPDATE_POLL: Duration = Duration::from_secs(2);
+/// How long the machine may be out of reach while it updates.
+const UPDATE_AWAY: Duration = Duration::from_secs(180);
+
+/// `pu mesh update`: start it, print each phase, and wait for its end.
+async fn update(
+    socket: &Path,
+    member: String,
+    version: Option<String>,
+    json: bool,
+) -> Result<(), CliError> {
+    let request = Request::MeshUpdate {
+        member: member.clone(),
+        version,
+    };
+    let mut reply = send(socket, request, json).await?;
+    let mut shown = None;
+    let mut heard = tokio::time::Instant::now();
+    loop {
+        let Response::UpdateStatus { update, .. } = &reply else {
+            return unexpected(reply);
+        };
+        let Some(state) = update else {
+            if json {
+                return print_json(&reply);
+            }
+            println!(
+                "{member} started its update. Its version of PurePoint can't report progress: check `pu mesh status` in a few minutes."
+            );
+            return Ok(());
+        };
+        if !json && shown != Some(state.phase) {
+            println!("{}", update_line(state));
+            shown = Some(state.phase);
+        }
+        if state.phase.is_over() {
+            if json {
+                print_json(&reply)?;
+            }
+            return match state.phase {
+                UpdatePhase::Failed => Err(CliError::Reported),
+                _ => Ok(()),
+            };
+        }
+        // Out of reach while it restarts: this machine's own daemon too.
+        reply = loop {
+            tokio::time::sleep(UPDATE_POLL).await;
+            let status = Request::MeshUpdateStatus {
+                member: member.clone(),
+            };
+            let why = match client::send_request(socket, &status).await {
+                Ok(
+                    answer @ Response::UpdateStatus {
+                        update: Some(_), ..
+                    },
+                ) => {
+                    heard = tokio::time::Instant::now();
+                    break answer;
+                }
+                Ok(Response::Error { message, .. }) => message,
+                Ok(_) => "it no longer knows about the update".into(),
+                Err(error) => error.to_string(),
+            };
+            if heard.elapsed() >= UPDATE_AWAY {
+                return Err(CliError::Other(format!(
+                    "{member} hasn't answered for {} minutes, so whether it updated isn't known: {why}",
+                    UPDATE_AWAY.as_secs() / 60
+                )));
+            }
+        };
+    }
+}
+
+/// An update's phase, as the apps word it (C8).
+fn update_line(state: &UpdateState) -> String {
+    match state.phase {
+        UpdatePhase::Downloading => "Downloading…".into(),
+        UpdatePhase::Installing => "Installing…".into(),
+        UpdatePhase::Restarting => "Restarting…".into(),
+        UpdatePhase::Done => match &state.to_version {
+            Some(to) if *to != state.from_version => format!("Updated to {to}"),
+            _ => "Already up to date".into(),
+        },
+        UpdatePhase::Failed => format!(
+            "Couldn't update. {}",
+            state.message.as_deref().unwrap_or("It gave no reason.")
+        ),
+    }
+}
+
 fn admin_line(op: &str, member: &str, via: Option<&str>) -> String {
-    use pu_core::mesh::policy::{OP_DAEMON_RESTART, OP_DAEMON_UPDATE, OP_WAKE};
+    use pu_core::mesh::policy::{OP_DAEMON_RESTART, OP_WAKE};
     let done = match op {
         OP_DAEMON_RESTART => format!("{member} is restarting its daemon"),
-        OP_DAEMON_UPDATE => format!("{member} is updating, then restarting its daemon"),
         OP_WAKE => format!("Sent a wake packet to {member}"),
         other => format!("{other}: {member}"),
     };
@@ -679,7 +771,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             member,
             version,
             json,
-        } => admin_op(socket, Request::MeshUpdate { member, version }, json).await,
+        } => update(socket, member, version, json).await,
         MeshAction::Wake { member, via, json } => {
             admin_op(socket, Request::MeshWake { member, via }, json).await
         }

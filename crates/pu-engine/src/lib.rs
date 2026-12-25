@@ -18,6 +18,7 @@ mod chat_attachments;
 mod chat_revision;
 pub mod daemon_lifecycle;
 pub mod delivery;
+mod desktop_app;
 pub mod engine;
 pub mod engine_state;
 pub mod gate;

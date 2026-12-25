@@ -637,6 +637,19 @@ impl IpcServer {
                 Box::pin(streams::handle_mesh_stream(reader, pending, writer, engine)).await,
             );
         }
+        if let Request::RegisterApp {
+            path,
+            version,
+            can_update,
+        } = request
+        {
+            return Answered::Done(
+                Box::pin(streams::handle_app_stream(
+                    reader, pending, writer, engine, path, version, can_update,
+                ))
+                .await,
+            );
+        }
         if matches!(request, Request::SubscribeMachineStats) {
             return Answered::Done(
                 Box::pin(streams::handle_machine_stats_stream(

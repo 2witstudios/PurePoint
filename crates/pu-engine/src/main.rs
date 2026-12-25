@@ -190,6 +190,8 @@ async fn daemon_run() {
         }
         // This computer's mesh membership and the revocations in force.
         engine.init_mesh(state_dir);
+        // How the update that restarted this daemon went (C51).
+        engine.init_updates(state_dir);
         // The person's agent skills belong to the daemon that owns this home.
         if global_dir.as_deref() == Some(state_dir) {
             match pu_core::skills::SkillHome::from_env() {

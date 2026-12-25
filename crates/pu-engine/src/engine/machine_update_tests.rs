@@ -1,0 +1,470 @@
+//! Updating this machine, with an installer and an app that are fakes: no
+//! test runs a real one, opens an app or restarts a daemon.
+
+use std::sync::atomic::AtomicBool;
+
+use super::*;
+use crate::test_helpers::{MeshComputer, TestMesh};
+
+const APP: &str = "/Applications/PurePoint.app";
+
+#[derive(Default)]
+struct FakeApp {
+    gone: AtomicBool,
+    signed_out: AtomicBool,
+    /// Each update it was opened for.
+    opened: Mutex<Vec<String>>,
+}
+
+impl AppHost for FakeApp {
+    fn check(&self, path: &Path) -> Result<(), String> {
+        let there = path == Path::new(APP) && !self.gone.load(Ordering::SeqCst);
+        there.then_some(()).ok_or("not the PurePoint app".into())
+    }
+
+    fn open(&self, _path: &Path, id: &str) -> Result<(), String> {
+        if self.signed_out.load(Ordering::SeqCst) {
+            return Err("no screen".into());
+        }
+        self.opened.lock().unwrap().push(id.into());
+        Ok(())
+    }
+
+    fn signed_in(&self) -> bool {
+        !self.signed_out.load(Ordering::SeqCst)
+    }
+}
+
+fn limits() -> Limits {
+    Limits {
+        quiet: Duration::from_secs(20),
+        install: Duration::from_secs(20),
+        pickup: Duration::from_millis(300),
+        poll: Duration::from_millis(50),
+    }
+}
+
+/// An engine that keeps its updates in `dir`, whose installer is the shell
+/// script `script`.
+fn engine(dir: &Path, app: &Arc<FakeApp>, script: &str, limits: Limits) -> Arc<Engine> {
+    let script = script.to_string();
+    let mut engine = Engine::new();
+    engine.updates.tools = Tools {
+        app: app.clone(),
+        installer: Box::new(move |_| {
+            let mut command = Command::from(pu_core::process::command("sh"));
+            command.args(["-c", &script]);
+            Ok(command)
+        }),
+        limits,
+    };
+    engine.init_updates(dir);
+    let engine = Arc::new(engine);
+    engine.set_mesh_self_for_test();
+    engine
+}
+
+fn started(response: Response) -> UpdateState {
+    match response {
+        Response::UpdateStatus {
+            update: Some(state),
+            ..
+        } => state,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn refused(response: Response) -> (String, String) {
+    match response {
+        Response::Error { code, message, .. } => (code, message),
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn update(engine: &Engine, version: Option<&str>) -> Response {
+    let version = version.map(str::to_string);
+    engine.start_update(&Principal::Local, version).await
+}
+
+/// The record once `until` holds for it.
+async fn record(engine: &Engine, until: impl Fn(&UpdateState) -> bool) -> UpdateState {
+    let reached = async {
+        loop {
+            if let Some(state) = engine.updates.state().filter(&until) {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), reached)
+        .await
+        .unwrap_or_else(|_| panic!("still {:?}", engine.updates.state()))
+}
+
+fn report(id: &str, phase: UpdatePhase, to_version: Option<&str>) -> Request {
+    Request::ReportAppUpdate {
+        id: id.into(),
+        phase,
+        to_version: to_version.map(str::to_string),
+        message: None,
+    }
+}
+
+async fn register(engine: &Arc<Engine>, can_update: bool) -> AppConnection {
+    let app = engine.register_app(APP.into(), VERSION.into(), can_update);
+    app.await.map_err(|refusal| *refusal).unwrap()
+}
+
+/// What the next daemon, on `version`, makes of the record in `dir`.
+fn after_restart(dir: &Path, version: &str) -> UpdateState {
+    let mut state: UpdateState = read_json(&dir.join("update.json")).unwrap();
+    settle(&mut state, version);
+    state
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_an_installer_that_succeeds_should_restart_and_be_done_on_the_new_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "echo downloading purepoint-9.9.9-x86_64-unknown-linux-musl
+                  echo installing purepoint 9.9.9; sleep 0.5";
+    let engine = engine(dir.path(), &Arc::default(), script, limits());
+
+    let first = started(update(&engine, None).await);
+    assert_eq!(first.phase, UpdatePhase::Downloading);
+    assert_eq!(first.from_version, VERSION);
+    record(&engine, |state| state.phase == UpdatePhase::Installing).await;
+    // C3: a second request answers the one that runs.
+    assert_eq!(started(update(&engine, None).await).id, first.id);
+
+    let state = record(&engine, |state| state.phase == UpdatePhase::Restarting).await;
+    assert_eq!(state.to_version.as_deref(), Some("9.9.9"));
+    tokio::time::timeout(Duration::from_secs(5), engine.restart_wanted())
+        .await
+        .expect("the daemon is asked to restart");
+
+    let arrived = after_restart(dir.path(), "9.9.9");
+    assert_eq!((arrived.phase, arrived.message), (UpdatePhase::Done, None));
+    let stayed = after_restart(dir.path(), VERSION);
+    assert_eq!(stayed.phase, UpdatePhase::Failed);
+    assert!(stayed.message.unwrap().contains("not on 9.9.9"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_failing_installer_should_fail_with_its_last_error_line_and_not_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "echo 'install.sh: warning: no signature' >&2
+                  echo 'install.sh: could not verify the archive' >&2
+                  echo 'install.sh: warning: later' >&2; exit 1";
+    let engine = engine(dir.path(), &Arc::default(), script, limits());
+
+    let first = started(update(&engine, None).await);
+    let state = record(&engine, |state| state.phase.is_over()).await;
+
+    assert_eq!(state.phase, UpdatePhase::Failed);
+    let message = state.message.as_deref();
+    assert_eq!(message, Some("Could not verify the archive."));
+    assert!(!engine.restart_requested());
+    // It is over, so the next request starts a new one.
+    assert_ne!(started(update(&engine, None).await).id, first.id);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_the_latest_version_already_should_be_done_without_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "[ -n \"$PU_RUNNING_VERSION\" ] && echo 'already up to date (1.0.0)'";
+    let engine = engine(dir.path(), &Arc::default(), script, limits());
+
+    update(&engine, None).await;
+    let state = record(&engine, |state| state.phase.is_over()).await;
+    assert_eq!(state.phase, UpdatePhase::Done);
+    assert_eq!(state.to_version.as_deref(), Some(VERSION));
+
+    // Naming it needs no installer.
+    let named = started(update(&engine, Some(VERSION)).await);
+    assert_eq!(named.phase, UpdatePhase::Done);
+    assert!(!engine.restart_requested());
+}
+
+/// C6: what stops is failed and its installer stopped with everything it
+/// started; what is slow but moves is not.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_download_should_fail_it_only_once_it_stops_moving() {
+    let quiet = Limits {
+        quiet: Duration::from_millis(1500),
+        ..limits()
+    };
+    let slow = tempfile::tempdir().unwrap();
+    let script = "for i in 1 2 3 4 5 6 7 8; do echo more >> \"$TMPDIR/archive\"; sleep 0.4; done";
+    let moving = engine(slow.path(), &Arc::default(), script, quiet);
+    let stopped = tempfile::tempdir().unwrap();
+    let late = stopped.path().join("installed-anyway");
+    let script = format!("sh -c 'sleep 4; touch \"{}\"'", late.display());
+    let stalled = engine(stopped.path(), &Arc::default(), &script, quiet);
+    update(&moving, None).await;
+    update(&stalled, None).await;
+
+    let state = record(&stalled, |state| state.phase.is_over()).await;
+    assert_eq!(state.phase, UpdatePhase::Failed);
+    assert!(state.message.unwrap().contains("download stopped"));
+    record(&moving, |state| state.phase == UpdatePhase::Restarting).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!late.exists(), "the stopped installer went on");
+}
+
+#[tokio::test]
+async fn given_a_connected_app_should_ask_it_and_follow_its_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    let engine = engine(dir.path(), &app, "exit 9", limits());
+    let mut connection = register(&engine, true).await;
+
+    let id = started(update(&engine, None).await).id;
+    assert_eq!(connection.next().await, Some(id.clone()));
+    let say = |phase, to| engine.report_app_update(report(&id, phase, to));
+    started(say(UpdatePhase::Downloading, None));
+    let state = started(say(UpdatePhase::Installing, Some("9.9.9")));
+    assert_eq!(state.phase, UpdatePhase::Installing);
+    // A late report never moves it back.
+    let state = started(say(UpdatePhase::Downloading, None));
+    assert_eq!(state.phase, UpdatePhase::Installing);
+    // Only the new daemon says it is done.
+    assert_eq!(
+        refused(say(UpdatePhase::Done, Some("9.9.9"))).0,
+        "INVALID_ARGUMENT"
+    );
+    started(say(UpdatePhase::Restarting, None));
+
+    // Past the time an app has to answer, which it did.
+    tokio::time::sleep(limits().pickup * 2).await;
+    let state = engine.updates.state().unwrap();
+    assert_eq!(state.phase, UpdatePhase::Restarting);
+    assert!(app.opened.lock().unwrap().is_empty(), "it was already open");
+    let arrived = after_restart(dir.path(), "9.9.9");
+    assert_eq!(arrived.phase, UpdatePhase::Done);
+}
+
+#[tokio::test]
+async fn given_a_closed_app_should_open_it_and_fail_when_it_never_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    // Registered before this daemon started: remembered on disk.
+    drop(register(&engine(dir.path(), &app, "exit 9", limits()), true).await);
+    let engine = engine(dir.path(), &app, "exit 9", limits());
+
+    let id = started(update(&engine, None).await).id;
+    let state = record(&engine, |state| state.phase.is_over()).await;
+    assert_eq!(*app.opened.lock().unwrap(), [id.clone()]);
+    let message = state.message.as_deref();
+    assert_eq!(
+        message,
+        Some("Open PurePoint on that machine and try again.")
+    );
+    // It turns up after all: too late.
+    let late = engine.report_app_update(report(&id, UpdatePhase::Installing, None));
+    assert_eq!(refused(late).0, UPDATE_OVER);
+
+    app.signed_out.store(true, Ordering::SeqCst);
+    let second = started(update(&engine, None).await).id;
+    let state = record(&engine, |state| state.id == second && state.phase.is_over()).await;
+    assert!(state.message.unwrap().starts_with("Nobody is signed in on"));
+}
+
+/// The app that was opened connects: it is told on its connection too.
+#[tokio::test]
+async fn given_an_app_that_connects_during_an_update_should_ask_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    let engine = engine(dir.path(), &app, "exit 9", limits());
+    drop(register(&engine, true).await);
+    let id = started(update(&engine, None).await).id;
+    let mut connection = register(&engine, true).await;
+    assert_eq!(connection.next().await, Some(id));
+}
+
+#[tokio::test]
+async fn given_who_installed_the_daemon_should_decide_who_updates_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    let engine = engine(dir.path(), &app, "sleep 5", limits());
+    let not_purepoint = engine
+        .register_app("/bin/sh".into(), "1".into(), true)
+        .await;
+    assert!(not_purepoint.is_err());
+    assert!(!dir.path().join("desktop-app.json").exists());
+
+    let connection = register(&engine, false).await;
+    let (code, message) = refused(update(&engine, None).await);
+    assert_eq!(code, UPDATE_UNSUPPORTED);
+    assert!(message.contains("can't update itself"), "{message}");
+    drop(connection);
+    let connection = register(&engine, true).await;
+    let (code, message) = refused(update(&engine, Some("9.9.9")).await);
+    assert_eq!(code, UPDATE_UNSUPPORTED);
+    assert!(message.contains("only the latest"), "{message}");
+    drop(connection);
+
+    // The app was removed: the installer's turn.
+    app.gone.store(true, Ordering::SeqCst);
+    started(update(&engine, Some("9.9.9")).await);
+    assert!(app.opened.lock().unwrap().is_empty());
+}
+
+/// Whoever asked is removed from the mesh meanwhile: nothing more happens.
+#[tokio::test]
+async fn given_a_revoked_caller_should_stop_the_app_and_never_restart() {
+    let mesh = TestMesh::new();
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    let engine = engine(dir.path(), &app, "sleep 0.5", limits());
+    mesh.install(&engine);
+    let peer = mesh.peer("laptop", &["daemon_update"]);
+    let Principal::Peer(context) = &peer else {
+        unreachable!()
+    };
+    let member = context.member_id().to_string();
+
+    // With the installer: installed, but not started.
+    started(engine.start_update(&peer, None).await);
+    engine.refuse_members(std::slice::from_ref(&member));
+    let state = record(&engine, |state| state.phase.is_over()).await;
+    assert!(state.message.unwrap().contains("installed but not started"));
+    assert!(!engine.restart_requested());
+
+    // With the app, asked while it was already removed: never told.
+    let mut connection = register(&engine, true).await;
+    let id = started(engine.start_update(&peer, None).await).id;
+    let state = record(&engine, |state| state.id == id && state.phase.is_over()).await;
+    assert!(state.message.unwrap().contains("removed from the mesh"));
+    let told = tokio::time::timeout(Duration::from_millis(100), connection.next()).await;
+    assert!(told.is_err(), "{told:?}");
+}
+
+/// Even an admin's machine: the path is this machine's own to say.
+#[tokio::test]
+async fn given_a_peer_admin_should_refuse_the_apps_own_requests() {
+    let mesh = TestMesh::new();
+    let engine = Engine::new();
+    mesh.install(&engine);
+    let peer = mesh.peer("laptop", &["daemon_update"]);
+    for request in [
+        Request::RegisterApp {
+            path: APP.into(),
+            version: "1".into(),
+            can_update: true,
+        },
+        report("up-1", UpdatePhase::Failed, None),
+    ] {
+        let answer = engine.authorize_request(&peer, &request).await;
+        let (code, _) = refused(*answer.unwrap_err());
+        assert_eq!(code, crate::principal::NOT_GRANTED);
+    }
+}
+
+#[test]
+fn given_an_error_line_should_make_a_short_sentence_of_it() {
+    let cases = [
+        (
+            "install.sh: could not download it",
+            "Could not download it.",
+        ),
+        ("\u{1b}[31minstall.ps1: no\u{1b}[0m\r", "No."),
+        ("Is it on?", "Is it on?"),
+        ("", ""),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(sentence(line), expected);
+    }
+    let long = sentence(&"é".repeat(500));
+    assert_eq!(long.chars().count(), MAX_MESSAGE + 1);
+    assert!(long.ends_with('…'));
+}
+
+#[test]
+fn given_a_restart_should_settle_the_record_by_the_version_that_runs() {
+    let state = |phase, to: Option<&str>| UpdateState {
+        id: "up-1".into(),
+        phase,
+        from_version: "0.19.0".into(),
+        to_version: to.map(str::to_string),
+        message: None,
+        started_at: 0,
+        updated_at: 0,
+    };
+    use UpdatePhase::{Done, Downloading, Failed, Installing, Restarting};
+    for (phase, to, now, expected) in [
+        (Restarting, Some("0.20.0"), "0.20.0", Done),
+        (Restarting, None, "0.20.0", Done),
+        // The app was replaced before it could say it restarts.
+        (Installing, Some("0.20.0"), "0.20.0", Done),
+        (Restarting, Some("0.20.0"), "0.19.0", Failed),
+        (Restarting, None, "0.19.0", Failed),
+        (Downloading, None, "0.19.0", Failed),
+    ] {
+        let mut state = state(phase, to);
+        settle(&mut state, now);
+        assert_eq!(state.phase, expected, "{phase:?} {to:?} on {now}");
+        assert_eq!(state.message.is_some(), expected == Failed);
+        assert!(expected == Failed || state.to_version.as_deref() == Some(now));
+    }
+}
+
+/// `MeshUpdate` and `MeshUpdateStatus` over a real session: the other
+/// machine's record comes back under its member ID.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_another_machine_should_answer_its_record_over_the_mesh() {
+    use crate::mesh::edge::{Limits as EdgeLimits, ListenConfig, Listener};
+    let admin = MeshComputer::create();
+    let mut other = MeshComputer::join(&admin, "desk");
+    admin.engine.invalidate_mesh_edge();
+    let script = "echo 'install.sh: no room left on the disk' >&2; exit 1".to_string();
+    Arc::get_mut(&mut other.engine).unwrap().updates.tools = Tools {
+        app: Arc::new(FakeApp::default()),
+        installer: Box::new(move |_| {
+            let mut command = Command::from(pu_core::process::command("sh"));
+            command.args(["-c", &script]);
+            Ok(command)
+        }),
+        limits: limits(),
+    };
+    admin.engine.set_mesh_self_for_test();
+    other.engine.set_mesh_self_for_test();
+    let listener = Listener::start(
+        other.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![std::net::Ipv4Addr::LOCALHOST.into()]),
+            limits: EdgeLimits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0].to_string();
+    admin.store.add_peer(&other.member_id, &address).unwrap();
+    let member = other.member_id.clone();
+    let ask = |request| admin.engine.handle_request(request);
+    let status = || Request::MeshUpdateStatus {
+        member: "desk".into(),
+    };
+
+    let none = ask(status()).await;
+    assert!(
+        matches!(&none, Response::UpdateStatus { member: Some(m), update: None } if *m == member),
+        "{none:?}"
+    );
+    let first = started(
+        ask(Request::MeshUpdate {
+            member: "desk".into(),
+            version: None,
+        })
+        .await,
+    );
+    record(&other.engine, |state| state.phase.is_over()).await;
+    let state = started(ask(status()).await);
+    assert_eq!((state.id, state.phase), (first.id, UpdatePhase::Failed));
+    assert_eq!(state.message.as_deref(), Some("No room left on the disk."));
+}
