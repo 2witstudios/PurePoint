@@ -3,6 +3,7 @@
 // machine's, reached as its terminals are). Every message is a JSON {@link SimStreamEvent}, in
 // stream order; frames carry the daemon's base64 JPEG unchanged.
 import type { SimClosedReason, SimInfo, SimOp } from '../protocol';
+import { joinSimOps } from '../model/sim';
 import { type LiveStream, openLiveStream } from './liveStream';
 
 /** What the backend reports (`session::SimEvent`). */
@@ -49,4 +50,5 @@ export const openSimStream: OpenSimStream = (projectRoot, options, onEvent) =>
     { open: 'sim_open', send: 'sim_send', close: 'sim_close' },
     { projectRoot, simId: options.simId, machineId: options.machineId ?? null },
     onEvent,
+    joinSimOps,
   );

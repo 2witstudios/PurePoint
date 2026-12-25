@@ -1,155 +1,249 @@
-// The simulators of the project's machine, to show one in a pane: a tab that is still choosing
-// (the palette's or an empty tab's Open Simulator), and the pane's Choose Another.
+// The machine's simulators: choose the one to show, set up PurePoint's own, turn one off, or
+// read what is missing (port of apps/shared/Simulator/SimPicker.swift). A tab still choosing
+// shows it whole; a pane showing a simulator opens it from its name.
 import { useEffect, useState } from 'react';
-import type { SimInfo } from '../../protocol';
-import { simSubtitle, sortSims, supportNotes } from '../../model/sim.ts';
-import { type SimListing, type SimRequest, listSims, openSim } from '../../state/simSession.ts';
-import { Icon } from '../../theme/Icon.tsx';
+import type { SimInfo, SimPlatform, SimSupport } from '../../protocol';
+import {
+  SIM_PLATFORMS,
+  isTablet,
+  platformTitle,
+  simDetail,
+  supportNotes,
+} from '../../model/sim.ts';
 import { errorText } from '../../state/liveSession.ts';
+import {
+  type SimListing,
+  type SimRequest,
+  listSims,
+  openSim,
+  shutDownSim,
+} from '../../state/simSession.ts';
+import { Icon } from '../../theme/Icon.tsx';
+
+/** How often an open picker lists again: another pane or an agent may turn one on or off. */
+export const SIM_PICKER_REFRESH_MS = 3000;
 
 export interface SimPickerProps {
   projectRoot: string;
   request: SimRequest;
   /** The project runs on a Windows machine: iOS needs a Mac. */
   onWindows: boolean;
-  /** This computer may only watch: nothing is started from here. */
-  viewOnly: boolean;
-  /** The person chose `sim` (started first when it was off). */
+  /** False for a person who may only watch: nothing can be turned on or off. */
+  drives: boolean;
+  /** The simulator this pane shows, if any. */
+  currentSimId: string | null;
+  agentName: (agentId: string) => string | null;
+  /** The person chose `sim` (turned on first when it was off). */
   onChoose: (sim: SimInfo) => void;
 }
 
-type Loaded =
-  | { readonly kind: 'loading' }
-  | { readonly kind: 'failed'; readonly message: string }
-  | { readonly kind: 'listed'; readonly listing: SimListing };
+/** What a platform this machine can't run says (on Windows, iOS needs a Mac). */
+function unsupported(entry: SimSupport, onWindows: boolean): string {
+  return supportNotes([entry], onWindows)[0] ?? 'Not available on this machine.';
+}
 
-const POWER_TEXT: Readonly<Record<SimInfo['power'], string>> = {
-  off: 'Off',
-  booting: 'Starting',
-  on: 'On',
-  shutting_down: 'Shutting down',
-};
-
-export function SimPicker({ projectRoot, request, onWindows, viewOnly, onChoose }: SimPickerProps) {
-  const [loaded, setLoaded] = useState<Loaded>({ kind: 'loading' });
-  const [starting, setStarting] = useState<string | null>(null);
+export function SimPicker({
+  projectRoot,
+  request,
+  onWindows,
+  drives,
+  currentSimId,
+  agentName,
+  onChoose,
+}: SimPickerProps) {
+  const [list, setList] = useState<SimListing | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-
-  /** Bumped by Refresh and Try Again: lists again. */
+  /** Bumped by Try Again and after a shut-down: lists again now. */
   const [generation, setGeneration] = useState(0);
-  const load = () => {
-    setLoaded({ kind: 'loading' });
-    setGeneration((value) => value + 1);
-  };
 
   useEffect(() => {
     let cancelled = false;
-    listSims(request, projectRoot).then(
-      (listing) => {
-        if (!cancelled) setLoaded({ kind: 'listed', listing });
-      },
-      (error: unknown) => {
-        if (!cancelled) setLoaded({ kind: 'failed', message: errorText(error) });
-      },
-    );
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refresh = () => {
+      listSims(request, projectRoot)
+        .then(
+          (listing) => {
+            if (cancelled) return;
+            setList(listing);
+            setListError(null);
+          },
+          (error: unknown) => {
+            if (!cancelled) setListError(errorText(error));
+          },
+        )
+        .finally(() => {
+          if (!cancelled) timer = setTimeout(refresh, SIM_PICKER_REFRESH_MS);
+        });
+    };
+    refresh();
     return () => {
       cancelled = true;
+      if (timer !== null) clearTimeout(timer);
     };
   }, [projectRoot, request, generation]);
 
-  const choose = (sim: SimInfo) => {
-    if (sim.power !== 'off' || viewOnly) {
-      onChoose(sim);
-      return;
-    }
-    setStarting(sim.sim_id);
+  const run = (work: () => Promise<void>) => {
+    setAsking(true);
     setProblem(null);
-    openSim(request, projectRoot, sim.sim_id).then(
-      (started) => {
-        setStarting(null);
-        onChoose(started);
+    work().then(
+      () => {
+        setAsking(false);
       },
       (error: unknown) => {
-        setStarting(null);
+        setAsking(false);
         setProblem(errorText(error));
       },
     );
   };
 
-  if (loaded.kind === 'loading') {
+  const choose = (sim: SimInfo) => {
+    if (sim.power !== 'off') {
+      onChoose(sim);
+      return;
+    }
+    run(async () => {
+      onChoose(await openSim(request, projectRoot, { sim: sim.sim_id }));
+    });
+  };
+
+  const setUp = (platform: SimPlatform) => {
+    run(async () => {
+      onChoose(await openSim(request, projectRoot, { platform }));
+    });
+  };
+
+  const turnOff = (sim: SimInfo) => {
+    run(async () => {
+      await shutDownSim(request, projectRoot, sim.sim_id);
+      setGeneration((value) => value + 1);
+    });
+  };
+
+  if (list === null) {
     return (
       <div className="sim-picker" data-testid="sim-picker">
-        <div className="browser-overlay">
-          <span className="browser-spinner" aria-hidden="true" />
-          <span className="browser-overlay-text">Looking for simulators…</span>
+        {listError === null ? (
+          <div className="browser-overlay">
+            <span className="browser-spinner" aria-hidden="true" />
+            <span className="browser-overlay-text">Looking for simulators…</span>
+          </div>
+        ) : (
+          <div className="browser-overlay browser-message" role="alert">
+            <span className="browser-overlay-text">{listError}</span>
+            <button
+              type="button"
+              className="browser-message-button"
+              onClick={() => {
+                setGeneration((value) => value + 1);
+              }}
+            >
+              Try Again
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (list.sims.length === 0 && !list.support.some((entry) => entry.available)) {
+    return (
+      <div className="sim-picker" data-testid="sim-picker">
+        <div className="browser-overlay browser-message" data-testid="sim-missing">
+          <Icon name="iphone.slash" size={28} className="browser-message-icon" />
+          <span className="sim-picker-title">This machine can’t run simulators yet</span>
+          {supportNotes(list.support, onWindows).map((note) => (
+            <span key={note} className="browser-overlay-text sim-picker-note">
+              {note}
+            </span>
+          ))}
         </div>
       </div>
     );
   }
-  if (loaded.kind === 'failed') {
-    return (
-      <div className="sim-picker" data-testid="sim-picker">
-        <div className="browser-overlay browser-message" role="alert">
-          <Icon name="iphone" size={28} className="browser-message-icon" />
-          <span className="browser-overlay-text">{loaded.message}</span>
-          <button type="button" className="browser-message-button" onClick={load}>
-            Try Again
-          </button>
-        </div>
-      </div>
-    );
-  }
-  const sims = sortSims(loaded.listing.sims);
-  const notes = supportNotes(loaded.listing.support, onWindows);
+
   return (
     <div className="sim-picker" data-testid="sim-picker">
-      <div className="sim-picker-header">
-        <span className="sim-picker-title">Choose a simulator</span>
-        <button
-          type="button"
-          className="browser-toolbar-button"
-          aria-label="Refresh"
-          title="Refresh"
-          onClick={load}
-        >
-          <Icon name="arrow.clockwise" size={14} />
-        </button>
-      </div>
-      {sims.length === 0 ? (
-        <p className="sim-picker-empty">No simulators on the project&apos;s machine.</p>
-      ) : (
-        <ul className="sim-picker-list" aria-label="Simulators">
-          {sims.map((sim) => (
-            <li key={sim.sim_id}>
-              <button
-                type="button"
-                className="sim-picker-row"
-                disabled={starting !== null}
-                onClick={() => {
-                  choose(sim);
-                }}
-              >
-                <Icon name="iphone" size={16} />
-                <span className="sim-picker-name">{sim.name}</span>
-                <span className="sim-picker-detail">{simSubtitle(sim)}</span>
-                <span className="sim-picker-power" data-power={sim.power}>
-                  {starting === sim.sim_id ? 'Starting…' : POWER_TEXT[sim.power]}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+      {SIM_PLATFORMS.map((platform) => {
+        const sims = list.sims.filter((sim) => sim.platform === platform);
+        const support = list.support.find((entry) => entry.platform === platform);
+        if (sims.length === 0 && support === undefined) return null;
+        return (
+          <section
+            key={platform}
+            className="sim-picker-section"
+            aria-label={platformTitle(platform)}
+          >
+            <h3 className="sim-picker-heading">{platformTitle(platform)}</h3>
+            <ul className="sim-picker-list">
+              {sims.map((sim) => (
+                <li key={sim.sim_id} className="sim-picker-item">
+                  <button
+                    type="button"
+                    className="sim-picker-row"
+                    // Turning one on needs more than watching.
+                    disabled={asking || (!drives && sim.power === 'off')}
+                    onClick={() => {
+                      choose(sim);
+                    }}
+                  >
+                    <span className="sim-picker-icon" data-on={sim.power === 'on'}>
+                      <Icon name={isTablet(sim) ? 'ipad' : 'iphone'} size={16} />
+                    </span>
+                    <span className="sim-picker-text">
+                      <span className="sim-picker-name">{sim.name}</span>
+                      <span className="sim-picker-detail">{simDetail(sim, agentName)}</span>
+                    </span>
+                    {sim.sim_id === currentSimId && (
+                      <Icon name="checkmark" size={14} label="Shown here" />
+                    )}
+                  </button>
+                  {drives && sim.power === 'on' && (
+                    <button
+                      type="button"
+                      className="browser-toolbar-button"
+                      aria-label={`Shut down ${sim.name}`}
+                      title={`Shut down ${sim.name}`}
+                      disabled={asking}
+                      onClick={() => {
+                        turnOff(sim);
+                      }}
+                    >
+                      <Icon name="power" size={14} />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {support !== undefined && !support.available ? (
+              <p className="sim-picker-note">{unsupported(support, onWindows)}</p>
+            ) : (
+              sims.length === 0 &&
+              drives && (
+                <button
+                  type="button"
+                  className="browser-message-button sim-picker-setup"
+                  disabled={asking}
+                  onClick={() => {
+                    setUp(platform);
+                  }}
+                >
+                  {platform === 'ios' ? 'Set Up an iPhone' : 'Set Up an Android Phone'}
+                </button>
+              )
+            )}
+          </section>
+        );
+      })}
+      {onWindows && !list.support.some((entry) => entry.platform === 'ios') && (
+        <p className="sim-picker-note">{supportNotes([], true)[0]}</p>
       )}
       {problem !== null && (
         <p className="sim-picker-problem" role="alert">
           {problem}
         </p>
       )}
-      {notes.map((note) => (
-        <p key={note} className="sim-picker-note">
-          {note}
-        </p>
-      ))}
     </div>
   );
 }

@@ -32,6 +32,7 @@ export async function openLiveStream<Event, Op>(
   commands: LiveStreamCommands,
   args: Record<string, unknown>,
   onEvent: (event: Event) => void,
+  join?: (waiting: Op, op: Op) => Op | null,
 ): Promise<LiveStream<Op>> {
   const channel = new Channel<Event>((event) => {
     onEvent(event);
@@ -39,14 +40,63 @@ export async function openLiveStream<Event, Op>(
   const id = await invoke<number>(commands.open, { ...args, onEvent: channel });
   // Input reaches the daemon in the order it was sent (key down before up, press before
   // release): concurrent invocations could otherwise arrive in either order (`serialSender`).
-  const inOrder = serialSender();
+  const write = async (op: Op, live: number | undefined): Promise<void> => {
+    await invoke(commands.send, { sessionId: id, op, stream: live ?? null });
+  };
+  const send = join === undefined ? inOrderSender(write) : joiningSender(write, join);
   return {
     id,
-    async send(op, live) {
-      await inOrder(() => invoke(commands.send, { sessionId: id, op, stream: live ?? null }));
-    },
+    send,
     async close() {
       await invoke(commands.close, { sessionId: id });
     },
   };
+}
+
+type Write<Op> = (op: Op, live: number | undefined) => Promise<void>;
+
+function inOrderSender<Op>(write: Write<Op>): LiveStream<Op>['send'] {
+  const inOrder = serialSender();
+  return (op, live) => inOrder(() => write(op, live));
+}
+
+/**
+ * Writes ops one at a time, in order; an op made while others wait is joined to the last of
+ * them when `join` allows (on a slow link a drag keeps only where the finger is now), so a
+ * backlog never builds up behind the link.
+ */
+export function joiningSender<Op>(
+  write: Write<Op>,
+  join: (waiting: Op, op: Op) => Op | null,
+): LiveStream<Op>['send'] {
+  const waiting: { op: Op; live: number | undefined; done: Array<() => void> }[] = [];
+  let busy = false;
+  const pump = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      for (let next = waiting.shift(); next !== undefined; next = waiting.shift()) {
+        try {
+          await write(next.op, next.live);
+        } catch {
+          // A failed write is the stream's to report; later ops still go.
+        }
+        for (const resolve of next.done) resolve();
+      }
+    } finally {
+      busy = false;
+    }
+  };
+  return (op, live) =>
+    new Promise<void>((resolve) => {
+      const last = waiting.at(-1);
+      const joined = last !== undefined && last.live === live ? join(last.op, op) : null;
+      if (last !== undefined && joined !== null) {
+        last.op = joined;
+        last.done.push(resolve);
+      } else {
+        waiting.push({ op, live, done: [resolve] });
+      }
+      void pump();
+    });
 }

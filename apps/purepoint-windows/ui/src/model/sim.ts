@@ -11,12 +11,17 @@
 //   the letterbox only; the turn is already undone (`screenFraction`).
 // - "Device" means a paired phone in the mesh, so nothing here says it: a simulator is a
 //   "simulator", a real phone a "phone".
+//
+// The rules and words follow the Mac and iPad pane (apps/shared/Simulator/: SimSession.swift's
+// cover and driver text, SimInput.swift's geometry, touches and keys, SimTypes.swift's joined
+// ops, SimPicker.swift's rows), so every app says the same thing.
 
 import type {
   SimAppearance,
   SimButton,
   SimInfo,
   SimInputEvent,
+  SimOp,
   SimPlatform,
   SimSupport,
 } from '../protocol';
@@ -48,6 +53,33 @@ export function platformName(platform: SimPlatform): string {
   return platform === 'ios' ? 'iOS' : 'Android';
 }
 
+/** What a platform's section of the simulator list is called. */
+export function platformTitle(platform: SimPlatform): string {
+  return platform === 'ios' ? 'iPhone and iPad' : 'Android';
+}
+
+export const SIM_PLATFORMS: readonly SimPlatform[] = ['ios', 'android'];
+
+/** A picker row's detail: "iOS 26.3 · On · Used by builder". */
+export function simDetail(sim: SimInfo, agentName: (agentId: string) => string | null): string {
+  const parts = [simSubtitle(sim)];
+  if (sim.power === 'on') parts.push('On');
+  else if (sim.power === 'booting') parts.push('Starting');
+  else if (sim.power === 'shutting_down') parts.push('Turning off');
+  if (sim.claim != null) {
+    const agentId = sim.claim.agent_id ?? null;
+    parts.push(`Used by ${(agentId === null ? null : agentName(agentId)) ?? 'an agent'}`);
+  } else if (sim.made_by_purepoint === true) {
+    parts.push('Made by PurePoint');
+  }
+  return parts.join(' \u00B7 ');
+}
+
+export function isTablet(sim: Pick<SimInfo, 'name'>): boolean {
+  const name = sim.name.toLowerCase();
+  return name.includes('ipad') || name.includes('tablet');
+}
+
 /** What a simulator is, in words for the person: never "device". */
 export function simNoun(sim: Pick<SimInfo, 'kind'> | null): string {
   return sim?.kind === 'phone' ? 'phone' : 'simulator';
@@ -73,19 +105,19 @@ export function isHumanDriving(sim: SimInfo | null): boolean {
 }
 
 /**
- * Who is driving, for the header: the person, an agent (by name when this app knows it), or
- * nobody. `agentName` names an agent of a project this app shows.
+ * Who is driving, for the header (shown while it is on). `drivingHere`: this pane's person took
+ * control (another pane's may have). `agentName` names an agent of a project this app shows.
  */
 export function driverText(
   sim: SimInfo | null,
+  drivingHere: boolean,
   agentName: (agentId: string) => string | null,
 ): string {
   if (sim === null) return '';
-  if (sim.driver === 'human') return 'You are driving';
-  const agentId = sim.claim?.agent_id ?? null;
-  if (agentId !== null) return `${agentName(agentId) ?? agentId} is driving`;
-  if (sim.claim != null) return 'An agent of another project is driving';
-  return 'No agent is using it';
+  if (sim.driver === 'human') return drivingHere ? 'You\u2019re driving' : 'A person is driving';
+  if (sim.claim == null) return 'No agent is using it';
+  const agentId = sim.claim.agent_id ?? null;
+  return `${(agentId === null ? null : agentName(agentId)) ?? 'An agent'} is driving`;
 }
 
 /**
@@ -106,66 +138,68 @@ export function canDriveSims(
   });
 }
 
-/** What covers the screen when there is no live picture to show, and what it offers. */
-export type SimCover =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'connecting' }
-  /** Being set up or started: the first use downloads tools. */
-  | { readonly kind: 'progress'; readonly message: string; readonly percent: number | null }
-  /** Off, or stopped with a problem: `start` boots it again. */
-  | { readonly kind: 'off'; readonly message: string }
-  | { readonly kind: 'shutting_down' }
-  /** The stream ended or failed. `choose` offers another simulator. */
-  | {
-      readonly kind: 'ended';
-      readonly message: string;
-      readonly retry: boolean;
-      readonly choose: boolean;
-    };
+/** What the pane shows instead of a picture (Swift `SimSession.Cover`). */
+export interface SimCover {
+  readonly text: string;
+  /** Something is under way: a spinner, or a bar with `percent`. */
+  readonly working: boolean;
+  readonly percent: number | null;
+  /** `start` boots it; `retry` attaches again. */
+  readonly action: 'start' | 'retry' | null;
+  /** Choose Another… is offered with the action. */
+  readonly offersOthers: boolean;
+}
 
-export function simCover(phase: SimPhase, sim: SimInfo | null, hasFrame: boolean): SimCover {
+function cover(text: string, fields: Partial<Omit<SimCover, 'text'>> = {}): SimCover {
+  return { text, working: false, percent: null, action: null, offersOthers: true, ...fields };
+}
+
+/** Null while there is a picture to show (or none is due). `name` before the state arrives. */
+export function simCover(
+  phase: SimPhase,
+  sim: SimInfo | null,
+  hasFrame: boolean,
+  name: string,
+): SimCover | null {
   switch (phase.kind) {
     case 'closed':
-      return { kind: 'ended', message: phase.message, retry: true, choose: true };
+      return cover(phase.message, { action: 'retry' });
     case 'failed':
-      return {
-        kind: 'ended',
-        message: phase.message,
-        retry: true,
-        choose: phase.code === 'SIM_NOT_FOUND' || phase.code === null,
-      };
+      // The machine can't run simulators at all: another won't help.
+      return cover(phase.message, {
+        action: 'retry',
+        offersOthers: phase.code !== 'SIM_UNAVAILABLE',
+      });
     case 'connecting':
-      if (sim === null || !hasFrame) return { kind: 'connecting' };
-      break;
+      return hasFrame ? null : cover(`Connecting to ${name}\u2026`, { working: true });
     case 'live':
       break;
   }
-  if (sim === null) return { kind: 'connecting' };
+  if (sim === null) return null;
+  if (sim.problem != null) return cover(sim.problem.message, { action: 'start' });
   switch (sim.power) {
     case 'off':
-      return {
-        kind: 'off',
-        message: sim.problem?.message ?? `${sim.name} is off.`,
-      };
+      return cover(`${sim.name} is off.`, { action: 'start' });
     case 'booting':
-      return {
-        kind: 'progress',
-        message: sim.progress?.message ?? `Starting ${sim.name}…`,
+      return cover(sim.progress?.message ?? `Starting ${sim.name}\u2026`, {
+        working: true,
         percent: sim.progress?.percent ?? null,
-      };
+      });
     case 'shutting_down':
-      return { kind: 'shutting_down' };
+      return cover(`Turning off ${sim.name}\u2026`, { working: true });
     case 'on':
-      if (sim.problem != null) return { kind: 'off', message: sim.problem.message };
-      if (!hasFrame) {
-        return {
-          kind: 'progress',
-          message: sim.progress?.message ?? `Waiting for ${sim.name}'s screen…`,
-          percent: sim.progress?.percent ?? null,
-        };
-      }
-      return { kind: 'none' };
+      return hasFrame
+        ? null
+        : cover(sim.progress?.message ?? 'Waiting for the picture\u2026', {
+            working: true,
+            percent: sim.progress?.percent ?? null,
+          });
   }
+}
+
+/** Why a person can only watch. */
+export function viewOnlyReason(machineName: string | null): string {
+  return `You can watch this simulator. Driving it needs Control access to ${machineName ?? 'its machine'}.`;
 }
 
 // MARK: - Picking one
@@ -216,19 +250,23 @@ export type SimControl =
   | { readonly kind: 'screenshot' }
   | { readonly kind: 'record'; readonly on: boolean };
 
-const BUTTON_ORDER: readonly SimButton[] = ['back', 'home', 'app_switcher', 'lock'];
-
-/** The header's controls for what this simulator supports, while it is on. */
+/**
+ * The header's controls for what this simulator supports, while it is on and this person may
+ * drive (Swift `SimView.buttons` and `tools`): its buttons, then Rotate, appearance, Screenshot,
+ * Record and Lock.
+ */
 export function simControls(sim: SimInfo | null): readonly SimControl[] {
   if (sim?.power !== 'on') return [];
-  const controls: SimControl[] = BUTTON_ORDER.filter((button) => sim.buttons.includes(button)).map(
-    (button) => ({ kind: 'button', button }),
-  );
+  const has = (button: SimButton) => sim.buttons.includes(button);
+  const controls: SimControl[] = (['back', 'home', 'app_switcher'] as const)
+    .filter(has)
+    .map((button) => ({ kind: 'button', button }));
   controls.push({ kind: 'rotate' });
   if (sim.appearance != null) {
     controls.push({ kind: 'appearance', next: sim.appearance === 'dark' ? 'light' : 'dark' });
   }
   controls.push({ kind: 'screenshot' }, { kind: 'record', on: sim.recording !== true });
+  if (has('lock')) controls.push({ kind: 'button', button: 'lock' });
   return controls;
 }
 
@@ -249,45 +287,48 @@ export function controlLabel(control: SimControl): string {
     case 'rotate':
       return 'Rotate';
     case 'appearance':
-      return control.next === 'dark' ? 'Dark Appearance' : 'Light Appearance';
+      return control.next === 'dark' ? 'Switch to Dark' : 'Switch to Light';
     case 'screenshot':
-      return 'Screenshot';
+      return 'Take Screenshot';
     case 'record':
       return control.on ? 'Record' : 'Stop Recording';
   }
 }
 
-/** The SF Symbol (Lucide through the parity matrix) a control shows. */
-export function controlIcon(control: SimControl): SfSymbolName {
+/** The SF Symbol a control shows, as on the Mac (Apple's Home is a house, Android's a circle). */
+export function controlIcon(control: SimControl, platform: SimPlatform): SfSymbolName {
   switch (control.kind) {
     case 'button':
       switch (control.button) {
         case 'home':
-          return 'house';
+          return platform === 'android' ? 'circle' : 'house';
         case 'back':
-          return 'chevron.left';
+          return 'chevron.backward';
         case 'app_switcher':
           return 'square.stack';
         case 'lock':
-          return 'lock.fill';
+          return 'lock';
       }
       return 'circle';
     case 'rotate':
-      return 'arrow.clockwise';
+      return 'rotate.right';
     case 'appearance':
-      return control.next === 'dark' ? 'moon' : 'sun.max';
+      return 'circle.lefthalf.filled';
     case 'screenshot':
-      return 'photo';
+      return 'camera';
     case 'record':
-      return control.on ? 'largecircle.fill.circle' : 'stop.fill';
+      return control.on ? 'record.circle' : 'stop.circle.fill';
   }
 }
 
-/** What a saved screenshot or recording says. */
-export function savedText(what: 'screenshot' | 'recording', path: string, local: boolean): string {
-  const noun = what === 'screenshot' ? 'Screenshot' : 'Recording';
-  return local ? `${noun} saved to ${path}` : `${noun} saved on the project's machine: ${path}`;
+/** What a saved screenshot or recording says, and where it is when not on this computer. */
+export function savedText(recording: boolean, machineName: string | null, local: boolean): string {
+  const what = recording ? 'Recording saved' : 'Screenshot saved';
+  return local ? what : `${what} on ${machineName ?? 'its machine'}`;
 }
+
+/** The most text one paste sends (Swift `PhoneBrowserPaste.maxBytes`). */
+export const SIM_PASTE_MAX_BYTES = 20 * 1024 * 1024;
 
 // MARK: - Geometry
 
@@ -422,20 +463,241 @@ export function scrollInput(
 
 /** What a key press in the pane means. */
 export type SimKeyAction =
-  | { readonly kind: 'send'; readonly event: SimInputEvent }
+  | { readonly kind: 'send'; readonly events: readonly SimInputEvent[] }
   /** Ctrl+V (or Ctrl+Shift+V): type the clipboard as committed text. */
   | { readonly kind: 'paste' }
+  /** Not the simulator's: a lone modifier, a key it has no use for, or the app's shortcut. */
   | { readonly kind: 'ignore' };
 
-/**
- * A DOM key event as simulator input. The daemon wants the key's place (`code`), not what it
- * types, and modifiers are keys of their own, so every key with a code is sent, Shift and
- * Control included. Ctrl+V pastes.
- */
-export function simKeyInput(input: KeyInput, down: boolean): SimKeyAction {
-  if (down && input.ctrlKey && !input.altKey && !input.metaKey && input.key.toLowerCase() === 'v') {
-    return { kind: 'paste' };
+/** Shortcuts that edit text (Ctrl here, Command on the Mac), which go to the simulator. */
+const EDITING_CODES: ReadonlySet<string> = new Set(['KeyA', 'KeyC', 'KeyX', 'KeyZ']);
+
+const US_SYMBOLS: Readonly<Record<string, string>> = {
+  Digit1: '1!',
+  Digit2: '2@',
+  Digit3: '3#',
+  Digit4: '4$',
+  Digit5: '5%',
+  Digit6: '6^',
+  Digit7: '7&',
+  Digit8: '8*',
+  Digit9: '9(',
+  Digit0: '0)',
+  Minus: '-_',
+  Equal: '=+',
+  BracketLeft: '[{',
+  BracketRight: ']}',
+  Backslash: '\\|',
+  Semicolon: ';:',
+  Quote: '\'"',
+  Backquote: '`~',
+  Comma: ',<',
+  Period: '.>',
+  Slash: '/?',
+  Space: '  ',
+};
+
+/** What a US keyboard types with the key at `code` (Swift `SimKeyPress.typed`). */
+export function usTyped(code: string, shift: boolean): string | null {
+  if (/^Key[A-Z]$/.test(code)) {
+    const letter = code.slice(3);
+    return shift ? letter : letter.toLowerCase();
   }
-  if (input.code === '' || input.code === 'Unidentified') return { kind: 'ignore' };
-  return { kind: 'send', event: { kind: 'key', action: down ? 'down' : 'up', code: input.code } };
+  const pair = US_SYMBOLS[code];
+  if (pair === undefined) return null;
+  return shift ? pair.charAt(1) : pair.charAt(0);
+}
+
+const MODIFIER_CODES: ReadonlySet<string> = new Set([
+  'ShiftLeft',
+  'ShiftRight',
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'MetaLeft',
+  'MetaRight',
+  'CapsLock',
+]);
+
+function chord(modifiers: readonly string[], code: string): SimInputEvent[] {
+  return [
+    ...[...modifiers, code].map((each): SimInputEvent => ({
+      kind: 'key',
+      action: 'down',
+      code: each,
+    })),
+    ...[code, ...[...modifiers].reverse()].map((each): SimInputEvent => ({
+      kind: 'key',
+      action: 'up',
+      code: each,
+    })),
+  ];
+}
+
+/**
+ * A key pressed in the pane as the simulator's own (Swift `SimKeyPress`). Every press is sent
+ * whole on key-down (modifiers and key down, then up), and a held key as this keyboard's
+ * repeats, so losing focus or the connection never leaves a key down. The simulator reads a key
+ * by its place on a US keyboard, so a character this layout types elsewhere goes as text.
+ * Ctrl+A/C/X/Z edit text in the simulator (Command on iOS, Control on Android); Ctrl+V pastes
+ * this computer's clipboard; other Ctrl chords are the app's.
+ */
+export function simKeyPress(input: KeyInput, down: boolean, platform: SimPlatform): SimKeyAction {
+  if (!down) return { kind: 'ignore' };
+  const code = input.code === '' || input.code === 'Unidentified' ? null : input.code;
+  if (code !== null && MODIFIER_CODES.has(code)) return { kind: 'ignore' };
+  // AltGr arrives as Ctrl+Alt and types its character.
+  const altGr = input.ctrlKey && input.altKey;
+  const command = input.ctrlKey && !altGr;
+  if (command && !input.metaKey && input.key.toLowerCase() === 'v') return { kind: 'paste' };
+  const printable = /^.$/u.test(input.key);
+  if (!command && !input.metaKey && printable) {
+    if (code !== null && usTyped(code, input.shiftKey) === input.key) {
+      return { kind: 'send', events: chord(input.shiftKey ? ['ShiftLeft'] : [], code) };
+    }
+    return { kind: 'send', events: [{ kind: 'text', text: input.key }] };
+  }
+  if (code === null || input.metaKey) return { kind: 'ignore' };
+  if (command && !EDITING_CODES.has(code)) return { kind: 'ignore' };
+  const modifiers: string[] = [];
+  if (command) modifiers.push(platform === 'ios' ? 'MetaLeft' : 'ControlLeft');
+  if (input.altKey && !altGr) modifiers.push('AltLeft');
+  if (input.shiftKey) modifiers.push('ShiftLeft');
+  return { kind: 'send', events: chord(modifiers, code) };
+}
+
+// MARK: - Fingers
+
+type Point = { readonly x: number; readonly y: number };
+
+/**
+ * Turns fingers on a touchscreen into the simulator's one- or two-finger gestures (Swift
+ * `SimTouchTracker`). Two fingers rarely land together, and a gesture keeps the number it began
+ * with, so the first one waits a moment (`waiting`, then `flush`) for the second; otherwise every
+ * pinch would start with a tap.
+ */
+export class SimTouchTracker {
+  /** How far a waiting finger may move, in fractions of the screen, before it is a drag. */
+  static readonly slop = 0.01;
+  static readonly waitMs = 50;
+  private fingers: { id: number; point: Point }[] = [];
+  /** Fingers of the gesture the simulator has begun; 0 while the first one waits. */
+  private begun = 0;
+  /** A two-finger gesture ended with a finger still down, which starts nothing by itself. */
+  private spent = false;
+
+  get waiting(): boolean {
+    return this.begun === 0 && this.fingers.length === 1 && !this.spent;
+  }
+
+  get active(): boolean {
+    return this.fingers.length > 0;
+  }
+
+  began(id: number, point: Point): SimInputEvent[] {
+    if (this.spent || this.fingers.length >= 2) return [];
+    this.fingers.push({ id, point });
+    if (this.fingers.length !== 2) return [];
+    const [first, second] = this.fingers;
+    if (first === undefined || second === undefined) return [];
+    const events: SimInputEvent[] = [];
+    if (this.begun === 1) events.push(touchAt('end', first.point));
+    this.begun = 2;
+    events.push(touchAt('begin', first.point, second.point));
+    return events;
+  }
+
+  /** The moment is over: a finger still alone begins its own gesture. */
+  flush(): SimInputEvent[] {
+    const first = this.fingers[0];
+    if (!this.waiting || first === undefined) return [];
+    this.begun = 1;
+    return [touchAt('begin', first.point)];
+  }
+
+  moved(points: ReadonlyMap<number, Point>): SimInputEvent[] {
+    if (this.spent || !this.fingers.some((finger) => points.has(finger.id))) return [];
+    const first = this.fingers[0];
+    if (first === undefined) return [];
+    const now = points.get(first.id);
+    if (
+      this.waiting &&
+      now !== undefined &&
+      Math.hypot(now.x - first.point.x, now.y - first.point.y) < SimTouchTracker.slop
+    ) {
+      return [];
+    }
+    const events = this.flush();
+    for (const finger of this.fingers) finger.point = points.get(finger.id) ?? finger.point;
+    return [...events, this.current('move')];
+  }
+
+  ended(id: number, point: Point): SimInputEvent[] {
+    const index = this.fingers.findIndex((finger) => finger.id === id);
+    const finger = this.fingers[index];
+    if (finger === undefined) return [];
+    let events: SimInputEvent[] = [];
+    if (!this.spent) {
+      events = this.flush();
+      finger.point = point;
+      events.push(this.current('end'));
+      this.spent = this.begun === 2;
+      this.begun = 0;
+    }
+    this.fingers.splice(index, 1);
+    if (this.fingers.length === 0) this.spent = false;
+    return events;
+  }
+
+  /** The touches were taken away: lift what is down. */
+  cancelled(): SimInputEvent[] {
+    const events = this.begun > 0 && !this.spent ? [this.current('end')] : [];
+    this.fingers = [];
+    this.begun = 0;
+    this.spent = false;
+    return events;
+  }
+
+  private current(phase: 'move' | 'end'): SimInputEvent {
+    const [first, second] = this.fingers;
+    return touchAt(
+      phase,
+      first?.point ?? { x: 0, y: 0 },
+      this.begun === 2 ? second?.point : undefined,
+    );
+  }
+}
+
+function touchAt(phase: 'begin' | 'move' | 'end', point: Point, second?: Point): SimInputEvent {
+  return second === undefined
+    ? { kind: 'touch', phase, x: point.x, y: point.y }
+    : { kind: 'touch', phase, x: point.x, y: point.y, x2: second.x, y2: second.y };
+}
+
+// MARK: - Slow links
+
+/**
+ * `op` and one still waiting to be sent, as one (Swift `SimOp.joined`): on a slow link a drag
+ * keeps only where the finger is now, scrolls add up, and only the newest size counts. `null`
+ * when both must go.
+ */
+export function joinSimOps(waiting: SimOp, op: SimOp): SimOp | null {
+  if (waiting.action === 'resize' && op.action === 'resize') return op;
+  if (waiting.action !== 'input' || op.action !== 'input') return null;
+  const before = waiting.event;
+  const now = op.event;
+  if (
+    before.kind === 'touch' &&
+    now.kind === 'touch' &&
+    before.phase === 'move' &&
+    now.phase === 'move' &&
+    (before.x2 == null) === (now.x2 == null)
+  ) {
+    return op;
+  }
+  if (before.kind === 'scroll' && now.kind === 'scroll') {
+    return { ...op, event: { ...now, dx: before.dx + now.dx, dy: before.dy + now.dy } };
+  }
+  return null;
 }

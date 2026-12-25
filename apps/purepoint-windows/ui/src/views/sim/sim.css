@@ -128,7 +128,7 @@
 
 .sim-picker-row {
   display: grid;
-  grid-template-columns: 20px 1fr auto auto;
+  grid-template-columns: 20px 1fr auto;
   align-items: center;
   gap: 10px;
   width: 100%;
@@ -162,4 +162,80 @@
 .sim-picker-problem {
   font-size: 12px;
   color: var(--pp-red, #e5484d);
+}
+
+.sim-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 90px;
+  overflow: hidden;
+}
+
+.sim-driver-text[data-here='true'] {
+  color: var(--pp-accent, inherit);
+}
+
+.sim-view-only {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.sim-popover {
+  position: absolute;
+  top: 28px;
+  left: 0;
+  z-index: 20;
+  display: flex;
+  width: 340px;
+  height: 380px;
+  border: 1px solid var(--pane-separator);
+  border-radius: 8px;
+  background: var(--pp-card-background);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.sim-cover {
+  background: var(--pp-card-background);
+}
+
+.sim-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sim-picker-section + .sim-picker-section {
+  margin-top: 8px;
+}
+
+.sim-picker-heading {
+  margin: 0;
+  padding: 6px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.7;
+}
+
+.sim-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sim-picker-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sim-picker-icon[data-on='true'] {
+  color: var(--pp-accent, inherit);
+}
+
+.sim-picker-setup {
+  margin: 4px 8px;
 }

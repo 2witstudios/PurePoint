@@ -334,9 +334,8 @@ function SimTab({
     [machineId],
   );
   const onChoose = useCallback(
-    (sim: SimInfo | null) => {
-      if (sim === null) registry.openSimulator(workspaceId, surfaceId);
-      else registry.updateSimulator(workspaceId, surfaceId, sim.sim_id, sim.name);
+    (sim: SimInfo) => {
+      registry.updateSimulator(workspaceId, surfaceId, sim.sim_id, sim.name);
     },
     [registry, surfaceId, workspaceId],
   );
@@ -354,10 +353,11 @@ function SimTab({
       key={project.projectId}
       projectRoot={project.projectRoot}
       machineId={machineId}
+      machineName={app.machine(project)?.machine.name ?? null}
       simId={simId}
       simName={simName}
       onWindows={machineId === null}
-      viewOnly={!canDriveSims(grants, identity?.projectId ?? null)}
+      mayDrive={canDriveSims(grants, identity?.projectId ?? null)}
       isFocused={isFocused}
       onFocus={onFocus}
       onChoose={onChoose}

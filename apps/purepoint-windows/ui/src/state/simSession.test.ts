@@ -109,13 +109,14 @@ describe('SimSession', () => {
     s.start();
     await settle();
     const stream = backend.streams[0];
+    stream?.emit({ type: 'sim', sim: sim({ appearance: 'light' }) });
     stream?.emit({ type: 'live' });
     s.input({ kind: 'touch', phase: 'begin', x: 0.5, y: 0.5 });
     s.frameDrawn(3);
     s.setHumanDriving(false);
     s.rotate();
-    s.setAppearance('dark');
-    s.record(true);
+    s.toggleAppearance();
+    s.setRecording(true);
     expect(stream?.sent).toEqual([
       { action: 'input', event: { kind: 'touch', phase: 'begin', x: 0.5, y: 0.5 } },
       { action: 'frame_ack', seq: 3 },
@@ -147,7 +148,7 @@ describe('SimSession', () => {
     expect(s.state.frame).toBeNull();
 
     reply.mockImplementation(() => ({ type: 'sim', sim: sim({ power: 'booting' }) }));
-    s.boot();
+    s.turnOn();
     await settle();
     expect(requests).toEqual([
       { type: 'sim', project_root: '/p', op: { action: 'open', sim: 'S1', wait: false } },
@@ -174,7 +175,7 @@ describe('SimSession', () => {
     expect(backend.streams[0]?.closed).toBe(true);
 
     reply.mockImplementation(() => ({ type: 'sim', sim: sim({ power: 'booting' }) }));
-    s.boot();
+    s.turnOn();
     await settle();
     expect(backend.streams).toHaveLength(2);
   });
@@ -199,7 +200,7 @@ describe('SimSession', () => {
     s.start();
     await settle();
     backend.streams[0]?.emit({ type: 'saved', what: 'screenshot', path: '/Users/j/shot.png' });
-    expect(s.state.notice).toBe("Screenshot saved on the project's machine: /Users/j/shot.png");
+    expect(s.state.notice).toEqual({ kind: 'saved', path: '/Users/j/shot.png', recording: false });
   });
 
   it('says the connection failed after three misses in a row', async () => {
@@ -212,15 +213,82 @@ describe('SimSession', () => {
     expect(s.state.phase).toEqual({ kind: 'failed', code: null, message: 'refused' });
   });
 
-  it('shuts down on its own connection and shows a refusal', async () => {
+  it('says a refused start over the screen', async () => {
     const { s, requests, reply } = session();
-    reply.mockImplementation(() => ({ type: 'error', code: 'SIM_NOT_OURS', message: 'Not yours' }));
-    s.shutDown();
+    reply.mockImplementation(() => ({ type: 'error', code: 'SIM_BUSY', message: 'Busy' }));
+    s.turnOn();
     await settle();
     expect(requests).toEqual([
-      { type: 'sim', project_root: '/p', op: { action: 'shutdown', sim_id: 'S1' } },
+      { type: 'sim', project_root: '/p', op: { action: 'open', sim: 'S1', wait: false } },
     ]);
-    expect(s.state.notice).toBe('Not yours');
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'Busy' });
+  });
+
+  it('sends nothing but acks while it may only watch, and its size once it may drive', async () => {
+    const { s, backend } = session({ mayDrive: false });
+    s.resize(600, 1300);
+    s.start();
+    await settle();
+    const stream = backend.streams[0];
+    stream?.emit({ type: 'live' });
+    s.frameDrawn(1);
+    expect(stream?.sent).toEqual([{ action: 'frame_ack', seq: 1 }]);
+    s.setMayDrive(true);
+    expect(stream?.sent.at(-1)).toEqual({ action: 'resize', width: 600, height: 1300 });
+  });
+
+  it('watches only after a not_granted refusal, and says so only when the person acted', async () => {
+    const { s, backend } = session();
+    s.start();
+    await settle();
+    const stream = backend.streams[0];
+    stream?.emit({ type: 'live' });
+    stream?.emit({ type: 'notice', code: 'not_granted', message: 'Not granted' });
+    expect(s.state.refused).toBe(true);
+    expect(s.state.notice).toBeNull();
+    stream?.emit({ type: 'sim', sim: sim() });
+    s.rotate();
+    stream?.emit({ type: 'notice', code: 'not_granted', message: 'Not granted' });
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'Not granted' });
+    const sent = stream?.sent.length ?? 0;
+    s.resize(10, 20);
+    expect(stream?.sent).toHaveLength(sent);
+  });
+
+  it('says You’re driving only once the state confirms this pane took control', async () => {
+    const { s, backend } = session();
+    s.start();
+    await settle();
+    const stream = backend.streams[0];
+    stream?.emit({ type: 'sim', sim: sim({ claim: { agent_id: 'ag-1' } }) });
+    stream?.emit({ type: 'live' });
+    s.input({ kind: 'touch', phase: 'begin', x: 0.5, y: 0.5 });
+    expect(s.state.drivingHere).toBe(false);
+    stream?.emit({ type: 'sim', sim: sim({ driver: 'human' }) });
+    expect(s.state.drivingHere).toBe(true);
+    // The stream dropped: the daemon gave control back.
+    stream?.emit({ type: 'retrying', attempt: 1, delayMs: 300, message: 'x' });
+    expect(s.state.drivingHere).toBe(false);
+  });
+
+  it('ignores input while it is off, and refuses a paste too large to send', async () => {
+    const { s, backend } = session();
+    s.start();
+    await settle();
+    const stream = backend.streams[0];
+    stream?.emit({ type: 'sim', sim: sim({ power: 'off' }) });
+    stream?.emit({ type: 'live' });
+    s.input({ kind: 'text', text: 'x' });
+    expect(stream?.sent).toEqual([]);
+    stream?.emit({ type: 'sim', sim: sim() });
+    s.paste('x'.repeat(20 * 1024 * 1024 + 1));
+    expect(stream?.sent).toEqual([]);
+    expect(s.state.notice).toEqual({
+      kind: 'text',
+      text: 'That’s too much text to paste at once.',
+    });
+    s.paste('hello');
+    expect(stream?.sent).toEqual([{ action: 'input', event: { kind: 'text', text: 'hello' } }]);
   });
 });
 

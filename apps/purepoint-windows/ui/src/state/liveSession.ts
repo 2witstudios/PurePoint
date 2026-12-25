@@ -89,11 +89,11 @@ export class LiveConnection<Op, Event> {
 }
 
 /** A message shown over a pane for a few seconds. */
-export class TimedNotice {
+export class TimedNotice<T = string> {
   private timer: unknown = null;
 
   constructor(
-    private readonly set: (text: string | null) => void,
+    private readonly set: (notice: T | null) => void,
     private readonly ms: number,
     private readonly timers: {
       readonly setTimer?: (run: () => void, ms: number) => unknown;
@@ -101,14 +101,21 @@ export class TimedNotice {
     } = {},
   ) {}
 
-  show(text: string): void {
+  /** Shows `notice` for the usual time, or `ms`. */
+  show(notice: T, ms: number = this.ms): void {
     this.clear();
-    this.set(text);
-    const setTimer = this.timers.setTimer ?? ((run, ms) => setTimeout(run, ms));
+    this.set(notice);
+    const setTimer = this.timers.setTimer ?? ((run, wait) => setTimeout(run, wait));
     this.timer = setTimer(() => {
       this.timer = null;
       this.set(null);
-    }, this.ms);
+    }, ms);
+  }
+
+  /** Takes it down now. */
+  hide(): void {
+    this.clear();
+    this.set(null);
   }
 
   /** Stops the timer (the notice stays until replaced). */
