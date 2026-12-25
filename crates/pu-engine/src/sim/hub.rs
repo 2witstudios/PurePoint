@@ -766,7 +766,9 @@ impl Screens for Hub {
 
     fn stop(&self) -> Fut<'_, ()> {
         Box::pin(async move {
-            let Some(mut hub) = self.running.lock().await.take() else {
+            // Held through the sweep, which would end one that starts meanwhile too.
+            let mut running = self.running.lock().await;
+            let Some(mut hub) = running.take() else {
                 return Ok(());
             };
             let _ = hub.child.start_kill();
@@ -964,25 +966,41 @@ mod tests {
         (at, asks)
     }
 
+    /// Stands in for the server's process.
+    fn stand_in(at: Address) -> Running {
+        let program = std::env::current_exe().unwrap();
+        let mut command = tokio::process::Command::from(pu_core::process::command(program));
+        command.arg("--list").stdout(Stdio::null());
+        Running {
+            child: command.kill_on_drop(true).spawn().unwrap(),
+            recorded: Recorded::default(),
+            at,
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_server_that_is_stopped_should_let_none_start_until_the_sweep_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let kits = Arc::new(Kits::new(dir.path().into()));
+        let hub = Hub::new(kits, dir.path().join("run"), Owner::default());
+        *hub.running.lock().await = Some(stand_in(Address {
+            port: 1,
+            token: String::new(),
+        }));
+        let mut stopping = hub.stop();
+        assert!(futures_util::poll!(&mut stopping).is_pending());
+        assert!(hub.running.try_lock().is_err());
+        stopping.await.unwrap();
+        assert!(hub.running.try_lock().unwrap().is_none());
+    }
+
     #[tokio::test]
     async fn given_the_engines_server_should_show_and_drive_and_notice_when_it_ends() {
         let (at, mut asks) = server().await;
         let dir = tempfile::tempdir().unwrap();
         let kits = Arc::new(Kits::new(dir.path().into()));
         let hub = Hub::new(kits, dir.path().join("run"), Owner::default());
-        *hub.running.lock().await = Some(Running {
-            // Stands in for the server's process.
-            child: tokio::process::Command::from(pu_core::process::command(
-                std::env::current_exe().unwrap(),
-            ))
-            .arg("--list")
-            .stdout(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap(),
-            recorded: Recorded::default(),
-            at,
-        });
+        *hub.running.lock().await = Some(stand_in(at));
         let (seen, mut events) = mpsc::unbounded_channel();
         let events_to: ScreenEvents = Arc::new(move |event| {
             let _ = seen.send(event);

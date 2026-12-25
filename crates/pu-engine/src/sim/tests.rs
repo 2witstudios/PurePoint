@@ -303,6 +303,21 @@ async fn given_someone_who_comes_as_it_is_turned_off_for_idleness_should_leave_i
 }
 
 #[tokio::test(start_paused = true)]
+async fn given_one_opened_while_another_is_turned_off_should_keep_the_engines() {
+    let w = world(&[("First", false)]);
+    w.open(A, &Caller::Person, OPEN).await;
+    let first = w.sims.get("ios:First").unwrap();
+    tokio::time::advance(REST_AFTER).await;
+    w.fake.list_ms.store(1000, Ordering::SeqCst);
+    tokio::join!(w.sims.upkeep(|_| true), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        first.claim("ag-1", A, true).unwrap();
+    });
+    assert!(!w.fake.is_on("made-1"));
+    assert_eq!(w.fake.stopped.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn given_a_restarted_daemon_should_still_turn_off_what_it_had_started() {
     let w = world(&[]);
     w.open(A, &agent("ag-1"), OPEN).await;

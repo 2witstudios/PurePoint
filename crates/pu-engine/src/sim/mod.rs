@@ -802,7 +802,6 @@ impl SimManager {
     /// agent of this daemon still runs.
     pub async fn upkeep(&self, alive: impl Fn(&str) -> bool) {
         self.settle().await;
-        let mut in_use = false;
         for sim in self.all() {
             if sim.claim_over(&alive) {
                 save_later(sim.release(|_, _| true));
@@ -813,15 +812,20 @@ impl SimManager {
             if !resting && sim.recording_over() {
                 save_later(sim.take_recording());
             }
-            if !resting {
-                in_use |= sim.screen().is_some() || sim.claim_used().is_some();
-                continue;
+            if resting {
+                self.rest(&sim).await;
             }
-            self.rest(&sim).await;
         }
-        let starting = self.all().iter().any(|sim| sim.power.try_lock().is_err());
-        if !in_use && !starting {
-            self.stop_engines().await;
+        for platform in &self.0.platforms {
+            // Asked now: letting others go took a while.
+            let in_use = self.all().iter().any(|sim| {
+                let starting = sim.power.try_lock().is_err();
+                starting || sim.screen().is_some() || sim.claim_used().is_some()
+            });
+            if in_use {
+                return;
+            }
+            stop(platform).await;
         }
     }
 
@@ -840,13 +844,6 @@ impl SimManager {
         }
     }
 
-    async fn stop_engines(&self) {
-        for platform in &self.0.platforms {
-            let _ = platform.screens.stop().await;
-            let _ = platform.control.stop().await;
-        }
-    }
-
     /// Ends everything the engines started. Simulators stay on: the next daemon finds them,
     /// and turns off the ones this one started once they are idle. Recordings get half of
     /// `budget` to be saved, so the engines end within it too.
@@ -860,7 +857,9 @@ impl SimManager {
         for sim in sims {
             sim.set_screen(None);
         }
-        self.stop_engines().await;
+        for platform in &self.0.platforms {
+            stop(platform).await;
+        }
     }
 
     // --- Panes ---
@@ -1441,6 +1440,12 @@ impl SimManager {
         };
         NewFile::new(&self.0.dirs.run, to, extension)
     }
+}
+
+/// Ends the platform's engines.
+async fn stop(platform: &Platform) {
+    let _ = platform.screens.stop().await;
+    let _ = platform.control.stop().await;
 }
 
 /// Types `text` and returns once that is done.

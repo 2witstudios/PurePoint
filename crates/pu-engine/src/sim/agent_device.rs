@@ -265,7 +265,9 @@ impl Control for AgentDevice {
     fn stop(&self) -> Fut<'_, ()> {
         Box::pin(async move {
             self.stops.send_replace(());
-            let ready = std::mem::take(&mut *self.ready.lock().await);
+            // Held through the sweep, which would end one that starts meanwhile too.
+            let mut held = self.ready.lock().await;
+            let ready = std::mem::take(&mut *held);
             lock(&self.open).clear();
             // One that never got ready has started its daemon too.
             if ready.is_empty() && !self.run.join("state/daemon.json").exists() {
