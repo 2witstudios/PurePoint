@@ -20,21 +20,37 @@ export const UPDATE_POLL_MS = 2_000;
 export const SILENT_POLL_MS = 15_000;
 
 /** One request to this PC's daemon: its reply, or why there is none. */
-export type SendRequest = (
-  request: Request,
-) => Promise<{ response: Response; refusal: null } | { response: null; refusal: DaemonRefusal }>;
+export type SendRequest = (request: Request) => Promise<
+  | { response: Response; refusal: null }
+  /** `lost`: this PC's own daemon was asked, and gave no answer that could be read. */
+  | { response: null; refusal: DaemonRefusal; lost?: boolean }
+>;
 
-/** Which update a record is about: a machine keeps one, and a new one takes its place. */
-const identity = ({ id, started_at }: UpdateState): string => `${id} ${String(started_at)}`;
+/** This PC's daemon asked the machine, and doesn't know what became of it. Other codes are a no. */
+const LOST_ANSWER: ReadonlySet<string> = new Set(['ANSWER_LOST', 'TIMEOUT']);
+/** How far apart the clocks of two machines may be. */
+const CLOCK_SECONDS = 60;
+
+/** An update asked for whose answer was lost: it may have started, and be over by now. */
+interface Attempt {
+  /** The last record known of the machine before. */
+  readonly previous: string | null;
+  /** Unix seconds here. */
+  readonly asked: number;
+}
+
+/** Whether `update` is the one `attempt` started; the same rule as in MachineUpdates.swift. */
+const isFrom = (attempt: Attempt, update: UpdateState): boolean =>
+  update.id !== attempt.previous && update.started_at >= attempt.asked - CLOCK_SECONDS;
 
 /** What only this class needs to know of one machine. */
 interface Tracked {
   /** The newest request whose outcome is on its page. An answer to an earlier one is dropped. */
   request: number;
-  /** The update it last told of; null for none, undefined while it never said. */
-  seen: string | null | undefined;
-  /** `seen` when this PC last asked it to update: a record of another update is that one's. */
-  before: string | null | undefined;
+  /** The ID of the update it last told of. */
+  seen: string | null;
+  /** Set while the page shows that the answer to this was lost. */
+  lost: Attempt | null;
   /** The loop that follows its running update; a newer one takes over. */
   follower: object | null;
 }
@@ -63,7 +79,7 @@ export class MachineUpdates {
   private track(member: string): Tracked {
     let tracked = this.tracked.get(member);
     if (tracked === undefined) {
-      tracked = { request: 0, seen: undefined, before: undefined, follower: null };
+      tracked = { request: 0, seen: null, lost: null, follower: null };
       this.tracked.set(member, tracked);
     }
     return tracked;
@@ -74,10 +90,12 @@ export class MachineUpdates {
     if (this.get(member)?.kind === 'asking') return;
     const tracked = this.track(member);
     tracked.request = ++this.requests;
-    tracked.before = tracked.seen;
+    tracked.lost = null;
     tracked.follower = null;
+    const attempt = { previous: tracked.seen, asked: Math.floor(Date.now() / 1000) };
     this.set(member, { kind: 'asking' });
-    const { response, refusal } = await this.send({ type: 'mesh_update', member, version: null });
+    const reply = await this.send({ type: 'mesh_update', member, version: null });
+    const { response, refusal } = reply;
     if (response?.type === 'update_status') {
       if (response.update === null) {
         this.set(member, { kind: 'started', from });
@@ -91,7 +109,10 @@ export class MachineUpdates {
       refusal: refusal ?? { code: '', message: "The daemon's answer could not be read." },
       from,
     });
-    // It may have started all the same, when only the answer was lost.
+    if (reply.refusal !== null && reply.lost !== true && !LOST_ANSWER.has(reply.refusal.code)) {
+      return;
+    }
+    tracked.lost = attempt;
     await this.refresh(member);
   }
 
@@ -104,22 +125,21 @@ export class MachineUpdates {
     if (response?.type !== 'update_status' || request < tracked.request) return;
     tracked.request = request;
     const { update } = response;
-    if (update === null) {
-      tracked.seen = null;
-      return;
-    }
-    // Beside a refusal, or a start it couldn't report, a finished record is news only when it is
-    // surely not the one from before.
-    const known = this.get(member)?.kind;
-    if ((known === 'refused' || known === 'started') && !isUpdateRunning(update)) {
-      if (tracked.before === undefined || tracked.before === identity(update)) return;
+    if (update === null) return;
+    // A refusal is newer than a finished record, unless that is how the update went whose answer
+    // was lost.
+    if (this.get(member)?.kind === 'refused' && !isUpdateRunning(update)) {
+      if (tracked.lost === null || !isFrom(tracked.lost, update)) {
+        tracked.seen = update.id;
+        return;
+      }
     }
     await this.show(member, update);
   }
 
   /** `member` told of `update`: show it, and follow it from now if it runs. */
   private async show(member: string, update: UpdateState): Promise<void> {
-    this.track(member).seen = identity(update);
+    this.track(member).seen = update.id;
     this.set(member, { kind: 'record', update, silentSeconds: 0 });
     if (isUpdateRunning(update)) await this.follow(member, update);
   }
@@ -141,7 +161,7 @@ export class MachineUpdates {
       tracked.request = request;
       if (response?.type === 'update_status' && response.update !== null) {
         update = response.update;
-        tracked.seen = identity(update);
+        tracked.seen = update.id;
         answeredAt = Date.now();
       }
       silentSeconds = Math.floor((Date.now() - answeredAt) / 1000);

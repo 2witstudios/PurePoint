@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Request, Response, UpdatePhase } from '../protocol';
 import { MachineUpdates } from './machineUpdates.ts';
 
-const record = (phase: UpdatePhase, id = 'up-1'): Response => ({
+const record = (phase: UpdatePhase, id = 'up-1', started_at = 1): Response => ({
   type: 'update_status',
   member: 'm-a',
   update: {
@@ -11,7 +11,7 @@ const record = (phase: UpdatePhase, id = 'up-1'): Response => ({
     from_version: '0.19.0',
     to_version: null,
     message: null,
-    started_at: 1,
+    started_at,
     updated_at: 1,
   },
 });
@@ -133,23 +133,50 @@ describe('the updates of other machines', () => {
     expect(phase()).toBe('up-2 done');
   });
 
+  const ASKED = 1_766_600_000;
   it.each([
-    ['the one before', 'up-1', { kind: 'refused' }],
-    ['this one', 'up-2', { kind: 'record', update: { id: 'up-2', phase: 'failed' } }],
+    ['this one', 'ANSWER_LOST', 'up-2', ASKED - 60, true],
+    ['this one', 'TIMEOUT', 'up-2', ASKED + 5, true],
+    ['the one known before', 'ANSWER_LOST', 'up-1', ASKED, false],
+    ['one from long before', 'ANSWER_LOST', 'up-2', ASKED - 61, false],
+    ['another', 'PEER_UNREACHABLE', 'up-2', ASKED, false],
   ])(
-    'given a lost answer and a failure of %s, should show the right one',
-    async (_, id, expected) => {
-      let last = record('failed', 'up-1');
+    'given a finished record of %s after %s (%s, started at %i), should show it: %s',
+    async (_, code, id, startedAt, shows) => {
+      vi.setSystemTime(ASKED * 1000);
+      let last = record('failed', 'up-1', ASKED - 500);
       const { updates, known } = updatesOver((request) => {
         if (request.type !== 'mesh_update') return last;
-        last = record('failed', id);
-        return 'ANSWER_LOST';
+        last = record('failed', id, startedAt);
+        return code;
       });
       await updates.refresh('m-a');
       await updates.update('m-a', '0.19.0');
-      expect(known()).toMatchObject(expected);
+      await updates.refresh('m-a');
+      expect(known()).toMatchObject(
+        shows ? { kind: 'record', update: { id } } : { kind: 'refused', refusal: { code } },
+      );
     },
   );
+
+  it.each([
+    [
+      'none from its own daemon',
+      { response: null, refusal: { code: '', message: '' }, lost: true },
+    ],
+    ['one it cannot read', { response: { type: 'ok' } as Response, refusal: null }],
+  ])('given %s, should look for the update all the same', async (_, answer) => {
+    vi.setSystemTime(ASKED * 1000);
+    const updates = new MachineUpdates((request) =>
+      Promise.resolve(
+        request.type === 'mesh_update'
+          ? answer
+          : { response: record('failed', 'up-2', ASKED), refusal: null },
+      ),
+    );
+    await updates.update('m-a', '0.19.0');
+    expect(updates.store.getState().known.get('m-a')).toMatchObject({ kind: 'record' });
+  });
 
   it('given a silent machine and a retry whose answer is lost, should still find it', async () => {
     let lost = false;
