@@ -360,3 +360,77 @@ async fn given_a_refusal_that_passes_should_attach_again_not_end() {
         assert_eq!(next(&mut seen).await, SimEvent::Live, "{code}");
     }
 }
+
+#[tokio::test]
+async fn given_a_refusal_right_after_attaching_should_fail_with_try_again_not_a_notice() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let _session = SimSession::start(daemon.client(), options(), sink);
+    let mut conn = daemon.accept().await;
+    conn.request().await;
+    conn.send(&Response::SimAttached {
+        sim: sim(SimPower::On),
+    })
+    .await;
+    next(&mut seen).await;
+    assert_eq!(next(&mut seen).await, SimEvent::Live);
+    conn.send(&Response::Error {
+        code: "SIM_UNAVAILABLE".into(),
+        message: "Simulators can't be listed right now.".into(),
+        detail: None,
+    })
+    .await;
+    assert_eq!(
+        next(&mut seen).await,
+        SimEvent::Failed {
+            code: "SIM_UNAVAILABLE".into(),
+            message: "Simulators can't be listed right now.".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn given_an_error_once_the_stream_has_begun_should_be_a_notice_and_go_on() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let session = SimSession::start(daemon.client(), options(), sink);
+    let mut conn = daemon.accept().await;
+    conn.request().await;
+    conn.send(&Response::SimAttached {
+        sim: sim(SimPower::On),
+    })
+    .await;
+    next(&mut seen).await;
+    assert_eq!(next(&mut seen).await, SimEvent::Live);
+    conn.send(&Response::SimState {
+        sim: sim(SimPower::On),
+    })
+    .await;
+    next(&mut seen).await;
+    conn.send(&Response::Error {
+        code: "SIM_FAILED".into(),
+        message: "It would not turn.".into(),
+        detail: None,
+    })
+    .await;
+    assert_eq!(
+        next(&mut seen).await,
+        SimEvent::Notice {
+            code: "SIM_FAILED".into(),
+            message: "It would not turn.".into()
+        }
+    );
+    // Still live: an op written now reaches the daemon on the same connection.
+    session.send_on(
+        SimOp::Rotate {
+            sim_id: None,
+            orientation: None,
+        },
+        1,
+    );
+    assert_request(
+        conn.request().await,
+        serde_json::json!({"type": "sim", "project_root": "/p",
+            "op": {"action": "rotate", "sim_id": null, "orientation": null}}),
+    );
+}
