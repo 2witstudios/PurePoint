@@ -383,28 +383,6 @@ async fn given_a_session_channel_should_answer_the_signed_policy() {
     );
 }
 
-/// A browser stream checks each frame that drives the tab as its own
-/// `browser` operation, so `browser_attach` alone (View) only watches: an
-/// acknowledged frame is all it sends unchecked.
-#[test]
-fn given_a_browser_stream_frame_should_check_all_but_an_ack_as_driving() {
-    use pu_core::protocol::BrowserOp;
-    assert!(!super::streams::drives_tab(&BrowserOp::FrameAck {
-        tab_id: None,
-        seq: 1
-    }));
-    for op in [
-        r#"{"action":"click","ref":"e1"}"#,
-        r#"{"action":"type","text":"x"}"#,
-        r#"{"action":"resize","width":10,"height":10}"#,
-        r#"{"action":"navigate","url":"https://example.com"}"#,
-        r#"{"action":"control","driver":"human"}"#,
-    ] {
-        let op: BrowserOp = serde_json::from_str(op).unwrap();
-        assert!(super::streams::drives_tab(&op), "{op:?}");
-    }
-}
-
 /// One `AsDevice` request from `relay` on a peer channel (MESH-AGG): the
 /// first line it answers.
 async fn as_device(

@@ -18,6 +18,7 @@ use tokio::sync::watch;
 
 use super::cdp::{Cdp, CdpError, CdpEvent};
 use super::{google, passkeys};
+use crate::viewers::Audience;
 
 /// Console entries kept per tab; older ones are dropped.
 const CONSOLE_LIMIT: usize = 500;
@@ -125,7 +126,7 @@ pub struct Tab {
     frame: watch::Sender<Option<Arc<Frame>>>,
     closed: watch::Sender<bool>,
     frame_seq: AtomicU64,
-    viewers: Mutex<usize>,
+    viewers: Audience,
     viewport: Mutex<Viewport>,
     console: Mutex<VecDeque<BrowserConsoleEntry>>,
     refs: Mutex<HashMap<String, i64>>,
@@ -187,7 +188,7 @@ impl Tab {
             frame: watch::Sender::new(None),
             closed: watch::Sender::new(false),
             frame_seq: AtomicU64::new(0),
-            viewers: Mutex::new(0),
+            viewers: Audience::default(),
             viewport: Mutex::new(viewport),
             console: Mutex::default(),
             refs: Mutex::default(),
@@ -266,7 +267,7 @@ impl Tab {
     /// Lets the page sleep behind the others once nobody has watched or used it for
     /// `after`, so forgotten tabs do not keep animating and polling.
     pub fn rest(&self, after: std::time::Duration) {
-        let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        let viewers = self.viewers.hold();
         let mut attention = self.attention.lock().unwrap_or_else(|e| e.into_inner());
         if *viewers > 0 || !attention.awake || attention.used.elapsed() < after {
             return;
@@ -282,10 +283,7 @@ impl Tab {
 
     /// Casts the tab's new page, once it is ready, to the viewers already there.
     pub fn resume_screencast(&self) {
-        let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
-        if *viewers > 0 {
-            self.start_screencast();
-        }
+        self.viewers.while_watched(|| self.start_screencast());
     }
 
     /// Lets go of the tab's page, keeping its address, viewers and last frame.
@@ -740,20 +738,21 @@ impl Tab {
 
     /// Counts a viewer in, starting the screencast for the first.
     pub fn add_viewer(&self) {
-        let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
-        *viewers += 1;
-        self.use_now();
-        if *viewers == 1 {
-            self.start_screencast();
-        }
+        self.viewers.enter(|first| {
+            self.use_now();
+            if first {
+                self.start_screencast();
+            }
+        });
     }
 
     /// Counts a viewer out, stopping the screencast after the last.
     pub fn remove_viewer(&self) {
-        let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
-        *viewers = viewers.saturating_sub(1);
-        self.wake(); // in use until now
-        if *viewers == 0 {
+        self.viewers.leave(|last| {
+            self.wake(); // in use until now
+            if !last {
+                return;
+            }
             if let Some(page) = self.page() {
                 page.send("Page.stopScreencast", json!({}));
             }
@@ -762,33 +761,25 @@ impl Tab {
             self.frame.send_replace(None);
             // Control belongs to a person at a pane: with no pane left, agents resume.
             self.set_driver(BrowserDriver::Agent);
-        }
+        });
     }
 
-    /// Hands the tab to the person at a pane, if a pane is watching it. Checked and
-    /// set under the viewer count's lock, so the last viewer leaving (which hands the
-    /// tab back to agents) cannot slip between the check and the change.
+    /// Hands the tab to the person at a pane, if a pane is watching it.
     pub fn take_control(&self) -> bool {
-        let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
-        if *viewers == 0 {
-            return false;
-        }
-        self.set_driver(BrowserDriver::Human);
-        true
+        self.viewers
+            .while_watched(|| self.set_driver(BrowserDriver::Human))
     }
 
     pub fn has_viewers(&self) -> bool {
-        *self.viewers.lock().unwrap_or_else(|e| e.into_inner()) > 0
+        !self.viewers.is_empty()
     }
 
     /// Starts the cast to the tab's viewers over, which new frame bounds need.
     pub fn recast(&self, page: &Page) {
-        // Held through both, so the last viewer leaving meanwhile still ends the cast.
-        let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
-        if *viewers > 0 {
+        self.viewers.while_watched(|| {
             page.send("Page.stopScreencast", json!({}));
             self.start_screencast();
-        }
+        });
     }
 
     pub fn start_screencast(&self) {
@@ -857,7 +848,7 @@ impl Tab {
                 // not become the cached frame a later viewer is shown first. Checked and
                 // published under the viewers lock, which `remove_viewer` holds while it
                 // clears the cache, so the two can never interleave.
-                let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+                let viewers = self.viewers.hold();
                 if *viewers == 0 {
                     return FollowUp::None;
                 }

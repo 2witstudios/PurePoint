@@ -1,0 +1,298 @@
+//! Fake engines and a fake machine, for the rules' tests and the pane stream's.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use pu_core::protocol::{
+    SimApp, SimAppearance, SimButton, SimOrientation, SimPlatform, SimTouchPhase,
+};
+
+use super::seams::*;
+use super::{SimError, SimManager, SimResult};
+
+fn ok<T: Send + 'static>(value: T) -> Fut<'static, T> {
+    Box::pin(async move { Ok(value) })
+}
+
+/// A handle: its clones are the same fake.
+#[derive(Clone, Default)]
+pub struct Fake(Arc<State>);
+
+impl std::ops::Deref for Fake {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        &self.0
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    pub machines: Mutex<Vec<Machine>>,
+    pub boots: AtomicUsize,
+    pub inputs: Mutex<Vec<ScreenInput>>,
+    pub video: Mutex<Option<u32>>,
+    pub events: Mutex<Option<ScreenEvents>>,
+    pub opened: AtomicUsize,
+    pub nodes: Mutex<Vec<Node>>,
+    pub typed: Mutex<Vec<(Option<String>, String)>>,
+    pub readied: AtomicUsize,
+    pub stopped: AtomicUsize,
+    pub finished: AtomicUsize,
+    pub cannot_ready: AtomicBool,
+}
+
+impl Fake {
+    pub fn with(names: &[(&str, bool)]) -> Self {
+        let fake = Self::default();
+        *fake.machines.lock().unwrap() =
+            names.iter().map(|(name, on)| machine(name, *on)).collect();
+        fake
+    }
+
+    /// Turned on or off by the person, outside PurePoint.
+    pub fn person_turns(&self, id: &str, on: bool) {
+        let boot = self.boots.fetch_add(1, Ordering::SeqCst);
+        let mut machines = self.machines.lock().unwrap();
+        let machine = machines.iter_mut().find(|m| m.id == id).unwrap();
+        machine.on = on;
+        machine.boot = on.then(|| format!("boot-{boot}"));
+    }
+
+    pub fn is_on(&self, id: &str) -> bool {
+        let machines = self.machines.lock().unwrap();
+        machines.iter().any(|m| m.id == id && m.on)
+    }
+
+    pub fn emit(&self, event: ScreenEvent) {
+        let events = self.events.lock().unwrap().clone().expect("a live screen");
+        events(event);
+    }
+
+    pub fn picture(&self, data: &str) {
+        self.emit(ScreenEvent::Picture(Picture {
+            data: data.into(),
+            width: 400,
+            height: 800,
+        }));
+    }
+
+    pub fn show(&self, labels: &[(&str, f64)]) {
+        *self.nodes.lock().unwrap() = labels
+            .iter()
+            .enumerate()
+            .map(|(i, (label, y))| Node {
+                handle: format!("@e{}", i + 1),
+                kind: "button".into(),
+                label: (*label).into(),
+                rect: Rect {
+                    x: 100.0,
+                    y: *y,
+                    width: 200.0,
+                    height: 40.0,
+                },
+                enabled: true,
+                ..Node::default()
+            })
+            .collect();
+    }
+
+    /// Where fingers came down and lifted.
+    pub fn touches(&self) -> Vec<(SimTouchPhase, (f64, f64))> {
+        let inputs = self.inputs.lock().unwrap();
+        inputs
+            .iter()
+            .filter_map(|input| match input {
+                ScreenInput::Touch { phase, at, .. } => Some((*phase, *at)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn manager(&self, run: &Path) -> SimManager {
+        SimManager::new(
+            vec![Platform {
+                host: Arc::new(self.clone()),
+                screens: Arc::new(self.clone()),
+                control: Arc::new(self.clone()),
+            }],
+            SimDirs {
+                shared: run.join("shared"),
+                run: run.join("run"),
+            },
+        )
+    }
+}
+
+pub fn machine(id: &str, on: bool) -> Machine {
+    Machine {
+        id: id.into(),
+        name: id.into(),
+        os_version: "26.3".into(),
+        on,
+        boot: on.then(|| "the person's".into()),
+    }
+}
+
+impl Host for Fake {
+    fn platform(&self) -> SimPlatform {
+        SimPlatform::Ios
+    }
+
+    fn missing(&self) -> Option<String> {
+        None
+    }
+
+    fn buttons(&self) -> Vec<SimButton> {
+        super::buttons(SimPlatform::Ios)
+    }
+
+    fn list(&self) -> Fut<'_, Vec<Machine>> {
+        ok(self.machines.lock().unwrap().clone())
+    }
+
+    fn create(&self) -> Fut<'_, String> {
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            let mut machines = self.machines.lock().unwrap();
+            let id = format!("made-{}", machines.len());
+            machines.push(machine(&id, false));
+            Ok(id)
+        })
+    }
+
+    fn boot<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            self.person_turns(id, true);
+            Ok(())
+        })
+    }
+
+    fn shutdown<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
+        self.person_turns(id, false);
+        ok(())
+    }
+
+    fn size<'a>(&'a self, _: &'a str) -> Fut<'a, (f64, f64)> {
+        ok((400.0, 800.0))
+    }
+
+    fn appearance<'a>(&'a self, _: &'a str) -> Fut<'a, SimAppearance> {
+        ok(SimAppearance::Light)
+    }
+
+    fn set_appearance<'a>(&'a self, _: &'a str, _: SimAppearance) -> Fut<'a, ()> {
+        ok(())
+    }
+
+    fn screenshot<'a>(&'a self, _: &'a str, to: &'a Path) -> Fut<'a, ()> {
+        std::fs::write(to, b"png").unwrap();
+        ok(())
+    }
+
+    fn record<'a>(&'a self, _: &'a str, _: &'a Path) -> Fut<'a, Box<dyn Recording>> {
+        struct Running(Fake);
+        impl Recording for Running {
+            fn finish(self: Box<Self>) -> Fut<'static, ()> {
+                self.0.finished.fetch_add(1, Ordering::SeqCst);
+                ok(())
+            }
+        }
+        ok(Box::new(Running(self.clone())) as Box<dyn Recording>)
+    }
+
+    fn install<'a>(&'a self, _: &'a str, _: &'a Path) -> Fut<'a, Option<SimApp>> {
+        ok(None)
+    }
+
+    fn apps<'a>(&'a self, _: &'a str) -> Fut<'a, Vec<SimApp>> {
+        ok(Vec::new())
+    }
+
+    fn launch<'a>(&'a self, _: &'a str, _: &'a str, _: bool) -> Fut<'a, ()> {
+        ok(())
+    }
+
+    fn terminate<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, ()> {
+        ok(())
+    }
+
+    fn open_url<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, ()> {
+        ok(())
+    }
+
+    fn logs<'a>(&'a self, _: &'a str, app: Option<&'a str>, lines: usize) -> Fut<'a, Vec<String>> {
+        ok(vec![format!("{app:?} {lines}")])
+    }
+}
+
+struct FakeScreen(Fake);
+
+impl Screen for FakeScreen {
+    fn send(&self, input: ScreenInput) -> SimResult<()> {
+        if let ScreenInput::Turn(to) = input {
+            self.0.emit(ScreenEvent::Turned(to));
+        }
+        self.0.inputs.lock().unwrap().push(input);
+        Ok(())
+    }
+
+    fn video(&self, longest: Option<u32>) {
+        *self.0.video.lock().unwrap() = longest;
+    }
+
+    fn front(&self) -> Fut<'_, Option<String>> {
+        ok(Some("com.example.app".into()))
+    }
+}
+
+impl Screens for Fake {
+    fn ready(&self, progress: Progress) -> Fut<'_, ()> {
+        Box::pin(async move {
+            progress("Downloading", Some(10));
+            self.readied.fetch_add(1, Ordering::SeqCst);
+            if self.cannot_ready.load(Ordering::SeqCst) {
+                return Err(SimError::new("SIM_INSTALL_FAILED", "no network"));
+            }
+            Ok(())
+        })
+    }
+
+    fn open<'a>(&'a self, _: &'a str, events: ScreenEvents) -> Fut<'a, Arc<dyn Screen>> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        *self.events.lock().unwrap() = Some(events.clone());
+        events(ScreenEvent::Turned(SimOrientation::Portrait));
+        ok(Arc::new(FakeScreen(self.clone())) as Arc<dyn Screen>)
+    }
+
+    fn stop(&self) -> Fut<'_, ()> {
+        self.stopped.fetch_add(1, Ordering::SeqCst);
+        ok(())
+    }
+}
+
+impl Control for Fake {
+    fn warm<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
+        ok(())
+    }
+
+    fn outline<'a>(&'a self, _: &'a str, _: Option<&'a str>) -> Fut<'a, Vec<Node>> {
+        ok(self.nodes.lock().unwrap().clone())
+    }
+
+    fn type_text<'a>(&'a self, _: &'a str, into: Option<&'a str>, text: &'a str) -> Fut<'a, ()> {
+        let typed = (into.map(str::to_owned), text.to_owned());
+        self.typed.lock().unwrap().push(typed);
+        ok(())
+    }
+
+    fn release<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
+        ok(())
+    }
+
+    fn stop(&self) -> Fut<'_, ()> {
+        ok(())
+    }
+}

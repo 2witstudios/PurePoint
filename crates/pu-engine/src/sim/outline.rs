@@ -1,0 +1,234 @@
+//! The outline of a screen as agents read it, and finding again what they point at.
+
+use std::fmt::Write as _;
+
+use pu_core::protocol::SimTarget;
+
+use super::seams::Node;
+use super::{SimError, SimResult};
+
+/// An element an agent was shown, under the ref it was given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub name: String,
+    pub node: Node,
+}
+
+/// Text in an outline is kept to one line, and to this many characters.
+const TEXT_LIMIT: usize = 200;
+
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(TEXT_LIMIT) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
+/// Only a container: nothing to read or use, so not worth a line.
+fn is_plain(node: &Node) -> bool {
+    node.label.is_empty() && node.value.is_empty() && node.identifier.is_empty()
+}
+
+/// The outline of `nodes`, refs numbered from `first`.
+pub fn render(nodes: &[Node], first: u64) -> (String, Vec<Shown>) {
+    let mut tree = String::new();
+    let mut shown = Vec::new();
+    // The depths of the lines the next one may be inside.
+    let mut above: Vec<usize> = Vec::new();
+    for node in nodes.iter().filter(|node| !is_plain(node)) {
+        while above.last().is_some_and(|depth| *depth >= node.depth) {
+            above.pop();
+        }
+        let name = format!("e{}", first + shown.len() as u64);
+        let _ = write!(tree, "{}- {}", "  ".repeat(above.len()), node.kind);
+        if !node.label.is_empty() {
+            let _ = write!(tree, " {:?}", one_line(&node.label));
+        } else if !node.identifier.is_empty() {
+            let _ = write!(tree, " id={:?}", one_line(&node.identifier));
+        }
+        if !node.value.is_empty() && node.value != node.label {
+            let _ = write!(tree, " value={:?}", one_line(&node.value));
+        }
+        if !node.enabled {
+            tree.push_str(" (disabled)");
+        }
+        let _ = writeln!(tree, " [ref={name}]");
+        above.push(node.depth);
+        shown.push(Shown {
+            name,
+            node: node.clone(),
+        });
+    }
+    (tree, shown)
+}
+
+fn stale(element: &str) -> SimError {
+    SimError::new(
+        "SIM_STALE_REF",
+        format!("{element} is not on the screen any more; take a new snapshot"),
+    )
+}
+
+/// Refuses a ref that is not from the latest outline, before looking at the screen.
+pub fn known<'a>(target: &SimTarget, shown: &'a [Shown]) -> SimResult<Option<&'a Shown>> {
+    let SimTarget::Ref { element } = target else {
+        return Ok(None);
+    };
+    let name = element.trim_start_matches('@');
+    shown
+        .iter()
+        .find(|shown| shown.name == name)
+        .map(Some)
+        .ok_or_else(|| stale(name))
+}
+
+/// The element `target` means, among those on the screen `now`; `None` for a point.
+/// `shown` is what the agent last saw.
+pub fn find<'a>(
+    target: &SimTarget,
+    shown: &[Shown],
+    now: &'a [Node],
+) -> SimResult<Option<&'a Node>> {
+    match target {
+        SimTarget::Point { .. } => Ok(None),
+        SimTarget::Ref { element } => {
+            let Some(seen) = known(target, shown)? else {
+                return Ok(None);
+            };
+            // Its value may have changed since (a switch, a field), its place too (a list
+            // that scrolled): what it is called has not. Of several, the nearest.
+            let distance = |node: &Node| {
+                let ((x, y), (was_x, was_y)) = (node.rect.centre(), seen.node.rect.centre());
+                (x - was_x).hypot(y - was_y)
+            };
+            now.iter()
+                .filter(|node| {
+                    node.kind == seen.node.kind
+                        && node.label == seen.node.label
+                        && node.identifier == seen.node.identifier
+                })
+                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                .map(Some)
+                .ok_or_else(|| stale(element))
+        }
+        SimTarget::Label { label } => {
+            let named: Vec<&Node> = now.iter().filter(|node| node.label == *label).collect();
+            // A row and the text in it often share a label and a place: they are one.
+            let first = named.first().ok_or_else(|| {
+                SimError::new(
+                    "SIM_NOT_FOUND",
+                    format!("nothing on the screen is labelled {label:?}; take a snapshot"),
+                )
+            })?;
+            let (x, y) = first.rect.centre();
+            let apart = named.iter().any(|node| {
+                let r = node.rect;
+                !(r.x..=r.x + r.width).contains(&x) || !(r.y..=r.y + r.height).contains(&y)
+            });
+            if apart {
+                return Err(SimError::new(
+                    "SIM_AMBIGUOUS",
+                    format!(
+                        "{} things are labelled {label:?}; take a snapshot and use a ref",
+                        named.len()
+                    ),
+                ));
+            }
+            Ok(Some(first))
+        }
+    }
+}
+
+/// Whether `text` is on the screen.
+pub fn has_text(nodes: &[Node], text: &str) -> bool {
+    nodes
+        .iter()
+        .any(|node| node.label.contains(text) || node.value.contains(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::seams::Rect;
+    use super::*;
+
+    fn node(kind: &str, label: &str, depth: usize, y: f64) -> Node {
+        Node {
+            kind: kind.into(),
+            label: label.into(),
+            depth,
+            rect: Rect {
+                x: 0.0,
+                y,
+                width: 100.0,
+                height: 40.0,
+            },
+            enabled: true,
+            ..Node::default()
+        }
+    }
+
+    fn by_ref(name: &str) -> SimTarget {
+        SimTarget::Ref {
+            element: name.into(),
+        }
+    }
+
+    #[test]
+    fn given_nodes_should_nest_what_can_be_read_and_number_on_from_the_last_outline() {
+        let mut field = node("text-field", "Name", 3, 80.0);
+        field.value = "Ada\nLovelace".into();
+        let mut off = node("button", "Save", 1, 120.0);
+        off.enabled = false;
+        let nodes = [
+            node("application", "Settings", 0, 0.0),
+            node("other", "", 1, 0.0),
+            node("cell", "General", 2, 40.0),
+            field,
+            off,
+        ];
+        let (tree, shown) = render(&nodes, 7);
+        assert_eq!(
+            tree,
+            "- application \"Settings\" [ref=e7]\n\
+             \x20 - cell \"General\" [ref=e8]\n\
+             \x20   - text-field \"Name\" value=\"Ada Lovelace\" [ref=e9]\n\
+             \x20 - button \"Save\" (disabled) [ref=e10]\n"
+        );
+        assert_eq!(shown.len(), 4);
+    }
+
+    #[test]
+    fn given_a_ref_whose_element_moved_should_find_the_nearest_of_that_name() {
+        let (_, shown) = render(&[node("cell", "Row", 0, 100.0)], 1);
+        let now = [node("cell", "Row", 0, 400.0), node("cell", "Row", 0, 60.0)];
+        let found = find(&by_ref("@e1"), &shown, &now).unwrap().unwrap();
+        assert_eq!(found.rect.y, 60.0);
+    }
+
+    #[test]
+    fn given_a_ref_that_is_gone_or_from_an_older_outline_should_call_it_stale() {
+        let (_, shown) = render(&[node("cell", "Row", 0, 100.0)], 5);
+        let other = [node("cell", "Else", 0, 100.0)];
+        for (name, now) in [("e5", &other[..]), ("e1", &[node("cell", "Row", 0, 100.0)])] {
+            let error = find(&by_ref(name), &shown, now).unwrap_err();
+            assert_eq!(error.code, "SIM_STALE_REF");
+        }
+    }
+
+    #[test]
+    fn given_a_label_should_want_exactly_one_place_with_it() {
+        let label = |label: &str| SimTarget::Label {
+            label: label.into(),
+        };
+        let row = [node("cell", "Wi-Fi", 1, 0.0), node("text", "Wi-Fi", 2, 0.0)];
+        assert!(find(&label("Wi-Fi"), &[], &row).unwrap().is_some());
+        let two = [
+            node("cell", "Wi-Fi", 1, 0.0),
+            node("cell", "Wi-Fi", 1, 90.0),
+        ];
+        let code = |nodes: &[Node], l: &str| find(&label(l), &[], nodes).unwrap_err().code;
+        assert_eq!(code(&two, "Wi-Fi"), "SIM_AMBIGUOUS");
+        assert_eq!(code(&two, "Bluetooth"), "SIM_NOT_FOUND");
+    }
+}

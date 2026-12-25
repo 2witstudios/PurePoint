@@ -37,6 +37,7 @@ mod machines;
 mod relay;
 mod signals;
 mod streams;
+mod viewed;
 
 #[cfg(test)]
 mod device_tests;
@@ -847,7 +848,7 @@ impl IpcServer {
             }
             StreamMode::Browser(project_root) => {
                 if let Response::BrowserAttached { tab } = &response {
-                    return Box::pin(streams::handle_browser_stream(
+                    return Box::pin(viewed::handle_browser_stream(
                         reader,
                         pending,
                         writer,

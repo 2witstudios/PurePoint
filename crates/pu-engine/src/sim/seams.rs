@@ -1,0 +1,186 @@
+//! The three things a simulator needs from outside the daemon, each behind a trait so the
+//! rules in [`super`] are tested against fakes:
+//!
+//! - [`Host`]: the machine's own tools (`simctl`; the Android SDK): which simulators
+//!   exist, power, apps, screenshots, logs.
+//! - [`Screens`]: live video and a person's touches and keys.
+//! - [`Control`]: what is on the screen as an outline, and typing into it.
+//!
+//! Positions here are fractions (0–1) of the upright screen, as on the wire.
+
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+
+use pu_core::protocol::{
+    SimApp, SimAppearance, SimButton, SimKeyAction, SimOrientation, SimPlatform, SimTouchPhase,
+};
+
+use super::SimResult;
+
+pub type Fut<'a, T> = Pin<Box<dyn Future<Output = SimResult<T>> + Send + 'a>>;
+
+/// Tells whoever waits what is happening, as one plain line and maybe a percentage.
+pub type Progress = Arc<dyn Fn(&str, Option<u8>) + Send + Sync>;
+
+/// A simulator as the machine lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    /// The platform's own lasting name for it: a UDID, or an AVD's name.
+    pub id: String,
+    pub name: String,
+    pub os_version: String,
+    pub on: bool,
+    /// Tells this boot from any other, so the daemon knows the one it started.
+    pub boot: Option<String>,
+}
+
+/// A recording under way.
+pub trait Recording: Send + Sync {
+    /// Stops it, and returns once the file is complete.
+    fn finish(self: Box<Self>) -> Fut<'static, ()>;
+}
+
+pub trait Host: Send + Sync {
+    fn platform(&self) -> SimPlatform;
+    /// Why this machine cannot run the platform's simulators, if it cannot.
+    fn missing(&self) -> Option<String>;
+    fn buttons(&self) -> Vec<SimButton>;
+    fn list(&self) -> Fut<'_, Vec<Machine>>;
+    /// Makes PurePoint's own simulator, off, and returns its id.
+    fn create(&self) -> Fut<'_, String>;
+    /// Returns once it can be used.
+    fn boot<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
+    fn shutdown<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
+    /// The portrait screen's width and height in points.
+    fn size<'a>(&'a self, id: &'a str) -> Fut<'a, (f64, f64)>;
+    fn appearance<'a>(&'a self, id: &'a str) -> Fut<'a, SimAppearance>;
+    fn set_appearance<'a>(&'a self, id: &'a str, appearance: SimAppearance) -> Fut<'a, ()>;
+    fn screenshot<'a>(&'a self, id: &'a str, to: &'a Path) -> Fut<'a, ()>;
+    fn record<'a>(&'a self, id: &'a str, to: &'a Path) -> Fut<'a, Box<dyn Recording>>;
+    fn install<'a>(&'a self, id: &'a str, app: &'a Path) -> Fut<'a, Option<SimApp>>;
+    fn apps<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<SimApp>>;
+    fn launch<'a>(&'a self, id: &'a str, app: &'a str, relaunch: bool) -> Fut<'a, ()>;
+    fn terminate<'a>(&'a self, id: &'a str, app: &'a str) -> Fut<'a, ()>;
+    fn open_url<'a>(&'a self, id: &'a str, url: &'a str) -> Fut<'a, ()>;
+    /// The last `lines` log lines, oldest first.
+    fn logs<'a>(&'a self, id: &'a str, app: Option<&'a str>, lines: usize) -> Fut<'a, Vec<String>>;
+}
+
+/// One video frame, not turned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// Base64 JPEG.
+    pub data: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What a live screen reports, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScreenEvent {
+    Picture(Picture),
+    Turned(SimOrientation),
+    /// The connection ended by itself: the simulator went off, or the engine died.
+    Lost,
+}
+
+pub type ScreenEvents = Arc<dyn Fn(ScreenEvent) + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScreenInput {
+    Touch {
+        phase: SimTouchPhase,
+        at: (f64, f64),
+        second: Option<(f64, f64)>,
+    },
+    Scroll {
+        at: (f64, f64),
+        by: (f64, f64),
+    },
+    /// A DOM `KeyboardEvent.code`.
+    Key {
+        action: SimKeyAction,
+        code: String,
+    },
+    Text(String),
+    Button(SimButton),
+    Turn(SimOrientation),
+}
+
+/// A live connection to one running simulator's screen. Dropping it ends it.
+pub trait Screen: Send + Sync {
+    /// Hands `input` over in order, without waiting for it to land.
+    fn send(&self, input: ScreenInput) -> SimResult<()>;
+    /// Pictures no larger than `longest` pixels on a side, or none.
+    fn video(&self, longest: Option<u32>);
+    /// The app in front (a bundle id or package name), when it can be told.
+    fn front(&self) -> Fut<'_, Option<String>>;
+}
+
+pub trait Screens: Send + Sync {
+    /// Installs and starts what the screen needs, saying so in `progress`.
+    fn ready(&self, progress: Progress) -> Fut<'_, ()>;
+    /// Connects to `id`, which is on.
+    fn open<'a>(&'a self, id: &'a str, events: ScreenEvents) -> Fut<'a, Arc<dyn Screen>>;
+    /// Stops the engine and everything it started.
+    fn stop(&self) -> Fut<'_, ()>;
+}
+
+/// An element on the screen, in points of the upright screen.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Node {
+    /// The control engine's own name for it, good until its next outline.
+    pub handle: String,
+    pub kind: String,
+    pub label: String,
+    pub value: String,
+    pub identifier: String,
+    pub depth: usize,
+    pub rect: Rect,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    pub fn centre(&self) -> (f64, f64) {
+        (self.x + self.width / 2.0, self.y + self.height / 2.0)
+    }
+}
+
+pub trait Control: Send + Sync {
+    /// Prepares typing on `id`, which takes long the first time.
+    fn warm<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
+    /// What is on the screen of `front`, the app in front.
+    fn outline<'a>(&'a self, id: &'a str, front: Option<&'a str>) -> Fut<'a, Vec<Node>>;
+    /// Types `text`, replacing what is in `into`, or adding to the focused field.
+    fn type_text<'a>(&'a self, id: &'a str, into: Option<&'a str>, text: &'a str) -> Fut<'a, ()>;
+    /// Lets go of `id`, before it is turned off or once nobody uses it.
+    fn release<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
+    /// Stops the engine and everything it started.
+    fn stop(&self) -> Fut<'_, ()>;
+}
+
+/// One platform's three.
+#[derive(Clone)]
+pub struct Platform {
+    pub host: Arc<dyn Host>,
+    pub screens: Arc<dyn Screens>,
+    pub control: Arc<dyn Control>,
+}
+
+/// Where the daemon keeps its own simulator files.
+#[derive(Debug, Clone)]
+pub struct SimDirs {
+    /// Installed engines, screenshots and recordings (`~/.pu/sim`), shared by every daemon.
+    pub shared: PathBuf,
+    /// This daemon's own: engine state, and which simulators it made and booted.
+    pub run: PathBuf,
+}
