@@ -101,7 +101,7 @@ PurePoint uses PTY-based terminal emulation. If output looks wrong:
 
 ## Remote machine keeps disconnecting
 
-Run `pu status --mesh`. It shows each machine, whether it answers, and whether the session is direct or through the hub. The usual causes are sleep, a changed address and a firewall; [Reliable machine connections](reliable-machine-connections.md) covers each one.
+Run `pu status`. It shows each machine, whether it answers, and whether the session is direct or through the hub. The usual causes are sleep, a changed address and a firewall; [Reliable machine connections](reliable-machine-connections.md) covers each one.
 
 ## Getting help
 

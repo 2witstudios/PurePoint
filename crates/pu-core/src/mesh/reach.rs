@@ -1,5 +1,5 @@
 //! What reaching another computer found (C31): one state per computer,
-//! shared by `pu status --mesh` and the daemon's `SubscribeMesh` stream
+//! shared by `pu status` and the daemon's `SubscribeMesh` stream
 //! (C44), so the CLI and the Devices view name states the same way.
 
 /// What one computer's probe says.

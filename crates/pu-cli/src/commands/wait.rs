@@ -164,9 +164,8 @@ async fn wait_command(
             Some(End::Exited(code)) => Some(code),
             _ => None,
         };
-        println!(
-            "{}",
-            serde_json::json!({"agent_id": agent_id, "state": state, "exit_code": exit_code})
+        crate::output::print_json(
+            serde_json::json!({"agent_id": agent_id, "state": state, "exit_code": exit_code}),
         );
     } else {
         println!("{text}");

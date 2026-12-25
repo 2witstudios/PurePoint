@@ -1,4 +1,5 @@
 use crate::client;
+use crate::commands::elsewhere::{self, What};
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
@@ -50,6 +51,7 @@ pub async fn run(
             } else {
                 println!("No worktrees to clean");
             }
+            elsewhere::note(socket, &project_root, What::Worktrees { local_only }, json).await;
             return Ok(());
         }
 
@@ -68,6 +70,7 @@ pub async fn run(
         if json {
             println!("{}", json_array(&results)?);
         }
+        elsewhere::note(socket, &project_root, What::Worktrees { local_only }, json).await;
     } else if let Some(wt_id) = worktree {
         let resp = remove(socket, &project_root, &wt_id, local_only, json).await?;
         partial_removal = is_partial_removal(&resp);

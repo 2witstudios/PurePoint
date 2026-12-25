@@ -1066,7 +1066,7 @@ impl Drop for GitDaemon {
     }
 }
 
-/// MESH-LOAD.3, .4 over two real daemons: alpha's `pu status --mesh --json`
+/// MESH-LOAD.3, .4 over two real daemons: alpha's `pu status --json`
 /// carries bravo's stats (read as a default read, with no grant), and a
 /// `SubscribeMachineStats` routed to bravo streams snapshots until alpha's
 /// client hangs up, after which bravo has no subscriber left sampling.
@@ -1077,12 +1077,10 @@ async fn given_two_computers_should_report_and_stream_each_others_load() {
     a.send(json!({"type": "mesh_peer_add", "member": b_id, "address": b_address}))
         .await;
 
-    let run = a
-        .pu(&["status", "--mesh", "--json", "--timeout", "10"])
-        .await;
+    let run = a.pu(&["status", "--json", "--timeout", "10"]).await;
     assert!(run.ok, "{run:?}");
     let status = run.json();
-    let computers = status["computers"].as_array().unwrap();
+    let computers = status["machines"].as_array().unwrap();
     let row = |id: &str| {
         computers
             .iter()
@@ -1107,7 +1105,7 @@ async fn given_two_computers_should_report_and_stream_each_others_load() {
             .collect();
         assert_eq!(clis[..3], ["claude", "codex", "opencode"], "{stats}");
     }
-    let text = a.pu(&["status", "--mesh", "--timeout", "10"]).await;
+    let text = a.pu(&["status", "--timeout", "10"]).await;
     assert!(text.ok, "{text:?}");
     assert!(
         text.stdout
@@ -1313,4 +1311,128 @@ async fn given_a_clone_that_fails_should_say_why_and_register_nothing() {
         w.b.send(json!({"type": "inventory", "kind": "projects"}))
             .await;
     assert_eq!(left["projects"], json!([]), "{left}");
+}
+
+/// Every machine is one: from alpha, a view shows bravo's checkout of the
+/// project beside its own, a bare ID of bravo's works, a bulk removal stays
+/// on alpha and says what bravo still has, and a frozen bravo is named
+/// within the wait instead of failing or holding up the command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_no_machine_should_cover_and_find_across_the_mesh() {
+    let w = world().await;
+    let b_address = w.b.listening().await;
+    w.a.send(json!({"type": "mesh_peer_add", "member": w.b_id, "address": b_address}))
+        .await;
+    let mut agents = Vec::new();
+    for (on, root) in [(&w.a, &w.a_root), (&w.b, &w.b_root)] {
+        let spawned = on
+            .send(
+                json!({"type": "spawn", "project_root": root, "agent": "terminal",
+                "prompt": "", "name": "work", "command": "sleep 300"}),
+            )
+            .await;
+        agents.push((
+            spawned["agent_id"].as_str().unwrap().to_owned(),
+            spawned["worktree_id"].as_str().unwrap().to_owned(),
+        ));
+    }
+    let (_, a_worktree) = &agents[0];
+    let (b_agent, b_worktree) = &agents[1];
+    let nowhere = TempDir::new().unwrap();
+    let run = async |args: &[&str]| w.a.pu_in(nowhere.path(), args).await;
+    let json_of = async |args: &[&str]| {
+        let ran = run(args).await;
+        assert!(ran.ok, "{args:?}: {ran:?}\nbravo's log:\n{}", w.b.log());
+        ran.json()
+    };
+
+    // One project, with a row for each machine's worktree.
+    let wait = ["--timeout", "10", "--json"];
+    let status = json_of(&[&["status"][..], &wait].concat()).await;
+    let projects = status["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1, "{status}");
+    assert_eq!(projects[0]["project_root"], w.a_root.as_str());
+    assert_eq!(projects[0]["checkouts"].as_array().unwrap().len(), 2);
+    let on = |rows: &Value, id: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("no {id} in {rows}"))["machine"]["name"]
+            .clone()
+    };
+    assert_eq!(on(&projects[0]["worktrees"], a_worktree), "alpha");
+    assert_eq!(on(&projects[0]["worktrees"], b_worktree), "bravo");
+    let list = json_of(&[&["agents", "list"][..], &wait].concat()).await;
+    assert_eq!(on(&list["agents"], b_agent), "bravo");
+    assert_eq!(list["summary"]["projects"], 1, "{list}");
+    assert_eq!(list["complete"], true, "{list}");
+    // `--project` is this machine's root, and still covers both.
+    let narrowed = [
+        &["--project", w.a_root.as_str(), "worktrees", "list"][..],
+        &wait,
+    ]
+    .concat();
+    let list = json_of(&narrowed).await;
+    assert_eq!(on(&list["worktrees"], b_worktree), "bravo");
+    for view in ["pulse", "diff"] {
+        let shown = json_of(&[&[view][..], &wait].concat()).await;
+        assert_eq!(shown["projects"].as_array().unwrap().len(), 1, "{shown}");
+        assert_eq!(shown["unanswered"], json!([]), "{shown}");
+    }
+
+    // bravo's IDs, with nothing to say where they are.
+    let found = json_of(&["status", "--agent", b_agent, "--json"]).await;
+    assert_eq!(found["machine"]["name"], "bravo", "{found}");
+    let sent = json_of(&["send", b_agent, "hi", "--json"]).await;
+    assert_eq!(sent["machine"]["name"], "bravo", "{sent}");
+    let base = json_of(&["worktree-base", "--worktree", b_worktree, "--json"]).await;
+    assert!(base.to_string().contains(b_worktree.as_str()), "{base}");
+    let missing = run(&["status", "--agent", "ag-nowhere"]).await;
+    assert!(missing.stderr.contains("AGENT_NOT_FOUND"), "{missing:?}");
+
+    // `--all` is alpha's alone, and says what bravo has.
+    let project = ["--project", w.a_root.as_str()];
+    let killed = json_of(&[&project[..], &["kill", "--all", "--json"]].concat()).await;
+    assert_eq!(killed["left_elsewhere"][0]["agents"], json!([b_agent]));
+    let cleaned = run(&[&project[..], &["clean", "--all", "--json"]].concat()).await;
+    assert!(cleaned.ok, "{cleaned:?}");
+    assert_eq!(cleaned.json().as_array().unwrap().len(), 1, "{cleaned:?}");
+    let left = format!(
+        "Left on bravo: 1 worktree ({b_worktree}). To include them: pu --machine bravo --project {} clean --all",
+        w.b_root
+    );
+    assert!(cleaned.stderr.contains(&left), "{cleaned:?}");
+    assert!(w.a.worktrees(&w.a_root).await.is_empty());
+    assert_eq!(w.b.worktrees(&w.b_root).await.len(), 1);
+
+    // A machine that stops answering is named, and never waited for longer.
+    let pid = w.b.child.as_ref().unwrap().id().unwrap().to_string();
+    let signal = |signal: &str| {
+        let sent = std::process::Command::new("kill")
+            .args([signal, &pid])
+            .status()
+            .expect("kill runs");
+        assert!(sent.success());
+    };
+    signal("-STOP");
+    let started = Instant::now();
+    let silent = run(&["status", "--json"]).await;
+    let took = started.elapsed();
+    let unknown = run(&["kill", "--agent", b_agent]).await;
+    signal("-CONT");
+    assert!(silent.ok, "{silent:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    let silent = silent.json();
+    assert_eq!(silent["unanswered"][0]["machine"]["name"], "bravo");
+    assert_eq!(silent["projects"].as_array().unwrap().len(), 1, "{silent}");
+    assert!(
+        !unknown.ok && unknown.stderr.contains("MACHINES_UNANSWERED"),
+        "{unknown:?}"
+    );
+
+    // And one worktree of bravo's is removed there by its ID.
+    let removed = json_of(&["clean", "--worktree", b_worktree, "--json"]).await;
+    assert_eq!(removed["machine"]["name"], "bravo", "{removed}");
+    assert!(w.b.worktrees(&w.b_root).await.is_empty());
 }

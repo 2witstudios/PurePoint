@@ -5,7 +5,7 @@ mod definitions;
 mod execution;
 mod formatters;
 mod skills;
-mod system;
+pub mod system;
 mod triggers;
 
 #[cfg(test)]
@@ -78,6 +78,35 @@ pub fn check_response(resp: Response, json: bool) -> Result<Response, CliError> 
     }
 }
 
+/// Print `value` on one line, naming the machine when it is another one.
+pub fn print_json(mut value: serde_json::Value) {
+    crate::address::add_machine(&mut value);
+    println!("{value}");
+}
+
+/// `error` for the caller to return, printed first when JSON was asked for,
+/// as [`check_response`] does.
+pub fn refused(error: CliError, json: bool) -> CliError {
+    match error {
+        CliError::DaemonError {
+            code,
+            message,
+            detail,
+        } => {
+            let refusal = Response::Error {
+                code,
+                message,
+                detail,
+            };
+            match check_response(refusal, json) {
+                Err(error) => error,
+                Ok(_) => CliError::Reported,
+            }
+        }
+        error => error,
+    }
+}
+
 pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliError> {
     if json_mode {
         let mut value = serde_json::to_value(response)?;
@@ -95,7 +124,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
     match response {
         Response::Resync | Response::PtySize { .. } => {}
         Response::MachineStats(stats) => {
-            println!("{}", crate::commands::mesh_status::load_summary(stats));
+            println!("{}", crate::commands::machine_rows::load_summary(stats));
         }
         Response::PushDevices { devices } => {
             print!("{}", crate::commands::push::device_lines(devices));
@@ -198,37 +227,15 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::BrowserFrame { seq, .. } => println!("frame {seq}"),
         Response::BrowserTabClosed { tab_id } => println!("Tab {tab_id} closed"),
         Response::Inventory(report) => {
-            let c = &report.summary;
-            println!(
-                "{} projects, {} worktrees, {} running ({} AI, {} terminals), {} suspended, {} broken, {} unknown",
-                c.projects,
-                c.worktrees,
-                c.running,
-                c.running_ai_agents,
-                c.running_terminals,
-                c.suspended,
-                c.broken,
-                c.unknown
-            );
+            println!("{}", system::counts_line(&report.summary));
             for p in &report.projects {
                 println!("{}", system::project_line(p));
             }
             for a in &report.agents {
-                let state = match a.state {
-                    pu_core::protocol::AgentQueryState::Broken => ended_label(a.exit_code),
-                    state => format!("{state:?}"),
-                };
-                println!(
-                    "{}  {}  {}  {}  {}",
-                    a.id,
-                    a.name,
-                    a.agent_type,
-                    state,
-                    a.project_root.as_deref().unwrap_or("standalone")
-                );
+                println!("{}", system::agent_line(a));
             }
             for w in &report.worktrees {
-                println!("{}  {}  {}  {}", w.id, w.name, w.branch, w.project_root);
+                println!("{}", system::worktree_line(w));
             }
             if !report.complete {
                 eprintln!("Inventory incomplete; totals cover readable projects only");
