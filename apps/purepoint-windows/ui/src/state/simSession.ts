@@ -19,14 +19,34 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import type {
   Request,
   Response,
+  SimApp,
+  SimElement,
   SimInfo,
   SimInputEvent,
   SimOp,
+  SimOrientation,
   SimPlatform,
   SimSupport,
+  SimTextSize,
 } from '../protocol';
-import { SIM_FAILED_AFTER, SIM_NOTICE_MS, SIM_PASTE_MAX_BYTES, type SimPhase } from '../model/sim';
-import { type OpenSimStream, type SimStreamEvent, openSimStream } from '../services/sim';
+import {
+  LOCATION_HELP,
+  SIM_FAILED_AFTER,
+  SIM_NOTICE_MS,
+  SIM_PASTE_MAX_BYTES,
+  type SimPhase,
+  isTablet,
+  linkToOpen,
+  locationFrom,
+  pickChatText,
+  quarterTurnLeft,
+} from '../model/sim';
+import {
+  type OpenSimStream,
+  type SimStreamEvent,
+  forgetDrop,
+  openSimStream,
+} from '../services/sim';
 import { daemonRequest } from '../services/daemon';
 import { LiveConnection, TimedNotice, errorText } from './liveSession';
 
@@ -50,6 +70,23 @@ export type SimNotice =
 /** How long a saved file's notice stays (it has a button). */
 export const SIM_SAVED_NOTICE_MS = 8000;
 
+/** Select Element, step by step (Swift `SimSelection`). The simulator is only read. */
+export type SimSelection =
+  | { readonly kind: 'off' }
+  /** The next click picks. */
+  | { readonly kind: 'aiming' }
+  | { readonly kind: 'asking' }
+  | { readonly kind: 'picked'; readonly element: SimElement; readonly path: string };
+
+/** A chat a picked element can go to: one in the pane's workspace (Swift `SimChat`). */
+export interface SimChat {
+  readonly name: string;
+  /** The chat's agent runs on the simulator's machine, so the picture's path means something. */
+  readonly sharesFiles: boolean;
+  /** Puts text in its message box, after what is typed there. Never sends. */
+  readonly add: (text: string) => void;
+}
+
 export interface SimSessionFields {
   readonly phase: SimPhase;
   readonly sim: SimInfo | null;
@@ -63,6 +100,7 @@ export interface SimSessionFields {
   readonly refused: boolean;
   /** A start or shut-down request is under way. */
   readonly asking: boolean;
+  readonly selection: SimSelection;
 }
 
 /** Sends one request to the project's daemon (this PC's, or its mesh machine's). */
@@ -79,6 +117,8 @@ export interface SimSessionOptions {
   readonly mayDrive?: boolean;
   readonly open?: OpenSimStream;
   readonly request?: SimRequest;
+  /** Deletes a dropped app's copy once it was installed or refused. */
+  readonly forgetDrop?: (path: string) => unknown;
   readonly setTimer?: (run: () => void, ms: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
 }
@@ -145,6 +185,18 @@ export class SimSession {
   private tookControl = false;
   private knownName: string | null = null;
   private drawnSize: { width: number; height: number } | null = null;
+  private readonly forget: (path: string) => unknown;
+  /**
+   * Installs sent and not yet answered, and the dropped copies they read. Only an install is
+   * answered with `sim_apps` (C6 v3); an `ok` or an error may answer anything sent meanwhile,
+   * so it ends nothing. Installs run beside each other and answer in either order, so each
+   * `sim_apps` takes one off, and the copies go only when none is left (or the stream ends).
+   */
+  private installing: { name: string; copies: string[]; unanswered: number } | null = null;
+  /** The newest pick; an older one's answer is dropped. */
+  private picks = 0;
+  /** Turned to, before the state that says so. */
+  private turningTo: SimOrientation | null = null;
 
   constructor(options: SimSessionOptions) {
     this.projectRoot = options.projectRoot;
@@ -152,6 +204,7 @@ export class SimSession {
     this.onSim = options.onSim ?? (() => undefined);
     this.mayDrive = options.mayDrive ?? true;
     this.request = options.request ?? daemonRequest;
+    this.forget = options.forgetDrop ?? forgetDrop;
     const open = options.open ?? openSimStream;
     this.store = createStore<SimSessionFields>()(() => ({
       phase: { kind: 'connecting' },
@@ -162,6 +215,7 @@ export class SimSession {
       drivingHere: false,
       refused: false,
       asking: false,
+      selection: { kind: 'off' },
     }));
     this.connection = new LiveConnection(
       (onEvent) =>
@@ -217,6 +271,8 @@ export class SimSession {
   stop(): void {
     this.connection.stop();
     this.notices.clear();
+    this.interrupted();
+    this.stopSelecting();
   }
 
   /** Attaches again after the stream ended or failed. */
@@ -274,8 +330,168 @@ export class SimSession {
     this.send({ action: 'control', driver: human ? 'human' : 'agent' });
   }
 
-  rotate(): void {
-    this.send({ action: 'rotate' });
+  /** A quarter turn clockwise, or to `orientation`. */
+  rotate(orientation?: SimOrientation): void {
+    this.send(orientation === undefined ? { action: 'rotate' } : { action: 'rotate', orientation });
+  }
+
+  /**
+   * Installs a dropped app from `path` on this computer, then opens it when the install says
+   * which app it was (SIM-35, C6 v2); one it cannot name is only installed. Only `sim_apps`
+   * ends an install (C6 v3). On the pane's stream, as everything the person does there.
+   */
+  installAndLaunch(path: string, name: string): void {
+    if (!this.isOn || !this.begun) {
+      this.forget(path);
+      this.say('Start the simulator first, then drop the app again.');
+      return;
+    }
+    if (this.watching) {
+      this.forget(path);
+      return;
+    }
+    // A second drop is never blocked: it installs too.
+    this.installing = {
+      name,
+      copies: [...(this.installing?.copies ?? []), path],
+      unanswered: (this.installing?.unanswered ?? 0) + 1,
+    };
+    this.notices.show({ kind: 'text', text: `Installing ${name}\u2026` }, 600_000);
+    this.send({ action: 'install', path });
+  }
+
+  /** An install answered with the apps it installed, none when it could not tell (C6 v3). */
+  private installed(apps: readonly SimApp[]): void {
+    const installing = this.installing;
+    if (installing !== null && installing.unanswered > 1) {
+      this.installing = { ...installing, unanswered: installing.unanswered - 1 };
+    } else {
+      this.installing = null;
+      for (const copy of installing?.copies ?? []) this.forget(copy);
+    }
+    const only = apps.length === 1 ? apps[0] : undefined;
+    // Named as the Mac names it: the first app it says, else the file.
+    this.say(`Installed ${apps[0]?.name ?? installing?.name ?? 'the app'}.`);
+    if (only !== undefined) this.send({ action: 'launch', app_id: only.app_id });
+  }
+
+  /** The stream ended: an install's answer is lost with it, so its notice goes too. */
+  private interrupted(): void {
+    this.turningTo = null;
+    const installing = this.installing;
+    this.installing = null;
+    if (installing === null) return;
+    for (const copy of installing.copies) this.forget(copy);
+    this.notices.hide();
+  }
+
+  /** Says `text` over the screen for a moment. */
+  tell(text: string): void {
+    this.say(text);
+  }
+
+  /** Whether the stream has begun: live, with the simulator's state. */
+  private get begun(): boolean {
+    return this.state.phase.kind === 'live' && this.state.sim !== null;
+  }
+
+  /** A quarter turn against the clock (Ctrl+Left); an iPhone skips upside down. */
+  rotateLeft(): void {
+    const sim = this.state.sim;
+    const shown = this.turningTo ?? sim?.screen?.orientation ?? null;
+    if (sim === null || shown === null) return;
+    const next = quarterTurnLeft(shown, sim.platform === 'ios' && !isTablet(sim));
+    this.turningTo = next;
+    this.rotate(next);
+  }
+
+  /** Opens what a person typed: a web page or an app's deep link (Open Link, SIM-32). */
+  openLink(typed: string): void {
+    const link = linkToOpen(typed);
+    if (link !== null) this.send({ action: 'open_url', url: link });
+  }
+
+  /** Sets the simulator's location from what a person typed (SIM-34). */
+  setLocation(typed: string): void {
+    const at = locationFrom(typed);
+    if (at === null) {
+      this.say(LOCATION_HELP);
+      return;
+    }
+    this.send({ action: 'location', at });
+  }
+
+  clearLocation(): void {
+    this.send({ action: 'location', at: null });
+  }
+
+  setTextSize(size: SimTextSize): void {
+    this.send({ action: 'text_size', size });
+  }
+
+  // MARK: Selecting (SIM-31)
+
+  /** Select Element: the next click picks. Only while it is on, with a picture, for a driver. */
+  startSelecting(): void {
+    if (!this.isOn || this.state.frame === null || this.watching) return;
+    this.store.setState({ selection: { kind: 'aiming' } });
+  }
+
+  stopSelecting(): void {
+    this.picks += 1;
+    if (this.state.selection.kind !== 'off') this.store.setState({ selection: { kind: 'off' } });
+  }
+
+  /**
+   * Asks what is at `point`, a fraction of the upright screen. Beside the stream, so the answer
+   * is surely this pick's: no touch is sent and whoever drives goes on driving.
+   */
+  async select(point: { readonly x: number; readonly y: number }): Promise<void> {
+    if (this.state.selection.kind === 'off') return;
+    this.picks += 1;
+    const pick = this.picks;
+    this.store.setState({ selection: { kind: 'asking' } });
+    let failure: string | null = null;
+    let picked: SimSelection = { kind: 'aiming' };
+    try {
+      const reply = await this.request({
+        type: 'sim',
+        project_root: this.projectRoot,
+        op: { action: 'pick', sim_id: this.simId, x: point.x, y: point.y },
+      });
+      if (reply.type === 'sim_picked') {
+        picked = { kind: 'picked', element: reply.element, path: reply.path };
+      } else if (reply.type === 'error') {
+        failure =
+          reply.code === 'SIM_NOT_FOUND' ? 'There is nothing to select there.' : reply.message;
+      } else {
+        failure = 'Unexpected reply from the daemon';
+      }
+    } catch (error: unknown) {
+      failure = errorText(error);
+    }
+    if (pick !== this.picks) return;
+    this.store.setState({ selection: picked });
+    if (failure !== null) this.say(failure);
+  }
+
+  /** Puts what is selected in `chat`'s message box (C5), and says so. */
+  addSelection(chat: SimChat | null): void {
+    const selection = this.state.selection;
+    if (selection.kind !== 'picked') return;
+    if (chat === null) {
+      this.say('There is no chat in this workspace. Open one here, then add this again.');
+      return;
+    }
+    const name = this.state.sim?.name ?? this.knownName ?? 'Simulator';
+    chat.add(pickChatText(name, selection.element, chat.sharesFiles ? selection.path : null));
+    this.stopSelecting();
+    this.say(`Added to ${chat.name}\u2019s message box.`);
+  }
+
+  /** Opens a web address or an app's deep link on it (Open Link, SIM-32). */
+  openUrl(url: string): void {
+    this.send({ action: 'open_url', url });
   }
 
   toggleAppearance(): void {
@@ -383,6 +599,9 @@ export class SimSession {
           SIM_SAVED_NOTICE_MS,
         );
         return;
+      case 'apps':
+        this.installed(event.apps);
+        return;
       case 'notice':
         this.tookControl = false;
         if (event.code === 'not_granted') this.store.setState({ refused: true });
@@ -391,6 +610,8 @@ export class SimSession {
       case 'retrying':
         // Control is the stream's: the daemon gives it back when the connection drops.
         this.tookControl = false;
+        this.interrupted();
+        this.stopSelecting();
         this.store.setState({
           drivingHere: false,
           phase:
@@ -402,6 +623,8 @@ export class SimSession {
       case 'closed':
         this.connection.stop();
         this.tookControl = false;
+        this.interrupted();
+        this.stopSelecting();
         this.store.setState({
           phase: { kind: 'closed', message: event.message },
           sim: null,
@@ -412,6 +635,8 @@ export class SimSession {
       case 'failed':
         this.connection.stop();
         this.tookControl = false;
+        this.interrupted();
+        this.stopSelecting();
         this.store.setState({
           phase: { kind: 'failed', code: event.code, message: event.message },
           frame: null,
@@ -438,7 +663,15 @@ export class SimSession {
     // is kept (a still screen may send no other), under the cover until the state says on.
     const stale = sim.power === 'off' || sim.power === 'shutting_down';
     const frame = stale ? null : this.state.frame;
+    const turned = sim.screen?.orientation !== this.state.sim?.screen?.orientation;
+    this.turningTo = null;
     this.store.setState({ sim, frame, drivingHere });
+    if (sim.power !== 'on') this.stopSelecting();
+    else if (turned && this.state.selection.kind !== 'off') {
+      // What was outlined is elsewhere now.
+      this.picks += 1;
+      this.store.setState({ selection: { kind: 'aiming' } });
+    }
     if (renamed) this.onSim(sim);
   }
 }

@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response, SimInfo, SimOp } from '../../protocol';
 import type { OpenSimStream, SimStreamEvent } from '../../services/sim.ts';
 import { SimPaneView } from './SimPaneView.tsx';
+import type { SimChat } from '../../state/simSession.ts';
+import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
+import { keyBinding } from '../../model/keyBinding.ts';
 
 function sim(overrides: Partial<SimInfo> = {}): SimInfo {
   return {
@@ -28,6 +31,7 @@ function setup(
     machineId?: string | null;
     reply?: (request: Request) => Response;
     revive?: number;
+    chat?: () => SimChat | null;
   } = {},
 ) {
   const sent: SimOp[] = [];
@@ -52,12 +56,15 @@ function setup(
     readText: vi.fn(() => Promise.resolve('hello')),
     writeText: vi.fn(() => Promise.resolve()),
   };
+  const saveDrop = vi.fn((file: File) => Promise.resolve(`C:\\drops\\1\\${file.name}`));
   const onDriven = vi.fn();
   const onEnded = vi.fn();
   const pane = (revive: number) => (
     <SimPaneView
       revive={revive}
       onDriven={onDriven}
+      saveDrop={saveDrop}
+      {...(props.chat === undefined ? {} : { chat: props.chat })}
       onEnded={onEnded}
       projectRoot="/p"
       machineId={props.machineId ?? null}
@@ -88,7 +95,7 @@ function setup(
   const revive = (n: number) => {
     rerender(pane(n));
   };
-  return { sent, requests, send, onChoose, opens, clipboard, revive, onDriven, onEnded };
+  return { sent, requests, send, onChoose, opens, clipboard, revive, onDriven, onEnded, saveDrop };
 }
 
 async function flush(): Promise<void> {
@@ -177,6 +184,304 @@ describe('SimPaneView', () => {
       { action: 'input', event: { kind: 'key', action: 'up', code: 'KeyA' } },
       { action: 'input', event: { kind: 'text', text: 'hello' } },
     ]);
+  });
+
+  it('takes the Simulator app’s shortcuts with Ctrl', async () => {
+    const { send, sent } = setup();
+    await send({
+      type: 'sim',
+      sim: sim({
+        buttons: ['home', 'back'],
+        screen: { width: 400, height: 800, orientation: 'portrait' },
+      }),
+    });
+    await send({ type: 'live' });
+    const canvas = screen.getByTestId('sim-canvas');
+    fireEvent.keyDown(canvas, { key: 'H', code: 'KeyH', ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(canvas, { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 's', code: 'KeyS', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 'r', code: 'KeyR', ctrlKey: true });
+    // No lock button: Ctrl+L is not the simulator's, and goes nowhere.
+    fireEvent.keyDown(canvas, { key: 'l', code: 'KeyL', ctrlKey: true });
+    expect(sent).toEqual([
+      { action: 'input', event: { kind: 'button', button: 'home' } },
+      { action: 'rotate', orientation: 'landscape_right' },
+      { action: 'rotate' },
+      { action: 'screenshot' },
+      { action: 'record', on: true },
+    ]);
+    expect(screen.getByRole('button', { name: 'Rotate' })).toHaveAttribute(
+      'title',
+      'Rotate (Ctrl+Right)',
+    );
+  });
+
+  it('acts once on a held shortcut, and swallows its repeats', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const canvas = screen.getByTestId('sim-canvas');
+    fireEvent.keyDown(canvas, { key: 'r', code: 'KeyR', ctrlKey: true });
+    const repeats = [1, 2, 3].map(() =>
+      fireEvent.keyDown(canvas, { key: 'r', code: 'KeyR', ctrlKey: true, repeat: true }),
+    );
+    fireEvent.keyDown(canvas, { key: 's', code: 'KeyS', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 's', code: 'KeyS', ctrlKey: true, repeat: true });
+    expect(sent).toEqual([{ action: 'record', on: true }, { action: 'screenshot' }]);
+    // fireEvent returns false for a prevented event: the repeats were the pane's.
+    expect(repeats).toEqual([false, false, false]);
+  });
+
+  it('leaves a shortcut the person bound to an app action to the app', async () => {
+    const store = useKeyBindingStore.getState();
+    store.setBinding(keyBinding('KeyS', 'ctrl'), 'newTab');
+    try {
+      const { send, sent } = setup();
+      await send({ type: 'sim', sim: sim() });
+      await send({ type: 'live' });
+      fireEvent.keyDown(screen.getByTestId('sim-canvas'), {
+        key: 's',
+        code: 'KeyS',
+        ctrlKey: true,
+      });
+      expect(sent).toEqual([]);
+    } finally {
+      useKeyBindingStore.getState().resetBinding('newTab');
+    }
+  });
+
+  it('opens a web address or deep link from the More menu (Open Link)', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open Link…' }));
+    const field = screen.getByRole('textbox', { name: 'Web address or app link' });
+    expect(screen.getByRole('button', { name: 'Open' })).toBeDisabled();
+    fireEvent.change(field, { target: { value: 'localhost:3000/a' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(sent).toEqual([{ action: 'open_url', url: 'http://localhost:3000/a' }]);
+    expect(screen.queryByRole('form', { name: 'Open Link' })).not.toBeInTheDocument();
+  });
+
+  it('sets the location, the text size and the buttons the simulator lists, from More', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'sim', sim: sim({ buttons: ['home', 'back', 'volume_up', 'shake'] }) });
+    await send({ type: 'live' });
+    const more = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    };
+    more();
+    expect(screen.queryByRole('menuitem', { name: 'Volume Down' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Volume Up' }));
+    more();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Shake' }));
+    more();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Text Size' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Extra Large' }));
+    more();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Set Location…' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Latitude, longitude' }), {
+      target: { value: '37.33, -122.03' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Set' }));
+    expect(sent).toEqual([
+      { action: 'input', event: { kind: 'button', button: 'volume_up' } },
+      { action: 'input', event: { kind: 'button', button: 'shake' } },
+      { action: 'text_size', size: 'extra_large' },
+      { action: 'location', at: { latitude: 37.33, longitude: -122.03 } },
+    ]);
+  });
+
+  it('selects an element without a touch, outlines it, and adds it to the chat', async () => {
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly report: () => void) {}
+      observe() {
+        this.report();
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    const box = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ width: 400, height: 800, left: 0, top: 0 } as DOMRect);
+    try {
+      const added: string[] = [];
+      const element = {
+        kind: 'button',
+        label: 'Sign in',
+        enabled: true,
+        x: 0.25,
+        y: 0.5,
+        width: 0.5,
+        height: 0.05,
+      };
+      const { send, sent, requests } = setup({
+        chat: () => ({ name: 'builder', sharesFiles: true, add: (text) => added.push(text) }),
+        reply: (request) =>
+          request.type === 'sim' && request.op.action === 'pick'
+            ? { type: 'sim_picked', element, path: '/shots/pick.png' }
+            : { type: 'ok' },
+      });
+      await send({
+        type: 'sim',
+        sim: sim({ screen: { width: 400, height: 800, orientation: 'portrait' } }),
+      });
+      await send({ type: 'live' });
+      await send({ type: 'frame', seq: 1, data: 'x', width: 400, height: 800, rotation: 0 });
+      fireEvent.click(screen.getByRole('button', { name: 'Select Element' }));
+      expect(screen.getByTestId('sim-select-card')).toHaveTextContent('Click an element');
+      fireEvent.pointerDown(screen.getByTestId('sim-canvas'), {
+        clientX: 200,
+        clientY: 410,
+        button: 0,
+        pointerType: 'mouse',
+        pointerId: 1,
+      });
+      await flush();
+      expect(requests.at(-1)).toEqual({
+        type: 'sim',
+        project_root: '/p',
+        op: { action: 'pick', sim_id: 'S1', x: 0.5, y: 410 / 800 },
+      });
+      // No touch, and no control taken.
+      expect(sent.filter((op) => op.action !== 'frame_ack' && op.action !== 'resize')).toEqual([]);
+      expect(screen.getByTestId('sim-select-card')).toHaveTextContent('Sign in');
+      expect(screen.getByTestId('sim-select-card')).toHaveTextContent('Button');
+      expect(screen.getByTestId('sim-select-outline')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Add to Chat' }));
+      expect(added).toEqual(['On Pixel 9: button "Sign in". Picture: /shots/pick.png']);
+      expect(screen.queryByTestId('sim-select-card')).not.toBeInTheDocument();
+    } finally {
+      box.mockRestore();
+      globalThis.ResizeObserver = original;
+    }
+  });
+
+  it('lets only Escape and the shortcuts reach the simulator while selecting, and lifts a finger first', async () => {
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly report: () => void) {}
+      observe() {
+        this.report();
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    const box = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ width: 400, height: 800, left: 0, top: 0 } as DOMRect);
+    // jsdom has no pointer capture.
+    Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+      value: vi.fn(),
+      configurable: true,
+    });
+    try {
+      const { send, sent, clipboard } = setup();
+      await send({
+        type: 'sim',
+        sim: sim({ screen: { width: 400, height: 800, orientation: 'portrait' } }),
+      });
+      await send({ type: 'live' });
+      await send({ type: 'frame', seq: 1, data: 'x', width: 400, height: 800, rotation: 0 });
+      const canvas = screen.getByTestId('sim-canvas');
+      const input = () => sent.filter((op) => op.action !== 'frame_ack' && op.action !== 'resize');
+      fireEvent.pointerDown(canvas, {
+        clientX: 200,
+        clientY: 400,
+        button: 0,
+        pointerType: 'mouse',
+        pointerId: 1,
+      });
+      fireEvent.pointerMove(canvas, {
+        clientX: 100,
+        clientY: 200,
+        pointerType: 'mouse',
+        pointerId: 1,
+      });
+      // A key held into selecting keeps its release out of the simulator too.
+      fireEvent.keyDown(canvas, { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+      const before = input().length;
+      fireEvent.click(screen.getByRole('button', { name: 'Select Element' }));
+      // The finger that was down is lifted where it was.
+      expect(input().slice(before)).toEqual([
+        { action: 'input', event: { kind: 'touch', phase: 'end', x: 0.25, y: 0.25 } },
+      ]);
+      const lifted = input().length;
+      fireEvent.pointerUp(canvas, {
+        clientX: 100,
+        clientY: 200,
+        pointerType: 'mouse',
+        pointerId: 1,
+      });
+      fireEvent.keyDown(canvas, { key: 'a', code: 'KeyA' });
+      fireEvent.keyUp(canvas, { key: 'a', code: 'KeyA' });
+      fireEvent.keyDown(canvas, { key: 'v', code: 'KeyV', ctrlKey: true });
+      fireEvent.wheel(canvas, { clientX: 200, clientY: 400, deltaY: 120 });
+      fireEvent.compositionEnd(canvas, { data: 'か' });
+      await flush();
+      expect(clipboard.readText).not.toHaveBeenCalled();
+      expect(input().length).toBe(lifted);
+      fireEvent.keyDown(canvas, { key: 's', code: 'KeyS', ctrlKey: true });
+      expect(input().slice(lifted)).toEqual([{ action: 'screenshot' }]);
+      fireEvent.keyDown(canvas, { key: 'Escape', code: 'Escape' });
+      expect(screen.queryByTestId('sim-select-card')).not.toBeInTheDocument();
+      fireEvent.keyUp(canvas, { key: 'Escape', code: 'Escape' });
+      fireEvent.keyUp(canvas, { key: 'Shift', code: 'ShiftLeft' });
+      expect(input().slice(lifted + 1)).toEqual([]);
+      // Selecting over, keys reach the simulator again.
+      fireEvent.keyDown(canvas, { key: 'a', code: 'KeyA' });
+      expect(input().slice(lifted + 1)).toEqual([
+        { action: 'input', event: { kind: 'key', action: 'down', code: 'KeyA' } },
+        { action: 'input', event: { kind: 'key', action: 'up', code: 'KeyA' } },
+      ]);
+    } finally {
+      box.mockRestore();
+      Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture');
+      globalThis.ResizeObserver = original;
+    }
+  });
+
+  it('offers no Select Element to a pane that may only watch (C2 v2)', async () => {
+    const { send } = setup({ mayDrive: false });
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    expect(screen.queryByRole('button', { name: 'Select Element' })).not.toBeInTheDocument();
+  });
+
+  it('installs and opens an app dropped on a simulator on this computer', async () => {
+    const { send, sent, saveDrop } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const body = screen.getByTestId('sim-canvas').parentElement as HTMLElement;
+    const file = new File(['PK'], 'Example.apk');
+    fireEvent.dragOver(body, { dataTransfer: { types: ['Files'], files: [file] } });
+    expect(screen.getByTestId('sim-drop')).toHaveTextContent('Drop to install and open');
+    fireEvent.drop(body, { dataTransfer: { types: ['Files'], files: [file] } });
+    await flush();
+    expect(saveDrop).toHaveBeenCalledWith(file);
+    expect(sent).toEqual([{ action: 'install', path: 'C:\\drops\\1\\Example.apk' }]);
+    expect(screen.queryByTestId('sim-drop')).not.toBeInTheDocument();
+  });
+
+  it('says why a dropped file is not installed on another machine’s simulator', async () => {
+    const { send, sent, saveDrop } = setup({ machineId: 'm-mac' });
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const body = screen.getByTestId('sim-canvas').parentElement as HTMLElement;
+    fireEvent.drop(body, {
+      dataTransfer: { types: ['Files'], files: [new File(['PK'], 'Example.apk')] },
+    });
+    await flush();
+    expect(saveDrop).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    expect(
+      screen.getByText(
+        'This simulator is on Studio. Only one on this computer can take a dropped app.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('types what an input method composed, and nothing for its keys', async () => {

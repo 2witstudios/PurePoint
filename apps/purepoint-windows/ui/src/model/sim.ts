@@ -19,11 +19,15 @@
 import type {
   SimAppearance,
   SimButton,
+  SimElement,
   SimInfo,
   SimInputEvent,
   SimOp,
+  SimOrientation,
+  SimPlace,
   SimPlatform,
   SimSupport,
+  SimTextSize,
 } from '../protocol';
 import type { SfSymbolName } from '../theme/icons';
 import type { MeshEffectiveGrants } from './meshGrants';
@@ -570,6 +574,286 @@ export function simKeyPress(
     };
   }
   return { kind: 'send', events: chord(modifiers, code) };
+}
+
+// MARK: - Shortcuts
+
+/**
+ * The shortcuts of Apple's Simulator app (SIM-36), with Ctrl for Command: Home Ctrl+Shift+H,
+ * Lock Ctrl+L, Rotate Ctrl+Left and Ctrl+Right, Screenshot Ctrl+S, Record Ctrl+R. None is one of
+ * the app's own defaults; a chord the person has bound to an app action stays the app's.
+ */
+export type SimShortcut =
+  | { readonly kind: 'button'; readonly button: 'home' | 'lock' }
+  | { readonly kind: 'rotate'; readonly clockwise: boolean }
+  | { readonly kind: 'screenshot' }
+  | { readonly kind: 'record' };
+
+/** What each shortcut is called, for the header's tooltips and the docs. */
+export const SIM_SHORTCUT_KEYS = {
+  home: 'Ctrl+Shift+H',
+  lock: 'Ctrl+L',
+  rotateLeft: 'Ctrl+Left',
+  rotateRight: 'Ctrl+Right',
+  screenshot: 'Ctrl+S',
+  record: 'Ctrl+R',
+} as const;
+
+/** The shortcut a key-down is, matched by the letter typed (as Ctrl+A/C/X/Z are), or null. */
+export function simShortcut(input: KeyInput): SimShortcut | null {
+  // Ctrl alone or with Shift; Ctrl+Alt is AltGr on many layouts.
+  if (!input.ctrlKey || input.altKey || input.metaKey) return null;
+  if (input.code === 'ArrowLeft' || input.key === 'ArrowLeft') {
+    return input.shiftKey ? null : { kind: 'rotate', clockwise: false };
+  }
+  if (input.code === 'ArrowRight' || input.key === 'ArrowRight') {
+    return input.shiftKey ? null : { kind: 'rotate', clockwise: true };
+  }
+  const letter = input.key.toLowerCase();
+  if (input.shiftKey) return letter === 'h' ? { kind: 'button', button: 'home' } : null;
+  switch (letter) {
+    case 'l':
+      return { kind: 'button', button: 'lock' };
+    case 's':
+      return { kind: 'screenshot' };
+    case 'r':
+      return { kind: 'record' };
+    default:
+      return null;
+  }
+}
+
+/** Whether `sim`, which is on, can do `shortcut`: Home and Lock only where it has them. */
+export function canDoShortcut(shortcut: SimShortcut, sim: SimInfo): boolean {
+  return shortcut.kind !== 'button' || sim.buttons.includes(shortcut.button);
+}
+
+/**
+ * A quarter turn against the clock: the engine's own turn without an orientation is clockwise.
+ * `isPhone`: an iPhone, which skips upside down.
+ */
+export function quarterTurnLeft(from: SimOrientation, isPhone = false): SimOrientation {
+  switch (from) {
+    case 'portrait':
+      return 'landscape_right';
+    case 'landscape_right':
+      // An iPhone is never upside down (Swift `turnedLeft(isPhone:)`).
+      return isPhone ? 'landscape_left' : 'portrait_upside_down';
+    case 'portrait_upside_down':
+      return 'landscape_left';
+    case 'landscape_left':
+      return 'portrait';
+  }
+}
+
+/** The shortcut a header control has, for its tooltip, or null. */
+export function controlShortcut(control: SimControl): string | null {
+  switch (control.kind) {
+    case 'button':
+      return control.button === 'home'
+        ? SIM_SHORTCUT_KEYS.home
+        : control.button === 'lock'
+          ? SIM_SHORTCUT_KEYS.lock
+          : null;
+    case 'rotate':
+      return SIM_SHORTCUT_KEYS.rotateRight;
+    case 'screenshot':
+      return SIM_SHORTCUT_KEYS.screenshot;
+    case 'record':
+      return SIM_SHORTCUT_KEYS.record;
+    case 'appearance':
+      return null;
+  }
+}
+
+// MARK: - Picked elements
+
+/** How many Unicode code points of a picked text are kept (C5). */
+export const PICK_TEXT_MOST = 200;
+
+/** Removed from a picked text first (C5 v4): what would hide words from the person. */
+function hidden(code: number, char: string): boolean {
+  if (code === 0x200c || code === 0x200d) return false; // the joiners words and emoji need
+  if (code >= 0xe0000 && code <= 0xe0fff) return true; // tags and the rest of their plane
+  if (code >= 0xfe00 && code <= 0xfe0d) return true; // variation selectors but U+FE0E, U+FE0F
+  return /^\p{Cf}$/u.test(char);
+}
+
+/**
+ * A picked element's text as the chat gets it (C5): it comes from whatever app is on the phone,
+ * so it is untrusted. Invisible characters are removed; control characters and line and
+ * paragraph separators become a space each; double quotes become apostrophes; past 200 code
+ * points it is cut and gets an ellipsis. Null when nothing but spaces is left.
+ */
+export function pickedText(text: string | null | undefined): string | null {
+  if (text == null) return null;
+  const kept: string[] = [];
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (hidden(code, char)) continue;
+    if (/^\p{Cc}$/u.test(char) || code === 0x2028 || code === 0x2029) kept.push(' ');
+    else if (char === '"') kept.push("'");
+    else kept.push(char);
+  }
+  if (kept.every((char) => char === ' ')) return null;
+  return kept.length > PICK_TEXT_MOST
+    ? `${kept.slice(0, PICK_TEXT_MOST).join('')}\u2026`
+    : kept.join('');
+}
+
+/**
+ * What Add to Chat puts in the chat box for a picked element (C5), the same in every app:
+ * `On <simulator>: <kind> "<label>" (id <identifier>, value "<value>"). Picture: <path>`,
+ * leaving out what is empty. `picture` is null when the chat runs on another machine than the
+ * simulator, whose path would mean nothing there.
+ */
+export function pickChatText(
+  simulator: string,
+  element: Pick<SimElement, 'kind' | 'label' | 'value' | 'identifier'>,
+  picture: string | null,
+): string {
+  const label = pickedText(element.label);
+  const identifier = pickedText(element.identifier);
+  const value = pickedText(element.value);
+  let text = `On ${simulator}: ${element.kind}`;
+  if (label !== null) text += ` "${label}"`;
+  const details = [
+    ...(identifier === null ? [] : [`id ${identifier}`]),
+    ...(value === null ? [] : [`value "${value}"`]),
+  ];
+  if (details.length > 0) text += ` (${details.join(', ')})`;
+  text += '.';
+  if (picture !== null) text += ` Picture: ${picture}`;
+  return text;
+}
+
+// MARK: - Dropped apps
+
+/** The app files a simulator installs (C6): `.app` or `.ipa` on iOS, `.apk` on Android. */
+const APP_FILES: readonly string[] = ['.app', '.ipa', '.apk'];
+
+/**
+ * Whether a file dropped on a pane can be installed (C6, Swift `SimSession.install`): an app
+ * file, and only on a simulator on this computer, whose daemon reads it from its own disk.
+ * Otherwise what the pane says. An app for the other platform is the daemon's to refuse.
+ */
+export function droppedApp(
+  name: string,
+  local: boolean,
+  machineName: string | null,
+): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+  const lower = name.toLowerCase();
+  if (!APP_FILES.some((end) => lower.endsWith(end))) {
+    return { ok: false, message: 'Drop an app here: a .app, .ipa or .apk file.' };
+  }
+  if (!local) {
+    return {
+      ok: false,
+      message: `This simulator is on ${machineName ?? 'another machine'}. Only one on this computer can take a dropped app.`,
+    };
+  }
+  return { ok: true };
+}
+
+// MARK: - Links
+
+/**
+ * What Open Link sends (Swift `SimEntry.link`): a web address or an app's deep link as typed,
+ * or, without a scheme, a web page: `http://` for this machine's own names and addresses
+ * (`localhost:3000`, `192.168.1.5`), `https://` for the rest. `localhost:3000` has a port, not
+ * a scheme. Null for nothing to open.
+ */
+export function linkToOpen(typed: string): string | null {
+  const text = typed.trim();
+  if (text === '') return null;
+  const colon = text.indexOf(':');
+  if (colon > 0) {
+    const scheme = text.slice(0, colon);
+    const rest = text.slice(colon + 1);
+    const isScheme = /^[A-Za-z][A-Za-z0-9+.-]*$/.test(scheme);
+    const port = /^[^/?#]*/.exec(rest)?.[0] ?? '';
+    const isPort =
+      port !== '' && /^\d+$/.test(port) && !['tel', 'sms'].includes(scheme.toLowerCase());
+    if (isScheme && !isPort) return text;
+  }
+  const host = /^[^:/?#]*/.exec(text)?.[0] ?? '';
+  const local = host.toLowerCase() === 'localhost' || /^[\d.]+$/.test(host);
+  return `${local ? 'http' : 'https'}://${text}`;
+}
+
+/** A location as a person types it, `37.33, -122.03` as maps copy it (Swift `SimEntry.location`). */
+export function locationFrom(typed: string): SimPlace | null {
+  const parts = typed.split(/[\s,]+/).filter((part) => part !== '');
+  if (parts.length !== 2) return null;
+  const [latitude, longitude] = parts.map(Number) as [number, number];
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
+  return { latitude, longitude };
+}
+
+/** What Set Location says when it cannot read what was typed. */
+export const LOCATION_HELP = 'Type a location as latitude, longitude: 51.5074, -0.1278';
+
+/** The text sizes, in order, as the menu names them (Swift `SimTextSize.title`). */
+export const TEXT_SIZES: readonly { readonly size: SimTextSize; readonly title: string }[] = [
+  { size: 'small', title: 'Small' },
+  { size: 'default', title: 'Default' },
+  { size: 'large', title: 'Large' },
+  { size: 'extra_large', title: 'Extra Large' },
+  { size: 'accessibility', title: 'Largest (Accessibility)' },
+];
+
+/** The menu's buttons beyond the header's (SIM-33): only those `SimInfo.buttons` lists (C1). */
+export function moreButtons(
+  sim: SimInfo,
+): readonly { readonly button: SimButton; readonly title: string }[] {
+  const named: readonly { readonly button: SimButton; readonly title: string }[] = [
+    { button: 'volume_up', title: 'Volume Up' },
+    { button: 'volume_down', title: 'Volume Down' },
+    { button: 'shake', title: 'Shake' },
+  ];
+  return named.filter(({ button }) => sim.buttons.includes(button));
+}
+
+// MARK: - The chat a picked element goes to
+
+/**
+ * The chat a picked element goes to among a workspace's chats (Swift `SimPicked.chat`): the one
+ * used last, else the first on screen, else the first.
+ */
+export function chooseChat<Chat>(
+  chats: readonly Chat[],
+  usedAt: (chat: Chat) => number | null,
+  isShown: (chat: Chat) => boolean,
+): Chat | null {
+  let last: Chat | null = null;
+  let lastAt = -Infinity;
+  for (const chat of chats) {
+    const at = usedAt(chat);
+    if (at !== null && at > lastAt) {
+      last = chat;
+      lastAt = at;
+    }
+  }
+  return last ?? chats.find(isShown) ?? chats[0] ?? null;
+}
+
+/** `draft` with `text` on a line of its own after it, ready for more (Swift `SimPicked.draft`). */
+export function draftAdding(draft: string, text: string): string {
+  const gap = draft === '' || draft.endsWith('\n') ? '' : '\n';
+  return `${draft}${gap}${text}\n`;
+}
+
+/** A picked element's card: its first text, else its kind; then its kind, and if disabled. */
+export function pickedCard(element: SimElement): { readonly title: string; readonly kind: string } {
+  const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+  const title =
+    pickedText(element.label) ??
+    pickedText(element.value) ??
+    pickedText(element.identifier) ??
+    capital(element.kind);
+  const kind = capital(element.kind);
+  return { title, kind: element.enabled ? kind : `${kind}, disabled` };
 }
 
 // MARK: - Fingers
