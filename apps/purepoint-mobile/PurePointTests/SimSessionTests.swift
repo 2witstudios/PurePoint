@@ -123,6 +123,17 @@ import XCTest
         XCTAssertEqual(session.phase, .live, "the stream stays, to show it starting again")
     }
 
+    func testGivenAFrameAheadOfTheStateThatItIsOnItShouldShowOnceOn() async {
+        await attach(power: "booting")
+        machine.push("sim_attach", #"{"type":"sim_frame","sim_id":"S1","seq":1,"data":"\#(Self.picture)","width":2,"height":1,"rotation":0}"#)
+        await until("acknowledged") { !self.sent("frame_ack").isEmpty }
+        XCTAssertEqual(session.cover?.isWorking, true, "still starting")
+        machine.push("sim_attach", state())
+        await until("on") { self.session.isOn }
+        XCTAssertNotNil(session.frame)
+        XCTAssertNil(session.cover)
+    }
+
     func testGivenTheSimulatorIsClosedItShouldSayWhyAndNotReconnect() async {
         await attach()
         machine.push("sim_attach", #"{"type":"sim_closed","sim_id":"S1","reason":"in_use","message":"Another project has it."}"#)

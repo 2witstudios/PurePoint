@@ -297,7 +297,9 @@ final class SimSession: ViewerStreamOwner {
             let decoded = await ViewerFrame.decoded(payload.data, turned: payload.rotation)
             // A session stopped while the frame decoded must not touch the pane.
             guard !Task.isCancelled else { return false }
-            if let image = decoded.image, isOn { frame = image }
+            // Kept even before the state that says it is on: a still screen may send no other,
+            // and until then the cover hides it.
+            if let image = decoded.image { frame = image }
             // Acked once drawn: the daemon sends at most two frames ahead of the screen.
             send(.frameAck(seq: payload.seq))
         case .simState(let info), .sim(let info):
