@@ -12,7 +12,7 @@ import {
   isUpdateRunning,
 } from '../model/machineUpdate.ts';
 import type { DaemonRefusal } from '../model/meshMachines.ts';
-import type { Request, Response } from '../protocol';
+import type { Request, Response, UpdateState } from '../protocol';
 
 /** How often a running update is read. */
 export const UPDATE_POLL_MS = 2_000;
@@ -24,13 +24,29 @@ export type SendRequest = (
   request: Request,
 ) => Promise<{ response: Response; refusal: null } | { response: null; refusal: DaemonRefusal }>;
 
+/** Which update a record is about: a machine keeps one, and a new one takes its place. */
+const identity = ({ id, started_at }: UpdateState): string => `${id} ${String(started_at)}`;
+
+/** What only this class needs to know of one machine. */
+interface Tracked {
+  /** The newest request whose outcome is on its page. An answer to an earlier one is dropped. */
+  request: number;
+  /** The update it last told of; null for none, undefined while it never said. */
+  seen: string | null | undefined;
+  /** `seen` when this PC last asked it to update: a record of another update is that one's. */
+  before: string | null | undefined;
+  /** The loop that follows its running update; a newer one takes over. */
+  follower: object | null;
+}
+
 export class MachineUpdates {
   /** The last update known of each machine, by member ID. */
   readonly store: StoreApi<{ readonly known: ReadonlyMap<string, KnownUpdate> }> = createStore<{
     readonly known: ReadonlyMap<string, KnownUpdate>;
   }>()(() => ({ known: new Map() }));
   private readonly send: SendRequest;
-  private readonly following = new Set<string>();
+  private readonly tracked = new Map<string, Tracked>();
+  private requests = 0;
 
   constructor(send: SendRequest) {
     this.send = send;
@@ -44,9 +60,22 @@ export class MachineUpdates {
     this.store.setState(({ known }) => ({ known: new Map(known).set(member, update) }));
   }
 
+  private track(member: string): Tracked {
+    let tracked = this.tracked.get(member);
+    if (tracked === undefined) {
+      tracked = { request: 0, seen: undefined, before: undefined, follower: null };
+      this.tracked.set(member, tracked);
+    }
+    return tracked;
+  }
+
   /** Ask `member`, which runs version `from`, to install the latest release, and follow it. */
   async update(member: string, from: string | null): Promise<void> {
     if (this.get(member)?.kind === 'asking') return;
+    const tracked = this.track(member);
+    tracked.request = ++this.requests;
+    tracked.before = tracked.seen;
+    tracked.follower = null;
     this.set(member, { kind: 'asking' });
     const { response, refusal } = await this.send({ type: 'mesh_update', member, version: null });
     if (response?.type === 'update_status') {
@@ -54,8 +83,7 @@ export class MachineUpdates {
         this.set(member, { kind: 'started', from });
         return;
       }
-      this.set(member, { kind: 'record', update: response.update, silentSeconds: 0 });
-      await this.follow(member);
+      await this.show(member, response.update);
       return;
     }
     this.set(member, {
@@ -69,44 +97,56 @@ export class MachineUpdates {
 
   /** Read `member`'s last update, and follow it if it still runs. */
   async refresh(member: string): Promise<void> {
-    if (this.following.has(member) || this.get(member)?.kind === 'asking') return;
+    const tracked = this.track(member);
+    if (tracked.follower !== null || this.get(member)?.kind === 'asking') return;
+    const request = ++this.requests;
     const { response } = await this.send({ type: 'mesh_update_status', member });
-    if (response?.type !== 'update_status' || response.update === null) return;
+    if (response?.type !== 'update_status' || request < tracked.request) return;
+    tracked.request = request;
     const { update } = response;
-    const known = this.get(member);
-    if (known?.kind === 'asking') return;
-    // What was just refused or started here is newer than a finished record.
-    const newer = known?.kind === 'refused' || known?.kind === 'started';
-    if (newer && !isUpdateRunning(update)) return;
-    this.set(member, { kind: 'record', update, silentSeconds: 0 });
-    await this.follow(member);
+    if (update === null) {
+      tracked.seen = null;
+      return;
+    }
+    // Beside a refusal, or a start it couldn't report, a finished record is news only when it is
+    // surely not the one from before.
+    const known = this.get(member)?.kind;
+    if ((known === 'refused' || known === 'started') && !isUpdateRunning(update)) {
+      if (tracked.before === undefined || tracked.before === identity(update)) return;
+    }
+    await this.show(member, update);
   }
 
-  private async follow(member: string): Promise<void> {
-    if (this.following.has(member)) return;
-    this.following.add(member);
+  /** `member` told of `update`: show it, and follow it from now if it runs. */
+  private async show(member: string, update: UpdateState): Promise<void> {
+    this.track(member).seen = identity(update);
+    this.set(member, { kind: 'record', update, silentSeconds: 0 });
+    if (isUpdateRunning(update)) await this.follow(member, update);
+  }
+
+  private async follow(member: string, running: UpdateState): Promise<void> {
+    const tracked = this.track(member);
+    const follower = {};
+    tracked.follower = follower;
+    let update = running;
     let answeredAt = Date.now();
-    try {
-      for (;;) {
-        const known = this.get(member);
-        if (known?.kind !== 'record' || !isUpdateRunning(known.update)) return;
-        const silent = known.silentSeconds >= UPDATE_SILENT_SECONDS;
-        await new Promise((resolve) =>
-          setTimeout(resolve, silent ? SILENT_POLL_MS : UPDATE_POLL_MS),
-        );
-        const { response } = await this.send({ type: 'mesh_update_status', member });
-        // Another update was asked for meanwhile: this answer is about the one before.
-        if (this.get(member) !== known) continue;
-        if (response?.type === 'update_status' && response.update !== null) {
-          answeredAt = Date.now();
-          this.set(member, { kind: 'record', update: response.update, silentSeconds: 0 });
-        } else {
-          const silentSeconds = Math.floor((Date.now() - answeredAt) / 1000);
-          this.set(member, { ...known, silentSeconds });
-        }
+    let silentSeconds = 0;
+    while (isUpdateRunning(update)) {
+      const wait = silentSeconds >= UPDATE_SILENT_SECONDS ? SILENT_POLL_MS : UPDATE_POLL_MS;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      if (tracked.follower !== follower) return;
+      const request = ++this.requests;
+      const { response } = await this.send({ type: 'mesh_update_status', member });
+      if (tracked.follower !== follower) return;
+      tracked.request = request;
+      if (response?.type === 'update_status' && response.update !== null) {
+        update = response.update;
+        tracked.seen = identity(update);
+        answeredAt = Date.now();
       }
-    } finally {
-      this.following.delete(member);
+      silentSeconds = Math.floor((Date.now() - answeredAt) / 1000);
+      this.set(member, { kind: 'record', update, silentSeconds });
     }
+    tracked.follower = null;
   }
 }
