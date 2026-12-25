@@ -1460,7 +1460,12 @@ impl Engine {
             Err(e) => return e,
         };
         self.wake_chat(&session).await;
-        sent_or_error(agent_id, session.retry().await)
+        let retried = match self.retry_trigger_message(&session).await {
+            Ok(Some(turn_id)) => Ok(turn_id),
+            Ok(None) => session.retry().await,
+            Err(error) => Err(error),
+        };
+        sent_or_error(agent_id, retried)
     }
 
     async fn chat_for_activation(

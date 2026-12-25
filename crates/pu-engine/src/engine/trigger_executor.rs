@@ -597,11 +597,7 @@ impl Engine {
         }
         let _sending = chat.trigger_send.lock().await;
         let send = TriggerSend {
-            request_id: format!(
-                "{}{}",
-                crate::chat::TRIGGER_REQUEST,
-                pu_core::id::session_id()
-            ),
+            request_id: new_request(),
             outcome,
             events: 0,
             left_out: 0,
@@ -651,6 +647,51 @@ impl Engine {
             }
         }
     }
+
+    /// The person retries the last turn, holding the chat's activity lock. If
+    /// a trigger's message started it and that trigger is paused over it, send
+    /// the message as the trigger's own, so that how the new turn ends settles
+    /// its step. Answers the new turn, or `None` when the retry is no trigger's.
+    pub(super) async fn retry_trigger_message(
+        &self,
+        chat: &Arc<ChatSession>,
+    ) -> Result<Option<String>, ChatError> {
+        let message = chat.message_to_retry().await?;
+        let Some(trigger) = message
+            .sender
+            .as_ref()
+            .filter(|sender| sender.source == SenderSource::Trigger)
+            .and_then(|sender| sender.id.clone())
+        else {
+            return Ok(None);
+        };
+        // Orders it against the person's edits and Stop.
+        let _sending = chat.trigger_send.lock().await;
+        let request = new_request();
+        let saved = request.clone();
+        let own = self
+            .change_triggers(&chat.project_root, &chat.agent_id, move |agent| {
+                state::retried(agent, &trigger, &saved)
+            })
+            .await
+            .map_err(|error| ChatError::SaveDelivery(error.to_string()))?;
+        if own != Some(true) {
+            return Ok(None);
+        }
+        let fingerprint = message.submission_fingerprint(None, false);
+        let sent = chat
+            .submit_tracked(&request, fingerprint, message, SubmitMode::Fifo)
+            .await;
+        // Its next step reads from the receipt whether the chat has it.
+        self.watch_chat_triggers(chat);
+        sent.map(|delivery| Some(delivery.turn_id))
+    }
+}
+
+/// The request ID of a message a trigger is about to send.
+fn new_request() -> String {
+    let id = pu_core::id::session_id();
+    format!("{}{id}", crate::chat::TRIGGER_REQUEST)
 }
 
 /// The message a `send` trigger sends now: its text, what happened, and for a
