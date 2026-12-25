@@ -1,5 +1,5 @@
 {
-  "about": "What a machine's page says about updating it (C8), the same on Mac, iPad and Windows. `words`: `<name>` is the machine, `<version>` the release it came back on, `<reason>` the update's `message`, `<count>` a number. `confirm`: the question's text for what runs there (`null`: it didn't say). `shows`: what the page says of an `update_status`' `update`, read at `now` (Unix seconds); `null` is nothing, for one that ended more than a day ago; `running` shows progress and offers no Update; `again` offers Try Again. Loaded by the Swift tests (MachineUpdateTests) and the Windows vitest.",
+  "about": "What a machine's page says about updating it (C8), the same on Mac, iPad and Windows. `words`: `<name>` is the machine, `<version>` the release it came back on, `<reason>` the update's `message`, `<count>` a number; the `unsaved…` ones are the `message` of an app that won't install over unsaved work (C12), and `<name>` the machine it runs on. `unsaved`: that message by what is unsaved. `confirm`: the question's text for what runs there (`null`: it didn't say). `shows`: what the page says of an `update_status`' `update`, read at `now` (Unix seconds); `null` is nothing, for one that ended more than a day ago; `running` shows progress and offers no Update; `again` offers Try Again. Loaded by the Swift tests (MachineUpdateTests) and the Windows vitest.",
   "now": 1766700000,
   "words": {
     "downloading": "Downloading…",
@@ -18,8 +18,16 @@
     "terminalOne": "1 terminal closes.",
     "terminalMany": "<count> terminals close.",
     "nothingRuns": "No agents or terminals are running there.",
-    "unknownRuns": "Any agents running there stop, and can be resumed afterwards. Any terminals close."
+    "unknownRuns": "Any agents running there stop, and can be resumed afterwards. Any terminals close.",
+    "unsavedFileOne": "A file open in PurePoint on <name> has unsaved changes. Save it there, then try again.",
+    "unsavedFileMany": "<count> files open in PurePoint on <name> have unsaved changes. Save them there, then try again.",
+    "unsavedKey": "PurePoint on <name> shows a recovery key that hasn't been saved. Save it there, then try again."
   },
+  "unsaved": [
+    { "files": 0, "key": false, "text": null },
+    { "files": 1, "key": false, "text": "A file open in PurePoint on studio has unsaved changes. Save it there, then try again." },
+    { "files": 2, "key": true, "text": "PurePoint on studio shows a recovery key that hasn't been saved. Save it there, then try again. 2 files open in PurePoint on studio have unsaved changes. Save them there, then try again." }
+  ],
   "confirm": [
     { "running": { "agents": 0, "terminals": 0 }, "text": "studio installs the latest release, then restarts PurePoint. No agents or terminals are running there." },
     { "running": { "agents": 1, "terminals": 0 }, "text": "studio installs the latest release, then restarts PurePoint. 1 running agent stops, and can be resumed afterwards." },

@@ -129,6 +129,11 @@ final class AppState {
     /// A new mesh's recovery key until the person says they saved it. The daemon gives it once, so it is
     /// kept here, never on disk, and Settings stays open while it is set.
     var unsavedRecoveryKey: String?
+    /// The updates asked of other machines (C8), kept while their pages are closed.
+    @ObservationIgnored private(set) lazy var machineUpdates = MachineUpdates { [weak self] ask, member in
+        guard let self else { throw CancellationError() }
+        return try await self.sendMachineUpdate(ask, to: member)
+    }
     /// The section Settings shows; it opens where it was left.
     var settingsSection = SettingsSection.general
     #if os(macOS)

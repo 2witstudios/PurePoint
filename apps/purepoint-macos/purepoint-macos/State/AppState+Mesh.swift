@@ -230,7 +230,33 @@ extension AppState {
         case failed(String)
     }
 
-    /// On an admin: restart, update or wake a computer (C51). Nil when its daemon took it, else why
+    /// Asks `member` to update, or how its update goes: the Mac through its own daemon, the iPad on its
+    /// session with the machine.
+    func sendMachineUpdate(_ ask: MachineUpdates.Ask, to member: String) async throws -> DaemonResponse {
+        #if os(macOS)
+        let request: DaemonRequest = ask == .update ? .meshUpdate(member: member) : .meshUpdateStatus(member: member)
+        #else
+        let request: DaemonRequest = ask == .update ? .daemonUpdate : .daemonUpdateStatus
+        #endif
+        if let send = meshAdminSendForTesting {
+            guard let line = await send(request) else { throw MachineOpenProjectError(message: Self.meshDaemonSilent) }
+            return DaemonClient.parse(line)
+        }
+        #if os(macOS)
+        let client = DaemonEndpoint.local.makeClient()
+        #else
+        let client = DaemonEndpoint.machine(MeshMachines.uuid(memberId: member)).makeClient()
+        #endif
+        return try await ReplyDeadline.within(ask == .update ? 45 : 15) { try await client.send(request) }
+    }
+
+    /// The text of the question before `member` updates (C8): what runs there now, and what happens
+    /// to it.
+    func machineUpdateQuestion(_ machine: MachineState?, name: String) async -> String {
+        MachineUpdatePage.question(await machine?.runningNow(), name: name)
+    }
+
+    /// On an admin: restart or wake a computer (C51). Nil when its daemon took it, else why
     /// not. Nothing in the roster changes, so it isn't read again.
     func meshComputerAction(_ request: DaemonRequest) async -> String? {
         #if os(macOS)

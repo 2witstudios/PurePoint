@@ -1,0 +1,304 @@
+#if os(macOS)
+import Foundation
+import Testing
+
+@testable import PurePoint
+
+// An update another machine asked this Mac for (C5, C6, C12), with Sparkle played by the test.
+
+@MainActor
+private final class FakeSparkle {
+    var reports: [String] = []
+    /// What the daemon answers, by phase; true when not listed.
+    var answers: [UpdateState.Phase: Bool?] = [:]
+    var blocked: String?
+    var unsaved: String?
+    var isFree = true
+    var checks = 0
+    var takeOvers = 0
+    var time = ContinuousClock.now
+    private(set) var update: RequestedUpdate!
+
+    init() {
+        update = RequestedUpdate(.init(
+            report: { [unowned self] id, phase, version, message in
+                reports.append([id, phase.rawValue, version, message].compactMap { $0 }.joined(separator: " "))
+                return answers[phase] ?? true
+            },
+            blocked: { [unowned self] in blocked }, unsaved: { [unowned self] in unsaved },
+            isFree: { [unowned self] in isFree },
+            check: { [unowned self] in
+                checks += 1
+                isFree = false
+            },
+            takeOver: { [unowned self] in takeOvers += 1 }, ended: {}, version: "0.20.0", computer: { "studio" },
+            now: { [unowned self] in time }))
+    }
+
+    /// Sparkle takes a step; what it is answered goes in the returned list.
+    @discardableResult
+    func step(_ step: RequestedUpdate.Step) -> Answers {
+        isFree = false
+        let answers = Answers()
+        update.step(step, UpdateAnswer(repeats: step == .installing) { answers.all.append($0) })
+        return answers
+    }
+
+    func end() {
+        isFree = true
+        update.sessionEnded()
+    }
+
+    func pass(_ seconds: Int) {
+        time += .seconds(seconds)
+        update.tick()
+    }
+
+    final class Answers { var all: [UpdateAnswer.Choice] = [] }
+}
+
+@Suite(.serialized)
+@MainActor
+struct RequestedUpdateTests {
+    /// Lets the reports queued so far go out.
+    private func settle() async { for _ in 0..<50 { await Task.yield() } }
+
+    private func checking() async -> FakeSparkle {
+        let sparkle = FakeSparkle()
+        await sparkle.update.begin("up-1")
+        sparkle.update.tick()
+        sparkle.step(.checking)
+        return sparkle
+    }
+
+    @Test func givenANewerReleaseShouldInstallItAskingNothing() async {
+        let sparkle = await checking()
+        #expect(sparkle.checks == 1)
+        #expect(sparkle.step(.found(version: "0.21.0")).all == [.proceed])
+        sparkle.step(.downloading)
+        sparkle.step(.extracting)
+        let ready = sparkle.step(.ready)
+        await settle()
+        #expect(ready.all == [.proceed])
+        #expect(sparkle.reports == ["up-1 downloading", "up-1 installing 0.21.0", "up-1 restarting 0.21.0"])
+        #expect(sparkle.update.owns)
+    }
+
+    @Test func givenTheLatestAlreadyShouldBeDoneWithoutARestart() async {
+        let sparkle = await checking()
+        #expect(sparkle.step(.upToDate).all == [.proceed])
+        await settle()
+        sparkle.end()
+        #expect(sparkle.reports == ["up-1 downloading", "up-1 done 0.20.0"])
+        #expect(!sparkle.update.owns)
+    }
+
+    @Test func givenAFailureShouldSayWhyAndLeaveSparkleToThePerson() async {
+        let sparkle = await checking()
+        #expect(sparkle.step(.failed("The disk is full.")).all == [.proceed])
+        await settle()
+        #expect(sparkle.reports.last == "up-1 failed The disk is full.")
+        sparkle.end()
+        // The next check is the person's.
+        #expect(sparkle.step(.checking).all.isEmpty)
+        #expect(!sparkle.update.owns)
+    }
+
+    @Test func givenUnsavedWorkShouldNotEvenDownload() async {
+        let sparkle = FakeSparkle()
+        sparkle.unsaved = "A file has unsaved changes."
+        await sparkle.update.begin("up-1")
+        #expect(sparkle.reports == ["up-1 failed A file has unsaved changes."])
+        #expect(sparkle.takeOvers == 0)
+        #expect(!sparkle.update.owns)
+    }
+
+    @Test func givenWorkLeftUnsavedDuringTheDownloadShouldNotQuit() async {
+        let sparkle = await checking()
+        sparkle.step(.extracting)
+        sparkle.unsaved = "A file has unsaved changes."
+        let ready = sparkle.step(.ready)
+        await settle()
+        #expect(ready.all == [.cancel])
+        #expect(sparkle.reports.last == "up-1 failed A file has unsaved changes.")
+        #expect(!sparkle.reports.contains { $0.contains("restarting") })
+    }
+
+    @Test func givenTheDaemonSaysToStopShouldNotInstall() async {
+        let refused = FakeSparkle()
+        refused.answers = [.downloading: false]
+        await refused.update.begin("up-1")
+        #expect(refused.takeOvers == 0 && !refused.update.owns)
+
+        let late = await checking()
+        late.answers = [.restarting: false]
+        late.step(.extracting)
+        let ready = late.step(.ready)
+        await settle()
+        #expect(ready.all == [.cancel])
+        #expect(late.update.id == nil)
+        #expect(late.reports.last == "up-1 restarting")
+    }
+
+    @Test func givenADownloadThatStallsShouldTryTwiceMoreThenSaySo() async {
+        let sparkle = await checking()
+        for attempt in 1...3 {
+            let download = sparkle.step(.downloading)
+            sparkle.pass(29)
+            #expect(download.all.isEmpty)
+            sparkle.pass(2)
+            #expect(download.all == [.cancel])
+            sparkle.end()
+            sparkle.pass(1)
+            #expect(sparkle.checks == min(attempt + 1, 3))
+        }
+        await settle()
+        #expect(sparkle.reports.last == "up-1 failed The download stopped. Check the internet connection of studio.")
+        #expect(sparkle.update.id == nil)
+    }
+
+    @Test func givenASlowDownloadThatMovesShouldGoOn() async {
+        let sparkle = await checking()
+        let download = sparkle.step(.downloading)
+        for _ in 0..<60 {
+            sparkle.update.dataArrived()
+            sparkle.pass(25)
+        }
+        await settle()
+        #expect(download.all.isEmpty)
+        #expect(sparkle.update.id == "up-1")
+        #expect(sparkle.reports.count > 10 && sparkle.reports.allSatisfy { $0 == "up-1 downloading" })
+    }
+
+    @Test func givenThePersonWasAskedAlreadyShouldTakeOverFromThere() async {
+        let sparkle = FakeSparkle()
+        let found = sparkle.step(.found(version: "0.21.0"))
+        #expect(found.all.isEmpty)
+        await sparkle.update.begin("up-1")
+        #expect(sparkle.takeOvers == 1)
+        #expect(found.all == [.proceed])
+        #expect(sparkle.checks == 0)
+    }
+
+    @Test func givenABackgroundSessionShouldWaitForItThenCheck() async {
+        let sparkle = FakeSparkle()
+        sparkle.isFree = false
+        await sparkle.update.begin("up-1")
+        sparkle.pass(60)
+        #expect(sparkle.checks == 0)
+        sparkle.end()
+        sparkle.pass(1)
+        #expect(sparkle.checks == 1)
+    }
+
+    @Test func givenTheSameUpdateTwiceShouldInstallItOnce() async {
+        let sparkle = await checking()
+        await sparkle.update.begin("up-1")
+        sparkle.step(.upToDate)
+        sparkle.end()
+        await sparkle.update.begin("up-1")
+        await settle()
+        #expect(sparkle.reports == ["up-1 downloading", "up-1 done 0.20.0"])
+    }
+
+    @Test func givenAnAppThatWontQuitShouldAskAgainThenSaySo() async {
+        let sparkle = await checking()
+        sparkle.step(.extracting)
+        sparkle.step(.ready)
+        await settle()
+        let quitting = sparkle.step(.installing)
+        sparkle.pass(16)
+        #expect(quitting.all == [.proceed])
+        sparkle.pass(50)
+        await settle()
+        #expect(sparkle.reports.last
+            == "up-1 failed PurePoint on studio didn't quit. The update installs once it does.")
+    }
+}
+
+// How this app offers itself to the daemon (C4).
+@Suite(.serialized)
+@MainActor
+struct AppUpdateRegistrationTests {
+    /// A daemon that takes the app, then sends `events`; it answers every status with `status`.
+    private final class Daemon: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [NSDictionary] = []
+        var requests: [NSDictionary] { lock.withLock { lines } }
+        let events: [String]
+        let status: String
+
+        init(events: [String] = [], status: String = #"{"type":"update_status","member":null,"update":null}"#) {
+            self.events = events
+            self.status = status
+        }
+
+        var transport: InMemoryTransport {
+            InMemoryTransport { [self] server in
+                let line = try await DaemonLineReader(stream: server).readLine()
+                let request = try JSONSerialization.jsonObject(with: line) as? NSDictionary ?? [:]
+                lock.withLock { lines.append(request) }
+                guard request["type"] as? String == "register_app" else {
+                    return try await server.send(Data(status.utf8) + [0x0A])
+                }
+                for event in [#"{"type":"ok"}"#] + events { try await server.send(Data(event.utf8) + [0x0A]) }
+            }
+        }
+    }
+
+    private final class Seen { var begun: [String] = []; var restarts = 0 }
+
+    private func registration(_ daemon: Daemon, _ seen: Seen, arguments: [String] = []) -> AppUpdateRegistration {
+        AppUpdateRegistration(
+            client: DaemonClient(transport: daemon.transport), version: "0.21.0", canUpdate: true, arguments: arguments,
+            ensureDaemon: {}, restartDaemon: { seen.restarts += 1 },
+            sleep: { try await Task.sleep(for: min($0, .milliseconds(10))) }, begin: { seen.begun.append($0) })
+    }
+
+    private func until(_ what: String, _ condition: () -> Bool) async throws {
+        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(condition(), "\(what)")
+    }
+
+    @Test func givenTheAppIsOpenShouldRegisterAndTakeUpdates() async throws {
+        let daemon = Daemon(events: [#"{"type":"app_update_requested","id":"up-2"}"#]), seen = Seen()
+        let registration = registration(daemon, seen, arguments: ["PurePoint", "--install-update", "up-1"])
+        registration.start()
+        try await until("both updates") { seen.begun.count == 2 }
+        #expect(seen.begun == ["up-1", "up-2"])
+        let first = try #require(daemon.requests.first)
+        #expect(first["type"] as? String == "register_app")
+        #expect(first["version"] as? String == "0.21.0")
+        #expect(first["can_update"] as? Bool == true)
+        #expect(seen.restarts == 0)
+    }
+
+    private func updating(to version: String) -> String {
+        #"{"type":"update_status","member":null,"update":{"id":"up-1","phase":"restarting","from_version":"0.20.0","to_version":"\#(version)","message":null,"started_at":1,"updated_at":1}}"#
+    }
+
+    @Test func givenThisIsTheVersionAnUpdateInstalledShouldRestartTheDaemonOnce() async throws {
+        let daemon = Daemon(status: updating(to: "0.21.0")), seen = Seen()
+        registration(daemon, seen).start()
+        try await until("the restart") { seen.restarts == 1 }
+        let other = Daemon(status: updating(to: "0.22.0")), untouched = Seen()
+        registration(other, untouched).start()
+        try await until("its status") { other.requests.contains { $0["type"] as? String == "daemon_update_status" } }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(seen.restarts == 1)
+        #expect(untouched.restarts == 0)
+    }
+
+    @Test func givenTheAppsFolderShouldKnowWhenSparkleWouldAskForAPassword() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pp-update-\(UUID())")
+        let app = folder.appendingPathComponent("PurePoint.app")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.setAttributes([.groupOwnerAccountID: getegid()], ofItemAtPath: app.path)
+        #expect(!AppUpdateRegistration.needsPassword(app: app.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        #expect(AppUpdateRegistration.needsPassword(app: app.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+    }
+}
+#endif

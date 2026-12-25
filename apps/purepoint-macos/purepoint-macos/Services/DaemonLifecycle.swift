@@ -19,6 +19,12 @@ nonisolated enum DaemonLifecycle {
         try await launcher.replaceDaemon(ifNotRunning: enginePath)
     }
 
+    /// The last step of an update another machine asked for (C5): restart the daemon onto this app's
+    /// engine, agents running or not.
+    static func restartForUpdate() async throws {
+        try await launcher.restartForUpdate()
+    }
+
     /// True if this app instance launched the daemon it is talking to.
     /// Used to avoid shutting down a daemon we merely attached to (e.g. a
     /// second app instance quitting must not kill the shared daemon).
@@ -88,6 +94,12 @@ private actor DaemonLauncher {
         try await serialized(coalesce: false) { try await $0.ensureDaemonNow(expectedEngine: enginePath) }
     }
 
+    func restartForUpdate() async throws {
+        _ = try await serialized(coalesce: false) {
+            try await $0.ensureDaemonNow(expectedEngine: DaemonLifecycle.bundledBinary(), replacesMatching: true)
+        }
+    }
+
     /// True only if the daemon answering right now is the one this instance
     /// launched. Checked live rather than remembered: the daemon may have been
     /// replaced since (restarted by the CLI or another app instance), and
@@ -118,9 +130,9 @@ private actor DaemonLauncher {
     }
 
     /// Attach to the running daemon if it speaks this app's protocol and runs
-    /// `expectedEngine` (when given); otherwise stop it and start ours. Returns true
-    /// if a daemon was started.
-    private func ensureDaemonNow(expectedEngine: String?) async throws -> Bool {
+    /// `expectedEngine` (when given); otherwise, or with `replacesMatching`, stop it and start
+    /// ours. Returns true if a daemon was started.
+    private func ensureDaemonNow(expectedEngine: String?, replacesMatching: Bool = false) async throws -> Bool {
         // `pu` auto-starts the engine in ~/.pu/bin, so that copy must be this
         // app's before any daemon is started or judged.
         await CLIInstaller.waitUntilInstalled()
@@ -132,11 +144,12 @@ private actor DaemonLauncher {
             (expected, running) = DaemonCompatibility.identities(
                 expectedEnginePath: expectedEngine, daemonPid: pid)
         }
-        let decision = DaemonCompatibility.decide(
+        var decision = DaemonCompatibility.decide(
             health: health,
             appProtocolVersion: DaemonProtocol.version,
             expectedEngine: expected,
             runningEngine: running)
+        if replacesMatching, decision == .attach, case .healthy = health { decision = .restart(.executableMismatch) }
         print("[Daemon] health=\(health), decision=\(decision)")
 
         if decision == .attach { return false }

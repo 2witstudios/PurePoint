@@ -293,6 +293,9 @@ enum OpenEditors {
         entries.append(Entry(editor))
     }
 
+    /// How many files have unsaved edits, on any machine.
+    static var unsavedCount: Int { entries.filter { $0.editor?.hasUnsavedChanges == true }.count }
+
     /// Names of files with unsaved edits open through `hostIdentity` in one of `roots`: a project
     /// and its worktrees, which live outside it.
     static func unsavedFileNames(hostIdentity: String, roots: [String]) -> [String] {

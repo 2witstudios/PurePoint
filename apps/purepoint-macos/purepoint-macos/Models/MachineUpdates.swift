@@ -1,0 +1,224 @@
+import Foundation
+import Observation
+
+/// What a machine's page says about updating it (C8), the same on Mac, iPad and Windows
+/// (docs/reference/fixtures/machine-update/page.json).
+nonisolated enum MachineUpdatePage {
+    enum Words {
+        static let downloading = "Downloading…"
+        static let installing = "Installing…"
+        static let restarting = "Restarting…"
+        static let done = "Updated to <version>"
+        static let current = "Already up to date"
+        static let failed = "Couldn't update. <reason>"
+        static let again = "Try Again"
+        static let starting = "Starting the update…"
+        static let started = "Update started. The version on <name> can't report progress."
+        static let silent = "<name> hasn't answered since the update began. Check it, or try again."
+        static let installs = "<name> installs the latest release, then restarts PurePoint."
+        static let agentOne = "1 running agent stops, and can be resumed afterwards."
+        static let agentMany = "<count> running agents stop, and can be resumed afterwards."
+        static let terminalOne = "1 terminal closes."
+        static let terminalMany = "<count> terminals close."
+        static let nothingRuns = "No agents or terminals are running there."
+        static let unknownRuns = "Any agents running there stop, and can be resumed afterwards. Any terminals close."
+        static let unsavedFileOne = "A file open in PurePoint on <name> has unsaved changes. Save it there, then try again."
+        static let unsavedFileMany =
+            "<count> files open in PurePoint on <name> have unsaved changes. Save them there, then try again."
+        static let unsavedKey =
+            "PurePoint on <name> shows a recovery key that hasn't been saved. Save it there, then try again."
+    }
+
+    /// What runs on a machine and an update ends.
+    struct Running: Equatable, Sendable {
+        var agents = 0
+        var terminals = 0
+    }
+
+    /// The question's text before `name` updates; `running` is nil when it didn't say.
+    static func question(_ running: Running?, name: String) -> String {
+        var parts = [Words.installs.replacingOccurrences(of: "<name>", with: name)]
+        if let running {
+            if running.agents > 0 { parts.append(counted(running.agents, Words.agentOne, Words.agentMany)) }
+            if running.terminals > 0 { parts.append(counted(running.terminals, Words.terminalOne, Words.terminalMany)) }
+            if running == Running() { parts.append(Words.nothingRuns) }
+        } else {
+            parts.append(Words.unknownRuns)
+        }
+        return parts.joined(separator: " ")
+    }
+
+    /// Why the app on `name` can't be replaced now (C12), nil when nothing would be lost. It says how
+    /// many files and never which: another machine shows it.
+    static func unsaved(files: Int, recoveryKey: Bool, name: String) -> String? {
+        var parts: [String] = []
+        if recoveryKey { parts.append(Words.unsavedKey) }
+        if files > 0 { parts.append(counted(files, Words.unsavedFileOne, Words.unsavedFileMany)) }
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: " ").replacingOccurrences(of: "<name>", with: name)
+    }
+
+    private static func counted(_ count: Int, _ one: String, _ many: String) -> String {
+        count == 1 ? one : many.replacingOccurrences(of: "<count>", with: "\(count)")
+    }
+
+    struct Shown: Equatable, Sendable {
+        var text: String
+        var tone = MachinesPage.Tone.warn
+        /// Progress is under way: Update isn't offered meanwhile.
+        var running = false
+        /// Offers Try Again.
+        var again = false
+    }
+
+    /// How long a finished update stays on the page, in seconds.
+    static let kept: Int64 = 24 * 60 * 60
+
+    /// What the page says of `update`, nil once it ended more than a day ago.
+    static func shown(_ update: UpdateState, now: Int64) -> Shown? {
+        if update.phase.isOver, now - update.updatedAt > kept { return nil }
+        switch update.phase {
+        case .downloading: return Shown(text: Words.downloading, running: true)
+        case .installing: return Shown(text: Words.installing, running: true)
+        case .restarting: return Shown(text: Words.restarting, running: true)
+        case .done:
+            guard let version = update.toVersion, version != update.fromVersion else {
+                return Shown(text: Words.current, tone: .ok)
+            }
+            return Shown(text: updated(to: version), tone: .ok)
+        case .failed: return failed(update.message ?? "")
+        }
+    }
+
+    static func updated(to version: String) -> String {
+        Words.done.replacingOccurrences(of: "<version>", with: version)
+    }
+
+    static func failed(_ reason: String) -> Shown {
+        Shown(
+            text: Words.failed.replacingOccurrences(of: "<reason>", with: reason)
+                .trimmingCharacters(in: .whitespaces),
+            tone: .error, again: true)
+    }
+}
+
+/// The updates asked of other machines, and how each is going, for as long as the app runs: a page left
+/// and opened again still says it. A Mac asks through its own daemon, an iPad on its session with the
+/// machine.
+@MainActor @Observable
+final class MachineUpdates {
+    enum Ask: Equatable, Sendable { case update, status }
+
+    /// Where an update stands, as far as this app knows.
+    private enum Stage: Equatable {
+        case asking
+        /// The machine refused, or couldn't be asked.
+        case refused(String)
+        /// It started on a version that can't report progress (v0.19), which was `version`.
+        case unreported(version: String?)
+        case known(UpdateState)
+        /// It was `known`, and hasn't answered for a while since.
+        case silent
+    }
+
+    private var stages: [String: Stage] = [:]
+    @ObservationIgnored private var following: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private let send: (Ask, String) async throws -> DaemonResponse
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
+    @ObservationIgnored private let sleep: (Duration) async throws -> Void
+
+    /// How often a running update is asked about: less often once the machine has been silent for
+    /// longer than a restart takes, which the page then says.
+    static let interval: Duration = .seconds(2)
+    static let silentInterval: Duration = .seconds(15)
+    static let silentAfter: Duration = .seconds(180)
+
+    init(
+        send: @escaping (Ask, String) async throws -> DaemonResponse,
+        now: @escaping () -> ContinuousClock.Instant = { .now },
+        sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.send = send
+        self.now = now
+        self.sleep = sleep
+    }
+
+    /// What `member`'s page says, nil when there is nothing to say. `version` is what it runs now.
+    func shown(_ member: String, name: String, version: String? = nil, now: Date = Date()) -> MachineUpdatePage.Shown? {
+        typealias Words = MachineUpdatePage.Words
+        func named(_ words: String) -> String { words.replacingOccurrences(of: "<name>", with: name) }
+        switch stages[member] {
+        case nil: return nil
+        case .asking: return .init(text: Words.starting, running: true)
+        case .refused(let reason): return MachineUpdatePage.failed(reason)
+        case .unreported(let before):
+            if let version, let before, version != before {
+                return .init(text: MachineUpdatePage.updated(to: version), tone: .ok)
+            }
+            return .init(text: named(Words.started))
+        case .known(let update):
+            return MachineUpdatePage.shown(update, now: Int64(now.timeIntervalSince1970))
+        case .silent: return .init(text: named(Words.silent), again: true)
+        }
+    }
+
+    /// Asks `member`, which runs `version`, to update, and follows it.
+    func start(_ member: String, version: String? = nil) async {
+        if stages[member] == .asking { return }
+        following.removeValue(forKey: member)?.cancel()
+        stages[member] = .asking
+        do {
+            switch try await send(.update, member) {
+            case .updateStatus(_, let update?): apply(update, to: member)
+            case .updateStatus(_, nil), .ok: stages[member] = .unreported(version: version)
+            case .error(_, let message, _): stages[member] = .refused(message)
+            default: stages[member] = .refused(MachinesPage.Words.answerUnread)
+            }
+        } catch {
+            // The answer was lost, and the update may have started all the same.
+            if case .updateStatus(_, let update?)? = try? await send(.status, member), !update.phase.isOver {
+                apply(update, to: member)
+            } else {
+                stages[member] = .refused(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Reads how `member`'s last update went, as its page opens. Without an answer the page says what
+    /// it said before.
+    func check(_ member: String) async {
+        guard stages[member] != .asking, following[member] == nil else { return }
+        guard case .updateStatus(_, let update?)? = try? await send(.status, member) else { return }
+        // Asked for one meanwhile, or refused one since: that is the newer word.
+        guard stages[member] != .asking, following[member] == nil else { return }
+        if case .refused = stages[member], update.phase.isOver { return }
+        apply(update, to: member)
+    }
+
+    private func apply(_ update: UpdateState, to member: String) {
+        stages[member] = .known(update)
+        guard !update.phase.isOver, following[member] == nil else { return }
+        following[member] = Task { [weak self] in await self?.follow(member) }
+    }
+
+    /// Asks until the update is over.
+    private func follow(_ member: String) async {
+        var answered = now()
+        var silent = false
+        while true {
+            do { try await sleep(silent ? Self.silentInterval : Self.interval) } catch { return }
+            let reply = try? await send(.status, member)
+            guard !Task.isCancelled else { return }
+            if case .updateStatus(_, let update?)? = reply {
+                answered = now()
+                silent = false
+                stages[member] = .known(update)
+                guard !update.phase.isOver else { break }
+            } else if !silent, now() - answered > Self.silentAfter {
+                silent = true
+                stages[member] = .silent
+            }
+        }
+        following[member] = nil
+    }
+}

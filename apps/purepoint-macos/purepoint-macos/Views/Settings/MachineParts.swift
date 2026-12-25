@@ -280,6 +280,41 @@ struct MachineConnectionCard: View {
     }
 }
 
+/// How a machine's update is going or how it ended (C8). Nothing when it was asked for none.
+struct MachineUpdateCard: View {
+    let item: MachineItem
+    /// Whether this app may update it: it can then ask how one goes, and try again.
+    let canUpdate: Bool
+    let update: () -> Void
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        let shown = appState.machineUpdates.shown(item.id, name: item.name, version: item.row?.daemonVersion)
+        Group {
+            if let shown {
+                HStack(alignment: .center, spacing: 10) {
+                    if shown.running { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                    SettingsNotice(title: shown.text, tone: shown.tone) {
+                        if shown.again, canUpdate {
+                            Button(MachineUpdatePage.Words.again, action: update).buttonStyle(SettingsButtonStyle())
+                                .accessibilityIdentifier("machines-update-again")
+                        }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("machines-update-status")
+            }
+        }
+        .onChange(of: shown?.text) { _, text in
+            if let text { AccessibilityNotification.Announcement(text).post() }
+        }
+        // Read as the page opens: another machine, or this one before it restarted, may have asked.
+        .task(id: "\(item.id) \(canUpdate)") {
+            if canUpdate { await appState.machineUpdates.check(item.id) }
+        }
+    }
+}
+
 /// What a phone or tablet can and can't do, in plain words.
 struct CapabilityList: View {
     let ops: Set<String>

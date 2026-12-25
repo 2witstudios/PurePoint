@@ -1,25 +1,68 @@
 #if os(macOS)
+import AppKit
 import Combine
 import Sparkle
 
+/// This app's updater: Check for Updates…, Sparkle's scheduled checks, and the updates other machines
+/// ask for.
 @MainActor
 final class CheckForUpdatesViewModel: ObservableObject {
+    static let shared: CheckForUpdatesViewModel = {
+        #if DEBUG
+        CheckForUpdatesViewModel(startingUpdater: ChatChromeFixture.current == nil && PerfFixture.current == nil)
+        #else
+        CheckForUpdatesViewModel()
+        #endif
+    }()
+
     @Published var canCheckForUpdates = false
 
-    let updaterController: SPUStandardUpdaterController
+    let updater: SPUUpdater
+    private let driver = UpdateUserDriver()
+    /// Whether Sparkle can update this app.
+    private(set) var isStarted = false
 
     init(startingUpdater: Bool = true) {
-        updaterController = SPUStandardUpdaterController(
-            startingUpdater: startingUpdater,
-            updaterDelegate: nil,
-            userDriverDelegate: nil
-        )
-        updaterController.updater.publisher(for: \.canCheckForUpdates)
+        updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: nil)
+        updater.publisher(for: \.canCheckForUpdates)
             .assign(to: &$canCheckForUpdates)
+        if startingUpdater { start() }
+    }
+
+    private func start() {
+        do {
+            try updater.start()
+            isStarted = true
+        } catch {
+            DaemonLog.background(error, context: "start the updater")
+            // As Sparkle's own controller does, once the app is up.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                let alert = NSAlert()
+                alert.messageText = "Unable to Check For Updates"
+                alert.informativeText = "The updater failed to start. Download the latest version of PurePoint."
+                alert.runModal()
+            }
+        }
     }
 
     func checkForUpdates() {
-        updaterController.checkForUpdates(nil)
+        updater.checkForUpdates()
+    }
+
+    /// The updates another machine asks for, which `report` tells the daemon about.
+    func requestedUpdate(
+        computer: @escaping () -> String, blocked: @escaping () -> String?, unsaved: @escaping () -> String?,
+        report: @escaping (String, UpdateState.Phase, String?, String?) async -> Bool?
+    ) -> RequestedUpdate {
+        let update = RequestedUpdate(.init(
+            report: report, blocked: blocked, unsaved: unsaved,
+            isFree: { [updater] in !updater.sessionInProgress && updater.canCheckForUpdates },
+            check: { [updater] in updater.checkForUpdates() },
+            takeOver: { [driver] in driver.takeOver() },
+            ended: { [driver] in driver.restoreQuestion() },
+            version: Bundle.main.appVersion, computer: computer))
+        driver.update = update
+        return update
     }
 }
 #endif
