@@ -993,7 +993,8 @@ async fn given_a_right_lost_during_a_read_should_answer_nothing_of_it() {
     for json in reads {
         let w = world(&[]);
         let shot = w.dir.path().join("shot.png");
-        let json = json.replace("PATH", &shot.to_string_lossy());
+        // A Windows path has backslashes.
+        let json = json.replace(r#""PATH""#, &serde_json::json!(shot).to_string());
         let ag = agent("ag-1");
         let sim = w.open(A, &ag, OPEN).await;
         w.fake.show(&[("Email", 100.0)]);
