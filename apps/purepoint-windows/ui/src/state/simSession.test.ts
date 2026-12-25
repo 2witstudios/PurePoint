@@ -429,7 +429,7 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     expect(stream?.sent.at(-1)).toEqual({ action: 'launch', app_id: 'com.x' });
   });
 
-  it('keeps every dropped copy until each install is answered, and a second drop is never blocked', async () => {
+  it('installs a second drop too, and lets the oldest copy go on each sim_apps', async () => {
     const { s, stream, forgotten } = await live();
     s.installAndLaunch('/d/a.apk', 'a.apk');
     s.installAndLaunch('/d/b.apk', 'b.apk');
@@ -438,8 +438,7 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
       { action: 'install', path: '/d/b.apk' },
     ]);
     stream?.emit({ type: 'apps', apps: [{ app_id: 'com.a', name: 'A' }] });
-    // Either install may have answered: the other may still read its copy.
-    expect(forgotten).toEqual([]);
+    expect(forgotten).toEqual(['/d/a.apk']);
     expect(s.state.notice).toEqual({ kind: 'text', text: 'Installed A.' });
     stream?.emit({ type: 'apps', apps: [{ app_id: 'com.b', name: 'B' }] });
     expect(forgotten).toEqual(['/d/a.apk', '/d/b.apk']);
@@ -449,7 +448,7 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     ]);
   });
 
-  it('shows an install that failed, keeps its copy until the pane stops, and takes the next drop', async () => {
+  it('shows an error during an install, keeps the copy, and still launches on a later sim_apps', async () => {
     const { s, stream, forgotten } = await live();
     s.installAndLaunch('/d/a.apk', 'a.apk');
     stream?.emit({ type: 'notice', code: 'SIM_BAD_APP', message: 'that .apk holds no app' });
@@ -458,8 +457,8 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     expect(stream?.sent.at(-1)).toEqual({ action: 'install', path: '/d/b.apk' });
     stream?.emit({ type: 'apps', apps: [{ app_id: 'com.b', name: 'B' }] });
     expect(stream?.sent.at(-1)).toEqual({ action: 'launch', app_id: 'com.b' });
-    // The failed install answers nothing more, so which copy is free cannot be told.
-    expect(forgotten).toEqual([]);
+    expect(forgotten).toEqual(['/d/a.apk']);
+    // stop() lets the copy still waiting go.
     s.stop();
     expect(forgotten).toEqual(['/d/a.apk', '/d/b.apk']);
   });
@@ -479,7 +478,7 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     ]);
   });
 
-  it('says an install the stream ended under was interrupted, and lets its copy go', async () => {
+  it('hides the install notice and lets the copies go when the stream ends under an install', async () => {
     const ends: SimStreamEvent[] = [
       { type: 'retrying', attempt: 1, delayMs: 300, message: 'x' },
       { type: 'closed', reason: 'removed', message: 'Gone' },
@@ -488,12 +487,11 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     for (const end of ends) {
       const { s, stream, forgotten } = await live();
       s.installAndLaunch('/d/a.apk', 'a.apk');
+      s.installAndLaunch('/d/b.apk', 'b.apk');
+      expect(s.state.notice).toEqual({ kind: 'text', text: 'Installing b.apk\u2026' });
       stream?.emit(end);
-      expect(forgotten).toEqual(['/d/a.apk']);
-      expect(s.state.notice).toEqual({
-        kind: 'text',
-        text: 'The install of a.apk was interrupted. Drop the app again.',
-      });
+      expect(forgotten).toEqual(['/d/a.apk', '/d/b.apk']);
+      expect(s.state.notice).toBeNull();
     }
   });
 

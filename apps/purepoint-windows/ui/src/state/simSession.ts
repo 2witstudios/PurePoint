@@ -187,16 +187,11 @@ export class SimSession {
   private drawnSize: { width: number; height: number } | null = null;
   private readonly forget: (path: string) => unknown;
   /**
-   * A dropped app being installed: its name, and the copies to delete once the install has
-   * answered. Only an install is answered with `sim_apps` (C6 v3); a plain `ok` may answer
-   * anything sent meanwhile, so it ends nothing.
+   * Installs sent and not yet answered, oldest first: each file's name and the copy to delete.
+   * Only an install is answered with `sim_apps` (C6 v3); an `ok` or an error may answer
+   * anything sent meanwhile, so it ends nothing, and each `sim_apps` lets the oldest copy go.
    */
-  /**
-   * Installs sent and not yet answered with apps. Answers cannot be matched to installs (ops
-   * run beside each other on the stream, and one that failed answers only an error), so the
-   * dropped copies are let go only once every install is answered, or the stream ends.
-   */
-  private installing: { name: string; copies: string[]; unanswered: number } | null = null;
+  private installing: { name: string; path: string }[] = [];
   /** The newest pick; an older one's answer is dropped. */
   private picks = 0;
   /** Turned to, before the state that says so. */
@@ -354,39 +349,28 @@ export class SimSession {
       this.forget(path);
       return;
     }
-    this.installing = {
-      name,
-      copies: [...(this.installing?.copies ?? []), path],
-      unanswered: (this.installing?.unanswered ?? 0) + 1,
-    };
+    // A second drop is never blocked: it installs too.
+    this.installing.push({ name, path });
     this.notices.show({ kind: 'text', text: `Installing ${name}\u2026` }, 600_000);
     this.send({ action: 'install', path });
   }
 
   /** An install answered with the apps it installed, none when it could not tell (C6 v3). */
   private installed(apps: readonly SimApp[]): void {
-    const installing = this.installing;
-    if (installing !== null && installing.unanswered > 1) {
-      // Another install may still be reading its copy.
-      this.installing = { ...installing, unanswered: installing.unanswered - 1 };
-    } else {
-      this.installing = null;
-      for (const copy of installing?.copies ?? []) this.forget(copy);
-    }
+    const oldest = this.installing.shift();
+    if (oldest !== undefined) this.forget(oldest.path);
     const only = apps.length === 1 ? apps[0] : undefined;
     // Named as the Mac names it: the first app it says, else the file.
-    this.say(`Installed ${apps[0]?.name ?? installing?.name ?? 'the app'}.`);
+    this.say(`Installed ${apps[0]?.name ?? oldest?.name ?? 'the app'}.`);
     if (only !== undefined) this.send({ action: 'launch', app_id: only.app_id });
   }
 
-  /** The stream ended: an install's answer is lost with it. */
+  /** The stream ended: an install's answer is lost with it, so its notice goes too. */
   private interrupted(): void {
-    const installing = this.installing;
-    this.installing = null;
     this.turningTo = null;
-    if (installing === null) return;
-    for (const copy of installing.copies) this.forget(copy);
-    this.say(`The install of ${installing.name} was interrupted. Drop the app again.`);
+    if (this.installing.length === 0) return;
+    for (const { path } of this.installing.splice(0)) this.forget(path);
+    this.notices.hide();
   }
 
   /** Says `text` over the screen for a moment. */
