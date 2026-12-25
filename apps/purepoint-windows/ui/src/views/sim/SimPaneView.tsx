@@ -781,7 +781,9 @@ function SelectionView({
       >
         <div className="sim-select-about">
           <span className="sim-select-title">{card.title}</span>
-          <span className="sim-select-kind">{card.kind}</span>
+          <span className="sim-select-kind" title={card.details}>
+            {card.details}
+          </span>
         </div>
         {cancel}
         <button type="button" className="browser-message-button sim-select-add" onClick={onAdd}>

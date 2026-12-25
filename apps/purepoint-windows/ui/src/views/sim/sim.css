@@ -341,6 +341,9 @@
 }
 
 .sim-select-kind {
+  overflow: hidden;
   font-size: 11px;
   opacity: 0.7;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

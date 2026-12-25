@@ -9,6 +9,16 @@ import type { SimChat } from '../../state/simSession.ts';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { keyBinding } from '../../model/keyBinding.ts';
 
+// The dropped copies the pane lets go, in place of deleting them through the app.
+const forgotten = vi.hoisted(() => [] as string[]);
+vi.mock('../../services/sim.ts', async (actual) => ({
+  ...(await actual<typeof import('../../services/sim.ts')>()),
+  forgetDrop: (path: string) => {
+    forgotten.push(path);
+    return Promise.resolve();
+  },
+}));
+
 function sim(overrides: Partial<SimInfo> = {}): SimInfo {
   return {
     sim_id: 'S1',
@@ -32,6 +42,7 @@ function setup(
     reply?: (request: Request) => Response;
     revive?: number;
     chat?: () => SimChat | null;
+    saveDrop?: (file: File) => Promise<string>;
   } = {},
 ) {
   const sent: SimOp[] = [];
@@ -56,7 +67,9 @@ function setup(
     readText: vi.fn(() => Promise.resolve('hello')),
     writeText: vi.fn(() => Promise.resolve()),
   };
-  const saveDrop = vi.fn((file: File) => Promise.resolve(`C:\\drops\\1\\${file.name}`));
+  const saveDrop = vi.fn(
+    props.saveDrop ?? ((file: File) => Promise.resolve(`C:\\drops\\1\\${file.name}`)),
+  );
   const onDriven = vi.fn();
   const onEnded = vi.fn();
   const pane = (revive: number) => (
@@ -85,7 +98,7 @@ function setup(
       clipboard={clipboard}
     />
   );
-  const { rerender } = render(pane(0));
+  const { rerender, unmount } = render(pane(0));
   const send = async (event: SimStreamEvent) => {
     await act(async () => {
       await Promise.resolve();
@@ -95,7 +108,19 @@ function setup(
   const revive = (n: number) => {
     rerender(pane(n));
   };
-  return { sent, requests, send, onChoose, opens, clipboard, revive, onDriven, onEnded, saveDrop };
+  return {
+    sent,
+    requests,
+    send,
+    onChoose,
+    opens,
+    clipboard,
+    revive,
+    onDriven,
+    onEnded,
+    saveDrop,
+    unmount,
+  };
 }
 
 async function flush(): Promise<void> {
@@ -465,6 +490,28 @@ describe('SimPaneView', () => {
     expect(saveDrop).toHaveBeenCalledWith(file);
     expect(sent).toEqual([{ action: 'install', path: 'C:\\drops\\1\\Example.apk' }]);
     expect(screen.queryByTestId('sim-drop')).not.toBeInTheDocument();
+  });
+
+  it('deletes a drop whose copy arrives after the pane closed, and installs nothing', async () => {
+    let saved: (path: string) => void = () => undefined;
+    const { send, sent, unmount } = setup({
+      saveDrop: () =>
+        new Promise<string>((resolve) => {
+          saved = resolve;
+        }),
+    });
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const body = screen.getByTestId('sim-canvas').parentElement as HTMLElement;
+    fireEvent.drop(body, {
+      dataTransfer: { types: ['Files'], files: [new File(['PK'], 'Late.apk')] },
+    });
+    forgotten.length = 0;
+    unmount();
+    saved('C:\\drops\\2\\Late.apk');
+    await flush();
+    expect(sent).toEqual([]);
+    expect(forgotten).toEqual(['C:\\drops\\2\\Late.apk']);
   });
 
   it('says why a dropped file is not installed on another machine’s simulator', async () => {

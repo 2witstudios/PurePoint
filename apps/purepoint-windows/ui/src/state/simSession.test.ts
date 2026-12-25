@@ -449,7 +449,7 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     ]);
   });
 
-  it('shows an error during an install, keeps the copy, and still launches on a later sim_apps', async () => {
+  it("keeps the copies after a refused install, which may be any op's error, until stop()", async () => {
     const { s, stream, forgotten } = await live();
     s.installAndLaunch('/d/a.apk', 'a.apk');
     stream?.emit({ type: 'notice', code: 'SIM_BAD_APP', message: 'that .apk holds no app' });
@@ -458,11 +458,28 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     expect(stream?.sent.at(-1)).toEqual({ action: 'install', path: '/d/b.apk' });
     stream?.emit({ type: 'apps', apps: [{ app_id: 'com.b', name: 'B' }] });
     expect(stream?.sent.at(-1)).toEqual({ action: 'launch', app_id: 'com.b' });
-    // The failed install answers nothing more, so which copy is free cannot be told.
+    // Errors carry no op, so the refused install still counts: its copy waits (C6 v3).
     expect(forgotten).toEqual([]);
-    // stop() lets the copies go.
     s.stop();
     expect(forgotten).toEqual(['/d/a.apk', '/d/b.apk']);
+  });
+
+  it("keeps the copy on an error that may be another op's, until stop()", async () => {
+    const { s, stream, forgotten } = await live();
+    s.installAndLaunch('/d/a.apk', 'a.apk');
+    stream?.emit({ type: 'notice', code: 'SIM_BUSY', message: 'Too many at once' });
+    expect(forgotten).toEqual([]);
+    s.stop();
+    expect(forgotten).toEqual(['/d/a.apk']);
+  });
+
+  it('only deletes a drop saved after the pane closed', async () => {
+    const { s, stream, forgotten } = await live();
+    s.stop();
+    s.installAndLaunch('/d/late.apk', 'late.apk');
+    expect(forgotten).toEqual(['/d/late.apk']);
+    expect(stream?.sent).toEqual([]);
+    expect(s.state.notice).toBeNull();
   });
 
   it('sets and clears a location, and says how to type one it cannot read', async () => {
