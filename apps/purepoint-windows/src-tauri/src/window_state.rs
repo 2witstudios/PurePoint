@@ -76,8 +76,8 @@ mod win {
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowPlacement, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL, SetWindowPlacement,
-        WINDOWPLACEMENT,
+        GetWindowPlacement, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL,
+        SetWindowPlacement, ShowWindow, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
     };
 
     fn empty_placement() -> WINDOWPLACEMENT {
@@ -107,8 +107,15 @@ mod win {
         })
     }
 
-    /// Applies a saved placement and shows the window. False when no monitor shows it.
-    pub fn apply(hwnd: HWND, saved: &SavedPlacement) -> bool {
+    /// Shows the window minimized, leaving the focus where it is.
+    pub fn show_in_background(hwnd: HWND) {
+        // SAFETY: a plain call on the app's own window.
+        unsafe { ShowWindow(hwnd, SW_SHOWMINNOACTIVE) };
+    }
+
+    /// Applies a saved placement and shows the window, minimized and without the focus when
+    /// `background`. False when no monitor shows it.
+    pub fn apply(hwnd: HWND, saved: &SavedPlacement, background: bool) -> bool {
         let rect = RECT {
             left: saved.left,
             top: saved.top,
@@ -125,7 +132,12 @@ mod win {
                 return false;
             }
             placement.rcNormalPosition = rect;
-            placement.showCmd = if saved.maximized {
+            placement.showCmd = if background {
+                if saved.maximized {
+                    placement.flags |= WPF_RESTORETOMAXIMIZED;
+                }
+                SW_SHOWMINNOACTIVE as u32
+            } else if saved.maximized {
                 SW_SHOWMAXIMIZED as u32
             } else {
                 SW_SHOWNORMAL as u32
@@ -136,17 +148,21 @@ mod win {
 }
 
 /// Puts the saved placement back and shows the window (centered at the default size when
-/// there is nothing usable to restore).
-pub fn restore(window: &tauri::WebviewWindow, dir: Option<&Path>) {
+/// there is nothing usable to restore). In the `background` it opens minimized and takes no focus:
+/// nobody at this PC opened the app.
+pub fn restore(window: &tauri::WebviewWindow, dir: Option<&Path>, background: bool) {
     let saved = dir.and_then(|dir| load(&path_in(dir)));
     #[cfg(windows)]
-    if let (Some(saved), Ok(hwnd)) = (saved, window.hwnd())
-        && win::apply(hwnd.0 as _, &saved)
-    {
-        return;
+    if let Ok(hwnd) = window.hwnd() {
+        if saved.is_some_and(|saved| win::apply(hwnd.0 as _, &saved, background)) {
+            return;
+        }
+        if background {
+            return win::show_in_background(hwnd.0 as _);
+        }
     }
     #[cfg(not(windows))]
-    let _ = saved;
+    let _ = (saved, background);
     if let Err(error) = window.show() {
         eprintln!("PurePoint: could not show the main window: {error}");
     }

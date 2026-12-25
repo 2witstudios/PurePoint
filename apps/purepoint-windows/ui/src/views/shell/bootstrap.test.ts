@@ -2,7 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DaemonConnectionState } from '../../services/daemon.ts';
 import type { InstallerState } from '../../services/installer.ts';
 import type { AppState } from '../../state/appState.ts';
-import { closeBrowserTab, removeScheduleColors, startApp, type StartAppDeps } from './bootstrap.ts';
+import { sharedMeshFollower } from '../../services/meshStream.ts';
+import { libraryStateFor } from '../../state/libraryState.ts';
+import {
+  closeBrowserTab,
+  removeScheduleColors,
+  startApp,
+  type StartAppDeps,
+  unsavedWork,
+} from './bootstrap.ts';
 
 function fakeApp() {
   const stopListening = vi.fn();
@@ -136,5 +144,20 @@ describe('removeScheduleColors', () => {
     removeScheduleColors(localStorage);
 
     expect(Object.keys(localStorage)).toEqual(['theme']);
+  });
+});
+
+describe('unsavedWork', () => {
+  it('counts file tabs and library items, and names a recovery key without showing it', () => {
+    const app = { registry: { fileTabs: { unsavedCount: 0 } } } as unknown as AppState;
+    const mesh = sharedMeshFollower().store;
+    expect(unsavedWork(app)).toBeNull();
+    (app.registry?.fileTabs as unknown as { unsavedCount: number }).unsavedCount = 1;
+    libraryStateFor(app).store.setState({ unsaved: new Set(['skill']) });
+    expect(unsavedWork(app)).toContain('2 files open in PurePoint');
+    mesh.setState({ recoveryKey: 'ABCD-EFGH' });
+    expect(unsavedWork(app)).toContain('recovery key');
+    expect(unsavedWork(app)).not.toContain('ABCD');
+    mesh.setState({ recoveryKey: null });
   });
 });

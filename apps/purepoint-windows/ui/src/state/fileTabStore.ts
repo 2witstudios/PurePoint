@@ -85,6 +85,11 @@ export class FileTabStore {
     return this.sessions.get(fileTabKeyString({ workspaceId, surfaceId })) ?? null;
   }
 
+  /** How many tabs hold unsaved edits. */
+  get unsavedCount(): number {
+    return [...this.sessions.values()].filter((session) => session.hasUnsavedChanges).length;
+  }
+
   /** Drop every session whose tab no longer exists. */
   retainOnly(live: Iterable<FileTabKey>): void {
     const keep = new Set([...live].map(fileTabKeyString));

@@ -1,7 +1,8 @@
 // The detail pane of Settings › Machines & devices (V5): a header with a status and at most two
 // common actions, a ⋯ menu for the rest, then cards. One pane each for another machine, a phone or
 // tablet, and this PC. What each action does is the page's (`MachinesView.tsx`).
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useStore } from 'zustand';
 import type { MeshComputerRow, MeshDeviceRow } from '../../model/meshDeviceCatalog.ts';
 import { meshDay, meshAgo } from '../../model/meshDeviceText.ts';
 import {
@@ -19,7 +20,8 @@ import {
   otherAdminNames,
   roleLine,
 } from '../../model/meshAdmins.ts';
-import { type MeshRoster, rosterName } from '../../model/meshMachines.ts';
+import { type MeshRoster, refusalMessage, rosterName } from '../../model/meshMachines.ts';
+import { UPDATE_WORDS, updateLine } from '../../model/machineUpdate.ts';
 import {
   type DeviceAccess,
   EVERY_DEVICE,
@@ -39,6 +41,7 @@ import {
   policyLine,
   reachableAddresses,
 } from '../../model/machinesPage.ts';
+import type { MachineUpdates } from '../../services/machineUpdates.ts';
 import type { MachineState } from '../../state/appState.ts';
 import type { SfSymbolName } from '../../theme/icons.ts';
 import { Icon } from '../../theme/Icon.tsx';
@@ -268,6 +271,7 @@ export function MachineDetail({
   roster,
   version,
   nowSeconds,
+  updates,
   actions,
 }: {
   row: MeshComputerRow;
@@ -277,8 +281,19 @@ export function MachineDetail({
   /** This PC's PurePoint version, which an older machine can update to. */
   version: string;
   nowSeconds: number;
+  updates: MachineUpdates;
   actions: MachineActions;
 }) {
+  const known = useStore(updates.store, (current) => current.known.get(row.id));
+  const update = updateLine(known, row.name, row.daemonVersion, nowSeconds, (refusal) =>
+    refusalMessage(refusal, row.name, roster),
+  );
+  // Whoever may update it sees how its last update went, also one asked for elsewhere.
+  const readsUpdate = actions.update !== undefined && row.state === 'ok';
+  useEffect(() => {
+    if (readsUpdate) void updates.refresh(row.id);
+  }, [updates, row.id, readsUpdate]);
+  const askUpdate = update?.busy === true ? undefined : actions.update;
   const connection = machine?.snapshot();
   const disconnected = connection?.state.kind === 'disconnected';
   // That it needs an update is said once here, by the notice.
@@ -314,7 +329,7 @@ export function MachineDetail({
           item('Try Again', connect),
           unreachable && item(MESH_ADMIN_TEXTS.wake, actions.wake),
         ])
-      : present([older && item(MESH_ADMIN_TEXTS.update, actions.update)]);
+      : present([older && item(MESH_ADMIN_TEXTS.update, askUpdate)]);
   return (
     <div data-testid={`machines-detail-${row.id}`}>
       <DetailHeader
@@ -327,7 +342,7 @@ export function MachineDetail({
         menu={present([
           item(MESH_ADMIN_TEXTS.rename, actions.rename),
           !row.offline && item(MESH_ADMIN_TEXTS.restart, actions.restart),
-          !row.offline && item(MESH_ADMIN_TEXTS.update, actions.update),
+          !row.offline && item(MESH_ADMIN_TEXTS.update, askUpdate),
           unreachable && item(MESH_ADMIN_TEXTS.wake, actions.wake),
           hidden > 0 &&
             item(`Show Hidden Projects (${String(hidden)})`, () => {
@@ -347,6 +362,21 @@ export function MachineDetail({
         ])}
       />
       <div className="machines-cards">
+        {update !== null && (
+          <div
+            className="machines-notice"
+            role={update.tryAgain ? 'alert' : 'status'}
+            data-tone={update.tryAgain ? undefined : 'ok'}
+            data-testid="machines-update"
+          >
+            <p>{update.line}</p>
+            {update.tryAgain && askUpdate !== undefined && (
+              <button type="button" className="settings-button" onClick={askUpdate}>
+                {UPDATE_WORDS.again}
+              </button>
+            )}
+          </div>
+        )}
         {connection?.actionError != null && (
           <div className="machines-notice" role="alert" data-testid="machines-action-error">
             <p>{connection.actionError}</p>

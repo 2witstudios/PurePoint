@@ -809,7 +809,9 @@ describe('a machine that needs an update', () => {
     expect(detail.textContent).not.toMatch(/Needs an update|update available/);
     expect(detail).toHaveTextContent('Connected');
     fireEvent.click(button(detail, 'Update…'));
-    expect(screen.getByRole('alertdialog', { name: 'Update PurePoint on studio?' })).toBeVisible();
+    expect(
+      await screen.findByRole('alertdialog', { name: 'Update PurePoint on studio?' }),
+    ).toBeVisible();
   });
 
   it('given every added admin was stopped since, should still warn', async () => {

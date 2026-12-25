@@ -16,11 +16,16 @@ export function meshFollower(
 ) {
   const request = vi.fn(reply);
   const status = vi.fn(() => Promise.resolve(roster));
+  // A machine's page reads its last update by itself, so that isn't among what the person sent.
+  const updateStatus = vi.fn((member: string): Promise<Response> =>
+    Promise.resolve({ type: 'update_status', member, update: null }),
+  );
   let handler: ((message: MeshStreamMessage) => void) | null = null;
   let stateHandler: ((state: SubscriptionStateEvent['state']) => void) | null = null;
   const backend: MeshBackend = {
     status,
-    request,
+    request: (sent) =>
+      sent.type === 'mesh_update_status' ? updateStatus(sent.member) : request(sent),
     start: () => Promise.resolve(true),
     stop: () => Promise.resolve(true),
     onMessage: (listener) => {
@@ -40,6 +45,7 @@ export function meshFollower(
     follower: new MeshFollower(backend),
     request,
     status,
+    updateStatus,
     send: (message: MeshStreamMessage) => {
       act(() => {
         handler?.(message);
