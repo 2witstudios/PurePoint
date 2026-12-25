@@ -444,7 +444,7 @@ struct PhoneBrowserView: View {
         }
         .controlSize(.small)
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Theme.chrome)
+        .backgroundUnderKeyboard(Theme.chrome)
     }
 
     private func closed(_ reason: String) -> some View {

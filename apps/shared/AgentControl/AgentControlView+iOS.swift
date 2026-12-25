@@ -152,7 +152,7 @@ private struct AgentControlBar: View {
             }
         }
         .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 8)
-        .background(AgentControlTheme.chrome)
+        .backgroundUnderKeyboard(AgentControlTheme.chrome)
         .overlay(alignment: .top) { Rectangle().fill(AgentControlTheme.line).frame(height: 1) }
         .sheet(isPresented: $showRecoveries) { AgentPromptRecoveries(model: model, screen: token) }
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images)
