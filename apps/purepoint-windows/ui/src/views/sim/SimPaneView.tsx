@@ -47,6 +47,12 @@ import {
   simControls,
   simCover,
   simKeyPress,
+  simShortcut,
+  canDoShortcut,
+  quarterTurnLeft,
+  controlShortcut,
+  linkToOpen,
+  type SimShortcut,
   simSubtitle,
   streamSize,
   touchInput,
@@ -64,6 +70,7 @@ import {
 } from '../../state/simSession.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { useLiveFrames } from '../browser/liveFrames.ts';
+import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { SimPicker } from './SimPicker.tsx';
 import '../browser/browser.css';
 import './sim.css';
@@ -226,6 +233,25 @@ function SimViewer({
   const cover = simCover(phase, sim, frame !== null, name);
   const driver = isOn ? driverText(sim, drivingHere, agentName) : '';
   const reason = viewOnlyReason(machineName);
+  /** Does a Simulator-app shortcut (SIM-36); false when this simulator has no such thing. */
+  const shortcut = (pressed: SimShortcut): boolean => {
+    if (sim === null || !isOn || !drives || !canDoShortcut(pressed, sim)) return false;
+    switch (pressed.kind) {
+      case 'button':
+        session.input({ kind: 'button', button: pressed.button });
+        return true;
+      case 'rotate':
+        if (pressed.clockwise) session.rotate();
+        else session.rotate(quarterTurnLeft(sim.screen?.orientation ?? 'portrait'));
+        return true;
+      case 'screenshot':
+        session.screenshot();
+        return true;
+      case 'record':
+        session.setRecording(sim.recording !== true);
+        return true;
+    }
+  };
   const control = (item: SimControl) => {
     switch (item.kind) {
       case 'button':
@@ -307,7 +333,11 @@ function SimViewer({
               type="button"
               className="browser-toolbar-button"
               aria-label={controlLabel(item)}
-              title={controlLabel(item)}
+              title={
+                controlShortcut(item) === null
+                  ? controlLabel(item)
+                  : `${controlLabel(item)} (${String(controlShortcut(item))})`
+              }
               data-recording={item.kind === 'record' && !item.on}
               onClick={() => {
                 control(item);
@@ -316,6 +346,13 @@ function SimViewer({
               <Icon name={controlIcon(item, sim.platform)} size={14} />
             </button>
           ))}
+        {isOn && drives && (
+          <MoreMenu
+            onOpenLink={(url) => {
+              session.openUrl(url);
+            }}
+          />
+        )}
         {phase.kind === 'live' && sim !== null && (
           // The same room whoever drives, and with no agent there: a touch takes control,
           // and the picture must not move under the finger.
@@ -349,6 +386,7 @@ function SimViewer({
             session.frameDrawn(seq);
           }}
           onPaste={paste}
+          onShortcut={shortcut}
           onFocus={onFocus}
         />
         {cover !== null && (
@@ -384,6 +422,94 @@ function SimViewer({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The header's More menu: what the simulator does beyond its buttons (Open Link, SIM-32). It
+ * opens a small form for the address, which Enter or Open sends and Escape closes.
+ */
+function MoreMenu({ onOpenLink }: { onOpenLink: (url: string) => void }) {
+  const [open, setOpen] = useState<'menu' | 'link' | null>(null);
+  const [typed, setTyped] = useState('');
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open === null) return;
+    const outside = (event: MouseEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(null);
+    };
+    document.addEventListener('mousedown', outside);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+    };
+  }, [open]);
+  const link = linkToOpen(typed);
+  const submit = () => {
+    if (link === null) return;
+    onOpenLink(link);
+    setTyped('');
+    setOpen(null);
+  };
+  return (
+    <div className="sim-menu" ref={box}>
+      <button
+        type="button"
+        className="browser-toolbar-button"
+        aria-label="More"
+        title="More"
+        aria-haspopup="menu"
+        aria-expanded={open !== null}
+        onClick={() => {
+          setOpen(open === null ? 'menu' : null);
+        }}
+      >
+        <Icon name="ellipsis.circle" size={14} />
+      </button>
+      {open === 'menu' && (
+        <div className="sim-menu-list sim-more-list" role="menu">
+          <button
+            type="button"
+            role="menuitem"
+            className="sim-menu-item"
+            onClick={() => {
+              setOpen('link');
+            }}
+          >
+            Open Link…
+          </button>
+        </div>
+      )}
+      {open === 'link' && (
+        <form
+          className="sim-menu-list sim-more-list sim-link-form"
+          aria-label="Open Link"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+        >
+          <input
+            autoFocus
+            className="browser-address"
+            aria-label="Web address or deep link"
+            placeholder="https://example.com or myapp://path"
+            spellCheck={false}
+            autoComplete="off"
+            value={typed}
+            onChange={(event) => {
+              setTyped(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.key === 'Escape') setOpen(null);
+            }}
+          />
+          <button type="submit" className="browser-message-button" disabled={link === null}>
+            Open
+          </button>
+        </form>
+      )}
     </div>
   );
 }
@@ -590,6 +716,8 @@ interface SimCanvasProps {
   onResize: (width: number, height: number) => void;
   onDrawn: (seq: number) => void;
   onPaste: () => void;
+  /** A Simulator-app shortcut was pressed: true when the pane did it. */
+  onShortcut: (shortcut: SimShortcut) => boolean;
   onFocus: () => void;
 }
 
@@ -606,6 +734,7 @@ function SimCanvas({
   onResize,
   onDrawn,
   onPaste,
+  onShortcut,
   onFocus,
 }: SimCanvasProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -908,6 +1037,15 @@ function SimCanvas({
 
   function handleKey(event: ReactKeyboardEvent<HTMLDivElement>, down: boolean) {
     if (!interactive) return;
+    if (down && !event.nativeEvent.isComposing) {
+      const pressed = simShortcut(event);
+      // A chord the person bound to one of the app's own actions stays the app's.
+      const appChord = useKeyBindingStore.getState().actionFor(event, false) !== null;
+      if (pressed !== null && !appChord && onShortcut(pressed)) {
+        event.preventDefault();
+        return;
+      }
+    }
     const action = simKeyPress(
       {
         key: event.key,

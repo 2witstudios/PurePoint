@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response, SimInfo, SimOp } from '../../protocol';
 import type { OpenSimStream, SimStreamEvent } from '../../services/sim.ts';
 import { SimPaneView } from './SimPaneView.tsx';
+import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
+import { keyBinding } from '../../model/keyBinding.ts';
 
 function sim(overrides: Partial<SimInfo> = {}): SimInfo {
   return {
@@ -177,6 +179,69 @@ describe('SimPaneView', () => {
       { action: 'input', event: { kind: 'key', action: 'up', code: 'KeyA' } },
       { action: 'input', event: { kind: 'text', text: 'hello' } },
     ]);
+  });
+
+  it('takes the Simulator app’s shortcuts with Ctrl', async () => {
+    const { send, sent } = setup();
+    await send({
+      type: 'sim',
+      sim: sim({
+        buttons: ['home', 'back'],
+        screen: { width: 400, height: 800, orientation: 'portrait' },
+      }),
+    });
+    await send({ type: 'live' });
+    const canvas = screen.getByTestId('sim-canvas');
+    fireEvent.keyDown(canvas, { key: 'H', code: 'KeyH', ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(canvas, { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 's', code: 'KeyS', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 'r', code: 'KeyR', ctrlKey: true });
+    // No lock button: Ctrl+L is not the simulator's, and goes nowhere.
+    fireEvent.keyDown(canvas, { key: 'l', code: 'KeyL', ctrlKey: true });
+    expect(sent).toEqual([
+      { action: 'input', event: { kind: 'button', button: 'home' } },
+      { action: 'rotate', orientation: 'landscape_right' },
+      { action: 'rotate' },
+      { action: 'screenshot' },
+      { action: 'record', on: true },
+    ]);
+    expect(screen.getByRole('button', { name: 'Rotate' })).toHaveAttribute(
+      'title',
+      'Rotate (Ctrl+Right)',
+    );
+  });
+
+  it('leaves a shortcut the person bound to an app action to the app', async () => {
+    const store = useKeyBindingStore.getState();
+    store.setBinding(keyBinding('KeyS', 'ctrl'), 'newTab');
+    try {
+      const { send, sent } = setup();
+      await send({ type: 'sim', sim: sim() });
+      await send({ type: 'live' });
+      fireEvent.keyDown(screen.getByTestId('sim-canvas'), {
+        key: 's',
+        code: 'KeyS',
+        ctrlKey: true,
+      });
+      expect(sent).toEqual([]);
+    } finally {
+      useKeyBindingStore.getState().resetBinding('newTab');
+    }
+  });
+
+  it('opens a web address or deep link from the More menu (Open Link)', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open Link…' }));
+    const field = screen.getByRole('textbox', { name: 'Web address or deep link' });
+    expect(screen.getByRole('button', { name: 'Open' })).toBeDisabled();
+    fireEvent.change(field, { target: { value: 'example.com/a' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(sent).toEqual([{ action: 'open_url', url: 'https://example.com/a' }]);
+    expect(screen.queryByRole('form', { name: 'Open Link' })).not.toBeInTheDocument();
   });
 
   it('types what an input method composed, and nothing for its keys', async () => {

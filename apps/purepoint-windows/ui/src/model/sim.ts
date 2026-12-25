@@ -22,6 +22,7 @@ import type {
   SimInfo,
   SimInputEvent,
   SimOp,
+  SimOrientation,
   SimPlatform,
   SimSupport,
 } from '../protocol';
@@ -570,6 +571,106 @@ export function simKeyPress(
     };
   }
   return { kind: 'send', events: chord(modifiers, code) };
+}
+
+// MARK: - Shortcuts
+
+/**
+ * The shortcuts of Apple's Simulator app (SIM-36), with Ctrl for Command: Home Ctrl+Shift+H,
+ * Lock Ctrl+L, Rotate Ctrl+Left and Ctrl+Right, Screenshot Ctrl+S, Record Ctrl+R. None is one of
+ * the app's own defaults; a chord the person has bound to an app action stays the app's.
+ */
+export type SimShortcut =
+  | { readonly kind: 'button'; readonly button: 'home' | 'lock' }
+  | { readonly kind: 'rotate'; readonly clockwise: boolean }
+  | { readonly kind: 'screenshot' }
+  | { readonly kind: 'record' };
+
+/** What each shortcut is called, for the header's tooltips and the docs. */
+export const SIM_SHORTCUT_KEYS = {
+  home: 'Ctrl+Shift+H',
+  lock: 'Ctrl+L',
+  rotateLeft: 'Ctrl+Left',
+  rotateRight: 'Ctrl+Right',
+  screenshot: 'Ctrl+S',
+  record: 'Ctrl+R',
+} as const;
+
+/** The shortcut a key-down is, matched by the letter typed (as Ctrl+A/C/X/Z are), or null. */
+export function simShortcut(input: KeyInput): SimShortcut | null {
+  // Ctrl alone or with Shift; Ctrl+Alt is AltGr on many layouts.
+  if (!input.ctrlKey || input.altKey || input.metaKey) return null;
+  if (input.code === 'ArrowLeft' || input.key === 'ArrowLeft') {
+    return input.shiftKey ? null : { kind: 'rotate', clockwise: false };
+  }
+  if (input.code === 'ArrowRight' || input.key === 'ArrowRight') {
+    return input.shiftKey ? null : { kind: 'rotate', clockwise: true };
+  }
+  const letter = input.key.toLowerCase();
+  if (input.shiftKey) return letter === 'h' ? { kind: 'button', button: 'home' } : null;
+  switch (letter) {
+    case 'l':
+      return { kind: 'button', button: 'lock' };
+    case 's':
+      return { kind: 'screenshot' };
+    case 'r':
+      return { kind: 'record' };
+    default:
+      return null;
+  }
+}
+
+/** Whether `sim`, which is on, can do `shortcut`: Home and Lock only where it has them. */
+export function canDoShortcut(shortcut: SimShortcut, sim: SimInfo): boolean {
+  return shortcut.kind !== 'button' || sim.buttons.includes(shortcut.button);
+}
+
+/** A quarter turn against the clock: the engine's own turn without an orientation is clockwise. */
+export function quarterTurnLeft(from: SimOrientation): SimOrientation {
+  switch (from) {
+    case 'portrait':
+      return 'landscape_right';
+    case 'landscape_right':
+      return 'portrait_upside_down';
+    case 'portrait_upside_down':
+      return 'landscape_left';
+    case 'landscape_left':
+      return 'portrait';
+  }
+}
+
+/** The shortcut a header control has, for its tooltip, or null. */
+export function controlShortcut(control: SimControl): string | null {
+  switch (control.kind) {
+    case 'button':
+      return control.button === 'home'
+        ? SIM_SHORTCUT_KEYS.home
+        : control.button === 'lock'
+          ? SIM_SHORTCUT_KEYS.lock
+          : null;
+    case 'rotate':
+      return SIM_SHORTCUT_KEYS.rotateRight;
+    case 'screenshot':
+      return SIM_SHORTCUT_KEYS.screenshot;
+    case 'record':
+      return SIM_SHORTCUT_KEYS.record;
+    case 'appearance':
+      return null;
+  }
+}
+
+// MARK: - Links
+
+/**
+ * What Open Link sends: a web address or an app's deep link as typed, or, without a scheme,
+ * the web address (`example.com` is `https://example.com`). Null for nothing to open.
+ */
+export function linkToOpen(typed: string): string | null {
+  const text = typed.trim();
+  if (text === '' || /\s/.test(text)) return null;
+  // A scheme: letters, then digits, +, - or ., then a colon (`https:`, `myapp:`, `tel:`).
+  if (/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^:]+:\d+(\/|$)/.test(text)) return text;
+  return `https://${text}`;
 }
 
 // MARK: - Fingers

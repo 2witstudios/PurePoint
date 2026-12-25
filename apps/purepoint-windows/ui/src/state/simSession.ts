@@ -22,6 +22,7 @@ import type {
   SimInfo,
   SimInputEvent,
   SimOp,
+  SimOrientation,
   SimPlatform,
   SimSupport,
 } from '../protocol';
@@ -274,8 +275,14 @@ export class SimSession {
     this.send({ action: 'control', driver: human ? 'human' : 'agent' });
   }
 
-  rotate(): void {
-    this.send({ action: 'rotate' });
+  /** A quarter turn clockwise, or to `orientation`. */
+  rotate(orientation?: SimOrientation): void {
+    this.send(orientation === undefined ? { action: 'rotate' } : { action: 'rotate', orientation });
+  }
+
+  /** Opens a web address or an app's deep link on it (Open Link, SIM-32). */
+  openUrl(url: string): void {
+    this.send({ action: 'open_url', url });
   }
 
   toggleAppearance(): void {

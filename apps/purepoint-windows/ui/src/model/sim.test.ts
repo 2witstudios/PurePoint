@@ -6,6 +6,11 @@ import {
   SimTouchTracker,
   asRotation,
   canDriveSims,
+  canDoShortcut,
+  controlShortcut,
+  linkToOpen,
+  quarterTurnLeft,
+  simShortcut,
   controlIcon,
   controlLabel,
   drawPlan,
@@ -492,5 +497,62 @@ describe('canDriveSims', () => {
     expect(canDriveSims(one, 'p-b')).toBe(false);
     expect(canDriveSims(one, null)).toBe(false);
     expect(canDriveSims({ all: false, ops: [{ op: 'sim' }] }, null)).toBe(true);
+  });
+});
+
+describe('Simulator-app shortcuts (SIM-36)', () => {
+  const ctrl = { ...keys, ctrlKey: true };
+  it('takes Apple Simulator’s shortcuts with Ctrl for Command, by the letter typed', () => {
+    expect(simShortcut({ ...ctrl, shiftKey: true, key: 'H', code: 'KeyH' })).toEqual({
+      kind: 'button',
+      button: 'home',
+    });
+    expect(simShortcut({ ...ctrl, key: 'l', code: 'KeyL' })).toEqual({
+      kind: 'button',
+      button: 'lock',
+    });
+    expect(simShortcut({ ...ctrl, key: 'ArrowLeft', code: 'ArrowLeft' })).toEqual({
+      kind: 'rotate',
+      clockwise: false,
+    });
+    expect(simShortcut({ ...ctrl, key: 'ArrowRight', code: 'ArrowRight' })).toEqual({
+      kind: 'rotate',
+      clockwise: true,
+    });
+    expect(simShortcut({ ...ctrl, key: 's', code: 'KeyS' })).toEqual({ kind: 'screenshot' });
+    // Matched by the letter typed, wherever this layout puts it.
+    expect(simShortcut({ ...ctrl, key: 'r', code: 'KeyR' })).toEqual({ kind: 'record' });
+    expect(simShortcut({ ...ctrl, key: 's', code: 'KeyD' })).toEqual({ kind: 'screenshot' });
+  });
+
+  it('leaves everything else alone: no Ctrl, Ctrl+Alt (AltGr), other letters', () => {
+    expect(simShortcut({ ...keys, key: 's', code: 'KeyS' })).toBeNull();
+    expect(simShortcut({ ...ctrl, altKey: true, key: 's', code: 'KeyS' })).toBeNull();
+    expect(simShortcut({ ...ctrl, key: 'h', code: 'KeyH' })).toBeNull();
+    expect(simShortcut({ ...ctrl, shiftKey: true, key: 'S', code: 'KeyS' })).toBeNull();
+    expect(simShortcut({ ...ctrl, key: 'a', code: 'KeyA' })).toBeNull();
+  });
+
+  it('does Home and Lock only on a simulator that has them, and turns either way', () => {
+    const lock = { kind: 'button', button: 'lock' } as const;
+    expect(canDoShortcut(lock, sim({ buttons: ['home'] }))).toBe(false);
+    expect(canDoShortcut(lock, sim({ buttons: ['home', 'lock'] }))).toBe(true);
+    expect(canDoShortcut({ kind: 'screenshot' }, sim({ buttons: [] }))).toBe(true);
+    expect(quarterTurnLeft('portrait')).toBe('landscape_right');
+    expect(quarterTurnLeft('landscape_left')).toBe('portrait');
+    expect(controlShortcut({ kind: 'rotate' })).toBe('Ctrl+Right');
+    expect(controlShortcut({ kind: 'appearance', next: 'dark' })).toBeNull();
+  });
+});
+
+describe('linkToOpen (SIM-32)', () => {
+  it('opens a web address or deep link as typed, and a bare host as https', () => {
+    expect(linkToOpen(' https://example.com/a?b=1 ')).toBe('https://example.com/a?b=1');
+    expect(linkToOpen('myapp://orders/42')).toBe('myapp://orders/42');
+    expect(linkToOpen('tel:+15551234')).toBe('tel:+15551234');
+    expect(linkToOpen('example.com')).toBe('https://example.com');
+    expect(linkToOpen('localhost:3000/x')).toBe('https://localhost:3000/x');
+    expect(linkToOpen('')).toBeNull();
+    expect(linkToOpen('two words')).toBeNull();
   });
 });

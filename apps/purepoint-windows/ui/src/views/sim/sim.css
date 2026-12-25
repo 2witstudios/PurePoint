@@ -261,3 +261,15 @@
   resize: none;
   pointer-events: none;
 }
+
+/* The More menu opens from the header's right side. */
+.sim-more-list {
+  left: auto;
+  right: 0;
+}
+
+.sim-link-form {
+  display: flex;
+  gap: 6px;
+  min-width: 320px;
+}
