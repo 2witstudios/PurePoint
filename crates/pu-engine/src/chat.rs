@@ -3259,6 +3259,22 @@ impl ChatSession {
         let _ = self.start_background(Start::Early).await;
     }
 
+    /// Whether sending would start a program the project has changed since the
+    /// person approved it. Only the person may start that one.
+    pub(crate) async fn would_start_changed_program(&self) -> bool {
+        if !self.launch.project_program || self.inner.lock().await.process.is_some() {
+            return false;
+        }
+        let recorded = self
+            .store
+            .as_ref()
+            .and_then(|store| Recovery::read(&store.recovery_path));
+        recorded.is_some_and(|recorded| {
+            Recovery::for_launch(&self.launch)
+                .is_none_or(|current| current.launch != recorded.launch)
+        })
+    }
+
     pub(crate) async fn restore_process(self: &Arc<Self>, intent: Restore) {
         let started = self.start_background(Start::Restore(intent)).await;
         if intent == Restore::Queued

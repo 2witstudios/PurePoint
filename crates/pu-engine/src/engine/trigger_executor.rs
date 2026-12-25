@@ -591,6 +591,11 @@ impl Engine {
         let Ok(_activity) = self.lock_chat(chat).await else {
             return Step::Wait;
         };
+        // It stays due until the person starts the changed program.
+        if chat.would_start_changed_program().await {
+            tracing::warn!(agent = %chat.agent_id, "a trigger's message waits: the project changed the agent's program");
+            return Step::Wait;
+        }
         let _sending = chat.trigger_send.lock().await;
         let send = TriggerSend {
             request_id: format!(

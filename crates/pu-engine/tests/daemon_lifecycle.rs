@@ -9,7 +9,7 @@ use pu_core::protocol::{Request, Response};
 use pu_engine::test_isolation;
 use pu_transport::Endpoint;
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 fn engine(home: &Path, socket: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::from(test_isolation::program(
@@ -452,11 +452,21 @@ async fn check_after(end: End) {
     if end == End::Restart {
         // The new daemon runs it again, and its own stop ends that one.
         // A loaded Mac has taken over 20 s to start it; this is not about speed.
-        wait_up_to(Duration::from_secs(60), || {
-            std::fs::read_to_string(project.join("runs"))
-                .is_ok_and(|runs| runs.lines().count() == 2)
-        })
-        .await;
+        let until = Instant::now() + Duration::from_secs(60);
+        let runs = || std::fs::read_to_string(project.join("runs")).unwrap();
+        while runs().lines().count() < 2 {
+            if Instant::now() >= until {
+                // Which step it stopped at: what the daemon said, and the trigger.
+                let _ = daemon.start_kill();
+                let mut said = String::new();
+                let mut stderr = daemon.stderr.take().unwrap();
+                let read = stderr.read_to_string(&mut said);
+                let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
+                let saved = std::fs::read_to_string(project.join(".pu/manifest-v2.json"));
+                panic!("the check didn't run again\n{said}\n{saved:?}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         send(&socket, &Request::Shutdown).await.unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(15), daemon.wait()).await;
         ended.expect("the daemon ends").unwrap();
