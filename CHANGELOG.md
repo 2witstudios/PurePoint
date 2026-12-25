@@ -2,6 +2,16 @@
 
 All notable changes to PurePoint are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Upgrading from v0.19
+
+- **Update every machine, iPhone and iPad together**, each machine with its app, CLI and daemon. An iPhone or iPad on v0.19 can't connect to a machine on v0.20, or the other way round, and a Mac or Windows app on v0.19 can't show a machine on v0.20. Devices already in your mesh stay in it: there is nothing to pair again. The daemon protocol is now version 27.
+- **Update each Mac and Windows PC that has the PurePoint app from that app, this one time.** On v0.19 the app can't be updated from another machine, even if the other machine says that the update started. From v0.20 on it can.
+- **A machine still on v0.19 can't show how a remote update goes.** One without the app, such as a Linux server, still updates when you ask from another machine, but you only see that it started. A few minutes later, its page in Settings › Machines & devices on a Mac or Windows PC shows the version it runs.
+- **If you installed the CLI with a script, restart the daemon right after updating it**: `pu daemon stop && pu daemon start`. Until you do, `pu` refuses to work with the old daemon, and commits and pushes can be refused in projects that have PurePoint's Git hooks. A restart stops running agents, so let them finish first. The Mac and Windows apps replace the daemon themselves when they update, and so does an update asked for from another machine.
+- **Until everything is updated, layout changes can be lost.** v0.20 saves workspaces in a new format, which has simulator tabs. A Mac, Windows or iPad app on v0.19 still opens such a layout, with its simulator tabs empty, but doesn't save what you change in it, and doesn't say so. An iPhone on v0.19 lists the project's agents without their workspaces. The same goes if you go back to v0.19.
+- **Check scripts that use `pu`.** `pu status` and the other listing commands now show every machine in your mesh: add `--machine local` for this machine only. `pu status --mesh` and `--global` are gone, and `pu status --json` has the machines in `machines`, with their agents under their projects.
+- **Access you gave covers simulators too.** A phone or tablet with View access can watch the simulators in the projects it can see, and one with Control or Full access can use them. Access you put together yourself stays as it is. Change it in Settings › Machines & devices.
+
 ## Upgrading from v0.18.6
 
 - **Update every machine, iPhone and iPad together, the mesh's hub first**, each machine with its app, CLI and daemon. An iPhone or iPad on v0.18 can't connect to a machine on v0.19, or the other way round, and an app on v0.18 can't show a machine on v0.19. Devices already in your mesh stay in it: there is nothing to pair again. The daemon protocol is now version 26.
@@ -91,43 +101,56 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-25
+
+This release puts a live phone simulator beside your chat, for you and your agents, and lets you update your other machines from one place and see how it went.
+
 ### Added
 
-- **A live phone simulator beside your chat**: an iPhone simulator or an Android emulator, in a tab you can touch. Choose **Simulator** in the palette on the Mac, iPad or Windows, or **Open Simulator** in an empty pane. Tap, scroll, pinch, type and paste in it, press the phone's buttons, turn it, switch between light and dark, and take screenshots and recordings. It runs on your project's machine, so an iPad or a Windows computer can show an iPhone simulator that runs on your Mac. On the iPhone, you can open the ones your workspaces already show.
-- **Point at something in the simulator and tell your agent about it**: choose **Select Element** above the simulator, click a button or a text in it, and choose **Add to Chat**. It lands in your message box with a picture of the screen, and nothing is sent until you send it. The simulator's **More** menu also opens a link or a deep link in it, sets its location and text size, shakes it, and presses an Android phone's volume buttons. Drop an app file on it to install and start the app, and use the shortcuts you know from Apple's Simulator, such as ⌘S for a screenshot.
-- **Agents can run and test your app on that simulator** with `pu sim`: install and open the app, read what is on the screen, tap, type, scroll, wait for a text, read the app's log, and save screenshots and recordings. It can also set the phone's location and text size, allow or refuse an app the camera, photos and more, shake it, and on an iPhone deliver a notification. A password can come from standard input (`pu sim type <field> -`), so it stays out of the command line. The simulator appears beside the agent's chat, so you can watch. Touch it, and the agent has to wait until you choose **Hand Back** or close the simulator's tab. One agent at a time uses a simulator, and PurePoint makes one of its own for them; yours are used only when you or an agent names them. See [Simulator](docs/guide/cli-reference.md#sim).
-- **What a simulator needs, on the machine that runs it**: iPhone simulators need a Mac with Xcode, and Android ones need the Android SDK with its emulator and a phone image, on a Mac, Windows or Linux. To get all three, install Android Studio and add a phone in its Device Manager once. The first iPhone simulator you open downloads about 200 MB of tools; Android downloads nothing. Real phones, sound and pictures for the camera are not supported.
+- **A live phone simulator beside your chat**: an iPhone simulator or an Android emulator, in a tab you can touch. Choose **Simulator** in the palette on the Mac, iPad or Windows, or **Open Simulator** in an empty pane. Tap, scroll, pinch, type and paste in it, turn it, and take screenshots and recordings. It runs on your project's machine, so an iPad or a Windows PC can show an iPhone simulator that runs on your Mac. The iPhone can open the ones your workspaces already show.
+- **Point at something in the simulator and tell your agent about it**: choose **Select Element**, click a button or a text, and choose **Add to Chat**. It lands in your message box with a picture of the screen, and nothing is sent until you send it.
+- **More to do in the simulator**: open a link, set the location and text size, shake it, or drop an app file on it to install and start the app. The shortcuts of Apple's Simulator work too, such as ⌘S for a screenshot.
+- **Agents can run and test your app on that simulator** with `pu sim`: install and open it, read the screen, tap, type, scroll, read the app's log, and save screenshots and recordings. You can watch beside the chat. Touch the simulator, and the agent has to wait until you choose **Hand Back** or close the tab. See [Simulator](docs/guide/cli-reference.md#sim).
+- **What a simulator needs**, on the machine that runs it: a Mac with Xcode for iPhones, or the Android SDK with its emulator and a phone image for Android, on a Mac, Windows or Linux. The first iPhone simulator you open downloads about 200 MB of tools. Real phones, sound and camera pictures are not supported.
 
 ### Changed
 
-- **Updating another machine says what happened.** `pu mesh update <machine>` shows each step, waits until the machine is back, and says which version it runs or why it couldn't update. A download that stops is tried again, then given up with the reason. A Mac or PC with the PurePoint app can now be updated from another machine too: its app installs the update, and opens by itself if it was closed. Update each Mac and PC to this version from its own app first.
-- **Update PurePoint on all your machines, iPhones and iPads together.** Until you do:
-  - **An iPhone or iPad on v0.19 can't connect to an updated machine**, or an updated one to a machine on v0.19. A Mac or Windows app on v0.19 can't show an updated machine either.
-  - **Layout changes can be lost.** Workspaces are saved in a new format, which has simulator tabs, as soon as an updated app saves a project's layout. A Mac, Windows or iPad app on v0.19 still opens such a layout, with its simulator tabs empty, but no longer saves what you change in it, and doesn't say so. An iPhone on v0.19 can't read it, and lists the project's agents without their workspaces.
-- **Messages that had to wait reach a chat together.** When a chat becomes free, the first plain message starts a turn and the ones right behind it join it, instead of each taking a turn. An agent that takes no input while it works still gets them one turn at a time. Messages sent with **Queue for next turn** or `--queue`, commands and triggers keep a turn of their own, and the order never changes.
-- **`pu` treats all your machines as one, as the apps do.** `pu status`, `projects list`, `agents list`, `worktrees list`, `pulse`, `diff` and `watch` show every project on every machine in your mesh. An agent or worktree ID works from any machine and any folder: `pu read ag-xxx`. A machine that is offline or slow is named, and the rest is still shown. `--machine <name>` narrows a command to one machine, and `pu spawn` still runs here unless you add `--at`. `clean --all`, `kill --all` and `bench --all` still act on one machine, and now say what the project has left on the others. If a script reads one machine only, add `--machine local`.
-- **The palette shows which machine an agent starts on from the start.** On the Mac, iPad and Windows, a Location row is above the list before you pick anything, including in a new tab. If you choose another machine for a new tab's agent, it opens in its own workspace there, the app goes to it, and the tab you started from closes unless it is the only one in its pane. Files, the browser and swarms stay on the machine you opened the palette from, and the palette says so.
+- **Updating another machine says what happened.** `pu mesh update <machine>` and the machine's page in Settings › Machines & devices show each step, wait until the machine is back, and say which version it runs or why it couldn't update. The apps first say how many agents and terminals the update stops.
+- **A Mac or Windows PC with the PurePoint app can be updated from another machine.** Its app installs the update, and opens by itself if it was closed. Someone has to be signed in there, and unsaved changes in the app stop the update. An iPad can ask for updates too, once you allow it to update that machine.
+- **A download that stops is tried again**, then given up with the reason, when you install with a script or update another machine.
+- **`pu` treats all your machines as one, as the apps do.** `pu status`, `projects list`, `agents list`, `worktrees list`, `pulse`, `diff` and `watch` show every project on every machine in your mesh, and an agent or worktree ID works from any of them. `--machine <name>` narrows a command to one machine. `pu spawn` still runs here unless you add `--at`, and `clean --all`, `kill --all` and `bench --all` still act on one machine.
+- **Messages that had to wait reach a chat together**, in order, instead of each taking a turn, if the agent takes input while it works. Messages sent with **Queue for next turn** or `--queue`, commands and triggers keep a turn of their own.
+- **The palette shows which machine an agent starts on from the start**, on the Mac, iPad and Windows, including in a new tab. If you choose another machine there, the agent opens in its own workspace on that machine.
 - **New… on the iPhone lets you choose the machine**, as New worktree does.
+- **Opening PurePoint on Windows while it is running brings its window forward** instead of starting a second copy.
 
 ### Removed
 
-- **`pu status --mesh` and `--global`.** Showing every machine is now the default. In `pu status --json`, the machines are in `machines`, and their agents are with their projects.
+- `pu status --mesh` and `--global`. Showing every machine is now the default.
 
 ### Fixed
 
-- **A chat's triggers keep working after a restart when the project's agent program has changed.** Its checks run again at once. A trigger's message waits, and the chat says so, until you send it something, so the changed program never starts by itself. Before, all its triggers stood still until you opened the chat.
-- **A machine that just joined your mesh can be reached a few seconds sooner.** If it was called before the other machine had heard of it, calls kept answering that it wasn't known for up to 5 seconds, even after the other machine had connected to it.
-- **An agent no longer starts on a different machine from the one you chose.** On the Mac, iPad and Windows, if that machine was still connecting or stopped answering, the command palette quietly moved to another one, often this computer. It now stays where it was, says why nothing can start there, and waits for you to choose another.
-- **A new tab starts its agent on the machine it is on**, even when a workspace on another machine has the same ID, as when `.pu/workspaces.json` was copied or committed. The agent could start on the other machine.
-- **New on a project's row starts on this computer even while its daemon is stopped**, instead of moving to another machine. The palette says why nothing can start there until you choose another.
-- **No more black corners above the iPhone keyboard.** With the keyboard open, black showed beside its rounded top corners in chats, terminals and the browser. The color above the keyboard now continues behind it.
-- **VoiceOver on the iPhone no longer reads two full stops** after a message of yours that ends with one.
-- **A change on another machine whose answer is lost says so**: "<machine> may have done this: the connection ended before it answered. Check before trying again." The connection used to just close, or the machine was called unreachable although it may have made the change. It is never sent again by itself.
-- **Answering a chat's pull request offer from the keyboard on the Mac and iPad moves the focus to the message field**, as on Windows. It could land on the queued messages instead, or nowhere. It stays put if you are typing elsewhere.
-- **Retry on a trigger's failed message gets the trigger going again.** When the new turn completes, the triggers below it go on. If it fails, the trigger stays paused. It used to stay paused either way, and resuming it sent the message a second time.
-- **Turning off, removing or changing a trigger while the agent works on its message no longer runs the ones below right after.** They wait for the next finished turn, as they do when you let go of a paused one.
-- **Resuming one paused trigger no longer makes a trigger below it lose its turn**, which could happen when several had paused together.
-- **`pu trigger add` without `--on` asks only for `--on`**, not for `--preset` as well.
+#### Your machines
+
+- **An agent no longer starts on a different machine from the one you chose.** On the Mac, iPad and Windows, if that machine was still connecting or stopped answering, the palette quietly moved to another one. It now stays, says why nothing can start there, and waits for you to choose another.
+- **A new tab starts its agent on the machine it is on**, even when a workspace on another machine has the same ID, as when `.pu/workspaces.json` was copied or committed.
+- **New on a project's row starts on this computer even while its daemon is stopped**, instead of moving to another machine.
+- **A change on another machine whose answer is lost says so**, and asks you to check before trying again. The machine was called unreachable, although it may have made the change.
+- **A machine that just joined your mesh can be reached a few seconds sooner.**
+
+#### Chats and triggers
+
+- **A chat's triggers keep working after a restart when the project's agent program has changed.** Its checks run again at once. A trigger's message waits until you send the chat something, so the changed program never starts by itself.
+- **Retry on a trigger's failed message gets the trigger going again** when the new turn completes. It used to stay paused, and resuming it sent the message a second time.
+- **Turning off, removing or changing a trigger while the agent works on its message no longer runs the ones below right after.** They wait for the next finished turn.
+- **Resuming one paused trigger no longer makes a trigger below it lose its turn.**
+- `pu trigger add` without `--on` asks only for `--on`, not for `--preset` as well.
+- **Answering a chat's pull request offer from the keyboard on the Mac and iPad moves the focus to the message field**, as on Windows.
+
+#### iPhone
+
+- **No more black corners above the keyboard** in chats, terminals and the browser.
+- VoiceOver no longer reads two full stops after a message of yours that ends with one.
 
 ## [0.19.1] — 2026-12-24
 
