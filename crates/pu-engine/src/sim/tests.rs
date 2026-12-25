@@ -84,7 +84,7 @@ fn touch(phase: SimTouchPhase) -> SimInputEvent {
 }
 
 /// Not a test: what `given_no_ca_certificates…` runs this program for.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_daemon_gets_its_simulators() {
     if std::env::var_os("PU_TEST_NO_ROOTS").is_none() {
@@ -99,8 +99,8 @@ fn a_daemon_gets_its_simulators() {
     println!("it has them");
 }
 
-/// Linux reads the certificates from files, so there a test can take them away.
-#[cfg(target_os = "linux")]
+/// Only Linux reads the certificates from files, which a test can take away.
+#[cfg(unix)]
 #[test]
 fn given_no_ca_certificates_should_start_all_the_same() {
     let mut daemon = pu_core::process::command(std::env::current_exe().unwrap());
