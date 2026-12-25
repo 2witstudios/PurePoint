@@ -738,6 +738,7 @@ fn flatten(elements: Vec<Element>, depth: usize, nodes: &mut Vec<Node>) {
             depth,
             rect: pressable(&element.kind, element.frame),
             enabled: element.enabled.unwrap_or(true),
+            maybe_hint: false,
         });
         flatten(element.children, depth + 1, nodes);
     }

@@ -749,6 +749,8 @@ fn add(node: roxmltree::Node<'_, '_>, depth: usize, scale: f64, nodes: &mut Vec<
         let is = |name: &str| says(name) == "true";
         let kind = kind(says("class"), is("clickable"));
         let (text, described) = (says("text"), says("content-desc"));
+        // An empty field has its hint for text. Android 14 does not say `hint`.
+        let hint = element.attribute("hint");
         let (mut label, mut value) = match kind {
             "text-field" => {
                 let name = if described.is_empty() {
@@ -756,7 +758,8 @@ fn add(node: roxmltree::Node<'_, '_>, depth: usize, scale: f64, nodes: &mut Vec<
                 } else {
                     described
                 };
-                (name.to_string(), text.to_string())
+                let typed = if hint == Some(text) { "" } else { text };
+                (name.to_string(), typed.to_string())
             }
             _ if text.is_empty() => (described.to_string(), String::new()),
             _ => (text.to_string(), String::new()),
@@ -785,6 +788,7 @@ fn add(node: roxmltree::Node<'_, '_>, depth: usize, scale: f64, nodes: &mut Vec<
             depth,
             rect: bounds(says("bounds"), scale).unwrap_or_default(),
             enabled: says("enabled") != "false",
+            maybe_hint: kind == "text-field" && hint.is_none() && !text.is_empty(),
         });
         add(element, depth + 1, scale, nodes);
     }
@@ -1008,6 +1012,22 @@ mod tests {
         );
         assert_eq!(nodes[1].rect.centre(), (205.714_285_714_285_72, 120.0));
         assert_eq!(super::nodes("ERROR: could not get idle state.", 1.0), None);
+    }
+
+    #[test]
+    fn given_an_empty_field_should_not_read_its_hint_as_typed() {
+        for (field, read) in [
+            (r#"text="Name" hint="Name""#, r#""Name""#),
+            (r#"text="Name" hint="Name" content-desc="Who""#, r#""Who""#),
+            (r#"text="Zoë" hint="Name""#, r#""Name" value="Zoë""#),
+            (r#"text="Zoë" hint="""#, r#"value="Zoë""#),
+            // Without the attribute it may be either.
+            (r#"text="Name""#, r#"value="Name" (maybe its hint)"#),
+        ] {
+            let xml = format!(r#"<hierarchy><node class="EditText" {field}/></hierarchy>"#);
+            let (tree, _) = super::super::outline::render(&nodes(&xml, 1.0).unwrap(), 1);
+            assert_eq!(tree, format!("- text-field {read} [ref=e1]\n"));
+        }
     }
 
     /// An emulator's control port: every answer is a `getScreenshot` one, and what it was

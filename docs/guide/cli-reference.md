@@ -605,7 +605,7 @@ pu sim close | shutdown
 
 `open` without a name gives PurePoint's own simulator, made the first time. One agent has it until it closes it, exits or leaves it unused for ten minutes. Another command without `--sim` means the one this agent opened. The first open on a Mac downloads about 200 MB, and a first boot can take minutes; the pane shows how far it is.
 
-`snapshot` prints the screen as an outline. Act on the refs in it (`e5`), and take another after the screen changes. Points are those of the upright screen.
+`snapshot` prints the screen as an outline. Act on the refs in it (`e5`), and take another after the screen changes. Where Android does not say whether a field's text is typed or its hint, the value is marked `(maybe its hint)`. Points are those of the upright screen.
 
 While a person drives, actions fail with `SIM_HUMAN_DRIVING`; `snapshot`, `screenshot` and `logs` still work. Files are saved on the daemon's machine and never replace one that is there.
 

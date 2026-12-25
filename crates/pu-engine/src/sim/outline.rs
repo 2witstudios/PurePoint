@@ -97,6 +97,9 @@ pub fn render(nodes: &[Node], first: u64) -> (String, Vec<Shown>) {
         }
         if !node.value.is_empty() && node.value != node.label {
             let _ = write!(tree, " value={}", quoted(&node.value));
+            if node.maybe_hint {
+                tree.push_str(" (maybe its hint)");
+            }
         }
         if !node.enabled {
             tree.push_str(" (disabled)");
@@ -131,6 +134,29 @@ pub fn known<'a>(target: &SimTarget, shown: &'a [Shown]) -> SimResult<Option<&'a
         .ok_or_else(|| stale(name))
 }
 
+/// The element that was `seen`, among those on the screen `now`.
+pub fn again<'a>(seen: &Node, now: &'a [Node]) -> Option<&'a Node> {
+    // Its value may have changed since (a switch, a field), its place too (a list that
+    // scrolled): what it is called has not. Of several, the nearest.
+    let distance = |node: &Node| {
+        let ((x, y), (was_x, was_y)) = (node.rect.centre(), seen.rect.centre());
+        (x - was_x).hypot(y - was_y)
+    };
+    now.iter()
+        .filter(|node| {
+            node.kind == seen.kind && node.label == seen.label && node.identifier == seen.identifier
+        })
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+}
+
+/// Whether a field that reads `value` may hold `text`: a field may format what it is given,
+/// or show dots for it.
+pub fn may_hold(value: &str, text: &str) -> bool {
+    let plain = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+    let (read, text) = (plain(value), plain(text));
+    !value.is_empty() && (read.is_empty() || text.is_empty() || read.contains(&text))
+}
+
 /// The element `target` means, among those on the screen `now`; `None` for a point.
 /// `shown` is what the agent last saw.
 pub fn find<'a>(
@@ -144,19 +170,7 @@ pub fn find<'a>(
             let Some(seen) = known(target, shown)? else {
                 return Ok(None);
             };
-            // Its value may have changed since (a switch, a field), its place too (a list
-            // that scrolled): what it is called has not. Of several, the nearest.
-            let distance = |node: &Node| {
-                let ((x, y), (was_x, was_y)) = (node.rect.centre(), seen.node.rect.centre());
-                (x - was_x).hypot(y - was_y)
-            };
-            now.iter()
-                .filter(|node| {
-                    node.kind == seen.node.kind
-                        && node.label == seen.node.label
-                        && node.identifier == seen.node.identifier
-                })
-                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            again(&seen.node, now)
                 .map(Some)
                 .ok_or_else(|| stale(element))
         }
@@ -223,6 +237,7 @@ mod tests {
                 height: 40.0,
             },
             enabled: true,
+            maybe_hint: false,
             ..Node::default()
         }
     }

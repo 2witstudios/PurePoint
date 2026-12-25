@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use pu_core::protocol::{
@@ -62,6 +62,9 @@ fn address(viewer: &Viewer) -> usize {
     std::ptr::from_ref(viewer).addr()
 }
 
+/// Holds why text did not arrive, for whoever sent it.
+type NotTyped = watch::Sender<Option<SimError>>;
+
 /// A pane showing the simulator.
 #[derive(Debug)]
 pub struct Viewer {
@@ -72,7 +75,7 @@ pub struct Viewer {
     longest: Mutex<Option<u32>>,
     closed: watch::Sender<bool>,
     /// The last text it sent that did not arrive.
-    not_typed: watch::Sender<Option<SimError>>,
+    not_typed: NotTyped,
     why: Mutex<Option<(SimClosedReason, String)>>,
 }
 
@@ -166,8 +169,8 @@ pub struct Sim {
     audience: Audience,
     viewers: Mutex<Vec<Arc<Viewer>>>,
     held: Mutex<Held>,
-    /// The pane that sent text last, unless an agent has since.
-    typed_by: Mutex<Weak<Viewer>>,
+    /// Told when the text sent last does not arrive.
+    typed_by: Mutex<Option<NotTyped>>,
     state: Mutex<State>,
     /// Where an agent's finger is, while down.
     agents_finger: Mutex<Option<(f64, f64)>>,
@@ -674,7 +677,7 @@ impl Sim {
 
     /// What a person did at `viewer`. Doing something takes control, from agents and from
     /// other viewers. The rest of a touch or a key that was lifted for them does nothing.
-    pub fn input(&self, viewer: &Arc<Viewer>, event: SimInputEvent) -> SimResult<()> {
+    pub fn input(&self, viewer: &Viewer, event: SimInputEvent) -> SimResult<()> {
         let mut held = lock(&self.held);
         let own = held.by == address(viewer);
         let over = match &event {
@@ -717,7 +720,7 @@ impl Sim {
             }
             SimInputEvent::Key { action, code } => ScreenInput::Key { action, code },
             SimInputEvent::Text { text } => {
-                *lock(&self.typed_by) = Arc::downgrade(viewer);
+                *lock(&self.typed_by) = Some(viewer.not_typed.clone());
                 ScreenInput::Text(text.into())
             }
             SimInputEvent::Button { button } => {
@@ -841,19 +844,21 @@ impl Sim {
             ScreenEvent::Turned(orientation) => self.turned(Some(orientation)),
             ScreenEvent::NotTyped(why) => {
                 tracing::warn!(why, sim = self.id, "a simulator did not take text");
-                if let Some(viewer) = lock(&self.typed_by).upgrade() {
+                if let Some(sender) = &*lock(&self.typed_by) {
                     let message = format!("{} did not take the text: {why}", self.name());
                     let error = SimError::new("SIM_FAILED", message);
-                    viewer.not_typed.send_replace(Some(error));
+                    sender.send_replace(Some(error));
                 }
             }
             ScreenEvent::Lost => {}
         }
     }
 
-    /// An agent's text is on its way: no pane is told how it fares.
-    pub fn agent_types(&self) {
-        *lock(&self.typed_by) = Weak::new();
+    /// An agent's text is on its way: what comes out of this is why it did not arrive.
+    pub fn agent_types(&self) -> watch::Receiver<Option<SimError>> {
+        let (sender, failed) = watch::channel(None);
+        *lock(&self.typed_by) = Some(sender);
+        failed
     }
 
     /// What a turn without an orientation asks for: a quarter clockwise from what is shown,
