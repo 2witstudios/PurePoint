@@ -419,27 +419,24 @@ impl Pane {
         }
     }
 
-    /// How long `places`, tapped in turn, take to show: the middle one, the slowest but
-    /// for one in twenty, and each slow one with what came in meanwhile.
-    fn times_taps(&mut self, count: usize, places: &[(f64, f64)]) {
+    /// How long a finger down at `(x, y)`, on something that then changes at once and is still
+    /// otherwise, takes to show: the middle time of 50, which has a limit, and the slowest
+    /// but for one in twenty.
+    #[track_caller]
+    fn times_taps(&mut self, (x, y): (f64, f64)) {
+        const TAPS: usize = 50;
         let mut times = Vec::new();
-        for n in 0..count {
+        for _ in 0..TAPS {
             self.settles();
-            let before = self.seen.lock().unwrap().frames;
-            let (x, y) = places[n % places.len()];
-            let took = self.until_it_changes(|pane| pane.tap(x, y));
-            if took > Duration::from_millis(300) {
-                let frames = self.seen.lock().unwrap().frames - before;
-                println!("slow tap {n} at {x},{y}: {took:?}, {frames} frames by then");
-            }
-            times.push(took);
+            times.push(self.until_it_changes(|pane| pane.tap(x, y)));
         }
         times.sort();
-        let (middle, p95) = (times[count / 2], times[(count * 95).div_ceil(100) - 1]);
+        let (median, p95) = (times[TAPS / 2], times[(TAPS * 95).div_ceil(100) - 1]);
         println!(
-            "{count} taps to a changed frame: median {middle:?}, p95 {p95:?}, longest {:?}",
-            times[count - 1]
+            "{TAPS} taps to a changed frame: median {median:?}, p95 {p95:?}, longest {:?}",
+            times[TAPS - 1]
         );
+        assert!(median < Duration::from_millis(120), "a touch shows late");
     }
 
     /// The first frame is a JPEG of the size asked for.
@@ -987,8 +984,6 @@ fn ios_simulator_through_pu_sim() {
     times.sort();
     println!("touch to a changed frame, after a drag began: {times:?}");
     assert_eq!(world.refusal(&["tap", "General"]), "SIM_HUMAN_DRIVING");
-    // A row of Settings, then the button back from its page.
-    pane.times_taps(50, &[(0.5, 0.6), (0.08, 0.09)]);
     pane.input(json!({"kind": "button", "button": "home"}));
     world.see_no("General");
     pane.report();
@@ -1020,9 +1015,20 @@ fn ios_simulator_through_pu_sim() {
     let bare = log.matches("has nothing in it yet").count();
     println!("looks that found nothing to read yet: {bare}");
 
-    // Turned: what is tapped is what is seen.
+    // How long a touch takes to show, on what changes at a touch and is still otherwise.
     world.pu(&["launch", APP]);
     world.see("Ready");
+    let info = sim(&world);
+    let side = |name: &str| info["screen"][name].as_f64().unwrap();
+    let (x, y) = (80.0 / side("width"), 1.0 - 80.0 / side("height"));
+    let pad = world.ask(json!({"action": "pick", "sim_id": sim_id, "x": x, "y": y}));
+    assert_eq!(pad["element"]["label"], "Pad", "{pad}");
+    let mut pane = Pane::attach(&world, &sim_id);
+    pane.shows();
+    pane.times_taps((x, y));
+    drop(pane);
+
+    // Turned: what is tapped is what is seen.
     let turned = world.pu(&["rotate", "landscape-left"]);
     assert!(turned.contains("landscape"), "{turned}");
     world.see("Greet");
