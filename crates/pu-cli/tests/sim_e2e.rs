@@ -1,0 +1,547 @@
+//! `pu sim` against real simulators: the real `pu` and `pu-engine`, on a socket and in a
+//! home of their own, and a pane that watches and drives beside them.
+//!
+//! Both are ignored: they need a phone simulator, minutes, and gigabytes of disk.
+//!
+//! - iOS, on a Mac with Xcode. Makes a simulator and deletes it, and downloads the engines:
+//!   `cargo test -p pu-cli --test sim_e2e ios -- --ignored --nocapture`
+//! - Android, with an SDK that has an emulator and a phone image. CI runs it
+//!   (`simulator.yml`): `PU_SIM_TEST_APK=<fixtures/sim-app/build.sh's> cargo test -p pu-cli
+//!   --test sim_e2e android -- --ignored --nocapture`
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use pu_core::canon::CanonicalPath as _;
+use pu_engine::{engine_state, test_isolation};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const AGENT: &str = "ag-simtest";
+const APP: &str = "com.purepoint.simtest";
+
+/// A daemon of the test's own, with one project.
+struct World {
+    home: PathBuf,
+    project: PathBuf,
+    socket: PathBuf,
+    daemon: Child,
+    _dir: TempDir,
+}
+
+impl World {
+    fn start() -> Self {
+        // Short: a socket's path has to be.
+        let dir = tempfile::Builder::new()
+            .prefix("pusim")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = dir.path().canonical().unwrap();
+        let project = home.join("project");
+        std::fs::create_dir_all(home.join(".pu")).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        let made = test_isolation::git()
+            .args(["init", "-q"])
+            .arg(&project)
+            .status();
+        assert!(made.unwrap().success());
+        let engine = Path::new(env!("CARGO_BIN_EXE_pu")).with_file_name("pu-engine");
+        assert!(engine.exists(), "run `cargo build -p pu-engine` first");
+        let socket = home.join(".pu/daemon.sock");
+        let log = std::fs::File::create(home.join("daemon.log")).unwrap();
+        let daemon = test_isolation::program(engine, &home)
+            .env("PU_DAEMON_PARENT_PID", std::process::id().to_string())
+            .env("PU_MACHINE_KEY", "file")
+            .env("PU_MESH_DISCOVERY", "off")
+            .env("RUST_LOG", "info,pu_engine::sim=debug")
+            .arg("--socket")
+            .arg(&socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let world = Self {
+            home,
+            project,
+            socket,
+            daemon,
+            _dir: dir,
+        };
+        let up = || UnixStream::connect(&world.socket).is_ok();
+        eventually("the daemon", Duration::from_secs(30), up);
+        world
+    }
+
+    fn try_pu(&self, args: &[&str]) -> Result<String, String> {
+        let start = Instant::now();
+        let output = test_isolation::program(env!("CARGO_BIN_EXE_pu"), &self.home)
+            .arg("--socket")
+            .arg(&self.socket)
+            .arg("sim")
+            .args(args)
+            .env("PU_AGENT_ID", AGENT)
+            .env("PU_PROJECT_ROOT", &self.project)
+            .current_dir(&self.project)
+            .output()
+            .unwrap();
+        let took = start.elapsed().as_secs_f64();
+        println!("[{took:6.2}s] pu sim {}", args.join(" "));
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        if output.status.success() {
+            return Ok(said);
+        }
+        Err(format!("{said}{}", String::from_utf8_lossy(&output.stderr)))
+    }
+
+    #[track_caller]
+    fn pu(&self, args: &[&str]) -> String {
+        self.try_pu(args).unwrap_or_else(|error| {
+            let screen = self.try_pu(&["snapshot"]);
+            panic!("pu sim {args:?}: {error}\non the screen: {screen:?}")
+        })
+    }
+
+    /// The code `pu sim` refuses with.
+    #[track_caller]
+    fn refusal(&self, args: &[&str]) -> String {
+        let said = self.try_pu(args).expect_err("it should refuse");
+        let code = said.split(['[', ']']).nth(1);
+        code.unwrap_or_else(|| panic!("no code in {said:?}")).into()
+    }
+
+    /// Waits for `text` in the outline, and returns the outline.
+    #[track_caller]
+    fn see(&self, text: &str) -> String {
+        self.pu(&["wait", text, "--timeout", "30000"]);
+        self.pu(&["snapshot"])
+    }
+
+    /// Waits until `text` is gone.
+    #[track_caller]
+    fn see_no(&self, text: &str) {
+        let gone = || !self.pu(&["snapshot"]).contains(text);
+        eventually(text, Duration::from_secs(20), gone);
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let logs = engine_state::state_dir_for_socket(&self.socket).join("sim/android");
+            let logs = std::fs::read_dir(logs).into_iter().flatten().flatten();
+            for log in [self.home.join("daemon.log")]
+                .into_iter()
+                .chain(logs.map(|entry| entry.path()))
+            {
+                let said = std::fs::read_to_string(&log).unwrap_or_default();
+                let lines: Vec<&str> = said.lines().collect();
+                let tail = lines[lines.len().saturating_sub(60)..].join("\n");
+                eprintln!("--- {} ---\n{tail}", log.display());
+            }
+        }
+        let _ = self.try_pu(&["shutdown"]);
+        let pid = self.daemon.id().to_string();
+        let _ = std::process::Command::new("kill").arg(pid).status();
+        for _ in 0..100 {
+            if let Ok(Some(_)) = self.daemon.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+#[track_caller]
+fn eventually(what: &str, patience: Duration, mut happens: impl FnMut() -> bool) {
+    let deadline = Instant::now() + patience;
+    while !happens() {
+        assert!(Instant::now() < deadline, "waited too long: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    frames: u64,
+    bytes: usize,
+    last: Value,
+    changed: Option<Instant>,
+    sim: Value,
+}
+
+/// What an app's pane does: shows the newest frame, says so, and sends input.
+struct Pane {
+    to: UnixStream,
+    project: String,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl Pane {
+    fn attach(world: &World, sim_id: &str) -> Self {
+        let mut to = UnixStream::connect(&world.socket).unwrap();
+        let project = world.project.to_string_lossy().into_owned();
+        let attach = json!({"type": "sim_attach", "project_root": project, "sim_id": sim_id});
+        writeln!(to, "{attach}").unwrap();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let (reader, mut acks) = (to.try_clone().unwrap(), to.try_clone().unwrap());
+        let (shared, root) = (seen.clone(), project.clone());
+        std::thread::spawn(move || {
+            for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                let said: Value = serde_json::from_str(&line).unwrap();
+                let mut seen = shared.lock().unwrap();
+                match said["type"].as_str() {
+                    Some("sim_frame") => {
+                        let op = json!({"action": "frame_ack", "seq": said["seq"]});
+                        let ack = json!({"type": "sim", "project_root": root, "op": op});
+                        let _ = writeln!(acks, "{ack}");
+                        seen.frames += 1;
+                        seen.bytes += said["data"].as_str().unwrap().len() * 3 / 4;
+                        if said["data"] != seen.last["data"] {
+                            seen.changed = Some(Instant::now());
+                        }
+                        seen.last = said;
+                    }
+                    Some("sim_state" | "sim_attached") => seen.sim = said["sim"].clone(),
+                    Some("ok") => {}
+                    _ => println!("the pane was told {said}"),
+                }
+            }
+        });
+        Self { to, project, seen }
+    }
+
+    fn op(&mut self, op: Value) {
+        let request = json!({"type": "sim", "project_root": self.project, "op": op});
+        writeln!(self.to, "{request}").unwrap();
+    }
+
+    fn input(&mut self, event: Value) {
+        self.op(json!({"action": "input", "event": event}));
+    }
+
+    fn touch(&mut self, phase: &str, x: f64, y: f64) {
+        self.input(json!({"kind": "touch", "phase": phase, "x": x, "y": y}));
+    }
+
+    fn tap(&mut self, x: f64, y: f64) {
+        self.touch("begin", x, y);
+        std::thread::sleep(Duration::from_millis(40));
+        self.touch("end", x, y);
+    }
+
+    fn drag(&mut self, from: f64, to: f64) {
+        self.touch("begin", 0.5, from);
+        for step in 1..=12 {
+            std::thread::sleep(Duration::from_millis(16));
+            self.touch("move", 0.5, from + (to - from) * f64::from(step) / 12.0);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        self.touch("end", 0.5, to);
+    }
+
+    fn frame(&self) -> Value {
+        self.seen.lock().unwrap().last.clone()
+    }
+
+    /// From `act` to the first frame that differs.
+    #[track_caller]
+    fn until_it_changes(&mut self, act: impl FnOnce(&mut Self)) -> Duration {
+        let start = Instant::now();
+        act(self);
+        let seen = self.seen.clone();
+        let mut when = None;
+        eventually("a changed frame", Duration::from_secs(20), || {
+            when = seen.lock().unwrap().changed.filter(|at| *at > start);
+            when.is_some()
+        });
+        when.unwrap() - start
+    }
+
+    /// The first frame is a JPEG of the size asked for.
+    #[track_caller]
+    fn shows(&mut self) {
+        self.op(json!({"action": "resize", "width": 400, "height": 800}));
+        let seen = self.seen.clone();
+        eventually(
+            "a frame of the pane's size",
+            Duration::from_secs(60),
+            || {
+                let height = seen.lock().unwrap().last["height"].as_u64();
+                height.is_some_and(|height| height <= 800)
+            },
+        );
+        let frame = self.frame();
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(frame["data"].as_str().unwrap())
+            .unwrap();
+        assert!(jpeg.starts_with(&[0xff, 0xd8]) && jpeg.ends_with(&[0xff, 0xd9]));
+        assert!(frame["height"].as_u64() > frame["width"].as_u64());
+    }
+
+    fn report(&self) {
+        let seen = self.seen.lock().unwrap();
+        println!(
+            "the pane got {} frames, {} KB each on average",
+            seen.frames,
+            seen.bytes / 1024 / seen.frames.max(1) as usize
+        );
+    }
+}
+
+fn png_size(path: &Path) -> (u32, u32) {
+    let png = std::fs::read(path).unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+    let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+    (side(16), side(20))
+}
+
+fn sim(world: &World) -> Value {
+    let listed: Value = serde_json::from_str(&world.pu(&["list", "--json"])).unwrap();
+    let sims = listed["sims"].as_array().unwrap();
+    let ours = sims.iter().find(|sim| sim["made_by_purepoint"] == true);
+    ours.expect("PurePoint's own").clone()
+}
+
+fn is_mp4(path: &Path) -> bool {
+    let bytes = std::fs::read(path).unwrap();
+    bytes.len() > 1000 && bytes[4..8] == *b"ftyp"
+}
+
+#[test]
+#[ignore = "needs an Android SDK with an emulator and a phone image"]
+fn android_simulator_through_pu_sim() {
+    let apk = std::env::var("PU_SIM_TEST_APK").expect("PU_SIM_TEST_APK names the test app");
+    let world = World::start();
+    world.pu(&["open", "--platform", "android", "--no-show"]);
+    let info = sim(&world);
+    assert_eq!(
+        (&info["power"], &info["platform"]),
+        (&json!("on"), &json!("android"))
+    );
+    let sim_id = info["sim_id"].as_str().unwrap().to_string();
+
+    // Install, launch, look.
+    assert!(world.pu(&["install", &apk]).contains(APP));
+    assert!(world.pu(&["apps"]).contains(APP));
+    assert_eq!(world.refusal(&["launch", "com.example.none"]), "SIM_NO_APP");
+    world.pu(&["launch", APP]);
+    let outline = world.see("Ready");
+    assert!(outline.contains("button \"Greet\""), "{outline}");
+    assert!(outline.contains("text-field \"Name\""), "{outline}");
+
+    // Text arrives as it was written, whether keys can type it or not; a second one
+    // replaces the first.
+    for name in ["it's -- \"Ok\" #1!", "Zoë 😀"] {
+        world.pu(&["type", "Name", name]);
+        world.pu(&["tap", "Greet"]);
+        let greeting = format!("Hello, {name}");
+        let outline = world.see(&greeting);
+        let whole = serde_json::to_string(&greeting).unwrap();
+        assert!(outline.contains(&whole), "{outline}");
+    }
+    assert!(world.pu(&["logs", APP]).contains("Hello, Zoë"));
+
+    // A ref, a point, and lists that move.
+    let outline = world.pu(&["snapshot"]);
+    let row = outline
+        .lines()
+        .find(|line| line.contains("\"Row 2\""))
+        .unwrap();
+    let element = row.split("ref=").nth(1).unwrap().trim_end_matches(']');
+    world.pu(&["tap", element]);
+    world.see("Tapped Row 2");
+    let size = &info["screen"];
+    let (width, height) = (
+        size["width"].as_f64().unwrap(),
+        size["height"].as_f64().unwrap(),
+    );
+    let at = |x: f64, y: f64| format!("{:.0},{:.0}", x * width, y * height);
+    world.pu(&["swipe", &at(0.5, 0.85), &at(0.5, 0.35)]);
+    world.see_no("\"Row 1\"");
+    world.pu(&["scroll", "up", "0.8"]);
+    world.pu(&["scroll", "up", "0.8"]);
+    world.see("Row 1");
+    assert_eq!(world.refusal(&["tap", "5000,5000"]), "SIM_OFF_SCREEN");
+
+    // A pane: frames, touches, the wheel, keys, and taking over.
+    let mut pane = Pane::attach(&world, &sim_id);
+    pane.shows();
+    // Now and then a frame changes by itself (the clock, a cursor), so of several.
+    let mut times: Vec<_> = (0..6)
+        .map(|n| {
+            std::thread::sleep(Duration::from_millis(1500));
+            pane.until_it_changes(|pane| {
+                if n % 2 == 0 {
+                    pane.drag(0.85, 0.45);
+                } else {
+                    pane.drag(0.45, 0.85);
+                }
+            })
+        })
+        .collect();
+    times.sort();
+    println!("touch to a changed frame, after a drag began: {times:?}");
+    assert_eq!(world.refusal(&["tap", "Greet"]), "SIM_HUMAN_DRIVING");
+    pane.tap(0.5, 0.6);
+    world.see("Tapped Row");
+    pane.input(json!({"kind": "scroll", "x": 0.5, "y": 0.6, "dx": 0.0, "dy": 0.4}));
+    world.see_no("\"Row 1\"");
+    pane.input(json!({"kind": "button", "button": "home"}));
+    world.see_no("Greet");
+    world.pu(&["control", "agent"]);
+    world.pu(&["launch", APP]);
+    world.see("Greet");
+
+    // Turned: what is tapped is what is seen, and the pane is told how to turn its picture.
+    world.pu(&["tap", "Greet"]);
+    let turned = world.pu(&["rotate", "landscape-left"]);
+    assert!(turned.contains("landscape"), "{turned}");
+    world.see("Ready");
+    world.pu(&["tap", "Row 1"]);
+    world.see("Tapped Row 1");
+    let turn = || pane.frame()["rotation"].as_u64();
+    eventually("a turned frame", Duration::from_secs(10), || {
+        turn() == Some(90)
+    });
+    world.pu(&["rotate", "portrait"]);
+    eventually("an upright frame", Duration::from_secs(10), || {
+        turn() == Some(0)
+    });
+    pane.report();
+    drop(pane);
+
+    // Buttons.
+    world.see("Greet");
+    world.pu(&["button", "home"]);
+    world.see_no("Greet");
+    world.pu(&["launch", APP]);
+    world.see("Greet");
+    world.pu(&["button", "back"]);
+    world.see_no("Greet");
+    world.pu(&["button", "app-switcher"]);
+    world.see("Sim Test");
+    world.pu(&["open-url", "pusimtest://hello"]);
+    world.see("Opened pusimtest://hello");
+    assert_eq!(world.refusal(&["open-url", "nosuch:thing"]), "SIM_BAD_URL");
+    world.pu(&["button", "lock"]);
+    std::thread::sleep(Duration::from_secs(2));
+    world.see_no("Greet");
+    world.pu(&["button", "lock"]);
+    world.see("Greet");
+
+    // Files.
+    world.pu(&["appearance", "dark"]);
+    let shot = world.pu(&["screenshot", "shot.png"]);
+    assert_eq!(png_size(Path::new(shot.trim())), (1080, 2400));
+    assert_eq!(
+        world.refusal(&["screenshot", "shot.png"]),
+        "SIM_FILE_EXISTS"
+    );
+    world.pu(&["record", "start", "film.mp4"]);
+    world.pu(&["scroll", "down"]);
+    std::thread::sleep(Duration::from_secs(2));
+    world.pu(&["record", "stop"]);
+    assert!(is_mp4(&world.project.join("film.mp4")));
+
+    world.pu(&["terminate", APP]);
+    world.see_no("Greet");
+    world.pu(&["shutdown"]);
+    assert_eq!(sim(&world)["power"], "off");
+}
+
+/// Deletes the simulator the test had made, whatever happened.
+struct Delete(String);
+
+impl Drop for Delete {
+    fn drop(&mut self) {
+        for step in ["shutdown", "delete"] {
+            let _ = std::process::Command::new("xcrun")
+                .args(["simctl", step, &self.0])
+                .status();
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a Mac with Xcode and an iOS simulator runtime"]
+fn ios_simulator_through_pu_sim() {
+    const SETTINGS: &str = "com.apple.Preferences";
+    let world = World::start();
+    // Its id first, so it is deleted even when it does not start.
+    let opened = world.pu(&["open", "--platform", "ios", "--no-show"]);
+    let info = sim(&world);
+    let sim_id = info["sim_id"].as_str().unwrap().to_string();
+    let _delete = Delete(sim_id.trim_start_matches("ios:").into());
+    assert!(opened.contains("on"), "{opened}");
+
+    world.pu(&["launch", SETTINGS]);
+    world.see("General");
+    world.pu(&["tap", "General"]);
+    world.see("About");
+    world.pu(&["tap", "Keyboard"]);
+    let haptic = "check-box \"Haptic Feedback\" value=";
+    let outline = world.see("Haptic Feedback");
+    assert!(outline.contains(&format!("{haptic}\"0\"")), "{outline}");
+    world.pu(&["tap", "Haptic Feedback"]);
+    let on = format!("{haptic}\"1\"");
+    eventually("the switch", Duration::from_secs(10), || {
+        world.pu(&["snapshot"]).contains(&on)
+    });
+
+    // Text arrives as it was written.
+    world.pu(&["launch", SETTINGS, "--relaunch"]);
+    for text in ["teh -- 'a' \"B\"", "Zoë 😀"] {
+        let outline = world.see("General");
+        let field = outline.lines().find(|line| line.contains("text-field"));
+        let element = field.unwrap().split("ref=").nth(1).unwrap();
+        world.pu(&["type", element.trim_end_matches(']'), text]);
+        let value = format!("value={}", serde_json::to_string(text).unwrap());
+        eventually(text, Duration::from_secs(10), || {
+            world.pu(&["snapshot"]).contains(&value)
+        });
+        world.pu(&["launch", SETTINGS, "--relaunch"]);
+    }
+
+    let mut pane = Pane::attach(&world, &sim_id);
+    pane.shows();
+    let mut times: Vec<_> = (0..6)
+        .map(|n| {
+            std::thread::sleep(Duration::from_millis(1500));
+            pane.until_it_changes(|pane| {
+                if n % 2 == 0 {
+                    pane.drag(0.8, 0.4);
+                } else {
+                    pane.drag(0.4, 0.8);
+                }
+            })
+        })
+        .collect();
+    times.sort();
+    println!("touch to a changed frame, after a drag began: {times:?}");
+    assert_eq!(world.refusal(&["tap", "General"]), "SIM_HUMAN_DRIVING");
+    pane.input(json!({"kind": "button", "button": "home"}));
+    world.see_no("General");
+    pane.report();
+    drop(pane);
+
+    let shot = world.pu(&["screenshot", "shot.png"]);
+    let (width, height) = png_size(Path::new(shot.trim()));
+    assert!(height > width);
+    world.pu(&["record", "start", "film.mp4"]);
+    world.pu(&["launch", SETTINGS]);
+    std::thread::sleep(Duration::from_secs(2));
+    world.pu(&["record", "stop"]);
+    assert!(is_mp4(&world.project.join("film.mp4")));
+    assert!(!world.pu(&["logs", SETTINGS]).is_empty());
+    world.pu(&["shutdown"]);
+    assert_eq!(sim(&world)["power"], "off");
+}
