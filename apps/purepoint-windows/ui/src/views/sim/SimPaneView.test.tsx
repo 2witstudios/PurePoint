@@ -52,9 +52,11 @@ function setup(
     readText: vi.fn(() => Promise.resolve('hello')),
     writeText: vi.fn(() => Promise.resolve()),
   };
+  const onDriven = vi.fn();
   const pane = (revive: number) => (
     <SimPaneView
       revive={revive}
+      onDriven={onDriven}
       projectRoot="/p"
       machineId={props.machineId ?? null}
       machineName="Studio"
@@ -84,7 +86,7 @@ function setup(
   const revive = (n: number) => {
     rerender(pane(n));
   };
-  return { sent, requests, send, onChoose, opens, clipboard, revive };
+  return { sent, requests, send, onChoose, opens, clipboard, revive, onDriven };
 }
 
 async function flush(): Promise<void> {
@@ -131,6 +133,15 @@ describe('SimPaneView', () => {
       { action: 'appearance', appearance: 'dark' },
       { action: 'control', driver: 'agent' },
     ]);
+  });
+
+  it('reports when a person drives it, so pages an agent shows stay behind it', async () => {
+    const { send, onDriven } = setup();
+    await send({ type: 'sim', sim: sim({ driver: 'human' }) });
+    await send({ type: 'live' });
+    expect(onDriven).toHaveBeenLastCalledWith(true);
+    await send({ type: 'sim', sim: sim() });
+    expect(onDriven).toHaveBeenLastCalledWith(false);
   });
 
   it('offers Take Control only while an agent holds it', async () => {

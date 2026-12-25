@@ -339,6 +339,13 @@ function SimTab({
     },
     [registry, surfaceId, workspaceId],
   );
+  const projectRoot = project?.projectRoot ?? null;
+  const onDriven = useCallback(
+    (driven: boolean) => {
+      if (projectRoot !== null && simId !== null) registry.setSimDriven(projectRoot, simId, driven);
+    },
+    [registry, projectRoot, simId],
+  );
   // An agent showed this simulator again (`show_sim`): a stream that ended attaches again.
   const [revive, setRevive] = useState(0);
   useEffect(
@@ -373,6 +380,7 @@ function SimTab({
       agentName={(agentId) => registry.agentName(project.projectRoot, agentId)}
       request={request}
       revive={revive}
+      onDriven={onDriven}
     />
   );
 }
