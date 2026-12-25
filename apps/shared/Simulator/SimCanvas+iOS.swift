@@ -30,7 +30,8 @@ struct SimCanvas: UIViewRepresentable {
     }
 }
 
-final class SimCanvasUIView: UIView, UIKeyInput {
+/// Not final only so a test can count its keyboard reloads.
+class SimCanvasUIView: UIView, UIKeyInput {
     var onInput: ((SimInputEvent) -> Void)?
     var onPaste: ((String) -> Void)?
     var onResize: ((Int, Int) -> Void)?

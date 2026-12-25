@@ -55,8 +55,13 @@ final class BrowserCanvasUIView: UIView, UIKeyInput {
             if drives {
                 lastSize = .zero
                 setNeedsLayout()
-            } else if isFirstResponder {
-                resignFirstResponder()
+            } else {
+                // After the SwiftUI update this is called from: dropping the keyboard lays the
+                // window out again, and within the update that can hang the app.
+                Task { [weak self] in
+                    guard let self, !drives, isFirstResponder else { return }
+                    resignFirstResponder()
+                }
             }
         }
     }

@@ -207,3 +207,76 @@ import XCTest
         XCTAssertEqual(sent("input").count, 1)
     }
 }
+
+/// The simulator and browser canvases are told what to do from inside a SwiftUI update. Showing,
+/// changing or dropping the keyboard there lays the window out again within that update, which
+/// left SwiftUI going round in circles: hiding the simulator's keyboard hung the app for good.
+/// So each has to wait until the update is over.
+@MainActor final class ViewerKeyboardTests: XCTestCase {
+    private final class CountingCanvas: SimCanvasUIView {
+        var reloads = 0
+        override func reloadInputViews() {
+            reloads += 1
+            super.reloadInputViews()
+        }
+    }
+
+    private var window: UIWindow!
+
+    override func tearDown() async throws {
+        window?.isHidden = true
+        window = nil
+    }
+
+    private func show(_ view: UIView) throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        view.frame = CGRect(x: 0, y: 0, width: 200, height: 400)
+        window.rootViewController?.view.addSubview(view)
+    }
+
+    private func until(_ what: String, line: UInt = #line, _ met: () -> Bool) async {
+        for _ in 0..<400 {
+            if met() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("never \(what)", line: line)
+    }
+
+    func testGivenTheSimulatorKeyboardIsShownOrHiddenItShouldChangeAfterTheUpdate() async throws {
+        let canvas = CountingCanvas()
+        try show(canvas)
+
+        canvas.showsKeyboard = true
+        XCTAssertFalse(canvas.isFirstResponder, "taken within the update")
+        await until("took the keyboard") { canvas.isFirstResponder && canvas.reloads > 0 }
+
+        let shown = canvas.reloads
+        canvas.showsKeyboard = false
+        XCTAssertEqual(canvas.reloads, shown, "hidden within the update")
+        await until("hid the keyboard") { canvas.reloads > shown }
+        XCTAssertNotNil(canvas.inputView, "a hardware keyboard still types, with no keyboard on screen")
+    }
+
+    func testGivenDrivingEndsOnASimulatorTheKeyboardShouldGoAfterTheUpdate() async throws {
+        let canvas = SimCanvasUIView()
+        try show(canvas)
+        XCTAssertTrue(canvas.becomeFirstResponder())
+
+        canvas.drives = false
+        XCTAssertTrue(canvas.isFirstResponder, "dropped within the update")
+        await until("dropped the keyboard") { !canvas.isFirstResponder }
+    }
+
+    func testGivenDrivingEndsOnABrowserPageTheKeyboardShouldGoAfterTheUpdate() async throws {
+        let canvas = BrowserCanvasUIView()
+        try show(canvas)
+        XCTAssertTrue(canvas.becomeFirstResponder())
+
+        canvas.drives = false
+        XCTAssertTrue(canvas.isFirstResponder, "dropped within the update")
+        await until("dropped the keyboard") { !canvas.isFirstResponder }
+    }
+}
