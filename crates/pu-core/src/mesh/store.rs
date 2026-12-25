@@ -1423,8 +1423,8 @@ impl MeshStore {
     }
 
     /// Every policy this computer signs over another is signed here. The
-    /// v0.17 preset grants it carries over become today's presets
-    /// ([`super::policy::upgrade_v017_grants`]), audited by grant, so an
+    /// past releases' preset grants it carries over become today's presets
+    /// ([`super::policy::upgrade_preset_grants`]), audited by grant, so an
     /// admin whose other machines are gone needs no signature of its own
     /// for them. A grant new in `policy` is signed as it was asked for.
     ///
@@ -1441,14 +1441,17 @@ impl MeshStore {
         let held = self.current_policy()?.grants;
         let mut upgraded = Vec::new();
         for grant in policy.grants.iter_mut().filter(|g| held.contains(g)) {
-            let today = super::policy::upgrade_v017_grants(std::slice::from_ref(grant));
+            let today = super::policy::upgrade_preset_grants(std::slice::from_ref(grant));
             if let Some(today) = today.and_then(|grants| grants.into_iter().next()) {
                 upgraded.push(format!("{}->{}", today.from, today.to));
                 *grant = today;
             }
         }
         if !upgraded.is_empty() {
-            self.audit(now, &format!("upgrade v0.17 preset grants {upgraded:?}"));
+            self.audit(
+                now,
+                &format!("upgrade past releases' preset grants {upgraded:?}"),
+            );
         }
         let key = self.key()?;
         let founders = Founders::of(admins)?;
@@ -1734,10 +1737,10 @@ impl MeshStore {
     }
 
     /// On an admin holding the newest policy (the daemon decides when): the
-    /// next policy with nothing changed but v0.17's preset grants, signed
+    /// next policy with nothing changed but past releases' preset grants, signed
     /// as today's presets like in any policy signed here (`publish_under`).
     /// It spreads like any newer policy. `None` on a computer that isn't an
-    /// admin, holds no mesh, or has no v0.17 preset grant: nothing is
+    /// admin, holds no mesh, or has no past release's preset grant: nothing is
     /// signed, so running it again changes nothing.
     ///
     /// Two admins may do this at the same time, so it depends on nothing but
@@ -1745,7 +1748,7 @@ impl MeshStore {
     /// both sign the same policy, not two in conflict. While a conflict is
     /// noted here (V9) the two start from different ones, so this waits for
     /// the signature that settles it.
-    pub fn upgrade_v017_grants(&self, now: i64) -> Result<Option<Envelope>, MeshError> {
+    pub fn upgrade_preset_grants(&self, now: i64) -> Result<Option<Envelope>, MeshError> {
         let Some(me) = self.own_member_id() else {
             return Ok(None);
         };
@@ -1759,7 +1762,7 @@ impl MeshStore {
             return Ok(None);
         }
         let current = self.current_policy()?;
-        if super::policy::upgrade_v017_grants(&current.grants).is_none() {
+        if super::policy::upgrade_preset_grants(&current.grants).is_none() {
             return Ok(None);
         }
         self.publish(current.next(current.issued_at), now).map(Some)
@@ -1788,8 +1791,8 @@ impl MeshStore {
         let mut policy = current.next(now);
         policy.members.retain(|entry| entry.id != member_id);
         policy.members.extend(before.member(member_id).cloned());
-        // The approval signed a v0.17 preset grant it had as today's.
-        let today = super::policy::upgrade_v017_grants(&before.grants).unwrap_or_default();
+        // The approval signed a past release's preset grant it had as today's.
+        let today = super::policy::upgrade_preset_grants(&before.grants).unwrap_or_default();
         policy.grants.retain(|grant| {
             grant.from != member_id || before.grants.contains(grant) || today.contains(grant)
         });

@@ -142,7 +142,7 @@ nonisolated enum MeshGrants {
         "status", "read", "logs", "health", "inventory", "resolve_agent", "agent_health", "machine_stats",
         "subscribe_machine_stats", "subscribe_projects", "subscribe_status", "subscribe_workspace", "subscribe_fs", "attach", "conversation_get",
         "conversation_poll", "conversation_subscribe", "conversation_attachment_read", "diff", "pulse", "fs_list",
-        "fs_stat", "fs_read", "browser_attach",
+        "fs_stat", "fs_read", "browser_attach", "sim_attach",
     ]
     private static let control = [
         "input", "resize", "claim_size", "spawn", "mirror_fetch", "kill", "suspend", "resume", "rename",
@@ -150,7 +150,7 @@ nonisolated enum MeshGrants {
         "conversation_steer_tracked", "conversation_delivery", "conversation_unqueue", "conversation_interrupt",
         "conversation_respond", "conversation_retry", "conversation_compact", "conversation_set_model",
         "conversation_set_mode", "conversation_set_effort", "conversation_set_setting", "conversation_action",
-        "browser",
+        "browser", "sim",
     ]
     private static let manage = [
         "projects", "machine_home", "push_register", "fs_write", "fs_delete", "git_exec", "suggest_clone_dir",

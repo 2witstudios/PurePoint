@@ -805,7 +805,8 @@
             "conversation_set_effort",
             "conversation_set_setting",
             "conversation_action",
-            "browser"
+            "browser",
+            "sim"
           ],
           "projects": null,
           "expires_at": null
@@ -851,6 +852,7 @@
             "fs_stat",
             "fs_read",
             "browser_attach",
+            "sim_attach",
             "input",
             "resize",
             "claim_size",
@@ -877,6 +879,7 @@
             "conversation_set_setting",
             "conversation_action",
             "browser",
+            "sim",
             "projects",
             "push_register",
             "fs_write",
@@ -1091,6 +1094,10 @@
         "allowed": false
       },
       {
+        "text": "Watch and drive simulators",
+        "allowed": false
+      },
+      {
         "text": "Get notifications",
         "allowed": false
       },
@@ -1133,6 +1140,10 @@
         "allowed": true
       },
       {
+        "text": "Watch and drive simulators",
+        "allowed": true
+      },
+      {
         "text": "Get notifications",
         "allowed": false
       },
@@ -1172,6 +1183,10 @@
       },
       {
         "text": "Watch and drive browsers",
+        "allowed": true
+      },
+      {
+        "text": "Watch and drive simulators",
         "allowed": true
       },
       {

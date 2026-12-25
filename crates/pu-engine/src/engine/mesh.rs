@@ -183,24 +183,24 @@ impl Engine {
         let _ = self.mesh.set(store);
     }
 
-    /// Sign v0.17's preset grants as today's presets, when this computer is
+    /// Sign past releases' preset grants as today's presets, when this computer is
     /// an admin and holds any. Only [`crate::mesh::spread::run`] calls it,
     /// once this computer has caught up with the others or waited long
     /// enough: signing from an older policy makes a conflict with whatever
     /// it missed. False when it failed, to be tried again.
-    pub(crate) async fn upgrade_v017_grants(&self) -> bool {
+    pub(crate) async fn upgrade_preset_grants(&self) -> bool {
         let Some(store) = self.mesh.get() else {
             return true;
         };
         let _edit = self.mesh_edits.lock().await;
-        match store.upgrade_v017_grants(now()) {
+        match store.upgrade_preset_grants(now()) {
             Ok(Some(_)) => {
                 self.invalidate_mesh_edge();
-                tracing::info!(policy = %self.mesh_policy_rank(), "signed v0.17's preset grants as today's presets");
+                tracing::info!(policy = %self.mesh_policy_rank(), "signed past releases' preset grants as today's presets");
             }
             Ok(None) => {}
             Err(error) => {
-                tracing::warn!(%error, "v0.17's preset grants cannot be signed again");
+                tracing::warn!(%error, "past releases' preset grants cannot be signed again");
                 return false;
             }
         }

@@ -204,12 +204,12 @@ fn unix_now() -> i64 {
 }
 
 /// v0.17's View, as an admin signed it then: `point_guard`, and no
-/// machine-stats reads.
+/// machine-stats reads or simulators.
 pub(crate) fn v017_view() -> Vec<String> {
     let mut ops: Vec<String> = pu_core::mesh::policy::presets::ops("view")
         .unwrap()
         .into_iter()
-        .filter(|op| op != "machine_stats" && op != "subscribe_machine_stats")
+        .filter(|op| !op.ends_with("machine_stats") && !op.starts_with("sim"))
         .collect();
     ops.push("point_guard".into());
     ops

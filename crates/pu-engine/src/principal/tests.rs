@@ -778,6 +778,22 @@ fn given_each_preset_should_cover_its_user_facing_actions_end_to_end() {
                         "op": {"action": "click", "tab_id": "t1", "ref": "e1"}})],
         ),
         (
+            "view",
+            "watch a simulator",
+            vec![
+                json!({"type": "sim", "project_root": "/p", "op": {"action": "list"}}),
+                json!({"type": "sim_attach", "project_root": "/p", "sim_id": "s1"}),
+            ],
+        ),
+        (
+            "control",
+            "drive a simulator",
+            vec![
+                json!({"type": "sim", "project_root": "/p", "op": {"action": "open"}}),
+                json!({"type": "sim", "project_root": "/p", "op": {"action": "screenshot"}}),
+            ],
+        ),
+        (
             "manage",
             "clone a project",
             vec![

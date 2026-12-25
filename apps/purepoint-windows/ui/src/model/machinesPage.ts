@@ -569,6 +569,7 @@ const CAPABILITIES: readonly { readonly text: string; readonly ops: readonly str
   { text: 'Type into terminals and send prompts', ops: ['input', 'conversation_send'] },
   { text: 'Start, stop and rename agents', ops: ['spawn', 'kill', 'rename'] },
   { text: 'Watch and drive browsers', ops: ['browser_attach', 'browser'] },
+  { text: 'Watch and drive simulators', ops: ['sim_attach', 'sim'] },
   { text: 'Get notifications', ops: ['push_register'] },
   { text: 'Change files and use git', ops: ['fs_write', 'git_exec'] },
   { text: 'Create or delete worktrees', ops: ['create_worktree', 'delete_worktree'] },
