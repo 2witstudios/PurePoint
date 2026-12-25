@@ -71,6 +71,7 @@ pub(super) trait Viewed: Clone + Send + Sync + 'static {
     /// The op `request` carries, if it is one for this kind of pane.
     fn op(request: Request) -> Option<Self::Op>;
     /// Points `op` at what the stream shows and says how it runs, or refuses it.
+    #[allow(clippy::result_large_err)]
     fn place(&self, op: &mut Self::Op) -> Result<Turn, Response>;
     /// The request `op` is checked as, for a peer.
     fn request(&self, op: Self::Op) -> Request;

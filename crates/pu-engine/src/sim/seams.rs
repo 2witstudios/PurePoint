@@ -3,8 +3,8 @@
 //!
 //! - [`Host`]: the machine's own tools (`simctl`; the Android SDK): which simulators
 //!   exist, power, apps, screenshots, logs.
-//! - [`Screens`]: live video and a person's touches and keys.
-//! - [`Control`]: what is on the screen as an outline, and typing into it.
+//! - [`Screens`]: live video, touches and keys, and what is on the screen as an outline.
+//! - [`Control`]: the little neither can do: text no key types, and the lock.
 //!
 //! Positions here are fractions (0–1) of the upright screen, as on the wire.
 
@@ -52,6 +52,8 @@ pub trait Host: Send + Sync {
     /// Returns once it can be used.
     fn boot<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
     fn shutdown<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
+    /// Sets up one that is on, so its apps say what is on the screen.
+    fn prepare<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
     /// The portrait screen's width and height in points.
     fn size<'a>(&'a self, id: &'a str) -> Fut<'a, (f64, f64)>;
     fn appearance<'a>(&'a self, id: &'a str) -> Fut<'a, SimAppearance>;
@@ -114,6 +116,10 @@ pub trait Screen: Send + Sync {
     fn send(&self, input: ScreenInput) -> SimResult<()>;
     /// Pictures no larger than `longest` pixels on a side, or none.
     fn video(&self, longest: Option<u32>);
+    /// What is on the screen. Looking never changes it.
+    fn outline(&self) -> Fut<'_, Vec<Node>>;
+    /// Whether [`ScreenInput::Text`] types all of `text` as it is.
+    fn can_type(&self, text: &str) -> bool;
     /// The app in front (a bundle id or package name), when it can be told.
     fn front(&self) -> Fut<'_, Option<String>>;
 }
@@ -130,8 +136,6 @@ pub trait Screens: Send + Sync {
 /// An element on the screen, in points of the upright screen.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Node {
-    /// The control engine's own name for it, good until its next outline.
-    pub handle: String,
     pub kind: String,
     pub label: String,
     pub value: String,
@@ -156,12 +160,9 @@ impl Rect {
 }
 
 pub trait Control: Send + Sync {
-    /// Prepares typing on `id`, which takes long the first time.
-    fn warm<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
-    /// What is on the screen of `front`, the app in front.
-    fn outline<'a>(&'a self, id: &'a str, front: Option<&'a str>) -> Fut<'a, Vec<Node>>;
-    /// Types `text`, replacing what is in `into`, or adding to the focused field.
-    fn type_text<'a>(&'a self, id: &'a str, into: Option<&'a str>, text: &'a str) -> Fut<'a, ()>;
+    /// Types `text`, which has characters no key types, into the focused field of `front`,
+    /// the app in front. Slow the first time.
+    fn type_text<'a>(&'a self, id: &'a str, front: &'a str, text: &'a str) -> Fut<'a, ()>;
     /// Locks the screen, or wakes and unlocks a locked one.
     fn lock<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
     /// Lets go of `id`, before it is turned off or once nobody uses it.

@@ -6,9 +6,12 @@
 //! per platform. Nothing is downloaded, started or booted until something is opened.
 
 mod agent_device;
+mod android;
+mod android_screen;
 pub mod device;
 mod files;
 mod hub;
+mod input;
 mod keys;
 mod kit;
 mod outline;
@@ -51,6 +54,10 @@ const DEFAULT_DRAG: Duration = Duration::from_millis(300);
 /// snapshot shows stays where it was.
 const DRAG_REST: Duration = Duration::from_millis(80);
 const TAP: Duration = Duration::from_millis(40);
+/// How long a tapped field gets to take the keys.
+const FOCUS: Duration = Duration::from_millis(600);
+/// And an app to show what was typed, before the next look at it.
+const SHOWN: Duration = Duration::from_millis(200);
 /// The longest an agent may hold a finger down.
 const LONGEST_HOLD: Duration = Duration::from_secs(10);
 const DEFAULT_WAIT: Duration = Duration::from_secs(10);
@@ -232,7 +239,7 @@ impl SimManager {
                 dirs.run.join("control"),
             )),
         };
-        Self::new(vec![ios], dirs)
+        Self::new(vec![ios, android::platform(&dirs.run)], dirs)
     }
 
     /// Takes over from an earlier daemon: ends engines it left behind, and finds the
@@ -581,6 +588,7 @@ impl SimManager {
         booted?;
         ready?;
         sim.progress(&format!("Connecting to {}", sim.name()), None);
+        platform.host.prepare(&sim.native).await?;
         sim.set_portrait(platform.host.size(&sim.native).await?);
         let events: seams::ScreenEvents = {
             let (sim, manager) = (Arc::downgrade(sim), self.clone());
@@ -599,21 +607,7 @@ impl SimManager {
         if let Ok(appearance) = platform.host.appearance(&sim.native).await {
             sim.update(|info| info.appearance = Some(appearance));
         }
-        self.warm(platform, sim);
         Ok(())
-    }
-
-    /// Prepares typing, which is slow the first time, before the first agent needs it.
-    fn warm(&self, platform: &Platform, sim: &Arc<Sim>) {
-        if sim.claim_used().is_none() {
-            return;
-        }
-        let (control, sim) = (platform.control.clone(), sim.clone());
-        tokio::spawn(async move {
-            if let Err(error) = control.warm(&sim.native).await {
-                tracing::debug!(code = error.code, "typing was not prepared");
-            }
-        });
     }
 
     /// The live screen ended by itself: connect again if the simulator is still on.
@@ -901,7 +895,7 @@ impl SimManager {
 
         // Everything below needs it on.
         let screen = sim.live()?;
-        // The control engine and the one finger take turns. Whoever waited may have lost
+        // Looks, the one finger and the keys take turns. Whoever waited may have lost
         // the simulator meanwhile.
         let _turn = match op {
             SimOp::Snapshot { .. }
@@ -920,7 +914,7 @@ impl SimManager {
         };
         match op {
             SimOp::Snapshot { .. } => {
-                let nodes = self.look(platform, &sim).await?;
+                let nodes = self.look(&sim).await?;
                 // Looking took a while, and the answer is only for one who still may.
                 right.check(false)?;
                 let tree = sim.show(|first| outline::render(&nodes, first));
@@ -932,7 +926,7 @@ impl SimManager {
             SimOp::Tap {
                 target, hold_ms, ..
             } => {
-                let at = self.locate(platform, &sim, &target).await?;
+                let at = self.locate(&sim, &target).await?;
                 let hold = hold_ms.map_or(TAP, |ms| Duration::from_millis(ms.into()));
                 self.drag(&right, at, at, Duration::ZERO, hold.min(LONGEST_HOLD))
                     .await?;
@@ -1096,7 +1090,7 @@ impl SimManager {
                     let nodes = {
                         let _turn = sim.acting.lock().await;
                         right.check(false)?;
-                        self.look(platform, &sim).await?
+                        self.look(&sim).await?
                     };
                     if outline::has_text(&nodes, &text) {
                         return Ok(Response::Ok);
@@ -1115,28 +1109,19 @@ impl SimManager {
     }
 
     /// What is on the screen. The caller holds `sim.acting`, here and below.
-    async fn look(&self, platform: &Platform, sim: &Sim) -> SimResult<Vec<Node>> {
-        let front = sim.live()?.front().await?;
-        platform
-            .control
-            .outline(&sim.native, front.as_deref())
-            .await
+    async fn look(&self, sim: &Sim) -> SimResult<Vec<Node>> {
+        sim.live()?.outline().await
     }
 
     /// Where on the screen `target` is now, as a fraction.
-    async fn locate(
-        &self,
-        platform: &Platform,
-        sim: &Sim,
-        target: &SimTarget,
-    ) -> SimResult<(f64, f64)> {
+    async fn locate(&self, sim: &Sim, target: &SimTarget) -> SimResult<(f64, f64)> {
         if let SimTarget::Point { point } = target {
             return sim.fraction((point.x, point.y));
         }
         // A ref agents were never given costs no look at the screen.
         let shown = sim.shown();
         outline::known(target, &shown)?;
-        let nodes = self.look(platform, sim).await?;
+        let nodes = self.look(sim).await?;
         let found = outline::find(target, &shown, &nodes)?;
         sim.fraction(found.map_or((0.0, 0.0), |node| node.rect.centre()))
     }
@@ -1149,25 +1134,54 @@ impl SimManager {
         text: &str,
     ) -> SimResult<()> {
         let sim = right.sim;
-        let into = match target {
-            None => None,
-            Some(target @ SimTarget::Point { .. }) => {
-                let at = self.locate(platform, sim, target).await?;
-                self.drag(right, at, at, Duration::ZERO, TAP).await?;
-                None
+        if let Some(target) = target {
+            let at = self.locate(sim, target).await?;
+            self.drag(right, at, at, Duration::ZERO, TAP).await?;
+            tokio::time::sleep(FOCUS).await;
+            // A point is only where to type; an element's text is replaced.
+            if !matches!(target, SimTarget::Point { .. }) {
+                let all = match sim.platform {
+                    SimPlatform::Ios => "MetaLeft",
+                    SimPlatform::Android => "ControlLeft",
+                };
+                self.chord(right, all, "KeyA")?;
+                if text.is_empty() {
+                    return self.press(right, "Backspace");
+                }
             }
-            Some(target) => {
-                let shown = sim.shown();
-                let nodes = self.look(platform, sim).await?;
-                outline::find(target, &shown, &nodes)?.map(|node| node.handle.clone())
-            }
-        };
-        // Finding the field took a while.
+        }
         right.check(true)?;
-        platform
-            .control
-            .type_text(&sim.native, into.as_deref(), text)
-            .await
+        let screen = sim.live()?;
+        if screen.can_type(text) {
+            screen.send(ScreenInput::Text(text.into()))?;
+            let typing = keys::PACE * u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+            tokio::time::sleep(typing + SHOWN).await;
+            return Ok(());
+        }
+        let front = screen.front().await?.ok_or_else(|| {
+            SimError::new(
+                "SIM_FAILED",
+                "it is not known which app to type into; try again",
+            )
+        })?;
+        right.check(true)?;
+        platform.control.type_text(&sim.native, &front, text).await
+    }
+
+    /// `key` with `modifier` held.
+    fn chord(&self, right: &Right<'_>, modifier: &str, key: &str) -> SimResult<()> {
+        right.check(true)?;
+        let screen = right.sim.live()?;
+        for (action, code) in [
+            (SimKeyAction::Down, modifier),
+            (SimKeyAction::Down, key),
+            (SimKeyAction::Up, key),
+            (SimKeyAction::Up, modifier),
+        ] {
+            let code = code.to_string();
+            screen.send(ScreenInput::Key { action, code })?;
+        }
+        Ok(())
     }
 
     /// One finger from `from` to `to`, staying `rest` before it lifts. It comes down only if

@@ -392,6 +392,28 @@ impl Host for Simctl {
         })
     }
 
+    fn prepare<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            // Without the first two an app started later has an empty outline; Xcode's own
+            // tests turn them on too. The rest would change what is typed: straight quotes
+            // into curly ones, `--` into a dash.
+            let set = |domain: &'static str, key: &'static str, to: &'static str| async move {
+                let args = ["spawn", id, "defaults", "write", domain, key, "-bool", to];
+                simctl(&args, QUICK).await
+            };
+            let (access, typing) = ("com.apple.Accessibility", "com.apple.keyboard.preferences");
+            tokio::try_join!(
+                set(access, "AccessibilityEnabled", "true"),
+                set(access, "ApplicationAccessibilityEnabled", "true"),
+                set(typing, "SmartQuotesEnabled", "false"),
+                set(typing, "KeyboardAutocorrection", "false"),
+                set(typing, "KeyboardAutocapitalization", "false"),
+                set(typing, "KeyboardPeriodShortcut", "false"),
+            )?;
+            Ok(())
+        })
+    }
+
     fn size<'a>(&'a self, id: &'a str) -> Fut<'a, (f64, f64)> {
         Box::pin(async move {
             let known = super::lock(&self.sizes).get(id).copied();

@@ -1,7 +1,9 @@
-//! What is on an iOS screen, and typing into it, through `agent-device`.
+//! What only a test runner on the simulator can do, through `agent-device`: typing
+//! characters no key has without iOS asking whether the app may paste, and the lock.
 //!
-//! Its command line is run once per question; a daemon of its own keeps the test runner on
-//! the simulator between them. An agent's words never become its arguments: text goes in a
+//! It does not read the screen: its answers are about an app it brings to the front first.
+//! Its command line is run once per question; a daemon of its own keeps the runner on the
+//! simulator between them. An agent's words never become its arguments: text goes in a
 //! file of steps, and everything else on the command line is the daemon's own.
 
 use std::collections::{HashMap, HashSet};
@@ -14,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::kit::Kits;
 use super::procs::{self, Recognised};
-use super::seams::{Control, Fut, Node, Rect};
+use super::seams::{Control, Fut};
 use super::{SimError, SimResult, lock, simctl};
 
 const SCRIPT: &str = "agent-device/bin/agent-device.mjs";
@@ -61,7 +63,7 @@ fn answer(stdout: &[u8], complaint: &str) -> SimResult<Value> {
     let answer: Answer = serde_json::from_str(json).map_err(|_| {
         SimError::new(
             "SIM_FAILED",
-            format!("reading the screen failed: {complaint}"),
+            format!("the simulator's test runner failed: {complaint}"),
         )
     })?;
     if answer.success {
@@ -80,49 +82,6 @@ fn answer(stdout: &[u8], complaint: &str) -> SimResult<Value> {
         "SIM_FAILED",
         format!("the simulator could not do that: {message}"),
     ))
-}
-
-fn nodes(data: &Value) -> Vec<Node> {
-    #[derive(Deserialize)]
-    struct Told {
-        #[serde(rename = "ref", default)]
-        handle: String,
-        #[serde(default)]
-        kind: String,
-        #[serde(default)]
-        label: Option<String>,
-        #[serde(default)]
-        value: Option<Value>,
-        #[serde(default)]
-        identifier: Option<String>,
-        #[serde(default)]
-        depth: usize,
-        #[serde(default)]
-        rect: Rect,
-        #[serde(default = "yes")]
-        enabled: bool,
-    }
-    fn yes() -> bool {
-        true
-    }
-    let list = data["nodes"].as_array().cloned().unwrap_or_default();
-    list.into_iter()
-        .filter_map(|node| serde_json::from_value::<Told>(node).ok())
-        .map(|node| Node {
-            handle: format!("@{}", node.handle),
-            kind: node.kind,
-            label: node.label.unwrap_or_default(),
-            value: match node.value {
-                Some(Value::String(text)) => text,
-                Some(Value::Null) | None => String::new(),
-                Some(other) => other.to_string(),
-            },
-            identifier: node.identifier.unwrap_or_default(),
-            depth: node.depth,
-            rect: node.rect,
-            enabled: node.enabled,
-        })
-        .collect()
 }
 
 impl AgentDevice {
@@ -183,25 +142,21 @@ impl AgentDevice {
         Ok(())
     }
 
-    /// Points the session at the app in front, or its answers are about another.
-    async fn follow(&self, id: &str, front: Option<&str>) -> SimResult<()> {
-        self.started(id).await?;
-        let known = lock(&self.open).get(id).cloned();
-        let front = match (front, &known) {
-            (Some(front), _) => front,
-            (None, Some(_)) => return Ok(()),
-            (None, None) => HOME_SCREEN,
-        };
-        if known.as_deref() == Some(front) {
+    /// Points the session at the app in front, which it types into.
+    async fn follow(&self, id: &str, front: &str) -> SimResult<()> {
+        if lock(&self.open).get(id).is_some_and(|open| open == front) {
             return Ok(());
         }
-        let mut args = vec!["open"];
-        if front == HOME_SCREEN {
-            args.extend(["--surface", "springboard", "--no-snapshot"]);
-        } else {
-            args.extend([front, "--no-snapshot", "--no-post-gesture-stabilization"]);
-        }
-        self.ask(id, &args, LATER).await?;
+        let args: &[&str] = match front {
+            HOME_SCREEN => &["open", "--surface", "springboard", "--no-snapshot"],
+            app => &[
+                "open",
+                app,
+                "--no-snapshot",
+                "--no-post-gesture-stabilization",
+            ],
+        };
+        self.ask(id, args, LATER).await?;
         lock(&self.open).insert(id.into(), front.into());
         Ok(())
     }
@@ -234,41 +189,15 @@ impl AgentDevice {
 }
 
 impl Control for AgentDevice {
-    fn warm<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
-        Box::pin(self.started(id))
-    }
-
-    fn outline<'a>(&'a self, id: &'a str, front: Option<&'a str>) -> Fut<'a, Vec<Node>> {
-        Box::pin(async move {
-            self.follow(id, front).await?;
-            let look = || self.ask(id, &["snapshot"], LATER);
-            let data = match look().await {
-                Ok(data) => data,
-                // Its session or runner may have ended with an app: once more from the start.
-                Err(first) => {
-                    lock(&self.open).remove(id);
-                    self.ready.lock().await.remove(id);
-                    if self.follow(id, front).await.is_err() {
-                        return Err(first);
-                    }
-                    look().await?
-                }
-            };
-            Ok(nodes(&data))
-        })
-    }
-
-    fn type_text<'a>(&'a self, id: &'a str, into: Option<&'a str>, text: &'a str) -> Fut<'a, ()> {
+    fn type_text<'a>(&'a self, id: &'a str, front: &'a str, text: &'a str) -> Fut<'a, ()> {
         Box::pin(async move {
             self.started(id).await?;
-            match into {
-                Some(field) => {
-                    let input = json!({ "ref": field, "text": text });
-                    self.step(id, "fill", input).await?
-                }
-                None => self.step(id, "type", json!({ "text": text })).await?,
-            };
-            Ok(())
+            self.follow(id, front).await?;
+            let typed = self.step(id, "type", json!({ "text": text })).await;
+            // Its session may have ended with the app: the next one starts over.
+            typed.map(|_| ()).inspect_err(|_| {
+                lock(&self.open).remove(id);
+            })
         })
     }
 
@@ -318,22 +247,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn given_an_answer_should_take_its_nodes_or_say_why_not() {
-        let said = br#"{"success":true,"data":{"nodes":[
-            {"ref":"e2","kind":"search-field","label":"Search","value":"x","depth":1,
-             "rect":{"x":1,"y":2.5,"width":3,"height":4},"enabled":false},
-            {"ref":"e3","kind":"switch","value":1}]}}"#;
-        let nodes = nodes(&answer(said, "").unwrap());
-        assert_eq!((nodes[0].handle.as_str(), nodes[0].enabled), ("@e2", false));
-        assert_eq!(nodes[0].rect.centre(), (2.5, 4.5));
-        assert_eq!((nodes[1].value.as_str(), nodes[1].enabled), ("1", true));
-        let no = br#"{"success":false,"error":{"code":"X","message":"no such field"}}"#;
-        assert!(
-            answer(no, "")
-                .unwrap_err()
-                .message
-                .contains("no such field")
-        );
+    fn given_an_answer_should_take_its_data_or_say_why_not() {
+        let said = b"notice\n{\"success\":true,\"data\":{\"state\":\"locked\"}}";
+        assert_eq!(answer(said, "").unwrap()["state"], "locked");
+        let no = br#"{"success":false,"error":{"code":"X","message":"Batch failed at step 1 (type): no such field"}}"#;
+        let refused = answer(no, "").unwrap_err().message;
+        assert!(refused.ends_with(": no such field"), "{refused}");
         assert!(answer(b"", "boom").unwrap_err().message.contains("boom"));
     }
 }
