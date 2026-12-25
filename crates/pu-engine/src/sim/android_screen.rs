@@ -657,16 +657,15 @@ impl Screen for EmulatorScreen {
 
     fn outline(&self) -> Fut<'_, Vec<Node>> {
         Box::pin(async move {
-            const LOOK: &str = "f=/data/local/tmp/pu-window.xml; rm -f $f; \
-                uiautomator dump $f >/dev/null 2>&1; cat $f 2>/dev/null || \
-                dumpsys power | grep -q mWakefulness=Awake || echo asleep";
             for _ in 0..LOOKS {
                 let said = self.adb.try_shell(&self.serial, LOOK).await?.text();
                 if let Some(nodes) = nodes(&said, self.scale) {
                     return Ok(nodes);
                 }
                 if said.trim() == "asleep" {
-                    return Err(failed("it is off; the lock button turns it on"));
+                    return Err(failed(
+                        "it is off; the lock button turns it on (`pu sim button lock`)",
+                    ));
                 }
             }
             Err(failed(
@@ -687,6 +686,12 @@ impl Screen for EmulatorScreen {
 }
 
 // --- What is on the screen ---
+
+/// Prints the outline, or that the phone is off: then there is none, and finding that out
+/// from `uiautomator` takes seconds.
+const LOOK: &str = "dumpsys power | grep -q mWakefulness=Awake || { echo asleep; exit; }; \
+    f=/data/local/tmp/pu-window.xml; rm -f $f; \
+    uiautomator dump $f >/dev/null 2>&1; cat $f";
 
 /// `[0,66][1080,210]` in points.
 fn bounds(text: &str, scale: f64) -> Option<Rect> {
@@ -951,6 +956,23 @@ mod tests {
             SimOrientation::LandscapeRight,
         ] {
             assert_eq!(rotation(&format!("mRotation={}", quarters(to))), Some(to));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_phone_that_is_off_should_say_so_without_looking() {
+        for (wakefulness, off) in [("Asleep", true), ("Dozing", true), ("Awake", false)] {
+            let phone = format!(
+                "dumpsys() {{ echo '  mWakefulness={wakefulness}'; }}; \
+                 uiautomator() {{ echo looked >&3; }}; exec 3>&1; {LOOK}"
+            );
+            let output = pu_core::process::command("/bin/sh")
+                .args(["-c", &phone])
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(said.trim(), if off { "asleep" } else { "looked" });
         }
     }
 
