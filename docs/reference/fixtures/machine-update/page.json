@@ -1,0 +1,40 @@
+{
+  "about": "What a machine's page says about updating it (C8), the same on Mac, iPad and Windows. `words`: `<name>` is the machine, `<version>` the release it came back on, `<reason>` the update's `message`, `<count>` a number. `confirm`: the question's text for what runs there (`null`: it didn't say). `shows`: what the page says of an `update_status`' `update`, read at `now` (Unix seconds); `null` is nothing, for one that ended more than a day ago; `running` shows progress and offers no Update; `again` offers Try Again. Loaded by the Swift tests (MachineUpdateTests) and the Windows vitest.",
+  "now": 1766700000,
+  "words": {
+    "downloading": "Downloading…",
+    "installing": "Installing…",
+    "restarting": "Restarting…",
+    "done": "Updated to <version>",
+    "current": "Already up to date",
+    "failed": "Couldn't update. <reason>",
+    "again": "Try Again",
+    "starting": "Starting the update…",
+    "started": "Update started. The version on <name> can't report progress.",
+    "silent": "<name> hasn't answered since the update began. Check it, or try again.",
+    "installs": "<name> installs the latest release, then restarts PurePoint.",
+    "agentOne": "1 running agent stops, and can be resumed afterwards.",
+    "agentMany": "<count> running agents stop, and can be resumed afterwards.",
+    "terminalOne": "1 terminal closes.",
+    "terminalMany": "<count> terminals close.",
+    "nothingRuns": "No agents or terminals are running there.",
+    "unknownRuns": "Any agents running there stop, and can be resumed afterwards. Any terminals close."
+  },
+  "confirm": [
+    { "running": { "agents": 0, "terminals": 0 }, "text": "studio installs the latest release, then restarts PurePoint. No agents or terminals are running there." },
+    { "running": { "agents": 1, "terminals": 0 }, "text": "studio installs the latest release, then restarts PurePoint. 1 running agent stops, and can be resumed afterwards." },
+    { "running": { "agents": 0, "terminals": 1 }, "text": "studio installs the latest release, then restarts PurePoint. 1 terminal closes." },
+    { "running": { "agents": 3, "terminals": 2 }, "text": "studio installs the latest release, then restarts PurePoint. 3 running agents stop, and can be resumed afterwards. 2 terminals close." },
+    { "running": null, "text": "studio installs the latest release, then restarts PurePoint. Any agents running there stop, and can be resumed afterwards. Any terminals close." }
+  ],
+  "shows": [
+    { "name": "downloading", "phase": "downloading", "from": "0.20.0", "to": null, "message": null, "updated_at": 1766699990, "expect": { "text": "Downloading…", "running": true, "again": false } },
+    { "name": "installing", "phase": "installing", "from": "0.20.0", "to": "0.21.0", "message": null, "updated_at": 1766699990, "expect": { "text": "Installing…", "running": true, "again": false } },
+    { "name": "restarting", "phase": "restarting", "from": "0.20.0", "to": "0.21.0", "message": null, "updated_at": 1766699990, "expect": { "text": "Restarting…", "running": true, "again": false } },
+    { "name": "done", "phase": "done", "from": "0.20.0", "to": "0.21.0", "message": null, "updated_at": 1766699990, "expect": { "text": "Updated to 0.21.0", "running": false, "again": false } },
+    { "name": "already up to date", "phase": "done", "from": "0.21.0", "to": "0.21.0", "message": null, "updated_at": 1766699990, "expect": { "text": "Already up to date", "running": false, "again": false } },
+    { "name": "failed", "phase": "failed", "from": "0.20.0", "to": null, "message": "The download from GitHub stopped.", "updated_at": 1766699990, "expect": { "text": "Couldn't update. The download from GitHub stopped.", "running": false, "again": true } },
+    { "name": "done two days ago", "phase": "done", "from": "0.20.0", "to": "0.21.0", "message": null, "updated_at": 1766527200, "expect": null },
+    { "name": "failed two days ago", "phase": "failed", "from": "0.20.0", "to": null, "message": "The download from GitHub stopped.", "updated_at": 1766527200, "expect": null }
+  ]
+}
