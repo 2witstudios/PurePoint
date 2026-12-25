@@ -714,17 +714,17 @@ fn kind_name(kind: &str) -> String {
 }
 
 /// A settings row is one wide check box here, but only the switch at its end takes a tap.
-fn pressable(kind: &str, row: Rect) -> Rect {
+fn pressable(kind: &str, row: Rect) -> Option<Rect> {
     /// The switch and the row's margin.
     const END: f64 = 70.0;
     if !matches!(kind, "CheckBox" | "Switch") || row.width <= 2.0 * END {
-        return row;
+        return None;
     }
-    Rect {
+    Some(Rect {
         x: row.x + row.width - END,
         width: END,
         ..row
-    }
+    })
 }
 
 fn flatten(elements: Vec<Element>, depth: usize, nodes: &mut Vec<Node>) {
@@ -739,7 +739,8 @@ fn flatten(elements: Vec<Element>, depth: usize, nodes: &mut Vec<Node>) {
             },
             identifier: element.identifier.unwrap_or_default(),
             depth,
-            rect: pressable(&element.kind, element.frame),
+            rect: element.frame,
+            pressable: pressable(&element.kind, element.frame),
             enabled: element.enabled.unwrap_or(true),
             maybe_hint: false,
         });
@@ -956,9 +957,12 @@ mod tests {
             width,
             height: 52.0,
         };
-        assert_eq!(pressable("CheckBox", row(362.0)).centre(), (347.0, 126.0));
-        assert_eq!(pressable("CheckBox", row(63.0)), row(63.0));
-        assert_eq!(pressable("Button", row(362.0)), row(362.0));
+        assert_eq!(
+            pressable("CheckBox", row(362.0)).unwrap().centre(),
+            (347.0, 126.0)
+        );
+        assert_eq!(pressable("CheckBox", row(63.0)), None);
+        assert_eq!(pressable("Button", row(362.0)), None);
     }
 
     #[test]
