@@ -63,6 +63,7 @@ import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
 import type { TemplateInfo } from './TemplateInfo';
 import type { TriggerPreset } from './TriggerPreset';
 import type { UnboundMachineSocket } from './UnboundMachineSocket';
+import type { UpdateState } from './UpdateState';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 import type { WorktreeDiffEntry } from './WorktreeDiffEntry';
@@ -608,6 +609,19 @@ export type Response =
   | { type: 'mirror_push_ready'; has: boolean; tips: Array<string> }
   | { type: 'mirror_chunk'; data: string }
   | { type: 'mirror_done'; bytes: number; sha256: string }
+  | {
+      type: 'update_status';
+      /**
+       * The machine's member ID; null when it is in no mesh.
+       */
+      member: string | null;
+      /**
+       * Null when it was never asked for one. In the answer to
+       * `MeshUpdate`: started, but that version can't report progress.
+       */
+      update: UpdateState | null;
+    }
+  | { type: 'app_update_requested'; id: string }
   | { type: 'mesh_admin_result'; op: string; member: string; via?: string }
   | ({ type: 'device_hello' } & DeviceHelloReport)
   | ({ type: 'device_grants' } & DeviceGrantsReport)

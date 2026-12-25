@@ -10,6 +10,7 @@ mod sim;
 mod skills;
 mod targets;
 mod triggers;
+mod update;
 mod workspace;
 
 #[cfg(test)]
@@ -26,6 +27,7 @@ pub use sim::*;
 pub use skills::*;
 pub use targets::*;
 pub use triggers::*;
+pub use update::*;
 pub use workspace::*;
 
 use serde::{Deserialize, Serialize};
@@ -86,13 +88,49 @@ pub enum Request {
     /// as a shutdown does (they resume), and starts again. Operation
     /// `daemon_restart`, granted by name only.
     DaemonRestart,
-    /// Install a published release with the installer this computer came
-    /// from, then restart (C51). Operation `daemon_update`, granted by name
-    /// only.
+    /// Install a published release the way this computer was installed (its
+    /// desktop app, or the release installer), then restart (C51). Answered
+    /// at once by `UpdateStatus`; one already running is answered instead of
+    /// starting a second. `version` defaults to the latest, and is refused
+    /// where the desktop app updates. Operation `daemon_update`, granted by
+    /// name only.
     DaemonUpdate {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         version: Option<String>,
+    },
+    /// The last update this daemon was asked for (`UpdateStatus`). Operation
+    /// `daemon_update`.
+    DaemonUpdateStatus,
+    /// The desktop app that installed this daemon, on a connection it keeps
+    /// open for as long as it runs. Answered by `Ok`, then an
+    /// `AppUpdateRequested` for each update it is to install. Remembered on
+    /// disk, so the daemon can open the app when it is closed. Any further
+    /// line ends the stream. Local only: refused for every peer.
+    RegisterApp {
+        /// The app to open: the `.app` bundle on a Mac, the `.exe` on
+        /// Windows. Absolute.
+        path: String,
+        version: String,
+        /// Whether this copy can install updates (a development build can't).
+        can_update: bool,
+    },
+    /// How far the app got with the update `id` it was asked for. Answered
+    /// by `UpdateStatus`. An error means stop: the update is over, isn't the
+    /// running one, or whoever asked for it was removed from the mesh.
+    /// Report `done` only when already on the latest version (`to_version`
+    /// is then the running one); otherwise the restarted daemon writes it.
+    /// Local only: refused for every peer.
+    ReportAppUpdate {
+        id: String,
+        phase: UpdatePhase,
+        /// The version being installed, once known. Left out keeps what was
+        /// reported before.
+        #[serde(default)]
+        to_version: Option<String>,
+        /// With `failed`: why, in one plain sentence.
+        #[serde(default)]
+        message: Option<String>,
     },
     /// Send magic packets for `member` on this computer's own networks
     /// (C51), to the targets this computer recorded for it from the hub's
@@ -1102,11 +1140,18 @@ pub enum Request {
     },
     /// Install a published release on `member` and restart its daemon
     /// (C51): `daemon_update` on it. `version` defaults to the latest.
+    /// Answered by `UpdateStatus`; its `update` is null when `member`
+    /// started one but runs a version too old to report progress.
     MeshUpdate {
         member: String,
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         version: Option<String>,
+    },
+    /// The last update `member` was asked for: `DaemonUpdateStatus` on it,
+    /// answered by `UpdateStatus`.
+    MeshUpdateStatus {
+        member: String,
     },
     /// Wake `member` with Wake-on-LAN (C51) from a computer online on its
     /// network: `via`, or the first that is (this one first). Uses the
@@ -2496,7 +2541,23 @@ pub enum Response {
         bytes: u64,
         sha256: String,
     },
-    /// A mesh admin action was accepted (C51): `op` on `member`, through
+    /// A machine's last update, running or over (`MeshUpdate`,
+    /// `MeshUpdateStatus`, `DaemonUpdate`, `DaemonUpdateStatus`,
+    /// `ReportAppUpdate`).
+    UpdateStatus {
+        /// The machine's member ID; null when it is in no mesh.
+        member: Option<String>,
+        /// Null when it was never asked for one. In the answer to
+        /// `MeshUpdate`: started, but that version can't report progress.
+        update: Option<UpdateState>,
+    },
+    /// To the app on its `RegisterApp` connection: install the newest
+    /// release now, asking nothing, and report as `id`. The same `id` may
+    /// come twice (here and as `--install-update <id>`): it is one update.
+    AppUpdateRequested {
+        id: String,
+    },
+    /// A mesh restart or wake was accepted (C51): `op` on `member`, through
     /// `via` for a wake.
     MeshAdminResult {
         op: String,

@@ -1340,9 +1340,12 @@ impl Engine {
             | Request::MeshPresence) => self.handle_mesh(request).await,
             request @ (Request::MeshRestart { .. }
             | Request::MeshUpdate { .. }
+            | Request::MeshUpdateStatus { .. }
             | Request::MeshWake { .. }
             | Request::DaemonRestart
             | Request::DaemonUpdate { .. }
+            | Request::DaemonUpdateStatus
+            | Request::ReportAppUpdate { .. }
             | Request::Wake { .. }) => self.handle_mesh_admin(principal, request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
             request @ (Request::MeshAddAdmin { .. }
@@ -1392,6 +1395,10 @@ impl Engine {
                 self.handle_project_settings(principal, request).await
             }
             // A stream the connection that sent it serves (ipc_server).
+            Request::RegisterApp { .. } => Response::error(
+                "INVALID_ARGUMENT",
+                "RegisterApp is served over a daemon connection",
+            ),
             Request::SubscribeMesh => Response::error(
                 "INVALID_ARGUMENT",
                 "SubscribeMesh is served over a daemon connection",
