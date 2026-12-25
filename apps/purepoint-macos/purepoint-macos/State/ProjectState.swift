@@ -555,9 +555,20 @@ final class ProjectState: Identifiable {
     /// Whether a status load is running. For tests.
     var isRefreshing: Bool { refreshTask != nil }
 
-    private func startRefresh() {
+    /// Re-read a remote project's status, in case its stream missed a change: nothing else would
+    /// notice, as no file watcher reaches its machine. Nothing to do while a load is running or
+    /// the project isn't watched.
+    func pollStatus() async {
+        guard isRemote, !isUnavailable, statusSubscription != nil, refreshTask == nil else { return }
+        startRefresh(polling: true)
+        await refreshTask?.value
+    }
+
+    /// `polling`: a status event that arrives during the load is newer than its answer.
+    private func startRefresh(polling: Bool = false) {
         let root = projectRoot
         let svc = service
+        let startedAt = ContinuousClock.now
         refreshPending = false
         refreshTask = Task { [weak self] in
             do {
@@ -569,7 +580,9 @@ final class ProjectState: Identifiable {
                     return
                 }
                 #endif
-                self.applyStatus(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
+                if !polling || self.lastStatusEventAt.map({ $0 < startedAt }) ?? true {
+                    self.applyStatus(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
+                }
             } catch {
                 if !Task.isCancelled { self?.captureWorktreeMigration(error) }
                 // The next manifest write or status event loads it again.
@@ -1038,6 +1051,16 @@ final class ProjectState: Identifiable {
         }
     }
 
+    /// The daemon has no such worktree: it was removed elsewhere and this copy is stale. Drop the
+    /// row, then reload in case more is.
+    private func dropMissingWorktree(_ worktreeId: String) {
+        if authoritativeWorktrees.contains(where: { $0.id == worktreeId }) {
+            authoritativeWorktrees.removeAll { $0.id == worktreeId }
+            publish()
+        }
+        refresh()
+    }
+
     func killWorktreeAgents(_ worktreeId: String) {
         let ids = authoritativeWorktrees.first { $0.id == worktreeId }?.agents.map(\.id) ?? []
         killOptimistically(ids, target: .worktree(worktreeId))
@@ -1077,7 +1100,7 @@ final class ProjectState: Identifiable {
     private func apply(
         rootAgents incoming: [AgentModel], worktrees incomingWorktrees: [WorktreeModel], confirmed: Bool = false
     ) {
-        worktreeMigrationMessage = nil
+        if worktreeMigrationMessage != nil { worktreeMigrationMessage = nil }
         authoritativeRootAgents = incoming
         authoritativeWorktrees = incomingWorktrees
 
@@ -1172,7 +1195,10 @@ final class ProjectState: Identifiable {
             defer { answeredRequests += 1 }
             do {
                 let response = try await Self.sendRetryingOnce(request, client: client, retryDelay: retryDelay)
-                if case .error(let code, let message, _) = response {
+                if case .error("WORKTREE_NOT_FOUND", _, _) = response, case .deleteWorktree(_, let worktreeId, _) = request {
+                    // What was asked for is already so.
+                    self.dropMissingWorktree(worktreeId)
+                } else if case .error(let code, let message, _) = response {
                     if code == "PARSE_ERROR", case .deleteWorktree(_, _, true) = request {
                         self.appState?.showError("Update the daemon to remove worktrees locally only.")
                     } else if code == "PARSE_ERROR", case .nestedWorktree = request {
@@ -1339,12 +1365,18 @@ final class ProjectState: Identifiable {
                     firstStatusContinuation.yield()
                     firstStatusContinuation.finish()
                 },
+                onInterrupted: {
+                    guard let self, self.statusSubscription === sub else { return }
+                    self.isStatusStreamLive = false
+                    self.invalidateSignals()
+                },
                 // The daemon is gone (crashed, or exited with the app instance
                 // that launched it). startWatching ensures a daemon, then inits and
                 // resumes, so this project's agents come back on the new one.
                 onDaemonLost: {
-                    guard let self else { return }
-                    if self.statusSubscription === sub { self.isStatusStreamLive = false }
+                    // A project stopped as its stream dropped stays stopped.
+                    guard let self, self.statusSubscription === sub else { return }
+                    self.isStatusStreamLive = false
                     self.invalidateSignals()
                     if self.isRemote {
                         // Never start a remote daemon; resubscribe once it answers again.
@@ -1353,8 +1385,8 @@ final class ProjectState: Identifiable {
                             do { try await Task.sleep(for: .seconds(5)) } catch { return }
                             #if os(iOS)
                             await AppActivity.shared.untilForeground()
-                            if Task.isCancelled { return }
                             #endif
+                            if Task.isCancelled { return }
                             self?.startWatching()
                         }
                     } else {

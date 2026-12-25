@@ -93,6 +93,11 @@ Key behaviors:
 | `pu tab close t<id>` | | Close a tab; the agent it shows keeps running |
 | `pu workspace\|pane\|tab` | `--workspace <id>`, `--json` | Act on that workspace instead of your own; print the app's structured answer. Refused and not-found answers exit 1 |
 | `pu browser show [url]` | `--tab <id>`, `--json` | Show a page to the person in your workspace (a local file opens as `file://`) |
+| `pu sim list` | `--json` | This machine's simulators; starts nothing |
+| `pu sim open [name]` | `--platform <ios\|android>`, `--no-show`, `--json` | Start one, take it for this agent and show it to the person; PurePoint's own without a name |
+| `pu sim snapshot`, `tap`, `type`, `swipe`, `scroll`, `press`, `button`, `wait` | `--sim <name>`, `--json` | Read the screen as an outline, and act on it by ref (`e5`), label or point |
+| `pu sim screenshot`, `record`, `logs`, `apps`, `install`, `launch`, `terminate`, `open-url`, `rotate`, `appearance` | `--sim <name>`, `--json` | Files, apps and settings; all in the [CLI guide](../guide/cli-reference.md#sim) |
+| `pu sim control <human\|agent>`, `close`, `shutdown` | `--sim <name>`, `--json` | Hand it over, let go of it, turn it off |
 | `pu trigger list [agent]` | `--json` | A chat's triggers; an agent's own by default |
 | `pu trigger add <agent>` | `--on <event>` with one of `--send`, `--prompt`, `--run`; `--var`, `--on-fail-prompt`, `--repeat`, `--limit`, `--timeout`; or `--preset <name>`; `--json` | Add a trigger, or a preset's |
 | `pu trigger pause\|resume\|remove <agent> <trigger>` | `--json` | Switch one off, on or carry on after a pause; remove it |

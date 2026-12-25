@@ -25,12 +25,12 @@ import {
   isHumanDriving,
 } from '../model/browser';
 import {
-  type BrowserStream,
   type BrowserStreamEvent,
   type OpenBrowserStream,
   openBrowserStream,
 } from '../services/browser';
 import { daemonRequest } from '../services/daemon';
+import { LiveConnection, TimedNotice, errorText } from './liveSession';
 
 /** The frame on screen: a base64 JPEG and the CSS viewport it shows. */
 export interface BrowserFrame {
@@ -81,18 +81,10 @@ export class BrowserSession {
   private readonly open: OpenBrowserStream;
   private tabId: string | null;
   private lastUrl: string | null;
-  private stream: BrowserStream | null = null;
-  /**
-   * Streams gone live on the current backend session (one per `live` event), which is how
-   * the backend numbers them. Unlike the store's `stream`, it restarts with each session.
-   */
-  private sessionLive = 0;
-  /** Bumped per start and stop, so a superseded stream's late events are dropped. */
-  private generation = 0;
-  private started = false;
+  private readonly connection: LiveConnection<BrowserOp, BrowserStreamEvent>;
+  private readonly notice: TimedNotice;
   private viewport: Viewport | null = null;
   private pendingCopy = false;
-  private noticeTimer: unknown = null;
 
   constructor(options: BrowserSessionOptions) {
     this.options = options;
@@ -109,6 +101,32 @@ export class BrowserSession {
       notice: null,
       stream: 0,
     }));
+    this.connection = new LiveConnection(
+      (onEvent) =>
+        this.open(
+          this.projectRoot,
+          { tabId: this.tabId, url: this.lastUrl, machineId: this.options.machineId },
+          onEvent,
+        ),
+      {
+        event: (event) => {
+          this.handle(event);
+        },
+        failed: (message) => {
+          this.store.setState({ phase: { kind: 'failed', message } });
+        },
+      },
+    );
+    this.notice = new TimedNotice(
+      (notice) => {
+        this.store.setState({ notice });
+      },
+      BROWSER_NOTICE_MS,
+      {
+        ...(options.setTimer === undefined ? {} : { setTimer: options.setTimer }),
+        ...(options.clearTimer === undefined ? {} : { clearTimer: options.clearTimer }),
+      },
+    );
   }
 
   /** Who records the tab and page the pane shows (the view keeps it current). */
@@ -125,42 +143,13 @@ export class BrowserSession {
   }
 
   start(): void {
-    if (this.started) return;
-    this.started = true;
-    const generation = ++this.generation;
-    this.sessionLive = 0;
+    if (!this.connection.start()) return;
     this.store.setState({ phase: { kind: 'connecting' } });
-    const current = (): boolean => generation === this.generation;
-    this.open(
-      this.projectRoot,
-      { tabId: this.tabId, url: this.lastUrl, machineId: this.options.machineId },
-      (event) => {
-        if (current()) this.handle(event);
-      },
-    ).then(
-      (stream) => {
-        if (!current()) {
-          void stream.close();
-          return;
-        }
-        this.stream = stream;
-        if (this.viewport !== null) this.sendResize(this.viewport);
-      },
-      (error: unknown) => {
-        if (!current()) return;
-        this.started = false;
-        this.store.setState({ phase: { kind: 'failed', message: errorText(error) } });
-      },
-    );
   }
 
   stop(): void {
-    this.generation += 1;
-    this.started = false;
-    const stream = this.stream;
-    this.stream = null;
-    void stream?.close().catch(() => undefined);
-    this.clearNotice();
+    this.connection.stop();
+    this.notice.clear();
   }
 
   /** Opens a fresh tab on the last page, after the tab closed or the session failed. */
@@ -241,7 +230,7 @@ export class BrowserSession {
       return;
     }
     this.viewport = { width, height, scale };
-    if (this.stream !== null) this.sendResize(this.viewport);
+    this.connection.resize({ action: 'resize', ...this.viewport });
   }
 
   /** The view drew frame `seq`: the daemon may send the next (it keeps at most two ahead). */
@@ -249,18 +238,8 @@ export class BrowserSession {
     this.send({ action: 'frame_ack', seq });
   }
 
-  private sendResize(viewport: Viewport): void {
-    this.send({ action: 'resize', ...viewport });
-  }
-
-  /**
-   * Sends `op` bound to the backend session's latest stream (see `BrowserStream.send`),
-   * live or not: an op made while reconnecting (an ack of an old frame, say) then names
-   * the stream that ended, and the backend drops it once a newer one is live. Before
-   * any stream it names 0, which no stream has.
-   */
   private send(op: BrowserOp): void {
-    void this.stream?.send(op, this.sessionLive).catch(() => undefined);
+    this.connection.send(op);
   }
 
   // MARK: - Stream events
@@ -272,7 +251,7 @@ export class BrowserSession {
         this.adopt(event.tab);
         return;
       case 'live':
-        this.sessionLive += 1;
+        this.connection.wentLive();
         this.store.setState({ phase: { kind: 'live' }, stream: this.state.stream + 1 });
         return;
       case 'frame':
@@ -318,12 +297,7 @@ export class BrowserSession {
 
   /** The backend session ended on its own: release it (the tab, if any, stays open). */
   private ended(): void {
-    // A stream still opening is closed when it arrives, like one superseded by `stop`.
-    this.generation += 1;
-    this.started = false;
-    const stream = this.stream;
-    this.stream = null;
-    void stream?.close().catch(() => undefined);
+    this.connection.stop();
   }
 
   private adopt(tab: BrowserTabInfo): void {
@@ -336,36 +310,6 @@ export class BrowserSession {
   }
 
   private showNotice(text: string): void {
-    this.clearNotice();
-    this.store.setState({ notice: text });
-    const setTimer = this.options.setTimer ?? ((run, ms) => setTimeout(run, ms));
-    this.noticeTimer = setTimer(() => {
-      this.noticeTimer = null;
-      this.store.setState({ notice: null });
-    }, BROWSER_NOTICE_MS);
+    this.notice.show(text);
   }
-
-  private clearNotice(): void {
-    if (this.noticeTimer === null) return;
-    const clearTimer =
-      this.options.clearTimer ??
-      ((handle) => {
-        clearTimeout(handle as ReturnType<typeof setTimeout>);
-      });
-    clearTimer(this.noticeTimer);
-    this.noticeTimer = null;
-  }
-}
-
-function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (
-    typeof error === 'object' &&
-    error !== null &&
-    'message' in error &&
-    typeof error.message === 'string'
-  ) {
-    return error.message;
-  }
-  return String(error);
 }

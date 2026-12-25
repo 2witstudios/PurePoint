@@ -274,7 +274,7 @@ pub struct Adb;
 impl Adb {
     fn command(&self) -> SimResult<Command> {
         let sdk = Sdk::find().ok_or_else(|| SimError::new("SIM_UNAVAILABLE", NO_SDK))?;
-        Ok(Command::new(sdk.adb()))
+        Ok(Command::from(pu_core::process::command(sdk.adb())))
     }
 
     async fn try_run(&self, args: &[&str], patience: Duration) -> SimResult<Output> {
@@ -348,8 +348,6 @@ impl Adb {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        #[cfg(windows)]
-        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         let mut child = command.spawn().map_err(failed)?;
         let lines = BufReader::new(child.stdout.take().expect("piped")).lines();
         Ok((child, lines))
@@ -471,7 +469,7 @@ impl Android {
         std::fs::create_dir_all(&self.logs).map_err(super::files::unwritable)?;
         let out = std::fs::File::create(log).map_err(super::files::unwritable)?;
         let err = out.try_clone().map_err(super::files::unwritable)?;
-        let mut command = Command::new(sdk.emulator());
+        let mut command = Command::from(pu_core::process::command(sdk.emulator()));
         command
             .args(["-avd", id])
             .args(["-no-window", "-no-audio", "-no-boot-anim", "-no-metrics"])
@@ -483,13 +481,6 @@ impl Android {
         // It stays on when the daemon stops, as iOS simulators do; the next one finds it.
         #[cfg(unix)]
         command.process_group(0);
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::System::Threading::{
-                CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
-            };
-            command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-        }
         command.spawn().map_err(failed)
     }
 
@@ -705,7 +696,7 @@ impl Host for Android {
             self.adb
                 .run(&["-s", &this.serial, "emu", "kill"], QUICK)
                 .await?;
-            // It saves its state first, for a quick start.
+            // It may save its state first, for a quick start.
             let deadline = tokio::time::Instant::now() + QUICK;
             while tokio::time::Instant::now() < deadline {
                 let listed = self.adb.run(&["devices"], QUICK).await?.text();

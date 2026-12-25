@@ -259,6 +259,10 @@ struct QueuedEntry {
     /// A live turn is eligible only in the process generation where it was observed.
     #[serde(skip)]
     follow_up_turn: Option<String>,
+    /// A plain send: it can join the turn an earlier plain send starts.
+    /// Everything else (`--queue`, a trigger, a command) has its own turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    joins: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_id: Option<String>,
 }
@@ -281,6 +285,7 @@ impl QueuedEntry {
             shown: false,
             prepared: None,
             follow_up_turn: None,
+            joins: false,
             request_id: None,
         }
     }
@@ -401,6 +406,9 @@ struct Inner {
     /// FIFO dispatch input. Only work waiting behind earlier work is mirrored
     /// in the snapshot's `queued` list.
     queue: VecDeque<QueuedEntry>,
+    /// The last turn a plain send started, until the agent refuses input to
+    /// it. While it runs, the plain sends held behind it can join it.
+    open_turn: Option<String>,
     dispatch_queue: bool,
     /// The newest messages sent, by turn ID, for retry.
     sent: VecDeque<(String, UserMessage)>,
@@ -1085,6 +1093,7 @@ impl ChatSession {
                 recent: VecDeque::new(),
                 changes: transfer::Changes::default(),
                 queue,
+                open_turn: None,
                 dispatch_queue: false,
                 sent: VecDeque::new(),
                 fingerprints,
@@ -1543,6 +1552,8 @@ impl ChatSession {
         // go straight to the driver while its handshake is still in flight.
         let backlogged = !inner.queue.is_empty() || Self::busy(&inner);
         entry.shown = backlogged;
+        entry.joins = matches!(mode, SubmitMode::FollowUp { .. })
+            && !entry.text().trim_start().starts_with(['/', '!']);
         let steer_outcome = match mode {
             SubmitMode::Fifo | SubmitMode::Trigger { .. } => None,
             SubmitMode::Steer { .. } => backlogged.then_some(SteerOutcome::Pending),
@@ -1557,7 +1568,7 @@ impl ChatSession {
                 if let Some(turn) = target.filter(|turn| {
                     snapshot.capabilities.native_follow_up
                         && Some(*turn) == active_turn
-                        && !entry.text().trim_start().starts_with(['/', '!'])
+                        && entry.joins
                         && inner
                             .queue
                             .iter()
@@ -2169,52 +2180,70 @@ impl ChatSession {
         self.run(inner, effects);
     }
 
-    /// Only advance past input already acknowledged by the native queue.
-    /// An outstanding human response holds every unsent follow-up.
+    /// Offer the running turn the next waiting input it can take. Only advance
+    /// past input already acknowledged by the native queue. An outstanding
+    /// human response holds every unsent follow-up.
     async fn hand_over_follow_up(self: &Arc<Self>, inner: &mut Inner) {
-        let Some(process) = inner
-            .process
-            .as_ref()
-            .filter(|p| !p.stopping && !p.driver.broken())
-        else {
-            return;
-        };
-        // A native queue receipt lets the next eligible input follow. An
-        // unresolved write or any held next-turn input blocks later entries.
-        let Some(entry) = inner
-            .queue
-            .iter()
-            .find(|entry| {
+        let entry = loop {
+            let Some(process) = inner
+                .process
+                .as_ref()
+                .filter(|p| !p.stopping && !p.driver.broken())
+            else {
+                return;
+            };
+            // A native queue receipt lets the next eligible input follow. An
+            // unresolved write or any held next-turn input blocks later entries.
+            let Some(entry) = inner.queue.iter().find(|entry| {
                 entry.follow_up_turn.is_none()
                     || !process.driver.follow_up_queued(&entry.ids.message_id)
-            })
-            .filter(|entry| entry.follow_up_turn.is_some())
-        else {
-            return;
+            }) else {
+                return;
+            };
+            if Self::handed_over(inner, &entry.ids.message_id) {
+                return;
+            }
+            // A held plain send joins the turn an earlier one started.
+            let turn = match &entry.follow_up_turn {
+                None if entry.joins => inner.open_turn.as_deref(),
+                turn => turn.as_deref(),
+            };
+            let Some(turn) = turn else {
+                return;
+            };
+            if !Self::matches_running_turn(inner, Some(turn)) {
+                if entry.follow_up_turn.is_none() {
+                    return;
+                }
+                // Offered to a turn that is over: held again, and then free
+                // to join the one running now.
+                let id = entry.ids.message_id.clone();
+                self.defer_follow_up(inner, &id);
+                if let Some(entry) = inner.queue.iter_mut().find(|q| q.ids.message_id == id) {
+                    entry.follow_up_turn = None;
+                }
+                continue;
+            }
+            let Work::Message(message) = &entry.work else {
+                return;
+            };
+            if inner
+                .conversation
+                .snapshot()
+                .requests
+                .iter()
+                .any(|request| request.status == RequestStatus::Pending)
+                || !process.driver.can_follow_up(message)
+            {
+                return;
+            }
+            let turn = turn.to_owned();
+            break QueuedEntry {
+                follow_up_turn: Some(turn),
+                ..entry.clone()
+            };
         };
-        let id = &entry.ids.message_id;
-        if Self::handed_over(inner, id) {
-            return;
-        }
-        if !Self::matches_running_turn(inner, entry.follow_up_turn.as_deref()) {
-            let id = id.clone();
-            self.defer_follow_up(inner, &id);
-            return;
-        }
-        let Work::Message(message) = &entry.work else {
-            return;
-        };
-        if inner
-            .conversation
-            .snapshot()
-            .requests
-            .iter()
-            .any(|request| request.status == RequestStatus::Pending)
-            || !process.driver.can_follow_up(message)
-        {
-            return;
-        }
-        let entry = entry.clone();
+        self.offer_held(inner, &entry);
         match self.dispatch_steer(inner, &entry, true).await {
             Ok(true) => {}
             Ok(false) => self.defer_follow_up(inner, &entry.ids.message_id),
@@ -2225,6 +2254,28 @@ impl ChatSession {
                     &error.to_string(),
                 );
             }
+        }
+    }
+
+    /// Record the turn a held send is offered to, and that its receipt is open
+    /// again. One admitted for that turn already says so.
+    fn offer_held(&self, inner: &mut Inner, offered: &QueuedEntry) {
+        if let Some(entry) = inner
+            .queue
+            .iter_mut()
+            .find(|entry| entry.ids.message_id == offered.ids.message_id)
+        {
+            entry.follow_up_turn.clone_from(&offered.follow_up_turn);
+        }
+        if let Some(mut delivery) = offered
+            .request_id
+            .as_ref()
+            .and_then(|id| inner.conversation.snapshot().deliveries.get(id))
+            .filter(|delivery| delivery.steer_outcome != Some(SteerOutcome::Pending))
+            .cloned()
+        {
+            delivery.steer_outcome = Some(SteerOutcome::Pending);
+            self.run(inner, vec![Self::delivery_event(delivery)]);
         }
     }
 
@@ -2341,7 +2392,12 @@ impl ChatSession {
                 .iter_mut()
                 .find(|entry| entry.ids.message_id == message_id)
             {
-                entry.follow_up_turn = None;
+                // Refused by the turn it was offered to: that turn takes no
+                // more, or it would be offered there again and again.
+                let refused = entry.follow_up_turn.take();
+                if refused.is_some() && refused == inner.open_turn {
+                    inner.open_turn = None;
+                }
                 effects.push(Effect::event(Event::Queued {
                     message: entry.shown_as(QueueState::Held),
                 }));
@@ -2357,6 +2413,9 @@ impl ChatSession {
                     .as_ref()
                     .and_then(|entry| entry.follow_up_turn.as_ref())
                 {
+                    if inner.open_turn.as_ref() == Some(turn) {
+                        inner.open_turn = None;
+                    }
                     for waiting in &mut inner.queue {
                         if waiting.follow_up_turn.as_ref() == Some(turn)
                             && !inner
@@ -2885,6 +2944,9 @@ impl ChatSession {
             }
             match sent {
                 Ok(more) => {
+                    if entry.joins {
+                        inner.open_turn = Some(entry.ids.turn_id.clone());
+                    }
                     effects.extend(more);
                     if let Work::Message(message) = entry.work {
                         Self::attach_message_parts(&mut effects, &entry.ids.message_id, &message);
@@ -4147,6 +4209,16 @@ impl ChatSession {
                     let mut event = inner.conversation.stamp(event, now_ms);
                     if let Event::Capabilities { capabilities } = &mut event {
                         *capabilities = capabilities.union(inner.extra_capabilities);
+                    }
+                    // The agent started a turn with a plain send it had
+                    // queued itself (its receipt settles after this event).
+                    if let Event::TurnStarted { turn_id, .. } = &event
+                        && inner
+                            .queue
+                            .iter()
+                            .any(|entry| entry.joins && entry.ids.turn_id == *turn_id)
+                    {
+                        inner.open_turn = Some(turn_id.clone());
                     }
                     if let Event::Unqueued { id } = &event
                         && Self::handed_over(inner, id)
@@ -8376,7 +8448,7 @@ while IFS= read -r frame; do
           printf '%s\n' "$result" ;;
       esac ;;
     *'"type":"user"'*)
-      printf '%s\n' '{"type":"system","subtype":"init","session_id":"claude-session","claude_code_version":"2.1.335","capabilities":["msg_lifecycle_v1","interrupt_send_now_v1","interrupt_cancel_queued_v1"]}'
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"claude-session","claude_code_version":"2.1.358","capabilities":["msg_lifecycle_v1","interrupt_send_now_v1","interrupt_cancel_queued_v1"]}'
       if [ -f text-only ]; then
         printf '%s\n' '{"type":"system","subtype":"status","status":"requesting"}'
       else
@@ -8453,6 +8525,476 @@ done
             assert_eq!(snapshot.deliveries["first"].state, DeliveryState::Completed);
             chat.stop().await;
         }
+    }
+
+    /// Claude whose turns end by what the messages say: "alone" ends its own
+    /// turn, "last" starts everything offered to the turn and ends it, and
+    /// the first turn ends when the test makes `go`.
+    const HELD_CLAUDE: &str = r#"
+caps='"msg_lifecycle_v1","interrupt_send_now_v1","interrupt_cancel_queued_v1"'
+version=2.1.358
+[ ! -f old-version ] || version=2.1.331
+result='{"type":"result","subtype":"success","stop_reason":"end_turn"}'
+working='{"type":"system","subtype":"status","status":"requesting"}'
+offered=
+start_offered() {
+  for id in $offered; do
+    printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$id"
+  done
+  offered=
+}
+while IFS= read -r frame; do
+  uuid=${frame#*\"uuid\":\"}; uuid=${uuid%%\"*}
+  id=${frame#*\"request_id\":\"}; id=${id%%\"*}
+  case "$frame" in
+    *'"initialize"'*)
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{}}}\n' "$id" ;;
+    *'"subtype":"interrupt"'*)
+      if [ ! -f ignore-interrupt ]; then
+        printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true}'
+        start_offered
+        printf '%s\n' "$working" "$result"
+      fi ;;
+    *'"priority":"next"'*)
+      offered="$offered $uuid"
+      printf '{"type":"command_lifecycle","command_uuid":"%s","state":"queued"}\n' "$uuid"
+      case "$frame" in
+        *last*) start_offered; printf '%s\n' "$result" ;;
+      esac ;;
+    *'"priority":"now"'*)
+      printf '%s\n' "$result"
+      printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$uuid"
+      printf '%s\n' "$working"; sleep 0.2; printf '%s\n' "$working" "$result" ;;
+    *'"type":"user"'*)
+      printf '{"type":"system","subtype":"init","session_id":"claude-session","claude_code_version":"%s","capabilities":[%s]}\n' "$version" "$caps"
+      case "$frame" in *asks*) ;; *) printf '%s\n' "$working" ;; esac
+      case "$frame" in
+        *asks*) printf '%s\n' '{"type":"control_request","request_id":"ask","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tool","input":{"command":"echo fixture"}}}' ;;
+        *first*) while [ ! -f go ]; do sleep 0.02; done; printf '%s\n' "$result" ;;
+        *alone*|*/compact*) sleep 0.2; printf '%s\n' "$working" "$result" ;;
+      esac ;;
+  esac
+done
+"#;
+
+    fn held_claude(dir: &Path) -> Arc<ChatSession> {
+        let mut launch = fake_launch(dir, HELD_CLAUDE);
+        launch.kind = DriverKind::Claude;
+        ChatSession::new(
+            "ag-test",
+            &dir.display().to_string(),
+            launch,
+            None,
+            Some(dir.join("conversation.json")),
+            Arc::new(|| {}),
+        )
+    }
+
+    /// A plain send the running turn did not take: it names an older one.
+    /// Its request ID is its first word.
+    async fn submit_held(chat: &Arc<ChatSession>, text: &str) -> Delivery {
+        let held = submit_follow_up(
+            chat,
+            text.trim_start_matches('/').split(' ').next().unwrap(),
+            text,
+            "an-older-turn",
+        )
+        .await;
+        assert_eq!(held.state, DeliveryState::Queued, "{text}");
+        held
+    }
+
+    async fn acknowledged(updates: &mut broadcast::Receiver<Update>) {
+        until(updates, |event| {
+            matches!(event, Event::TurnAcknowledged { .. })
+        })
+        .await;
+    }
+
+    async fn completed(updates: &mut broadcast::Receiver<Update>, id: &str) {
+        until(updates, |event| {
+            matches!(event, Event::Delivery { delivery }
+            if delivery.request_id == id && delivery.state == DeliveryState::Completed)
+        })
+        .await;
+    }
+
+    /// Every message written to the agent, with "+" on one offered to a
+    /// running turn and "!" on one that interrupts it.
+    fn written(dir: &Path) -> Vec<String> {
+        outgoing_frames(dir)
+            .iter()
+            .filter(|frame| frame["type"] == "user")
+            .map(|frame| {
+                let text = frame["message"]["content"][0]["text"].as_str().unwrap();
+                match frame["priority"].as_str() {
+                    Some("next") => format!("+{text}"),
+                    Some("now") => format!("!{text}"),
+                    _ => text.to_owned(),
+                }
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn given_held_plain_sends_should_go_in_together_and_everything_else_alone_in_order() {
+        // given: a trigger's turn, with work of every kind held behind it
+        let dir = tempfile::tempdir().unwrap();
+        let chat = held_claude(dir.path());
+        let (_, mut updates) = chat.subscribe().await;
+        let idle = TriggerView::of(&*chat.inner.lock().await);
+        let first = UserMessage {
+            text: "first".into(),
+            ..Default::default()
+        };
+        chat.submit_tracked(
+            "first",
+            "first".into(),
+            first,
+            SubmitMode::Trigger { idle: &idle },
+        )
+        .await
+        .unwrap();
+        acknowledged(&mut updates).await;
+        let p1 = submit_held(&chat, "p1").await;
+        let p2 = submit_held(&chat, "p2 last").await;
+        submit(&chat, "q", "q alone").await.unwrap();
+        submit_held(&chat, "p3").await;
+        submit_held(&chat, "p4").await;
+        submit_held(&chat, "p5 last").await;
+        submit_held(&chat, "/slash alone").await;
+        submit_held(&chat, "p6 alone").await;
+
+        // when
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        completed(&mut updates, "p6").await;
+
+        // then
+        assert_eq!(
+            written(dir.path()),
+            [
+                "first",
+                "p1",
+                "+p2 last",
+                "q alone",
+                "p3",
+                "+p4",
+                "+p5 last",
+                "/slash alone",
+                "p6 alone"
+            ]
+        );
+        let snapshot = chat.snapshot().await;
+        assert!(snapshot.queued.is_empty());
+        let receipt = &snapshot.deliveries["p2"];
+        assert_eq!(receipt.message_id, p2.message_id);
+        assert_eq!(receipt.effective_turn_id(), p1.turn_id);
+        assert_eq!(receipt.steer_outcome, Some(SteerOutcome::JoinedRunningTurn));
+        assert!(
+            snapshot
+                .deliveries
+                .values()
+                .all(|delivery| delivery.state == DeliveryState::Completed)
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_compaction_or_a_steered_turn_should_not_offer_held_sends_to_it() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = held_claude(dir.path());
+        let (_, mut updates) = chat.subscribe().await;
+        submit(&chat, "first", "first").await.unwrap();
+        acknowledged(&mut updates).await;
+        submit_held(&chat, "p1").await;
+        submit_held(&chat, "p2 last").await;
+
+        // when: a steer takes the running turn's place
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        submit_steer(&chat, "steer", "steered").await;
+        completed(&mut updates, "p2").await;
+
+        // then
+        let order = written(dir.path());
+        let at = |text: &str| order.iter().position(|sent| sent == text).unwrap();
+        assert_eq!(order.len(), 4, "{order:?}");
+        assert_eq!(at("+p2 last"), at("p1") + 1, "{order:?}");
+
+        // when: a plain send is held behind a compaction
+        chat.compact().await.unwrap();
+        submit_held(&chat, "p3 alone").await;
+        completed(&mut updates, "p3").await;
+
+        // then
+        assert_eq!(written(dir.path())[4..], ["/compact", "p3 alone"]);
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_permission_request_should_hold_the_rest_until_it_is_answered() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = held_claude(dir.path());
+        let (_, mut updates) = chat.subscribe().await;
+        submit(&chat, "first", "first").await.unwrap();
+        acknowledged(&mut updates).await;
+        submit_held(&chat, "p1 asks").await;
+        let removed = submit_held(&chat, "p2").await;
+        submit_held(&chat, "p3 last").await;
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        until(&mut updates, |event| {
+            matches!(event, Event::Request { request } if request.status == RequestStatus::Pending)
+        })
+        .await;
+        assert_eq!(written(dir.path()), ["first", "p1 asks"]);
+
+        // when: one is cancelled while it waits, then the request is answered
+        chat.unqueue(&removed.message_id).await.unwrap();
+        let request = chat.snapshot().await.requests[0].id.clone();
+        let allow = Decision {
+            option_id: Some("allow".into()),
+            ..Default::default()
+        };
+        chat.respond(&request, &allow).await.unwrap();
+        completed(&mut updates, "p3").await;
+
+        // then
+        assert_eq!(written(dir.path()), ["first", "p1 asks", "+p3 last"]);
+        assert_eq!(
+            chat.snapshot().await.deliveries["p2"].state,
+            DeliveryState::Withdrawn
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_claude_without_follow_up_should_give_each_held_send_its_own_turn() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("old-version"), "").unwrap();
+        let chat = held_claude(dir.path());
+        let (_, mut updates) = chat.subscribe().await;
+        submit(&chat, "first", "first").await.unwrap();
+        acknowledged(&mut updates).await;
+        for text in ["p1 alone", "p2 alone", "p3 alone"] {
+            submit_held(&chat, text).await;
+        }
+
+        // when
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        completed(&mut updates, "p3").await;
+
+        // then
+        assert_eq!(
+            written(dir.path()),
+            ["first", "p1 alone", "p2 alone", "p3 alone"]
+        );
+        chat.stop().await;
+    }
+
+    /// Two plain sends offered to the turn an earlier one started, with a
+    /// `--queue` message behind them.
+    async fn offered_to_a_turn(dir: &Path) -> (Arc<ChatSession>, broadcast::Receiver<Update>) {
+        let chat = held_claude(dir);
+        let (_, mut updates) = chat.subscribe().await;
+        submit(&chat, "first", "first").await.unwrap();
+        acknowledged(&mut updates).await;
+        for text in ["p1", "p2", "p3"] {
+            submit_held(&chat, text).await;
+        }
+        submit(&chat, "q", "q alone").await.unwrap();
+        std::fs::write(dir.join("go"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let inner = chat.inner.lock().await;
+                if inner.process.as_ref().is_some_and(|process| {
+                    ["p2", "p3"].iter().all(|id| {
+                        let delivery = &inner.conversation.snapshot().deliveries[*id];
+                        process.driver.follow_up_queued(&delivery.message_id)
+                    })
+                }) {
+                    return;
+                }
+                drop(inner);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        (chat, updates)
+    }
+
+    #[tokio::test]
+    async fn given_a_stop_while_held_sends_were_offered_should_run_each_once_in_the_next_turn() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, mut updates) = offered_to_a_turn(dir.path()).await;
+
+        // when: Claude ends the turn and starts what it had queued
+        chat.interrupt().await.unwrap();
+        completed(&mut updates, "q").await;
+
+        // then
+        assert_eq!(
+            written(dir.path()),
+            ["first", "p1", "+p2", "+p3", "q alone"]
+        );
+        let snapshot = chat.snapshot().await;
+        assert_eq!(
+            user_texts(&snapshot),
+            ["first", "p1", "p2", "p3", "q alone"]
+        );
+        for id in ["p2", "p3"] {
+            let receipt = &snapshot.deliveries[id];
+            assert_eq!(receipt.state, DeliveryState::Completed, "{id}");
+            assert_eq!(
+                receipt.effective_turn_id(),
+                snapshot.deliveries["p2"].turn_id
+            );
+        }
+        assert!(snapshot.queued.is_empty());
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_forced_stop_should_report_offered_sends_and_send_only_what_was_still_held() {
+        // given: a Claude that does not answer a stop, so its process is ended
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ignore-interrupt"), "").unwrap();
+        let (chat, mut updates) = offered_to_a_turn(dir.path()).await;
+
+        // when
+        chat.interrupt().await.unwrap();
+        completed(&mut updates, "q").await;
+
+        // then: the agent may have taken them, so they are never sent again,
+        // and the chat says so
+        assert_eq!(
+            written(dir.path()),
+            ["first", "p1", "+p2", "+p3", "q alone"]
+        );
+        let snapshot = chat.snapshot().await;
+        for id in ["p2", "p3"] {
+            let receipt = &snapshot.deliveries[id];
+            assert_eq!(receipt.state, DeliveryState::Uncertain, "{id}");
+            let notice = format!("steer-uncertain:{}", receipt.message_id);
+            assert!(snapshot.items.iter().any(|item| item.id == notice), "{id}");
+        }
+        assert!(snapshot.queued.is_empty());
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_restart_with_held_plain_sends_should_still_send_them_together() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = held_claude(dir.path());
+        let (_, mut updates) = chat.subscribe().await;
+        submit(&chat, "first", "first").await.unwrap();
+        acknowledged(&mut updates).await;
+        submit_held(&chat, "p1").await;
+        submit_held(&chat, "p2 last").await;
+        chat.stop().await;
+        let saved = std::fs::read(dir.path().join("conversation.json")).unwrap();
+        let next = tempfile::tempdir().unwrap();
+
+        // when
+        let restored = ChatSession::from_store(
+            "ag-test",
+            &dir.path().display().to_string(),
+            chat.launch.clone(),
+            Some(serde_json::from_slice(&saved).unwrap()),
+            Some(next.path().join("conversation.json")),
+            Arc::new(|| {}),
+            None,
+        );
+        let (_, mut updates) = restored.subscribe().await;
+        restored.resume_queue().await;
+        completed(&mut updates, "p2").await;
+
+        // then
+        assert_eq!(written(next.path()), ["p1", "+p2 last"]);
+        restored.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_turn_that_refuses_a_held_send_should_not_be_offered_another() {
+        // given: a Codex that refuses all input to a running turn, and says
+        // more before it ends the turn
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -En 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+  case "$frame" in
+    *'"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"thread"},"model":"test"}}\n' "$id" ;;
+    *'"turn/start"'*)
+      turn=$id
+      printf '{"id":%s,"result":{"turn":{"id":"native-%s"}}}\n' "$id" "$turn"
+      printf '{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"native-%s"}}}\n' "$turn"
+      case "$frame" in
+        *first*) while [ ! -f go ]; do sleep 0.02; done ;;
+        *last*) ;;
+        *) continue ;;
+      esac
+      printf '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"native-%s","status":"completed"}}}\n' "$turn" ;;
+    *'"turn/steer"'*)
+      printf '{"id":%s,"error":{"message":"this turn takes no input"}}\n' "$id"
+      printf '{"method":"item/completed","params":{"threadId":"thread","turnId":"native-%s","item":{"type":"commandExecution","id":"tool-%s","command":"echo fixture","status":"completed"}}}\n' "$turn" "$turn"
+      sleep 0.2
+      printf '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"native-%s","status":"completed"}}}\n' "$turn" ;;
+    *) [ -z "$id" ] || printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#;
+        let mut launch = fake_launch(dir.path(), script);
+        launch.kind = DriverKind::Codex;
+        let chat = ChatSession::new(
+            "ag-test",
+            &dir.path().display().to_string(),
+            launch,
+            None,
+            Some(dir.path().join("conversation.json")),
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        submit(&chat, "first", "first").await.unwrap();
+        acknowledged(&mut updates).await;
+        for text in ["p1", "p2", "p3 last"] {
+            submit_held(&chat, text).await;
+        }
+
+        // when
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        completed(&mut updates, "p3").await;
+
+        // then: each turn was offered the next one once
+        let methods: Vec<_> = outgoing_frames(dir.path())
+            .iter()
+            .filter_map(|frame| frame["method"].as_str().map(str::to_owned))
+            .filter(|method| method.starts_with("turn/"))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "turn/start",
+                "turn/start",
+                "turn/steer",
+                "turn/start",
+                "turn/steer",
+                "turn/start"
+            ]
+        );
+        let snapshot = chat.snapshot().await;
+        assert_eq!(user_texts(&snapshot), ["first", "p1", "p2", "p3 last"]);
+        assert!(
+            snapshot
+                .deliveries
+                .values()
+                .all(|delivery| delivery.state == DeliveryState::Completed)
+        );
+        chat.stop().await;
     }
 
     #[tokio::test]

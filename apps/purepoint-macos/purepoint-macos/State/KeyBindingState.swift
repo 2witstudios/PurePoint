@@ -6,6 +6,8 @@ import SwiftUI
 @MainActor
 final class KeyBindingState {
     private static let userDefaultsKey = "PP_customKeyBindings"
+    /// Set once the saved shortcuts name keys as they are without Shift.
+    private static let unshiftedKey = "PP_customKeyBindingsUnshifted"
 
     /// Current bindings (defaults merged with user overrides)
     private(set) var bindings: [HotkeyAction: KeyBinding]
@@ -16,10 +18,16 @@ final class KeyBindingState {
     /// User overrides only (persisted)
     private var overrides: [HotkeyAction: KeyBinding] = [:]
 
-    init() {
+    private let defaults: UserDefaults
+
+    init(
+        defaults: UserDefaults = .standard,
+        unshifted: @MainActor (Character) -> Character? = KeyBinding.unshifted
+    ) {
+        self.defaults = defaults
         // Load overrides from UserDefaults
         var loadedOverrides: [HotkeyAction: KeyBinding] = [:]
-        if let data = UserDefaults.standard.data(forKey: Self.userDefaultsKey),
+        if let data = defaults.data(forKey: Self.userDefaultsKey),
             let saved = try? JSONDecoder().decode([String: KeyBinding].self, from: data)
         {
             for (rawAction, binding) in saved {
@@ -29,8 +37,37 @@ final class KeyBindingState {
             }
         }
 
+        // Once only: from here on a saved "{" is a key that types it without Shift.
+        let converts = !defaults.bool(forKey: Self.unshiftedKey)
+        let saved = loadedOverrides
+        if converts { loadedOverrides = Self.unshift(saved, unshifted: unshifted) }
+
         bindings = Self.resolve(defaults: Self.defaultBindings, overrides: loadedOverrides)
         overrides = loadedOverrides
+        if loadedOverrides != saved { persist() }
+        if converts { defaults.set(true, forKey: Self.unshiftedKey) }
+    }
+
+    /// The recorder used to save a key pressed with Shift as the character that gives: ⇧⌘[ as ⇧⌘{.
+    /// Names those keys as the default bindings do, and leaves one whose key isn't certain. If
+    /// another action already has the shortcut under its right name, that one keeps it and this one
+    /// returns to its default: two saved shortcuts can't be the same.
+    static func unshift(
+        _ saved: [HotkeyAction: KeyBinding], unshifted: @MainActor (Character) -> Character?
+    ) -> [HotkeyAction: KeyBinding] {
+        var converted: [(action: HotkeyAction, binding: KeyBinding)] = []
+        var result = saved
+        for action in HotkeyAction.allCases {
+            guard let binding = saved[action], binding.modifiers.contains(.shift),
+                case .character(let c) = binding.key, let plain = unshifted(c), plain != c
+            else { continue }
+            converted.append((action, KeyBinding(key: .character(plain), modifiers: binding.modifiers)))
+            result[action] = nil
+        }
+        for (action, binding) in converted where !result.values.contains(binding) {
+            result[action] = binding
+        }
+        return result
     }
 
     // MARK: - Resolution
@@ -132,7 +169,7 @@ final class KeyBindingState {
             dict[action.rawValue] = binding
         }
         if let data = try? JSONEncoder().encode(dict) {
-            UserDefaults.standard.set(data, forKey: Self.userDefaultsKey)
+            defaults.set(data, forKey: Self.userDefaultsKey)
         }
     }
 }

@@ -706,6 +706,58 @@ describe('ProjectState', () => {
     expect(requests.map((request) => request.type)).toEqual(['delete_worktree_local']);
   });
 
+  it('drops a worktree the daemon no longer has, with no error, and reloads', async () => {
+    let gone = false;
+    const { project, owner: o } = setup((request) => {
+      if (request.type === 'status') {
+        return status(
+          [],
+          (gone ? ['wt-2'] : ['wt-1', 'wt-2']).map((id) => worktreeEntry(id, [])),
+        );
+      }
+      gone = true;
+      return { type: 'error', code: 'WORKTREE_NOT_FOUND', message: 'worktree wt-1 not found' };
+    });
+    project.startWatching();
+    await until(() => project.worktrees.length === 2);
+
+    project.deleteWorktree('wt-1', true);
+    await until(() => project.worktrees.length === 1);
+
+    expect(project.worktrees.map(({ id }) => id)).toEqual(['wt-2']);
+    expect(o.toasts).toEqual([]);
+  });
+
+  it('shows any other refused removal and keeps the row', async () => {
+    const { project, owner: o } = setup((request) =>
+      request.type === 'status'
+        ? status([], [worktreeEntry('wt-1', [])])
+        : { type: 'error', code: 'WORKTREE_BUSY', message: 'busy' },
+    );
+    project.startWatching();
+    await until(() => project.worktrees.length === 1);
+
+    project.deleteWorktree('wt-1', true);
+    await until(() => o.toasts.length === 1);
+
+    expect(o.toasts).toEqual(['busy']);
+    expect(project.worktrees).toHaveLength(1);
+  });
+
+  it('stays stopped when its stream is reported lost after it stopped', async () => {
+    const { project, calls } = setup(() => status());
+    project.startWatching();
+    await until(() => project.hasLoadedWorktrees);
+    project.stopWatching();
+    await tick();
+    calls.length = 0;
+
+    project.handleSubscriptionState({ kind: 'status', projectRoot: root, state: 'daemon_lost' });
+    await tick();
+
+    expect(calls).toEqual([]);
+  });
+
   it('reserves a tab, writes the layout, and binds the spawned agent to it', async () => {
     const { project, registry, layout, requests } = setup((request) => {
       if (request.type === 'spawn') {
@@ -950,6 +1002,45 @@ describe('ProjectState remote projects', () => {
     registry.saveAll();
     expect(shown()).toEqual(['ws-ag-new']);
     expect(saves).toEqual([['ws-ag-new']]);
+  });
+
+  it('polls its status one load at a time, publishing only a change', async () => {
+    const entry = worktreeEntry('wt-1', ['ag-1']);
+    // A status report carries each agent's prompt; the stream leaves it out.
+    const reported = worktreeEntry('wt-1', ['ag-1']);
+    const agent = reported.agents['ag-1'];
+    if (agent !== undefined) agent.prompt = 'do it';
+    let worktrees = [reported];
+    const { client, requests } = daemon(() => status([], worktrees));
+    const project = new ProjectState({
+      projectRoot: '/srv/app',
+      machineId,
+      client,
+      registry: null,
+      environment: environment().env,
+    });
+    await project.pollStatus();
+    expect(requests).toHaveLength(0);
+
+    project.startWatching();
+    await until(() => project.hasLoadedWorktrees);
+    project.applyStatusEvent([entry], []);
+    await tick();
+    let published = 0;
+    project.store.subscribe(() => (published += 1));
+    await Promise.all([project.pollStatus(), project.pollStatus()]);
+    expect(requests).toHaveLength(2);
+    expect(published).toBe(0);
+
+    worktrees = [];
+    await project.pollStatus();
+    expect(project.worktrees).toEqual([]);
+
+    // An event that comes while a poll is out is newer than its answer.
+    const poll = project.pollStatus();
+    project.applyStatusEvent([entry], []);
+    await poll;
+    expect(project.worktrees).toHaveLength(1);
   });
 
   it('follows a remote project through its own client and never inits it', async () => {

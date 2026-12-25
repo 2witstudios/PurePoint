@@ -12,7 +12,7 @@ import type {
 } from '../model/workspacePersistenceTypes';
 import type { SaveScheduler } from './workspaceRegistry';
 
-export const CURRENT_DOCUMENT_VERSION = 4;
+export const CURRENT_DOCUMENT_VERSION = 5;
 
 export interface MemoryDocument {
   readonly version: number;

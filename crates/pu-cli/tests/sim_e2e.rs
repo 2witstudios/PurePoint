@@ -297,11 +297,27 @@ impl Pane {
     }
 }
 
+/// Its reader has a copy of the connection, which this ends too.
+impl Drop for Pane {
+    fn drop(&mut self) {
+        let _ = self.to.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 fn png_size(path: &Path) -> (u32, u32) {
     let png = std::fs::read(path).unwrap();
     assert!(png.starts_with(b"\x89PNG"));
     let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
     (side(16), side(20))
+}
+
+/// The ref on the first line of `outline` with `text`.
+#[track_caller]
+fn element(outline: &str, text: &str) -> String {
+    let line = outline.lines().find(|line| line.contains(text));
+    let line = line.unwrap_or_else(|| panic!("no {text} in {outline}"));
+    let element = line.split("ref=").nth(1).unwrap();
+    element.trim_end_matches(']').to_string()
 }
 
 fn sim(world: &World) -> Value {
@@ -336,12 +352,14 @@ fn android_simulator_through_pu_sim() {
     world.pu(&["launch", APP]);
     let outline = world.see("Ready");
     assert!(outline.contains("button \"Greet\""), "{outline}");
-    assert!(outline.contains("text-field \"Name\""), "{outline}");
+    // An empty field shows its hint, on this Android as its text.
+    assert!(outline.contains("text-field value=\"Name\""), "{outline}");
 
     // Text arrives as it was written, whether keys can type it or not; a second one
     // replaces the first.
     for name in ["it's -- \"Ok\" #1!", "Zoë 😀"] {
-        world.pu(&["type", "Name", name]);
+        let field = element(&world.pu(&["snapshot"]), "text-field");
+        world.pu(&["type", &field, name]);
         world.pu(&["tap", "Greet"]);
         let greeting = format!("Hello, {name}");
         let outline = world.see(&greeting);
@@ -351,13 +369,7 @@ fn android_simulator_through_pu_sim() {
     assert!(world.pu(&["logs", APP]).contains("Hello, Zoë"));
 
     // A ref, a point, and lists that move.
-    let outline = world.pu(&["snapshot"]);
-    let row = outline
-        .lines()
-        .find(|line| line.contains("\"Row 2\""))
-        .unwrap();
-    let element = row.split("ref=").nth(1).unwrap().trim_end_matches(']');
-    world.pu(&["tap", element]);
+    world.pu(&["tap", &element(&world.pu(&["snapshot"]), "\"Row 2\"")]);
     world.see("Tapped Row 2");
     let size = &info["screen"];
     let (width, height) = (
@@ -501,9 +513,7 @@ fn ios_simulator_through_pu_sim() {
     world.pu(&["launch", SETTINGS, "--relaunch"]);
     for text in ["teh -- 'a' \"B\"", "Zoë 😀"] {
         let outline = world.see("General");
-        let field = outline.lines().find(|line| line.contains("text-field"));
-        let element = field.unwrap().split("ref=").nth(1).unwrap();
-        world.pu(&["type", element.trim_end_matches(']'), text]);
+        world.pu(&["type", &element(&outline, "text-field"), text]);
         let value = format!("value={}", serde_json::to_string(text).unwrap());
         eventually(text, Duration::from_secs(10), || {
             world.pu(&["snapshot"]).contains(&value)

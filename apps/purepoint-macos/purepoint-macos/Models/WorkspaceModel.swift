@@ -68,13 +68,15 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
         self.placement = placement
     }
 
+    /// Without its prompt, which nothing shows: the status stream leaves it out and a status report
+    /// doesn't, and the two must read as the same agent.
     init(from entry: AgentEntry) {
         self.init(
             id: entry.id,
             name: entry.name,
             agentType: entry.agentType,
             status: entry.status,
-            prompt: entry.prompt ?? "",
+            prompt: "",
             startedAt: entry.startedAt,
             sessionId: entry.sessionId,
             suspended: entry.suspended ?? false,
@@ -87,14 +89,14 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
         triggers = entry.triggerSummary
     }
 
-    /// An agent in the project's own folder.
+    /// An agent in the project's own folder; without its prompt too.
     init(from report: AgentStatusReport) {
         self.init(
             id: report.id,
             name: report.name,
             agentType: report.agentType,
             status: AgentStatus(rawValue: report.status) ?? .lost,
-            prompt: report.prompt ?? "",
+            prompt: "",
             startedAt: report.startedAt ?? "",
             sessionId: report.sessionId,
             suspended: report.suspended,

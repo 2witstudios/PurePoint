@@ -55,6 +55,8 @@ function labels(workspace: Workspace, leafId: number): string[] {
         return '+';
       case 'browser':
         return surface.content.url ?? 'browser';
+      case 'simulator':
+        return surface.content.simId ?? 'simulator';
     }
   });
 }

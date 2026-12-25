@@ -62,6 +62,9 @@ The full CLI reference is in [reference.md](reference.md), beside this skill. Ru
 - `pu browser wait --text "…"`, `pu browser screenshot`, `pu browser console`, `pu browser eval "<js>"` — check results; `BROWSER_HUMAN_DRIVING` means the person took control: wait and retry, don't fight it
 - A login page is the person's to complete. Show it to them with `pu browser show` and ask them to click **Sign In…** in the pane (or the key button in its toolbar), which opens a browser window. If they view the project from another machine, an iPhone or an iPad, they sign in on the machine that runs it. They do this once per machine: every project's tabs, yours included, are then signed in. Never ask for a password or a code, and don't type one. `pu browser` tells you when a page needs the window (passkeys, Google)
 - `BROWSER_SIGNING_IN` means a person is signing in on this machine: every project's browser waits. Retry when they finish; your tabs come back with the same ids and new refs, so take a new snapshot
+- `pu sim open` — start a phone simulator (iOS on a Mac with Xcode, else Android), take it and show it to the person. `pu sim list` says what this machine can run
+- `pu sim snapshot` → `pu sim tap e3` / `pu sim type e5 "text"` / `pu sim scroll down` — read the screen as an outline and act on its refs; take a new snapshot after the screen changes
+- `pu sim install <app>`, `launch <id>`, `wait "…"`, `screenshot`, `logs` — run and check what you built. `SIM_HUMAN_DRIVING` means the person took over: wait, don't fight it. `pu sim close` when done
 
 ## Choosing a machine for heavy work
 

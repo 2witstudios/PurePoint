@@ -531,6 +531,86 @@ async fn given_delegated_cgroup_and_daemon_killed_should_kill_the_whole_run_leaf
     assert_eq!(mechanism.as_deref(), Some("cgroup"));
 }
 
+/// The daemon's cgroup base lasts as long as the daemon: with its last run
+/// ended, another still starts. Once the daemon is killed, the guardian
+/// removes the base. Skipped, by name, where no cgroup is delegated.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_the_last_run_ended_in_a_delegated_cgroup_should_start_another() {
+    use pu_engine::guardian::cgroup;
+    if cgroup::delegated().is_none() {
+        eprintln!(
+            "skipped given_the_last_run_ended_in_a_delegated_cgroup_should_start_another: \
+             this process's cgroup is not delegated"
+        );
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let socket = home.path().join(".pu").join("daemon.sock");
+    let project = home.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let root = project.display().to_string();
+    let mut daemon = engine(home.path(), &socket).spawn().unwrap();
+    wait_healthy(&socket, &mut daemon).await;
+    let init = Request::Init {
+        project_root: root.clone(),
+    };
+    assert!(matches!(
+        send(&socket, &init).await.unwrap(),
+        Response::InitResult { .. }
+    ));
+    let spawn: Request = serde_json::from_value(serde_json::json!({
+        "type": "spawn", "project_root": root, "agent": "terminal",
+        "prompt": "", "root": true, "command": long_command(),
+    }))
+    .unwrap();
+    let start = async || match send(&socket, &spawn).await.unwrap() {
+        Response::SpawnResult { agent_id, .. } => status(&socket, &root, &agent_id).await,
+        other => panic!("the run did not start: {other:?}"),
+    };
+
+    let first = start().await;
+    assert_eq!(first.run.lifetime_mechanism.as_deref(), Some("cgroup"));
+    let pid = first.pid.expect("the agent has a process");
+    let Some(ProcessIdentity::Unix { cgroup: path, .. }) = ProcessIdentity::capture(pid) else {
+        panic!("the agent is not running");
+    };
+    let leaf = cgroup::leaf_of(path.as_deref(), first.run.run_id.as_deref().unwrap())
+        .expect("the run is in its leaf");
+    let base = leaf.parent().unwrap().to_path_buf();
+
+    // Its process is killed, not the agent, so that its status says when the
+    // daemon has finished cleaning up after the run.
+    // SAFETY: a signal to the agent this test started.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while status(&socket, &root, &first.id)
+            .await
+            .run
+            .lifecycle
+            .as_deref()
+            == Some("running")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the run never settled");
+    assert!(!leaf.exists(), "the ended run's leaf is removed");
+    assert!(base.is_dir(), "the live daemon's base stays");
+    start().await;
+
+    daemon.start_kill().unwrap();
+    daemon.wait().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while base.exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the guardian left its dead daemon's base behind");
+}
+
 /// The macOS gap (C14, Rev 2.2.4), measured, not gated: a descendant that
 /// double-forks, calls `setsid` and whose parent exits at once. With
 /// `macos_responsibility` off it can escape before the guardian's

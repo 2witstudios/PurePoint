@@ -91,6 +91,23 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Changed
+
+- **Messages that had to wait reach a chat together.** When a chat becomes free, the first plain message starts a turn and the ones right behind it join it, instead of each taking a turn. An agent that takes no input while it works still gets them one turn at a time. Messages sent with **Queue for next turn** or `--queue`, commands and triggers keep a turn of their own, and the order never changes.
+
+## [0.19.1] — 2026-12-24
+
+### Fixed
+
+- **A message to a working Claude chat reaches it at its next step again**, whether you or another agent sent it. With Claude Code 2.1.336 or later, each one waited for the turn to end and then took a turn of its own, so messages piled up.
+- **A worktree removed on another machine no longer stays in the sidebar.** The Mac, iPad and Windows apps stopped following a project for good if a machine was out of reach at the wrong moment, or answered with an error. They now keep trying, less often while it keeps failing, and also check each project on your other machines every 30 seconds.
+- **Removing a worktree that is already gone takes its row away**, on every app, instead of saying it wasn't found and leaving the row there.
+- **On Linux, terminals and agents start again after the last one ends.** Where PurePoint keeps each agent in a cgroup of its own, ending the only one running made every later start fail with `SPAWN_FAILED: could not create the run's cgroup`, until the daemon restarted.
+- **Cleaning up leftover worktrees keeps files Git doesn't track** when `status.showUntrackedFiles=no` is set. They were missed, and deleted with the worktree. Thanks to [sorcerai](https://github.com/sorcerai).
+- **Stopping an agent also ends processes that ignore the request and outlive it**, such as a dev server. They kept running once the agent itself had exited; now they get the rest of the 5 seconds, then are ended. Thanks to [sorcerai](https://github.com/sorcerai).
+- **On the Mac and iPad, recording ⇧⌘[ or ⇧⌘] as a shortcut says that the tab shortcuts already use it.** It was saved as ⇧⌘{ or ⇧⌘}, beside the one it clashed with. Shortcuts you saved that way are corrected once, when the app next starts, wherever the key is certain. If one with Shift and a symbol or number stops working, record it again. Thanks to [sorcerai](https://github.com/sorcerai).
+- **Debug builds of the iPhone and iPad apps can register for notifications.** They called Apple's test environment `sandbox`, a name the push relay refuses; they now say `development`. If you set `PPPushEnvironment` to `sandbox` in your own build, change it to `development`. Thanks to [sorcerai](https://github.com/sorcerai).
+
 ## [0.19.0] — 2026-12-24
 
 This release lets a chat carry on by itself: until its tests pass, until it says it is done, or while its pull request needs work.

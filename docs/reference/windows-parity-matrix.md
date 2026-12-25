@@ -20,6 +20,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 |---|---|---|---|---|---|
 | `AppCommands.swift` | 421 | `ui/src/views/shell/appCommands.ts`, `ui/src/views/shell/MenuBar.tsx` (in-app menu bar in the title bar) | WIN-7.1 | ported | — |
 | `Services/ConversationEventCoalescer.swift` | 83 | — | — | excluded | macOS main-actor throttle for the conversation subscription stream (chat-lag Fix 1). Windows has no subscription transport: it polls `conversation_poll`, whose replies are already batches. |
+| `Views/Simulator/SimPaneView.swift` | 51 | `ui/src/views/panegrid/PaneCellView.tsx` | WIN-7.4 | ported | — |
 | `apps/shared/AgentChat/AgentChatApprovalCards.swift` | 750 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatApprovalModel.swift` | 492 | `ui/src/views/chat/AgentChatApprovals.tsx`, `ui/src/model/conversation.ts` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatComposerBox.swift` | 426 | `ui/src/views/chat/AgentChatComposer.tsx` | WIN-8.16 | ported | — |
@@ -84,6 +85,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/EditorTab.swift` | 142 | `ui/src/model/editorTab.ts` (`EditorTab`, `editorLanguageIcon`), `ui/src/model/editorLanguage.ts` (`detect`) | WIN-8.5 | ported | — |
 | `Models/FileNode.swift` | 38 | `ui/src/model/fileNode.ts` (immutable nodes, rebuilt each refresh; path helpers) | WIN-8.4 | ported | — |
 | `Models/KeyBinding+iOS.swift` | 128 | — | — | excluded | `+iOS` file (iPad build only) |
+| `Models/KeyBinding+macOS.swift` | 45 | — | — | excluded | Corrects Mac shortcuts saved by the character Shift gives, from the Mac's keyboard layouts. Windows saves the physical key (`event.code`), which Shift doesn't change. |
 | `Models/KeyBinding.swift` | 449 | `ui/src/model/keyBinding.ts` | WIN-6.7 | ported | — |
 | `Models/LibraryList.swift` | 124 | `ui/src/model/library.ts`, `ui/src/views/library/LibraryList.tsx`, `ui/src/views/library/library.css` | WIN-8.7 | ported | — |
 | `Models/MachinesPage.swift` | 548 | `ui/src/model/machinesPage.ts` | WIN-9.5 | ported | V5: what Machines & devices says; the shared `docs/reference/fixtures/machines-page` table |
@@ -161,7 +163,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/DaemonProtocol+Triggers.swift` | 114 | `ui/src/protocol/generated/` | WIN-5.2 | ported | Trigger, preset and commit check requests use generated protocol types. |
 | `Services/DaemonProtocol+Workspace.swift` | 243 | `ui/src/protocol/generated/` | WIN-5.2 | ported | Workspace commands, answers and snapshots use generated protocol types. |
 | `Services/DaemonProtocol.swift` | 2091 | `ui/src/protocol/generated/` (from pu-core via ts-rs; drift-checked in CI) | WIN-5.2 | ported | — |
-| `Services/DaemonStatusSubscription.swift` | 143 | `src-tauri/src/subscriptions/status.rs`, `ui/src/services/subscriptions.ts` | WIN-5.5 | ported | Per project root; 0.5 s doubling to 5 s, `BUSY` retried, `subscription-state` `daemon_lost` on a dropped stream or the 4th failure; `status-event` carries the raw payload (AgentModel mapping goes with WIN-6.0); no iOS foreground handling |
+| `Services/DaemonStatusSubscription.swift` | 143 | `src-tauri/src/subscriptions/status.rs`, `ui/src/services/subscriptions.ts` | WIN-5.5 | ported | Per project root; 0.5 s doubling to 5 s, an `error` reply retried up to 30 s apart for as long as the project is followed, `subscription-state` `daemon_lost` on a dropped stream or the 4th failure; `status-event` carries the raw payload (AgentModel mapping goes with WIN-6.0); no iOS foreground handling |
 | `Services/DaemonTransport.swift` | 197 | `src-tauri/src/daemon/client.rs` (replaces the Swift transport), `ui/src/services/daemonConnection.ts` (`DaemonTransport` seam, `DaemonRequester` per endpoint) | WIN-6.0 | ported | — |
 | `Services/DaemonWorkspaceService.swift` | 73 | `ui/src/services/workspaceService.ts` | WIN-6.0 | ported | — |
 | `Services/FileIOService.swift` | 175 | `ui/src/services/fileHost.ts` (reads, binary detection, conditional writes; local and daemon), `src-tauri/src/files/text.rs` (`fs_read_document`) (remote Open Local Copy not ported) | WIN-8.5 | ported | — |
@@ -358,6 +360,15 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/TitlebarClearance.swift` | 25 | `ui/src/views/shell/TitlebarClearance.tsx` | WIN-7.1 | ported | — |
 | `Views/WindowChrome+iOS.swift` | 102 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/WindowChrome.swift` | 42 | `ui/src/views/shell/WindowChrome.tsx`, `src-tauri/src/chrome.rs`, `src-tauri/src/window_state.rs` | WIN-7.1 | ported | — |
+| `apps/shared/Simulator/SimCanvas+iOS.swift` | 222 | — | — | excluded | The iPad and iPhone touch canvas (UIKit). Windows draws and takes touch, pen and mouse in one pointer canvas (`ui/src/views/sim/SimPaneView.tsx`, ported from `SimCanvas.swift`), with the same finger tracker (`ui/src/model/sim.ts`). |
+| `apps/shared/Simulator/SimCanvas.swift` | 168 | `ui/src/views/sim/SimPaneView.tsx` | WIN-7.4 | ported | — |
+| `apps/shared/Simulator/SimInput.swift` | 193 | `ui/src/model/sim.ts` | WIN-7.4 | ported | — |
+| `apps/shared/Simulator/SimPicker.swift` | 144 | `ui/src/views/sim/SimPicker.tsx` | WIN-7.4 | ported | — |
+| `apps/shared/Simulator/SimSession.swift` | 388 | `ui/src/state/simSession.ts`, `src-tauri/src/sim/session.rs` | WIN-7.4 | ported | — |
+| `apps/shared/Simulator/SimTypes.swift` | 274 | `ui/src/model/sim.ts` | WIN-7.4 | ported | Wire types come from `ui/src/protocol/generated`. |
+| `apps/shared/Simulator/SimView.swift` | 326 | `ui/src/views/sim/SimPaneView.tsx`, `ui/src/views/sim/sim.css` | WIN-7.4 | ported | — |
+| `apps/shared/Viewer/ViewerFrame.swift` | 54 | `ui/src/views/browser/liveFrames.ts` | WIN-7.4 | ported | — |
+| `apps/shared/Viewer/ViewerStream.swift` | 286 | `src-tauri/src/viewer/stream.rs`, `ui/src/state/liveSession.ts`, `ui/src/services/liveStream.ts` | WIN-7.4 | ported | — |
 | `purepoint_macosApp.swift` | 234 | `ui/src/main.tsx`, `src-tauri/src/main.rs` | WIN-5.1 | ported | — |
 
 ## Tests
@@ -383,6 +394,8 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `LibraryPageTests.swift` | all | `ui/src/views/shell/ContentView.test.tsx`, `ui/src/views/library/LibraryPageView.test.tsx` | WIN-8.7 | ported | — |
 | `LibraryStateTests.swift` | all | `ui/src/state/libraryState.test.ts`, `ui/src/state/definitionSession.test.ts` | WIN-8.7 | ported | — |
 | `ProjectLaunchTests.swift` | all | — | — | excluded | PERF-LAUNCH-1 macOS-only launch perf: drawing the last session provisionally, the single first status and the sidebar menu awaiting the daemon |
+| `SimulatorInputTests.swift` | all | `ui/src/model/sim.test.ts` | WIN-7.4 | ported | — |
+| `SimulatorPaneTests.swift` | all | `ui/src/state/simSession.test.ts`, `ui/src/views/sim/SimPaneView.test.tsx`, `src-tauri/src/sim/session_tests.rs` | WIN-7.4 | ported | — |
 | `apps/shared/AgentChat/AgentChatControlsTests.swift` | all | `ui/src/model/agentChatComposer.test.ts`, `ui/src/model/agentChatSession.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows chat control and composer behavior. |
 | `apps/shared/AgentChat/AgentChatTriggersTests.swift` | all | `ui/src/model/agentChatTriggers.test.ts`, `ui/src/model/triggerFixtures.test.ts`, `ui/src/views/chat/AgentChatTriggers.test.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatTests.swift` | all | `ui/src/state/agentConversation.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows state and chat presentation. |
@@ -423,6 +436,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `HotkeyKeyCommandTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `HotkeyRecorderTests.swift` | all | — | — | ios-only | Windows recorder tests: `ui/src/views/settings/hotkeyRecorder.test.ts`, `ui/src/views/settings/SettingsView.test.tsx` (WIN-8.11) |
 | `IPadWindowingTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
+| `KeyBindingRecorderTests.swift` | all | — | — | excluded | Tests how the Mac recorder names a key pressed with Shift (`NSEvent`). Windows records the physical key (`event.code`), which Shift doesn't change. |
 | `KeyBindingStateTests.swift` | all | `ui/src/state/keyBindingStore.test.ts` | WIN-6.7 | ported | — |
 | `LocalFilePresenterIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `MachineConnectionHardeningTests.swift` | all | `ui/src/model/machineConnectionPolicy.test.ts`, `ui/src/services/networkMonitor.test.ts`, `src-tauri/src/attach/session_tests.rs`, `src-tauri/src/subscriptions/tests.rs` | WIN-8.14 | ported | Tests reachability, equal jitter, cause, log history and attach recovery. |
@@ -481,6 +495,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `SidebarWidthTests.swift` | all | `ui/src/views/shell/ContentView.test.tsx` | WIN-7.1 | ported | Rail snap and window-dependent width limits. |
 | `SkillsStateTests.swift` | all | `ui/src/state/skillsState.test.ts`, `ui/src/views/library/LibraryPageView.test.tsx` | WIN-8.7 | ported | — |
 | `SpawnTargetResolverTests.swift` | all | `ui/src/state/spawnTargetResolver.test.ts` | WIN-6.6 | ported | — |
+| `StaleWorktreeTests.swift` | all | `ui/src/state/projectState.test.ts`, `ui/src/state/machineState.test.ts` | WIN-6.0 | ported | A worktree removed on another machine: the status poll and removing a worktree already gone. |
 | `StreamAccumulatorTests.swift` | all | `ui/src/state/streamAccumulator.test.ts` | WIN-8.16 | ported | Timer cases use fake timers |
 | `StreamEventTests.swift` | all | `src-tauri/src/conversations/stream_event.rs` (#[cfg(test)]) | WIN-8.12 | ported | — |
 | `TabCloseConfirmationIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
@@ -524,12 +539,14 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `bubble.left.and.bubble.right` | `messages-square` | — |
 | `bubble.left.and.bubble.right.fill` | `messages-square` | — |
 | `c.square` | `square-code` | `Models/EditorTab.swift` |
+| `camera` | `camera` | `apps/shared/Simulator/SimView.swift` |
 | `chart.pie` | `chart-pie` | `apps/shared/AgentChat/AgentChatHeaderBar.swift` |
 | `checkmark` | `check` | `Platform/MacControlStyles+iOS.swift`, `State/AppState+LibraryScope+iOS.swift`, `Views/Settings/MachineParts.swift` (+7) |
 | `checkmark.circle` | `circle-check` | `Views/Detail/DiffListView.swift` |
 | `checkmark.circle.fill` | `circle-check` | `Views/Detail/PRRowView.swift`, `Views/Mesh/MeshMembershipViews+iOS.swift` |
 | `checkmark.shield` | `shield-check` | `Views/Settings/SettingsSection.swift` |
 | `checkmark.square.fill` | `square-check` | `apps/shared/ChatMarkdown/ChatMarkdownView.swift` |
+| `chevron.backward` | `chevron-left` | — |
 | `chevron.down` | `chevron-down` | `Views/Detail/DiffCardView.swift`, `Views/Detail/WorkspaceFilesSidebar.swift`, `Views/Settings/SettingsGeneralView.swift` (+3) |
 | `chevron.left` | `chevron-left` | `Views/Browser/BrowserPaneView.swift`, `Views/Detail/ReviewChangesView.swift`, `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `chevron.left.forwardslash.chevron.right` | `code` | `Models/AgentVariant.swift`, `Models/EditorTab.swift` |
@@ -538,6 +555,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `chevron.up.chevron.down` | `chevrons-up-down` | `State/AppState+LibraryScope+iOS.swift`, `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `circle` | `circle` | `Views/Detail/PRRowView.swift`, `Views/Sidebar/SidebarOutlineModel.swift` |
 | `circle.fill` | `circle` | `Models/AgentVariant.swift` |
+| `circle.lefthalf.filled` | `contrast` | `apps/shared/Simulator/SimView.swift` |
 | `clock` | `clock` | `apps/shared/AgentChat/AgentChatHeaderBar.swift`, `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `command` | `command` | — |
 | `cpu` | `cpu` | `Models/CommandPaletteItem.swift`, `Views/Settings/SettingsSection.swift`, `Views/Sidebar/MachineHomeLauncher.swift` |
@@ -572,9 +590,11 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `globe` | `globe` | `Models/CommandPaletteItem.swift`, `Models/EditorTab.swift`, `Views/Browser/BrowserPaneView.swift` (+2) |
 | `hand.raised` | `hand` | `Views/Browser/BrowserPaneView.swift` |
 | `hourglass` | `hourglass` | `Views/PaneGrid/PaneTabBar.swift` |
+| `house` | `house` | — |
 | `info.circle` | `info` | `Views/Settings/SettingsSection.swift` |
 | `ipad` | `tablet` | `Views/Settings/MachinesView+iOS.swift` |
 | `iphone` | `smartphone` | `Views/Settings/MachineDetail.swift`, `Views/Settings/MachinesView.swift` |
+| `iphone.slash` | `phone-off` | `apps/shared/Simulator/SimPicker.swift` |
 | `key` | `key` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `keyboard` | `keyboard` | `Views/Settings/SettingsSection.swift` |
 | `keyboard.chevron.compact.down` | `keyboard-off` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
@@ -583,6 +603,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `largecircle.fill.circle` | `circle-dot` | — |
 | `line.3.horizontal.decrease` | `list-filter` | — |
 | `list.bullet.clipboard` | `clipboard-list` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
+| `lock` | `lock` | `apps/shared/Simulator/SimView.swift` |
 | `lock.fill` | `lock` | `Views/Editor/EditorNoticeBanners.swift` |
 | `lock.shield` | `shield-check` | — |
 | `magnifyingglass` | `search` | `Views/PaneGrid/PaneTabBar.swift` |
@@ -607,10 +628,13 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `plus.bubble` | `message-circle-plus` | — |
 | `plus.circle` | `circle-plus` | — |
 | `point.3.connected.trianglepath.dotted` | `git-commit-horizontal` | `Views/Detail/ReviewChangesView.swift`, `Views/Settings/MachinesView.swift` |
+| `power` | `power` | `apps/shared/Simulator/SimPicker.swift` |
+| `record.circle` | `circle-dot` | `apps/shared/Simulator/SimView.swift` |
 | `rectangle.dashed` | `square-dashed` | `Views/PaneGrid/PaneCellView.swift` |
 | `rectangle.split.1x2` | `rows-2` | `Views/PaneGrid/PaneTabBar.swift` |
 | `rectangle.split.2x1` | `columns-2` | `Views/PaneGrid/PaneTabBar.swift` |
 | `rectangle.split.2x2` | `grid-2x2` | `Views/Detail/DetailView.swift`, `Views/Sidebar/SidebarOutlineModel.swift` |
+| `rotate.right` | `rotate-cw-square` | `apps/shared/Simulator/SimView.swift` |
 | `s.square` | `square-code` | `Models/EditorTab.swift` |
 | `safari` | `compass` | — |
 | `server.rack` | `server` | `Models/EditorTab.swift` |
@@ -623,6 +647,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `square.grid.2x2` | `layout-grid` | — |
 | `square.stack` | `square-stack` | `Views/Sidebar/SidebarOutlineModel.swift` |
 | `square.stack.3d.up` | `layers` | — |
+| `stop.circle.fill` | `circle-stop` | `apps/shared/Simulator/SimView.swift` |
 | `stop.fill` | `square` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
 | `swift` | `bird` | `Models/EditorTab.swift` |
 | `terminal` | `terminal` | `Models/AgentVariant.swift`, `Models/EditorTab.swift`, `Views/ErrorViews.swift` (+2) |

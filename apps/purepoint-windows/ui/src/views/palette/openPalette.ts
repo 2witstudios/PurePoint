@@ -27,6 +27,7 @@ import {
 } from '../../model/agentVariant.ts';
 import type { AgentDefinition, SwarmDefinition } from '../../model/library.ts';
 import { canOpenProjectBrowser } from '../../model/browser.ts';
+import { canOpenProjectSimulator } from '../../model/sim.ts';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import { leafIdOfSurface } from '../../model/workspace.ts';
 import type { AgentDefInfo, SwarmDefInfo } from '../../protocol';
@@ -344,11 +345,14 @@ export function fillSurface(
     case 'openBrowserPane':
       registry.openBrowser(workspaceId, surfaceId);
       break;
+    case 'openSimulatorPane':
+      registry.openSimulator(workspaceId, surfaceId);
+      break;
   }
   focusSurface(app, workspaceId, surfaceId);
 }
 
-/** Swift `EmptyTabView.openCommandPalette`: fill a tab with an agent, files, or a browser. */
+/** Swift `EmptyTabView.openCommandPalette`: fill a tab with an agent, files, a browser or a simulator. */
 export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceId: number): void {
   const definitions = definitionsStateFor(app);
   const rootPath = app.fileRoot(workspaceId);
@@ -365,6 +369,7 @@ export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceI
         swarms: [],
         includeFiles: project?.isMachineHome !== true,
         includeBrowser: canOpenProjectBrowser(project),
+        includeSimulator: canOpenProjectSimulator(project),
         files,
         preferredOrder: palettePreferences().commandPaletteOrder,
       }),
