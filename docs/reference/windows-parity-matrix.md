@@ -89,6 +89,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/KeyBinding.swift` | 449 | `ui/src/model/keyBinding.ts` | WIN-6.7 | ported | — |
 | `Models/LibraryList.swift` | 124 | `ui/src/model/library.ts`, `ui/src/views/library/LibraryList.tsx`, `ui/src/views/library/library.css` | WIN-8.7 | ported | — |
 | `Models/MachinesPage.swift` | 548 | `ui/src/model/machinesPage.ts` | WIN-9.5 | ported | V5: what Machines & devices says; the shared `docs/reference/fixtures/machines-page` table |
+| `Models/MachineUpdates.swift` | 238 | `ui/src/model/machineUpdate.ts`, `ui/src/services/machineUpdates.ts` | WIN-9.5 | ported | MESH-ADMIN: what a machine's page says about updating it, and following the update; the shared `docs/reference/fixtures/machine-update` table |
 | `Models/UpstreamStatus.swift` | 54 | `ui/src/model/upstreamStatus.ts` (`upstream` on `ProjectIdentity`, read by `identityFromWire` in `ui/src/model/projectGroup.ts`) | WIN-6.5 | ported | C16: the wire form. The generated `UpstreamStatus` is read leniently (`upstreamFromWire`). |
 | `Models/LocationPicker.swift` | 202 | `ui/src/model/locationPicker.ts` (the C6 flags and `worktree_fetch_failed` shapes in `ui/src/services/subscriptions.ts`, decoded by `ui/src/services/daemonConnection.ts`; the per-project default from the hub-side settings in `ui/src/model/projectSettings.ts`; the picker, fetch-first create and failure in `AppState.beginNewWorktree`, `showWorktreeFetchFailure` and `ProjectState.createWorktreeFetchFirst`) | WIN-6.5 | ported | MESH-PROJ.5. The C6 wire fields are hand-written until the daemon lane generates them (protocol 24). |
 | `Models/Machine.swift` | 16 | `ui/src/model/machine.ts` (a mesh member's ID and name) | WIN-8.14 | ported | — |
@@ -140,6 +141,9 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/CLIInstaller.swift` | 215 | `src-tauri/src/installer/cli.rs`, `src-tauri/src/installer/user_path.rs`, `src-tauri/src/installer/mod.rs`, `ui/src/services/installer.ts` | WIN-10.1 | ported | — |
 | `Services/ChatSyntaxHighlighting.swift` | 50 | — | — | excluded | CHAT-3.1: injects tree-sitter into the shared chat code view (`apps/shared/AgentChat`); Windows chat code is highlighted in its own port (CHAT epic, not a WIN leaf) |
 | `Services/CheckForUpdatesViewModel.swift` | 25 | `src-tauri/src/updater.rs` (tauri-plugin-updater; the daemon stops before the installer runs), `ui/src/services/updater.ts`, `ui/src/state/updaterStore.ts`, `ui/src/views/shell/UpdateDialog.tsx` (Sparkle's update window as an in-app dialog, and the About status) | WIN-10.3 | ported | — |
+| `Services/AppUpdateRegistration.swift` | 180 | `src-tauri/src/remote_update.rs` | WIN-10.3 | ported | MESH-ADMIN: offers the app to its daemon as what installs updates |
+| `Services/RequestedUpdate.swift` | 356 | `src-tauri/src/remote_update.rs` | WIN-10.3 | ported | MESH-ADMIN: installs the update another machine asked for and reports each phase |
+| `Services/UpdateUserDriver.swift` | 241 | `src-tauri/src/updater.rs` | WIN-10.3 | ported | MESH-ADMIN: Sparkle's steps, shown to the person or answered by a requested update; tauri-plugin-updater asks nothing by itself |
 | `Services/ClaudeConversationIndex.swift` | 497 | `src-tauri/src/conversations/claude.rs`, `src-tauri/src/conversations/util.rs`, `ui/src/services/conversations.ts` | WIN-8.12 | ported | — |
 | `Services/ClaudeProcess.swift` | 175 | — | — | excluded | DEC-11: legacy chat; nothing constructs it (its only caller, `State/ChatState.swift`, was deleted in CHAT-3.1, which moved `ClaudeProcessProvider` here) and only `ClaudeProcessTests` uses it |
 | `Services/CodexConversationIndex.swift` | 160 | `src-tauri/src/conversations/codex.rs` | WIN-8.12 | ported | — |
@@ -446,6 +450,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MarkdownHTMLRendererTests.swift` | all | `ui/src/services/markdownHtml.test.ts`, `ui/src/views/filePane/MarkdownPreviewView.test.tsx` | WIN-8.6 | ported | — |
 | `MachinesPageFixtureTests.swift` | all | `ui/src/model/machinesPageFixture.test.ts` | WIN-9.5 | ported | V5: the shared `docs/reference/fixtures/machines-page` table |
 | `MachinesPageTests.swift` | all | `ui/src/views/settings/MachinesView.test.tsx`, `ui/src/services/meshStream.test.ts` | WIN-9.5 | ported | V5: list grouping, waiting joins, and what the page sends the daemon |
+| `MachineUpdateTests.swift` | all | `ui/src/model/machineUpdateFixture.test.ts`, `ui/src/services/machineUpdates.test.ts` | WIN-9.5 | ported | MESH-ADMIN: the shared `docs/reference/fixtures/machine-update` table, and following an update |
 | `MeshDeviceCatalogFixtureTests.swift` | all | `ui/src/model/meshDeviceCatalogFixture.test.ts` | WIN-9.5 | ported | MESH-APP (C44): the shared `docs/reference/fixtures/mesh-devices` table |
 | `MeshDeviceJoinFixtureTests.swift` | all | `ui/src/model/meshDeviceJoinFixture.test.ts` | WIN-9.5 | ported | MESH-APP (C46): the shared `docs/reference/fixtures/mesh-device-join` table |
 | `MeshDeviceJoinStateTests.swift` | all | `ui/src/services/meshStream.test.ts`, `ui/src/views/settings/MachinesView.test.tsx` | WIN-9.5 | ported | MESH-APP (C46): pending joins from the stream, invite, Approve… and Refuse… |
@@ -484,6 +489,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `ProjectRestoreTests.swift` | all | — | — | excluded | Which projects the Mac and iPad reopen at launch, from what they saved. |
 | `PublishProjectTests.swift` | all | `ui/src/model/publishProject.test.ts` (with `ui/src/state/appStatePublish.test.ts` for the regroup and the UI-state move, and `ui/src/views/sidebar/PublishProjectSheet.test.tsx` for the sheet) | WIN-6.5 | ported | MESH-PROJ.3: the same C4 request and result fixtures on both platforms |
 | `RemoteFolderPickerTests.swift` | `FsBrowseRequestTests` | `ui/src/state/machineState.fsBrowse.test.ts` (the Windows picker's browsing: `ui/src/state/remoteFolderBrowser.test.ts`) | WIN-8.14 | ported | Only `FsBrowseRequestTests` is platform-neutral; the rest is `#if os(iOS)` |
+| `RequestedUpdateTests.swift` | all | `src-tauri/src/remote_update.rs` (#[cfg(test)]), `src-tauri/tests/updater.rs` | WIN-10.3 | ported | MESH-ADMIN |
 | `ScheduleColorCleanupTests.swift` | all | `ui/src/views/shell/bootstrap.test.ts` | WIN-7.1 | ported | Launch deletes the calendar's saved `scheduleColor:*` keys |
 | `ScrollableTerminalIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `SessionListStateTests.swift` | all | `ui/src/state/sessions.test.ts` | WIN-8.16 | ported | — |
