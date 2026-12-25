@@ -1030,6 +1030,8 @@ export const responseOutputs: Response[] = [
     disk_free_bytes: 212000000000,
     disk_total_bytes: 994662584320,
     agents_running: 3,
+    agents_resumable: 2,
+    agents_ending: 1,
     heavy_builds_running: 0,
     on_battery: false,
     agent_clis: [

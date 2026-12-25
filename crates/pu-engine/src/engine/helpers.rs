@@ -10,7 +10,7 @@ use crate::daemon_lifecycle;
 use super::Engine;
 
 /// Agent types that can continue their conversation with a stored session id.
-fn is_resumable(a: &AgentEntry) -> bool {
+pub(super) fn is_resumable(a: &AgentEntry) -> bool {
     a.session_id.is_some()
         && matches!(
             a.agent_type.as_str(),

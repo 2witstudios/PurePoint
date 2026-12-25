@@ -14,6 +14,8 @@ fn stats(cpu_count: u32) -> MachineStats {
         disk_free_bytes: 1,
         disk_total_bytes: 2,
         agents_running: 0,
+        agents_resumable: Some(0),
+        agents_ending: Some(0),
         heavy_builds_running: 0,
         on_battery: None,
         agent_clis: Vec::new(),

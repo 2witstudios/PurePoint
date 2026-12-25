@@ -3179,6 +3179,8 @@ fn machine_stats_sample(on_battery: Option<bool>) -> MachineStats {
         disk_free_bytes: 212_000_000_000,
         disk_total_bytes: 994_662_584_320,
         agents_running: 3,
+        agents_resumable: Some(2),
+        agents_ending: Some(1),
         heavy_builds_running: 1,
         on_battery,
         agent_clis: vec![

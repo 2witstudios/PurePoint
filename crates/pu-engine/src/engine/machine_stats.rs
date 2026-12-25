@@ -8,6 +8,7 @@ use std::sync::Arc;
 use pu_core::protocol::{AgentCli, MachineStats};
 
 use super::Engine;
+use super::inventory::RunningAgents;
 use crate::machine_stats::{self, Sampler};
 
 impl Engine {
@@ -33,11 +34,12 @@ impl Engine {
             let lock = machine_stats::heavy_build_lock();
             machine_stats::sample_host(&worktrees, lock.as_deref())
         });
-        let (agents_running, agent_clis) = tokio::join!(self.running_agents(), self.agent_clis());
+        let (running, agent_clis) = tokio::join!(self.running_agents(), self.agent_clis());
         // A sample that failed is unknown, never an idle machine.
         let host = host
             .await
             .map_err(|error| format!("sampling this machine failed: {error}"))?;
+        let count = |agents: usize| u32::try_from(agents).unwrap_or(u32::MAX);
         Ok(MachineStats {
             cpu_count: host.cpu_count,
             load_1m: host.load_1m,
@@ -45,7 +47,9 @@ impl Engine {
             mem_used_bytes: host.mem_used_bytes,
             disk_free_bytes: host.disk_free_bytes,
             disk_total_bytes: host.disk_total_bytes,
-            agents_running: u32::try_from(agents_running).unwrap_or(u32::MAX),
+            agents_running: count(running.resumable + running.ending),
+            agents_resumable: Some(count(running.resumable)),
+            agents_ending: Some(count(running.ending)),
             heavy_builds_running: host.heavy_builds_running,
             on_battery: host.on_battery,
             agent_clis,
@@ -57,15 +61,21 @@ impl Engine {
     /// Every running agent, terminal or chat, by the inventory's rule, so the
     /// count agrees with `pu status`. The machine-wide inventory leaves out
     /// this machine's Home, so its agents are added.
-    async fn running_agents(&self) -> usize {
+    async fn running_agents(&self) -> RunningAgents {
         let home = async {
             match self.machine_home_scope() {
                 Some(scope) => self.count_running(Some(scope)).await,
-                None => 0,
+                None => RunningAgents {
+                    resumable: 0,
+                    ending: 0,
+                },
             }
         };
         let (projects, home) = tokio::join!(self.count_running(None), home);
-        projects + home
+        RunningAgents {
+            resumable: projects.resumable + home.resumable,
+            ending: projects.ending + home.ending,
+        }
     }
 
     /// The built-in agents (no project's: a project may name its own
@@ -130,6 +140,29 @@ mod tests {
         let stats = engine.sample_machine_stats().await.unwrap();
 
         assert_eq!(stats.agents_running, 2);
+        assert_eq!(
+            (stats.agents_resumable, stats.agents_ending),
+            (Some(1), Some(1)),
+            "the chat stays, the terminal ends"
+        );
+
+        // The same terminal, running an agent with a session to go back to,
+        // then one PurePoint can't resume.
+        for (agent_type, expected) in [("claude", (2, 0)), ("amp", (1, 1))] {
+            manifest::update_manifest(&root, |mut m| {
+                let agent = m.agents.get_mut(&terminal).unwrap();
+                agent.agent_type = agent_type.into();
+                agent.session_id = Some("session-1".into());
+                m
+            })
+            .unwrap();
+            let stats = engine.sample_machine_stats().await.unwrap();
+            assert_eq!(
+                (stats.agents_resumable, stats.agents_ending),
+                (Some(expected.0), Some(expected.1)),
+                "{agent_type}"
+            );
+        }
         engine.kill_all_sessions(Duration::from_millis(10)).await;
     }
 
@@ -160,5 +193,9 @@ mod tests {
         let stats = engine.sample_machine_stats().await.unwrap();
 
         assert_eq!(stats.agents_running, 1);
+        assert_eq!(
+            (stats.agents_resumable, stats.agents_ending),
+            (Some(1), Some(0))
+        );
     }
 }

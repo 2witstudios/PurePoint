@@ -32,4 +32,9 @@ export type DeviceGrantsReport = {
    * `push_register`: this device's notification token.
    */
   push: boolean;
+  /**
+   * `daemon_update`: updating PurePoint on this machine. Its own grant,
+   * in no preset. False from a daemon too old to say.
+   */
+  update: boolean;
 };
