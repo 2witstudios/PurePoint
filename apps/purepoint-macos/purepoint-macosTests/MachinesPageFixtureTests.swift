@@ -241,6 +241,7 @@ struct MachinesPageFixtureTests {
             "adminWaitingShort": Words.adminWaitingShort,
             "machineNeedsUpdate": Words.machineNeedsUpdate,
             "machineNeedsUpdateFirst": Words.machineNeedsUpdateFirst,
+            "updateNotAllowed": Words.updateNotAllowed,
             "settleTitle": Words.settleTitle,
             "settleText": Words.settleText,
             "settleMakesAdmin": Words.settleMakesAdmin,
