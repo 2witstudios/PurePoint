@@ -26,7 +26,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 
 ! [SIM-D1] **Only the daemon talks to the engines.** Their ports and tokens never reach a pane, a phone or a log.
 
-! [SIM-D2] **iOS uses two pinned npm packages**, `expo-device-hub` 0.30.0 (live screen, touches, keys, outline) and `agent-device` 0.22.13 (text no key types, and the lock), run by a private Node. The first open downloads them (about 200 MB on disk) to `~/.pu/sim/<version set>/`. Every file is checked against a hash built into the daemon, and no install script runs. The person's own Node is never used. Xcode's `simctl` does the rest.
+! [SIM-D2] **iOS uses two pinned npm packages**, `expo-device-hub` 0.30.0 (live screen, touches, keys, outline) and `agent-device` 0.22.13 (text no key types, and the lock), run by a private Node. The hub also carries the small program that settles permissions on the simulator: `simctl` knows none for notifications, and what it grants for photos apps do not see. The first open downloads them (about 200 MB on disk) to `~/.pu/sim/<version set>/`. Every file is checked against a hash built into the daemon, and no install script runs. The person's own Node is never used. Xcode's `simctl` does the rest.
 
 ! [SIM-D3] **Android downloads nothing.** The daemon speaks to the emulator's own control port (gRPC on 127.0.0.1, with the emulator's token) for pictures, touches, keys and the clipboard, and uses the SDK's `adb` for the rest. `expo-device-hub` streams Android only as H.264, which the panes do not take. The SDK is found at `ANDROID_HOME`, `ANDROID_SDK_ROOT` or Android Studio's usual place, and must hold the emulator and one phone image. Phones on a cable are not listed. Looking for emulators starts nothing: `adb`, whose server then stays for good, is run only when that server or an emulator's console already listens.
 
@@ -60,6 +60,10 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - Given text for a field, should replace what is in it, and type any language and emoji as written. When the field still reads as before, the phone refuses the text or its connection ends on the way, should answer `SIM_FAILED`, never `ok`, and not submit.
 - Given a scroll, should move the list as far as it says and stop there, without a fling past rows nobody saw. One up or down longer than half the screen is made of two drags, so that none begins above or below the list.
 - Given a recording, should save it when it is stopped, when its claim ends or after 30 minutes. Android before 14 stops by itself after three.
+- Given a point picked in a pane, should answer with the smallest element there, however the phone is turned, and a picture cut out of a full-size screenshot with 16 points around it. The application itself, and a container that says nothing, are no answer (`SIM_NOT_FOUND`). Picking reads: it takes no control, and works while another drives.
+- Given text on standard input (`pu sim type <target> -`), should show it on no command line and in no output, log or error, and keep it in no file.
+- Given a wait for text to go, should not take a screen that cannot be read yet for one without it.
+- Given a permission, a place, a text size or a notification, should answer `ok` only when the phone took it. An app that is not installed is `SIM_NO_APP`, though Apple's tools say nothing of it. What a kind of simulator cannot do is `SIM_UNSUPPORTED`, with the reason.
 - Given a turned simulator, should take positions on the upright screen as it looks now, from agents and panes alike.
 - Given a simulator that goes off, on or both, here or outside PurePoint, should take touches in its new boot. A pane says it was turned off, and shows it again by itself once it is back on.
 - Given a simulator restarted outside PurePoint while another is in use, should refuse to connect to it (`SIM_NOT_READY`) and say to turn it off first: the iOS engine must restart to touch the new boot, and that would interrupt the other one.
@@ -80,8 +84,13 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - **Empty fields on Android 14**: a field shows its hint as its text while it is empty, and that Android does not say which it is. The outline then adds `(maybe its hint)` to the field's value, typed or not. An Android that names the hint reads an empty field as empty. `type` with a ref or a label replaces the text either way.
 - **Android app names** are package names: its shell does not tell what an icon is called.
 - **An emulator the person started without its control port** has to be turned off and opened from PurePoint.
+- **Volume on iOS**: Apple offers no way to press an iPhone simulator's volume buttons, and what `expo-device-hub` sends for them has no effect (tried on iOS 18.5 and 26.3 with Xcode 27.2). `sim.buttons` leaves them out.
+- **Push on Android**: only Google's servers deliver one, to an app that registered with them, so it is `SIM_UNSUPPORTED`.
+- **Permissions**: iOS ends an app whose permission changes, and Android one that loses a permission. An Android app can be given only what its manifest asks for. Android before 13 has no permission for notifications.
+- **Clearing the location** leaves an iOS simulator without one. An Android emulator always says it is somewhere, so it goes back to where a new one starts (37.422, -122.084).
+- **Text sizes** are 0.85, 1, 1.15, 1.3 and 2 times the usual on Android, and the nearest of iOS's own steps there. An app that ignores the phone's setting does not change.
 - **A daemon that is a systemd service** (Linux) takes the emulators it started with it when the service stops: systemd ends everything the service started.
-- Real phones, audio, camera, location and biometrics are not there.
+- Real phones, audio, pictures for the camera, and biometrics are not there.
 
 ## How it is tested
 
