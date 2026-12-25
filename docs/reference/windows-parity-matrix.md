@@ -572,6 +572,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `globe` | `globe` | `Models/CommandPaletteItem.swift`, `Models/EditorTab.swift`, `Views/Browser/BrowserPaneView.swift` (+2) |
 | `hand.raised` | `hand` | `Views/Browser/BrowserPaneView.swift` |
 | `hourglass` | `hourglass` | `Views/PaneGrid/PaneTabBar.swift` |
+| `house` | `house` | — |
 | `info.circle` | `info` | `Views/Settings/SettingsSection.swift` |
 | `ipad` | `tablet` | `Views/Settings/MachinesView+iOS.swift` |
 | `iphone` | `smartphone` | `Views/Settings/MachineDetail.swift`, `Views/Settings/MachinesView.swift` |
@@ -624,6 +625,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `square.stack` | `square-stack` | `Views/Sidebar/SidebarOutlineModel.swift` |
 | `square.stack.3d.up` | `layers` | — |
 | `stop.fill` | `square` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
+| `sun.max` | `sun` | — |
 | `swift` | `bird` | `Models/EditorTab.swift` |
 | `terminal` | `terminal` | `Models/AgentVariant.swift`, `Models/EditorTab.swift`, `Views/ErrorViews.swift` (+2) |
 | `text.alignleft` | `text-align-start` | — |
