@@ -4,7 +4,23 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 
 ## Upgrading from v0.18.6
 
-- **Agents, prompts, swarms, skills and trigger presets are no longer in Settings.** They have a page of their own: click the book beside the Settings gear, or use the same shortcut as before (⌃2, or Alt+Shift+2 on Windows). Commit checks are now their own section of Settings.
+- **Update every machine, iPhone and iPad together, the mesh's hub first**, each machine with its app, CLI and daemon. An iPhone or iPad on v0.18 can't connect to a machine on v0.19, or the other way round, and an app on v0.18 can't show a machine on v0.19. Devices already in your mesh stay in it: there is nothing to pair again. The daemon protocol is now version 26.
+- **If you installed the CLI with a script, restart the daemon right after updating it**: `pu daemon stop && pu daemon start`. Until you do, `pu` refuses to work with the old daemon, and commits and pushes can be refused in projects that have PurePoint's Git hooks. A restart stops running agents, so let them finish first. The Mac and Windows apps replace the daemon themselves when they update.
+- **Look over your commit and push checks, and commit `.pu/config.yaml`.** `pre_commit` and `pre_push` files in `.pu/triggers/` move to `commitChecks` in the project's `.pu/config.yaml`, once, and the files are deleted. `config.yaml` then holds the only copy of those commands, so don't discard the change.
+  - **A check stays on where this machine was already enforcing it** through PurePoint's own Git hook. Everywhere else it arrives off: in a new clone, or where you ran it from your own hook or a custom hooks folder. See which are on in Settings › Commit checks or with `pu gate list`, and turn one on with `pu gate on`.
+  - **Checks in `~/.pu/triggers/` no longer run.** Add their commands to each project that needs them.
+  - A file that sends a message, expects an exit code other than 0 or has a mistake in it stays where it is and doesn't run. `pu trigger preset list` says why.
+- **If your team keeps `.pu/triggers/` in Git, update together.** v0.18.6 can't read the new files, so its triggers and checks stop once someone commits the converted ones.
+- **Trigger files become presets, and only chats have triggers.** `agent_idle` files are converted once, in place, and a chat part way through one keeps the steps it had left. Three things work differently:
+  - **A check without `max_retries` now sends its failure to the agent**, for up to 3 rounds. It used to stop there. If it still fails, it pauses, and the steps after it wait until you resume it, turn it off or remove it. With `max_retries: 0`, a chat's check arrives paused, and the file isn't converted: it is listed with the reason.
+  - A message that was being sent, or whose turn was cut short, when the daemon restarted isn't sent again. It pauses, and the steps after it wait for you. A check that was cut off runs again. This also happens later, when PurePoint restarts for an update, or you suspend the chat, in the middle of a trigger's turn: resume that trigger to go on. Only a loop whose message the agent already had goes on by itself.
+  - An agent in a terminal loses its trigger. Start it as a chat to use one.
+- **Take `.pu/manifest-v2.json` out of Git if a project has it there.** That file belongs to one machine, and a chat's triggers pause while it is in Git. Run `git rm --cached .pu/manifest-v2.json`, [ignore it](https://purepoint.dev/docs/guide/configuration), then resume the triggers.
+- **Before you make another machine an admin the new way, update every machine, iPhone and iPad in the mesh.** One that is still on v0.18 refuses the mesh's changes from then on.
+- **Agents, prompts, swarms, skills and trigger presets are no longer in Settings.** They have a page of their own: click the book beside the Settings gear, or use the same shortcut as before (⌃2, or Alt+Shift+2 on Windows).
+- **A device or machine that may send messages to a chat can now change its triggers too**, since a trigger only sends for it later. A trigger that runs a command also takes permission to start agents. If that is more than you want, change its access in Settings › Machines & devices.
+- **Chats that still have a made-up basketball player's name are renamed once**, to their session's title if they have one. PurePoint no longer makes up names.
+- **Copy `.pu/triggers/` in each project, and `~/.pu/triggers/`, before you update if you might go back.** v0.18.6 can't read the converted ones and doesn't say so: without the copies, **commits and pushes go through unchecked**. Put the copies back and its saved triggers and its commit and push checks work again; triggers on existing chats have to be set again by hand. Your chats, worktrees and projects stay either way.
 
 ## Upgrading from v0.18.1
 
@@ -75,56 +91,78 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-24
+
+This release lets a chat carry on by itself: until its tests pass, until it says it is done, or while its pull request needs work.
+
 ### Added
 
-- **Agents & skills has a page of its own**, on the Mac, iPad and Windows. The book beside the Settings gear opens it in place of your workspaces, with one list of skills, prompts, agents, swarms and trigger presets, and one editor for them. You can now change a saved item, not only make and delete it, duplicate it, and find it by name. On Windows, a preset's triggers can now be put in another order, as on the Mac and iPad. What you type stays with its item until you save it. The iPad lists the skills of the machine you choose, and edits the ones it has access to change there: a project's with file writing in that project, your own with a shell on the machine. Update that machine too. Importing skills stays on the machine itself.
-- **A chat can act by itself when its turn finishes.** Add triggers to it from its header or with `pu trigger add`: send a message, or run a check and send its output back if it fails, once, every time, or in a loop until the check passes or the agent says it is done. A loop always has a limit, and pauses with a reason when it reaches it, when the agent is stuck, or when you press Stop. This replaces the Ralph Loop plugin. See [Triggers](docs/guide/workflows/triggers.md).
+- **A chat can act by itself when its turn finishes.** Add triggers to it from its header, on the Mac, Windows, iPhone and iPad, or with `pu trigger add`. A trigger sends a message, or runs a check and sends its output back if it fails: once, every time, or in a loop until the check passes or the agent says it is done. A loop always has a limit. It pauses with a reason when it reaches the limit, when the agent is stuck, or when you press Stop. This replaces the Ralph Loop plugin. See [Triggers](docs/guide/workflows/triggers.md).
+- **A chat can follow its pull request.** When a chat in a worktree opens one, it offers **Subscribe to PR events**. Accept, and failed checks, merge conflicts, and reviews and comments from bots and people who can write to the repository are sent to the chat. Nothing is added unless you accept. After ten of these in a row without a message from you, they pause. PurePoint reads GitHub through `gh`, so run `gh auth login` on the machine that owns the chat. See [Pull request events](docs/guide/workflows/triggers.md#pull-request-events).
+- **Agents & skills has a page of its own**, on the Mac, iPad and Windows, opened with the book beside the Settings gear. One list holds skills, prompts, agents, swarms and trigger presets. You can now change, duplicate and find a saved item, not only make and delete it. What you type stays with its item until you save it. On Windows you can now put a preset's triggers in another order.
+- **An agent you start without a name names itself** from your first message, in a chat or a terminal: first your opening words, then a short title. A name you choose is never replaced. A Claude chat uses the title Claude gives it. For any other agent, and for one in a terminal, PurePoint asks the same agent for a title in a short hidden session, which sends it the start of your message once more. Most agents' hidden sessions are deleted afterwards; GitHub Copilot keeps its own on your computer. Qoder and Antigravity in a terminal keep your opening words.
+- **Commit checks**: commands that must pass before Git commits or pushes in a project. List them in `.pu/config.yaml`, and turn them on for each machine in Settings › Commit checks or with `pu gate on`. A command that arrives or changes with a pull is off until you turn it on. They replace `pre_commit` and `pre_push` trigger files. See [Commit checks](docs/guide/workflows/commit-checks.md).
+- **An admin can make another machine an admin**, without the recovery key: choose **Make Admin…** on its page in Settings › Machines & devices on the Mac or Windows, or tick the box as you approve it. In a terminal, run `pu mesh admin add <machine>`, or `pu mesh approve <code> --admin` as it joins. Only an admin that made the mesh or used the recovery key can do this. Any admin can end the role again with **Remove as Admin…** or `pu mesh admin remove`; the machine stays in the mesh. PurePoint names the machines that are out of date or can't be reached first.
+- **You can see who is an admin and who added them** in Settings › Machines & devices on the Mac, Windows and iPad. On the iPhone, **Devices** marks the admins. Using the recovery key lists the other admins and lets you say who stays one.
+- **The iPad and your other machines can use a machine's skills**, with the access they already have. Reading them takes permission to start agents there. Changing a project's skills takes file access to the project, and changing your own takes permission to open a shell in Home. Built-in skills stay read-only, and importing stays on the machine itself. Update that machine too.
 - **`pu mode <agent> [mode]` changes a chat agent's mode**, its permission mode among them, on this machine or another with `--machine`. An agent that asks before every command can be moved on in one step instead of a `pu approve` per prompt. Without a mode it lists the ones the agent offers.
-- **An admin can make another machine an admin**, without the paper recovery key: choose **Make Admin…** on its page in Settings › Machines & devices on Mac or Windows, or tick the box as you approve it. In a terminal, run `pu mesh admin add <machine>`, or `pu mesh approve <code> --admin` as it joins. Only an admin that made the mesh or used the recovery key can do this. Any admin can end the role again with **Remove as Admin…** or `pu mesh admin remove`, which leaves the machine in the mesh. Update every machine, iPhone and iPad first: one on an older version misses later changes to the mesh, including removals. PurePoint names the machines that are out of date or can't be reached.
-- **You can see who is an admin and who added them** in Settings › Machines & devices on Mac, Windows and iPad. The iPhone marks the admins in **Devices**. Using the recovery key lists who else is an admin, and lets you say who stays one.
-- A machine's skills can be listed, read and changed from other machines in its mesh, with the access they already have. Whoever may start agents in a place may read the skills there. Changing a project's skills takes file access to that project, and changing your own takes the access that opens a shell in Home. Built-in skills stay read-only.
 
 ### Changed
 
-- **Another machine can no longer change your own skills with file access alone.** Files in `~/.agents/skills` now take the same access as a shell in Home to change, and the access to start agents to read, and links in that folder lead other machines nowhere outside it.
-- **Trigger files are now presets**: lists of triggers to add to a chat with `pu trigger add --preset` or `pu spawn --trigger`. The daemon converts your old `agent_idle` files, and chats part way through one, when it starts. A file it can't convert stays where it is, and `pu trigger preset list` says why.
-- **`pu trigger assign` and `pu spawn --no-trigger` are gone**, and `pu trigger list` now lists a chat's triggers. Use `pu trigger preset list` for the files.
 - **Starting an agent never asks for a name**, on the Mac, iPad and Windows. Choose an agent, type a prompt or leave it empty, and press Enter. New worktrees still ask for theirs.
-- **`pu prompt create`, `pu agent create` and `pu swarm create` no longer replace a file that holds another item.** If `review.md` holds a prompt named `Code Review`, `pu prompt create review` now fails and says `review.md holds 'Code Review'`. Choose another name, or rename the file. Creating one under its own name still updates it.
+- **Trigger files are now presets**: lists of triggers to add to a chat with `pu trigger add --preset` or `pu spawn --trigger`. List them with `pu trigger preset list`; `pu trigger list` now lists a chat's triggers.
+- **A project you add starts nothing by itself.** Its triggers arrive switched off, messages waiting in its chats stay there unsent, and its terminals show as ended, also when you remove a project and add it again. A project whose `.pu` folder, or a folder in it that PurePoint keeps chats, triggers or agent output in, is a link is not added; the error names the folder.
+- **A chat whose file is in Git isn't reopened by itself**, and messages waiting in it stay unsent, with the reason. Chats in `.pu/conversations/` belong to one machine.
+- **`pu prompt create`, `pu agent create` and `pu swarm create` no longer replace a file that holds another item.** If `review.md` holds a prompt named `Code Review`, `pu prompt create review` now fails and says so. Creating one under its own name still updates it.
+- **Your own skills take the same access to change from another machine as a shell in Home.** File access alone is no longer enough, and a link in your skills folder no longer leads another machine out of it.
 
 ### Removed
 
-- The Skills, Prompts, Agents, Swarms and Triggers tabs in Settings › Agents, replaced by the page.
-- The **Name agents automatically** setting. The app deletes its saved value at the next start.
+- `pu trigger assign` and `pu spawn --no-trigger`. Use `pu trigger add` and `pu trigger pause`.
+- The **Name agents automatically** setting.
 
 ### Fixed
 
-- **A chat message sent from another device is captioned with that device's name on the iPhone and iPad**, such as "from iPhone", instead of a long ID. The same goes for a chat on another machine, on the Mac and Windows. A name the app doesn't know reads "from another machine".
-- **A browser tab opens again on the iPhone after its machine closed it to save memory.** It used to show "no tab" and a Reopen button that did nothing.
-- **A machine with Full access can put the mesh's projects in order.** Only an admin could, so a move on another machine was refused. Update the hub first: until then, the other machines say that it needs a newer PurePoint.
+#### Your machines
+
+- **The recovery key makes a machine an admin the first time.** On a machine that had missed even one change to the mesh, the right key was refused. A machine that was removed from the mesh while it was off accepted the key, but no other machine did; now it says that it was removed.
+- **A wrong recovery key says so where you entered it**, on the Mac and Windows: whether it isn't a recovery key or belongs to another mesh. The dialog stays open until the key is accepted. On Windows, Enter now sends the key; it did nothing before.
+- **A machine with Full access can put the mesh's projects in order.** Only an admin could. A refused move says which machine refused it and what is missing.
 - **"Remove from <machine>…" works.** The Mac, Windows, iPhone and iPad offered it for a project on another machine, and it was always refused. It needs Full access there, asks first as before, and keeps the folder, its worktrees and `.pu/`. Update that machine first.
 - **An iPad with Full access puts the mesh's projects in order.** A move was lost when the app quit. It now shows and changes the order the hub keeps, as your machines do. Update the hub first.
-- **A refused move of a project says which machine refused it and what is missing**, instead of the daemon's internal message.
-- **A phone or tablet with Full access is shown as such.** Older access that adds nothing, and permissions this version no longer has, made it read "Custom access".
-- Access given with an older version is signed again as today's even if the first try fails.
-- **Settings › Machines & devices says what your machine already has**: beside "Make this Mac an admin…", that it has full access, and what an admin can do besides. It also says where the recovery key was shown, and that a mesh's key stops working once its only machine leaves it. Before making a mesh, it offers to join the one you already have.
-- An agent that uses a saved prompt starts with that prompt wherever you start it. The command palette used the agent's own text when it had both.
-- **Saving a prompt, agent or swarm changes the file that holds it**, also when the file has another name than the item in it. It used to make a second file beside the first, and deleting said nothing and left the first there.
-- On Windows, Settings no longer shows a scroll bar on a section that fits. PurePoint's own scroll bar added 20 pixels to the page it was drawn on.
-- The worktree trash only ever deletes worktrees PurePoint put there, also when `worktrees.dir` names a folder that had a `.trash` of its own or is a link.
-- On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
-- A machine that joins a mesh with no hub and no discovery always keeps the address of the machine that invited it. It used to show as joined a moment before it kept that address, and a crash or failed write in that moment left it unable to reach any member.
-- A chat whose loop is stuck asks for you until you resume, switch off or remove the loop. It could miss the question, lose it when the daemon restarted, or go on asking after the loop was gone.
-- When a project sets its own command for OpenCode, a stored OpenCode chat starts it once the chat runs, not when you open the chat to read it.
-- `pu-engine &` in a terminal no longer stops as soon as it starts, waiting for the terminal.
-- The daemon answers more steadily when the disk is slow: it no longer looks up its own Home folder on every request.
-- **Restarting the daemon always starts it again.** If it was starting another program at that moment, it could stop and not come back.
-- **Adding a project starts nothing by itself.** Messages that were waiting in its chats are not sent; their text stays in the chat. Its terminals show as ended, so removing a project and adding it again no longer resumes them. A project whose `.pu` folder, or a folder in it that PurePoint keeps chats, triggers or agent output in, is a link is not added; the error names the folder.
-- Saving a project's settings, agents, swarms, templates or presets never writes through a link in its `.pu` folder: the link is replaced with a file.
-- Copying env files into a new worktree never writes through a link in the repository. A file is not copied where the repository has a link, or in a folder that is a link out of the worktree, and not read through a link the repository tracks. `pu spawn` says so; your own untracked links keep working.
-- **A finished command's output stays readable** with `pu read` until you remove its agent or worktree, after a daemon restart too. Before, it was gone about 30 seconds after the command ended. The last 1 MiB is kept, in a file only you can read.
-- **A command that ended with exit code 0 shows as done**, not broken, and one that ended with another code as failed with that code, in `pu status`, `pu watch` and the apps' sidebars. A very quick command could also lose its exit code entirely and show as broken.
+- **A phone or tablet with Full access is shown as such**, not as "Custom access" because of older permissions that add nothing.
+- Access given with an older version is brought up to date even if the first try fails, for example on a full disk.
+- **Settings › Machines & devices says more plainly where you stand**: what your machine's access already lets it do, what an admin can do besides, where the recovery key was shown, and when a key stops working. Before making a mesh, it offers to join the one you already have. On the Mac and iPad, a refused change now says so in view, not at the top of a page you had scrolled down.
+- **A chat message sent from another device is captioned with that device's name**, such as "from iPhone", instead of a long ID. A name the app doesn't know reads "from another machine".
+- `pu mesh join` no longer says that a join was cancelled when it had just worked.
+- **A machine too old for a request says it needs a newer PurePoint**, in the apps and `pu`, instead of a parser's error.
 - **`pu --machine <name> projects add|clone|remove` takes that machine's own paths**: a `C:\...` path from macOS or Linux, and a `/home/...` path from Windows, were refused as not absolute.
+- A machine that joins a mesh with no hub and no discovery always keeps the address of the machine that invited it. A crash at the wrong moment could leave it unable to reach any member.
+
+#### Agents and commands
+
+- **A finished command's output stays readable** with `pu read` until you remove its agent or worktree, after a daemon restart too. Before, it was gone about 30 seconds after the command ended. The last 1 MiB is kept, in a file only you can read and Git ignores.
+- **A command that ended with exit code 0 shows as done**, not broken, and one that ended with another code as failed with that code, in `pu status`, `pu watch` and the apps' sidebars. A very quick command could also lose its exit code and show as broken.
+- **A Claude agent in a terminal shows its status on Linux** when accounts there create files their group can write (umask 0002, the default on many distributions). It showed as unknown.
+- **One project that can't be read no longer blocks commands to agents in the others.** `pu` refused every agent ID until you named its project.
+- **An agent that uses a saved prompt starts with that prompt wherever you start it.** The command palette used the agent's own text when it had both.
+- **Saving a prompt, agent or swarm changes the file that holds it**, also when the file has another name than the item in it. It used to make a second file beside the first, and deleting left the first there.
+- When a project sets its own command for OpenCode, a stored OpenCode chat starts it once the chat runs, not when you open the chat to read it.
+- On the Mac and iPad, an agent's new name that arrives while you are renaming its row shows as soon as you finish or press Escape.
+- On Windows, Settings no longer shows a scroll bar on a section that fits.
+
+#### Files and the daemon
+
+- **A browser tab opens again on the iPhone after its machine closed it to save memory.** It showed "no tab" with a Reopen button that did nothing.
+- **Restarting the daemon always starts it again.** If it was starting another program at that moment, it could stop and not come back. The same goes for starting it by hand right after a crash.
+- The daemon answers more steadily when the disk is slow.
+- `pu-engine &` in a terminal no longer stops as soon as it starts, waiting for the terminal.
+- When the daemon is older than the CLI, the refusal says how to restart it.
+- The worktree trash only ever deletes worktrees PurePoint put there, also when `worktrees.dir` names a folder that had a `.trash` of its own or is a link.
+- Saving a project's settings, agents, swarms, templates or presets replaces a link in its `.pu` folder with a file, and never writes through it.
+- Copying env files into a new worktree skips links the repository tracks and folders that lead out of the worktree. `pu spawn` says what it didn't copy; your own untracked links keep working.
+- Whatever a commit or push check leaves running is stopped when the check ends.
+- Creating a worktree from a remote branch waits for another fetch of that branch with Git 2.51 to 2.53 too, instead of failing.
 
 ## [0.18.6] — 2026-12-23
 
