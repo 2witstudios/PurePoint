@@ -394,6 +394,49 @@ async fn given_an_app_whose_installer_cannot_start_should_keep_its_reason_after_
     assert_eq!(later.updates.state().unwrap().message.as_deref(), kept);
 }
 
+/// With no record on disk nobody could learn how it went: nothing starts,
+/// and nothing restarts.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_record_that_cannot_be_saved_should_not_start_install_or_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    let gone = root.path().join("gone");
+    let ran = root.path().join("ran");
+    let script = format!("touch '{}'", ran.display());
+    let first = engine(&gone, &app, &script, limits());
+    let (_, why) = refused(update(&first, None).await);
+    assert!(why.starts_with("The update wasn't started: "), "{why}");
+    assert_eq!(first.updates.state(), None);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!ran.exists(), "the installer ran");
+
+    // It could be saved at the start, but not before the restart.
+    let dir = root.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let script = format!("rm -r '{}'", dir.display());
+    let second = engine(&dir, &app, &script, limits());
+    started(update(&second, None).await);
+    let state = record(&second, |state| state.phase.is_over()).await;
+    assert!(state.message.unwrap().contains("installed but not started"));
+    assert!(!second.restart_requested());
+
+    // The app hears it before it stops this daemon.
+    std::fs::create_dir(&dir).unwrap();
+    let third = engine(&dir, &app, "exit 9", limits());
+    let _connection = register(&third, true).await;
+    let id = started(update(&third, None).await).id;
+    std::fs::remove_dir_all(&dir).unwrap();
+    started(third.report_app_update(report(&id, UpdatePhase::Downloading, Some("9.9.9"))));
+    let (_, why) = refused(third.report_app_update(report(&id, UpdatePhase::Installing, None)));
+    assert!(why.starts_with("The update was stopped: "), "{why}");
+    let state = third.updates.state().unwrap();
+    assert_eq!(
+        (state.phase, state.message),
+        (UpdatePhase::Failed, Some(why))
+    );
+}
+
 /// Two daemons in one folder, each on its own socket.
 #[tokio::test]
 async fn given_a_daemon_on_another_socket_should_leave_this_ones_update_alone() {

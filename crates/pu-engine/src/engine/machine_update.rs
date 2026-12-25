@@ -111,6 +111,8 @@ struct Run {
     by_app: bool,
     /// The app reported something.
     heard: bool,
+    /// The record on disk is as the one here.
+    saved: bool,
     /// When it fails unless it moves.
     deadline: Instant,
 }
@@ -214,13 +216,22 @@ pub(super) fn tidy(mut state: UpdateState) -> Option<UpdateState> {
     plain.then_some(state)
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) {
-    let written = serde_json::to_vec_pretty(value)
+fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    serde_json::to_vec_pretty(value)
         .map_err(std::io::Error::from)
-        .and_then(|json| pu_core::private_fs::write_private_file(path, &json));
-    if let Err(error) = written {
-        tracing::warn!(file = %path.display(), %error, "could not save the update's state");
-    }
+        .and_then(|json| pu_core::private_fs::write_private_file(path, &json))
+        .inspect_err(|error| {
+            tracing::warn!(file = %path.display(), %error, "could not save the update's state");
+        })
+}
+
+/// Why an update did not start or go on.
+#[derive(Debug)]
+enum Stopped {
+    /// Another one runs, or this one is over.
+    Over,
+    /// Its record can't be saved, so nobody could learn how it went.
+    NotSaved(std::io::Error),
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
@@ -248,9 +259,9 @@ impl Updates {
         Some(self.dir.get()?.join("desktop-app.json"))
     }
 
-    fn save(&self, state: &UpdateState, run: Option<&Run>) {
+    fn save(&self, state: &UpdateState, run: Option<&Run>) -> std::io::Result<()> {
         let Some(path) = self.state_path() else {
-            return;
+            return Ok(());
         };
         let run = run.map(|run| {
             let left = run.deadline.saturating_duration_since(Instant::now());
@@ -261,7 +272,7 @@ impl Updates {
             }
         });
         let state = state.clone();
-        write_json(&path, &Saved { state, run });
+        write_json(&path, &Saved { state, run })
     }
 
     fn state(&self) -> Option<UpdateState> {
@@ -274,11 +285,11 @@ impl Updates {
         current.run.as_ref().and(current.state.clone())
     }
 
-    /// Start a record, or the one that is already running.
-    fn begin(&self, run: Run, to_version: Option<String>) -> Result<UpdateState, UpdateState> {
+    /// Start a record, unless one runs or it can't be saved.
+    fn begin(&self, run: Run, to_version: Option<String>) -> Result<UpdateState, Stopped> {
         let mut current = lock(&self.current);
-        if let (Some(_), Some(state)) = (&current.run, &current.state) {
-            return Err(state.clone());
+        if current.run.is_some() {
+            return Err(Stopped::Over);
         }
         let now = crate::mesh::unix_now();
         let state = UpdateState {
@@ -290,20 +301,21 @@ impl Updates {
             started_at: now,
             updated_at: now,
         };
-        self.save(&state, Some(&run));
+        self.save(&state, Some(&run)).map_err(Stopped::NotSaved)?;
         current.state = Some(state.clone());
         current.run = Some(run);
         Ok(state)
     }
 
     /// The running update `id` moved: to `phase` (never back to an earlier
-    /// one), or further within it. `None` when it isn't running.
+    /// one), or further within it. The record here moves even when it can't
+    /// be saved; what needs it on disk must not go on then.
     fn advance(
         &self,
         id: &str,
         phase: UpdatePhase,
         to_version: Option<String>,
-    ) -> Option<UpdateState> {
+    ) -> Result<(), Stopped> {
         let rank = |phase| match phase {
             UpdatePhase::Downloading => 0,
             UpdatePhase::Installing => 1,
@@ -317,13 +329,13 @@ impl Updates {
             run: Some(run),
         } = &mut *current
         else {
-            return None;
+            return Err(Stopped::Over);
         };
         if state.id != id {
-            return None;
+            return Err(Stopped::Over);
         }
         if rank(phase) < rank(state.phase) {
-            return Some(state.clone());
+            return Ok(());
         }
         if phase == UpdatePhase::Downloading {
             run.deadline = Instant::now() + limits.quiet;
@@ -331,15 +343,17 @@ impl Updates {
             // Once: the rest shares one limit, however often it reports.
             run.deadline = Instant::now() + limits.install;
         }
-        let changed =
-            phase != state.phase || (to_version.is_some() && to_version != state.to_version);
+        if phase != state.phase || (to_version.is_some() && to_version != state.to_version) {
+            run.saved = false;
+        }
         state.phase = phase;
         state.to_version = to_version.or(state.to_version.take());
         state.updated_at = crate::mesh::unix_now();
-        if changed {
-            self.save(state, Some(run));
+        if !run.saved {
+            self.save(state, Some(run)).map_err(Stopped::NotSaved)?;
+            run.saved = true;
         }
-        Some(state.clone())
+        Ok(())
     }
 
     /// End the running update `id`. `None` when it isn't running.
@@ -361,7 +375,8 @@ impl Updates {
             }
         }
         state.updated_at = crate::mesh::unix_now();
-        self.save(state, None);
+        // Logged when it fails: it is over either way.
+        let _ = self.save(state, None);
         Some((state.clone(), run.by))
     }
 
@@ -485,6 +500,7 @@ impl Engine {
             by: run.by,
             by_app: true,
             heard: true,
+            saved: true,
             // A clock set back never makes it longer.
             deadline: Instant::now() + left.min(self.updates.tools.limits.install),
         });
@@ -492,7 +508,7 @@ impl Engine {
             tracing::info!(id = %state.id, "the desktop app is still installing an update");
         } else if !state.phase.is_over() {
             settle(&mut state, VERSION);
-            self.updates.save(&state, None);
+            let _ = self.updates.save(&state, None);
             self.audit_update("-", &state);
         }
         *lock(&self.updates.current) = Current {
@@ -590,12 +606,22 @@ impl Engine {
             revoked: Box::new(self.revocation_fence(principal)),
             by_app: app.is_some(),
             heard: false,
+            saved: true,
             deadline: Instant::now() + self.updates.tools.limits.quiet,
         };
         let to_version = version.map(|v| v.strip_prefix('v').unwrap_or(&v).to_string());
-        // Another request may have started one since: that one is answered.
-        let Ok(state) = self.updates.begin(run, to_version) else {
-            return self.update_status();
+        let state = match self.updates.begin(run, to_version) {
+            Ok(state) => state,
+            // Another request started one since: that one is answered.
+            Err(Stopped::Over) => return self.update_status(),
+            Err(Stopped::NotSaved(why)) => {
+                return error(
+                    "INTERNAL",
+                    format!(
+                        "The update wasn't started: PurePoint there can't save how it goes ({why})."
+                    ),
+                );
+            }
         };
         self.audit_update(&by, &state);
         if running_it {
@@ -660,7 +686,9 @@ impl Engine {
             let mut apps = lock(&self.updates.apps);
             if apps.registered.as_ref() != Some(&app) {
                 if let Some(path) = self.updates.app_path() {
-                    write_json(&path, &app);
+                    // Logged when it fails: it registers again each time it
+                    // connects.
+                    let _ = write_json(&path, &app);
                 }
                 apps.registered = Some(app);
             }
@@ -730,11 +758,19 @@ impl Engine {
                 let why = why.unwrap_or_else(|| "The PurePoint app couldn't update.".into());
                 self.end_update(&id, Err(why));
             }
-            phase => {
-                if self.updates.advance(&id, phase, to_version).is_none() {
-                    return error(UPDATE_OVER, "That update is over.");
+            phase => match self.updates.advance(&id, phase, to_version) {
+                Ok(()) => {}
+                Err(Stopped::Over) => return error(UPDATE_OVER, "That update is over."),
+                // Nothing is replaced yet: the next report saves it.
+                Err(Stopped::NotSaved(_)) if phase == UpdatePhase::Downloading => {}
+                Err(Stopped::NotSaved(why)) => {
+                    let why = format!(
+                        "The update was stopped: PurePoint there can't save how it goes ({why})."
+                    );
+                    self.end_update(&id, Err(why.clone()));
+                    return error("INTERNAL", why);
                 }
-            }
+            },
         }
         self.update_status()
     }
@@ -840,15 +876,16 @@ async fn run_installer(engine: Weak<Engine>, id: String, command: Command) {
             &id,
             Err("The update is installed but not started: whoever asked for it was removed from the mesh.".into()),
         ),
-        Ok(_) => {
-            if engine
-                .updates
-                .advance(&id, UpdatePhase::Restarting, None)
-                .is_some()
-            {
-                engine.request_restart();
-            }
-        }
+        Ok(_) => match engine.updates.advance(&id, UpdatePhase::Restarting, None) {
+            Ok(()) => engine.request_restart(),
+            Err(Stopped::Over) => {}
+            Err(Stopped::NotSaved(why)) => engine.end_update(
+                &id,
+                Err(format!(
+                    "The update is installed but not started: PurePoint there can't save how it goes ({why})."
+                )),
+            ),
+        },
     }
 }
 
@@ -907,7 +944,7 @@ async fn installed(engine: &Weak<Engine>, id: &str, mut command: Command) -> Res
                 let now = size_of(work.path()).await;
                 let running = engine.upgrade().is_some_and(|engine| {
                     if now != size {
-                        engine.updates.advance(id, UpdatePhase::Downloading, None);
+                        let _ = engine.updates.advance(id, UpdatePhase::Downloading, None);
                     }
                     engine.updates.deadline(id).is_some()
                 });
@@ -945,10 +982,10 @@ fn heard_output(engine: &Weak<Engine>, id: &str, said: &Mutex<Said>, line: &str)
     let version = |text: &str| Some(text.to_string()).filter(|text| is_version(text));
     if let Some(name) = line.strip_prefix("downloading purepoint-") {
         let to = name.split('-').next().and_then(version);
-        engine.updates.advance(id, UpdatePhase::Downloading, to);
+        let _ = engine.updates.advance(id, UpdatePhase::Downloading, to);
     } else if let Some(to) = line.strip_prefix("installing purepoint ") {
         let to = version(to.trim());
-        engine.updates.advance(id, UpdatePhase::Installing, to);
+        let _ = engine.updates.advance(id, UpdatePhase::Installing, to);
     } else if line.starts_with("already up to date") {
         lock(said).up_to_date = true;
     }
