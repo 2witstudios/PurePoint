@@ -177,6 +177,17 @@ import XCTest
         XCTAssertTrue(sent("install").isEmpty)
     }
 
+    func testGivenAppleSimulatorsShortcutsItShouldDoWhatTheySay() async {
+        await attach(extra: #","screen":{"width":402,"height":874,"orientation":"portrait"}"#)
+        for shortcut in [SimShortcut.home, .lock, .rotateLeft, .rotateLeft, .rotateRight, .screenshot, .record] {
+            session.perform(shortcut)
+        }
+        await until("all sent") { self.sent("record").count == 1 }
+        XCTAssertEqual(sent("input").count, 1, "Home; it has no Lock")
+        XCTAssertEqual(sent("rotate").map { $0["left"] as? Bool }, [true, true, nil])
+        XCTAssertEqual(sent("screenshot").count, 1)
+    }
+
     func testGivenATouchThisPersonShouldDriveUntilTheyHandBack() async {
         await attach(extra: #","claim":{"agent_id":"ag-1","project_root":"/repo"}"#)
         XCTAssertEqual(session.driverText(agent: "Fixer"), "Fixer is driving")

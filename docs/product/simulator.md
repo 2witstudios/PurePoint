@@ -69,6 +69,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - Given Open Link in a pane's menu, should open the web page or deep link on the simulator (SIM-32). An address without a scheme is a web page: `http` for localhost and numeric addresses, `https` for others.
 - Given a pane's More menu, should set or clear the simulator's location and set its text size, and press volume up, volume down and shake, showing only the buttons the simulator lists (SIM-33, SIM-34). What a simulator cannot do, it says in the pane (`SIM_UNSUPPORTED`).
 - Given a `.app`, `.ipa` or `.apk` file dropped on a pane, should install it and start it (SIM-35). When the install does not say which app it was, should say that it is installed and start nothing. When the simulator is on another computer, should say so.
+- Given a pane with the keyboard, should take the shortcuts of Apple's Simulator (SIM-36): Home (⇧⌘H), Lock (⌘L), rotate left and right (⌘← and ⌘→), screenshot (⌘S) and record (⌘R). They come before PurePoint's own while the pane has the keyboard.
 - Given a simulator that is deleted, should end its claim and close its panes (`removed`) within seconds. A list that fails is not a deletion.
 - Given a daemon that stops, starts again or dies, should leave none of the engines' processes behind.
 

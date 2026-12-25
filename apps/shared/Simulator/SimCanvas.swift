@@ -22,6 +22,7 @@ struct SimCanvas: NSViewRepresentable {
         view.onInput = { [session] in session.input($0) }
         view.onPaste = { [session] in session.paste($0) }
         view.onResize = { [session] in session.resize(width: $0, height: $1) }
+        view.onShortcut = { [session] in session.perform($0) }
         view.onSelect = { [session] point in Task { await session.select(at: point) } }
         view.onCancel = { [session] in session.stopSelecting() }
         view.selects = selects
@@ -39,6 +40,7 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
     var onPaste: ((String) -> Void)?
     var onResize: ((Int, Int) -> Void)?
     var onFocus: (() -> Void)?
+    var onShortcut: ((SimShortcut) -> Void)?
     var onSelect: ((CGPoint) -> Void)?
     var onCancel: (() -> Void)?
     var drives = true
@@ -171,6 +173,10 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
             event.modifierFlags.intersection([.command, .control, .option]) == .command
         else { return super.performKeyEquivalent(with: event) }
         let press = Self.press(event)
+        if let shortcut = press.simShortcut {
+            if !event.isARepeat { onShortcut?(shortcut) }
+            return true
+        }
         // The simulator is only looked at.
         guard !selects else { return super.performKeyEquivalent(with: event) }
         if press.isPaste {

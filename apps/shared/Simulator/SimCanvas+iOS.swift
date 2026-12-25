@@ -22,6 +22,7 @@ struct SimCanvas: UIViewRepresentable {
         view.onInput = { [session] in session.input($0) }
         view.onPaste = { [session] in session.paste($0) }
         view.onResize = { [session] in session.resize(width: $0, height: $1) }
+        view.onShortcut = { [session] in session.perform($0) }
         view.onSelect = { [session] point in Task { await session.select(at: point) } }
         view.onCancel = { [session] in session.stopSelecting() }
         view.selects = selects
@@ -74,6 +75,7 @@ class SimCanvasUIView: UIView, UIKeyInput {
     var onPaste: ((String) -> Void)?
     var onResize: ((Int, Int) -> Void)?
     var onFocus: (() -> Void)?
+    var onShortcut: ((SimShortcut) -> Void)?
     var onSelect: ((CGPoint) -> Void)?
     var onCancel: (() -> Void)?
     /// A finger already down when this changes is lifted there, and picks nothing.
@@ -270,6 +272,10 @@ class SimCanvasUIView: UIView, UIKeyInput {
                 code: SimKeyPress.code(hidUsage: key.keyCode.rawValue), characters: Self.typed(key),
                 shift: flags.contains(.shift), control: flags.contains(.control),
                 option: flags.contains(.alternate), command: flags.contains(.command))
+            if let shortcut = pressed.simShortcut {
+                onShortcut?(shortcut)
+                continue
+            }
             if selects {
                 if pressed.code == "Escape" { onCancel?() } else { unhandled.insert(press) }
                 continue

@@ -202,6 +202,21 @@ struct SimulatorInputTests {
         #expect(files.map(SimEntry.isApp) == [true, true, true, false, false])
     }
 
+    // MARK: - Apple's shortcuts
+
+    @Test func appleSimulatorsShortcutsAreTheSimulators() {
+        func press(_ code: String, _ text: String = "", shift: Bool = false, option: Bool = false) -> SimShortcut? {
+            SimKeyPress(code: code, characters: text, shift: shift, option: option, command: true).simShortcut
+        }
+        #expect(press("KeyH", "h", shift: true) == .home && press("KeyH", "h") == nil)
+        #expect(press("KeyL", "l") == .lock && press("KeyL", "l", shift: true) == nil)
+        #expect(press("KeyS", "s") == .screenshot && press("KeyR", "r") == .record)
+        #expect(press("ArrowLeft") == .rotateLeft && press("ArrowRight") == .rotateRight)
+        #expect(press("ArrowLeft", option: true) == nil, "PurePoint moves between panes with these")
+        #expect(press("KeyC", "c") == nil && press("KeyW", "w") == nil && press("KeyT", "t") == nil)
+        #expect(SimKeyPress(code: "KeyS", characters: "s").simShortcut == nil)
+    }
+
     @Test func waitingOpsJoinOnlyWhereNothingIsLost() {
         func at(_ x: Double) -> CGPoint { CGPoint(x: x, y: 0.5) }
         let move = SimOp.input(.touch(.move, at(0.2)))

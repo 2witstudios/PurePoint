@@ -167,7 +167,7 @@ struct SimView: View {
         if has(.back) { icon("Back", "chevron.backward") { session.input(.button(.back)) } }
         if has(.home) {
             // Apple's own Home symbol is a house; Android's is a circle.
-            icon("Home", session.sim?.platform == .android ? "circle" : "house") { session.input(.button(.home)) }
+            icon("Home", session.sim?.platform == .android ? "circle" : "house", shortcut: .home) { session.input(.button(.home)) }
         }
         if has(.appSwitcher) {
             icon("App Switcher", "square.stack") { session.input(.button(.appSwitcher)) }
@@ -189,13 +189,13 @@ struct SimView: View {
     /// Everything else, side by side where there is room.
     @ViewBuilder private var tools: some View {
         Divider().frame(height: 16)
-        icon("Rotate", "rotate.right", session.rotate)
+        icon("Rotate", "rotate.right", shortcut: .rotateRight, session.rotate)
         if session.sim?.appearance != nil {
             icon(appearanceTitle, "circle.lefthalf.filled", session.toggleAppearance)
         }
-        icon("Take Screenshot", "camera", session.screenshot)
+        icon("Take Screenshot", "camera", shortcut: .screenshot, session.screenshot)
         recordButton
-        if has(.lock) { icon("Lock", "lock") { session.input(.button(.lock)) } }
+        if has(.lock) { icon("Lock", "lock", shortcut: .lock) { session.input(.button(.lock)) } }
     }
 
     /// The rest, and what is beside it only where there is room.
@@ -261,7 +261,7 @@ struct SimView: View {
             Image(systemName: recording ? "stop.circle.fill" : "record.circle")
                 .foregroundStyle(recording ? Color.red : Color.primary)
         }
-        .help(recordTitle)
+        .help("\(recordTitle) (\(SimShortcut.record.keys))")
         .accessibilityLabel(recordTitle)
     }
 
@@ -282,10 +282,12 @@ struct SimView: View {
     }
     #endif
 
-    private func icon(_ title: String, _ image: String, _ action: @escaping () -> Void) -> some View {
+    private func icon(
+        _ title: String, _ image: String, shortcut: SimShortcut? = nil, _ action: @escaping () -> Void
+    ) -> some View {
         Button(title, systemImage: image, action: action)
             .labelStyle(.iconOnly)
-            .help(title)
+            .help(shortcut.map { "\(title) (\($0.keys))" } ?? title)
     }
 
     /// Takes the same room whoever drives, and with no agent there: a touch takes control, and

@@ -252,8 +252,21 @@ final class SimSession: ViewerStreamOwner {
     }
 
     func rotate() { send(.rotate()) }
+    func rotateLeft() { send(.rotate(left: true)) }
 
     func has(_ button: SimButton) -> Bool { sim?.buttons.contains(button) == true }
+
+    func perform(_ shortcut: SimShortcut) {
+        guard isOn else { return }
+        switch shortcut {
+        case .home: if has(.home) { input(.button(.home)) }
+        case .lock: if has(.lock) { input(.button(.lock)) }
+        case .rotateLeft: rotateLeft()
+        case .rotateRight: rotate()
+        case .screenshot: screenshot()
+        case .record: setRecording(sim?.recording != true)
+        }
+    }
 
     /// Opens what a person typed: a web page or an app's deep link.
     func openLink(_ typed: String) {
