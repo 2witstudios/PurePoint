@@ -36,7 +36,8 @@ export type MachineStats = {
    * What restarting the daemon does to those agents: this many can be
    * resumed afterwards (chats, and terminal agents with a session to go
    * back to), and [`Self::agents_ending`] end for good. The two add up to
-   * `agents_running`. Absent from a daemon too old to say.
+   * `agents_running`. Absent from a daemon too old to say, and while a
+   * project there can't be read.
    */
   agents_resumable?: number;
   /**
