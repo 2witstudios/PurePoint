@@ -159,36 +159,49 @@
   white-space: nowrap;
 }
 
-/* The Location (MESH-FOUNDATION): "on <computer> Ctrl+Tab", at the header's trailing edge. */
+/* The Location (MESH-FOUNDATION): "Location <computer> Ctrl+Tab" and its note, above both steps. */
 .palette-location {
-  margin-left: auto;
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
   flex-shrink: 0;
-  font-size: 13px;
+  padding: 12px 16px 0;
+  font-size: 12px;
   color: var(--secondary-text);
 }
 
+.palette-location-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+}
+
+.palette-location label {
+  font-weight: 500;
+}
+
 .palette-location select {
+  min-width: 0;
+  padding: 1px 4px;
   font: inherit;
+  font-size: 13px;
   font-weight: 500;
   color: var(--pp-app-text);
-  background: transparent;
-  border: none;
-  padding: 0;
+  background: var(--palette-field-background);
+  border: 1px solid var(--palette-field-border);
+  border-radius: 5px;
   cursor: pointer;
 }
 
 .palette-location-key {
+  flex-shrink: 0;
   font-size: 11px;
   color: var(--pp-system-tertiary-label);
 }
 
-.palette-location-blocked {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--secondary-text);
+.palette-location-note {
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .palette-name {

@@ -329,7 +329,7 @@ describe('CommandPalettePanel keyboard', () => {
     const split = focusedSurface(layout())?.id;
     for (const target of [empty, newTab, split]) {
       if (target == null) throw new Error('Expected an empty surface');
-      fillSurface(app, id, target, { kind: 'openBrowserPane' });
+      fillSurface(app, id, target, { kind: 'openBrowserPane' }, null);
     }
 
     const browser = browserContent();
@@ -659,6 +659,86 @@ describe('CommandPaletteHost', () => {
     expect(screen.queryByTestId('command-palette')).toBeNull();
   });
 
+  it('shows the Location from the start, says where each item goes, and starts nothing on a computer it cannot use', () => {
+    const onSelect = vi.fn();
+    const computer = (id: string, name: string, reason: string | null = null) => ({
+      id,
+      machineId: id === 'local' ? null : id,
+      name,
+      checkoutId: `${id}|/r`,
+      reason,
+      warning: null,
+    });
+    const saved: CommandPaletteItem = {
+      kind: 'agentDef',
+      def: {
+        name: 'Reviewer',
+        agent_type: 'claude',
+        template: null,
+        inline_prompt: 'Review it',
+        tags: [],
+        scope: 'local',
+        available_in_command_dialog: true,
+        icon: null,
+        command: null,
+      },
+    };
+    render(<CommandPaletteHost />);
+    act(() => {
+      showPalette({
+        items: [saved, { kind: 'files' }],
+        location: {
+          projectId: 'p-abcdefghijklmnop',
+          options: [computer('local', 'Windows'), computer('s1', 'studio')],
+          selectedId: 's1',
+          openedFromId: 's1',
+          fillsTab: true,
+        },
+        onSelect,
+      });
+    });
+    // Before anything is picked, on the tab's own computer.
+    const menu = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Location' });
+    expect(menu.value).toBe('s1');
+    expect(screen.queryByRole('status')).toBeNull();
+
+    fireEvent.keyDown(search(), { key: 'Tab', ctrlKey: true });
+    expect(menu.value).toBe('local');
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Opens in its own workspace on Windows, not in this tab.',
+    );
+    key(search(), 'ArrowDown');
+    expect(screen.getByRole('status')).toHaveTextContent('Files stays on studio.');
+
+    act(() => {
+      refineLocation(shownPaletteId() ?? -1, [
+        computer('local', 'Windows', 'Windows is offline'),
+        computer('s1', 'studio'),
+      ]);
+    });
+    key(search(), 'ArrowUp');
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Windows is offline. Choose another location, or try again later.',
+    );
+    // The reason once: the chosen computer shows only its name.
+    expect(menu.selectedOptions[0]?.text).toBe('Windows');
+    // It would start at once; it stays open instead.
+    key(search(), 'Enter');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(isPaletteVisible()).toBe(true);
+
+    // Chosen with the mouse, typing goes back to the filter.
+    menu.focus();
+    fireEvent.pointerDown(menu);
+    fireEvent.change(menu, { target: { value: 's1' } });
+    expect(document.activeElement).toBe(search());
+    key(search(), 'Enter');
+    expect(onSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'spawnAgentDef' }),
+      expect.objectContaining({ selectedId: 's1' }),
+    );
+  });
+
   it('shows the Location for a new worktree, steps it with Ctrl+Tab, and answers with the computer chosen', () => {
     const onSelect = vi.fn();
     const location = {
@@ -683,6 +763,8 @@ describe('CommandPaletteHost', () => {
         { id: 'l1', machineId: 'l1', name: 'lab', checkoutId: null, reason: null, warning: null },
       ],
       selectedId: 'local',
+      openedFromId: 'local',
+      fillsTab: false,
     };
     render(<CommandPaletteHost />);
     act(() => {
@@ -721,6 +803,8 @@ describe('CommandPaletteHost', () => {
       projectId: 'p-abcdefghijklmnop',
       options: [local, option('s1', 'studio', null)],
       selectedId: 's1',
+      openedFromId: 's1',
+      fillsTab: false,
     };
     render(<CommandPaletteHost />);
     act(() => {
@@ -742,7 +826,7 @@ describe('CommandPaletteHost', () => {
 
     // Only the person moves it.
     fireEvent.change(menu(), { target: { value: 'local' } });
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Starts on Windows.');
     key(screen.getByRole('textbox', { name: 'Name' }), 'Enter');
     expect(onSelect).toHaveBeenCalledWith(
       { kind: 'createWorktree', name: null, nested: false },

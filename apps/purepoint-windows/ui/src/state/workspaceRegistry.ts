@@ -886,6 +886,22 @@ export class WorkspaceRegistry {
     });
   }
 
+  /**
+   * Close a tab whose agent opened on another computer instead (MESH-ISSUE.115), unless it was
+   * filled since or is the only tab in its pane.
+   */
+  closeLeftoverTab(workspaceId: string, surfaceId: number): void {
+    const workspace = this.workspace(workspaceId);
+    const leafId = workspace === null ? null : leafIdOfSurface(workspace, surfaceId);
+    if (workspace === null || leafId === null) return;
+    if (surfaceById(workspace, surfaceId)?.content.kind !== 'empty') return;
+    const isReserved = [...this.reservationsByProject.values()].some((reservations) =>
+      reservations.some((r) => r.workspaceId === workspaceId && r.surfaceId === surfaceId),
+    );
+    if (isReserved || (workspace.panes[leafId]?.tabs.length ?? 0) < 2) return;
+    this.closeTab(workspaceId, surfaceId);
+  }
+
   /** Move a tab to a 0-based position in a pane (`null` appends). The agent keeps running. */
   moveTab(
     workspaceId: string,

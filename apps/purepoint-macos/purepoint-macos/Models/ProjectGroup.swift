@@ -110,6 +110,12 @@ struct ProjectGroup {
         (checkouts.first { $0.location.isReachable } ?? checkouts.first)?.project
     }
 
+    /// Where the project row's New starts unless the person changes it: this computer's checkout,
+    /// even while it can't be used, else the one that speaks for the project.
+    var spawnDefault: ProjectState? {
+        checkouts.first { $0.location.isLocal }?.project ?? primary
+    }
+
     /// A repository with no identifying remote (D-H16).
     var isLocalOnly: Bool { remoteKey == nil && id.hasPrefix(ProjectGrouping.localOnlyPrefix) }
 

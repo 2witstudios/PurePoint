@@ -324,6 +324,17 @@ export function groupPrimary(group: ProjectGroup): ProjectSnapshot | null {
   );
 }
 
+/**
+ * Where the project row's New starts unless the person changes it: this computer's checkout, even
+ * while it can't be used, else the one that speaks for the project.
+ */
+export function groupSpawnDefault(group: ProjectGroup): ProjectSnapshot | null {
+  return (
+    group.checkouts.find((checkout) => isLocalLocation(checkout.location))?.project ??
+    groupPrimary(group)
+  );
+}
+
 /** A repository with no identifying remote (D-H16). */
 export function groupIsLocalOnly(group: ProjectGroup): boolean {
   return group.remoteKey === null && group.id.startsWith(LOCAL_ONLY_PREFIX);
