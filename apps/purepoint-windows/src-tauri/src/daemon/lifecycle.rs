@@ -258,12 +258,14 @@ impl DaemonLifecycle {
     }
 
     /// Shut the running daemon down (`Shutdown`, then terminate after 3 s) before an update
-    /// installs (WIN-10.3); agents are suspended and resume on the next start.
-    pub async fn stop_daemon(&self) {
-        let _serial = self.operation.lock().await;
+    /// installs (WIN-10.3); agents are suspended and resume on the next start. No daemon is
+    /// started while the returned guard is held.
+    pub async fn stop_daemon(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let serial = self.operation.lock().await;
         self.stop_existing().await;
         *lock(&self.launched_pid) = None;
         self.set_state(ConnectionState::Idle);
+        serial
     }
 
     /// One health request (the `daemon_health` command).

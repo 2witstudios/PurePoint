@@ -11,9 +11,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use pu_core::protocol::UpdatePhase;
+use purepoint_windows_lib::remote_update::{self, Report};
 use purepoint_windows_lib::updater::{
-    PLACEHOLDER_PUBKEY, UpdaterService, UpdaterStatus, app_updater, configured_pubkey,
-    is_release_key,
+    PLACEHOLDER_PUBKEY, UpdaterService, UpdaterStatus, app_updater, app_updater_with,
+    configured_pubkey, is_release_key,
 };
 use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
@@ -25,13 +27,22 @@ const PAYLOAD: &[u8] = b"PurePoint updater test payload (WIN-10.3). Not an insta
 const GOOD_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRT3NGdXRQc0JMd2lOZE1JQ1o4emVoT2lBSVhpZDNjNGZlVW1xOUdNZXd5cWVybjNwOVN1UmhseW44QmV6NytsdDVOak5Fazl0eExibUgxOFY5OENadEw3R0cvaVdBcWdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1Njg5MDEyCWZpbGU6cGF5bG9hZC5iaW4JdmVyc2lvbjowLjIuMApZL21GUFcxN0pHS2RNM1FvOWMwOS9DRFNERXdRUFNsdFRZTWdXTE9OZ2p4bTZ0d2JrVGNRU3M4WVhSdzA2Q0M1aFhOdFVEUlVaN3hDSEVrMHpRSjZBdz09Cg==";
 const FOREIGN_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOHUrZm10RVF0ZEtzS2VqaG4vZ01LRnRaOGR4dXFFTFQ2N1hNaDZYNWcrTTlHa2VPekZZUTNKTVFZZHpiM29yNlFnQUQ5ajZodlE2ai93WXpPaVB5dzZNcWg0dE93cUE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1Njg5MDEyCWZpbGU6cGF5bG9hZC5iaW4JdmVyc2lvbjowLjIuMApRd3JsTUw2NWNyU1c2RWkrMXFhSjJLUXFMZFEzcHJzQ2VtaE9aYlYyWlZ3UUJvTDNIZFZMdVFRN3U2K3BnVi9jUVhsZ2RvR2ZyR20xa0lQNm9PYTBDZz09Cg==";
 
+/// The stall limit in these tests.
+const STALL: Duration = Duration::from_millis(250);
+
 /// A one-file-per-path HTTP server on 127.0.0.1, counting requests.
 struct FeedServer {
     base: String,
     requests: Arc<AtomicUsize>,
 }
 
-fn respond(mut stream: TcpStream, routes: &[(String, Vec<u8>)], requests: &AtomicUsize) {
+/// `stalls`: how many downloads still stop half way, their connection left open.
+fn respond(
+    mut stream: TcpStream,
+    routes: &[(String, Vec<u8>)],
+    requests: &AtomicUsize,
+    stalls: &AtomicUsize,
+) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() {
@@ -54,6 +65,18 @@ fn respond(mut stream: TcpStream, routes: &[(String, Vec<u8>)], requests: &Atomi
                 body.len()
             )
             .into_bytes();
+            let stalled = path == "/setup.exe"
+                && stalls
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok();
+            if stalled {
+                reply.extend_from_slice(&body[..body.len() / 2]);
+                let _ = stream.write_all(&reply);
+                std::thread::sleep(STALL * 4);
+                return;
+            }
             reply.extend_from_slice(body);
             reply
         }
@@ -71,6 +94,11 @@ fn respond(mut stream: TcpStream, routes: &[(String, Vec<u8>)], requests: &Atomi
 impl FeedServer {
     /// Serves `/latest-windows.json` (announcing `version`, signed `signature`) and `/setup.exe`.
     fn start(version: &str, signature: &str) -> Self {
+        Self::stalling(version, signature, 0)
+    }
+
+    /// [`Self::start`], whose first `stalls` downloads stop half way.
+    fn stalling(version: &str, signature: &str, stalls: usize) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1");
         let base = format!("http://{}", listener.local_addr().expect("addr"));
         let platform =
@@ -96,8 +124,9 @@ impl FeedServer {
         let requests = Arc::new(AtomicUsize::new(0));
         let counter = requests.clone();
         std::thread::spawn(move || {
+            let stalls = AtomicUsize::new(stalls);
             for stream in listener.incoming().flatten() {
-                respond(stream, &routes, &counter);
+                respond(stream, &routes, &counter, &stalls);
             }
         });
         Self { base, requests }
@@ -210,7 +239,7 @@ async fn given_signature_from_another_key_should_fail_and_keep_nothing() {
         UpdaterStatus::Available { .. }
     ));
     let status = service.download().await;
-    let UpdaterStatus::Error { message } = &status else {
+    let UpdaterStatus::Error { message, .. } = &status else {
         panic!("expected an error, got {status:?}");
     };
     assert!(
@@ -230,7 +259,7 @@ async fn given_signature_for_another_version_should_fail() {
     service.check(|| app_updater(app.handle())).await;
     let status = service.download().await;
     assert!(
-        matches!(&status, UpdaterStatus::Error { message } if message.contains("signed for version 0.2.0")),
+        matches!(&status, UpdaterStatus::Error { message, .. } if message.contains("signed for version 0.2.0")),
         "{status:?}"
     );
 }
@@ -264,11 +293,220 @@ async fn given_unreachable_feed_should_report_retrieval_error() {
     let service = service_for(&app);
     let status = service.check(|| app_updater(app.handle())).await;
     assert!(
-        matches!(&status, UpdaterStatus::Error { message } if message.starts_with("An error occurred in retrieving update information")),
+        matches!(&status, UpdaterStatus::Error { message, .. } if message.starts_with("An error occurred in retrieving update information")),
         "{status:?}"
     );
     // A failed check may be retried.
     assert!(status.can_check());
+}
+
+#[tokio::test]
+async fn given_a_download_that_stalls_should_start_it_again_and_then_give_up() {
+    for (stalls, ready) in [(2, true), (3, false)] {
+        let server = FeedServer::stalling("0.2.0", GOOD_SIG, stalls);
+        let app = app(&server.feed_url(), DEV_PUBKEY);
+        let service = service_for(&app);
+        service
+            .check(|| app_updater_with(app.handle(), STALL))
+            .await;
+        let status = service.download().await;
+        assert_eq!(server.requests(), 4, "the feed and three tries");
+        if ready {
+            assert!(matches!(status, UpdaterStatus::ReadyToRestart { .. }));
+        } else {
+            assert!(
+                matches!(&status, UpdaterStatus::Error { reason, .. }
+                    if reason == "The download kept stopping before it was complete."),
+                "{status:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn given_a_verified_download_should_keep_it_when_the_feed_is_checked_again() {
+    let server = FeedServer::start("0.2.0", GOOD_SIG);
+    let app = app(&server.feed_url(), DEV_PUBKEY);
+    let service = service_for(&app);
+    service.check(|| app_updater(app.handle())).await;
+    let ready = service.download().await;
+    assert_eq!(service.check(|| app_updater(app.handle())).await, ready);
+    let (_update, bytes) = service.take_for_install().expect("still ready");
+    assert_eq!(bytes, PAYLOAD);
+}
+
+/// The app's side of an update another machine asked for: the reports it sends, and an
+/// installer that does not start.
+struct Asked {
+    app: tauri::AppHandle<MockRuntime>,
+    service: UpdaterService,
+    reports: Mutex<Vec<(UpdatePhase, Option<String>, Option<String>)>>,
+    /// The phase the daemon refuses.
+    refused: Option<UpdatePhase>,
+    installed: AtomicUsize,
+}
+
+impl Asked {
+    fn new(app: &tauri::App<MockRuntime>, refused: Option<UpdatePhase>) -> Self {
+        Self {
+            app: app.handle().clone(),
+            service: service_for(app),
+            reports: Mutex::default(),
+            refused,
+            installed: AtomicUsize::new(0),
+        }
+    }
+
+    async fn update(&self) -> Vec<(UpdatePhase, Option<String>, Option<String>)> {
+        let update = remote_update::update(&self.service, self);
+        tokio::time::timeout(Duration::from_secs(20), update)
+            .await
+            .expect("the update ends");
+        lock(&self.reports).clone()
+    }
+
+    fn installed(&self) -> usize {
+        self.installed.load(Ordering::SeqCst)
+    }
+}
+
+impl remote_update::Host for Asked {
+    fn updater(&self) -> Result<tauri_plugin_updater::Updater, tauri_plugin_updater::Error> {
+        app_updater_with(&self.app, STALL)
+    }
+
+    async fn report(&self, report: Report) -> bool {
+        let wanted = self.refused != Some(report.phase);
+        lock(&self.reports).push((report.phase, report.to_version, report.message));
+        wanted
+    }
+
+    async fn install(&self) {
+        let (_update, bytes) = self.service.take_for_install().expect("ready to install");
+        assert_eq!(bytes, PAYLOAD);
+        self.installed.fetch_add(1, Ordering::SeqCst);
+        self.service
+            .fail("no".into(), "Windows could not start the installer.");
+    }
+}
+
+fn reported(
+    phase: UpdatePhase,
+    version: Option<&str>,
+    message: Option<&str>,
+) -> (UpdatePhase, Option<String>, Option<String>) {
+    (
+        phase,
+        version.map(str::to_owned),
+        message.map(str::to_owned),
+    )
+}
+
+#[tokio::test]
+async fn given_another_machine_asks_should_install_without_asking_and_report_every_phase() {
+    let server = FeedServer::start("0.2.0", GOOD_SIG);
+    let app = app(&server.feed_url(), DEV_PUBKEY);
+    let asked = Asked::new(&app, None);
+    let new = Some("0.2.0");
+    assert_eq!(
+        asked.update().await,
+        [
+            reported(UpdatePhase::Downloading, None, None),
+            reported(UpdatePhase::Downloading, new, None),
+            reported(UpdatePhase::Installing, new, None),
+            reported(UpdatePhase::Restarting, new, None),
+            // This installer does not start: the reason reaches the person who asked.
+            reported(
+                UpdatePhase::Failed,
+                None,
+                Some("Windows could not start the installer.")
+            ),
+        ]
+    );
+    assert_eq!(asked.installed(), 1);
+}
+
+#[tokio::test]
+async fn given_the_newest_version_should_report_done_and_install_nothing() {
+    let server = FeedServer::start("0.1.0", GOOD_SIG);
+    let app = app(&server.feed_url(), DEV_PUBKEY);
+    let asked = Asked::new(&app, None);
+    assert_eq!(
+        asked.update().await,
+        [
+            reported(UpdatePhase::Downloading, None, None),
+            reported(UpdatePhase::Done, Some("0.1.0"), None),
+        ]
+    );
+    assert_eq!(asked.installed(), 0);
+}
+
+#[tokio::test]
+async fn given_an_id_the_daemon_refuses_should_fetch_nothing() {
+    let server = FeedServer::start("0.2.0", GOOD_SIG);
+    let app = app(&server.feed_url(), DEV_PUBKEY);
+    let asked = Asked::new(&app, Some(UpdatePhase::Downloading));
+    assert_eq!(asked.update().await.len(), 1);
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn given_an_update_that_is_over_before_it_installs_should_not_install_it() {
+    let server = FeedServer::start("0.2.0", GOOD_SIG);
+    let app = app(&server.feed_url(), DEV_PUBKEY);
+    let asked = Asked::new(&app, Some(UpdatePhase::Installing));
+    asked.update().await;
+    assert_eq!(asked.installed(), 0);
+    // The person at this PC can still install it.
+    assert!(matches!(
+        asked.service.status(),
+        UpdaterStatus::ReadyToRestart { .. }
+    ));
+}
+
+#[tokio::test]
+async fn given_a_bad_signature_or_no_release_key_should_report_why_and_install_nothing() {
+    for (key, signature, why) in [
+        (
+            DEV_PUBKEY,
+            FOREIGN_SIG,
+            "The update's signature could not be verified, so it was not installed.",
+        ),
+        (
+            PLACEHOLDER_PUBKEY,
+            GOOD_SIG,
+            "The PurePoint app on that PC is a build that can't update itself.",
+        ),
+    ] {
+        let server = FeedServer::start("0.2.0", signature);
+        let app = app(&server.feed_url(), key);
+        let asked = Asked::new(&app, None);
+        let reports = asked.update().await;
+        assert_eq!(
+            reports.last(),
+            Some(&reported(UpdatePhase::Failed, None, Some(why)))
+        );
+        assert_eq!(asked.installed(), 0);
+    }
+}
+
+#[tokio::test]
+async fn given_the_person_is_already_downloading_should_join_that_download() {
+    // Its first try stalls, so the request arrives while it is under way.
+    let server = FeedServer::stalling("0.2.0", GOOD_SIG, 1);
+    let app = app(&server.feed_url(), DEV_PUBKEY);
+    let asked = Asked::new(&app, None);
+    asked
+        .service
+        .check(|| app_updater_with(app.handle(), STALL))
+        .await;
+    let (_, reports) = tokio::join!(asked.service.download(), asked.update());
+    assert_eq!(server.requests(), 3, "one check, one download tried twice");
+    assert_eq!(asked.installed(), 1);
+    assert_eq!(
+        reports[1],
+        reported(UpdatePhase::Installing, Some("0.2.0"), None)
+    );
 }
 
 #[test]

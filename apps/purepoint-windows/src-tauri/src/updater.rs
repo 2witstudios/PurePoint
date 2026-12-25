@@ -12,6 +12,7 @@
 //! States follow Sparkle's standard driver: check → up to date or available (version and notes)
 //! → download (progress, signature verified) → ready to install → install and relaunch. Before
 //! the installer runs the daemon is shut down; the installer's hooks then stop anything left.
+//! An update asked for from another machine takes the same steps (`crate::remote_update`).
 //!
 //! Tauri surface (front end: `ui/src/services/updater.ts`): commands `updater_status`,
 //! `updater_check`, `updater_download` and `updater_install`, and the `updater-state` event
@@ -33,8 +34,15 @@ pub const PLACEHOLDER_PUBKEY: &str =
 /// Event emitted with the new [`UpdaterStatus`] whenever it changes.
 pub const UPDATER_STATE_EVENT: &str = "updater-state";
 
-/// How long one feed or download request may take.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long reading the feed may take.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a download may receive nothing before it counts as stalled. One that keeps moving
+/// may take as long as it needs.
+const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often a download that stalls or is cut off starts again before it fails.
+const DOWNLOAD_RETRIES: u32 = 2;
 
 /// Download progress is emitted at most once per this many bytes (and at the end).
 const PROGRESS_STEP: u64 = 256 * 1024;
@@ -77,10 +85,20 @@ pub enum UpdaterStatus {
     },
     Error {
         message: String,
+        /// Why, in one plain sentence, for the person who asked from another machine.
+        #[serde(skip)]
+        reason: String,
     },
 }
 
 impl UpdaterStatus {
+    fn failed(error: &UpdateError, unreachable: &str) -> Self {
+        Self::Error {
+            message: describe(error),
+            reason: plain_reason(error, unreachable).into(),
+        }
+    }
+
     /// Whether a new check may start (Sparkle's `canCheckForUpdates`).
     pub fn can_check(&self) -> bool {
         !matches!(
@@ -131,6 +149,31 @@ fn describe(error: &UpdateError) -> String {
     }
 }
 
+/// [`describe`] without the technical part; `unreachable` when the network failed.
+fn plain_reason<'a>(error: &UpdateError, unreachable: &'a str) -> &'a str {
+    match error {
+        UpdateError::Minisign(_)
+        | UpdateError::Base64(_)
+        | UpdateError::SignatureUtf8(_)
+        | UpdateError::SignedVersionMismatch { .. }
+        | UpdateError::MissingSignedVersion => {
+            "The update's signature could not be verified, so it was not installed."
+        }
+        UpdateError::Reqwest(_) | UpdateError::Network(_) => unreachable,
+        UpdateError::ReleaseNotFound
+        | UpdateError::Serialization(_)
+        | UpdateError::TargetNotFound(_)
+        | UpdateError::TargetsNotFound(_) => "No release was found for that PC.",
+        _ => "The update could not be prepared.",
+    }
+}
+
+/// A download worth starting again: the connection stalled or was cut off. A refusal or a bad
+/// signature would only come back the same.
+fn is_interrupted(error: &UpdateError) -> bool {
+    matches!(error, UpdateError::Reqwest(_))
+}
+
 type Listener = Box<dyn Fn(&UpdaterStatus) + Send + Sync>;
 
 #[derive(Default)]
@@ -145,6 +188,8 @@ struct Inner {
     status: Mutex<UpdaterStatus>,
     pending: Mutex<Pending>,
     listeners: Mutex<Vec<Listener>>,
+    /// Raised with every status, for [`UpdaterService::changes`].
+    changes: tokio::sync::watch::Sender<()>,
 }
 
 /// The update state machine; the Tauri commands drive it.
@@ -175,6 +220,7 @@ impl UpdaterService {
                 status: Mutex::new(status),
                 pending: Mutex::new(Pending::default()),
                 listeners: Mutex::new(Vec::new()),
+                changes: tokio::sync::watch::Sender::new(()),
             }),
         }
     }
@@ -185,6 +231,28 @@ impl UpdaterService {
 
     pub fn on_change(&self, listener: impl Fn(&UpdaterStatus) + Send + Sync + 'static) {
         lock(&self.inner.listeners).push(Box::new(listener));
+    }
+
+    /// Marked changed after every status change.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.inner.changes.subscribe()
+    }
+
+    /// Wait until no check, download or install is running.
+    pub async fn settled(&self) {
+        let mut changes = self.changes();
+        while !self.status().can_check() {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn announce(&self, status: &UpdaterStatus) {
+        for listener in lock(&self.inner.listeners).iter() {
+            listener(status);
+        }
+        self.inner.changes.send_replace(());
     }
 
     pub fn status(&self) -> UpdaterStatus {
@@ -199,9 +267,7 @@ impl UpdaterService {
             changed
         };
         if changed {
-            for listener in lock(&self.inner.listeners).iter() {
-                listener(&status);
-            }
+            self.announce(&status);
         }
     }
 
@@ -214,14 +280,13 @@ impl UpdaterService {
             }
             *current = next.clone();
         }
-        for listener in lock(&self.inner.listeners).iter() {
-            listener(&next);
-        }
+        self.announce(&next);
         true
     }
 
     /// Check the feed. `updater` builds the plugin's updater; it is not called when updates are
-    /// not configured or a check, download or install is already running.
+    /// not configured or a check, download or install is already running. A verified download of
+    /// the version found is kept.
     pub async fn check<F>(&self, updater: F) -> UpdaterStatus
     where
         F: FnOnce() -> Result<Updater, UpdateError>,
@@ -233,12 +298,23 @@ impl UpdaterService {
         if !self.begin(UpdaterStatus::Checking, UpdaterStatus::can_check) {
             return self.status();
         }
-        *lock(&self.inner.pending) = Pending::default();
+        let earlier = std::mem::take(&mut *lock(&self.inner.pending));
         let result = match updater() {
             Ok(updater) => updater.check().await,
             Err(error) => Err(error),
         };
         let status = match result {
+            Ok(Some(update))
+                if earlier.bytes.is_some()
+                    && earlier.update.as_ref().is_some_and(|had| {
+                        had.version == update.version && had.signature == update.signature
+                    }) =>
+            {
+                *lock(&self.inner.pending) = earlier;
+                UpdaterStatus::ReadyToRestart {
+                    version: update.version,
+                }
+            }
             Ok(Some(update)) => {
                 let status = UpdaterStatus::Available {
                     version: update.version.clone(),
@@ -255,9 +331,9 @@ impl UpdaterService {
             Ok(None) => UpdaterStatus::UpToDate {
                 current_version: self.inner.current_version.clone(),
             },
-            Err(error) => UpdaterStatus::Error {
-                message: describe(&error),
-            },
+            Err(error) => {
+                UpdaterStatus::failed(&error, "PurePoint's releases could not be reached.")
+            }
         };
         self.set_status(status);
         self.status()
@@ -277,24 +353,20 @@ impl UpdaterService {
         if !self.begin(start, |s| matches!(s, UpdaterStatus::Available { .. })) {
             return self.status();
         }
-        let mut downloaded: u64 = 0;
-        let mut reported: u64 = 0;
-        let result = update
-            .download(
-                |chunk, total| {
-                    downloaded += chunk as u64;
-                    if downloaded - reported >= PROGRESS_STEP || Some(downloaded) == total {
-                        reported = downloaded;
-                        self.set_status(UpdaterStatus::Downloading {
-                            version: version.clone(),
-                            downloaded,
-                            total,
-                        });
-                    }
-                },
-                || {},
-            )
-            .await;
+        let mut retries = 0;
+        let result = loop {
+            match self.download_once(&update).await {
+                Err(error) if is_interrupted(&error) && retries < DOWNLOAD_RETRIES => {
+                    retries += 1;
+                    self.set_status(UpdaterStatus::Downloading {
+                        version: version.clone(),
+                        downloaded: 0,
+                        total: None,
+                    });
+                }
+                result => break result,
+            }
+        };
         let status = match result {
             Ok(bytes) => {
                 lock(&self.inner.pending).bytes = Some(bytes);
@@ -302,13 +374,33 @@ impl UpdaterService {
             }
             Err(error) => {
                 *lock(&self.inner.pending) = Pending::default();
-                UpdaterStatus::Error {
-                    message: describe(&error),
-                }
+                UpdaterStatus::failed(&error, "The download kept stopping before it was complete.")
             }
         };
         self.set_status(status);
         self.status()
+    }
+
+    /// One try at the download, its progress reported, its signature verified.
+    async fn download_once(&self, update: &Update) -> Result<Vec<u8>, UpdateError> {
+        let mut downloaded: u64 = 0;
+        let mut reported: u64 = 0;
+        update
+            .download(
+                |chunk, total| {
+                    downloaded += chunk as u64;
+                    if downloaded - reported >= PROGRESS_STEP || Some(downloaded) == total {
+                        reported = downloaded;
+                        self.set_status(UpdaterStatus::Downloading {
+                            version: update.version.clone(),
+                            downloaded,
+                            total,
+                        });
+                    }
+                },
+                || {},
+            )
+            .await
     }
 
     /// Take the verified download for installing; `None` unless one is ready.
@@ -332,15 +424,30 @@ impl UpdaterService {
     }
 
     /// The installer could not be started.
-    pub fn fail(&self, message: String) {
+    pub fn fail(&self, message: String, reason: &str) {
         *lock(&self.inner.pending) = Pending::default();
-        self.set_status(UpdaterStatus::Error { message });
+        self.set_status(UpdaterStatus::Error {
+            message,
+            reason: reason.into(),
+        });
     }
 }
 
-/// The plugin's updater for this app, with the request timeout.
+/// The plugin's updater for this app, with the time limits.
 pub fn app_updater<R: Runtime>(app: &AppHandle<R>) -> Result<Updater, UpdateError> {
-    app.updater_builder().timeout(REQUEST_TIMEOUT).build()
+    app_updater_with(app, STALL_TIMEOUT)
+}
+
+/// [`app_updater`] with its own stall limit (tests shorten it).
+pub fn app_updater_with<R: Runtime>(
+    app: &AppHandle<R>,
+    stall: Duration,
+) -> Result<Updater, UpdateError> {
+    app.updater_builder()
+        // For the feed alone: the plugin gives the download no overall limit.
+        .timeout(CHECK_TIMEOUT)
+        .configure_client(move |client| client.read_timeout(stall))
+        .build()
 }
 
 /// Manage the service, emitting `updater-state`.
@@ -380,18 +487,36 @@ pub async fn updater_download(state: State<'_, UpdaterService>) -> Result<Update
 /// relaunching the app) and this process exits.
 #[tauri::command]
 pub async fn updater_install(app: AppHandle) -> Result<UpdaterStatus, String> {
+    install(&app).await;
+    Ok(app.state::<UpdaterService>().status())
+}
+
+/// Install the verified download, if one is ready. Returns only when the installer did not
+/// start: the daemon runs again by then and the status says why.
+pub(crate) async fn install(app: &AppHandle) {
     let service = app.state::<UpdaterService>().inner().clone();
     let Some((update, bytes)) = service.take_for_install() else {
-        return Ok(service.status());
+        return;
     };
-    if let Some(daemon) = app.try_state::<crate::daemon::DaemonState>()
-        && let Ok(lifecycle) = daemon.lifecycle()
-    {
-        lifecycle.stop_daemon().await;
-    }
+    let lifecycle = app
+        .try_state::<crate::daemon::DaemonState>()
+        .and_then(|daemon| daemon.lifecycle().ok());
+    // Held while the installer starts: this version must not start the daemon again under it.
+    let stopped = match &lifecycle {
+        Some(lifecycle) => Some(lifecycle.stop_daemon().await),
+        None => None,
+    };
     // On Windows this launches the installer and exits the process.
-    if let Err(error) = update.install(bytes) {
-        service.fail(format!("The update could not be installed. ({error})"));
+    let result = update.install(bytes);
+    drop(stopped);
+    if let Some(lifecycle) = &lifecycle {
+        // The daemon's own state shows a start that fails.
+        let _ = lifecycle.ensure_daemon().await;
     }
-    Ok(service.status())
+    if let Err(error) = result {
+        service.fail(
+            format!("The update could not be installed. ({error})"),
+            "Windows could not start the installer.",
+        );
+    }
 }
