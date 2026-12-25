@@ -218,12 +218,12 @@ describe('SimPaneView', () => {
     const { send, opens } = setup({
       reply: () => ({ type: 'sim_list', sims: [sim()], support: [] }),
     });
-    await send({ type: 'failed', code: 'SIM_NOT_FOUND', message: 'No simulator S1 here.' });
+    await send({ type: 'closed', reason: 'removed', message: 'No simulator S1 here.' });
     expect(screen.getByTestId('sim-cover')).toHaveTextContent('No simulator S1 here.');
     fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
     await flush();
     expect(opens).toHaveLength(2);
-    await send({ type: 'failed', code: 'SIM_NOT_FOUND', message: 'No simulator S1 here.' });
+    await send({ type: 'closed', reason: 'removed', message: 'No simulator S1 here.' });
     fireEvent.click(screen.getByRole('button', { name: 'Choose Another…' }));
     await flush();
     expect(screen.getByRole('dialog', { name: 'Simulators' })).toBeInTheDocument();
@@ -254,6 +254,14 @@ describe('SimPaneView', () => {
     revive(2);
     await flush();
     expect(opens).toHaveLength(2);
+  });
+
+  it('shows any other refused attach as an error with Try Again, not as a removed simulator', async () => {
+    const { send } = setup();
+    await send({ type: 'failed', code: 'SIM_NOT_READY', message: 'It is reconnecting.' });
+    expect(screen.getByTestId('sim-cover')).toHaveTextContent('It is reconnecting.');
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
+    expect(screen.getByTestId('sim-cover')).not.toHaveTextContent(/removed|no longer/i);
   });
 
   it('says SIM_UNAVAILABLE’s reason without offering another simulator', async () => {

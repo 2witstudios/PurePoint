@@ -197,16 +197,8 @@ describe('SimSession', () => {
     const { s, backend, reply } = session();
     s.start();
     await settle();
-    backend.streams[0]?.emit({
-      type: 'failed',
-      code: 'SIM_NOT_FOUND',
-      message: 'No simulator S1',
-    });
-    expect(s.state.phase).toEqual({
-      kind: 'failed',
-      code: 'SIM_NOT_FOUND',
-      message: 'No simulator S1',
-    });
+    backend.streams[0]?.emit({ type: 'closed', reason: 'removed', message: 'No simulator S1' });
+    expect(s.state.phase).toEqual({ kind: 'closed', message: 'No simulator S1' });
     expect(backend.streams[0]?.closed).toBe(true);
 
     reply.mockImplementation(() => ({ type: 'sim', sim: sim({ power: 'booting' }) }));

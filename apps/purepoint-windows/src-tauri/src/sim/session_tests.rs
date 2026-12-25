@@ -162,23 +162,46 @@ async fn given_a_simulator_should_attach_stream_frames_and_send_ops_as_the_perso
 }
 
 #[tokio::test]
-async fn given_a_simulator_that_is_gone_should_fail_with_its_message() {
+async fn given_an_attach_to_a_simulator_that_is_gone_should_close_as_removed() {
+    // The engine answers an attach to a simulator that no longer exists with `sim_closed`.
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let _session = SimSession::start(daemon.client(), options(), sink);
+    let mut conn = daemon.accept().await;
+    conn.request().await;
+    conn.send(&Response::SimClosed {
+        sim_id: "S1".into(),
+        reason: SimClosedReason::Removed,
+        message: "No simulator S1 on this machine".into(),
+    })
+    .await;
+    assert_eq!(
+        next(&mut seen).await,
+        SimEvent::Closed {
+            reason: SimClosedReason::Removed,
+            message: "No simulator S1 on this machine".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn given_any_other_refused_attach_should_fail_as_an_error_not_a_removed_simulator() {
     let mut daemon = FakeDaemon::start();
     let (sink, mut seen) = sink();
     let _session = SimSession::start(daemon.client(), options(), sink);
     let mut conn = daemon.accept().await;
     conn.request().await;
     conn.send(&Response::Error {
-        code: "SIM_NOT_FOUND".into(),
-        message: "No simulator S1 on this machine".into(),
+        code: "SIM_UNAVAILABLE".into(),
+        message: "This Mac cannot list simulators right now".into(),
         detail: None,
     })
     .await;
     assert_eq!(
         next(&mut seen).await,
         SimEvent::Failed {
-            code: "SIM_NOT_FOUND".into(),
-            message: "No simulator S1 on this machine".into()
+            code: "SIM_UNAVAILABLE".into(),
+            message: "This Mac cannot list simulators right now".into()
         }
     );
 }
