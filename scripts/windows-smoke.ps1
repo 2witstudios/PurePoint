@@ -581,6 +581,16 @@ function Invoke-Scenario {
         Assert (@($p.root_agents | Where-Object id -eq $s.rootAgent).Count -eq 1) 'root agent missing from pulse'
     }
 
+    # Lists only: nothing is started or downloaded.
+    Step 'pu sim' {
+        $r = Invoke-PuJson @('sim', 'list')
+        Assert ($r.type -eq 'sim_list') "type is $($r.type)"
+        $ios = @($r.support | Where-Object platform -eq 'ios')
+        Assert ($ios.Count -eq 1 -and -not $ios[0].available) 'iOS simulators are offered on Windows'
+        Assert ($ios[0].reason -match 'only on a Mac') "reason is '$($ios[0].reason)'"
+        Assert (@($r.support | Where-Object platform -eq 'android').Count -eq 1) 'Android is not mentioned'
+    }
+
     Step 'pu agents list' {
         $r = Invoke-PuJson @('agents', 'list')
         Assert ($r.type -eq 'inventory') "type is $($r.type)"
