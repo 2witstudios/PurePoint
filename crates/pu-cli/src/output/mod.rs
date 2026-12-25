@@ -437,6 +437,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::MirrorDone { .. }
         | Response::MeshPresenceResult { .. }
         | Response::MeshAdminResult { .. }
+        | Response::UpdateStatus { .. }
+        | Response::AppUpdateRequested { .. }
         | Response::MeshEffectiveGrantsResult { .. }
         | Response::MeshPolicyResult { .. }
         | Response::MeshAdminCheckResult { .. }

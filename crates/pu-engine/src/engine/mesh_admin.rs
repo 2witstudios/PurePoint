@@ -6,8 +6,8 @@
 //!   they name this computer.
 //! - The operations, each granted by name only (admins hold every grant):
 //!   `daemon_restart`, `daemon_update` and `wake`. Each is authorized when
-//!   it arrives and audited like any peer request; the restart an update
-//!   ends with is fenced again by the caller's revocation before it runs.
+//!   it arrives and audited like any peer request. How an update goes is in
+//!   [`super::machine_update`].
 //! - A restart stops the server as a shutdown does (agents suspend and
 //!   resume), then `pu-engine`'s main starts the daemon again.
 
@@ -20,13 +20,11 @@ use pu_core::protocol::{Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 use super::Engine;
-use crate::engine_state::codes::{NO_WAKE_ADDRESS, NOT_ON_LAN, UPDATE_UNSUPPORTED, WAKE_FAILED};
+use crate::engine_state::codes::{NO_WAKE_ADDRESS, NOT_ON_LAN, WAKE_FAILED};
 use crate::principal::Principal;
 
 /// How long a relayed admin operation may take to be accepted.
 const CALL_DEADLINE: Duration = Duration::from_secs(30);
-/// How long an update's installer may run.
-const UPDATE_DEADLINE: Duration = Duration::from_secs(600);
 /// The reply goes out before the restart starts.
 const RESTART_AFTER: Duration = Duration::from_millis(300);
 /// The release installer `script` (`install.sh` or `install.ps1`) as it is
@@ -92,7 +90,7 @@ impl Engine {
     }
 
     /// This computer's member ID, when it is in a mesh.
-    fn mesh_me(&self) -> Option<String> {
+    pub(super) fn mesh_me(&self) -> Option<String> {
         self.mesh_identity()
             .ok()
             .map(|identity| identity.me.member_id)
@@ -109,7 +107,11 @@ impl Engine {
                     .await
             }
             Request::MeshUpdate { member, version } => {
-                self.route_admin(OP_DAEMON_UPDATE, &member, Request::DaemonUpdate { version })
+                self.route_update(&member, Request::DaemonUpdate { version })
+                    .await
+            }
+            Request::MeshUpdateStatus { member } => {
+                self.route_update(&member, Request::DaemonUpdateStatus)
                     .await
             }
             Request::MeshWake { member, via } => self.wake_member(&member, via.as_deref()).await,
@@ -118,7 +120,9 @@ impl Engine {
                 self.restart_soon();
                 Response::Ok
             }
-            Request::DaemonUpdate { version } => self.start_update(principal, version),
+            Request::DaemonUpdate { version } => self.start_update(principal, version).await,
+            Request::DaemonUpdateStatus => self.update_status(),
+            request @ Request::ReportAppUpdate { .. } => self.report_app_update(request),
             Request::Wake { member } => self.send_wake(&member).await,
             other => error(
                 "INVALID_ARGUMENT",
@@ -142,6 +146,36 @@ impl Engine {
         self.admin_outcome(op, &member_id, None, answer)
     }
 
+    /// `DaemonUpdate` or `DaemonUpdateStatus` on `member`, answered as
+    /// `UpdateStatus` with its member ID.
+    async fn route_update(&self, member: &str, request: Request) -> Response {
+        let member_id = match self.resolve_member(member) {
+            Ok(id) => id,
+            Err(refusal) => return *refusal,
+        };
+        let starts = matches!(request, Request::DaemonUpdate { .. });
+        let answer = if self.mesh_me().as_deref() == Some(member_id.as_str()) {
+            Box::pin(self.handle_mesh_admin(&Principal::Local, request)).await
+        } else {
+            self.call_member(&member_id, &request).await
+        };
+        if starts {
+            self.audit_admin(OP_DAEMON_UPDATE, &member_id, None, &answer);
+        }
+        let update = match answer {
+            Response::UpdateStatus { update, .. } => update.and_then(super::machine_update::tidy),
+            // v0.19: it started one, and has no way to say how it goes.
+            Response::Ok if starts => None,
+            Response::Error { ref code, .. } if !starts && code == "PARSE_ERROR" => None,
+            Response::Error { .. } => return answer,
+            _ => return crate::mesh::peer::PeerError::answer_lost(&member_id).into_response(),
+        };
+        Response::UpdateStatus {
+            member: Some(member_id),
+            update,
+        }
+    }
+
     fn admin_outcome(
         &self,
         op: &str,
@@ -149,16 +183,7 @@ impl Engine {
         via: Option<&str>,
         answer: Response,
     ) -> Response {
-        let outcome = match &answer {
-            Response::Error { code, .. } => code.clone(),
-            _ => "ok".into(),
-        };
-        self.mesh_audit(format!(
-            "admin op={op} member={} via={} outcome={}",
-            crate::mesh::ingress::field(member_id),
-            crate::mesh::ingress::field(via.unwrap_or("-")),
-            crate::mesh::ingress::field(&outcome),
-        ));
+        self.audit_admin(op, member_id, via, &answer);
         match answer {
             Response::Error { .. } => answer,
             _ => Response::MeshAdminResult {
@@ -167,6 +192,19 @@ impl Engine {
                 via: via.map(str::to_string),
             },
         }
+    }
+
+    fn audit_admin(&self, op: &str, member_id: &str, via: Option<&str>, answer: &Response) {
+        let outcome = match answer {
+            Response::Error { code, .. } => code.as_str(),
+            _ => "ok",
+        };
+        self.mesh_audit(format!(
+            "admin op={op} member={} via={} outcome={}",
+            crate::mesh::ingress::field(member_id),
+            crate::mesh::ingress::field(via.unwrap_or("-")),
+            crate::mesh::ingress::field(outcome),
+        ));
     }
 
     /// One request to `member` over the mesh, and its one-line answer.
@@ -342,61 +380,14 @@ impl Engine {
             Err(e) => error(WAKE_FAILED, e.to_string()),
         }
     }
-
-    /// The target's side of an update: refuse a daemon not installed from
-    /// a release, else answer, run the installer this computer came from,
-    /// and restart if it succeeds and the caller is still not revoked.
-    fn start_update(&self, principal: &Principal, version: Option<String>) -> Response {
-        let installer = match update_command(version.as_deref()) {
-            Ok(installer) => installer,
-            Err(message) => return error(UPDATE_UNSUPPORTED, message),
-        };
-        let fence = self.revocation_fence(principal);
-        let by = principal.key();
-        let engine = self.mesh_self.get().cloned();
-        tokio::spawn(async move {
-            let mut command = installer;
-            command.stdin(std::process::Stdio::null());
-            command.stdout(std::process::Stdio::null());
-            command.kill_on_drop(true);
-            let ran = tokio::time::timeout(UPDATE_DEADLINE, command.status()).await;
-            let engine = engine.and_then(|weak| weak.upgrade());
-            let outcome = match &ran {
-                Ok(Ok(status)) if status.success() => "ok".to_string(),
-                Ok(Ok(status)) => format!("installer-{status}"),
-                Ok(Err(e)) => format!("installer-error:{e}"),
-                Err(_) => "timeout".into(),
-            };
-            let Some(engine) = engine else { return };
-            engine.mesh_audit(format!(
-                "admin op={OP_DAEMON_UPDATE} by={} outcome={}",
-                crate::mesh::ingress::field(&by),
-                crate::mesh::ingress::field(&outcome),
-            ));
-            if outcome != "ok" {
-                tracing::warn!(%outcome, "the update failed; the daemon keeps running");
-                return;
-            }
-            if fence() {
-                tracing::warn!(%by, "the update's caller was revoked; not restarting");
-                return;
-            }
-            engine.request_restart();
-        });
-        Response::Ok
-    }
 }
 
 /// The installer command for this daemon, or why it can't update itself:
 /// only a daemon from a release install (`pu-engine` in `~/.pu/bin`, or
 /// `PU_INSTALL_DIR`) updates with the release installer.
-fn update_command(version: Option<&str>) -> Result<tokio::process::Command, String> {
-    if let Some(version) = version
-        && !version
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
-    {
-        return Err(format!("{version:?} is not a release version"));
+pub(super) fn update_command(version: Option<&str>) -> Result<tokio::process::Command, String> {
+    if let Some(version) = version.filter(|version| !super::machine_update::is_version(version)) {
+        return Err(format!("{version:?} is not a release version."));
     }
     let engine = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = engine
@@ -409,11 +400,9 @@ fn update_command(version: Option<&str>) -> Result<tokio::process::Command, Stri
     let same = |a: &std::path::Path, b: &std::path::Path| {
         pu_core::canon::canonicalize(a).ok() == pu_core::canon::canonicalize(b).ok()
     };
-    if !same(&dir, &release_dir) {
-        return Err(format!(
-            "this daemon ({}) was not installed from a release: update it the way it was installed (on a Mac, from the PurePoint app)",
-            engine.display()
-        ));
+    // On a Mac only the app fills that folder: there is no release archive.
+    if cfg!(target_os = "macos") || !same(&dir, &release_dir) {
+        return Err("PurePoint there can't be updated from another machine: neither its app nor the release installer manages it. Update it on that machine.".into());
     }
     let mut command = if cfg!(windows) {
         let mut command =
@@ -445,18 +434,29 @@ fn update_command(version: Option<&str>) -> Result<tokio::process::Command, Stri
 /// The shell script that downloads the installer at `url` to a file and
 /// then runs it, failing (nonzero exit) if either step fails (code review
 /// 3): a piped `curl | sh` reports the shell's status, so a failed download
-/// read as success and restarted the daemon on the old binary.
+/// read as success and restarted the daemon on the old binary. The download
+/// is tried three times, each given up when nothing arrives for 30 s, and
+/// its last error line says why it failed.
 fn installer_script(windows: bool, url: &str) -> String {
+    const FAILED: &str = "The installer could not be downloaded from GitHub";
     if windows {
         format!(
-            "$ErrorActionPreference = 'Stop'; \
+            "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
+             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; \
              $f = Join-Path ([IO.Path]::GetTempPath()) ('pu-install-' + [guid]::NewGuid() + '.ps1'); \
-             try {{ Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile $f; & $f; if (-not $?) {{ exit 1 }} }} \
+             try {{ \
+             for ($try = 1; ; $try++) {{ \
+             try {{ Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri '{url}' -OutFile $f; break }} \
+             catch {{ if ($try -ge 3) {{ [Console]::Error.WriteLine('{FAILED}: ' + $_.Exception.Message); exit 1 }}; Start-Sleep -Seconds 1 }} }}; \
+             & $f; if (-not $?) {{ exit 1 }} }} \
              finally {{ Remove-Item -Force -ErrorAction SilentlyContinue $f }}"
         )
     } else {
         format!(
-            "set -eu; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; curl -fsSL '{url}' -o \"$f\"; sh \"$f\""
+            "set -eu; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; n=1; \
+             until curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 30 '{url}' -o \"$f\"; do \
+             [ \"$n\" -lt 3 ] || {{ echo '{FAILED}' >&2; exit 1; }}; n=$((n + 1)); sleep 1; done; \
+             sh \"$f\""
         )
     }
 }

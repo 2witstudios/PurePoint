@@ -141,6 +141,8 @@ This machine's load, so an agent can choose where to run work (MESH-LOAD). Facts
   "disk_free_bytes": 212000000000,
   "disk_total_bytes": 994662584320,
   "agents_running": 3,
+  "agents_resumable": 2,
+  "agents_ending": 1,
   "heavy_builds_running": 0,
   "on_battery": false,
   "agent_clis": [{"name": "claude", "installed": true}, {"name": "codex", "installed": false}, {"name": "opencode", "installed": true}],
@@ -151,6 +153,7 @@ This machine's load, so an agent can choose where to run work (MESH-LOAD). Facts
 - `load_1m` is the 1-minute load average in CPUs, so `load_1m / cpu_count` near 1 is busy. Windows has no load average: there it is the CPU busy fraction over about 200 ms times `cpu_count`.
 - `mem_used_bytes` is total minus available (reclaimable caches count as free).
 - `disk_*` are for the volume holding `~/.pu/worktrees`; both 0 when unreadable.
+- `agents_resumable` and `agents_ending` say what restarting or updating the machine does to its running agents, and add up to `agents_running` (Home included): the first can be resumed afterwards (chats, and terminal agents with a session to go back to), the second end for good (plain terminals and every other agent). Both are absent from v0.19 and earlier.
 - `heavy_builds_running` is 1 while `scripts/heavy-build.sh` holds `~/.pu/heavy-build.lock` (or `PU_HEAVY_BUILD_LOCK`), else 0.
 - `on_battery` is absent when the machine has no battery or it can't be told.
 - `agent_clis` lists the built-in agents (`claude`, `codex`, `opencode`) and whether each is on the PATH agents launch with, then the other agents PurePoint knows that are installed there, such as `pi` and `gemini`. One is found by its program's name. Sign-in is not reported.

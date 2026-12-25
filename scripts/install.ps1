@@ -22,6 +22,10 @@ Environment (used when the matching parameter is not given):
   PU_INSTALL_SKIP_VERIFY=1
                           install a download even if its authenticity can't be verified
                           (prints a warning; never overrides a check that failed)
+  PU_RUNNING_VERSION      the version already running: when it is the latest and no version is
+                          given, nothing is installed (the daemon sets it)
+
+A download that receives nothing for 30 s is tried again, twice at most.
 
 Works in PowerShell 7 and Windows PowerShell 5.1.
 
@@ -320,9 +324,54 @@ function Test-MinisignSignature([string]$File, [string]$SignatureFile) {
     return [PuMinisignVerifier]::Ed25519Verify($key, $globalInput, $global)
 }
 
+# How long a download may receive nothing.
+$StallMs = 30000
+
+# Waits for $Task for at most $StallMs, and throws what it failed with.
+function Wait-Download($Task) {
+    try {
+        if (-not $Task.Wait($StallMs)) { throw [TimeoutException]::new('GitHub sent nothing for 30 seconds') }
+    } catch [AggregateException] {
+        throw $_.Exception.GetBaseException()
+    }
+    return $Task.Result
+}
+
+# One try, read piece by piece: Invoke-WebRequest can only limit the whole download, and a
+# slow one that keeps moving is fine.
+function Get-DownloadOnce([string]$Url, [string]$OutFile) {
+    Add-Type -AssemblyName System.Net.Http
+    $client = [Net.Http.HttpClient]::new()
+    $response = $null; $in = $null; $out = $null
+    try {
+        $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd('PurePoint-install')
+        $response = Wait-Download $client.GetAsync($Url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+        if (-not $response.IsSuccessStatusCode) {
+            # An answer, not a broken connection: asking again changes nothing.
+            throw [PuInstallError]::new("GitHub answered $([int]$response.StatusCode)")
+        }
+        $in = Wait-Download $response.Content.ReadAsStreamAsync()
+        $out = [IO.File]::Create($OutFile)
+        $buffer = New-Object byte[] 65536
+        while (($read = Wait-Download $in.ReadAsync($buffer, 0, $buffer.Length)) -gt 0) {
+            $out.Write($buffer, 0, $read)
+        }
+    } finally {
+        if ($out) { $out.Dispose() }
+        if ($in) { $in.Dispose() }
+        if ($response) { $response.Dispose() }
+        $client.Dispose()
+    }
+}
+
 function Get-Download([string]$Url, [string]$OutFile) {
-    $params = @{ Uri = $Url; OutFile = $OutFile; UseBasicParsing = $true }
-    Invoke-WebRequest @params | Out-Null
+    for ($try = 1; ; $try++) {
+        try { Get-DownloadOnce $Url $OutFile; return } catch [PuInstallError] { throw } catch {
+            if ($try -ge 3) { throw }
+            Start-Sleep -Seconds 1
+        }
+    }
 }
 
 function Test-Download([string]$Url, [string]$OutFile) {
@@ -388,10 +437,13 @@ function Get-TargetArch {
     }
 }
 
-function Get-ReleaseVersion {
+function Get-ReleaseVersion([string]$Work) {
     if ($Version) { $v = $Version } else {
-        $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing
-        $v = [string]$latest.tag_name
+        $file = Join-Path $Work 'latest.json'
+        try { Get-Download "https://api.github.com/repos/$Repo/releases/latest" $file } catch {
+            Fail "could not look up the latest release: $($_.Exception.Message)"
+        }
+        $v = [string]([IO.File]::ReadAllText($file) | ConvertFrom-Json).tag_name
         if (-not $v) { Fail 'could not determine the latest release' }
     }
     $v = $v.Trim()
@@ -468,17 +520,23 @@ function Invoke-Install {
         } else {
             Assert-BaseUrl $BaseUrl
             $target = "$(Get-TargetArch)-pc-windows-msvc"
-            $v = Get-ReleaseVersion
+            $v = Get-ReleaseVersion $work
+            if (-not $Version -and $v -eq $env:PU_RUNNING_VERSION) {
+                Say "already up to date ($v)"
+                return
+            }
             $name = "purepoint-$v-$target"
             $base = "$($BaseUrl.TrimEnd('/'))/v$v"
             $zip = Join-Path $work "$name.zip"
+            # The daemon reads this line and "installing purepoint" for its progress.
             Say "downloading $name"
-            try { Get-Download "$base/$name.zip" $zip } catch { Fail "download failed: $base/$name.zip" }
+            try { Get-Download "$base/$name.zip" $zip } catch { Fail "could not download PurePoint ${v}: $($_.Exception.Message)" }
             $sum = Join-Path $work 'sum'
-            try { Get-Download "$base/$name.zip.sha256" $sum } catch { Fail 'checksum download failed' }
+            try { Get-Download "$base/$name.zip.sha256" $sum } catch { Fail "could not download the checksum of PurePoint ${v}: $($_.Exception.Message)" }
             $expected = ([IO.File]::ReadAllText($sum).Trim() -split '\s+')[0].ToLowerInvariant()
             $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($expected -ne $actual) { Fail "checksum mismatch for $name.zip" }
+            Say "installing purepoint $v"
             Confirm-Download $zip "$base/$name.zip.minisig" $work
         }
 

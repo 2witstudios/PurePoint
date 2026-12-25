@@ -22,6 +22,7 @@ pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
 mod machine_stats;
+pub(crate) mod machine_update;
 mod mesh;
 mod mesh_admin;
 mod mesh_devices;
@@ -169,6 +170,9 @@ pub struct Engine {
     mesh_wake: crate::mesh::wake::WakeBook,
     /// A restart asked for by `daemon_restart` or an update (C51).
     restart: mesh_admin::RestartSignal,
+    /// The last update of this machine, and the desktop app that installs
+    /// them (C51).
+    updates: machine_update::Updates,
     /// The mesh audit's writer thread, started by the first line.
     mesh_audit_writer: std::sync::OnceLock<mesh::AuditWriter>,
     /// Revoked mesh members' principal keys (C20).
@@ -620,6 +624,7 @@ impl Engine {
             mesh_audit_writer: std::sync::OnceLock::new(),
             mesh_wake: Default::default(),
             restart: Default::default(),
+            updates: Default::default(),
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
             mesh_admin_stops: std::sync::atomic::AtomicU64::new(0),
@@ -1340,9 +1345,12 @@ impl Engine {
             | Request::MeshPresence) => self.handle_mesh(request).await,
             request @ (Request::MeshRestart { .. }
             | Request::MeshUpdate { .. }
+            | Request::MeshUpdateStatus { .. }
             | Request::MeshWake { .. }
             | Request::DaemonRestart
             | Request::DaemonUpdate { .. }
+            | Request::DaemonUpdateStatus
+            | Request::ReportAppUpdate { .. }
             | Request::Wake { .. }) => self.handle_mesh_admin(principal, request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
             request @ (Request::MeshAddAdmin { .. }
@@ -1392,6 +1400,10 @@ impl Engine {
                 self.handle_project_settings(principal, request).await
             }
             // A stream the connection that sent it serves (ipc_server).
+            Request::RegisterApp { .. } => Response::error(
+                "INVALID_ARGUMENT",
+                "RegisterApp is served over a daemon connection",
+            ),
             Request::SubscribeMesh => Response::error(
                 "INVALID_ARGUMENT",
                 "SubscribeMesh is served over a daemon connection",

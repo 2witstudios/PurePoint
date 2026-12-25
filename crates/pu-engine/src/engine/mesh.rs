@@ -279,7 +279,7 @@ impl Engine {
                 && *device_id == crate::principal::device_push_id(member))
     }
 
-    fn refuse_members(&self, members: &[String]) {
+    pub(super) fn refuse_members(&self, members: &[String]) {
         self.revocations
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -332,12 +332,17 @@ impl Engine {
         &self,
         principal: &Principal,
     ) -> impl Fn() -> bool + Send + Sync + 'static {
+        self.revocation_fence_for(principal.key())
+    }
+
+    /// [`Self::revocation_fence`] of the principal whose [`Principal::key`]
+    /// is `key`. `local` is never revoked.
+    pub(super) fn revocation_fence_for(
+        &self,
+        key: String,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
         let revocations = self.revocations.clone();
-        let key = matches!(principal, Principal::Peer(_)).then(|| principal.key());
-        move || {
-            key.as_deref()
-                .is_some_and(|key| is_revoked(&revocations, key))
-        }
+        move || is_revoked(&revocations, &key)
     }
 
     /// One line in the mesh audit log, off the request path (A3): queued
@@ -576,6 +581,7 @@ impl Engine {
     /// create and join start it too, leave stops it).
     pub fn start_mesh_edge(self: &Arc<Self>) {
         let _ = self.mesh_self.set(Arc::downgrade(self));
+        self.watch_kept_update();
         self.refresh_mesh_edge();
         self.start_mesh_link();
         crate::mesh::join::resume(self);
@@ -1580,7 +1586,8 @@ impl Engine {
     /// What the device `principal` may do here (C2.1, `DeviceGrants`), each
     /// part a [`Self::check_grant`]: terminals by `attach` and `input` on
     /// some project and on none, management by `create_worktree`, Home by
-    /// `machine_home`, push by `push_register`. A revoked device, an expired
+    /// `machine_home`, push by `push_register`, updating this machine by
+    /// `daemon_update`. A revoked device, an expired
     /// certificate or an unreadable policy answers that refusal instead.
     pub(crate) fn device_grants_report(&self, principal: &Principal) -> Response {
         use pu_core::protocol::{ConversationAccess, DeviceAccess, DeviceGrantsReport};
@@ -1622,6 +1629,7 @@ impl Engine {
             workspace_management: granted("create_worktree", true),
             machine_home: granted(pu_core::mesh::policy::OP_MACHINE_HOME, false),
             push: granted(pu_core::mesh::policy::OP_PUSH_REGISTER, false),
+            update: granted(pu_core::mesh::policy::OP_DAEMON_UPDATE, false),
         })
     }
 

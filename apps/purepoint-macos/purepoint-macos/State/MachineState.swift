@@ -422,6 +422,16 @@ final class MachineState: Identifiable {
         }
     }
 
+    /// What an update stops on this machine; nil when it doesn't say in a few seconds.
+    func runningNow() async -> MachineUpdatePage.Running? {
+        guard state.isDaemonRunning else { return nil }
+        let client = endpoint.makeClient()
+        // A sample may take it 5 seconds.
+        guard case .machineStats(let stats)? = try? await ReplyDeadline.within(8, { try await client.send(.machineStats) })
+        else { return nil }
+        return MachineUpdatePage.Running(stats)
+    }
+
     /// Re-reads each watched project's status, one at a time.
     private func pollStatuses() async {
         for project in projects + [homeWorkspace].compactMap({ $0 }) {

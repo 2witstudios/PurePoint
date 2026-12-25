@@ -100,6 +100,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 
+- **Updating another machine says what happened.** `pu mesh update <machine>` shows each step, waits until the machine is back, and says which version it runs or why it couldn't update. A download that stops is tried again, then given up with the reason. A Mac or PC with the PurePoint app can now be updated from another machine too: its app installs the update, and opens by itself if it was closed. Update each Mac and PC to this version from its own app first.
 - **Update PurePoint on all your machines, iPhones and iPads together.** Until you do:
   - **An iPhone or iPad on v0.19 can't connect to an updated machine**, or an updated one to a machine on v0.19. A Mac or Windows app on v0.19 can't show an updated machine either.
   - **Layout changes can be lost.** Workspaces are saved in a new format, which has simulator tabs, as soon as an updated app saves a project's layout. A Mac, Windows or iPad app on v0.19 still opens such a layout, with its simulator tabs empty, but no longer saves what you change in it, and doesn't say so. An iPhone on v0.19 can't read it, and lists the project's agents without their workspaces.

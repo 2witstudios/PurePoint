@@ -14,6 +14,7 @@ pub mod git;
 pub mod installer;
 pub mod navigation;
 mod point_guard_cleanup;
+pub mod remote_update;
 pub mod sim;
 pub mod subscriptions;
 pub mod taskbar;
@@ -86,8 +87,32 @@ fn reset_for_page_load<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
+/// A second launch reached this copy: an update the daemon asked for, else the person opening
+/// the app again, who gets its window.
+fn second_launch(app: &tauri::AppHandle, args: &[String]) {
+    use tauri::Manager;
+    if let Some(id) = remote_update::requested_update(args) {
+        return remote_update::request(app, &id);
+    }
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        for step in [window.show(), window.unminimize(), window.set_focus()] {
+            if let Err(error) = step {
+                eprintln!("PurePoint: could not bring the window forward: {error}");
+            }
+        }
+    }
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // One running copy: a second launch hands it its arguments and ends. Registered first, as
+    // the plugin asks. A debug build has none, so it can run beside the installed app.
+    if !cfg!(debug_assertions) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            second_launch(app, &args);
+        }));
+    }
+    builder
         .on_page_load(|webview, payload| {
             use tauri::Manager;
             if webview.label() == MAIN_WINDOW
@@ -153,6 +178,7 @@ pub fn run() {
             updater::updater_check,
             updater::updater_download,
             updater::updater_install,
+            remote_update::unsaved_work_answer,
             subscriptions::subscriptions_start_project,
             subscriptions::subscriptions_stop_project,
             subscriptions::subscriptions_start_projects,
@@ -217,6 +243,7 @@ pub fn run() {
                 app.manage(watchers::commands::WatcherState::new(app.handle().clone()));
                 installer::start(app.handle(), startup_done);
                 updater::manage(app.handle());
+                remote_update::start(app.handle());
                 point_guard_cleanup::start(app.handle());
             }
             #[cfg(windows)]
@@ -231,7 +258,8 @@ pub fn run() {
             // The window starts hidden; it is shown where it was last closed.
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 let dir = app.path().app_data_dir().ok();
-                window_state::restore(&window, dir.as_deref());
+                let background = remote_update::opened_for().is_some();
+                window_state::restore(&window, dir.as_deref(), background);
             }
             Ok(())
         })

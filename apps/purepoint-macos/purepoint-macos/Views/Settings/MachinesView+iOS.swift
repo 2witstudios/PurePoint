@@ -22,6 +22,10 @@ private struct MachinesPageView: View {
     @State private var selected: String?
     @State private var showingLog: MachineState?
     @State private var showJoin = false
+    /// The question before a machine updates, and the machine it asks about.
+    @State private var updating: (machine: MachineItem, message: String)?
+    /// The machine being asked what runs there, for that question.
+    @State private var asking: String?
 
     init(mesh: TabletMesh) {
         self.mesh = mesh
@@ -61,8 +65,34 @@ private struct MachinesPageView: View {
         .sheet(item: $showingLog) { machine in
             MachineConnectionLogView(machine: machine) { showingLog = nil }
         }
+        .confirmationDialog(
+            MeshGrants.Text.named(MeshGrants.Text.updateTitle, updating?.machine.name ?? ""),
+            isPresented: Binding(get: { updating != nil }, set: { if !$0 { updating = nil } }), titleVisibility: .visible,
+            presenting: updating
+        ) { update in
+            Button(MeshGrants.Text.updateConfirm) {
+                let member = update.machine.id
+                Task { await appState.machineUpdates.start(member) }
+            }
+            .accessibilityIdentifier("machines-update-confirm")
+        } message: { update in
+            Text(update.message)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("machines-page")
+    }
+
+    /// Asks before `item` updates, saying what runs there.
+    private func confirmUpdate(_ item: MachineItem) {
+        guard asking == nil else { return }
+        asking = item.id
+        Task {
+            let message = await appState.machineUpdateQuestion(item.machine, name: item.name)
+            asking = nil
+            // Another one was opened meanwhile.
+            guard selected == nil || selected == item.id else { return }
+            updating = (item, message)
+        }
     }
 
     /// What is selected, while it is still listed; else the first machine, or this iPad.
@@ -97,6 +127,8 @@ private struct MachinesPageView: View {
 
     @ViewBuilder
     private func machineDetail(_ item: MachineItem) -> some View {
+        // Granted to this iPad by name; no access level includes it (C11).
+        let canUpdate = item.machine?.meshGrants?.allowsOnComputer("daemon_update") == true
         MachineDetailHeader(
             name: item.name, symbol: "desktopcomputer", color: appState.machineColor(item.name), status: item.status,
             subtitle: mesh.connection.computer?.id == item.id ? mesh.statusText : ""
@@ -113,9 +145,19 @@ private struct MachinesPageView: View {
                     }
                     .accessibilityIdentifier("mesh-retry")
                 }
-                MachineMenu { MachineConnectionMenuItems(machine: machine) { showingLog = machine } }
+                MachineMenu {
+                    if canUpdate, machine.state.isDaemonRunning,
+                        appState.machineUpdates.shown(item.id, name: item.name)?.running != true
+                    {
+                        Button(MeshGrants.Text.update) { confirmUpdate(item) }.disabled(asking != nil)
+                            .accessibilityIdentifier("machines-update")
+                        Divider()
+                    }
+                    MachineConnectionMenuItems(machine: machine) { showingLog = machine }
+                }
             }
         }
+        MachineUpdateCard(item: item, canUpdate: canUpdate) { confirmUpdate(item) }
         MachineConnectionCard(item: item)
         if let grants = item.machine?.meshGrants {
             SettingsCard(title: "What this iPad can do there") {

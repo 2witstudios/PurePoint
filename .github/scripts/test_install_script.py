@@ -179,6 +179,61 @@ cp "$file" "$out"
         write_executable(self.bin / "gh", "#!/bin/sh\nexit 1\n")
         self.assertInstalled(self.install())
 
+    def stub_curl(self, body):
+        """A curl that counts its calls for the archive, then runs `body`."""
+        calls = self.work / "calls"
+        stub = (self.bin / "curl").read_text().replace(
+            'case "$url" in', f'case "$url" in *.tar.gz) echo >> "{calls}"; {body} ;; esac\ncase "$url" in', 1)
+        write_executable(self.bin / "curl", stub)
+        write_executable(self.bin / "sleep", "#!/bin/sh\n")
+        return lambda: len(calls.read_text().splitlines())
+
+    def test_a_stalled_download_is_tried_three_times_then_fails_with_the_reason(self):
+        self.sign()
+        tries = self.stub_curl("exit 28")
+        result = self.install()
+        self.assertRefused(result, "could not download PurePoint 9.9.9: GitHub sent nothing for 30 seconds")
+        self.assertEqual(tries(), 3)
+        self.assertTrue(result.stderr.strip().splitlines()[-1].startswith("install.sh: "))
+
+    def test_a_download_that_recovers_installs(self):
+        self.sign()
+        tries = self.stub_curl(f'[ "$(wc -l < "{self.work}/calls")" -ge 2 ] || exit 28')
+        self.assertInstalled(self.install())
+        self.assertEqual(tries(), 2)
+
+    def test_a_missing_release_is_not_tried_again(self):
+        tries = self.stub_curl("exit 22")
+        self.assertRefused(self.install(), "GitHub has no such file")
+        self.assertEqual(tries(), 1)
+
+    def test_curl_gives_up_on_a_download_that_receives_nothing(self):
+        write_executable(self.bin / "curl", '#!/bin/sh\necho "$*" >&2\nexit 22\n')
+        self.assertIn("--connect-timeout 30 --speed-limit 1 --speed-time 30", self.install().stderr)
+
+    def latest(self, version):
+        """Serve `version` as the latest release."""
+        (self.work / "latest.json").write_text(f'{{"tag_name": "v{version}"}}\n')
+        stub = (self.bin / "curl").read_text().replace(
+            'case "$url" in', f'case "$url" in */releases/latest) cp "{self.work}/latest.json" "$out"; exit 0 ;; esac\ncase "$url" in', 1)
+        write_executable(self.bin / "curl", stub)
+
+    def test_the_latest_version_already_running_installs_nothing(self):
+        self.sign()
+        self.latest(VERSION)
+        result = self.install(PU_VERSION="", PU_RUNNING_VERSION=VERSION)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already up to date", result.stdout)
+        self.assertFalse((self.home / "bin").exists())
+
+    def test_an_older_running_version_is_updated_and_says_each_step(self):
+        self.sign()
+        self.latest(VERSION)
+        result = self.install(PU_VERSION="", PU_RUNNING_VERSION="9.9.8")
+        self.assertInstalled(result)
+        lines = result.stdout.splitlines()
+        self.assertLess(lines.index(f"downloading {NAME}"), lines.index(f"installing purepoint {VERSION}"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,6 +27,11 @@ struct MachineDetail: View {
         MachinesPage.isOlder(item.row?.daemonVersion, than: Bundle.main.appVersion) || needsUpdate
     }
 
+    /// Update… isn't offered while one runs.
+    private var offersUpdate: Bool {
+        allowed.contains(.update) && appState.machineUpdates.shown(item.id, name: item.name)?.running != true
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             MachineDetailHeader(
@@ -36,6 +41,7 @@ struct MachineDetail: View {
                 actions.disabled(page.working)
                 MachineMenu { menu }.disabled(page.working)
             }
+            MachineUpdateCard(item: item, canUpdate: allowed.contains(.update), update: confirmUpdate)
             MachineConnectionCard(item: item)
             SettingsCard(title: "What this machine can do") {
                 SettingsCardSection {
@@ -66,7 +72,7 @@ struct MachineDetail: View {
         } else if isOffline {
             if let machine = item.machine { Button("Try again") { machine.connect() } }
             if allowed.contains(.wake) { Button(MeshGrants.Text.wake, action: wake) }
-        } else if isOutdated, allowed.contains(.update), item.status.tone != .off {
+        } else if isOutdated, offersUpdate, item.status.tone != .off {
             Button(MeshGrants.Text.update, action: confirmUpdate)
         }
     }
@@ -75,7 +81,7 @@ struct MachineDetail: View {
         if allowed.contains(.rename) { Button(MeshGrants.Text.rename) { page.sheet = .rename(member: item.id) } }
         if allowed.contains(.wake) { Button(MeshGrants.Text.wake, action: wake) }
         if allowed.contains(.restart) { Button(MeshGrants.Text.restart, action: confirmRestart) }
-        if allowed.contains(.update) { Button(MeshGrants.Text.update, action: confirmUpdate) }
+        if offersUpdate { Button(MeshGrants.Text.update, action: confirmUpdate) }
         if let machine = item.machine {
             Divider()
             MachineConnectionMenuItems(machine: machine) { page.sheet = .connectionLog(machine) }
@@ -101,11 +107,20 @@ struct MachineDetail: View {
     }
 
     private func confirmUpdate() {
-        page.confirming = MachinesConfirmation(
-            title: MeshGrants.Text.named(MeshGrants.Text.updateTitle, item.name),
-            message: MeshGrants.Text.named(MeshGrants.Text.updateMessage, item.name),
-            button: MeshGrants.Text.updateConfirm
-        ) { await appState.meshComputerAction(.meshUpdate(member: item.id)) }
+        page.run {
+            let message = await appState.machineUpdateQuestion(item.machine, name: item.name)
+            // Another machine was opened while this one said what runs there.
+            guard page.selected == nil || page.selected == item.id else { return nil }
+            page.confirming = MachinesConfirmation(
+                title: MeshGrants.Text.named(MeshGrants.Text.updateTitle, item.name), message: message,
+                button: MeshGrants.Text.updateConfirm
+            ) {
+                // Its card says how it goes, and why it failed.
+                await appState.machineUpdates.start(item.id, version: item.row?.daemonVersion)
+                return nil
+            }
+            return nil
+        }
     }
 }
 

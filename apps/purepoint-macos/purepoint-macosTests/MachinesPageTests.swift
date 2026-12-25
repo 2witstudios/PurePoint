@@ -52,6 +52,18 @@ struct MachinesPageTests {
         return { sent.lines }
     }
 
+    @Test func givenAnUpdateShouldAskThisMacsDaemonAndKeepWhatItSaid() async {
+        let app = app()
+        let sent = record(app, reply: #"{"type":"error","code":"X","message":"It has no app to update."}"#)
+        await app.machineUpdates.start("m-studio")
+        #expect(sent() == [["type": "mesh_update", "member": "m-studio"]])
+        #expect(app.machineUpdates.shown("m-studio", name: "studio")?.text == "Couldn't update. It has no app to update.")
+        app.meshAdminSendForTesting = { _ in nil }
+        await app.machineUpdates.start("m-studio")
+        #expect(app.machineUpdates.shown("m-studio", name: "studio")?.text
+            == "Couldn't update. " + MachinesPage.Words.daemonSilent)
+    }
+
     /// A daemon that keeps the grants it signs, and the roster the app reads from it.
     @MainActor private final class GrantDaemon {
         var grants: [MeshGrants.Grant]

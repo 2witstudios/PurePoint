@@ -255,6 +255,8 @@ export type * from './Turn';
 export type * from './TurnStatus';
 export type * from './UnboundMachineSocket';
 export type * from './UncommittedChanges';
+export type * from './UpdatePhase';
+export type * from './UpdateState';
 export type * from './UpstreamStatus';
 export type * from './Usage';
 export type * from './WakeTarget';

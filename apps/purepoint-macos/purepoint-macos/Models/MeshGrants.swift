@@ -46,6 +46,7 @@ nonisolated enum MeshGrants {
         if grants.workspaceManagement { ops += manage.filter { !groupOps.contains($0) } + ["projects"] }
         if grants.machineHome { ops.append("machine_home") }
         if grants.push { ops.append("push_register") }
+        if grants.update == true { ops.append("daemon_update") }
         return Effective(all: false, ops: ops.map { Effective.Op(op: $0) })
     }
 
@@ -322,8 +323,6 @@ nonisolated enum MeshGrants {
         static let restartConfirm = "Restart"
         static let update = "Update\u{2026}"
         static let updateTitle = "Update PurePoint on <name>?"
-        static let updateMessage =
-            "<name> installs the latest release, then restarts. Its agents stop, and can be resumed once it is back."
         static let updateConfirm = "Update"
         static let wake = "Wake"
         static let rename = "Rename…"

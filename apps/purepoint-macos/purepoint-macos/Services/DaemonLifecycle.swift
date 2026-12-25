@@ -19,6 +19,23 @@ nonisolated enum DaemonLifecycle {
         try await launcher.replaceDaemon(ifNotRunning: enginePath)
     }
 
+    /// The last step of an update another machine asked for (C5): restart the daemon onto this app's
+    /// engine, agents running or not.
+    static func restartForUpdate() async throws {
+        try await launcher.restartForUpdate()
+    }
+
+    /// Whether the running daemon's engine is this app's or the copy it keeps in `~/.pu/bin`, both of
+    /// which an update of the app replaces.
+    static func runsInstalledEngine() async -> Bool {
+        guard let bundled = bundledBinary(),
+            case .healthReport(let pid, _, _, _)? = try? await DaemonEndpoint.local.makeClient().send(.health),
+            let running = DaemonCompatibility.runningImage(pid: pid_t(pid))
+        else { return false }
+        return DaemonCompatibility.isInstalledEngine(
+            running.path, bundled: bundled, home: FileManager.default.homeDirectoryForCurrentUser.path)
+    }
+
     /// True if this app instance launched the daemon it is talking to.
     /// Used to avoid shutting down a daemon we merely attached to (e.g. a
     /// second app instance quitting must not kill the shared daemon).
@@ -88,6 +105,12 @@ private actor DaemonLauncher {
         try await serialized(coalesce: false) { try await $0.ensureDaemonNow(expectedEngine: enginePath) }
     }
 
+    func restartForUpdate() async throws {
+        _ = try await serialized(coalesce: false) {
+            try await $0.ensureDaemonNow(expectedEngine: DaemonLifecycle.bundledBinary(), replacesMatching: true)
+        }
+    }
+
     /// True only if the daemon answering right now is the one this instance
     /// launched. Checked live rather than remembered: the daemon may have been
     /// replaced since (restarted by the CLI or another app instance), and
@@ -118,13 +141,18 @@ private actor DaemonLauncher {
     }
 
     /// Attach to the running daemon if it speaks this app's protocol and runs
-    /// `expectedEngine` (when given); otherwise stop it and start ours. Returns true
-    /// if a daemon was started.
-    private func ensureDaemonNow(expectedEngine: String?) async throws -> Bool {
+    /// `expectedEngine` (when given); otherwise, or with `replacesMatching`, stop it and start
+    /// ours. Returns true if a daemon was started.
+    private func ensureDaemonNow(expectedEngine: String?, replacesMatching: Bool = false) async throws -> Bool {
         // `pu` auto-starts the engine in ~/.pu/bin, so that copy must be this
         // app's before any daemon is started or judged.
         await CLIInstaller.waitUntilInstalled()
+        return try await DaemonStartupPolicy.settle { attempt in
+            try await judgeDaemon(expectedEngine: expectedEngine, replacesMatching: replacesMatching && attempt == 0)
+        }
+    }
 
+    private func judgeDaemon(expectedEngine: String?, replacesMatching: Bool) async throws -> DaemonStartupPolicy.Pass {
         let health = await checkHealth(attempts: 3)
         var expected: EngineFileIdentity?
         var running: EngineFileIdentity?
@@ -132,14 +160,15 @@ private actor DaemonLauncher {
             (expected, running) = DaemonCompatibility.identities(
                 expectedEnginePath: expectedEngine, daemonPid: pid)
         }
-        let decision = DaemonCompatibility.decide(
+        var decision = DaemonCompatibility.decide(
             health: health,
             appProtocolVersion: DaemonProtocol.version,
             expectedEngine: expected,
             runningEngine: running)
+        if replacesMatching, decision == .attach, case .healthy = health { decision = .restart(.executableMismatch) }
         print("[Daemon] health=\(health), decision=\(decision)")
 
-        if decision == .attach { return false }
+        if decision == .attach { return .kept }
         var reported: pid_t?
         if case .healthy(let pid, _) = health { reported = pid_t(pid) }
         let action = DaemonCompatibility.stopAction(
@@ -152,8 +181,7 @@ private actor DaemonLauncher {
         case .stop(let pid):
             await stopDaemon(pid)
         }
-        try await launchDaemon(binaryPath: DaemonLifecycle.findBinary())
-        return true
+        return try await launchDaemon(binaryPath: DaemonLifecycle.findBinary()) ? .started : .overtaken
     }
 
     // MARK: - Private
@@ -194,7 +222,8 @@ private actor DaemonLauncher {
         return URL(fileURLWithPath: String(cString: buffer)).lastPathComponent == "pu-engine"
     }
 
-    private func launchDaemon(binaryPath: String?) async throws {
+    /// Returns whether the daemon that answers is the one started here.
+    private func launchDaemon(binaryPath: String?) async throws -> Bool {
         guard let binaryPath else {
             throw DaemonLifecycleError.binaryNotFound
         }
@@ -235,7 +264,7 @@ private actor DaemonLauncher {
             switch DaemonStartupPolicy.launchOutcome(of: await probe(timeout: 2.0), launchedPid: launched) {
             case .alive(let ownedPid):
                 launchedPid = ownedPid
-                return
+                return ownedPid != nil
             case .keepPolling:
                 continue
             }

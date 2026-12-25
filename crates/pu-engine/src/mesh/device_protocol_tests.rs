@@ -268,6 +268,19 @@ async fn given_grants_changing_should_report_them_and_tell_the_subscription() {
     assert_eq!(view.conversations, ConversationAccess::Read);
     assert_eq!(control.terminals, DeviceAccess::Control);
     assert!(control.workspace_management && control.machine_home && control.push);
+    assert!(!control.update, "only `daemon_update` by name allows it");
+    let ask = Request::DaemonUpdateStatus;
+    let refused = phone.call(&ask).await;
+    assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+    let update = phone.call(&Request::DaemonUpdate { version: None }).await;
+    assert_eq!(code(&update), Some(NOT_GRANTED), "{update:?}");
+    grant(&a, &device, &["daemon_update"]);
+    assert!(report(phone.call(&grants_once()).await).update);
+    let allowed = phone.call(&ask).await;
+    assert!(
+        matches!(allowed, Response::UpdateStatus { update: None, .. }),
+        "{allowed:?}"
+    );
 }
 
 /// Every request is authorized as the device: refused without its grant,

@@ -132,8 +132,21 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case meshRefuse(member: String)
     /// On an admin: restart `member`'s daemon (C51).
     case meshRestart(member: String)
-    /// On an admin: update `member` to the latest release, then restart its daemon (C51).
+    /// On an admin: update `member` to the latest release, then restart its daemon (C51). Answers
+    /// `updateStatus`, as the next three do.
     case meshUpdate(member: String)
+    /// How `member`'s last update went, or is going.
+    case meshUpdateStatus(member: String)
+    /// The same two from an iPad, on its own session with the machine.
+    case daemonUpdate
+    case daemonUpdateStatus
+    /// What the machine runs (C13), for the question before an update.
+    case machineStats
+    /// The app that installs this computer's updates, on a connection it keeps open. Answers `ok`,
+    /// then `appUpdateRequested` for each update it is to install.
+    case registerApp(path: String, version: String, canUpdate: Bool)
+    /// How far this app got with the update `id`. An error in answer means stop.
+    case reportAppUpdate(id: String, phase: UpdateState.Phase, toVersion: String? = nil, message: String? = nil)
     /// On an admin: wake `member` with Wake-on-LAN from a computer on its network (C51).
     case meshWake(member: String)
     /// A change to the hub-side project settings (MESH-PROJ.6).
@@ -410,6 +423,26 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .meshUpdate(let member):
             try container.encode("mesh_update", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
+        case .meshUpdateStatus(let member):
+            try container.encode("mesh_update_status", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .daemonUpdate:
+            try container.encode("daemon_update", forKey: .key("type"))
+        case .daemonUpdateStatus:
+            try container.encode("daemon_update_status", forKey: .key("type"))
+        case .machineStats:
+            try container.encode("machine_stats", forKey: .key("type"))
+        case .registerApp(let path, let version, let canUpdate):
+            try container.encode("register_app", forKey: .key("type"))
+            try container.encode(path, forKey: .key("path"))
+            try container.encode(version, forKey: .key("version"))
+            try container.encode(canUpdate, forKey: .key("can_update"))
+        case .reportAppUpdate(let id, let phase, let toVersion, let message):
+            try container.encode("report_app_update", forKey: .key("type"))
+            try container.encode(id, forKey: .key("id"))
+            try container.encode(phase, forKey: .key("phase"))
+            try container.encodeIfPresent(toVersion, forKey: .key("to_version"))
+            try container.encodeIfPresent(message, forKey: .key("message"))
         case .meshWake(let member):
             try container.encode("mesh_wake", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
@@ -903,13 +936,64 @@ nonisolated struct DeviceGrants: Codable, Equatable, Sendable {
     var workspaceManagement: Bool
     var machineHome: Bool
     var push: Bool
+    /// Updating the machine, granted by name only; nil from one too old to say.
+    var update: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
-        case terminals, push
+        case terminals, push, update
         case machineTerminals = "machine_terminals"
         case workspaceManagement = "workspace_management"
         case machineHome = "machine_home"
     }
+}
+
+/// The last update a machine was asked for, running or over (`update_status`).
+nonisolated struct UpdateState: Codable, Equatable, Sendable {
+    enum Phase: String, Codable, Sendable {
+        case downloading, installing, restarting, done, failed
+
+        var isOver: Bool { self == .done || self == .failed }
+    }
+
+    let id: String
+    let phase: Phase
+    let fromVersion: String
+    /// Nil until it is known; `fromVersion` when it was already up to date.
+    let toVersion: String?
+    /// Why it failed, in one plain sentence to show as it is.
+    let message: String?
+    /// Unix seconds.
+    let startedAt: Int64
+    let updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, phase, message
+        case fromVersion = "from_version"
+        case toVersion = "to_version"
+        case startedAt = "started_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+/// What a restart does to a machine's running agents (`machine_stats`), Home's included. Both are nil
+/// from a daemon too old to say.
+nonisolated struct MachineStats: Decodable, Equatable, Sendable {
+    let agentsResumable: Int?
+    let agentsEnding: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case agentsResumable = "agents_resumable"
+        case agentsEnding = "agents_ending"
+    }
+}
+
+nonisolated private struct UpdateStatusPayload: Decodable {
+    let member: String?
+    let update: UpdateState?
+}
+
+nonisolated private struct AppUpdateRequestedPayload: Decodable {
+    let id: String
 }
 
 /// Where the hub hears one machine (`mesh_presence_result`).
@@ -927,6 +1011,12 @@ nonisolated enum DaemonResponse: Decodable {
     case deviceHello(DeviceHello)
     case deviceGrants(DeviceGrants)
     case meshPresence([MeshPresenceEntry])
+    /// A machine's last update. `update` is nil when it was never asked for one, and in answer to
+    /// `meshUpdate` when it started one but is too old to report progress.
+    case updateStatus(member: String?, update: UpdateState?)
+    case machineStats(MachineStats)
+    /// To the registered app: install the newest release now, and report as `id`.
+    case appUpdateRequested(id: String)
     /// The hub-side project settings (MESH-PROJ.6), read or changed.
     case projectSettings(ProjectSettings)
     case healthReport(pid: Int, uptimeSeconds: Int, protocolVersion: Int, agentCount: Int)
@@ -1049,6 +1139,12 @@ nonisolated enum DaemonResponse: Decodable {
         case "device_hello": self = .deviceHello(try DeviceHello(from: decoder))
         case "device_grants": self = .deviceGrants(try DeviceGrants(from: decoder))
         case "mesh_presence_result": self = .meshPresence(try MeshPresencePayload(from: decoder).members)
+        case "update_status":
+            let p = try UpdateStatusPayload(from: decoder)
+            self = .updateStatus(member: p.member, update: p.update)
+        case "machine_stats": self = .machineStats(try MachineStats(from: decoder))
+        case "app_update_requested":
+            self = .appUpdateRequested(id: try AppUpdateRequestedPayload(from: decoder).id)
         case "project_settings_result":
             self = .projectSettings(try ProjectSettingsPayload(from: decoder).settings)
         case "health_report":

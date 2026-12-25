@@ -438,8 +438,6 @@ export const MESH_ADMIN_TEXTS = {
   restartConfirm: 'Restart',
   update: 'Update…',
   updateTitle: 'Update PurePoint on <name>?',
-  updateMessage:
-    '<name> installs the latest release, then restarts. Its agents stop, and can be resumed once it is back.',
   updateConfirm: 'Update',
   wake: 'Wake',
   rename: 'Rename…',

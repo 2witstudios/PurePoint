@@ -206,6 +206,8 @@ is asked for its health, agents and load at the same time, within one deadline
 In `--json`, each of `machines` has its full `stats` (MESH-LOAD): `cpu_count`,
 `load_1m`, `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`,
 `disk_total_bytes` (the volume holding worktrees), `agents_running`,
+`agents_resumable` and `agents_ending` (how many of those can be resumed after
+the machine restarts, and how many end for good; absent from v0.19 and earlier),
 `heavy_builds_running`, `on_battery` (absent without a battery),
 `agent_clis` (`[{name, installed}]`), `os` (`macos`, `linux` or `windows`) and
 `sampled_at`. A machine that didn't report has no `stats`. In a project, each
@@ -361,7 +363,7 @@ pu mesh rename <member> <name> [--json]   # on an admin: the name every machine 
 pu mesh recover [--keep <members>] [--drop <members>] [--json]
                                          # make this machine an admin; reads the recovery key, not echoed
 pu mesh restart <member> [--json]        # restart its daemon (an admin)
-pu mesh update <member> [--version <v>] [--json]
+pu mesh update <member> [--version <v>] [--json]   # update it and wait; exits 1 if it fails
 pu mesh wake <member> [--via <member>] [--json]
 ```
 

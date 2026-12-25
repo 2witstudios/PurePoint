@@ -72,6 +72,31 @@ nonisolated enum DaemonStartupPolicy {
         elapsed < startupBudget ? launchPollInterval : nil
     }
 
+    /// What one look at the daemon came to.
+    nonisolated enum Pass: Equatable, Sendable {
+        /// The one that runs was judged and kept.
+        case kept
+        /// This app's was started and answers.
+        case started
+        /// This app's was started, but another answers: one that took the daemon lock first, such as an
+        /// old one a service or a `pu` command started at that moment. Nothing has judged it yet.
+        case overtaken
+    }
+
+    /// Looks again while another daemon got in first, so an old one is replaced whoever started it.
+    /// Bounded: something that keeps starting its own must not be fought forever. True if a daemon was
+    /// started.
+    static func settle(attempts: Int = 5, _ pass: (_ attempt: Int) async throws -> Pass) async throws -> Bool {
+        for attempt in 0..<attempts {
+            switch try await pass(attempt) {
+            case .kept: return attempt > 0
+            case .started: return true
+            case .overtaken: continue
+            }
+        }
+        return true
+    }
+
     nonisolated enum LaunchOutcome: Equatable, Sendable {
         /// A daemon answers; `ownedPid` is set only if it is the process this app started.
         case alive(ownedPid: Int?)
@@ -207,6 +232,12 @@ nonisolated enum DaemonCompatibility {
             guard pidFilePid > 0, isLiveDaemon(pidFilePid) else { return .clearStalePidFile }
             return decision == .launch ? .stop(pidFilePid) : .none
         }
+    }
+
+    /// Whether the engine at `path` is the one in this app or the one it installs in `home`.
+    static func isInstalledEngine(_ path: String, bundled: String, home: String) -> Bool {
+        func real(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+        return [bundled, home + "/.pu/bin/pu-engine"].map(real).contains(real(path))
     }
 
     // MARK: - Reading identities

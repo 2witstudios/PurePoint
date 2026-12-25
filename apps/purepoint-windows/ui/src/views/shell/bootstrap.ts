@@ -17,7 +17,13 @@ import {
   AgentSignalNotifications,
   startAgentSignals,
 } from '../../services/agentSignalNotifications.ts';
+import { hostNameStore, loadHostName } from '../../services/hostName.ts';
+import { sharedMeshFollower } from '../../services/meshStream.ts';
+import { answerUnsavedWork } from '../../services/unsavedWork.ts';
+import { unsavedWorkMessage } from '../../model/machineUpdate.ts';
+import { localMachineName } from '../../model/meshName.ts';
 import { AppState } from '../../state/appState.ts';
+import { libraryStateFor } from '../../state/libraryState.ts';
 import { TauriMachineDirectory } from '../../state/machineState.ts';
 import { configureTerminals } from '../terminal/terminals.ts';
 import { CachedWorkspacePersistence } from '../../state/cachedWorkspacePersistence.ts';
@@ -35,6 +41,8 @@ export interface StartAppDeps {
   startAgentSignals?(app: AppState): () => void;
   /** Follows `updater-state` into the updater store (WIN-10.3); returns its stop. */
   startUpdater?(): () => void;
+  /** Says what is unsaved when another machine asks this PC to update (MESH-ADMIN). */
+  answerUnsavedWork?(app: AppState): Promise<() => void>;
   /** The mesh's other machines and where remote agents' terminals attach (WIN-8.14). */
   loadMachines?(app: AppState): void;
   /** `%USERPROFILE%`, which is too broad a folder to open as a project. */
@@ -51,6 +59,10 @@ const defaultDeps: StartAppDeps = {
   },
   startAgentSignals,
   startUpdater,
+  answerUnsavedWork: (app) => {
+    loadHostName();
+    return answerUnsavedWork(() => unsavedWork(app));
+  },
   loadMachines: (app) => {
     configureTerminals({
       machineIdFor: (agentId) => app.projectStateForAgent(agentId)?.machineId ?? undefined,
@@ -62,6 +74,15 @@ const defaultDeps: StartAppDeps = {
   },
   homeFolder,
 };
+
+/** What updating this PC now would lose: file tabs, library items and a new mesh's recovery key. */
+export function unsavedWork(app: AppState): string | null {
+  const mesh = sharedMeshFollower().store.getState();
+  const files =
+    (app.registry?.fileTabs.unsavedCount ?? 0) + libraryStateFor(app).store.getState().unsaved.size;
+  const name = localMachineName(mesh.roster, hostNameStore.getState().hostName);
+  return unsavedWorkMessage(name, files, mesh.recoveryKey !== null);
+}
 
 /**
  * The updater store follows the backend (its events, then its current state), and checks for
@@ -186,6 +207,7 @@ export function startApp(app: AppState, deps: StartAppDeps = defaultDeps): () =>
   if (deps.loadMachines !== undefined) deps.loadMachines(app);
   if (deps.startAgentSignals !== undefined) keep(deps.startAgentSignals(app));
   if (deps.startUpdater !== undefined) keep(deps.startUpdater());
+  deps.answerUnsavedWork?.(app).then(keep, logged('listening for what is unsaved'));
   void deps.homeFolder?.().then((path) => {
     app.setHomeDirectory(path);
   }, logged('finding the home folder'));

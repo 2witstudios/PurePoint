@@ -11,12 +11,7 @@ struct purepoint_macosApp: App {
     @State private var registry = WorkspaceRegistry()
     @State private var keyBindingState = KeyBindingState()
     @State private var hotkeyMonitor = HotkeyMonitor()
-    #if DEBUG
-    @StateObject private var updaterViewModel = CheckForUpdatesViewModel(
-        startingUpdater: ChatChromeFixture.current == nil && PerfFixture.current == nil)
-    #else
-    @StateObject private var updaterViewModel = CheckForUpdatesViewModel()
-    #endif
+    @StateObject private var updaterViewModel = CheckForUpdatesViewModel.shared
 
     init() {
         // The earliest app code: launch signposts open here; their logged times count from
