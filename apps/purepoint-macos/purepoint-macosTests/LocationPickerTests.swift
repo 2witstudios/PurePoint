@@ -474,6 +474,8 @@ struct LocationPickerTests {
         })
         #expect(updates == 1)
         #expect(palette.note(for: agent) == "\(here) is offline. Choose another location, or try again later.")
+        // The chosen computer's reason is in the note, the others' in the menu.
+        #expect(palette.options.map { palette.title(of: $0) } == [here, "lab (clones first) — lab is offline", "studio — studio is offline"])
     }
 
     @Test func givenTheProjectRowShouldStartOnThisComputerEvenWhileItCannotBeUsed() throws {

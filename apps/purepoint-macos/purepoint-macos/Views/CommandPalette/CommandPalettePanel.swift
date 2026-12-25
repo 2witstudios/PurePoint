@@ -386,7 +386,6 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         locationPopUp.setAccessibilityIdentifier("command-palette-location")
         locationPopUp.setAccessibilityLabel("Location")
         locationPopUp.setContentHuggingPriority(.required, for: .horizontal)
-        // An unusable computer's name carries its reason, which may not fit.
         locationPopUp.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let key = NSTextField(labelWithString: "\u{2303}\u{21E5}")
         key.font = .systemFont(ofSize: 11)
@@ -438,7 +437,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         if let shown {
             locationPopUp.removeAllItems()
             for option in shown.options {
-                locationPopUp.addItem(withTitle: option.title)
+                locationPopUp.addItem(withTitle: shown.title(of: option))
                 let menuItem = locationPopUp.lastItem
                 menuItem?.isEnabled = option.isEnabled
                 menuItem?.toolTip = option.warning

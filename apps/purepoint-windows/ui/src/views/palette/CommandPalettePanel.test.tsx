@@ -720,6 +720,8 @@ describe('CommandPaletteHost', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       'Windows is offline. Choose another location, or try again later.',
     );
+    // The reason once: the chosen computer shows only its name.
+    expect(menu.selectedOptions[0]?.text).toBe('Windows');
     // It would start at once; it stays open instead.
     key(search(), 'Enter');
     expect(onSelect).not.toHaveBeenCalled();

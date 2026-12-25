@@ -83,6 +83,8 @@ import UIKit
 
         // Its computer stops answering while the palette is open: it says so and starts nothing.
         location.update([option("studio", unavailable: "studio didn't answer in time"), option("laptop")])
+        // The reason once, in the note; the other computers keep theirs in the menu.
+        #expect(button()?.title(for: .normal) == "studio")
         #expect(labels().contains("studio didn't answer in time. Choose another location, or try again later."))
         vc.selectItem(agent)
         #expect(results.isEmpty)

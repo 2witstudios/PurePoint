@@ -73,6 +73,10 @@ final class SpawnLocationChoice {
         return chosen.unavailableReason
     }
 
+    /// What the menu shows for `option`: the chosen computer by name alone, since the note under it
+    /// says why it can't be used; the others with their reasons.
+    func title(of option: SpawnLocation) -> String { option.id == selectedId ? option.name : option.title }
+
     /// The line under the Location for `item` (the highlighted or picked one): why it can't start
     /// there, or where it goes when that isn't where the palette was opened. Nil when the
     /// computer's name says it all.

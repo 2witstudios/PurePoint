@@ -443,7 +443,8 @@ function LocationRow({
               disabled={!isSpawnLocationEnabled(option)}
               title={option.warning ?? undefined}
             >
-              {spawnLocationTitle(option)}
+              {/* The chosen one by name alone: the note under it says why it can't be used. */}
+              {option.id === location.selectedId ? option.name : spawnLocationTitle(option)}
             </option>
           ))}
         </select>

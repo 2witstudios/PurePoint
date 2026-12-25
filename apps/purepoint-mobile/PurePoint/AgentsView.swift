@@ -662,16 +662,16 @@ struct LaunchDialog: View {
                     if let unavailable {
                         NoticeBanner(text: "\(unavailable). Choose another location, or try again later.", systemImage: "wifi.slash", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
                     }
-                    if let error { NoticeBanner(text: error, actionTitle: "Retry") { Task { await load() } }.padding(.horizontal, 12).padding(.top, 10) }
+                    if let error, unavailable == nil { NoticeBanner(text: error, actionTitle: "Retry") { Task { await load() } }.padding(.horizontal, 12).padding(.top, 10) }
                     if let blocker = actions.blocking(place) {
                         NoticeBanner(text: blocker.state == "pending" ? "\(blocker.title) is still in progress here." : "\(blocker.title) here couldn't be confirmed. Review it before launching here again.", systemImage: "questionmark.circle.fill", actionTitle: blocker.state == "pending" ? nil : "Review") {
                             dismiss(); actions.presentReview(blocker)
                         }.padding(.horizontal, 12).padding(.top, 10)
                     }
-                    if !model.canManage(place.machine) {
+                    if unavailable == nil, !model.canManage(place.machine) {
                         NoticeBanner(text: "Launching needs Full access for this phone, set in Settings › Machines & devices on a machine in your mesh.", systemImage: "lock.fill", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
                     }
-                    if catalog == nil && error == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
+                    if catalog == nil, error == nil, unavailable == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
                     if let catalog {
                         let agents = catalog.agents.filter(\.available)
                         if !agents.isEmpty {
@@ -706,7 +706,8 @@ struct LaunchDialog: View {
         .background(Theme.ground)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .task(id: place.id) { await load() }
+        // Again once the chosen machine can be used.
+        .task(id: WorkspaceLocation.key([place.id, unavailable == nil ? "" : "unavailable"])) { await load() }
     }
 
     private var launchTitle: String {
@@ -726,7 +727,7 @@ struct LaunchDialog: View {
                 Spacer()
                 Picker("Location", selection: Binding(get: { machine ?? target.machine }, set: { machine = $0 })) {
                     ForEach(PhoneWorktreeLocations.choices(group)) { checkout in
-                        Text(checkout.isReachable ? checkout.location.name : "\(checkout.location.name) (offline)")
+                        Text(checkout.isReachable || checkout.machine.id == place.machine ? checkout.location.name : "\(checkout.location.name) (offline)")
                             .tag(checkout.machine.id)
                             .selectionDisabled(!checkout.isReachable)
                     }
@@ -743,6 +744,8 @@ struct LaunchDialog: View {
 
     /// What can start at `place`; its agents and presets are its own computer's.
     private func load() async {
+        // The notice says why; there is nothing to ask that machine for.
+        guard unavailable == nil else { return }
         let place = self.place
         catalog = nil; error = nil
         do {

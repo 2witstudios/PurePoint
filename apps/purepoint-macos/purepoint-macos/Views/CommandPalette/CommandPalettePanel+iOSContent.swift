@@ -244,7 +244,6 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         locationButton.titleLabel?.lineBreakMode = .byTruncatingTail
         locationButton.accessibilityIdentifier = "command-palette-location"
         locationButton.setContentHuggingPriority(.required, for: .horizontal)
-        // An unusable computer's name carries its reason, which may not fit.
         locationButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let key = UILabel()
         key.text = "\u{2303}\u{21E5}"
@@ -293,14 +292,14 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         locationNote.text = note
         if let shown {
             locationButton.menu = UIMenu(children: shown.options.map { option in
-                let action = UIAction(title: option.title, state: option.id == shown.selectedId ? .on : .off) {
+                let action = UIAction(title: shown.title(of: option), state: option.id == shown.selectedId ? .on : .off) {
                     [weak self] _ in
                     self?.location?.select(option.id)
                 }
                 if !option.isEnabled { action.attributes = .disabled }
                 return action
             })
-            locationButton.setTitle(shown.options.first { $0.id == shown.selectedId }?.title ?? "Choose", for: .normal)
+            locationButton.setTitle(shown.options.first { $0.id == shown.selectedId }?.name ?? "Choose", for: .normal)
         }
         let height = locationHeight
         guard height != before else { return }
