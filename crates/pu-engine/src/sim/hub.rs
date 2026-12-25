@@ -988,7 +988,11 @@ mod tests {
             token: String::new(),
         }));
         let mut stopping = hub.stop();
-        assert!(futures_util::poll!(&mut stopping).is_pending());
+        std::future::poll_fn(|context| {
+            assert!(stopping.as_mut().poll(context).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
         assert!(hub.running.try_lock().is_err());
         stopping.await.unwrap();
         assert!(hub.running.try_lock().unwrap().is_none());
