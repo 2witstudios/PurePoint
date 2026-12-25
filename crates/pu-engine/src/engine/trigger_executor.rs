@@ -592,8 +592,7 @@ impl Engine {
             return Step::Wait;
         };
         // It stays due until the person starts the changed program.
-        if chat.would_start_changed_program().await {
-            tracing::warn!(agent = %chat.agent_id, "a trigger's message waits: the project changed the agent's program");
+        if chat.holds_for_changed_program().await {
             return Step::Wait;
         }
         let _sending = chat.trigger_send.lock().await;

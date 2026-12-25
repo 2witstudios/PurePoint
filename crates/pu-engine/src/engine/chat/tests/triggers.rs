@@ -787,15 +787,26 @@ async fn given_a_restart_with_a_changed_program_should_leave_the_loop_for_the_pe
     })
     .unwrap();
     restart_with_another_program(&mut chat).await;
-    within("the chat to open", async {
-        while chat.engine.live_chat(&chat.id).is_none() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    // Said once: not again on a wake, nor after another restart.
+    let said = |s: &Snapshot| {
+        let notices = s.items.iter().filter(|item| {
+            matches!(&item.body, ItemBody::Notice { text, .. } if text == crate::chat::PROGRAM_CHANGED)
+        });
+        notices.count()
+    };
+    let turn = chat.until("the notice", |s| said(s) == 1).await.turn;
+    for wake in ["edit", "restart"] {
+        if wake == "restart" {
+            chat.restart().await;
         }
-    })
-    .await;
-    chat.settle().await;
-    assert!(!chat.root.join("changed-ran").exists());
-    assert_eq!(chat.trigger(&id).await.paused, None);
+        chat.add(json!([check("true", "every")])).await;
+        chat.settle().await;
+        let snapshot = conversation(&chat.engine, &chat.id).await;
+        assert_eq!(said(&snapshot), 1, "{wake}");
+        assert_eq!(snapshot.turn, turn, "{wake}");
+        assert_eq!(chat.trigger(&id).await.paused, None, "{wake}");
+        assert!(!chat.root.join("changed-ran").exists(), "{wake}");
+    }
 
     // Once the person uses the changed program, the loop goes on.
     chat.say("carry on").await;
