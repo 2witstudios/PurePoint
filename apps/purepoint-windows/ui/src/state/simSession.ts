@@ -373,7 +373,11 @@ export class SimSession {
           this.notices.hide();
         }
       },
-      () => this.forget(path),
+      // The stream dropped or closed before the answer: say so, rather than leave it waiting.
+      () => {
+        this.forget(path);
+        this.say(`The install of ${name} was interrupted. Drop the app again.`);
+      },
     );
   }
 

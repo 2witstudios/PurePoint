@@ -1356,9 +1356,17 @@ function SimCanvas({
       const pressed = simShortcut(event);
       // A chord the person bound to one of the app's own actions stays the app's.
       const appChord = useKeyBindingStore.getState().actionFor(event, false) !== null;
-      if (pressed !== null && !appChord && onShortcut(pressed)) {
-        event.preventDefault();
-        return;
+      if (pressed !== null && !appChord) {
+        // A held shortcut repeats: it acts once (Ctrl+R must not start and stop recordings
+        // over and over), and its repeats are still the pane's.
+        if (event.repeat) {
+          event.preventDefault();
+          return;
+        }
+        if (onShortcut(pressed)) {
+          event.preventDefault();
+          return;
+        }
       }
     }
     const action = simKeyPress(

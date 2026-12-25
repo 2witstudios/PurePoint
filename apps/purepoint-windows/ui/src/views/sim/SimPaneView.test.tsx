@@ -217,6 +217,22 @@ describe('SimPaneView', () => {
     );
   });
 
+  it('acts once on a held shortcut, and swallows its repeats', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const canvas = screen.getByTestId('sim-canvas');
+    fireEvent.keyDown(canvas, { key: 'r', code: 'KeyR', ctrlKey: true });
+    const repeats = [1, 2, 3].map(() =>
+      fireEvent.keyDown(canvas, { key: 'r', code: 'KeyR', ctrlKey: true, repeat: true }),
+    );
+    fireEvent.keyDown(canvas, { key: 's', code: 'KeyS', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 's', code: 'KeyS', ctrlKey: true, repeat: true });
+    expect(sent).toEqual([{ action: 'record', on: true }, { action: 'screenshot' }]);
+    // fireEvent returns false for a prevented event: the repeats were the pane's.
+    expect(repeats).toEqual([false, false, false]);
+  });
+
   it('leaves a shortcut the person bound to an app action to the app', async () => {
     const store = useKeyBindingStore.getState();
     store.setBinding(keyBinding('KeyS', 'ctrl'), 'newTab');

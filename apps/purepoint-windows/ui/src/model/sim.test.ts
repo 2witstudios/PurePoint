@@ -560,10 +560,13 @@ describe('linkToOpen (SIM-32), as Swift SimEntry.link', () => {
     expect(linkToOpen(' https://example.com/a?b=1 ')).toBe('https://example.com/a?b=1');
     expect(linkToOpen('myapp://orders/42')).toBe('myapp://orders/42');
     expect(linkToOpen('tel:5551234')).toBe('tel:5551234');
+    expect(linkToOpen('sms:5551234')).toBe('sms:5551234');
     expect(linkToOpen('example.com')).toBe('https://example.com');
     // This machine's own names and addresses, unencrypted; a port is no scheme.
     expect(linkToOpen('localhost:3000/x')).toBe('http://localhost:3000/x');
     expect(linkToOpen('192.168.1.5:8080')).toBe('http://192.168.1.5:8080');
+    expect(linkToOpen('10.0.2.2/api')).toBe('http://10.0.2.2/api');
+    expect(linkToOpen('localhost')).toBe('http://localhost');
     expect(linkToOpen('  ')).toBeNull();
   });
 });
