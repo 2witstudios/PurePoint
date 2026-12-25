@@ -17,6 +17,7 @@ mod point_guard_cleanup;
 pub mod subscriptions;
 pub mod taskbar;
 pub mod updater;
+pub mod viewer;
 pub mod watchers;
 pub mod window_state;
 

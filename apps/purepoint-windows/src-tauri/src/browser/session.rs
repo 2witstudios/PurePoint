@@ -6,7 +6,9 @@
 //! attach session is). A session holds one `browser_attach` stream, forwards what the daemon
 //! streams to a [`BrowserSink`], and writes the pane's ops on the same connection.
 //!
-//! The loop follows the Swift `run()`/`attachOnce()`:
+//! The attach loop is the one every live pane shares (`crate::viewer::stream`): retries,
+//! stale input, size replay and stalled writes. What is the browser's own follows the Swift
+//! `run()`/`attachOnce()`:
 //! - a session without a tab opens one first (a one-shot `browser {op: open, url: last_url}`);
 //! - `BROWSER_TAB_NOT_FOUND` / `BROWSER_NO_TAB` on attach means the tab is gone (the browser or
 //!   daemon restarted): forget it and open a new one on its last page;
@@ -29,9 +31,14 @@ use std::time::Duration;
 
 use pu_core::protocol::{BrowserOp, BrowserTabInfo, Request, Response};
 use serde::Serialize;
-use tokio::sync::mpsc;
 
-use crate::daemon::client::{DaemonClient, DaemonError, write_request};
+use crate::daemon::client::DaemonClient;
+#[cfg(test)]
+use crate::viewer::stream::TaskGuard;
+pub use crate::viewer::stream::{FAST_RETRIES, STABLE_AFTER, WRITE_TIMEOUT, retry_delay};
+use crate::viewer::stream::{Step, Stream, Timing, Viewer};
+#[cfg(test)]
+use tokio::sync::mpsc;
 
 /// What the session tells the view.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -102,31 +109,28 @@ impl BrowserOptions {
         tab_id: Option<String>,
         url: Option<String>,
     ) -> Self {
+        let timing = Timing::default();
         Self {
             project_root: project_root.into(),
             tab_id,
             url,
-            fast_delay: Duration::from_millis(300),
-            slow_delay: Duration::from_secs(2),
-            attach_timeout: crate::daemon::client::REQUEST_TIMEOUT,
-            write_timeout: WRITE_TIMEOUT,
-            stable_after: STABLE_AFTER,
+            fast_delay: timing.fast_delay,
+            slow_delay: timing.slow_delay,
+            attach_timeout: timing.attach_timeout,
+            write_timeout: timing.write_timeout,
+            stable_after: timing.stable_after,
         }
     }
-}
 
-/// A stream live this long was a working connection: its loss restarts the retry schedule.
-pub const STABLE_AFTER: Duration = Duration::from_secs(10);
-
-/// A write the relay has not taken in this long means the connection is stalled.
-pub const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// Swift's schedule: three quick retries, then every two seconds.
-pub const FAST_RETRIES: u32 = 3;
-
-/// The wait before retry `attempt` (1-based).
-pub fn retry_delay(attempt: u32, fast: Duration, slow: Duration) -> Duration {
-    if attempt <= FAST_RETRIES { fast } else { slow }
+    fn timing(&self) -> Timing {
+        Timing {
+            fast_delay: self.fast_delay,
+            slow_delay: self.slow_delay,
+            attach_timeout: self.attach_timeout,
+            write_timeout: self.write_timeout,
+            stable_after: self.stable_after,
+        }
+    }
 }
 
 /// Whether a daemon error code means the tab is gone and a new one should be opened.
@@ -143,20 +147,13 @@ pub fn describe(code: &str, message: &str) -> String {
     }
 }
 
-/// Aborts the session task when the session is dropped.
-struct TaskGuard(tokio::task::JoinHandle<()>);
-
-impl Drop for TaskGuard {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
+fn failed(code: String, message: String) -> BrowserEvent {
+    let message = describe(&code, &message);
+    BrowserEvent::Failed { code, message }
 }
 
 /// A running browser session. Dropping it closes the connection.
-pub struct BrowserSession {
-    ops: mpsc::UnboundedSender<(BrowserOp, Option<u64>)>,
-    _task: TaskGuard,
-}
+pub struct BrowserSession(Stream<BrowserViewer>);
 
 impl BrowserSession {
     /// Start streaming on the current Tokio runtime.
@@ -165,33 +162,19 @@ impl BrowserSession {
         options: BrowserOptions,
         sink: Arc<dyn BrowserSink>,
     ) -> Self {
-        let (ops, rx) = mpsc::unbounded_channel();
-        let worker = Worker {
-            client,
-            project_root: options.project_root,
-            tab_id: options.tab_id,
-            last_url: options.url,
-            fast_delay: options.fast_delay,
-            slow_delay: options.slow_delay,
-            attach_timeout: options.attach_timeout,
-            write_timeout: options.write_timeout,
-            stable_after: options.stable_after,
-            live_since: None,
-            streams: 0,
-            viewport: None,
-            sink,
-            ops: rx,
+        let viewer = BrowserViewer {
+            project_root: options.project_root.clone(),
+            tab_id: options.tab_id.clone(),
+            last_url: options.url.clone(),
         };
-        Self {
-            ops,
-            _task: TaskGuard(tokio::spawn(worker.run())),
-        }
+        let sink = Arc::new(move |event| sink.event(event));
+        Self(Stream::start(client, viewer, options.timing(), sink))
     }
 
     /// An op on the session's tab (a `None` tab id means it). Dropped while the stream is
     /// down, except `resize`, which is kept for the next attach.
     pub fn send(&self, op: BrowserOp) {
-        let _ = self.ops.send((op, None));
+        self.0.send(op);
     }
 
     /// An op made for live stream `stream` (counted from 1, one per `Live` event). It is
@@ -199,274 +182,116 @@ impl BrowserSession {
     /// input from before a reconnect never reaches the replacement stream. A `resize`
     /// still applies: only the newest size matters.
     pub fn send_on(&self, op: BrowserOp, stream: u64) {
-        let _ = self.ops.send((op, Some(stream)));
+        self.0.send_on(op, stream);
     }
 }
 
-/// Why one attach attempt ended.
-#[derive(Debug)]
-enum End {
-    /// The session was dropped.
-    Stopped,
-    /// The daemon closed the tab.
-    TabClosed,
-    /// A final daemon error.
-    Daemon(String, String),
-    /// Anything else: try again. `live` when the stream had attached.
-    Retry { message: String, live: bool },
-}
-
-struct Worker {
-    client: DaemonClient,
+struct BrowserViewer {
     project_root: String,
     tab_id: Option<String>,
     last_url: Option<String>,
-    fast_delay: Duration,
-    slow_delay: Duration,
-    attach_timeout: Duration,
-    write_timeout: Duration,
-    stable_after: Duration,
-    /// When the current attempt's stream went live, if it did.
-    live_since: Option<tokio::time::Instant>,
-    /// How many streams have gone live (the current one's number while live).
-    streams: u64,
-    /// The last `resize` the pane sent: (width, height, scale).
-    viewport: Option<(u32, u32, f64)>,
-    sink: Arc<dyn BrowserSink>,
-    ops: mpsc::UnboundedReceiver<(BrowserOp, Option<u64>)>,
 }
 
-impl Worker {
-    async fn run(mut self) {
-        let mut failures = 0;
-        loop {
-            match self.attach_once().await {
-                End::Stopped => return,
-                End::TabClosed => return self.sink.event(BrowserEvent::Closed),
-                End::Daemon(code, message) => {
-                    let message = describe(&code, &message);
-                    return self.sink.event(BrowserEvent::Failed { code, message });
-                }
-                End::Retry { message, live } => {
-                    // Only a stream that stayed up resets the schedule: one that attaches
-                    // and drops at once keeps backing off like any other failure.
-                    let stable = live
-                        && self
-                            .live_since
-                            .is_some_and(|since| since.elapsed() >= self.stable_after);
-                    failures = if stable { 1 } else { failures + 1 };
-                    let delay = retry_delay(failures, self.fast_delay, self.slow_delay);
-                    self.sink.event(BrowserEvent::Retrying {
-                        attempt: failures,
-                        delay_ms: delay.as_millis() as u64,
-                        message,
-                    });
-                    if !self.wait(delay).await {
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    /// Sleep between attempts, still taking ops (only a resize is kept). False once stopped.
-    async fn wait(&mut self, delay: Duration) -> bool {
-        let sleep = tokio::time::sleep(delay);
-        tokio::pin!(sleep);
-        loop {
-            tokio::select! {
-                _ = &mut sleep => return true,
-                op = self.ops.recv() => match op {
-                    None => return false,
-                    Some((op, _)) => self.remember(&op),
-                },
-            }
-        }
-    }
-
-    fn remember(&mut self, op: &BrowserOp) {
-        if let BrowserOp::Resize {
-            width,
-            height,
-            scale,
-            ..
-        } = op
-        {
-            self.viewport = Some((*width, *height, *scale));
-        }
-    }
-
+impl BrowserViewer {
     /// Swift `adopt`: the tab the stream shows, and its last real page.
-    fn adopt(&mut self, tab: BrowserTabInfo) {
+    fn adopt(&mut self, tab: BrowserTabInfo) -> BrowserEvent {
         self.tab_id = Some(tab.tab_id.clone());
         if tab.url != "about:blank" {
             self.last_url = Some(tab.url.clone());
         }
-        self.sink.event(BrowserEvent::Tab { tab });
+        BrowserEvent::Tab { tab }
     }
 
-    /// Writes one request within `write_timeout`. A stalled relay (it stopped taking
-    /// bytes) ends the attempt: the connection is dropped and a new one made, since
-    /// the daemon may already hold part of the request.
-    async fn write(
-        &self,
-        writer: &mut crate::daemon::client::BoxWrite,
-        request: &Request,
-    ) -> Result<(), String> {
-        match tokio::time::timeout(self.write_timeout, write_request(writer, request)).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(error.to_string()),
-            Err(_) => Err("The connection stopped taking data".into()),
-        }
-    }
-
-    /// Ops the pane sent while no stream was live: keep the latest resize (it is
-    /// replayed), drop the rest, since input aimed at the old stream must not reach a
-    /// new one (possibly a replacement tab). False once the session is stopped.
-    fn drop_stale_ops(&mut self) -> bool {
-        loop {
-            match self.ops.try_recv() {
-                Ok((op, _)) => self.remember(&op),
-                Err(mpsc::error::TryRecvError::Empty) => return true,
-                Err(mpsc::error::TryRecvError::Disconnected) => return false,
-            }
-        }
-    }
-
-    fn request(&self, op: BrowserOp) -> Request {
+    fn browser(&self, op: BrowserOp) -> Request {
         Request::Browser {
             project_root: self.project_root.clone(),
             op,
         }
     }
+}
 
-    async fn attach_once(&mut self) -> End {
-        self.live_since = None;
-        let retry = |message: String| End::Retry {
-            message,
-            live: false,
-        };
-        if self.tab_id.is_none() {
-            // The person's own pane: no opener, so it always gets a tab of its own.
-            let open = self.request(BrowserOp::Open {
-                url: self.last_url.clone(),
-                opener: None,
-            });
-            match self.client.request(&open).await {
-                Ok(Response::BrowserTab { tab, .. }) => self.adopt(tab),
-                Ok(Response::Error { code, message, .. }) => return End::Daemon(code, message),
-                Ok(_) => return retry("Unexpected reply from the daemon".into()),
-                Err(error) => return retry(error.to_string()),
-            }
+impl Viewer for BrowserViewer {
+    type Op = BrowserOp;
+    type Event = BrowserEvent;
+
+    async fn prepare(&mut self, client: &DaemonClient) -> Step<BrowserEvent> {
+        if self.tab_id.is_some() {
+            return Step::Go(Vec::new());
         }
+        // The person's own pane: no opener, so it always gets a tab of its own.
+        let open = self.browser(BrowserOp::Open {
+            url: self.last_url.clone(),
+            opener: None,
+        });
+        match client.request(&open).await {
+            Ok(Response::BrowserTab { tab, .. }) => Step::Go(vec![self.adopt(tab)]),
+            Ok(Response::Error { code, message, .. }) => Step::End(failed(code, message)),
+            Ok(_) => Step::Retry("Unexpected reply from the daemon".into()),
+            Err(error) => Step::Retry(error.to_string()),
+        }
+    }
 
-        // Dropping the session aborts this task, so a connect needs no close check.
-        let (mut reader, mut writer) = match self.client.connect().await {
-            Ok(halves) => halves,
-            Err(error) => return retry(error.to_string()),
-        };
-        let attach = Request::BrowserAttach {
+    fn attach(&self) -> Request {
+        Request::BrowserAttach {
             project_root: self.project_root.clone(),
             tab_id: self.tab_id.clone(),
-        };
-        if let Err(error) = self.write(&mut writer, &attach).await {
-            return retry(error);
         }
+    }
 
-        // A dedicated reader, so a line half read is never lost to `select!`.
-        let (lines_tx, mut lines) = mpsc::channel::<Result<Response, DaemonError>>(8);
-        let _reader = TaskGuard(tokio::spawn(async move {
-            loop {
-                let response = reader.next_response().await;
-                let last = response.is_err();
-                if lines_tx.send(response).await.is_err() || last {
-                    return;
-                }
-            }
-        }));
-
-        // The first line: the attach's answer. Ops wait in the channel meanwhile.
-        // Bounded, so a daemon that accepts but never answers leads to a retry;
-        // the live stream after it may rightly stay quiet, so it is not.
-        let first = match tokio::time::timeout(self.attach_timeout, lines.recv()).await {
-            Ok(first) => first,
-            Err(_) => return retry("The daemon did not answer the attach in time".into()),
-        };
+    fn attached(&mut self, first: Response) -> Step<BrowserEvent> {
         match first {
-            Some(Ok(Response::BrowserAttached { tab })) => self.adopt(tab),
-            Some(Ok(Response::BrowserTabClosed { .. })) => return End::TabClosed,
-            Some(Ok(Response::Error { code, .. })) if is_lost_tab(&code) => {
+            Response::BrowserAttached { tab } => Step::Go(vec![self.adopt(tab)]),
+            Response::BrowserTabClosed { .. } => Step::End(BrowserEvent::Closed),
+            Response::Error { code, .. } if is_lost_tab(&code) => {
                 // The tab is gone (browser or daemon restarted): open a new one on its last page.
                 self.tab_id = None;
-                return retry("Reopening the tab".into());
+                Step::Retry("Reopening the tab".into())
             }
-            Some(Ok(Response::Error { code, message, .. })) => return End::Daemon(code, message),
-            Some(Ok(_)) => return retry("Unexpected reply from the daemon".into()),
-            Some(Err(error)) => return retry(error.to_string()),
-            None => return retry(DaemonError::Eof.to_string()),
+            Response::Error { code, message, .. } => Step::End(failed(code, message)),
+            _ => Step::Retry("Unexpected reply from the daemon".into()),
         }
-        // Live from here: what the pane sent before belongs to no stream.
-        if !self.drop_stale_ops() {
-            return End::Stopped;
-        }
-        self.live_since = Some(tokio::time::Instant::now());
-        self.streams += 1;
-        self.sink.event(BrowserEvent::Live);
-        if let Some((width, height, scale)) = self.viewport {
-            let resize = self.request(BrowserOp::Resize {
-                tab_id: None,
+    }
+
+    fn line(&mut self, response: Response) -> Step<BrowserEvent> {
+        let event = match response {
+            Response::BrowserFrame {
+                seq,
+                data,
                 width,
                 height,
-                scale,
-            });
-            if let Err(message) = self.write(&mut writer, &resize).await {
-                return End::Retry {
-                    message,
-                    live: true,
-                };
-            }
-        }
+                ..
+            } => BrowserEvent::Frame {
+                seq,
+                data,
+                width,
+                height,
+            },
+            Response::BrowserTabState { tab } | Response::BrowserTab { tab, .. } => self.adopt(tab),
+            Response::BrowserTabClosed { .. } => return Step::End(BrowserEvent::Closed),
+            Response::BrowserEvalResult { value, .. } => BrowserEvent::EvalResult { value },
+            Response::Error { code, message, .. } => BrowserEvent::Notice { code, message },
+            _ => return Step::Go(Vec::new()),
+        };
+        Step::Go(vec![event])
+    }
 
-        // Unbiased: a backlog of pane input must not hold back a buffered reply
-        // (a closed tab, say); each side still keeps its own order.
-        loop {
-            tokio::select! {
-                op = self.ops.recv() => {
-                    let Some((op, made_for)) = op else { return End::Stopped };
-                    self.remember(&op);
-                    let stale = made_for.is_some_and(|stream| stream != self.streams);
-                    if stale && !matches!(op, BrowserOp::Resize { .. }) {
-                        continue;
-                    }
-                    let request = self.request(op);
-                    if let Err(message) = self.write(&mut writer, &request).await {
-                        return End::Retry { message, live: true };
-                    }
-                }
-                line = lines.recv() => {
-                    let response = match line {
-                        Some(Ok(response)) => response,
-                        Some(Err(error)) => return End::Retry { message: error.to_string(), live: true },
-                        None => return End::Retry { message: DaemonError::Eof.to_string(), live: true },
-                    };
-                    match response {
-                        Response::BrowserFrame { seq, data, width, height, .. } => {
-                            self.sink.event(BrowserEvent::Frame { seq, data, width, height });
-                        }
-                        Response::BrowserTabState { tab } | Response::BrowserTab { tab, .. } => {
-                            self.adopt(tab);
-                        }
-                        Response::BrowserTabClosed { .. } => return End::TabClosed,
-                        Response::BrowserEvalResult { value, .. } => {
-                            self.sink.event(BrowserEvent::EvalResult { value });
-                        }
-                        Response::Error { code, message, .. } => {
-                            self.sink.event(BrowserEvent::Notice { code, message });
-                        }
-                        _ => {}
-                    }
-                }
-            }
+    fn request(&self, op: BrowserOp) -> Request {
+        self.browser(op)
+    }
+
+    fn is_resize(op: &BrowserOp) -> bool {
+        matches!(op, BrowserOp::Resize { .. })
+    }
+
+    fn live() -> BrowserEvent {
+        BrowserEvent::Live
+    }
+
+    fn retrying(attempt: u32, delay_ms: u64, message: String) -> BrowserEvent {
+        BrowserEvent::Retrying {
+            attempt,
+            delay_ms,
+            message,
         }
     }
 }
