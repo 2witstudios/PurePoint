@@ -861,6 +861,8 @@ impl Engine {
                 self.stop_all_chats(budget),
                 self.checks.close(),
                 self.kill_all_sessions(pty_grace),
+                // Beside the sessions: a recording may take long to save.
+                self.sims.shutdown(budget),
                 self.shutdown_routes()
             )
         })
@@ -893,7 +895,6 @@ impl Engine {
     #[cfg(windows)]
     pub async fn kill_all_sessions(&self, grace: Duration) {
         self.browsers.shutdown().await;
-        self.sims.shutdown().await;
         let handles: Vec<AgentHandle> = {
             let mut sessions = self.sessions.lock().await;
             sessions.drain().map(|(_, h)| h).collect()
@@ -937,7 +938,6 @@ impl Engine {
     #[cfg(unix)]
     pub async fn kill_all_sessions(&self, grace: Duration) {
         self.browsers.shutdown().await;
-        self.sims.shutdown().await;
         let handles: Vec<AgentHandle> = {
             let mut sessions = self.sessions.lock().await;
             sessions.drain().map(|(_, h)| h).collect()
@@ -3197,6 +3197,51 @@ mod workspace_catalog_tests {
                 .iter()
                 .any(|w| w.id == worktree_id && w.agent_ids.contains(&ids[1]))
         );
+    }
+
+    /// Review of SIM: a recording may take a minute to save, and agents have seconds.
+    #[tokio::test]
+    async fn given_a_recording_that_does_not_end_should_still_stop_agents_gracefully() {
+        use std::sync::atomic::Ordering;
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().canonical().unwrap().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let root = project.to_string_lossy().into_owned();
+        let fake = crate::sim::fakes::Fake::with(&[]);
+        fake.finish_ms.store(60_000, Ordering::SeqCst);
+        let engine = Engine::with_project_registry(temp.path().join("registry.json"))
+            .unwrap()
+            .with_sims(fake.manager(temp.path()));
+        engine
+            .login_env
+            .set(vec![("PATH".into(), "/usr/bin:/bin".into())])
+            .unwrap();
+        let ask = |request: serde_json::Value| {
+            engine.handle_request(serde_json::from_value(request).unwrap())
+        };
+        ask(serde_json::json!({"type": "init", "project_root": root})).await;
+        let agent = ask(serde_json::json!({
+            "type": "spawn", "project_root": root, "agent": "terminal", "prompt": "", "root": true,
+        }))
+        .await;
+        assert!(matches!(agent, Response::SpawnResult { .. }), "{agent:?}");
+        for op in [
+            serde_json::json!({"action": "open"}),
+            serde_json::json!({"action": "record", "on": true}),
+        ] {
+            let answer = ask(serde_json::json!({
+                "type": "sim", "project_root": root, "caller": "ag-1", "op": op,
+            }))
+            .await;
+            assert!(matches!(answer, Response::Sim { .. }), "{answer:?}");
+        }
+        let pid = engine.sessions.lock().await.values().next().unwrap().pid;
+        engine
+            .shutdown(Duration::from_secs(3), Duration::from_millis(100))
+            .await;
+        assert!(engine.sessions.lock().await.is_empty());
+        assert!(engine.shutdown_killed.lock().unwrap().contains(&pid));
+        assert!(fake.stopped.load(Ordering::SeqCst) > 0, "the engines ended");
     }
 
     #[test]

@@ -41,6 +41,8 @@ pub struct State {
     pub readied: AtomicUsize,
     pub stopped: AtomicUsize,
     pub finished: AtomicUsize,
+    /// How long stopping a recording takes.
+    pub finish_ms: AtomicU64,
     pub locks: AtomicUsize,
     pub cannot_ready: AtomicBool,
     /// How long reading the screen, its apps or its logs takes.
@@ -218,8 +220,14 @@ impl Host for Fake {
         struct Running(Fake);
         impl Recording for Running {
             fn finish(self: Box<Self>) -> Fut<'static, ()> {
-                self.0.finished.fetch_add(1, Ordering::SeqCst);
-                ok(())
+                Box::pin(async move {
+                    let ms = self.0.finish_ms.load(Ordering::SeqCst);
+                    if ms > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    }
+                    self.0.finished.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
             }
         }
         ok(Box::new(Running(self.clone())) as Box<dyn Recording>)

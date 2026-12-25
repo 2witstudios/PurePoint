@@ -746,10 +746,16 @@ impl SimManager {
     }
 
     /// Ends everything the engines started. Simulators stay on: the next daemon finds them,
-    /// and turns off the ones this one started once they are idle.
-    pub async fn shutdown(&self) {
-        for sim in self.all() {
-            self.finish_recording(&sim).await;
+    /// and turns off the ones this one started once they are idle. Recordings get half of
+    /// `budget` to be saved, so the engines end within it too.
+    pub async fn shutdown(&self, budget: Duration) {
+        let sims = self.all();
+        let saving = sims.iter().map(|sim| self.finish_recording(sim));
+        let saved = futures_util::future::join_all(saving);
+        if tokio::time::timeout(budget / 2, saved).await.is_err() {
+            tracing::warn!("a recording was not saved before the daemon stopped");
+        }
+        for sim in sims {
             sim.set_screen(None);
         }
         self.stop_engines().await;

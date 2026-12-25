@@ -150,6 +150,23 @@ impl Kits {
         }
     }
 
+    /// An installed kit in `shared` whose Node is a shell script.
+    #[cfg(all(test, unix))]
+    pub fn with_node(shared: &Path, script: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let root = shared.join("node-test");
+        std::fs::create_dir_all(&root).unwrap();
+        let node = root.join(node_name());
+        std::fs::write(&node, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let kits = Self::new(shared.into());
+        *kits.ready.lock().unwrap() = Some(Arc::new(Kit {
+            _in_use: std::fs::File::create(root.join("in-use")).unwrap(),
+            root,
+        }));
+        kits
+    }
+
     /// The kit if it is ready: nothing is installed.
     pub fn installed(&self) -> SimResult<Arc<Kit>> {
         let ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());

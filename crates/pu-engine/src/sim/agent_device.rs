@@ -36,6 +36,8 @@ pub struct AgentDevice {
     /// Simulators whose runner answers. The lock is held while one starts, so two
     /// questions do not start two.
     ready: tokio::sync::Mutex<HashSet<String>>,
+    /// Told to a runner that is starting, which nothing waits for once it has to stop.
+    stops: tokio::sync::watch::Sender<()>,
 }
 
 #[derive(Deserialize)]
@@ -91,6 +93,7 @@ impl AgentDevice {
             run,
             open: Mutex::default(),
             ready: tokio::sync::Mutex::default(),
+            stops: tokio::sync::watch::Sender::default(),
         }
     }
 
@@ -130,6 +133,7 @@ impl AgentDevice {
 
     /// Starts the runner on `id` if it does not run yet.
     async fn started(&self, id: &str) -> SimResult<()> {
+        let mut stops = self.stops.subscribe();
         let mut ready = self.ready.lock().await;
         if ready.contains(id) {
             return Ok(());
@@ -137,7 +141,12 @@ impl AgentDevice {
         if ready.is_empty() {
             self.sweep().await;
         }
-        self.ask(id, &["prepare", "ios-runner"], FIRST).await?;
+        tokio::select! {
+            prepared = self.ask(id, &["prepare", "ios-runner"], FIRST) => prepared?,
+            _ = stops.changed() => {
+                return Err(SimError::new("SIM_NOT_READY", "the daemon let go of it; try again"));
+            }
+        };
         ready.insert(id.into());
         Ok(())
     }
@@ -229,6 +238,7 @@ impl Control for AgentDevice {
 
     fn stop(&self) -> Fut<'_, ()> {
         Box::pin(async move {
+            self.stops.send_replace(());
             let ready = std::mem::take(&mut *self.ready.lock().await);
             lock(&self.open).clear();
             // One that never got ready has started its daemon too.
@@ -247,6 +257,28 @@ impl Control for AgentDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_runner_that_is_starting_should_stop_without_waiting_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let kits = Kits::with_node(&dir.path().join("kits"), "touch started; exec sleep 60");
+        let run = dir.path().join("run");
+        let control = Arc::new(AgentDevice::new(Arc::new(kits), run.clone()));
+        let starting = tokio::spawn({
+            let control = control.clone();
+            async move { control.lock("ID").await }
+        });
+        while !run.join("work/started").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let patience = Duration::from_secs(20);
+        tokio::time::timeout(patience, control.stop())
+            .await
+            .expect("it waited for the runner")
+            .unwrap();
+        assert_eq!(starting.await.unwrap().unwrap_err().code, "SIM_NOT_READY");
+    }
 
     #[test]
     fn given_an_answer_should_take_its_data_or_say_why_not() {

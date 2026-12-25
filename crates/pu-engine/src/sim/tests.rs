@@ -264,7 +264,7 @@ async fn given_an_idle_simulator_should_turn_off_only_the_boot_it_started() {
 async fn given_a_restarted_daemon_should_still_turn_off_what_it_had_started() {
     let w = world(&[]);
     w.open(A, &agent("ag-1"), OPEN).await;
-    w.sims.shutdown().await;
+    w.sims.shutdown(Duration::from_secs(5)).await;
     assert!(w.fake.is_on("made-0"));
     let next = w.fake.manager(w.dir.path());
     next.refresh().await;
