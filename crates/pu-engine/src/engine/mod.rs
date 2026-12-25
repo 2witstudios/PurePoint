@@ -78,6 +78,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{Mutex, RwLock};
 
+use pu_core::canon::same_path;
 use pu_core::config;
 use pu_core::protocol::{AgentConfigInfo, PROTOCOL_VERSION, Request, Response};
 use pu_core::types::{Manifest, format_launch_args};
@@ -342,6 +343,9 @@ pub struct Engine {
     action_routes: Arc<std::sync::Mutex<chat_actions::ActionRoutes>>,
     /// The machine browser every project's tabs are in (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
+    sims: crate::sim::SimManager,
+    /// Records what the simulator engines run as this daemon's.
+    sim_owner: crate::sim::Owner,
     /// Held while deleting trashed worktrees, so one deletion runs at a time.
     trash_lock: Arc<std::sync::Mutex<()>>,
     /// How many times a request entered the dispatcher
@@ -512,6 +516,90 @@ impl Engine {
         tokio::spawn(async move { browsers.adopt_old_profiles().await });
     }
 
+    /// Show and drive this machine's simulators. What a daemon starts and notes about them
+    /// is its own socket's; the installed engines are shared.
+    pub fn with_simulators_for(mut self, socket: &Path) -> Self {
+        let Ok(shared) = pu_core::paths::global_pu_dir() else {
+            return self;
+        };
+        let dirs = crate::sim::seams::SimDirs {
+            shared: shared.join("sim"),
+            run: crate::engine_state::state_dir_for_socket(socket).join("sim"),
+        };
+        self.sims = crate::sim::SimManager::real(dirs, self.sim_owner.clone());
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_sims(mut self, sims: crate::sim::SimManager) -> Self {
+        self.sims = sims;
+        self
+    }
+
+    /// This machine's simulators, for the attach stream.
+    pub(crate) fn sims(&self) -> &crate::sim::SimManager {
+        &self.sims
+    }
+
+    /// Take over an earlier daemon's simulators, then keep ending claims and turning off
+    /// idle ones.
+    pub fn start_simulators(self: &Arc<Self>) {
+        if let Some(state) = self.engine_state() {
+            self.sim_owner.record_in(state.clone());
+        }
+        let engine = Arc::downgrade(self);
+        tokio::spawn(async move {
+            if let Some(engine) = engine.upgrade() {
+                engine.sims.resume().await;
+            }
+            let mut interval = tokio::time::interval(crate::sim::UPKEEP_EVERY);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let Some(engine) = engine.upgrade() else {
+                    return;
+                };
+                let mut running: HashSet<String> = {
+                    let sessions = engine.sessions.lock().await;
+                    sessions
+                        .iter()
+                        .filter(|(_, handle)| handle.exit_rx.borrow().is_none())
+                        .map(|(id, _)| id.clone())
+                        .collect()
+                };
+                running.extend(engine.live_chat_ids());
+                engine.sims.upkeep(|agent| running.contains(agent)).await;
+            }
+        });
+    }
+
+    /// Who asks for a simulator: the agent named `id`, or the person.
+    async fn sim_caller(
+        &self,
+        id: Option<String>,
+        asker: crate::sim::Asker<'_>,
+    ) -> crate::sim::SimResult<crate::sim::Caller> {
+        let Some(id) = id else {
+            return Ok(crate::sim::Caller::Person);
+        };
+        // Where this daemon runs it, if it does.
+        let home = match self.live_chat(&id) {
+            Some(chat) => Some(chat.project_root.clone()),
+            None => {
+                let sessions = self.sessions.lock().await;
+                let handle = sessions.get(&id);
+                handle
+                    .filter(|handle| handle.exit_rx.borrow().is_none())
+                    .and_then(|handle| handle.project_root.clone())
+            }
+        };
+        let home = home.map(|home| match same_path(&home, asker.project) {
+            true => asker.project.to_string(),
+            false => home,
+        });
+        crate::sim::Caller::agent(id, home.as_deref(), asker)
+    }
+
     /// The machine browser, for the attach stream.
     pub fn browsers(&self) -> &Arc<crate::browser::BrowserManager> {
         &self.browsers
@@ -623,6 +711,8 @@ impl Engine {
             chat_fallbacks: Arc::default(),
             action_routes: Arc::default(),
             browsers: Arc::default(),
+            sims: Default::default(),
+            sim_owner: Default::default(),
             trash_lock: Arc::default(),
             #[cfg(test)]
             dispatches: Default::default(),
@@ -803,6 +893,7 @@ impl Engine {
     #[cfg(windows)]
     pub async fn kill_all_sessions(&self, grace: Duration) {
         self.browsers.shutdown().await;
+        self.sims.shutdown().await;
         let handles: Vec<AgentHandle> = {
             let mut sessions = self.sessions.lock().await;
             sessions.drain().map(|(_, h)| h).collect()
@@ -846,6 +937,7 @@ impl Engine {
     #[cfg(unix)]
     pub async fn kill_all_sessions(&self, grace: Duration) {
         self.browsers.shutdown().await;
+        self.sims.shutdown().await;
         let handles: Vec<AgentHandle> = {
             let mut sessions = self.sessions.lock().await;
             sessions.drain().map(|(_, h)| h).collect()
@@ -1635,8 +1727,32 @@ impl Engine {
                 Ok(tab) => Response::BrowserAttached { tab: tab.info() },
                 Err(error) => error.into_response(),
             },
-            Request::Sim { .. } | Request::SimAttach { .. } => {
-                Response::error("SIM_UNAVAILABLE", "this daemon cannot run simulators yet")
+            Request::Sim {
+                project_root,
+                caller,
+                op,
+            } => {
+                let asker = crate::sim::Asker {
+                    project: &project_root,
+                    peer: principal.is_peer(),
+                };
+                match self.sim_caller(caller, asker).await {
+                    Ok(caller) => Box::pin(self.sims.handle(asker, op, &caller)).await,
+                    Err(refused) => refused.into_response(),
+                }
+            }
+            Request::SimAttach {
+                project_root,
+                sim_id,
+            } => {
+                let asker = crate::sim::Asker {
+                    project: &project_root,
+                    peer: principal.is_peer(),
+                };
+                match self.sims.peek(asker, &sim_id).await {
+                    Ok(sim) => Response::SimAttached { sim },
+                    Err(refused) => refused.into_response(),
+                }
             }
             Request::Input {
                 agent_id,

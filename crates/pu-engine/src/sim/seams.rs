@@ -141,7 +141,7 @@ pub struct Node {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Deserialize)]
 pub struct Rect {
     pub x: f64,
     pub y: f64,
@@ -162,6 +162,8 @@ pub trait Control: Send + Sync {
     fn outline<'a>(&'a self, id: &'a str, front: Option<&'a str>) -> Fut<'a, Vec<Node>>;
     /// Types `text`, replacing what is in `into`, or adding to the focused field.
     fn type_text<'a>(&'a self, id: &'a str, into: Option<&'a str>, text: &'a str) -> Fut<'a, ()>;
+    /// Locks the screen, or wakes and unlocks a locked one.
+    fn lock<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
     /// Lets go of `id`, before it is turned off or once nobody uses it.
     fn release<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
     /// Stops the engine and everything it started.

@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use pu_core::protocol::{BrowserOp, BrowserTabInfo, Request, Response};
+use pu_core::protocol::{
+    BrowserOp, BrowserTabInfo, Request, Response, SimClosedReason, SimInfo, SimOp,
+};
 use tokio::sync::{mpsc, watch};
 
 use super::streams::{FrameGate, revoked_frame};
@@ -23,6 +25,7 @@ use crate::browser::{BrowserManager, Caller, tab};
 use crate::engine::Engine;
 use crate::parts::{Parts, newest};
 use crate::principal::Principal;
+use crate::sim::{self, Asker, SimManager, device::Sim};
 use crate::viewers::InFlight;
 
 /// A viewer that stops reading must not hold its stream (and what it shows) forever: a
@@ -448,6 +451,186 @@ pub(super) async fn handle_browser_stream(
     pane.tab.remove_viewer();
     tracing::debug!(project_root, tab_id, "browser stream ended");
     result
+}
+
+/// A simulator in a pane.
+#[derive(Clone)]
+struct SimPane {
+    sims: SimManager,
+    project: String,
+    sim: Arc<Sim>,
+    /// This pane, as the person at it.
+    viewer: Arc<sim::device::Viewer>,
+}
+
+impl SimPane {
+    fn asker(&self) -> Asker<'_> {
+        Asker {
+            project: &self.project,
+            peer: self.viewer.peer,
+        }
+    }
+}
+
+fn sim_closed(sim_id: &str, (reason, message): (SimClosedReason, String)) -> Response {
+    Response::SimClosed {
+        sim_id: sim_id.into(),
+        reason,
+        message,
+    }
+}
+
+impl Viewed for SimPane {
+    const BUSY: &'static str = "SIM_BUSY";
+    type Op = SimOp;
+    type State = SimInfo;
+    type Frame = sim::device::Frame;
+
+    fn frames(&self) -> watch::Receiver<Option<Arc<sim::device::Frame>>> {
+        self.sim.subscribe_frames()
+    }
+
+    fn states(&self) -> watch::Receiver<SimInfo> {
+        self.sim.subscribe_info()
+    }
+
+    fn closed(&self) -> watch::Receiver<bool> {
+        self.viewer.closed()
+    }
+
+    fn weigh(frame: &sim::device::Frame) -> (u64, usize) {
+        (frame.seq, frame.data.len())
+    }
+
+    fn frame_line(&self, frame: &sim::device::Frame) -> Response {
+        Response::SimFrame {
+            sim_id: self.sim.id.clone(),
+            seq: frame.seq,
+            data: frame.data.clone(),
+            width: frame.width,
+            height: frame.height,
+            rotation: frame.rotation,
+        }
+    }
+
+    fn state_line(&self, info: SimInfo) -> Response {
+        Response::SimState {
+            sim: self.asker().sees(info),
+        }
+    }
+
+    fn closed_line(&self) -> Response {
+        sim_closed(&self.sim.id, self.viewer.why())
+    }
+
+    fn op(request: Request) -> Option<SimOp> {
+        match request {
+            Request::Sim { op, .. } => Some(op),
+            _ => None,
+        }
+    }
+
+    fn place(&self, op: &mut SimOp) -> Result<Turn, Response> {
+        // `open` here turns the shown simulator on again; it never starts another.
+        let named = match op {
+            SimOp::Open { sim, .. } => {
+                let named = sim.replace(self.sim.id.clone());
+                named.is_some_and(|named| named != self.sim.id)
+            }
+            _ => op.sim_id().is_some_and(|named| named != self.sim.id),
+        };
+        if named {
+            return Err(Response::error(
+                "SIM_OTHER",
+                format!("this stream shows {}", self.sim.id),
+            ));
+        }
+        op.default_sim(&self.sim.id);
+        Ok(match op {
+            SimOp::FrameAck { seq, .. } => Turn::Drawn(*seq),
+            SimOp::Resize { .. } => Turn::Resize,
+            SimOp::Control { .. } => Turn::InOrder { answer: true },
+            SimOp::Input { .. } => Turn::InOrder { answer: false },
+            _ => Turn::Beside,
+        })
+    }
+
+    fn request(&self, op: SimOp) -> Request {
+        Request::Sim {
+            project_root: self.project.clone(),
+            caller: None,
+            op,
+        }
+    }
+
+    async fn resize(&self, op: SimOp, ended: &AtomicBool) -> Response {
+        if ended.load(Ordering::SeqCst) {
+            return Response::Ok;
+        }
+        self.answer(op, None).await
+    }
+
+    async fn answer(&self, op: SimOp, parts: Option<&Parts>) -> Response {
+        let caller = sim::Caller::Viewer(self.viewer.clone());
+        let answer = self.sims.handle(self.asker(), op, &caller).await;
+        match parts {
+            Some(parts) => parts.cover(answer),
+            None => answer,
+        }
+    }
+}
+
+pub(super) async fn handle_sim_stream(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    principal: &Principal,
+    project_root: &str,
+    sim_id: &str,
+) -> bool {
+    let sims = engine.sims().clone();
+    let revoked = engine.revocation_fence(principal);
+    let asker = Asker {
+        project: project_root,
+        peer: principal.is_peer(),
+    };
+    let (sim, viewer) = match sims.attach(asker, sim_id).await {
+        Ok(attached) => attached,
+        Err(refused) => {
+            let reason = match refused.code {
+                "SIM_IN_USE" => SimClosedReason::InUse,
+                _ => SimClosedReason::Removed,
+            };
+            let closed = sim_closed(sim_id, (reason, refused.message));
+            return write_bounded(writer, &closed).await.is_ok();
+        }
+    };
+    // Also when the connection's task is dropped: a pane that is gone must not keep it.
+    let _leaves = Leaves(sim.clone(), viewer.clone());
+    let pane = SimPane {
+        sims,
+        project: project_root.to_string(),
+        sim,
+        viewer,
+    };
+    tracing::debug!(project_root, sim_id, "simulator stream started");
+    let opened = Request::SimAttach {
+        project_root: project_root.to_string(),
+        sim_id: sim_id.to_string(),
+    };
+    let mut gate = FrameGate::new(engine, principal, &opened).await;
+    let result = pane_stream(reader, partial, writer, &revoked, &pane, &mut gate).await;
+    tracing::debug!(project_root, sim_id, "simulator stream ended");
+    result
+}
+
+struct Leaves(Arc<Sim>, Arc<sim::device::Viewer>);
+
+impl Drop for Leaves {
+    fn drop(&mut self) {
+        self.0.detach(&self.1);
+    }
 }
 
 #[cfg(test)]

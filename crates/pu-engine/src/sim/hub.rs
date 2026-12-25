@@ -1,0 +1,821 @@
+//! iOS screens through `expo-device-hub`: a small server on this machine that sends a
+//! simulator's screen as a stream of JPEGs and takes touches and keys over a socket.
+//!
+//! The daemon starts one for all simulators. Its port and token never leave the daemon:
+//! not to a pane, not to a log.
+
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use futures_util::{SinkExt, StreamExt};
+use pu_core::protocol::{SimButton, SimKeyAction, SimOrientation, SimTouchPhase};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Child;
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use super::kit::{Kit, Kits};
+use super::procs::{self, Owner, Recorded};
+use super::seams::*;
+use super::{SimError, SimResult, keys, simctl};
+
+const SCRIPT: &str = "expo-device-hub/dist/server/cli.mjs";
+const START: Duration = Duration::from_secs(60);
+/// How long a simulator that just started may take to give its screen.
+const CONNECT: Duration = Duration::from_secs(45);
+const RETRY: Duration = Duration::from_millis(400);
+/// A stream that brings nothing this long is asked for again. The engine repeats a still
+/// screen several times a second.
+const QUIET: Duration = Duration::from_secs(15);
+/// Streams that fail in a row before the screen counts as lost.
+const TRIES: u32 = 8;
+/// Up to this many characters are typed as keys; more, or others, are pasted.
+const TYPED: usize = 64;
+/// A picture larger than this is not one.
+const MOST_PICTURE: usize = 32 * 1024 * 1024;
+
+/// The first byte of each message on the input socket.
+mod kind {
+    pub const TOUCH: u8 = 3;
+    pub const BUTTON: u8 = 4;
+    pub const TWO: u8 = 5;
+    pub const KEY: u8 = 6;
+    pub const TURN: u8 = 7;
+    pub const SCROLL: u8 = 11;
+    pub const SETTLE: u8 = 17;
+    pub const PASTE: u8 = 18;
+    pub const SCREEN: u8 = 130;
+    pub const READY: u8 = 131;
+}
+
+fn failed(what: &str) -> SimError {
+    SimError::new("SIM_FAILED", format!("the simulator's screen: {what}"))
+}
+
+#[derive(Clone)]
+struct Address {
+    port: u16,
+    token: String,
+}
+
+impl Address {
+    fn helper(&self, path: &str) -> String {
+        format!("127.0.0.1:{}/vendor/serve-sim/helper/{path}", self.port)
+    }
+}
+
+struct Running {
+    child: Child,
+    recorded: Recorded,
+    at: Address,
+}
+
+pub struct Hub {
+    kits: Arc<Kits>,
+    run: PathBuf,
+    owner: Owner,
+    http: reqwest::Client,
+    running: tokio::sync::Mutex<Option<Running>>,
+}
+
+/// The address in the line the server prints once it listens.
+fn printed(line: &str) -> Option<Address> {
+    let (_, rest) = line.split_once("http://localhost:")?;
+    let (port, rest) = rest.split_once("/?token=")?;
+    let token = rest.split_whitespace().next()?;
+    Some(Address {
+        port: port.parse().ok()?,
+        token: token.into(),
+    })
+}
+
+impl Hub {
+    /// `run` is this engine's own folder.
+    pub fn new(kits: Arc<Kits>, run: PathBuf, owner: Owner) -> Self {
+        #[allow(deprecated)] // As in `opencode_sidecar`: reqwest has no provider of its own.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(2))
+            .build()
+            .expect("a client without TLS roots");
+        Self {
+            kits,
+            run,
+            owner,
+            http,
+            running: tokio::sync::Mutex::default(),
+        }
+    }
+
+    async fn start(&self, kit: &Kit) -> SimResult<Running> {
+        std::fs::create_dir_all(&self.run).map_err(super::files::unwritable)?;
+        // What an earlier daemon left behind.
+        procs::sweep(self.run.clone(), Vec::new()).await;
+        let free = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|socket| socket.local_addr())
+            .map_err(|error| failed(&error.to_string()))?;
+        let mut command = kit.node(&self.run, SCRIPT);
+        command
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--require-token",
+                "--platform",
+                "ios",
+            ])
+            .args(["--port", &free.port().to_string()])
+            .current_dir(&self.run)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Some(dir) = simctl::developer_dir() {
+            command.env("DEVELOPER_DIR", dir);
+        }
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn().map_err(|e| failed(&e.to_string()))?;
+        let recorded = match child.id() {
+            Some(pid) => self.owner.record(pid).await,
+            None => Recorded::default(),
+        };
+        let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
+        let address = tokio::time::timeout(START, async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(address) = printed(&line) {
+                    return Some(address);
+                }
+            }
+            None
+        });
+        let Ok(Some(at)) = address.await else {
+            let _ = child.kill().await;
+            self.owner.forget(recorded).await;
+            return Err(failed("its server did not start"));
+        };
+        // Read and dropped: what it prints may name the token.
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        Ok(Running {
+            child,
+            recorded,
+            at,
+        })
+    }
+
+    async fn connect(&self, id: &str, events: ScreenEvents) -> SimResult<Arc<dyn Screen>> {
+        let at = match &*self.running.lock().await {
+            Some(running) => running.at.clone(),
+            None => return Err(failed("its server is not running")),
+        };
+        let deadline = tokio::time::Instant::now() + CONNECT;
+        // The server knows a simulator only a moment after it is on.
+        let socket = loop {
+            match tokio::time::timeout_at(deadline, socket(&at, id)).await {
+                Ok(Ok(socket)) => break socket,
+                Ok(Err(error)) => {
+                    tracing::debug!(error = error.message, "a simulator's screen is not up yet");
+                    if tokio::time::Instant::now() + RETRY >= deadline {
+                        return Err(error);
+                    }
+                    tokio::time::sleep(RETRY).await;
+                }
+                Err(_) => return Err(failed("it did not answer in time")),
+            }
+        };
+        let (inputs, queue) = mpsc::unbounded_channel();
+        let (size, sizes) = watch::channel(None);
+        let front = format!("http://{}", at.helper(&format!("{id}/foreground")));
+        let http = self.http.clone();
+        let token = at.token.clone();
+        let video = Video {
+            http: http.clone(),
+            token: token.clone(),
+            base: format!("http://{}", at.helper(id)),
+            sizes,
+            events: events.clone(),
+        };
+        let task = tokio::spawn(async move {
+            // Either ending means the screen is gone.
+            tokio::select! {
+                () = drive(socket, queue, &events) => {}
+                () = video.run() => {}
+            }
+            events(ScreenEvent::Lost);
+        });
+        Ok(Arc::new(HubScreen {
+            inputs,
+            size,
+            http,
+            front,
+            token,
+            _task: super::procs::AbortOnDrop(task),
+        }))
+    }
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Connects the input socket and waits until it takes input.
+async fn socket(at: &Address, id: &str) -> SimResult<Socket> {
+    let broken = |error: tokio_tungstenite::tungstenite::Error| failed(&error.to_string());
+    let mut request = format!("ws://{}", at.helper(&format!("ws?device={id}")))
+        .into_client_request()
+        .map_err(broken)?;
+    let bearer = format!("Bearer {}", at.token)
+        .parse()
+        .map_err(|_| failed("its server gave no usable token"))?;
+    request.headers_mut().insert("authorization", bearer);
+    let (mut socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .map_err(broken)?;
+    while let Some(message) = socket.next().await {
+        if message.map_err(broken)?.into_data().first() == Some(&kind::READY) {
+            return Ok(socket);
+        }
+    }
+    Err(failed("it closed at once"))
+}
+
+fn message(kind: u8, body: &Value) -> Message {
+    let mut bytes = vec![kind];
+    if !body.is_null() {
+        bytes.extend(body.to_string().into_bytes());
+    }
+    Message::Binary(bytes.into())
+}
+
+/// Turns a point of the upright screen into one of the unturned picture, which is what
+/// the engine takes.
+fn unturned(turned: SimOrientation, (x, y): (f64, f64)) -> (f64, f64) {
+    match turned {
+        SimOrientation::Portrait => (x, y),
+        SimOrientation::PortraitUpsideDown => (1.0 - x, 1.0 - y),
+        SimOrientation::LandscapeLeft => (y, 1.0 - x),
+        SimOrientation::LandscapeRight => (1.0 - y, x),
+    }
+}
+
+/// The same for a distance.
+fn unturned_by(turned: SimOrientation, (dx, dy): (f64, f64)) -> (f64, f64) {
+    match turned {
+        SimOrientation::Portrait => (dx, dy),
+        SimOrientation::PortraitUpsideDown => (-dx, -dy),
+        SimOrientation::LandscapeLeft => (dy, -dx),
+        SimOrientation::LandscapeRight => (-dy, dx),
+    }
+}
+
+/// The engine's number for the picture's edge that is at the bottom when upright.
+fn bottom(turned: SimOrientation) -> u8 {
+    let (x, y) = unturned(turned, (0.5, 1.0));
+    match (x, y) {
+        (x, _) if x < 0.1 => 1,
+        (_, y) if y < 0.1 => 2,
+        (_, y) if y > 0.9 => 3,
+        _ => 4,
+    }
+}
+
+/// How the app in front has turned, from the engine's `SCREEN` message.
+fn turned(body: &[u8]) -> Option<SimOrientation> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Told {
+        orientation: Option<SimOrientation>,
+        screen_orientation: Option<SimOrientation>,
+    }
+    let told: Told = serde_json::from_slice(body).ok()?;
+    // The first is what was asked for; an app may not follow.
+    told.screen_orientation.or(told.orientation)
+}
+
+/// Adds `next` to `queued`, joining moves and scrolls that wait together: a slow engine
+/// gets the newest place, not a backlog.
+fn join(queued: &mut Vec<ScreenInput>, next: ScreenInput) {
+    use ScreenInput::{Scroll, Touch};
+    match (queued.last_mut(), &next) {
+        (
+            Some(Touch {
+                phase: SimTouchPhase::Move,
+                at: old,
+                second: old_second,
+            }),
+            Touch {
+                phase: SimTouchPhase::Move,
+                at,
+                second,
+            },
+        ) if old_second.is_some() == second.is_some() => {
+            *old = *at;
+            *old_second = *second;
+        }
+        (Some(Scroll { at: old, by: sum }), Scroll { at, by }) => {
+            *old = *at;
+            *sum = (sum.0 + by.0, sum.1 + by.1);
+        }
+        _ => queued.push(next),
+    }
+}
+
+fn key_message(action: SimKeyAction, usage: u32) -> Message {
+    let action = match action {
+        SimKeyAction::Down => "down",
+        SimKeyAction::Up => "up",
+    };
+    message(kind::KEY, &json!({ "type": action, "usage": usage }))
+}
+
+/// What to send for `input`, but for the app switcher, which takes time.
+fn messages(input: &ScreenInput, turned: SimOrientation, pasted: &mut u64) -> Vec<Message> {
+    match input {
+        ScreenInput::Touch { phase, at, second } => {
+            let phase_name = match phase {
+                SimTouchPhase::Begin => "begin",
+                SimTouchPhase::Move => "move",
+                SimTouchPhase::End => "end",
+            };
+            let (x, y) = unturned(turned, *at);
+            let mut sent = vec![match second {
+                None => message(kind::TOUCH, &json!({ "type": phase_name, "x": x, "y": y })),
+                Some(second) => {
+                    let (x2, y2) = unturned(turned, *second);
+                    let both = json!({ "type": phase_name, "x1": x, "y1": y, "x2": x2, "y2": y2 });
+                    message(kind::TWO, &both)
+                }
+            }];
+            if *phase == SimTouchPhase::End {
+                sent.push(message(kind::SETTLE, &Value::Null));
+            }
+            sent
+        }
+        ScreenInput::Scroll { at, by } => {
+            let ((x, y), (dx, dy)) = (unturned(turned, *at), unturned_by(turned, *by));
+            vec![message(
+                kind::SCROLL,
+                &json!({ "x": x, "y": y, "dx": dx, "dy": dy }),
+            )]
+        }
+        ScreenInput::Key { action, code } => keys::hid_usage(code)
+            .map(|usage| key_message(*action, usage))
+            .into_iter()
+            .collect(),
+        ScreenInput::Text(text) => {
+            let strokes: Option<Vec<_>> = text.chars().take(TYPED + 1).map(keys::stroke).collect();
+            match strokes {
+                Some(strokes) if strokes.len() <= TYPED => {
+                    let shift = keys::hid_usage("ShiftLeft").expect("in the table");
+                    let mut sent = Vec::new();
+                    for (code, shifted) in strokes {
+                        let usage = keys::hid_usage(code).expect("in the table");
+                        if shifted {
+                            sent.push(key_message(SimKeyAction::Down, shift));
+                        }
+                        sent.push(key_message(SimKeyAction::Down, usage));
+                        sent.push(key_message(SimKeyAction::Up, usage));
+                        if shifted {
+                            sent.push(key_message(SimKeyAction::Up, shift));
+                        }
+                    }
+                    sent
+                }
+                _ => {
+                    *pasted += 1;
+                    let body = json!({ "requestId": pasted.to_string(), "text": text });
+                    vec![message(kind::PASTE, &body)]
+                }
+            }
+        }
+        ScreenInput::Button(SimButton::Home) => {
+            vec![message(kind::BUTTON, &json!({ "button": "home" }))]
+        }
+        // The app switcher is a swipe (`switch_apps`), and the others are not buttons here.
+        ScreenInput::Button(_) => Vec::new(),
+        ScreenInput::Turn(to) => vec![message(kind::TURN, &json!({ "orientation": to }))],
+    }
+}
+
+/// Swipes up from the bottom edge and rests: what opens the app switcher.
+async fn switch_apps(
+    socket: &mut Socket,
+    turned: SimOrientation,
+) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+    const RISE: u32 = 25;
+    const REST: u32 = 40;
+    let edge = bottom(turned);
+    let touch = |phase: &str, y: f64| {
+        let (x, y) = unturned(turned, (0.5, y));
+        message(
+            kind::TOUCH,
+            &json!({ "type": phase, "x": x, "y": y, "edge": edge }),
+        )
+    };
+    let step = Duration::from_millis(16);
+    socket.send(touch("begin", 0.999)).await?;
+    for i in 1..=RISE {
+        tokio::time::sleep(step).await;
+        let y = 0.999 - 0.35 * f64::from(i) / f64::from(RISE);
+        socket.send(touch("move", y)).await?;
+    }
+    // A finger that does not move at all sends nothing, and then it counts as a flick.
+    for i in 0..REST {
+        tokio::time::sleep(step).await;
+        let y = 0.649 + if i % 2 == 0 { 0.0005 } else { 0.0 };
+        socket.send(touch("move", y)).await?;
+    }
+    socket.send(touch("end", 0.649)).await?;
+    socket.send(message(kind::SETTLE, &Value::Null)).await
+}
+
+/// Sends input and reads how the screen turns, until the socket or the screen ends.
+async fn drive(
+    mut socket: Socket,
+    mut queue: mpsc::UnboundedReceiver<ScreenInput>,
+    events: &ScreenEvents,
+) {
+    let mut now = SimOrientation::default();
+    let mut pasted = 0;
+    loop {
+        tokio::select! {
+            said = socket.next() => {
+                let Some(Ok(said)) = said else { return };
+                let data = said.into_data();
+                if data.first() == Some(&kind::SCREEN)
+                    && let Some(turned) = turned(&data[1..])
+                    && turned != now
+                {
+                    now = turned;
+                    events(ScreenEvent::Turned(turned));
+                }
+            }
+            input = queue.recv() => {
+                let Some(input) = input else { return };
+                let mut queued = vec![input];
+                while let Ok(next) = queue.try_recv() {
+                    join(&mut queued, next);
+                }
+                for input in queued {
+                    let sent = if input == ScreenInput::Button(SimButton::AppSwitcher) {
+                        switch_apps(&mut socket, now).await
+                    } else {
+                        let mut sent = Ok(());
+                        for message in messages(&input, now, &mut pasted) {
+                            sent = sent.and(socket.feed(message).await);
+                        }
+                        sent.and(socket.flush().await)
+                    };
+                    if sent.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct Video {
+    http: reqwest::Client,
+    token: String,
+    base: String,
+    /// The longest side wanted, or no pictures.
+    sizes: watch::Receiver<Option<u32>>,
+    events: ScreenEvents,
+}
+
+impl Video {
+    /// Streams while pictures are wanted. Returns once the stream keeps failing.
+    async fn run(mut self) {
+        let mut failures = 0;
+        loop {
+            let Ok(wanted) = self.sizes.wait_for(Option::is_some).await.map(|size| *size) else {
+                return;
+            };
+            match self.stream(wanted.unwrap_or_default()).await {
+                Ok(true) => failures = 0,
+                Ok(false) => failures += 1,
+                Err(error) => {
+                    tracing::debug!(%error, "a simulator's video stopped");
+                    failures += 1;
+                }
+            }
+            if failures >= TRIES {
+                return;
+            }
+            if self.sizes.borrow().is_some() {
+                tokio::time::sleep(RETRY).await;
+            }
+        }
+    }
+
+    async fn resize(&self, longest: u32) -> reqwest::Result<()> {
+        self.http
+            .patch(format!("{}/stream-settings", self.base))
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(10))
+            .json(&json!({ "maxDimension": longest }))
+            .send()
+            .await?
+            .error_for_status()
+            .map(|_| ())
+    }
+
+    /// One stream, until nobody wants it or it ends. Says whether it brought a picture.
+    async fn stream(&mut self, longest: u32) -> reqwest::Result<bool> {
+        self.resize(longest).await?;
+        let mut response = self
+            .http
+            .get(format!("{}/stream.mjpeg", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await?
+            .error_for_status()?;
+        let mut parts = JpegParts::default();
+        let mut any = false;
+        loop {
+            tokio::select! {
+                changed = self.sizes.changed() => {
+                    if changed.is_err() {
+                        return Ok(any);
+                    }
+                    let wanted = *self.sizes.borrow_and_update();
+                    match wanted {
+                        Some(longest) => self.resize(longest).await?,
+                        None => return Ok(true),
+                    }
+                }
+                chunk = tokio::time::timeout(QUIET, response.chunk()) => {
+                    let Ok(chunk) = chunk else { return Ok(any) };
+                    let Some(chunk) = chunk? else { return Ok(any) };
+                    let Some(newest) = parts.add(&chunk) else { return Ok(any) };
+                    if let Some(jpeg) = newest
+                        && let Some((width, height)) = jpeg_size(&jpeg)
+                    {
+                        any = true;
+                        (self.events)(ScreenEvent::Picture(Picture {
+                            data: base64::engine::general_purpose::STANDARD.encode(&jpeg),
+                            width,
+                            height,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Takes the pictures out of a `multipart/x-mixed-replace` stream.
+#[derive(Default)]
+struct JpegParts {
+    buffer: Vec<u8>,
+}
+
+impl JpegParts {
+    /// Adds what arrived, and returns the newest whole picture in it: any before it are
+    /// old already. `None` when this is no such stream.
+    fn add(&mut self, chunk: &[u8]) -> Option<Option<Vec<u8>>> {
+        self.buffer.extend_from_slice(chunk);
+        let mut newest = None;
+        while let Some(end) = find(&self.buffer, b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&self.buffer[..end]).to_ascii_lowercase();
+            let length: usize = head
+                .split("content-length:")
+                .nth(1)
+                .and_then(|rest| rest.split("\r\n").next()?.trim().parse().ok())?;
+            if length > MOST_PICTURE {
+                return None;
+            }
+            let from = end + 4;
+            if self.buffer.len() < from + length {
+                break;
+            }
+            newest = Some(self.buffer[from..from + length].to_vec());
+            self.buffer.drain(..from + length);
+        }
+        (self.buffer.len() <= MOST_PICTURE + 4096).then_some(newest)
+    }
+}
+
+fn find(within: &[u8], what: &[u8]) -> Option<usize> {
+    // The head comes first, so this never reads through a picture.
+    let head = &within[..within.len().min(4096)];
+    head.windows(what.len()).position(|window| window == what)
+}
+
+/// Width and height from a JPEG's frame header.
+fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+    let mut at = 2;
+    loop {
+        let [0xff, marker, high, low] = *jpeg.get(at..at + 4)? else {
+            return None;
+        };
+        // Start of frame: every kind but the tables that share its range.
+        if (0xc0..=0xcf).contains(&marker) && ![0xc4, 0xc8, 0xcc].contains(&marker) {
+            let size = jpeg.get(at + 5..at + 9)?;
+            let side = |i: usize| u32::from(u16::from_be_bytes([size[i], size[i + 1]]));
+            return Some((side(2), side(0)));
+        }
+        at += 2 + usize::from(u16::from_be_bytes([high, low]));
+    }
+}
+
+struct HubScreen {
+    inputs: mpsc::UnboundedSender<ScreenInput>,
+    size: watch::Sender<Option<u32>>,
+    http: reqwest::Client,
+    front: String,
+    token: String,
+    _task: super::procs::AbortOnDrop,
+}
+
+impl Screen for HubScreen {
+    fn send(&self, input: ScreenInput) -> SimResult<()> {
+        self.inputs
+            .send(input)
+            .map_err(|_| SimError::new("SIM_NOT_READY", "it is reconnecting; try again"))
+    }
+
+    fn video(&self, longest: Option<u32>) {
+        self.size.send_if_modified(|size| {
+            let changed = *size != longest;
+            *size = longest;
+            changed
+        });
+    }
+
+    fn front(&self) -> Fut<'_, Option<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Front {
+            bundle_id: Option<String>,
+        }
+        Box::pin(async move {
+            let asked = async {
+                let request = self.http.get(&self.front).bearer_auth(&self.token);
+                let answer = request.timeout(Duration::from_secs(10)).send().await?;
+                answer.error_for_status()?.json::<Front>().await
+            };
+            // Only a hint: without it the outline is of the app last seen in front.
+            Ok(asked.await.ok().and_then(|front| front.bundle_id))
+        })
+    }
+}
+
+impl Screens for Hub {
+    fn ready(&self, progress: Progress) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let kit = self.kits.ready(&progress).await?;
+            let mut running = self.running.lock().await;
+            if let Some(hub) = running.as_mut() {
+                if matches!(hub.child.try_wait(), Ok(None)) {
+                    return Ok(());
+                }
+                if let Some(ended) = running.take() {
+                    self.owner.forget(ended.recorded).await;
+                }
+            }
+            *running = Some(self.start(&kit).await?);
+            Ok(())
+        })
+    }
+
+    fn open<'a>(&'a self, id: &'a str, events: ScreenEvents) -> Fut<'a, Arc<dyn Screen>> {
+        Box::pin(self.connect(id, events))
+    }
+
+    fn stop(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let Some(mut hub) = self.running.lock().await.take() else {
+                return Ok(());
+            };
+            let _ = hub.child.start_kill();
+            procs::sweep(self.run.clone(), Vec::new()).await;
+            let _ = hub.child.wait().await;
+            self.owner.forget(hub.recorded).await;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_the_ready_line_should_read_the_port_and_token() {
+        let at = printed("  Local:   http://localhost:4100/?token=ab-c_1").unwrap();
+        assert_eq!((at.port, at.token.as_str()), (4100, "ab-c_1"));
+        assert!(printed("Expo Device Hub ready").is_none());
+    }
+
+    #[test]
+    fn given_a_turned_screen_should_send_points_of_the_unturned_picture() {
+        // The top left corner of the upright screen, and a point to its right.
+        let corner = |turned| unturned(turned, (0.0, 0.0));
+        assert_eq!(corner(SimOrientation::Portrait), (0.0, 0.0));
+        assert_eq!(corner(SimOrientation::PortraitUpsideDown), (1.0, 1.0));
+        assert_eq!(corner(SimOrientation::LandscapeLeft), (0.0, 1.0));
+        assert_eq!(corner(SimOrientation::LandscapeRight), (1.0, 0.0));
+        for turned in [
+            SimOrientation::Portrait,
+            SimOrientation::PortraitUpsideDown,
+            SimOrientation::LandscapeLeft,
+            SimOrientation::LandscapeRight,
+        ] {
+            // A distance turns as the points it joins do.
+            let (a, b) = (unturned(turned, (0.2, 0.3)), unturned(turned, (0.3, 0.7)));
+            let by = unturned_by(turned, (0.1, 0.4));
+            assert!((b.0 - a.0 - by.0).abs() < 1e-9 && (b.1 - a.1 - by.1).abs() < 1e-9);
+        }
+        assert_eq!(bottom(SimOrientation::Portrait), 3);
+        assert_eq!(bottom(SimOrientation::PortraitUpsideDown), 2);
+        assert_eq!(bottom(SimOrientation::LandscapeLeft), 4);
+        assert_eq!(bottom(SimOrientation::LandscapeRight), 1);
+    }
+
+    #[test]
+    fn given_an_app_that_did_not_turn_should_believe_the_screen() {
+        let told =
+            br#"{"width":552,"orientation":"landscape_left","screenOrientation":"portrait"}"#;
+        assert_eq!(turned(told), Some(SimOrientation::Portrait));
+        let old = br#"{"orientation":"landscape_right","screenOrientation":null}"#;
+        assert_eq!(turned(old), Some(SimOrientation::LandscapeRight));
+    }
+
+    #[test]
+    fn given_waiting_input_should_join_moves_and_scrolls_but_keep_their_ends() {
+        let touch = |phase, x| ScreenInput::Touch {
+            phase,
+            at: (x, 0.0),
+            second: None,
+        };
+        let scroll = |dy| ScreenInput::Scroll {
+            at: (0.5, 0.5),
+            by: (0.0, dy),
+        };
+        let mut queued = Vec::new();
+        for input in [
+            touch(SimTouchPhase::Begin, 0.1),
+            touch(SimTouchPhase::Move, 0.2),
+            touch(SimTouchPhase::Move, 0.3),
+            touch(SimTouchPhase::End, 0.3),
+            scroll(0.25),
+            scroll(0.5),
+        ] {
+            join(&mut queued, input);
+        }
+        assert_eq!(
+            queued,
+            [
+                touch(SimTouchPhase::Begin, 0.1),
+                touch(SimTouchPhase::Move, 0.3),
+                touch(SimTouchPhase::End, 0.3),
+                scroll(0.75),
+            ]
+        );
+    }
+
+    #[test]
+    fn given_text_should_type_what_keys_can_and_paste_the_rest() {
+        let mut pasted = 0;
+        let mut kinds = |text: &str| -> Vec<u8> {
+            let input = ScreenInput::Text(text.into());
+            let sent = messages(&input, SimOrientation::Portrait, &mut pasted);
+            sent.into_iter().map(|m| m.into_data()[0]).collect()
+        };
+        assert_eq!(kinds("aB"), [kind::KEY; 6]);
+        assert_eq!(kinds("é"), [kind::PASTE]);
+        assert_eq!(kinds(&"a".repeat(65)), [kind::PASTE]);
+    }
+
+    #[test]
+    fn given_a_stream_in_pieces_should_give_each_newest_whole_picture() {
+        // A 3 by 2 picture's start, with a table before the frame header.
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xc4, 0, 3, 0, 0xff, 0xc0, 0, 11, 8, 0, 2, 0, 3, 1, 0, 0, 0,
+        ];
+        assert_eq!(jpeg_size(&jpeg), Some((3, 2)));
+        assert_eq!(jpeg_size(&jpeg[..9]), None);
+        let mut part = format!(
+            "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+            jpeg.len()
+        )
+        .into_bytes();
+        part.extend(jpeg);
+        part.extend(b"\r\n");
+        let mut parts = JpegParts::default();
+        assert_eq!(parts.add(&part[..70]), Some(None));
+        assert_eq!(parts.add(&part[70..]), Some(Some(jpeg.to_vec())));
+        let mut two = part.clone();
+        two.extend(&part);
+        assert_eq!(parts.add(&two), Some(Some(jpeg.to_vec())));
+        assert_eq!(parts.add(b"HTTP nonsense\r\n\r\n"), None);
+    }
+}

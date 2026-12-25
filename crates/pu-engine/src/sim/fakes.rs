@@ -1,7 +1,7 @@
 //! Fake engines and a fake machine, for the rules' tests and the pane stream's.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pu_core::protocol::{
@@ -40,7 +40,10 @@ pub struct State {
     pub readied: AtomicUsize,
     pub stopped: AtomicUsize,
     pub finished: AtomicUsize,
+    pub locks: AtomicUsize,
     pub cannot_ready: AtomicBool,
+    /// How long reading the screen takes.
+    pub look_ms: AtomicU64,
 }
 
 impl Fake {
@@ -192,7 +195,9 @@ impl Host for Fake {
         ok(())
     }
 
-    fn record<'a>(&'a self, _: &'a str, _: &'a Path) -> Fut<'a, Box<dyn Recording>> {
+    fn record<'a>(&'a self, _: &'a str, to: &'a Path) -> Fut<'a, Box<dyn Recording>> {
+        assert!(!to.exists(), "a recorder never replaces a file");
+        std::fs::write(to, b"mp4").unwrap();
         struct Running(Fake);
         impl Recording for Running {
             fn finish(self: Box<Self>) -> Fut<'static, ()> {
@@ -279,12 +284,21 @@ impl Control for Fake {
     }
 
     fn outline<'a>(&'a self, _: &'a str, _: Option<&'a str>) -> Fut<'a, Vec<Node>> {
-        ok(self.nodes.lock().unwrap().clone())
+        Box::pin(async move {
+            let ms = self.look_ms.load(Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            Ok(self.nodes.lock().unwrap().clone())
+        })
     }
 
     fn type_text<'a>(&'a self, _: &'a str, into: Option<&'a str>, text: &'a str) -> Fut<'a, ()> {
         let typed = (into.map(str::to_owned), text.to_owned());
         self.typed.lock().unwrap().push(typed);
+        ok(())
+    }
+
+    fn lock<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
+        self.locks.fetch_add(1, Ordering::SeqCst);
         ok(())
     }
 

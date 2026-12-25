@@ -5,10 +5,16 @@
 //! rules (who has it, who drives); [`seams`] is what either needs from outside, one set
 //! per platform. Nothing is downloaded, started or booted until something is opened.
 
+mod agent_device;
 pub mod device;
+mod files;
+mod hub;
 mod keys;
+mod kit;
 mod outline;
+mod procs;
 pub mod seams;
+mod simctl;
 
 #[cfg(test)]
 pub(crate) mod fakes;
@@ -16,18 +22,21 @@ pub(crate) mod fakes;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use pu_core::protocol::{
-    Response, SimButton, SimDirection, SimDriver, SimInfo, SimKeyAction, SimOp, SimOrientation,
-    SimPlatform, SimPoint, SimPower, SimSupport, SimTarget, SimTouchPhase,
+    Response, SimButton, SimDirection, SimDriver, SimInfo, SimInputEvent, SimKeyAction, SimOp,
+    SimOrientation, SimPlatform, SimPoint, SimPower, SimSupport, SimTarget, SimTouchPhase,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use device::{Sim, Viewer, sim_id};
+use device::{Sim, Taping, Viewer, sim_id};
+use files::NewFile;
+use kit::Kits;
+pub use procs::Owner;
 use seams::{Machine, Node, Platform, ScreenEvent, ScreenInput, SimDirs};
 
 /// A simulator nobody uses is let go of after this long, and turned off if the daemon
@@ -105,6 +114,56 @@ impl Asker<'_> {
     }
 }
 
+impl Caller {
+    /// The agent that calls itself `id`. `home` is the project this daemon runs it in, if
+    /// it does. An id is only a claim, so another machine's member may speak for an agent
+    /// only of the project it was let into.
+    pub fn agent(id: String, home: Option<&str>, asker: Asker<'_>) -> SimResult<Self> {
+        if asker.peer && home != Some(asker.project) {
+            return Err(SimError::new(
+                "SIM_NOT_YOUR_AGENT",
+                format!("{id} is not an agent of this project"),
+            ));
+        }
+        Ok(Self::Agent {
+            id,
+            live: home.is_some(),
+        })
+    }
+}
+
+/// One caller's right to one simulator, asked again whenever time has passed: a person may
+/// have taken over since, or the claim ended.
+struct Right<'a> {
+    sim: &'a Sim,
+    asker: Asker<'a>,
+    caller: &'a Caller,
+}
+
+impl Right<'_> {
+    fn check(&self, acts: bool) -> SimResult<()> {
+        let Self { sim, asker, caller } = self;
+        match caller {
+            Caller::Agent { id, .. } => sim.check_agent(id, *asker, acts),
+            Caller::Person => sim.check_person(*asker, acts),
+            Caller::Viewer(_) => Ok(()),
+        }?;
+        // This machine's own person may look at any project's from a terminal.
+        if asker.peer || matches!(caller, Caller::Viewer(_)) {
+            sim.check_project(*asker)?;
+        }
+        Ok(())
+    }
+}
+
+/// The same for one that does not exist and one the asker may not know of.
+fn not_found() -> SimError {
+    SimError::new(
+        "SIM_NOT_FOUND",
+        "there is no such simulator here; `pu sim list` shows them",
+    )
+}
+
 /// Which simulators this daemon made and turned on, kept across restarts.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Ours {
@@ -133,6 +192,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A machine without simulators, until the daemon gives it its own ([`SimManager::real`]).
+impl Default for SimManager {
+    fn default() -> Self {
+        Self::new(
+            Vec::new(),
+            SimDirs {
+                shared: PathBuf::new(),
+                run: PathBuf::new(),
+            },
+        )
+    }
+}
+
 impl SimManager {
     pub fn new(platforms: Vec<Platform>, dirs: SimDirs) -> Self {
         let ours = std::fs::read(dirs.run.join("ours.json"))
@@ -146,6 +218,33 @@ impl SimManager {
             ours: Mutex::new(ours),
             making: tokio::sync::Mutex::default(),
         }))
+    }
+
+    /// The real ones, with this daemon's own files in `run`. `owner` records what it
+    /// starts.
+    pub fn real(dirs: SimDirs, owner: Owner) -> Self {
+        let kits = Arc::new(Kits::new(dirs.shared.clone()));
+        let ios = Platform {
+            host: simctl::host(owner.clone()),
+            screens: Arc::new(hub::Hub::new(kits.clone(), dirs.run.join("screens"), owner)),
+            control: Arc::new(agent_device::AgentDevice::new(
+                kits,
+                dirs.run.join("control"),
+            )),
+        };
+        Self::new(vec![ios], dirs)
+    }
+
+    /// Takes over from an earlier daemon: ends engines it left behind, and finds the
+    /// simulators it had turned on, so they too turn off once idle.
+    pub async fn resume(&self) {
+        let run = self.0.dirs.run.clone();
+        if run.is_dir() {
+            procs::sweep(run, Vec::new()).await;
+        }
+        if !lock(&self.0.ours).started.is_empty() {
+            self.refresh().await;
+        }
     }
 
     fn platform(&self, platform: SimPlatform) -> SimResult<&Platform> {
@@ -273,7 +372,12 @@ impl SimManager {
 
     async fn list(&self, asker: Asker<'_>) -> Response {
         let support = self.refresh().await;
-        let mut sims: Vec<SimInfo> = self.all().iter().map(|s| asker.sees(s.info())).collect();
+        let mut sims: Vec<SimInfo> = self
+            .all()
+            .iter()
+            .filter(|sim| sim.is_shown_to(asker))
+            .map(|sim| asker.sees(sim.info()))
+            .collect();
         sims.sort_by_key(|sim| {
             (
                 !sim.made_by_purepoint,
@@ -286,9 +390,10 @@ impl SimManager {
     }
 
     /// The simulator a person or agent calls `name`: its id, the platform's id or its name.
-    async fn named(&self, name: &str) -> SimResult<Arc<Sim>> {
+    async fn named(&self, asker: Asker<'_>, name: &str) -> SimResult<Arc<Sim>> {
         self.refresh().await;
-        let sims = self.all();
+        let mut sims = self.all();
+        sims.retain(|sim| sim.is_shown_to(asker));
         if let Some(sim) = sims.iter().find(|s| s.id == name || s.native == name) {
             return Ok(sim.clone());
         }
@@ -302,10 +407,7 @@ impl SimManager {
         }
         match called.as_slice() {
             [sim] => Ok((*sim).clone()),
-            [] => Err(SimError::new(
-                "SIM_NOT_FOUND",
-                format!("no simulator here is called {name:?}; `pu sim list` shows them"),
-            )),
+            [] => Err(not_found()),
             several => Err(SimError::new(
                 "SIM_AMBIGUOUS",
                 format!(
@@ -365,16 +467,20 @@ impl SimManager {
         wait: bool,
     ) -> SimResult<Response> {
         let sim = match sim {
-            Some(name) => self.named(name).await?,
+            Some(name) => self.named(asker, name).await?,
             None => self.own(platform).await?,
         };
         let new_claim = match caller {
-            Caller::Agent { id, live } => sim.claim(id, asker.project, *live)?,
-            Caller::Person => {
-                sim.check_person(false)?;
+            Caller::Agent { id, live } => sim.claim(id, asker, *live)?,
+            Caller::Person | Caller::Viewer(_) => {
+                let right = Right {
+                    sim: &sim,
+                    asker,
+                    caller,
+                };
+                right.check(false)?;
                 false
             }
-            Caller::Viewer(_) => false,
         };
         let manager = self.clone();
         let bringing_up = {
@@ -390,7 +496,7 @@ impl SimManager {
                 if let Caller::Agent { id, .. } = caller
                     && new_claim
                 {
-                    self.release(&sim, id);
+                    save_later(sim.release(|a, p| (a, p) == (id, asker.project)));
                 }
                 return Err(error);
             }
@@ -564,15 +670,8 @@ impl SimManager {
         result
     }
 
-    fn release(&self, sim: &Sim, agent: &str) {
-        if let Some((recording, _)) = sim.release(|holder| holder == agent) {
-            tokio::spawn(recording.finish());
-        }
-    }
-
     async fn finish_recording(&self, sim: &Sim) -> Option<SimResult<PathBuf>> {
-        let (recording, path) = sim.take_recording()?;
-        Some(recording.finish().await.map(|()| path))
+        Some(sim.take_recording()?.save().await)
     }
 
     /// Ends claims that are over and lets idle simulators go. `alive` says whether an
@@ -580,12 +679,14 @@ impl SimManager {
     pub async fn upkeep(&self, alive: impl Fn(&str) -> bool) {
         let mut in_use = false;
         for sim in self.all() {
-            if sim.claim_over(&alive)
-                && let Some((recording, _)) = sim.release(|_| true)
-            {
-                tokio::spawn(recording.finish());
+            if sim.claim_over(&alive) {
+                save_later(sim.release(|_, _| true));
             }
             let resting = sim.unused_for().is_some_and(|idle| idle >= REST_AFTER);
+            // One started without a claim ends here, whoever turned the simulator on.
+            if resting || sim.recording_over() {
+                save_later(sim.take_recording());
+            }
             if !resting {
                 in_use |= sim.screen().is_some() || sim.claim_used().is_some();
                 continue;
@@ -644,21 +745,24 @@ impl SimManager {
             return Ok(sim);
         }
         self.refresh().await;
-        self.get(sim_id)
-            .ok_or_else(|| SimError::new("SIM_NOT_FOUND", "that simulator no longer exists here"))
+        self.get(sim_id).ok_or_else(not_found)
     }
 
     /// What a pane of the asker's project would see of `sim_id`, if it may show it.
     pub async fn peek(&self, asker: Asker<'_>, sim_id: &str) -> SimResult<SimInfo> {
         let sim = self.by_id(sim_id).await?;
-        sim.check_project(asker.project)?;
+        sim.check_project(asker)?;
         Ok(asker.sees(sim.info()))
     }
 
-    /// Counts a pane of `project` showing `sim_id` in. The caller detaches it.
-    pub async fn attach(&self, project: &str, sim_id: &str) -> SimResult<(Arc<Sim>, Arc<Viewer>)> {
+    /// Counts a pane of the asker's showing `sim_id` in. The caller detaches it.
+    pub async fn attach(
+        &self,
+        asker: Asker<'_>,
+        sim_id: &str,
+    ) -> SimResult<(Arc<Sim>, Arc<Viewer>)> {
         let sim = self.by_id(sim_id).await?;
-        let viewer = sim.attach(project)?;
+        let viewer = sim.attach(asker)?;
         // Already on, but let go of: a pane that only attaches still gets its picture.
         if sim.is_on() && sim.screen().is_none() {
             let (manager, sim) = (self.clone(), sim.clone());
@@ -676,12 +780,12 @@ impl SimManager {
     }
 
     /// The simulator an op without an id means: the caller's, the last used of several.
-    fn current(&self, caller: &Caller) -> SimResult<Arc<Sim>> {
+    fn current(&self, asker: Asker<'_>, caller: &Caller) -> SimResult<Arc<Sim>> {
         let theirs = match caller {
             Caller::Agent { id, .. } => self
                 .all()
                 .into_iter()
-                .filter(|sim| sim.claimed_by(id))
+                .filter(|sim| sim.claimed_by(id, asker.project))
                 .max_by_key(|sim| sim.claim_used()),
             _ => None,
         };
@@ -720,16 +824,24 @@ impl SimManager {
         let sim = match op.sim_id() {
             Some(name) => match self.get(name) {
                 Some(sim) => sim,
-                None => self.named(name).await?,
+                None => self.named(asker, name).await?,
             },
-            None => self.current(caller)?,
+            None => self.current(asker, caller)?,
         };
-        match caller {
-            Caller::Agent { id, .. } => sim.check_agent(id, op.acts())?,
-            // The person may always take a simulator away from an agent.
-            Caller::Person if matches!(op, SimOp::Close { .. } | SimOp::Shutdown { .. }) => {}
-            Caller::Person => sim.check_person(op.acts())?,
-            Caller::Viewer(_) => {}
+        let right = Right {
+            sim: &sim,
+            asker,
+            caller,
+        };
+        let ends = matches!(op, SimOp::Close { .. } | SimOp::Shutdown { .. });
+        if ends && matches!(caller, Caller::Person) {
+            // This machine's person may always take a simulator away from an agent; another
+            // machine's member only from one of its own project.
+            if asker.peer {
+                sim.check_project(asker)?;
+            }
+        } else {
+            right.check(op.acts())?;
         }
         let seen = || Response::Sim {
             sim: asker.sees(sim.info()),
@@ -740,8 +852,8 @@ impl SimManager {
         match op {
             SimOp::List | SimOp::Open { .. } => unreachable!("answered above"),
             SimOp::Close { .. } => {
-                if let Some((recording, _)) = sim.release(|_| true) {
-                    let _ = recording.finish().await;
+                if let Some(taping) = sim.release(|_, _| true) {
+                    let _ = taping.save().await;
                 }
                 return Ok(Response::Ok);
             }
@@ -753,7 +865,7 @@ impl SimManager {
                     ));
                 }
                 self.shutdown_sim(&sim).await?;
-                sim.release(|_| true);
+                sim.release(|_, _| true);
                 return Ok(seen());
             }
             SimOp::Control { driver, .. } => {
@@ -761,7 +873,18 @@ impl SimManager {
                 return Ok(seen());
             }
             SimOp::Input { event, .. } => {
-                if let Some(viewer) = viewer {
+                let lock = SimInputEvent::Button {
+                    button: SimButton::Lock,
+                };
+                if event == lock {
+                    sim.set_driver(SimDriver::Human)?;
+                    // Slower than input may be, which runs in the stream's order.
+                    let (control, sim) = (platform.control.clone(), sim.clone());
+                    tokio::spawn(async move {
+                        let _acting = sim.acting.lock().await;
+                        control.lock(&sim.native).await
+                    });
+                } else if let Some(viewer) = viewer {
                     sim.input(viewer, event)?;
                 }
                 return Ok(Response::Ok);
@@ -778,9 +901,28 @@ impl SimManager {
 
         // Everything below needs it on.
         let screen = sim.live()?;
+        // The control engine and the one finger take turns. Whoever waited may have lost
+        // the simulator meanwhile.
+        let _turn = match op {
+            SimOp::Snapshot { .. }
+            | SimOp::Tap { .. }
+            | SimOp::Swipe { .. }
+            | SimOp::Scroll { .. }
+            | SimOp::Type { .. }
+            | SimOp::Press { .. }
+            | SimOp::Button { .. }
+            | SimOp::Record { on: true, .. } => {
+                let turn = sim.acting.lock().await;
+                right.check(op.acts())?;
+                Some(turn)
+            }
+            _ => None,
+        };
         match op {
             SimOp::Snapshot { .. } => {
                 let nodes = self.look(platform, &sim).await?;
+                // Looking took a while, and the answer is only for one who still may.
+                right.check(false)?;
                 let tree = sim.show(|first| outline::render(&nodes, first));
                 Ok(Response::SimSnapshot {
                     sim: asker.sees(sim.info()),
@@ -792,7 +934,7 @@ impl SimManager {
             } => {
                 let at = self.locate(platform, &sim, &target).await?;
                 let hold = hold_ms.map_or(TAP, |ms| Duration::from_millis(ms.into()));
-                self.drag(&sim, at, at, Duration::ZERO, hold.min(LONGEST_HOLD))
+                self.drag(&right, at, at, Duration::ZERO, hold.min(LONGEST_HOLD))
                     .await?;
                 Ok(Response::Ok)
             }
@@ -805,7 +947,7 @@ impl SimManager {
                 let at = |p: SimPoint| sim.fraction((p.x, p.y));
                 let over = duration_ms.map_or(DEFAULT_DRAG, |ms| Duration::from_millis(ms.into()));
                 self.drag(
-                    &sim,
+                    &right,
                     at(from)?,
                     at(to)?,
                     over.min(LONGEST_HOLD),
@@ -818,7 +960,7 @@ impl SimManager {
                 direction, amount, ..
             } => {
                 let (from, to) = scroll(direction, amount.unwrap_or(0.6));
-                self.drag(&sim, from, to, DEFAULT_DRAG, DRAG_REST).await?;
+                self.drag(&right, from, to, DEFAULT_DRAG, DRAG_REST).await?;
                 Ok(Response::Ok)
             }
             SimOp::Type {
@@ -827,20 +969,24 @@ impl SimManager {
                 submit,
                 ..
             } => {
-                self.type_text(platform, &sim, target.as_ref(), &text)
+                self.type_text(platform, &right, target.as_ref(), &text)
                     .await?;
                 if submit {
-                    self.press(&sim, "Enter")?;
+                    self.press(&right, "Enter")?;
                 }
                 Ok(Response::Ok)
             }
             SimOp::Press { key, .. } => {
-                self.press(&sim, &key)?;
+                self.press(&right, &key)?;
                 Ok(Response::Ok)
             }
             SimOp::Button { button, .. } => {
                 sim.check_button(button)?;
-                screen.send(ScreenInput::Button(button))?;
+                if button == SimButton::Lock {
+                    platform.control.lock(native).await?;
+                } else {
+                    screen.send(ScreenInput::Button(button))?;
+                }
                 Ok(Response::Ok)
             }
             SimOp::Rotate { orientation, .. } => {
@@ -859,20 +1005,29 @@ impl SimManager {
                 Ok(seen())
             }
             SimOp::Screenshot { path, .. } => {
-                let path = self.file(path, "screenshots", &sim, "png")?;
-                host.screenshot(native, &path).await?;
+                let file = self.new_file(asker, path, "screenshots", &sim, "png")?;
+                host.screenshot(native, file.writing()).await?;
                 Ok(Response::SimScreenshot {
                     sim_id: sim.id.clone(),
-                    path: path.to_string_lossy().into_owned(),
+                    path: file.keep()?.to_string_lossy().into_owned(),
                 })
             }
             SimOp::Record { on: true, path, .. } => {
                 if sim.info().recording {
                     return Err(SimError::new("SIM_RECORDING", "it is already recording"));
                 }
-                let path = self.file(path, "recordings", &sim, "mp4")?;
-                let recording = host.record(native, &path).await?;
-                sim.start_recording(recording, path);
+                let file = self.new_file(asker, path, "recordings", &sim, "mp4")?;
+                let recording = host.record(native, file.writing()).await?;
+                sim.start_recording(Taping {
+                    recording,
+                    file,
+                    project: asker.project.into(),
+                    since: Instant::now(),
+                });
+                if let Err(refused) = right.check(true) {
+                    save_later(sim.take_recording());
+                    return Err(refused);
+                }
                 Ok(seen())
             }
             SimOp::Record { on: false, .. } => match self.finish_recording(&sim).await {
@@ -883,13 +1038,7 @@ impl SimManager {
                 None => Err(SimError::new("SIM_NOT_RECORDING", "nothing is recording")),
             },
             SimOp::Install { path, .. } => {
-                let path = absolute(&path)?;
-                if !path.exists() {
-                    return Err(SimError::new(
-                        "SIM_BAD_PATH",
-                        format!("{} does not exist on this machine", path.display()),
-                    ));
-                }
+                let path = files::existing(asker, &path)?;
                 Ok(match host.install(native, &path).await? {
                     Some(app) => Response::SimApps {
                         sim_id: sim.id.clone(),
@@ -944,7 +1093,11 @@ impl SimManager {
                 let patience = timeout_ms.map_or(DEFAULT_WAIT, Duration::from_millis);
                 let deadline = Instant::now() + patience.min(LONGEST_WAIT);
                 loop {
-                    let nodes = self.look(platform, &sim).await?;
+                    let nodes = {
+                        let _turn = sim.acting.lock().await;
+                        right.check(false)?;
+                        self.look(platform, &sim).await?
+                    };
                     if outline::has_text(&nodes, &text) {
                         return Ok(Response::Ok);
                     }
@@ -961,8 +1114,8 @@ impl SimManager {
         }
     }
 
+    /// What is on the screen. The caller holds `sim.acting`, here and below.
     async fn look(&self, platform: &Platform, sim: &Sim) -> SimResult<Vec<Node>> {
-        let _acting = sim.acting.lock().await;
         let front = sim.live()?.front().await?;
         platform
             .control
@@ -991,15 +1144,16 @@ impl SimManager {
     async fn type_text(
         &self,
         platform: &Platform,
-        sim: &Sim,
+        right: &Right<'_>,
         target: Option<&SimTarget>,
         text: &str,
     ) -> SimResult<()> {
+        let sim = right.sim;
         let into = match target {
             None => None,
             Some(target @ SimTarget::Point { .. }) => {
                 let at = self.locate(platform, sim, target).await?;
-                self.drag(sim, at, at, Duration::ZERO, TAP).await?;
+                self.drag(right, at, at, Duration::ZERO, TAP).await?;
                 None
             }
             Some(target) => {
@@ -1008,24 +1162,25 @@ impl SimManager {
                 outline::find(target, &shown, &nodes)?.map(|node| node.handle.clone())
             }
         };
-        let _acting = sim.acting.lock().await;
+        // Finding the field took a while.
+        right.check(true)?;
         platform
             .control
             .type_text(&sim.native, into.as_deref(), text)
             .await
     }
 
-    /// One finger from `from` to `to`, staying `rest` before it lifts.
+    /// One finger from `from` to `to`, staying `rest` before it lifts. It comes down only if
+    /// the caller still may, and lifts early once it may not.
     async fn drag(
         &self,
-        sim: &Sim,
+        right: &Right<'_>,
         from: (f64, f64),
         to: (f64, f64),
         over: Duration,
         rest: Duration,
     ) -> SimResult<()> {
-        let _acting = sim.acting.lock().await;
-        let screen = sim.live()?;
+        let screen = right.sim.live()?;
         let touch = |phase, at| {
             screen.send(ScreenInput::Touch {
                 phase,
@@ -1033,39 +1188,41 @@ impl SimManager {
                 second: None,
             })
         };
+        let start = Instant::now();
+        right.check(true)?;
         touch(SimTouchPhase::Begin, from)?;
-        let agents = sim.info().driver == SimDriver::Agent;
-        let steps = (over.as_millis() / DRAG_STEP.as_millis()).max(1) as u32;
-        let mut moved = Ok(());
-        if from != to {
-            for step in 1..=steps {
-                tokio::time::sleep(over / steps).await;
-                // A person who took over meanwhile has the screen: only lift.
-                if agents && sim.info().driver == SimDriver::Human {
-                    moved = Err(sim.human());
-                    break;
-                }
-                let part = f64::from(step) / f64::from(steps);
-                let along = |a: f64, b: f64| a + (b - a) * part;
-                touch(
-                    SimTouchPhase::Move,
-                    (along(from.0, to.0), along(from.1, to.1)),
-                )?;
+        let mut at = from;
+        let mut still = Ok(());
+        while start.elapsed() < over + rest || at != to {
+            tokio::time::sleep(DRAG_STEP).await;
+            still = right.check(true);
+            if still.is_err() {
+                break;
+            }
+            if at != to {
+                let part = if over.is_zero() {
+                    1.0
+                } else {
+                    (start.elapsed().as_secs_f64() / over.as_secs_f64()).min(1.0)
+                };
+                let along = |a: f64, b: f64| if part < 1.0 { a + (b - a) * part } else { b };
+                at = (along(from.0, to.0), along(from.1, to.1));
+                touch(SimTouchPhase::Move, at)?;
             }
         }
-        tokio::time::sleep(rest).await;
-        touch(SimTouchPhase::End, to)?;
-        moved
+        touch(SimTouchPhase::End, at)?;
+        still
     }
 
-    fn press(&self, sim: &Sim, key: &str) -> SimResult<()> {
+    fn press(&self, right: &Right<'_>, key: &str) -> SimResult<()> {
         let (code, shift) = keys::called(key).ok_or_else(|| {
             SimError::new(
                 "SIM_NO_KEY",
                 format!("no key is called {key:?}; use a name like Enter, Backspace or ArrowDown"),
             )
         })?;
-        let screen = sim.live()?;
+        right.check(true)?;
+        let screen = right.sim.live()?;
         let send = |action, code: &str| {
             screen.send(ScreenInput::Key {
                 action,
@@ -1084,15 +1241,16 @@ impl SimManager {
     }
 
     /// Where a screenshot or recording goes: `path`, or one of the daemon's own.
-    fn file(
+    fn new_file(
         &self,
+        asker: Asker<'_>,
         path: Option<String>,
         folder: &str,
         sim: &Sim,
         extension: &str,
-    ) -> SimResult<PathBuf> {
-        let path = match path {
-            Some(path) => absolute(&path)?,
+    ) -> SimResult<NewFile> {
+        let to = match path {
+            Some(path) => files::new_place(asker, &path)?,
             None => {
                 let name: String = sim
                     .name()
@@ -1100,28 +1258,28 @@ impl SimManager {
                     .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                     .collect();
                 let when = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
-                self.0
-                    .dirs
-                    .shared
-                    .join(folder)
-                    .join(format!("{name}-{when}.{extension}"))
+                let folder = self.0.dirs.shared.join(folder);
+                std::fs::create_dir_all(&folder).map_err(files::unwritable)?;
+                folder.join(format!("{name}-{when}.{extension}"))
             }
         };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                SimError::new("SIM_BAD_PATH", format!("{}: {error}", parent.display()))
-            })?;
-        }
-        Ok(path)
+        NewFile::new(&self.0.dirs.run, to, extension)
     }
 }
 
-fn absolute(path: &str) -> SimResult<PathBuf> {
-    let path = Path::new(path);
-    if path.is_absolute() {
-        return Ok(path.to_path_buf());
+/// Saves a recording whose owner is not waiting for it.
+fn save_later(taping: Option<Taping>) {
+    if let Some(taping) = taping {
+        tokio::spawn(async move {
+            if let Err(error) = taping.save().await {
+                tracing::warn!(
+                    code = error.code,
+                    "a recording was not saved: {}",
+                    error.message
+                );
+            }
+        });
     }
-    Err(SimError::new("SIM_BAD_PATH", "give the full path"))
 }
 
 /// A bundle id or package name, which is never an option to the tools it is given to.

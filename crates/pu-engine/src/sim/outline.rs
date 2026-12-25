@@ -25,9 +25,49 @@ fn one_line(text: &str) -> String {
     }
 }
 
-/// Only a container: nothing to read or use, so not worth a line.
-fn is_plain(node: &Node) -> bool {
-    node.label.is_empty() && node.value.is_empty() && node.identifier.is_empty()
+/// The nodes worth a line: what can be read or used, each said once. Apps repeat
+/// themselves: a button holds a text and an image of the same name, inside containers
+/// that carry it too.
+fn worth(nodes: &[Node]) -> Vec<&Node> {
+    let named = |node: &Node| !node.label.is_empty() || !node.value.is_empty();
+    let mut kept: Vec<&Node> = Vec::new();
+    // The kept nodes the next one is inside.
+    let mut above: Vec<&Node> = Vec::new();
+    for (at, node) in nodes.iter().enumerate() {
+        while above.last().is_some_and(|outer| outer.depth >= node.depth) {
+            above.pop();
+        }
+        let wraps_itself = || {
+            let inside = nodes[at + 1..].iter();
+            inside
+                .take_while(|inner| inner.depth > node.depth)
+                .any(|inner| inner.label == node.label && inner.kind != "text")
+        };
+        let said = |outer: &&Node| {
+            outer.label.contains(&node.label) || (node.kind == "image" && outer.kind == "button")
+        };
+        let idle = match node.kind.as_str() {
+            "other" | "application" => {
+                !named(node) && node.identifier.is_empty()
+                    || node.label.contains("scroll bar")
+                    || !node.label.is_empty() && wraps_itself()
+            }
+            "text" | "image" => !named(node) || above.last().is_some_and(said),
+            _ => !named(node) && node.identifier.is_empty(),
+        };
+        let twice = kept.iter().rev().take(8).any(|other| {
+            other.kind == node.kind
+                && other.label == node.label
+                && other.value == node.value
+                && other.rect == node.rect
+                && !node.label.is_empty()
+        });
+        if !idle && !twice {
+            kept.push(node);
+            above.push(node);
+        }
+    }
+    kept
 }
 
 /// The outline of `nodes`, refs numbered from `first`.
@@ -36,7 +76,7 @@ pub fn render(nodes: &[Node], first: u64) -> (String, Vec<Shown>) {
     let mut shown = Vec::new();
     // The depths of the lines the next one may be inside.
     let mut above: Vec<usize> = Vec::new();
-    for node in nodes.iter().filter(|node| !is_plain(node)) {
+    for node in worth(nodes) {
         while above.last().is_some_and(|depth| *depth >= node.depth) {
             above.pop();
         }
@@ -113,29 +153,31 @@ pub fn find<'a>(
                 .ok_or_else(|| stale(element))
         }
         SimTarget::Label { label } => {
-            let named: Vec<&Node> = now.iter().filter(|node| node.label == *label).collect();
-            // A row and the text in it often share a label and a place: they are one.
-            let first = named.first().ok_or_else(|| {
-                SimError::new(
+            let all = worth(now);
+            let named: Vec<&Node> = all.into_iter().filter(|n| n.label == *label).collect();
+            if named.is_empty() {
+                return Err(SimError::new(
                     "SIM_NOT_FOUND",
                     format!("nothing on the screen is labelled {label:?}; take a snapshot"),
-                )
-            })?;
-            let (x, y) = first.rect.centre();
-            let apart = named.iter().any(|node| {
-                let r = node.rect;
-                !(r.x..=r.x + r.width).contains(&x) || !(r.y..=r.y + r.height).contains(&y)
-            });
-            if apart {
-                return Err(SimError::new(
+                ));
+            }
+            // A row and what is in it often share a label: they are one, and the row is it.
+            let holds = |outer: &Node, inner: &Node| {
+                let ((x, y), r) = (inner.rect.centre(), outer.rect);
+                (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
+            };
+            let one = named
+                .iter()
+                .find(|outer| named.iter().all(|inner| holds(outer, inner)));
+            one.map(|node| Some(*node)).ok_or_else(|| {
+                SimError::new(
                     "SIM_AMBIGUOUS",
                     format!(
                         "{} things are labelled {label:?}; take a snapshot and use a ref",
                         named.len()
                     ),
-                ));
-            }
-            Ok(Some(first))
+                )
+            })
         }
     }
 }
@@ -166,6 +208,39 @@ mod tests {
             enabled: true,
             ..Node::default()
         }
+    }
+
+    #[test]
+    fn given_an_app_that_repeats_itself_should_say_each_thing_once() {
+        let narrow = |kind: &str, label: &str, depth| {
+            let mut node = node(kind, label, depth, 10.0);
+            node.rect.width = 20.0;
+            node
+        };
+        let mut chevron = narrow("image", "", 3);
+        chevron.identifier = "chevron.forward".into();
+        let nodes = [
+            node("other", "General", 1, 0.0),
+            node("button", "General", 2, 0.0),
+            narrow("text", "General", 3),
+            chevron,
+            node("other", "Vertical scroll bar, 2 pages", 1, 0.0),
+            node("button", "Dictate", 1, 50.0),
+            node("button", "Dictate", 1, 50.0),
+            node("text", "Version 26.3", 1, 90.0),
+        ];
+        let (tree, _) = render(&nodes, 1);
+        assert_eq!(
+            tree,
+            "- button \"General\" [ref=e1]\n\
+             - button \"Dictate\" [ref=e2]\n\
+             - text \"Version 26.3\" [ref=e3]\n"
+        );
+        let general = SimTarget::Label {
+            label: "General".into(),
+        };
+        let found = find(&general, &[], &nodes).unwrap().unwrap();
+        assert_eq!(found.kind, "button");
     }
 
     fn by_ref(name: &str) -> SimTarget {

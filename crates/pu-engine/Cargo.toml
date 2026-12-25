@@ -48,7 +48,9 @@ tempfile = "3"
 fs4 = "1.1"
 sha2 = "0.11"
 which = "8"
-futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
+# The simulator engine's input socket (127.0.0.1 only, so no TLS).
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 
 # DNS-SD (C23, ruling 3): the system responder on macOS, mdns-sd elsewhere.
