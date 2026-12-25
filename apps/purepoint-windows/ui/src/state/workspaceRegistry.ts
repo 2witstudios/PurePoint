@@ -1028,6 +1028,19 @@ export class WorkspaceRegistry {
     this.viewport = width > 0 && height > 0 ? { width, height } : null;
   }
 
+  private readonly simShownListeners = new Set<(workspaceId: string, surfaceId: number) => void>();
+
+  /**
+   * Calls `listener` when an agent shows a simulator tab (`show_sim`), even one already open:
+   * its pane attaches again if the stream ended. Returns the unsubscribe.
+   */
+  onSimShown(listener: (workspaceId: string, surfaceId: number) => void): () => void {
+    this.simShownListeners.add(listener);
+    return () => {
+      this.simShownListeners.delete(listener);
+    };
+  }
+
   /** An agent of `projectRoot` by name, when this app knows it (a simulator's driver). */
   agentName(projectRoot: string, agentId: string): string | null {
     return this.agentNames.get(projectRoot)?.get(agentId) ?? null;
@@ -1050,7 +1063,24 @@ export class WorkspaceRegistry {
       agentName,
       viewport: this.viewport,
       now: this.now(),
+      simDriven: (simId) => this.drivenSims.get(projectRoot)?.has(simId) === true,
+      simEnded: (simId) => this.endedSims.get(projectRoot)?.has(simId) === true,
     };
+  }
+
+  /** Simulators a person drives now, by project (panes report them). */
+  private readonly drivenSims = new Map<string, Set<string>>();
+  /** Simulators whose pane lost its stream, by project (panes report them). */
+  private readonly endedSims = new Map<string, Set<string>>();
+
+  /** A pane reports whether a person drives `simId`, so nothing an agent shows covers it. */
+  setSimDriven(projectRoot: string, simId: string, driven: boolean): void {
+    marked(this.drivenSims, projectRoot, simId, driven);
+  }
+
+  /** A pane reports whether its stream to `simId` ended (an agent showing it reconnects it). */
+  setSimEnded(projectRoot: string, simId: string, ended: boolean): void {
+    marked(this.endedSims, projectRoot, simId, ended);
   }
 
   /**
@@ -1067,6 +1097,10 @@ export class WorkspaceRegistry {
       } else {
         this.commitCommand(projectRoot, workspaceId, next, result.bind);
       }
+    }
+    const shownSim = result.shownSim ?? null;
+    if (workspaceId !== null && shownSim !== null) {
+      for (const listener of [...this.simShownListeners]) listener(workspaceId, shownSim);
     }
     const env = this.commandEnv(projectRoot);
     const after = workspaceId === null ? null : this.workspace(workspaceId);
@@ -1276,4 +1310,13 @@ export function resolvePendingWorkspaceSelection(
     !pending.awaitingLocalProjects &&
     pending.localProjectIds.every((id) => Object.hasOwn(registry.workspacesByProject, id));
   return { selectedId: null, pendingId: allReconciled ? null : pendingId, activeProjectRoot: null };
+}
+
+/** Marks or unmarks `simId` of `projectRoot` in `sims`. */
+function marked(sims: Map<string, Set<string>>, projectRoot: string, simId: string, on: boolean) {
+  const set = sims.get(projectRoot) ?? new Set<string>();
+  if (on) set.add(simId);
+  else set.delete(simId);
+  if (set.size > 0) sims.set(projectRoot, set);
+  else sims.delete(projectRoot);
 }

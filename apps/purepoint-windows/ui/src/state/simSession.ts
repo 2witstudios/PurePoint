@@ -225,10 +225,17 @@ export class SimSession {
     this.start();
   }
 
+  /** Attaches again if the stream has ended (an agent showed it again); a live one stays. */
+  revive(): void {
+    const phase = this.state.phase.kind;
+    if (phase === 'closed' || phase === 'failed') this.tryAgain();
+  }
+
   // MARK: - Actions
 
   /** Boots it (it is off, or stopped with a problem); a stream that ended attaches again. */
   turnOn(): void {
+    if (this.watching) return;
     this.ask(
       () => openSim(this.request, this.projectRoot, { sim: this.simId }),
       (sim) => {
@@ -292,7 +299,7 @@ export class SimSession {
     if (last !== null && last.width === width && last.height === height) return;
     this.drawnSize = { width, height };
     // A viewer that only watches sends nothing but acks: the daemon refuses even its size.
-    if (!this.mayDrive || this.state.refused) return;
+    if (this.watching) return;
     this.connection.resize(this.resizeOp(this.drawnSize));
   }
 
@@ -314,7 +321,15 @@ export class SimSession {
     else this.tookControl = true;
   }
 
+  /** Whether this viewer may only watch: then it sends nothing but frame acks. */
+  private get watching(): boolean {
+    return !this.mayDrive || this.state.refused;
+  }
+
   private send(op: SimOp): void {
+    // The daemon refuses a watcher everything but acks, and the refusal would be news to a
+    // person who did nothing.
+    if (this.watching) return;
     this.acted = true;
     this.connection.send(op);
   }
@@ -419,8 +434,10 @@ export class SimSession {
     } else {
       drivingHere = false;
     }
-    // Off: the last picture is stale.
-    const frame = sim.power === 'on' ? this.state.frame : null;
+    // Off or turning off: the last picture is stale. A frame that came while it was starting
+    // is kept (a still screen may send no other), under the cover until the state says on.
+    const stale = sim.power === 'off' || sim.power === 'shutting_down';
+    const frame = stale ? null : this.state.frame;
     this.store.setState({ sim, frame, drivingHere });
     if (renamed) this.onSim(sim);
   }

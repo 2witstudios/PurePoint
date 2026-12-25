@@ -91,6 +91,12 @@ export interface SimPaneViewProps {
   agentName: (agentId: string) => string | null;
   /** Sends one request to the project's daemon. */
   request: SimRequest;
+  /** Bumped when an agent shows this simulator again: a stream that ended attaches again. */
+  revive?: number;
+  /** Whether a person drives it now (pages an agent shows then stay behind it). */
+  onDriven?: (driven: boolean) => void;
+  /** Whether its stream ended (an agent showing it again then connects to it again). */
+  onEnded?: (ended: boolean) => void;
   /** Tests stream from a fake; the app from the backend. */
   open?: OpenSimStream;
   clipboard?: Pick<Clipboard, 'readText' | 'writeText'>;
@@ -134,6 +140,9 @@ function SimViewer({
   onChoose,
   agentName,
   request,
+  revive = 0,
+  onDriven,
+  onEnded,
   open,
   clipboard,
 }: SimPaneViewProps & { simId: string }) {
@@ -161,6 +170,9 @@ function SimViewer({
       session.stop();
     };
   }, [session]);
+  useEffect(() => {
+    if (revive > 0) session.revive();
+  }, [revive, session]);
 
   const phase = useStore(session.store, (s) => s.phase);
   const sim = useStore(session.store, (s) => s.sim);
@@ -172,6 +184,16 @@ function SimViewer({
   const asking = useStore(session.store, (s) => s.asking);
   const [showsPicker, setShowsPicker] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const driven = phase.kind === 'live' && sim?.driver === 'human';
+  useEffect(() => {
+    onDriven?.(driven);
+  }, [driven, onDriven]);
+  useEffect(() => () => onDriven?.(false), [onDriven]);
+  const ended = phase.kind === 'closed' || phase.kind === 'failed';
+  useEffect(() => {
+    onEnded?.(ended);
+  }, [ended, onEnded]);
+  useEffect(() => () => onEnded?.(false), [onEnded]);
 
   useEffect(() => {
     if (isFocused) canvasRef.current?.focus({ preventScroll: true });
@@ -257,6 +279,8 @@ function SimViewer({
                   agentName={agentName}
                   onChoose={(chosen) => {
                     setShowsPicker(false);
+                    // The same one again: the layout does not change, so attach again here.
+                    if (chosen.sim_id === simId) session.tryAgain();
                     onChoose(chosen);
                   }}
                 />
@@ -293,6 +317,8 @@ function SimViewer({
             </button>
           ))}
         {phase.kind === 'live' && sim !== null && (
+          // The same room whoever drives, and with no agent there: a touch takes control,
+          // and the picture must not move under the finger.
           <DriverControl
             sim={sim}
             drives={drives}
@@ -400,7 +426,7 @@ function DriverControl({
       </button>
     );
   }
-  if (sim.claim == null || !isOn) return null;
+  if (sim.claim == null || !isOn) return <span className="sim-driver-slot" aria-hidden="true" />;
   return (
     <button
       type="button"
@@ -584,6 +610,8 @@ function SimCanvas({
 }: SimCanvasProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement | null>(null);
+  /** Takes the keyboard, so an input method composes into it; nothing stays typed there. */
+  const keys = useRef<HTMLTextAreaElement>(null);
   /** The picture on screen, redrawn when the pane changes size (a still screen sends none). */
   const shown = useRef<{ image: HTMLImageElement; frame: SimFrame } | null>(null);
   /** Where the upright screen is drawn, in CSS pixels of the pane: input maps through it. */
@@ -785,8 +813,12 @@ function SimCanvas({
       data-testid="sim-canvas"
       data-interactive={interactive}
       tabIndex={0}
+      onFocus={(event) => {
+        // The keyboard goes to the composing field inside.
+        if (event.target === event.currentTarget) keys.current?.focus({ preventScroll: true });
+      }}
       onPointerDown={(event) => {
-        event.currentTarget.focus({ preventScroll: true });
+        (keys.current ?? event.currentTarget).focus({ preventScroll: true });
         onFocus();
         if (!interactive) return;
         if (event.pointerType === 'touch') {
@@ -850,14 +882,45 @@ function SimCanvas({
       onKeyUp={(event) => {
         handleKey(event, false);
       }}
+      onCompositionEnd={(event) => {
+        // What an input method composed: typed as committed text.
+        if (interactive && event.data !== '') onInput({ kind: 'text', text: event.data });
+        if (keys.current !== null) keys.current.value = '';
+      }}
     >
       <canvas ref={canvas} className="browser-canvas-surface" />
+      <textarea
+        ref={keys}
+        className="sim-keys"
+        data-testid="sim-keys"
+        aria-label="Simulator keyboard"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        tabIndex={-1}
+        onInput={(event) => {
+          // Keys went to the simulator; outside a composition nothing stays here.
+          if (!event.nativeEvent.isComposing) event.currentTarget.value = '';
+        }}
+      />
     </div>
   );
 
   function handleKey(event: ReactKeyboardEvent<HTMLDivElement>, down: boolean) {
     if (!interactive) return;
-    const action = simKeyPress(event, down, platform);
+    const action = simKeyPress(
+      {
+        key: event.key,
+        code: event.code,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        isComposing: event.nativeEvent.isComposing,
+      },
+      down,
+      platform,
+    );
     switch (action.kind) {
       case 'paste':
         event.preventDefault();

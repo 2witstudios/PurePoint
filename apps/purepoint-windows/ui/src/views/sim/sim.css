@@ -239,3 +239,25 @@
 .sim-picker-setup {
   margin: 4px 8px;
 }
+
+/* Take Control and Hand Back keep one width, so the screen never moves as control changes. */
+.sim-toolbar .browser-driver,
+.sim-driver-slot {
+  flex: none;
+  min-width: 104px;
+  justify-content: center;
+}
+
+/* The field the keyboard and input methods type into: there, but not seen. */
+.sim-keys {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  pointer-events: none;
+}

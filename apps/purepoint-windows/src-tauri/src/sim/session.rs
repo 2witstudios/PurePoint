@@ -22,7 +22,7 @@ use pu_core::protocol::{Request, Response, SimClosedReason, SimInfo, SimOp};
 use serde::Serialize;
 
 use crate::daemon::client::DaemonClient;
-use crate::viewer::stream::{Step, Stream, Timing, Viewer};
+use crate::viewer::stream::{Step, Stream, Timing, Viewer, passes};
 
 /// What the session tells the view.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -117,6 +117,7 @@ impl SimSession {
         let viewer = SimViewer {
             project_root: options.project_root,
             sim_id: options.sim_id,
+            watching: false,
         };
         Self(Stream::start(client, viewer, options.timing, sink))
     }
@@ -137,6 +138,8 @@ impl SimSession {
 pub(crate) struct SimViewer {
     project_root: String,
     sim_id: String,
+    /// The daemon refused this viewer as one that may only watch: it sends no size again.
+    watching: bool,
 }
 
 impl Viewer for SimViewer {
@@ -156,6 +159,8 @@ impl Viewer for SimViewer {
             Response::SimClosed {
                 reason, message, ..
             } => Step::End(SimEvent::Closed { reason, message }),
+            // The machine is out of reach for now, or its session is being opened again.
+            Response::Error { message, code, .. } if passes(&code) => Step::Retry(message),
             Response::Error { code, message, .. } => {
                 let message = describe(&code, &message);
                 Step::End(SimEvent::Failed { code, message })
@@ -194,7 +199,10 @@ impl Viewer for SimViewer {
                 what: Saved::Recording,
                 path,
             },
-            Response::Error { code, message, .. } => SimEvent::Notice { code, message },
+            Response::Error { code, message, .. } => {
+                self.watching |= code == "not_granted";
+                SimEvent::Notice { code, message }
+            }
             _ => return Step::Go(Vec::new()),
         };
         Step::Go(vec![event])
@@ -210,6 +218,10 @@ impl Viewer for SimViewer {
 
     fn is_resize(op: &SimOp) -> bool {
         matches!(op, SimOp::Resize { .. })
+    }
+
+    fn replays_size(&self) -> bool {
+        !self.watching
     }
 
     fn live() -> SimEvent {
