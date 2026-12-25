@@ -63,7 +63,7 @@ The full CLI reference is in [reference.md](reference.md), beside this skill. Ru
 - `BROWSER_SIGNING_IN` means a person is signing in on this machine: every project's browser waits. Retry when they finish; your tabs come back with the same ids and new refs, so take a new snapshot
 - `pu sim open` — start a phone simulator (iOS on a Mac with Xcode, else Android), take it and show it to the person. `pu sim list` says what this machine can run
 - `pu sim snapshot` → `pu sim tap e3` / `pu sim type e5 "text"` / `pu sim scroll down` — read the screen as an outline and act on its refs; take a new snapshot after the screen changes
-- `pu sim install <app>`, `launch <id>`, `wait "…"`, `screenshot`, `logs` — run and check what you built. `SIM_HUMAN_DRIVING` means the person took over: wait, don't fight it. `pu sim close` when done
+- `pu sim install <app>`, `launch <id>`, `wait "…"` (`--gone`), `screenshot`, `logs` — run and check what you built. `permission`, `location`, `text-size` and `push` set up what it should cope with. Type a password with `pu sim type e5 -` from standard input. `SIM_HUMAN_DRIVING` means the person took over: wait, don't fight it. `pu sim close` when done
 
 ## Choosing a machine for heavy work
 

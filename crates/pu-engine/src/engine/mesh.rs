@@ -279,7 +279,7 @@ impl Engine {
                 && *device_id == crate::principal::device_push_id(member))
     }
 
-    fn refuse_members(&self, members: &[String]) {
+    pub(super) fn refuse_members(&self, members: &[String]) {
         self.revocations
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

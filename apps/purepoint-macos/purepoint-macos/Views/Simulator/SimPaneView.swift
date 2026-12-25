@@ -36,6 +36,7 @@ struct SimPaneView: View {
             mayDrive: machine?.meshGrants?.allows("sim", inProject: project.identity?.projectId) ?? true,
             isLocal: !project.isRemote, machineName: machine?.machine.name,
             agentName: { [appState] in appState.agent(byId: $0)?.displayName },
+            chat: chat,
             onFocus: onFocus
         )
         .onAppear {
@@ -48,6 +49,28 @@ struct SimPaneView: View {
         }
         // Another app may have chosen another simulator for this tab.
         .onChange(of: simId) { _, simId in session.follow(simId, name: name) }
+    }
+}
+
+extension SimPaneView {
+    /// The chat of this workspace used last. Its agent can open the simulator's files when both
+    /// are on one machine.
+    private func chat() -> SimChat? {
+        guard let workspace = registry.workspace(id: workspaceId) else { return nil }
+        let shown = Set(workspace.panes.values.compactMap { $0.activeTab?.content.agentId })
+        let chats = workspace.agentIds.compactMap { appState.agent(byId: $0) }.filter(\.isChat)
+        let store = AgentConversationStore.shared
+        return SimPicked.chat(
+            of: chats, usedAt: { store.conversation(for: $0.id).usedAt }, isShown: { shown.contains($0.id) }
+        ).map { agent in
+            SimChat(
+                name: agent.displayName,
+                sharesFiles: appState.client(forAgentId: agent.id)?.socketPath == project.client.socketPath
+            ) { text in
+                let conversation = store.conversation(for: agent.id)
+                conversation.draft = SimPicked.draft(conversation.draft, adding: text)
+            }
+        }
     }
 }
 

@@ -55,6 +55,8 @@ import { AttachmentChip } from './AttachmentChip.tsx';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { attachQuietScroll } from '../scrollbar/quietScrollbar.ts';
 import { paneMayTakeFocus } from '../panegrid/paneFocus.ts';
+import { onChatDraftAddition } from '../../state/chatDrafts.ts';
+import { draftAdding } from '../../model/sim.ts';
 
 export interface ComposerChip {
   readonly label: string;
@@ -74,6 +76,8 @@ export interface ComposerAttachments {
 
 export interface AgentChatComposerProps {
   readonly agent: string;
+  /** The chat's agent: text added to its message box from elsewhere lands here (C5). */
+  readonly agentId?: string | undefined;
   readonly welcome: boolean;
   readonly autoFocus: boolean;
   /** Stop is offered: a turn runs and the agent can be interrupted. */
@@ -307,6 +311,19 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   useEffect(() => {
     if (focusRequest > 0) field.current?.focus();
   }, [focusRequest]);
+
+  // Text added from elsewhere (a simulator's Add to Chat) goes after what is typed, never sent.
+  const addedTo = props.agentId;
+  useEffect(() => {
+    if (addedTo === undefined) return;
+    return onChatDraftAddition(addedTo, (text) => {
+      setDraft((current) => {
+        const next = draftAdding(current, text);
+        setCaret(next.length);
+        return next;
+      });
+    });
+  }, [addedTo]);
 
   const draftRequest = props.draftRequest;
   const [appliedDraftRequest, setAppliedDraftRequest] = useState<number | undefined>(undefined);

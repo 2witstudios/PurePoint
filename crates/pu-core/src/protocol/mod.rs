@@ -108,8 +108,8 @@ pub enum Request {
     /// disk, so the daemon can open the app when it is closed. Any further
     /// line ends the stream. Local only: refused for every peer.
     RegisterApp {
-        /// The app to open: the `.app` bundle on a Mac, the `.exe` on
-        /// Windows. Absolute.
+        /// The app to open: the `.app` bundle on a Mac, the installed
+        /// `purepoint-windows.exe` on Windows. Absolute.
         path: String,
         version: String,
         /// Whether this copy can install updates (a development build can't).
@@ -2105,6 +2105,11 @@ pub enum Response {
     SimScreenshot {
         sim_id: String,
         /// A PNG on the daemon's machine.
+        path: String,
+    },
+    SimPicked {
+        element: SimElement,
+        /// A PNG of it with a margin, on the daemon's machine.
         path: String,
     },
     SimRecording {

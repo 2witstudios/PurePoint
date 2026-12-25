@@ -546,7 +546,7 @@ impl Viewed for SimPane {
     }
 
     fn late(&self) -> Option<watch::Receiver<Option<SimError>>> {
-        Some(self.viewer.not_typed())
+        Some(self.viewer.failed())
     }
 
     fn weigh(frame: &sim::device::Frame) -> (u64, usize) {

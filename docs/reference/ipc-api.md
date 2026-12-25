@@ -676,22 +676,27 @@ A phone simulator on the daemon's machine (`docs/product/simulator.md`). It belo
 | `swipe` * | `from`, `to`, `duration_ms`? | `ok` |
 | `scroll` * | `direction`, `amount`? (0–1, default 0.6) | `ok` |
 | `press` * | `key` (`Enter`, `Backspace`, `a`) | `ok` |
-| `button` * | `button`: `home`/`back`/`app_switcher`/`lock` | `ok` |
-| `rotate` * | `orientation`? | `sim` |
+| `button` * | `button`: `home`/`back`/`app_switcher`/`lock`/`volume_up`/`volume_down`/`shake` | `ok`. `sim.buttons` lists the ones it has |
+| `rotate` * | `orientation`?, `left`? (default false) | `sim`. Without `orientation`, a quarter turn clockwise, or with `left` counterclockwise; the engine picks the next orientation (an iPhone skips upside down). With `orientation`, `left` is ignored |
 | `appearance` * | `appearance`: `light`/`dark` | `sim` |
+| `location` * | `at`?: `{latitude, longitude}` | `ok`. Without `at`, clears it |
+| `text_size` * | `size`: `small`/`default`/`large`/`extra_large`/`accessibility` | `ok` |
+| `permission` * | `app`, `permission`: `camera`/`microphone`/`photos`/`contacts`/`calendar`/`location`/`notifications`, `decision`: `grant`/`revoke`/`reset` | `ok` |
+| `push` * | `app`, `payload` (JSON text) | `ok`. iOS only |
+| `pick` | `x`, `y` (0–1, as a pane's input) | `sim_picked` `{element: {kind, label?, value?, identifier?, enabled, x, y, width, height}, path}`: the smallest element there, its rectangle in fractions of the upright screen, and a PNG of it with a margin |
 | `screenshot` | `path`? | `sim_screenshot` `{sim_id, path}` |
 | `record` | `on`, `path`? | `sim` when it starts, `sim_recording` `{sim_id, path}` when it stops |
-| `install` * | `path` | `sim_apps` with the app, or `ok` |
+| `install` * | `path` | `sim_apps` with the app, or with an empty list when it is installed but cannot be named |
 | `apps` | | `sim_apps` `{sim_id, apps: [{app_id, name}]}` |
 | `launch` * | `app_id`, `relaunch`? | `ok` |
 | `terminate` * | `app_id` | `ok` |
 | `open_url` * | `url` | `ok` |
 | `logs` | `app_id`?, `lines`? (default 200, at most 2000) | `sim_logs` `{sim_id, app_id?, lines}` |
-| `wait` | `text`, `timeout_ms`? | `ok`, or `SIM_TIMEOUT` |
+| `wait` | `text`, `gone`? (default false), `timeout_ms`? | `ok` once the text shows, or with `gone` once it no longer does; or `SIM_TIMEOUT` |
 | `control` | `driver`: `agent`/`human` | `sim` |
 | `input`, `resize`, `frame_ack` | see below | attach streams only |
 
-Agents' positions are points of the upright screen (`sim.screen`); a pane's are fractions of it, 0 to 1.
+Agents' positions are points of the upright screen (`sim.screen`); those of a pane and of `pick` are fractions of it, 0 to 1.
 
 Errors:
 
@@ -699,7 +704,7 @@ Errors:
 |------|---------|
 | `SIM_UNAVAILABLE` | This machine cannot run that kind of simulator, or cannot list them right now; the message says why. Not a sign that the one named is gone |
 | `SIM_INSTALL_FAILED` | The iOS engines could not be downloaded or checked |
-| `SIM_NOT_FOUND` | No such simulator, or none this asker may know of; also: nothing on the screen has that label |
+| `SIM_NOT_FOUND` | No such simulator, or none this asker may know of; also: nothing on the screen has that label, or nothing is at that point |
 | `SIM_AMBIGUOUS` | Several simulators, or several things on the screen, are called that |
 | `SIM_NOT_OPEN` | The caller has no simulator, and named none |
 | `SIM_NOT_READY` | It is off, starting or reconnecting |
@@ -710,12 +715,13 @@ Errors:
 | `SIM_NO_VIEWER` | `control` to `human` while no pane shows it |
 | `SIM_STALE_REF` | The ref is from an older snapshot, or its element is gone |
 | `SIM_OFF_SCREEN` | That position is outside the screen; scroll first |
+| `SIM_UNSUPPORTED` | This kind of simulator cannot do that; the message says what and why |
 | `SIM_NO_BUTTON`, `SIM_NO_KEY` | It has no such button; no key is called that |
 | `SIM_NO_APP`, `SIM_BAD_APP` | The app is not installed; the file or name is not an app's |
 | `SIM_BAD_URL` | Not an address, or nothing on the phone opens it |
 | `SIM_BAD_PATH`, `SIM_FILE_EXISTS` | The path may not be used; a file is there already |
 | `SIM_RECORDING`, `SIM_NOT_RECORDING` | It is recording already; it is not |
-| `SIM_TIMEOUT` | It took too long, or the text did not appear |
+| `SIM_TIMEOUT` | It took too long, or the text did not appear or did not go |
 | `SIM_FAILED` | A tool failed; the message says how |
 | `SIM_TURNED_OFF` | Only in `sim.problem`: it was turned off elsewhere |
 | `SIM_OTHER`, `SIM_BUSY` | Attach streams: the op names another simulator; too many are waiting |
@@ -731,7 +737,7 @@ Watch and drive a simulator, as a pane does.
 - `{"type": "sim_state", "sim": {...}}` first of all, then whenever anything in it changes: power, progress, problem, driver, claim, orientation.
 - `{"type": "sim_closed", "sim_id", "reason", "message"}` when it was deleted (`removed`) or another project's agent took it (`in_use`). Turning it off does not end the stream.
 
-The client sends `sim` requests on the same connection, for this simulator only. `input` carries an `event`: `touch` `{phase, x, y, x2?, y2?}`, `scroll` `{x, y, dx, dy}`, `key` `{action, code}` (a DOM `KeyboardEvent.code`), `text` or `button`. It takes control from an agent. `text` that does not arrive is answered later with `SIM_FAILED`, on the stream that sent it. `resize` `{width, height}` is the size the pane draws at, in pixels.
+The client sends `sim` requests on the same connection, for this simulator only. `input` carries an `event`: `touch` `{phase, x, y, x2?, y2?}`, `scroll` `{x, y, dx, dy}`, `key` `{action, code}` (a DOM `KeyboardEvent.code`), `text` or `button`. It takes control from an agent. `text` that does not arrive, and a `lock` or `shake` that fails, are answered later with an error (mostly `SIM_FAILED`), on the stream that sent them. `resize` `{width, height}` is the size the pane draws at, in pixels.
 
 ## Worktree management
 

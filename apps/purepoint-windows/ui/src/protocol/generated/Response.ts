@@ -53,6 +53,7 @@ import type { RuntimeRequest } from './RuntimeRequest';
 import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { SimApp } from './SimApp';
 import type { SimClosedReason } from './SimClosedReason';
+import type { SimElement } from './SimElement';
 import type { SimInfo } from './SimInfo';
 import type { SimSupport } from './SimSupport';
 import type { SkillConflict } from './SkillConflict';
@@ -280,6 +281,14 @@ export type Response =
       sim_id: string;
       /**
        * A PNG on the daemon's machine.
+       */
+      path: string;
+    }
+  | {
+      type: 'sim_picked';
+      element: SimElement;
+      /**
+       * A PNG of it with a margin, on the daemon's machine.
        */
       path: string;
     }

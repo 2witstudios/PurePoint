@@ -247,6 +247,20 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::SimScreenshot { path, .. } | Response::SimRecording { path, .. } => {
             println!("{path}");
         }
+        Response::SimPicked { element, path } => {
+            let texts = [
+                (" ", &element.label),
+                (" value=", &element.value),
+                (" id=", &element.identifier),
+            ];
+            let said = texts.map(|(name, text)| {
+                let text = text.as_deref().map(serde_json::Value::from);
+                text.map_or_else(String::new, |text| format!("{name}{text}"))
+            });
+            let off = if element.enabled { "" } else { " (disabled)" };
+            println!("{}{}{off}", element.kind, said.concat());
+            println!("{path}");
+        }
         Response::SimApps { apps, .. } => {
             for app in apps {
                 println!("{}  {}", app.app_id, app.name);

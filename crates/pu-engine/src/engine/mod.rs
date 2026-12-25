@@ -22,6 +22,7 @@ pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
 mod machine_stats;
+pub(crate) mod machine_update;
 mod mesh;
 mod mesh_admin;
 mod mesh_devices;
@@ -169,6 +170,9 @@ pub struct Engine {
     mesh_wake: crate::mesh::wake::WakeBook,
     /// A restart asked for by `daemon_restart` or an update (C51).
     restart: mesh_admin::RestartSignal,
+    /// The last update of this machine, and the desktop app that installs
+    /// them (C51).
+    updates: machine_update::Updates,
     /// The mesh audit's writer thread, started by the first line.
     mesh_audit_writer: std::sync::OnceLock<mesh::AuditWriter>,
     /// Revoked mesh members' principal keys (C20).
@@ -620,6 +624,7 @@ impl Engine {
             mesh_audit_writer: std::sync::OnceLock::new(),
             mesh_wake: Default::default(),
             restart: Default::default(),
+            updates: Default::default(),
             revocations: Default::default(),
             mesh_edits: tokio::sync::Mutex::new(()),
             mesh_admin_stops: std::sync::atomic::AtomicU64::new(0),

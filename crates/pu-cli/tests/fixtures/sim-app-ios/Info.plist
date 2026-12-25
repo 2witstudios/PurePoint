@@ -18,6 +18,20 @@
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>17.0</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>A test</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>A test</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A test</string>
+	<key>NSContactsUsageDescription</key>
+	<string>A test</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>A test</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A test</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>A test</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

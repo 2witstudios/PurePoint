@@ -27,7 +27,11 @@ import { TerminalPane } from '../terminal/TerminalPane.tsx';
 import { AgentChatPane } from '../chat/AgentChatView.tsx';
 import { BrowserPaneView } from '../browser/BrowserPaneView.tsx';
 import { SimPaneView } from '../sim/SimPaneView.tsx';
-import { canDriveSims, canOpenProjectSimulator } from '../../model/sim.ts';
+import { canDriveSims, canOpenProjectSimulator, chooseChat } from '../../model/sim.ts';
+import type { SimChat } from '../../state/simSession.ts';
+import { addToChatDraft, chatUsedAt } from '../../state/chatDrafts.ts';
+import { workspaceAgentIds } from '../../model/workspace.ts';
+import { agentDisplayName } from '../../model/workspaceModel.ts';
 import type { Request, SimInfo } from '../../protocol';
 import { daemonRequest } from '../../services/daemon.ts';
 import { machineDaemonClient } from '../../services/machines.ts';
@@ -352,6 +356,37 @@ function SimTab({
     },
     [registry, projectRoot, simId],
   );
+  // Where a picked element goes (SIM-31): the chat of this workspace used last, else the first
+  // on screen, else the first. Its agent can open the picture when it runs on the simulator's
+  // machine.
+  const chat = useCallback((): SimChat | null => {
+    const workspace = registry.workspace(workspaceId);
+    if (workspace === null) return null;
+    const shown = new Set(
+      Object.values(workspace.panes).flatMap((pane) => {
+        const content = pane === undefined ? undefined : paneActiveTab(pane)?.content;
+        return content?.kind === 'agent' ? [content.agentId] : [];
+      }),
+    );
+    const chats = workspaceAgentIds(workspace).flatMap((id) => {
+      const agent = app.agent(id);
+      return agent?.isChat === true ? [agent] : [];
+    });
+    const chosen = chooseChat(
+      chats,
+      (agent) => chatUsedAt(agent.id),
+      (agent) => shown.has(agent.id),
+    );
+    if (chosen === null) return null;
+    const chatMachine = app.projectStateForAgent(chosen.id)?.machineId ?? null;
+    return {
+      name: agentDisplayName(chosen),
+      sharesFiles: chatMachine === machineId,
+      add: (text) => {
+        addToChatDraft(chosen.id, text);
+      },
+    };
+  }, [app, machineId, registry, workspaceId]);
   // An agent showed this simulator again (`show_sim`): a stream that ended attaches again.
   const [revive, setRevive] = useState(0);
   useEffect(
@@ -388,6 +423,7 @@ function SimTab({
       revive={revive}
       onDriven={onDriven}
       onEnded={onEnded}
+      chat={chat}
     />
   );
 }

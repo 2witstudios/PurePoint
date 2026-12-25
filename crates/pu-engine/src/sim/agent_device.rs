@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::kit::Kits;
 use super::procs::{self, Engines, Owner, Recorded};
@@ -26,6 +27,8 @@ const HOME_SCREEN: &str = "com.apple.springboard";
 /// The first question starts the test runner, which took 25 to 48 seconds.
 const FIRST: Duration = Duration::from_secs(4 * 60);
 const LATER: Duration = Duration::from_secs(60);
+/// How long a locked screen may take to turn off. An iPhone 17 took 1.8 seconds.
+const TURNS_OFF: Duration = Duration::from_secs(10);
 
 pub struct AgentDevice {
     kits: Arc<Kits>,
@@ -77,12 +80,8 @@ fn answer(stdout: &[u8], complaint: &str) -> SimResult<Value> {
     let (code, message) = answer
         .error
         .map_or_else(Default::default, |error| (error.code, error.message));
-    tracing::debug!(code, message, "agent-device refused");
-    // "Batch failed at step 1 (type): ..." is about our own steps file.
-    let message = match message.strip_prefix("Batch failed at step 1 ") {
-        Some(rest) => rest.split_once("): ").map_or(rest, |(_, why)| why),
-        None => &message,
-    };
+    // Not its message, which may quote what it was to type.
+    tracing::debug!(code, "agent-device refused");
     Err(SimError::new(
         "SIM_FAILED",
         format!("the simulator could not do that: {message}"),
@@ -177,6 +176,19 @@ impl AgentDevice {
         Ok(())
     }
 
+    async fn turn_lock(&self, id: &str) -> SimResult<()> {
+        let now = self.ask(id, &["lock-screen", "status"], LATER).await?;
+        let to = match now["state"].as_str() {
+            Some("locked") => "unlock",
+            _ => "lock",
+        };
+        self.ask(id, &["lock-screen", to], LATER).await?;
+        if to == "lock" {
+            until_off(|| simctl::screen_is_off(id)).await;
+        }
+        Ok(())
+    }
+
     /// Its daemon does not name the folder on its command line, but notes its id there.
     fn daemon_id(&self) -> Option<u32> {
         #[derive(Deserialize)]
@@ -225,6 +237,23 @@ impl AgentDevice {
     }
 }
 
+/// Waits until a locked screen is off. An always-on one dims first, and unlocked meanwhile it
+/// stays dimmed, with the keys going to the home screen in place of the app. One that somebody
+/// wakes meanwhile, or that cannot be asked, is not waited for any longer than that.
+async fn until_off<F: Future<Output = SimResult<bool>>>(is_off: impl Fn() -> F) {
+    let deadline = Instant::now() + TURNS_OFF;
+    while Instant::now() < deadline {
+        match is_off().await {
+            Ok(true) => return,
+            Ok(false) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(error) => {
+                tracing::debug!(code = error.code, "whether the screen is off: unknown");
+                return;
+            }
+        }
+    }
+}
+
 impl Control for AgentDevice {
     fn type_text<'a>(&'a self, id: &'a str, front: &'a str, text: &'a str) -> Fut<'a, ()> {
         Box::pin(async move {
@@ -232,8 +261,15 @@ impl Control for AgentDevice {
             self.follow(id, front).await?;
             let typed = self.step(id, "type", json!({ "text": text })).await;
             // Its session may have ended with the app: the next one starts over.
-            typed.map(|_| ()).inspect_err(|_| {
+            typed.map(|_| ()).map_err(|error| {
                 lock(&self.open).remove(id);
+                match error.code {
+                    // What it says may quote the text, which may be a password.
+                    "SIM_FAILED" => {
+                        SimError::new("SIM_FAILED", "the simulator did not take the text")
+                    }
+                    _ => error,
+                }
             })
         })
     }
@@ -241,13 +277,13 @@ impl Control for AgentDevice {
     fn lock<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
         Box::pin(async move {
             self.started(id).await?;
-            let now = self.ask(id, &["lock-screen", "status"], LATER).await?;
-            let to = match now["state"].as_str() {
-                Some("locked") => "unlock",
-                _ => "lock",
-            };
-            self.ask(id, &["lock-screen", to], LATER).await?;
-            Ok(())
+            // It needs a session, on whatever: the home screen's leaves the app in front there.
+            if !lock(&self.open).contains_key(id) {
+                self.follow(id, HOME_SCREEN).await?;
+            }
+            self.turn_lock(id).await.inspect_err(|_| {
+                lock(&self.open).remove(id);
+            })
         })
     }
 
@@ -345,11 +381,74 @@ mod tests {
         let _ = nix::sys::signal::kill(daemon, nix::sys::signal::Signal::SIGKILL);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_nothing_typed_yet_should_lock_and_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        // As the real one: only `open` starts a session, and the lock needs one.
+        let script = r#"[ -e state ] || echo unlocked > state
+            case "$*" in
+            *' open '*) echo "$*" >> opened;;
+            *lock-screen*) [ -e opened ] || {
+                echo '{"success":false,"error":{"message":"No active session"}}'; exit; };;
+            esac
+            case "$*" in
+            *' lock '*) echo locked > state;;
+            *' unlock '*) echo unlocked > state;;
+            esac
+            echo "{\"success\":true,\"data\":{\"state\":\"$(cat state)\"}}""#;
+        let kits = Arc::new(Kits::with_node(&dir.path().join("kits"), script));
+        let run = dir.path().join("run");
+        let control = AgentDevice::new(kits, run.clone(), Owner::default());
+        for wanted in ["locked", "unlocked"] {
+            control.lock("ID").await.unwrap();
+            let state = std::fs::read_to_string(run.join("work/state")).unwrap();
+            assert_eq!(state.trim(), wanted);
+        }
+        // Once, and never an app: that would come to the front.
+        let opened = std::fs::read_to_string(run.join("work/opened")).unwrap();
+        assert_eq!(opened.lines().count(), 1, "{opened}");
+        assert!(opened.contains("--surface springboard"), "{opened}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn given_a_locked_screen_should_wait_until_it_is_off() {
+        let start = Instant::now();
+        until_off(|| async { Ok(start.elapsed() >= Duration::from_secs(2)) }).await;
+        assert_eq!(start.elapsed().as_secs(), 2);
+        // Somebody woke it.
+        let start = Instant::now();
+        until_off(|| async { Ok(false) }).await;
+        assert_eq!(start.elapsed(), TURNS_OFF);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_text_it_refuses_should_not_repeat_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        // One that says what it was to type, in its answer or in place of one.
+        for refusal in [
+            r#"{"success":false,"error":{"message":"cannot type s3cr\u00e9t"}}"#,
+            "cannot type s3cr\u{e9}t",
+        ] {
+            let script = format!(
+                "case \"$*\" in *' batch '*) echo '{refusal}'; echo '{refusal}' >&2;;
+                *) echo '{{\"success\":true}}';; esac"
+            );
+            let kits = Arc::new(Kits::with_node(&dir.path().join("kits"), &script));
+            let control = AgentDevice::new(kits, dir.path().join("run"), Owner::default());
+            let error = control.type_text("ID", "com.x", "s3cr\u{e9}t").await;
+            let error = error.unwrap_err();
+            assert_eq!(error.code, "SIM_FAILED");
+            assert!(!error.message.contains("s3cr"), "{}", error.message);
+        }
+    }
+
     #[test]
     fn given_an_answer_should_take_its_data_or_say_why_not() {
         let said = b"notice\n{\"success\":true,\"data\":{\"state\":\"locked\"}}";
         assert_eq!(answer(said, "").unwrap()["state"], "locked");
-        let no = br#"{"success":false,"error":{"code":"X","message":"Batch failed at step 1 (type): no such field"}}"#;
+        let no = br#"{"success":false,"error":{"code":"X","message":"no such field"}}"#;
         let refused = answer(no, "").unwrap_err().message;
         assert!(refused.ends_with(": no such field"), "{refused}");
         assert!(answer(b"", "boom").unwrap_err().message.contains("boom"));
