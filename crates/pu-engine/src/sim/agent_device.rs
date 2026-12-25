@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::kit::Kits;
 use super::procs::{self, Engines, Owner, Recorded};
@@ -26,6 +27,8 @@ const HOME_SCREEN: &str = "com.apple.springboard";
 /// The first question starts the test runner, which took 25 to 48 seconds.
 const FIRST: Duration = Duration::from_secs(4 * 60);
 const LATER: Duration = Duration::from_secs(60);
+/// How long a locked screen may take to turn off. An iPhone 17 took 1.8 seconds.
+const TURNS_OFF: Duration = Duration::from_secs(10);
 
 pub struct AgentDevice {
     kits: Arc<Kits>,
@@ -180,6 +183,9 @@ impl AgentDevice {
             _ => "lock",
         };
         self.ask(id, &["lock-screen", to], LATER).await?;
+        if to == "lock" {
+            until_off(|| simctl::screen_is_off(id)).await;
+        }
         Ok(())
     }
 
@@ -228,6 +234,23 @@ impl AgentDevice {
         }
         command.args(["simctl", "terminate", id, RUNNER]);
         let _ = procs::run(command, Duration::from_secs(10)).await;
+    }
+}
+
+/// Waits until a locked screen is off. An always-on one dims first, and unlocked meanwhile it
+/// stays dimmed, with the keys going to the home screen in place of the app. One that somebody
+/// wakes meanwhile, or that cannot be asked, is not waited for any longer than that.
+async fn until_off<F: Future<Output = SimResult<bool>>>(is_off: impl Fn() -> F) {
+    let deadline = Instant::now() + TURNS_OFF;
+    while Instant::now() < deadline {
+        match is_off().await {
+            Ok(true) => return,
+            Ok(false) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(error) => {
+                tracing::debug!(code = error.code, "whether the screen is off: unknown");
+                return;
+            }
+        }
     }
 }
 
@@ -386,6 +409,17 @@ mod tests {
         let opened = std::fs::read_to_string(run.join("work/opened")).unwrap();
         assert_eq!(opened.lines().count(), 1, "{opened}");
         assert!(opened.contains("--surface springboard"), "{opened}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn given_a_locked_screen_should_wait_until_it_is_off() {
+        let start = Instant::now();
+        until_off(|| async { Ok(start.elapsed() >= Duration::from_secs(2)) }).await;
+        assert_eq!(start.elapsed().as_secs(), 2);
+        // Somebody woke it.
+        let start = Instant::now();
+        until_off(|| async { Ok(false) }).await;
+        assert_eq!(start.elapsed(), TURNS_OFF);
     }
 
     #[cfg(unix)]
