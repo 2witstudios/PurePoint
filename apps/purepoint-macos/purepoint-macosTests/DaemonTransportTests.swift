@@ -602,12 +602,13 @@ struct DaemonStreamTransportTests {
 
     /// Only the machine's supervisor reaches for a machine that is down.
     @Test(.timeLimit(.minutes(1))) func statusSubscriptionRefusedWhileItsMachineIsDownWaitsForIt() async throws {
-        let machine = UUID()
         let opens = OpenCounter()
         let transport = confirmThenClose(#"{"type":"error","code":"PEER_UNREACHABLE","message":"no route"}"#, opens: opens)
         let client = DaemonEndpoint.$transportOverride.withValue({ _ in transport }) {
-            DaemonEndpoint.machine(machine).makeClient()
+            DaemonEndpoint.machine(UUID()).makeClient()
         }
+        // The client names its machine by its socket path.
+        let machine = try #require(client.machineId)
         let subscription = DaemonStatusSubscription(projectRoot: "/p", client: client, firstBackoff: .milliseconds(1))
         let task = Task { await subscription.start(onEvent: { _, _ in }, onInterrupted: {}, onDaemonLost: {}) }
         await waitUntil { opens.value == 1 }

@@ -161,7 +161,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/DaemonProtocol+Triggers.swift` | 114 | `ui/src/protocol/generated/` | WIN-5.2 | ported | Trigger, preset and commit check requests use generated protocol types. |
 | `Services/DaemonProtocol+Workspace.swift` | 243 | `ui/src/protocol/generated/` | WIN-5.2 | ported | Workspace commands, answers and snapshots use generated protocol types. |
 | `Services/DaemonProtocol.swift` | 2091 | `ui/src/protocol/generated/` (from pu-core via ts-rs; drift-checked in CI) | WIN-5.2 | ported | — |
-| `Services/DaemonStatusSubscription.swift` | 143 | `src-tauri/src/subscriptions/status.rs`, `ui/src/services/subscriptions.ts` | WIN-5.5 | ported | Per project root; 0.5 s doubling to 5 s, `BUSY` retried, `subscription-state` `daemon_lost` on a dropped stream or the 4th failure; `status-event` carries the raw payload (AgentModel mapping goes with WIN-6.0); no iOS foreground handling |
+| `Services/DaemonStatusSubscription.swift` | 143 | `src-tauri/src/subscriptions/status.rs`, `ui/src/services/subscriptions.ts` | WIN-5.5 | ported | Per project root; 0.5 s doubling to 5 s, an `error` reply retried up to 30 s apart for as long as the project is followed, `subscription-state` `daemon_lost` on a dropped stream or the 4th failure; `status-event` carries the raw payload (AgentModel mapping goes with WIN-6.0); no iOS foreground handling |
 | `Services/DaemonTransport.swift` | 197 | `src-tauri/src/daemon/client.rs` (replaces the Swift transport), `ui/src/services/daemonConnection.ts` (`DaemonTransport` seam, `DaemonRequester` per endpoint) | WIN-6.0 | ported | — |
 | `Services/DaemonWorkspaceService.swift` | 73 | `ui/src/services/workspaceService.ts` | WIN-6.0 | ported | — |
 | `Services/FileIOService.swift` | 175 | `ui/src/services/fileHost.ts` (reads, binary detection, conditional writes; local and daemon), `src-tauri/src/files/text.rs` (`fs_read_document`) (remote Open Local Copy not ported) | WIN-8.5 | ported | — |
@@ -481,6 +481,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `SidebarWidthTests.swift` | all | `ui/src/views/shell/ContentView.test.tsx` | WIN-7.1 | ported | Rail snap and window-dependent width limits. |
 | `SkillsStateTests.swift` | all | `ui/src/state/skillsState.test.ts`, `ui/src/views/library/LibraryPageView.test.tsx` | WIN-8.7 | ported | — |
 | `SpawnTargetResolverTests.swift` | all | `ui/src/state/spawnTargetResolver.test.ts` | WIN-6.6 | ported | — |
+| `StaleWorktreeTests.swift` | all | `ui/src/state/projectState.test.ts`, `ui/src/state/machineState.test.ts` | WIN-6.0 | ported | A worktree removed on another machine: the status poll and removing a worktree already gone. |
 | `StreamAccumulatorTests.swift` | all | `ui/src/state/streamAccumulator.test.ts` | WIN-8.16 | ported | Timer cases use fake timers |
 | `StreamEventTests.swift` | all | `src-tauri/src/conversations/stream_event.rs` (#[cfg(test)]) | WIN-8.12 | ported | — |
 | `TabCloseConfirmationIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
