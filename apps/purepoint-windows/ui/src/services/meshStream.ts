@@ -211,7 +211,9 @@ export class MeshFollower {
   /** The other machines' updates, asked for from here or shown on their pages. */
   readonly updates = new MachineUpdates(async (request) => {
     const reply = await this.send(request);
-    return reply.refusal === null ? reply : { ...reply, refusal: changeRefusal(reply.refusal) };
+    if (reply.refusal === null) return reply;
+    const lost = reply.refusal.unanswered !== undefined;
+    return { ...reply, refusal: changeRefusal(reply.refusal), lost };
   });
   private readonly backend: MeshBackend;
   private readonly rosterListeners = new Set<() => void>();

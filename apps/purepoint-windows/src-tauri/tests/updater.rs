@@ -15,7 +15,7 @@ use pu_core::protocol::UpdatePhase;
 use purepoint_windows_lib::remote_update::{self, Report};
 use purepoint_windows_lib::updater::{
     PLACEHOLDER_PUBKEY, UpdaterService, UpdaterStatus, app_updater, app_updater_with,
-    configured_pubkey, is_release_key,
+    configured_pubkey, install_with, is_release_key,
 };
 use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
@@ -341,6 +341,36 @@ async fn given_a_verified_download_should_keep_it_when_the_feed_is_checked_again
     assert_eq!(bytes, PAYLOAD);
 }
 
+#[tokio::test]
+async fn given_a_newer_release_should_never_offer_the_earlier_ones_download_as_it() {
+    let server = FeedServer::start("0.2.0", GOOD_SIG);
+    let app_now = app(&server.feed_url(), DEV_PUBKEY);
+    let service = service_for(&app_now);
+    service.check(|| app_updater(app_now.handle())).await;
+    service.download().await;
+
+    let newer = FeedServer::start("0.3.0", GOOD_SIG);
+    let app_newer = app(&newer.feed_url(), DEV_PUBKEY);
+    // Install is asked for while the check that finds the newer release runs.
+    let during = service.clone();
+    let taken = Arc::new(AtomicUsize::new(0));
+    let count = taken.clone();
+    service.on_change(move |status| {
+        if *status == UpdaterStatus::Checking && during.take_for_install().is_some() {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    for _ in 0..2 {
+        let found = service.check(|| app_updater(app_newer.handle())).await;
+        assert!(
+            matches!(&found, UpdaterStatus::Available { version, .. } if version == "0.3.0"),
+            "{found:?}"
+        );
+        assert!(service.take_for_install().is_none());
+    }
+    assert_eq!(taken.load(Ordering::SeqCst), 0);
+}
+
 /// The app's side of an update another machine asked for: the reports it sends, and an
 /// installer that does not start.
 struct Asked {
@@ -352,6 +382,8 @@ struct Asked {
     /// What the window answers each time it is asked for unsaved work; then nothing is unsaved.
     unsaved: Mutex<Vec<Option<String>>>,
     installed: AtomicUsize,
+    /// What installing did to the daemon.
+    steps: Mutex<Vec<&'static str>>,
 }
 
 impl Asked {
@@ -363,6 +395,7 @@ impl Asked {
             refused,
             unsaved: Mutex::default(),
             installed: AtomicUsize::new(0),
+            steps: Mutex::default(),
         }
     }
 
@@ -397,12 +430,21 @@ impl remote_update::Host for Asked {
         lock(&self.unsaved).pop().flatten()
     }
 
-    async fn install(&self) {
-        let (_update, bytes) = self.service.take_for_install().expect("ready to install");
-        assert_eq!(bytes, PAYLOAD);
-        self.installed.fetch_add(1, Ordering::SeqCst);
-        self.service
-            .fail("no".into(), "Windows could not start the installer.");
+    async fn install(&self) -> Option<String> {
+        let step = |name| async move { lock(&self.steps).push(name) };
+        let launch = |_: &tauri_plugin_updater::Update, bytes: &[u8]| {
+            assert_eq!(bytes, PAYLOAD);
+            self.installed.fetch_add(1, Ordering::SeqCst);
+            Err(tauri_plugin_updater::Error::EmptyEndpoints)
+        };
+        install_with(
+            &self.service,
+            step("daemon stopped"),
+            self.unsaved(),
+            launch,
+            step("daemon started"),
+        )
+        .await
     }
 }
 
@@ -467,16 +509,19 @@ async fn given_an_id_the_daemon_refuses_should_fetch_nothing() {
 
 #[tokio::test]
 async fn given_an_update_that_is_over_before_it_installs_should_not_install_it() {
-    let server = FeedServer::start("0.2.0", GOOD_SIG);
-    let app = app(&server.feed_url(), DEV_PUBKEY);
-    let asked = Asked::new(&app, Some(UpdatePhase::Installing));
-    asked.update().await;
-    assert_eq!(asked.installed(), 0);
-    // The person at this PC can still install it.
-    assert!(matches!(
-        asked.service.status(),
-        UpdaterStatus::ReadyToRestart { .. }
-    ));
+    for refused in [UpdatePhase::Installing, UpdatePhase::Restarting] {
+        let server = FeedServer::start("0.2.0", GOOD_SIG);
+        let app = app(&server.feed_url(), DEV_PUBKEY);
+        let asked = Asked::new(&app, Some(refused));
+        asked.update().await;
+        assert_eq!(asked.installed(), 0);
+        assert!(lock(&asked.steps).is_empty(), "the daemon was left alone");
+        // The person at this PC can still install it.
+        assert!(matches!(
+            asked.service.status(),
+            UpdaterStatus::ReadyToRestart { .. }
+        ));
+    }
 }
 
 #[tokio::test]
@@ -501,19 +546,37 @@ async fn given_a_download_that_only_stalls_should_not_report_it_as_moving() {
 #[tokio::test]
 async fn given_unsaved_work_should_say_so_and_not_install_over_it() {
     let why = "A file open in PurePoint on studio has unsaved changes.";
-    // Before the download, and when the work began during it. The last answer is given first.
-    for (answers, requests) in [
-        (vec![Some(why.to_owned())], 0),
-        (vec![Some(why.to_owned()), None], 2),
+    let restarting = reported(UpdatePhase::Restarting, Some("0.2.0"), None);
+    // Before the download; when the work began during it; and while the daemon was stopping.
+    // The last answer is given first.
+    for (answers, requests, daemon) in [
+        (vec![Some(why.to_owned())], 0, vec![]),
+        (vec![Some(why.to_owned()), None], 2, vec![]),
+        (
+            vec![Some(why.to_owned()), None, None],
+            2,
+            vec!["daemon stopped", "daemon started"],
+        ),
     ] {
         let server = FeedServer::start("0.2.0", GOOD_SIG);
         let app = app(&server.feed_url(), DEV_PUBKEY);
         let asked = Asked::new(&app, None);
         *lock(&asked.unsaved) = answers;
+        let reports = asked.update().await;
         assert_eq!(
-            asked.update().await.last(),
+            reports.last(),
             Some(&reported(UpdatePhase::Failed, None, Some(why)))
         );
+        // Restarting is said only once nothing stands in the way.
+        assert_eq!(reports.contains(&restarting), !daemon.is_empty());
+        assert_eq!(*lock(&asked.steps), daemon);
+        if requests > 0 {
+            // The person there can still install it.
+            assert!(matches!(
+                asked.service.status(),
+                UpdaterStatus::ReadyToRestart { .. }
+            ));
+        }
         assert_eq!(server.requests(), requests);
         assert_eq!(asked.installed(), 0);
     }
