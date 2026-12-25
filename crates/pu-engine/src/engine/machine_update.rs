@@ -4,7 +4,9 @@
 //!   survives the restart an update ends with. A request while one runs
 //!   answers that one. `done` is written only by a daemon running the new
 //!   version: at its start ([`Engine::init_updates`]), or at once when it
-//!   was already the latest.
+//!   was already the latest. While the desktop app installs, the old daemon
+//!   may come back for a moment (a service or a `pu` command starts it): it
+//!   goes on with the record instead of failing it.
 //! - Who installs it is who installed the daemon: the desktop app that
 //!   registered itself on a local connection, as long as it is still there;
 //!   else the release installer. The app's path is only ever run after
@@ -120,6 +122,23 @@ struct Current {
     run: Option<Run>,
 }
 
+/// The record on disk.
+#[derive(Debug, Serialize, Deserialize)]
+struct Saved {
+    state: UpdateState,
+    /// Set while it runs.
+    run: Option<SavedRun>,
+}
+
+/// What a daemon that starts during a [`Run`] needs to go on with it.
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedRun {
+    by: String,
+    by_app: bool,
+    /// [`Run::deadline`] in Unix seconds, as of the last change of phase.
+    deadline: i64,
+}
+
 #[derive(Default)]
 pub(crate) struct Updates {
     /// Where both files are; unset for an engine with no state home.
@@ -185,10 +204,14 @@ fn sentence(text: &str) -> String {
     out
 }
 
-/// `state` as another machine sent it, safe to show.
-pub(super) fn tidy(mut state: UpdateState) -> UpdateState {
+/// `state` as another machine sent it, safe to show; `None` when its ID or a
+/// version is not one.
+pub(super) fn tidy(mut state: UpdateState) -> Option<UpdateState> {
+    let plain = is_version(&state.id)
+        && is_version(&state.from_version)
+        && state.to_version.as_deref().is_none_or(is_version);
     state.message = state.message.map(|message| sentence(&message));
-    state
+    plain.then_some(state)
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) {
@@ -225,10 +248,20 @@ impl Updates {
         Some(self.dir.get()?.join("desktop-app.json"))
     }
 
-    fn save(&self, state: &UpdateState) {
-        if let Some(path) = self.state_path() {
-            write_json(&path, state);
-        }
+    fn save(&self, state: &UpdateState, run: Option<&Run>) {
+        let Some(path) = self.state_path() else {
+            return;
+        };
+        let run = run.map(|run| {
+            let left = run.deadline.saturating_duration_since(Instant::now());
+            SavedRun {
+                by: run.by.clone(),
+                by_app: run.by_app,
+                deadline: crate::mesh::unix_now().saturating_add_unsigned(left.as_secs()),
+            }
+        });
+        let state = state.clone();
+        write_json(&path, &Saved { state, run });
     }
 
     fn state(&self) -> Option<UpdateState> {
@@ -257,7 +290,7 @@ impl Updates {
             started_at: now,
             updated_at: now,
         };
-        self.save(&state);
+        self.save(&state, Some(&run));
         current.state = Some(state.clone());
         current.run = Some(run);
         Ok(state)
@@ -304,7 +337,7 @@ impl Updates {
         state.to_version = to_version.or(state.to_version.take());
         state.updated_at = crate::mesh::unix_now();
         if changed {
-            self.save(state);
+            self.save(state, Some(run));
         }
         Some(state.clone())
     }
@@ -328,7 +361,7 @@ impl Updates {
             }
         }
         state.updated_at = crate::mesh::unix_now();
-        self.save(state);
+        self.save(state, None);
         Some((state.clone(), run.by))
     }
 
@@ -347,14 +380,36 @@ impl Updates {
     }
 }
 
-/// What a daemon starting now makes of a record that was running when the
-/// last one stopped.
-fn settle(state: &mut UpdateState, version: &str) {
-    let arrived = match &state.to_version {
+/// Whether a daemon on `version` is what `state` was to install.
+fn arrived(state: &UpdateState, version: &str) -> bool {
+    match &state.to_version {
         Some(to) => same_version(to, version),
         None => !same_version(&state.from_version, version),
-    };
-    if arrived {
+    }
+}
+
+impl Saved {
+    /// How long the update may still take, when this daemon on `version` is
+    /// the old one, back while the desktop app installs or relaunches.
+    fn goes_on(&self, version: &str) -> Option<Duration> {
+        let run = self.run.as_ref().filter(|run| run.by_app)?;
+        let left = run.deadline.saturating_sub(crate::mesh::unix_now());
+        let installs = matches!(
+            self.state.phase,
+            UpdatePhase::Installing | UpdatePhase::Restarting
+        );
+        (installs
+            && same_version(&self.state.from_version, version)
+            && !arrived(&self.state, version))
+        .then(|| Duration::from_secs(left.try_into().unwrap_or(0)))
+        .filter(|left| !left.is_zero())
+    }
+}
+
+/// What a daemon starting now makes of a record that was running when the
+/// last one stopped, unless it [goes on](Saved::goes_on).
+fn settle(state: &mut UpdateState, version: &str) {
+    if arrived(state, version) {
         state.phase = UpdatePhase::Done;
         state.to_version = Some(version.to_string());
     } else {
@@ -407,19 +462,42 @@ impl Engine {
             .updates
             .app_path()
             .and_then(|path| read_json::<RegisteredApp>(&path));
-        let Some(mut state) = self
+        let Some(saved) = self
             .updates
             .state_path()
-            .and_then(|path| read_json::<UpdateState>(&path))
+            .and_then(|path| read_json::<Saved>(&path))
         else {
             return;
         };
-        if !state.phase.is_over() {
+        let left = saved.goes_on(VERSION);
+        let Saved { mut state, run } = saved;
+        let run = run.zip(left).map(|(run, left)| Run {
+            revoked: Box::new(self.revocation_fence_for(run.by.clone())),
+            by: run.by,
+            by_app: true,
+            heard: true,
+            // A clock set back never makes it longer.
+            deadline: Instant::now() + left.min(self.updates.tools.limits.install),
+        });
+        if run.is_some() {
+            tracing::info!(id = %state.id, "the desktop app is still installing an update");
+        } else if !state.phase.is_over() {
             settle(&mut state, VERSION);
-            self.updates.save(&state);
+            self.updates.save(&state, None);
             self.audit_update("-", &state);
         }
-        lock(&self.updates.current).state = Some(state);
+        *lock(&self.updates.current) = Current {
+            state: Some(state),
+            run,
+        };
+    }
+
+    /// Hold an update that was already running when this daemon started to
+    /// its limit.
+    pub(super) fn watch_kept_update(self: &Arc<Self>) {
+        if let Some(state) = self.updates.running() {
+            tokio::spawn(watch(Arc::downgrade(self), state.id));
+        }
     }
 
     fn audit_update(&self, by: &str, state: &UpdateState) {

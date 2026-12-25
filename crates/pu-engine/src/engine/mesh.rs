@@ -332,12 +332,17 @@ impl Engine {
         &self,
         principal: &Principal,
     ) -> impl Fn() -> bool + Send + Sync + 'static {
+        self.revocation_fence_for(principal.key())
+    }
+
+    /// [`Self::revocation_fence`] of the principal whose [`Principal::key`]
+    /// is `key`. `local` is never revoked.
+    pub(super) fn revocation_fence_for(
+        &self,
+        key: String,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
         let revocations = self.revocations.clone();
-        let key = matches!(principal, Principal::Peer(_)).then(|| principal.key());
-        move || {
-            key.as_deref()
-                .is_some_and(|key| is_revoked(&revocations, key))
-        }
+        move || is_revoked(&revocations, &key)
     }
 
     /// One line in the mesh audit log, off the request path (A3): queued
@@ -576,6 +581,7 @@ impl Engine {
     /// create and join start it too, leave stops it).
     pub fn start_mesh_edge(self: &Arc<Self>) {
         let _ = self.mesh_self.set(Arc::downgrade(self));
+        self.watch_kept_update();
         self.refresh_mesh_edge();
         self.start_mesh_link();
         crate::mesh::join::resume(self);
