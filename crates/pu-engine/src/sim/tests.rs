@@ -746,6 +746,26 @@ async fn given_a_deleted_simulator_should_end_its_panes() {
     assert!(w.sims.attach(A, "ios:Mine").await.is_err());
 }
 
+#[tokio::test(start_paused = true)]
+async fn given_an_app_that_is_never_upside_down_should_turn_past_it() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    w.fake.never_upside_down.store(true, Ordering::SeqCst);
+    for shown in [
+        SimOrientation::LandscapeLeft,
+        SimOrientation::LandscapeRight,
+        SimOrientation::Portrait,
+    ] {
+        let turned = w.open(A, &ag, r#"{"action":"rotate"}"#).await;
+        assert_eq!(turned.screen.unwrap().orientation, shown);
+    }
+    // Asked for by name, it stays as it is and says so.
+    let named = r#"{"action":"rotate","orientation":"portrait_upside_down"}"#;
+    let turned = w.open(A, &ag, named).await;
+    assert_eq!(turned.screen.unwrap().orientation, SimOrientation::Portrait);
+}
+
 #[tokio::test]
 async fn given_a_turn_should_swap_the_screen_and_tell_how_to_show_the_picture() {
     let w = world(&[]);

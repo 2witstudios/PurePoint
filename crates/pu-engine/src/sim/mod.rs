@@ -67,7 +67,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// How long an app that just came up may have nothing to read.
 const FILLS_IN: Duration = Duration::from_secs(4);
 /// How long a turned simulator gets to turn its screen (some apps never do).
-const TURN_PATIENCE: Duration = Duration::from_secs(2);
+const TURN_PATIENCE: Duration = Duration::from_millis(1500);
 const DEFAULT_LOG_LINES: usize = 200;
 const MOST_LOG_LINES: usize = 2000;
 
@@ -1129,12 +1129,22 @@ impl SimManager {
             }
             SimOp::Rotate { orientation, .. } => {
                 let now = sim.info().screen.map(|s| s.orientation).unwrap_or_default();
-                let to = orientation.unwrap_or(quarter_turn(now));
+                let mut to = orientation.unwrap_or(quarter_turn(now));
                 let mut info = sim.subscribe_info();
-                screen.send(ScreenInput::Turn(to))?;
-                // An app that does not turn leaves the screen as it was, and says so.
-                let turned = info.wait_for(|i| i.screen.is_some_and(|s| s.orientation == to));
-                let _ = tokio::time::timeout(TURN_PATIENCE, turned).await;
+                loop {
+                    screen.send(ScreenInput::Turn(to))?;
+                    // An app that does not turn leaves the screen as it was, and says so.
+                    let turned = info.wait_for(|i| i.screen.is_some_and(|s| s.orientation == to));
+                    let turned = tokio::time::timeout(TURN_PATIENCE, turned).await.is_ok();
+                    // iPhone apps are never upside down: the next turn goes past it, or
+                    // every later one would ask for it again.
+                    let upside_down = to == SimOrientation::PortraitUpsideDown;
+                    if turned || orientation.is_some() || !upside_down {
+                        break;
+                    }
+                    right.check(true)?;
+                    to = quarter_turn(to);
+                }
                 Ok(seen())
             }
             SimOp::Appearance { appearance, .. } => {

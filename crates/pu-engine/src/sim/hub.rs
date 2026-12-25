@@ -53,6 +53,7 @@ mod kind {
     pub const PASTE: u8 = 18;
     pub const SCREEN: u8 = 130;
     pub const READY: u8 = 131;
+    pub const PASTED: u8 = 146;
 }
 
 fn failed(what: &str) -> SimError {
@@ -290,6 +291,20 @@ fn turned(body: &[u8]) -> Option<SimOrientation> {
     told.screen_orientation.or(told.orientation)
 }
 
+/// Why pasted text did not arrive, from the engine's answer to `PASTE`.
+fn not_pasted(body: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Told {
+        ok: bool,
+        error: Option<String>,
+    }
+    match serde_json::from_slice(body) {
+        Ok(Told { ok: true, .. }) => None,
+        Ok(told) => Some(told.error.unwrap_or_default()),
+        Err(error) => Some(error.to_string()),
+    }
+}
+
 fn key_message(action: SimKeyAction, usage: u32) -> Message {
     let action = match action {
         SimKeyAction::Down => "down",
@@ -419,6 +434,11 @@ async fn drive(
                 {
                     now = turned;
                     events(ScreenEvent::Turned(turned));
+                }
+                if data.first() == Some(&kind::PASTED)
+                    && let Some(why) = not_pasted(&data[1..])
+                {
+                    tracing::warn!(why, "a simulator took no pasted text");
                 }
             }
             input = queue.recv() => {
@@ -855,6 +875,14 @@ mod tests {
         assert_eq!(pressable("CheckBox", row(362.0)).centre(), (347.0, 126.0));
         assert_eq!(pressable("CheckBox", row(63.0)), row(63.0));
         assert_eq!(pressable("Button", row(362.0)), row(362.0));
+    }
+
+    #[test]
+    fn given_an_answer_to_a_paste_should_say_why_it_failed() {
+        assert_eq!(not_pasted(br#"{"requestId":1,"ok":true}"#), None);
+        let refused = br#"{"requestId":1,"ok":false,"error":"no clipboard"}"#;
+        assert_eq!(not_pasted(refused).unwrap(), "no clipboard");
+        assert!(not_pasted(b"?").is_some());
     }
 
     #[test]
