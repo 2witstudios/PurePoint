@@ -281,7 +281,7 @@ struct BrowserPaneTests {
     }
 
     @Test func aStoppedAttachNeverDisplacesItsReplacementsStream() async throws {
-        let writer = BrowserStreamWriter()
+        let writer = ViewerStreamWriter()
         let replacement = RecordingByteStream()
         let stale = RecordingByteStream()
         // The replacement attach registers first; the stopped one resumes late.

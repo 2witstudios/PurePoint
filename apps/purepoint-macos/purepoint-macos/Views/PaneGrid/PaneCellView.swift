@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A single pane cell in the grid: its tab strip above the active tab's content —
-/// a terminal, the file navigator, a browser, or the empty-tab placeholder.
+/// a terminal, the file navigator, a browser, a simulator, or the empty-tab placeholder.
 ///
 /// Only the active tab is rendered. A background agent's terminal view stays alive in
 /// `TerminalViewCache` (keyed by agent ID), so switching back is instant and keeps scrollback.
@@ -113,18 +113,22 @@ struct PaneCellView: View {
                     onFocus: focus
                 )
                 .id(surface.id)
-            } else if let project = appState.projectState(forWorkspace: workspaceId, registry: registry),
-                project.isProvisional
-            {
-                // The daemon that runs the browser has not confirmed the project yet.
-                AwaitingDaemonView(failure: project.daemonWaitFailure)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: focus)
             } else {
-                Text("The project is not connected")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .onTapGesture(perform: focus)
+                withoutDaemon
+            }
+        case .simulator(let simId, let name):
+            if let surface = activeTab,
+                let project = appState.projectState(forWorkspace: workspaceId, registry: registry),
+                !project.isProvisional
+            {
+                // As the browser: the simulator runs on the project's machine.
+                SimPaneView(
+                    workspaceId: workspaceId, surfaceId: surface.id, project: project, simId: simId, name: name,
+                    registry: registry, onFocus: focus
+                )
+                .id(surface.id)
+            } else {
+                withoutDaemon
             }
         case .empty, nil:
             if let surface = activeTab {
@@ -141,6 +145,21 @@ struct PaneCellView: View {
                         .onTapGesture(perform: focus)
                 }
             }
+        }
+    }
+
+    /// A page or simulator whose daemon, which runs it, has not confirmed the project yet.
+    @ViewBuilder
+    private var withoutDaemon: some View {
+        if let project = appState.projectState(forWorkspace: workspaceId, registry: registry), project.isProvisional {
+            AwaitingDaemonView(failure: project.daemonWaitFailure)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: focus)
+        } else {
+            Text("The project is not connected")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onTapGesture(perform: focus)
         }
     }
 
@@ -182,6 +201,8 @@ struct PaneCellView: View {
             registry.openFile(workspaceId: workspaceId, surfaceId: surfaceId, path: path)
         case .openBrowserPane:
             registry.openBrowser(workspaceId: workspaceId, surfaceId: surfaceId)
+        case .openSimulatorPane:
+            registry.openSimulator(workspaceId: workspaceId, surfaceId: surfaceId)
         }
     }
 
@@ -223,7 +244,7 @@ private struct AwaitingDaemonView: View {
     }
 }
 
-/// An empty tab can be filled with an agent, files, or a browser from the command palette.
+/// An empty tab can be filled with an agent, files, a browser or a simulator from the command palette.
 /// A tab whose agent is being spawned.
 /// Past `OptimisticAgents.slowAfter` it says the daemon is still working on it, never that it
 /// failed: only the request's own outcome ends a spawn.
@@ -263,7 +284,7 @@ private struct EmptyTabView: View {
             Text("Empty Tab")
                 .font(.title3)
                 .foregroundStyle(.tertiary)
-            Text("Spawn a new agent, open files, or open a browser")
+            Text("Spawn a new agent, or open files, a browser or a simulator")
                 .font(.caption)
                 .foregroundStyle(.quaternary)
             HStack(spacing: 8) {
@@ -272,6 +293,9 @@ private struct EmptyTabView: View {
                 }
                 Button("Open Browser") {
                     registry.openBrowser(workspaceId: workspaceId, surfaceId: surfaceId)
+                }
+                Button("Open Simulator") {
+                    registry.openSimulator(workspaceId: workspaceId, surfaceId: surfaceId)
                 }
             }
             .buttonStyle(.bordered)

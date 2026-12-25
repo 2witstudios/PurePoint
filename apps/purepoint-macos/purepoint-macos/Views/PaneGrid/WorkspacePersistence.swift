@@ -41,7 +41,7 @@ nonisolated final class GridLayoutNode: Codable, Sendable {
     }
 }
 
-/// One tab as written to disk. `kind` is `agent`, `file`, `browser` or `empty`; an unknown kind
+/// One tab as written to disk. `kind` is `agent`, `file`, `browser`, `simulator` or `empty`; an unknown kind
 /// (a newer app's file) loads as an empty tab rather than failing the whole document.
 nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
     let id: Int
@@ -51,6 +51,9 @@ nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
     /// Browser tabs: the daemon's tab id and the last page shown.
     let browserTab: String?
     let url: String?
+    /// Simulator tabs: the daemon's simulator id and its name. Both absent while choosing one.
+    let simId: String?
+    let simName: String?
     /// The agent that opened the tab with a workspace command, and when (ms since the epoch).
     let openedBy: String?
     let openedAtMs: Int64?
@@ -59,12 +62,18 @@ nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
         id = surface.id
         openedBy = surface.openedBy
         openedAtMs = surface.openedAtMs
+        if case .simulator(let simId, let name) = surface.content {
+            (self.simId, simName) = (simId, name)
+        } else {
+            (simId, simName) = (nil, nil)
+        }
         switch surface.content {
         case .empty: (kind, agentId, path, browserTab, url) = ("empty", nil, nil, nil, nil)
         case .agent(let agentId): (kind, self.agentId, path, browserTab, url) = ("agent", agentId, nil, nil, nil)
         case .file(let path): (kind, agentId, self.path, browserTab, url) = ("file", nil, path, nil, nil)
         case .browser(let tabId, let url):
             (kind, agentId, path, browserTab, self.url) = ("browser", nil, nil, tabId, url)
+        case .simulator: (kind, agentId, path, browserTab, url) = ("simulator", nil, nil, nil, nil)
         }
     }
 
@@ -74,6 +83,7 @@ nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
             case "agent": agentId.map { .agent($0) } ?? .empty
             case "file": .file(path: path)
             case "browser": .browser(tabId: browserTab, url: url)
+            case "simulator": .simulator(simId: simId, name: simName)
             default: .empty
             }
         return Surface(id: id, content: content, openedBy: openedBy, openedAtMs: openedAtMs)

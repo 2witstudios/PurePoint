@@ -119,6 +119,10 @@ nonisolated enum WorkspaceCommandSupport {
             tab.content = .page
             tab.url = url
             tab.title = url ?? "Page"
+        case .simulator(let simId, let name):
+            tab.content = .simulator
+            tab.simId = simId
+            tab.title = name ?? "Simulator"
         }
         return tab
     }

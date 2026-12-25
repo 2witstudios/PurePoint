@@ -20,6 +20,11 @@ purepoint-macos/purepoint-macos/Models/MeshGrants.swift
 purepoint-macos/purepoint-macos/Models/WorktreePlacement.swift
 purepoint-macos/purepoint-macos/Models/AgentSignalSnapshot.swift
 shared/Browser/BrowserInput.swift
+shared/Viewer/ViewerFrame.swift
+shared/Viewer/ViewerStream.swift
+shared/Simulator/SimTypes.swift
+shared/Simulator/SimInput.swift
+shared/Simulator/SimSession.swift
 shared/AgentChat/AgentConversationControls.swift
 shared/AgentChat/KnownAgent.swift
 shared/AgentChat/AgentChatReviewModel.swift

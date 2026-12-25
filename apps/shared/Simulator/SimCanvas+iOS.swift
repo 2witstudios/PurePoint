@@ -1,0 +1,222 @@
+#if os(iOS)
+import SwiftUI
+import UIKit
+
+/// iPad and iPhone twin of the Mac simulator canvas. Fingers are the simulator's fingers, one or
+/// two; a trackpad scrolls; a hardware keyboard types. The on-screen keyboard appears only when
+/// asked for, since the simulator shows its own.
+struct SimCanvas: UIViewRepresentable {
+    let session: SimSession
+    /// False for a person who may only watch.
+    let drives: Bool
+    var showsKeyboard = false
+    let onFocus: () -> Void
+
+    func makeUIView(context: Context) -> SimCanvasUIView { SimCanvasUIView() }
+
+    func updateUIView(_ view: SimCanvasUIView, context: Context) {
+        view.onInput = { [session] in session.input($0) }
+        view.onPaste = { [session] in session.paste($0) }
+        view.onResize = { [session] in session.resize(width: $0, height: $1) }
+        view.onFocus = onFocus
+        view.drives = drives
+        view.platform = session.sim?.platform ?? .ios
+        view.image = session.frame
+        view.screen = session.screenSize
+        view.showsKeyboard = showsKeyboard
+        view.accessibilityLabel = session.name
+    }
+}
+
+final class SimCanvasUIView: UIView, UIKeyInput {
+    var onInput: ((SimInputEvent) -> Void)?
+    var onPaste: ((String) -> Void)?
+    var onResize: ((Int, Int) -> Void)?
+    var onFocus: (() -> Void)?
+    var platform = SimPlatform.ios
+    var drives = true {
+        didSet {
+            guard drives != oldValue, !drives else { return }
+            send(tracker.cancelled())
+            if isFirstResponder { resignFirstResponder() }
+        }
+    }
+    var image: CGImage? {
+        didSet {
+            guard image !== oldValue else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.contents = image
+            CATransaction.commit()
+        }
+    }
+    var screen: CGSize? {
+        didSet { if screen != oldValue { reportSize() } }
+    }
+    var showsKeyboard = false {
+        didSet {
+            guard showsKeyboard != oldValue else { return }
+            if showsKeyboard, drives, !isFirstResponder { becomeFirstResponder() }
+            reloadInputViews()
+        }
+    }
+
+    private var tracker = SimTouchTracker()
+    private var waiting: Task<Void, Never>?
+    /// Stands in for the on-screen keyboard while that is not wanted.
+    private let noKeyboard = UIView()
+
+    // UITextInputTraits: what is typed goes to the simulator as it is.
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.contentsGravity = .resizeAspect
+        clipsToBounds = true
+        isMultipleTouchEnabled = true
+        isAccessibilityElement = true
+        accessibilityTraits = [.image, .allowsDirectInteraction]
+        let pointerScroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
+        pointerScroll.allowedScrollTypesMask = .all
+        pointerScroll.allowedTouchTypes = []
+        addGestureRecognizer(pointerScroll)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var canBecomeFirstResponder: Bool { drives }
+    override var inputView: UIView? { showsKeyboard ? nil : noKeyboard }
+    /// No shortcut bar over the simulator either.
+    override var inputAssistantItem: UITextInputAssistantItem {
+        let item = super.inputAssistantItem
+        item.leadingBarButtonGroups = []
+        item.trailingBarButtonGroups = []
+        return item
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        reportSize()
+    }
+
+    private func reportSize() {
+        guard let screen, let size = SimGeometry.pixels(screen, in: bounds, scale: traitCollection.displayScale)
+        else { return }
+        onResize?(size.width, size.height)
+    }
+
+    /// Where the picture is, which may be narrower or shorter than this view.
+    private var picture: CGRect {
+        guard let image else { return .zero }
+        return SimGeometry.fit(CGSize(width: image.width, height: image.height), in: bounds)
+    }
+
+    private func send(_ events: [SimInputEvent]) { events.forEach { onInput?($0) } }
+
+    // MARK: - Fingers
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        onFocus?()
+        guard drives else { return }
+        if !isFirstResponder { becomeFirstResponder() }
+        for touch in touches {
+            guard let point = SimGeometry.fraction(touch.location(in: self), in: picture) else { continue }
+            send(tracker.began(touch.hash, at: point))
+        }
+        waiting?.cancel()
+        guard tracker.isWaiting else { return }
+        waiting = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(SimTouchTracker.wait))
+            guard !Task.isCancelled, let self else { return }
+            send(tracker.flush())
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        var points: [Int: CGPoint] = [:]
+        for touch in touches { points[touch.hash] = SimGeometry.clamped(touch.location(in: self), in: picture) }
+        send(tracker.moved(points))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for touch in touches {
+            // Without a picture (it was turned off mid-touch) there is nowhere to lift it.
+            guard let point = SimGeometry.clamped(touch.location(in: self), in: picture) else {
+                _ = tracker.cancelled()
+                return
+            }
+            send(tracker.ended(touch.hash, at: point))
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { send(tracker.cancelled()) }
+
+    @objc private func scrolled(_ gesture: UIPanGestureRecognizer) {
+        let picture = picture
+        let moved = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
+        guard drives, moved != .zero, let point = SimGeometry.fraction(gesture.location(in: self), in: picture)
+        else { return }
+        // Content follows the fingers: moving up shows what is further down.
+        send([.scroll(point, dx: -moved.x / picture.width, dy: -moved.y / picture.height)])
+    }
+
+    // MARK: - Keyboard
+
+    var hasText: Bool { true }
+
+    func insertText(_ text: String) {
+        guard drives else { return }
+        switch text {
+        case "\n": press(SimKeyPress(code: "Enter"))
+        case "\t": press(SimKeyPress(code: "Tab"))
+        default: send([.text(text)])
+        }
+    }
+
+    func deleteBackward() {
+        guard drives else { return }
+        press(SimKeyPress(code: "Backspace"))
+    }
+
+    private func press(_ key: SimKeyPress) { send(key.events(on: platform)) }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard drives else { return super.pressesBegan(presses, with: event) }
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            guard let key = press.key else {
+                unhandled.insert(press)
+                continue
+            }
+            let flags = key.modifierFlags
+            let pressed = SimKeyPress(
+                code: SimKeyPress.code(hidUsage: key.keyCode.rawValue), characters: Self.typed(key),
+                shift: flags.contains(.shift), control: flags.contains(.control),
+                option: flags.contains(.alternate), command: flags.contains(.command))
+            if pressed.command {
+                if key.charactersIgnoringModifiers.lowercased() == "v" {
+                    if let text = UIPasteboard.general.string { onPaste?(text) }
+                    continue
+                }
+                guard let code = pressed.code, SimKeyPress.editing.contains(code) else {
+                    unhandled.insert(press)
+                    continue
+                }
+            }
+            let events = pressed.events(on: platform)
+            if events.isEmpty { unhandled.insert(press) } else { send(events) }
+        }
+        if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
+    }
+
+    /// UIKit names arrows and Escape in words ("UIKeyInputUpArrow"), which are not typed text.
+    private static func typed(_ key: UIKey) -> String {
+        key.characters.hasPrefix("UIKeyInput") ? "" : key.characters
+    }
+}
+#endif

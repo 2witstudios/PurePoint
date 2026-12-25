@@ -23,6 +23,9 @@ nonisolated enum SurfaceContent: Equatable, Sendable {
     /// daemon's tab (`nil` until opened); `url` is the last page shown, so a tab lost to a
     /// daemon or browser restart reopens where it was.
     case browser(tabId: String?, url: String?)
+    /// One of the machine's simulators. `simId` is the daemon's (`nil` while the pane still
+    /// lists the ones to choose from); `name` is what it was last called.
+    case simulator(simId: String?, name: String?)
 
     var agentId: String? {
         if case .agent(let id) = self { return id }
@@ -171,7 +174,7 @@ nonisolated struct Workspace: Identifiable, Equatable, Sendable {
     var isGhost: Bool {
         !surfaces.contains { surface in
             switch surface.surface.content {
-            case .agent, .file, .browser: true
+            case .agent, .file, .browser, .simulator: true
             case .empty: false
             }
         }
@@ -492,7 +495,7 @@ nonisolated enum WorkspaceReconciler {
     /// Guarantees on the returned list:
     /// 1. Every live agent occupies exactly one tab of exactly one workspace.
     /// 2. No tab references an agent that is no longer in the manifest.
-    /// 3. Every workspace holds a live agent, or a file or browser tab in a checkout that still
+    /// 3. Every workspace holds a live agent, or a file, browser or simulator tab in a checkout that still
     ///    exists, or is kept by `reserved` (a spawn pending into it, unsaved edits) — no ghost
     ///    rows, and nothing left behind by a removed worktree. `worktrees` are the project's
     ///    worktree IDs; nil when they aren't known.
