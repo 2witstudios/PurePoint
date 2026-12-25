@@ -60,7 +60,7 @@ nonisolated struct PushSettings: Equatable, Sendable {
 }
 
 /// Where this build sends pushes from, read from Info.plist so the Apple and Vercel setup
-/// stays out of the source: `PPPushRelayURL` (https), `PPPushEnvironment` (`sandbox` or
+/// stays out of the source: `PPPushRelayURL` (https), `PPPushEnvironment` (`development` or
 /// `production`) and `PPPushKeychainGroup` (shared with the Notification Service Extension).
 nonisolated struct PushConfig: Equatable, Sendable {
     let relay: URL
@@ -73,12 +73,12 @@ nonisolated struct PushConfig: Equatable, Sendable {
             relay.scheme == "https" || isLoopback(relay)
         else { return nil }
         #if DEBUG
-            let fallback = "sandbox"
+            let fallback = "development"
         #else
             let fallback = "production"
         #endif
         let environment = (info["PPPushEnvironment"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallback
-        guard environment == "sandbox" || environment == "production" else { return nil }
+        guard environment == "development" || environment == "production" else { return nil }
         let group = (info["PPPushKeychainGroup"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return PushConfig(relay: relay, topic: bundleID, environment: environment, keychainGroup: group)
     }

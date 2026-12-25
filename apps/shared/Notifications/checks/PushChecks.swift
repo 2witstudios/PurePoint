@@ -31,6 +31,11 @@ struct PushChecks {
             && json.contains(#""kinds":{"error":false,"finished":false,"permission":true,"question":true}"#),
             "encodes the registration the daemon reads")
         check(PushConfig.from(["PPPushRelayURL": "http://relay.example"], bundleID: "a") == nil, "refuses a plain-http relay")
+        // The relay takes these two names and no other (services/push-relay/lib/apns.js, HOSTS).
+        for (name, taken) in [("development", true), ("production", true), ("sandbox", false)] {
+            let config = PushConfig.from(["PPPushRelayURL": "https://relay.example", "PPPushEnvironment": name], bundleID: "a")
+            check((config?.environment == name) == taken, "takes only the relay's environment names: \(name)")
+        }
         print("push checks passed")
     }
 

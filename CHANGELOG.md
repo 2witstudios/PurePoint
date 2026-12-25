@@ -98,6 +98,7 @@ relaunch. If recovery already ran, you're done.
 - **On Linux, terminals and agents start again after the last one ends.** Where PurePoint keeps each agent in a cgroup of its own, ending the only one running made every later start fail with `SPAWN_FAILED: could not create the run's cgroup`, until the daemon restarted.
 - **Cleaning up leftover worktrees keeps files Git doesn't track** when `status.showUntrackedFiles=no` is set. They were missed, and deleted with the worktree.
 - **Stopping an agent also ends processes that ignore the request and outlive it**, such as a dev server. They kept running once the agent itself had exited; now they get the rest of the 5 seconds, then are ended.
+- **Debug builds of the iPhone and iPad apps can register for notifications.** They called Apple's test environment `sandbox`, a name the push relay refuses; they now say `development`. If you set `PPPushEnvironment` to `sandbox` in your own build, change it to `development`.
 
 ## [0.19.0] — 2026-12-24
 

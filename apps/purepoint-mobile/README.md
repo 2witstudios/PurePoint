@@ -44,7 +44,7 @@ Push is available only in builds that name a relay. Owner setup in Xcode:
 2. **`PurePoint/Info.plist`:**
    - `PPPushRelayURL`: the relay's https base, with no `/v1`.
    - `PPPushKeychainGroup`: the group with your team prefix, e.g. `M96WTV3CKX.dev.purepoint.ios.push`.
-   - `PPPushEnvironment` (optional): `sandbox` or `production`. It defaults to sandbox for Debug builds and production for Release, and must match `aps-environment`.
+   - `PPPushEnvironment` (optional): `development` or `production`. It defaults to development for Debug builds and production for Release, and must match `aps-environment`.
 3. **Notification Service Extension target** (bundle id `dev.purepoint.ios.PushService`, iOS 17.0, embedded in `PurePoint`):
    - Add `apps/shared/Notifications/NotificationService.swift`, `PushPayload.swift` and `PushKeys.swift`.
    - Add `PUREPOINT_PUSH_EXTENSION` to *Active Compilation Conditions*.
