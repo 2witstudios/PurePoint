@@ -23,6 +23,7 @@ import {
 } from '../../model/commandPalette.ts';
 import {
   type SpawnLocationChoice,
+  blockedReason,
   isSpawnLocationEnabled,
   spawnLocationTitle,
 } from '../../model/locationPicker.ts';
@@ -91,6 +92,12 @@ export function CommandPalettePanel({
 
   const phase = view.phase;
   const phaseKey = phase.kind === 'selection' ? 'selection' : `${phase.kind}:${itemId(phase.item)}`;
+
+  /** Why Enter starts nothing: the Location's computer can't be used now. */
+  const blocked =
+    location !== null && phase.kind !== 'selection' && itemStartsAtLocation(phase.item)
+      ? blockedReason(location)
+      : null;
 
   /** Runs a flow transition, then shows its result; back in selection the list starts over. */
   const run = (step: () => void) => {
@@ -180,7 +187,7 @@ export function CommandPalettePanel({
         event.preventDefault();
         if (flow.phase.kind === 'prompt' && flow.isPromptFieldVisible) {
           promptRef.current?.focus();
-        } else {
+        } else if (blocked === null) {
           run(() => {
             flow.enterName();
           });
@@ -224,6 +231,7 @@ export function CommandPalettePanel({
       setView(flowView(flow));
       return;
     }
+    if (blocked !== null) return;
     run(() => {
       flow.submitPrompt();
     });
@@ -345,6 +353,11 @@ export function CommandPalettePanel({
         ) : (
           <div className="palette-item-phase">
             {header}
+            {blocked !== null && (
+              <div className="palette-location-blocked" role="status">
+                {`${blocked}. Choose another location, or try again later.`}
+              </div>
+            )}
             {view.nameVisible && (
               <div className="palette-name">
                 <label className="palette-name-label" htmlFor={`${idPrefix}-name`}>

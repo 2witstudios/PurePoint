@@ -100,6 +100,40 @@ final class WorkspaceRegistry {
         self.loadWorkspaces = loadWorkspaces
     }
 
+    // MARK: - Workspace IDs
+    //
+    // A saved layout's workspace IDs are unique only within its own checkout: two checkouts of a
+    // project (on two machines, or two clones) can hold the same one, as when `.pu/workspaces.json`
+    // was copied or committed. Everything here finds a workspace by its ID alone, so a second
+    // checkout's workspace gets an ID of its own in the app. `workspacesByProject` and what is read
+    // from it use the app's IDs; layout documents, daemons and `pu` commands use the saved ones.
+
+    /// The ID `projectRoot`'s layout and daemon know workspace `id` by.
+    func storedId(_ id: String, inProject projectRoot: String) -> String {
+        let suffix = "@" + projectRoot
+        return id.hasSuffix(suffix) ? String(id.dropLast(suffix.count)) : id
+    }
+
+    /// `placement`, a tab of `projectRoot`, as its daemon knows it.
+    func storedPlacement(_ placement: SpawnPlacement, inProject projectRoot: String) -> SpawnPlacement {
+        SpawnPlacement(workspace: storedId(placement.workspace, inProject: projectRoot), surface: placement.surface)
+    }
+
+    /// `list` with the IDs `projectRoot`'s layout knows its workspaces by.
+    private func stored(_ list: [Workspace], inProject projectRoot: String) -> [Workspace] {
+        list.map { $0.withId(storedId($0.id, inProject: projectRoot)) }
+    }
+
+    /// Saved workspaces of `projectRoot` with the app's IDs: no other project's has the same.
+    private func distinct(_ saved: [Workspace], inProject projectRoot: String) -> [Workspace] {
+        let own = Set((workspacesByProject[projectRoot] ?? []).map(\.id))
+        let held = Set(workspacesByProject.lazy.filter { $0.key != projectRoot }.flatMap { $0.value.map(\.id) })
+        return saved.map { workspace in
+            let id = workspace.id + "@" + projectRoot
+            return own.contains(id) || held.contains(workspace.id) ? workspace.withId(id) : workspace
+        }
+    }
+
     /// A remote project's layout is read asynchronously through its host; until it arrives
     /// (see `registerRemoteProject`) nothing is published, so no layout is invented and saved.
     private func isAwaitingRemoteLayout(_ projectRoot: String) -> Bool {
@@ -114,7 +148,7 @@ final class WorkspaceRegistry {
         guard !ProjectKey(id: projectRoot).isRemote, !loadedProjects.contains(projectRoot) else { return }
         provisionalProjects.insert(projectRoot)
         guard let layout else { return }
-        workspacesByProject[projectRoot] = layout
+        workspacesByProject[projectRoot] = distinct(layout, inProject: projectRoot)
         loadedProjects.insert(projectRoot)
         // `updateValue` records a missing document as a nil stamp; `= nil` would drop the key.
         localLayoutStamps.updateValue(modifiedMs, forKey: projectRoot)
@@ -139,10 +173,10 @@ final class WorkspaceRegistry {
         guard !loadedProjects.contains(projectId) else { return }
         loadedProjects.insert(projectId)
         layoutErrorsByProject[projectId] = nil
-        workspacesByProject[projectId] = restored
+        workspacesByProject[projectId] = distinct(restored, inProject: projectId)
         layoutBases[projectId] = restored
         if let live = liveByProject[projectId] {
-            publish(projectRoot: projectId, stored: restored, live: live)
+            publish(projectRoot: projectId, stored: workspaces(forProject: projectId), live: live)
         }
     }
 
@@ -159,7 +193,8 @@ final class WorkspaceRegistry {
         // `ours` was published with the unconfirmed agents, so the base is reconciled with them too.
         let base = layoutBases[projectId] ?? []
         let merged = WorkspaceLayoutMerge.merge(
-            base: base, ours: decoded(workspacesByProject[projectId] ?? []), theirs: workspaces,
+            base: base, ours: decoded(stored(self.workspaces(forProject: projectId), inProject: projectId)),
+            theirs: workspaces,
             oursBase: liveByProject[projectId].map {
                 decoded(WorkspaceReconciler.reconcile(stored: base, live: withUnconfirmed($0, projectRoot: projectId)))
             })
@@ -172,12 +207,12 @@ final class WorkspaceRegistry {
             }
         }
         layoutBases[projectId] = workspaces
-        workspacesByProject[projectId] = merged
+        workspacesByProject[projectId] = distinct(merged, inProject: projectId)
         pruneActiveSelection()
         if let live = liveByProject[projectId] {
-            publish(projectRoot: projectId, stored: merged, live: live)
+            publish(projectRoot: projectId, stored: self.workspaces(forProject: projectId), live: live)
         }
-        if decoded(workspacesByProject[projectId] ?? []) != workspaces {
+        if decoded(stored(self.workspaces(forProject: projectId), inProject: projectId)) != workspaces {
             scheduleSave(projectRoot: projectId)
         }
     }
@@ -244,7 +279,7 @@ final class WorkspaceRegistry {
             // Stamped before the read: a write landing in between then shows as a change.
             let stamp = WorkspacePersistence.localModifiedMs(projectRoot: projectRoot)
             let restored = try loadWorkspaces(projectRoot)
-            workspacesByProject[projectRoot] = restored
+            workspacesByProject[projectRoot] = distinct(restored, inProject: projectRoot)
             loadedProjects.insert(projectRoot)
             // `updateValue` records a missing document as a nil stamp; `= nil` would drop the key.
             localLayoutStamps.updateValue(stamp, forKey: projectRoot)
@@ -313,7 +348,11 @@ final class WorkspaceRegistry {
     ) {
         var live = WorkspaceReconciler.liveAgents(rootAgents: rootAgents, worktrees: worktrees)
         let listed = Set(live.map(\.id))
-        live += pending.filter { !listed.contains($0.id) }
+        live += pending.filter { !listed.contains($0.id) }.map { agent in
+            var agent = agent
+            agent.placement = agent.placement.map { storedPlacement($0, inProject: projectRoot) }
+            return agent
+        }
         // A failed restore must still retain the current manifest for a later Retry.
         liveByProject[projectRoot] = live
         if isAwaitingRemoteLayout(projectRoot) {
@@ -349,10 +388,16 @@ final class WorkspaceRegistry {
         projectRoot: String, stored: [Workspace], live: [LiveAgent], worktrees: Set<String>? = nil
     ) {
         let live = withUnconfirmed(live, projectRoot: projectRoot)
-        let reconciled = WorkspaceReconciler.reconcile(
-            stored: stored, live: deferringReservedAgents(projectRoot: projectRoot, stored: stored, live: live),
-            reserved: reservedWorkspaceIds(projectRoot: projectRoot).union(unsavedWorkspaceIds(stored)),
-            worktrees: worktrees)
+        let kept = reservedWorkspaceIds(projectRoot: projectRoot).union(unsavedWorkspaceIds(stored))
+        // On the saved IDs: the reconciler picks an adopted agent's workspace ID among those, and
+        // the daemon records placements with them.
+        let reconciled = distinct(
+            WorkspaceReconciler.reconcile(
+                stored: self.stored(stored, inProject: projectRoot),
+                live: deferringReservedAgents(projectRoot: projectRoot, stored: stored, live: live),
+                reserved: Set(kept.map { storedId($0, inProject: projectRoot) }),
+                worktrees: worktrees),
+            inProject: projectRoot)
         guard reconciled != workspacesByProject[projectRoot] else { return }
 
         workspacesByProject[projectRoot] = reconciled
@@ -371,7 +416,9 @@ final class WorkspaceRegistry {
         let reservedContainers = Set(reservations.map(\.container))
         // An agent whose recorded placement is a reserved tab is that reservation's agent: the
         // reconciler can put it there now, before the spawn reply arrives.
-        let reservedTabs = Set(reservations.map { SpawnPlacement(workspace: $0.workspaceId, surface: $0.surfaceId) })
+        let reservedTabs = Set(reservations.map {
+            storedPlacement(SpawnPlacement(workspace: $0.workspaceId, surface: $0.surfaceId), inProject: projectRoot)
+        })
         let placed = Set(stored.flatMap(\.agentIds))
         return live.filter {
             placed.contains($0.id) || $0.placement.map(reservedTabs.contains) == true
@@ -697,15 +744,15 @@ final class WorkspaceRegistry {
     /// `pu browser show`). It acts on the workspace it names, else the caller's, else the one on
     /// screen. Pane ids are leaf ids and tab ids are surface ids of that workspace. Only
     /// `focus_pane` moves the person's keyboard focus; nothing here changes which workspace
-    /// is on screen.
+    /// is on screen. Commands name a workspace by its saved ID, and the answer gives saved IDs.
     func answer(_ event: WorkspaceEvent, projectId: String) -> WorkspaceAnswer {
         let list = workspaces(forProject: projectId)
         let workspaceId: String
         if let named = event.workspace {
-            guard list.contains(where: { $0.id == named }) else {
+            guard let match = list.first(where: { storedId($0.id, inProject: projectId) == named }) else {
                 return WorkspaceAnswer(outcome: .notFound, message: "No workspace \(named).")
             }
-            workspaceId = named
+            workspaceId = match.id
         } else if let caller = event.caller, let own = list.first(where: { $0.contains(agentId: caller) }) {
             workspaceId = own.id
         } else if let active = activeWorkspaceId, list.contains(where: { $0.id == active }) {
@@ -743,13 +790,14 @@ final class WorkspaceRegistry {
             personIn = name(of: active, projectId: activeProject)
         }
         return WorkspaceCommandSupport.snapshot(
-            workspace, name: name(of: workspace, projectId: projectId), onScreen: onScreen, personIn: personIn,
+            workspace.withId(storedId(workspace.id, inProject: projectId)),
+            name: name(of: workspace, projectId: projectId), onScreen: onScreen, personIn: personIn,
             agentName: { [agentName] in agentName?(projectId, $0) })
     }
 
     private func summary(_ workspace: Workspace, projectId: String) -> WorkspaceSummary {
         WorkspaceSummary(
-            id: workspace.id, name: name(of: workspace, projectId: projectId),
+            id: storedId(workspace.id, inProject: projectId), name: name(of: workspace, projectId: projectId),
             onScreen: activeWorkspaceId == workspace.id, panes: workspace.paneCount, tabs: workspace.tabCount)
     }
 
@@ -1008,7 +1056,7 @@ final class WorkspaceRegistry {
             return
         }
         saveWorkItems[projectRoot]?.cancel()
-        let snapshot = workspacesByProject[projectRoot] ?? []
+        let snapshot = stored(workspacesByProject[projectRoot] ?? [], inProject: projectRoot)
         let active = activeWorkspaceId(inProject: projectRoot)
         let remoteSave = remoteSavers[projectRoot]
         if remoteSave == nil, ProjectKey(id: projectRoot).isRemote { return }
@@ -1044,6 +1092,7 @@ final class WorkspaceRegistry {
         // confirmed by the daemon: writing it could persist a stale layout (review S2).
         for (projectRoot, workspaces) in workspacesByProject where !provisionalProjects.contains(projectRoot) {
             saveWorkItems[projectRoot]?.cancel()
+            let workspaces = stored(workspaces, inProject: projectRoot)
             let active = activeWorkspaceId(inProject: projectRoot)
             let pending = pendingSaves.remove(projectRoot) != nil
             if let remoteSave = remoteSavers[projectRoot] {
@@ -1078,17 +1127,18 @@ final class WorkspaceRegistry {
             saveWorkItems[projectRoot]?.cancel()
             saveWorkItems[projectRoot] = nil
             saveLocal(
-                workspacesByProject[projectRoot] ?? [], projectRoot: projectRoot,
+                stored(workspacesByProject[projectRoot] ?? [], inProject: projectRoot), projectRoot: projectRoot,
                 activeWorkspaceId: self.activeWorkspaceId(inProject: projectRoot), retryAfterConflict: false)
         case .skipped:
             break
         }
     }
 
+    /// The saved ID of the workspace on screen, when it is `projectRoot`'s.
     private func activeWorkspaceId(inProject projectRoot: String) -> String? {
         guard let id = activeWorkspaceId, workspacesByProject[projectRoot]?.contains(where: { $0.id == id }) == true
         else { return nil }
-        return id
+        return storedId(id, inProject: projectRoot)
     }
 
     private static func fileTabKeys(in workspacesByProject: [String: [Workspace]]) -> Set<FileTabStore.Key> {

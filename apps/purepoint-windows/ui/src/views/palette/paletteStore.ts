@@ -56,8 +56,8 @@ export function showPalette(options: {
   initialItem?: CommandPaletteItem | null;
   scopeLabel?: string;
   location?: SpawnLocationChoice | null;
-  /** The choice, and the computer the Location chose (null without one). */
-  onSelect: (result: CommandPaletteResult, locationId: string | null) => void;
+  /** The choice, and the Location as it stood then (null without one). */
+  onSelect: (result: CommandPaletteResult, location: SpawnLocationChoice | null) => void;
 }): void {
   if (isPaletteVisible()) {
     dismissPalette();
@@ -71,9 +71,9 @@ export function showPalette(options: {
       location: options.location ?? null,
       ...(options.scopeLabel === undefined ? {} : { scopeLabel: options.scopeLabel }),
       onSelect: (result) => {
-        const locationId = usePaletteStore.getState().presentation?.location?.selectedId ?? null;
+        const location = usePaletteStore.getState().presentation?.location ?? null;
         dismissPalette();
-        onSelect(result, locationId);
+        onSelect(result, location);
       },
       id: nextId++,
     },
@@ -107,23 +107,12 @@ export function cycleLocation(step: number): void {
 }
 
 /**
- * The local daemon's report arrived for presentation `id` (MESH-PLACE): its options take it, and
- * the choice stays while it can still be chosen.
+ * The local daemon's report arrived for presentation `id` (MESH-PLACE): its options take it. The
+ * choice stays, even on a computer the report says can't be used: only the person changes it.
  */
 export function refineLocation(id: number, options: readonly SpawnLocation[]): void {
   if (usePaletteStore.getState().presentation?.id !== id) return;
-  updateLocation((location) => {
-    const stays = options.some(
-      (option) => option.id === location.selectedId && isSpawnLocationEnabled(option),
-    );
-    return {
-      ...location,
-      options,
-      selectedId: stays
-        ? location.selectedId
-        : (options.find(isSpawnLocationEnabled)?.id ?? location.selectedId),
-    };
-  });
+  updateLocation((location) => ({ ...location, options }));
 }
 
 /** The shown palette's presentation ID, for {@link refineLocation}; null when none shows. */

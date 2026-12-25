@@ -11,6 +11,14 @@ const { AppState } = await import('./appState');
 const { ProjectState } = await import('./projectState');
 const { MeshFollower, detachedMeshBackend } = await import('../services/meshStream');
 const { spawnMode } = await import('../model/conversation');
+const { WorkspaceRegistry } = await import('./workspaceRegistry');
+const { ManualScheduler, MemoryWorkspacePersistence } =
+  await import('./workspaceRegistry.fixtures');
+const { fillSurface } = await import('../views/palette/openPalette');
+const { refineLocation, showPalette, shownPaletteId, usePaletteStore } =
+  await import('../views/palette/paletteStore');
+const { CLAUDE: CLAUDE_AGENT } = await import('../model/agentVariant');
+const { PROJECT_ROOT, adoptingWorkspace } = await import('../model/workspace');
 const { PROJECT_PLACEMENT_PROTOCOL } = await import('../model/openAtComputer');
 type Request = import('../protocol').Request;
 type Response = import('../protocol').Response;
@@ -176,16 +184,12 @@ function startAt(
   locationId?: string | null,
   parent: string | null = null,
 ) {
-  const choice = app.spawnLocationChoice(from.projectId);
-  app.startAtLocation(
-    from,
-    result,
-    choice,
-    locationId === undefined ? (choice?.selectedId ?? null) : locationId,
-    (target, here) => {
-      target.handlePaletteResult(result, null, undefined, here ? parent : null);
-    },
-  );
+  const offered = app.spawnLocationChoice(from.projectId);
+  const choice =
+    offered === null || locationId === undefined ? offered : { ...offered, selectedId: locationId };
+  app.startAtLocation(from, result, choice, (target, here) => {
+    target.handlePaletteResult(result, null, undefined, here ? parent : null);
+  });
   return choice;
 }
 
@@ -512,5 +516,103 @@ describe('A spawn into a new worktree', () => {
       ...spawn,
       allow_local_base: true,
     });
+  });
+});
+
+describe('the machine an agent starts on', () => {
+  const CLAUDE: CommandPaletteResult = {
+    kind: 'spawnBuiltIn',
+    variant: CLAUDE_AGENT,
+    prompt: 'x',
+  };
+  const spawns = (sent: Record<string, unknown>[]) => sent.filter((r) => r.type === 'spawn');
+
+  /** This PC's checkout holding workspace `localId`, and studio's holding `studioId`. */
+  function withWorkspaces(localId: string, studioId: string) {
+    const s = setup();
+    const registry = new WorkspaceRegistry({
+      persistence: new MemoryWorkspacePersistence(),
+      scheduler: new ManualScheduler(),
+    });
+    s.app.registry = registry;
+    s.project.registry = registry;
+    s.remote.project.registry = registry;
+    // No layout save to wait for before the spawn goes out.
+    (s.remote.project as unknown as { remoteLayoutSaver: unknown }).remoteLayoutSaver = null;
+    for (const [project, agent, id] of [
+      [s.project, 'ag-l', localId],
+      [s.remote.project, 'ag-s', studioId],
+    ] as const) {
+      const workspace = { ...adoptingWorkspace(agent, PROJECT_ROOT), id };
+      registry.registerRemoteProject(project.projectId, [workspace], () => undefined);
+    }
+    return { ...s, registry };
+  }
+
+  /** A new tab in studio's workspace, filled with an agent; the requests each machine got. */
+  async function newTabOnStudio(s: ReturnType<typeof withWorkspaces>) {
+    const shown = s.registry.workspaces(s.remote.project.projectId)[0];
+    if (shown === undefined) throw new Error('no workspace');
+    const tab = s.registry.newTab(shown.id, 0);
+    if (tab === null) throw new Error('no tab');
+    fillSurface(s.app, shown.id, tab, CLAUDE);
+    await vi.waitFor(() => {
+      expect(spawns(s.local.sent).length + spawns(s.remote.sent).length).toBe(1);
+    });
+    return { tab, local: spawns(s.local.sent), studio: spawns(s.remote.sent) };
+  }
+
+  it("should start a new tab's agent on its workspace's machine", async () => {
+    const s = withWorkspaces('ws-l', 'ws-s');
+    s.app.store.setState({ activeProjectRoot: s.project.projectId });
+    const { tab, local, studio } = await newTabOnStudio(s);
+    expect(local).toEqual([]);
+    expect(studio[0]?.placement).toEqual({ workspace: 'ws-s', surface: tab });
+  });
+
+  it('should do so when both machines hold a workspace with the same ID', async () => {
+    const s = withWorkspaces('ws-x', 'ws-x');
+    const { tab, local, studio } = await newTabOnStudio(s);
+    expect(local).toEqual([]);
+    // Its daemon knows the workspace by the saved ID.
+    expect(studio[0]?.placement).toEqual({ workspace: 'ws-x', surface: tab });
+  });
+
+  it('should start nothing when the chosen machine stops answering while the palette is open', () => {
+    const s = setup();
+    const location = s.app.spawnLocationChoice(s.remote.project.projectId);
+    expect(location?.selectedId).toBe('s1');
+    const start = vi.fn();
+    showPalette({
+      items: [],
+      location,
+      onSelect: (result, chosen) => {
+        s.app.startAtLocation(s.remote.project, result, chosen, start);
+      },
+    });
+    refineLocation(
+      shownPaletteId() ?? -1,
+      (location?.options ?? []).map((option) =>
+        option.id === 'local' ? option : { ...option, reason: "studio didn't answer in time" },
+      ),
+    );
+    usePaletteStore.getState().presentation?.onSelect(CLAUDE);
+    expect(start).not.toHaveBeenCalled();
+    expect(s.app.store.getState().toast).toBe("Nothing was started: studio didn't answer in time");
+  });
+
+  it('should stay on a machine that is still connecting when the palette opens', () => {
+    const s = setup();
+    const connected = s.remote.state.snapshot();
+    const connecting: MachineState = {
+      ...s.remote.state,
+      snapshot: () => ({ ...connected, state: { kind: 'connecting' } }),
+    };
+    s.app.store.setState({ machines: [connecting] });
+    const start = vi.fn();
+    const location = s.app.spawnLocationChoice(s.remote.project.projectId);
+    expect(location?.selectedId).toBe('s1');
+    s.app.startAtLocation(s.remote.project, CLAUDE, location, start);
+    expect(start).not.toHaveBeenCalled();
   });
 });

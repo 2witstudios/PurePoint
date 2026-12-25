@@ -1035,14 +1035,19 @@ final class AppState {
 
     /// The palette's answer, started on the computer `location` chose: there on `checkout` itself
     /// (with the palette's selection), on that computer's checkout of the project (at its root), or,
-    /// when it has none, once the project has been cloned there. A Child Worktree, and anything
-    /// else that is not a spawn, stays with `checkout`.
+    /// when it has none, once the project has been cloned there. While that computer can't be used
+    /// nothing starts, here or anywhere else, and the reason is shown. A Child Worktree, and
+    /// anything else that is not a spawn, stays with `checkout`.
     func handlePaletteResult(
         _ result: CommandPaletteResult, from checkout: ProjectState, at location: SpawnLocationChoice?,
         selection: SidebarSelection?, parentWorktreeId: String?, definitions: DefinitionsState
     ) {
-        guard let location, let chosen = location.selected, result.startsAtLocation else {
+        guard let location, result.startsAtLocation else {
             checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, definitions: definitions)
+            return
+        }
+        guard let chosen = location.selected else {
+            showError("Nothing was started: \(location.blockedReason ?? "choose a location first")")
             return
         }
         updateProjectSettings(.lastLocation(projectId: location.projectId, location: storedLocation(of: chosen.id)))
