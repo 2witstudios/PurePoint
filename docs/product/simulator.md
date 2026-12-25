@@ -55,6 +55,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - Given a snapshot, should print each thing once, with a ref (`e5`) on it. Refs hold until the next snapshot. A ref whose element moved is tapped where it is now; one that is gone is `SIM_STALE_REF`.
 - Given a screen with nothing to read but the app itself, as just after an app comes up, a snapshot or a label should look again for up to 4 s, then answer that it cannot be read yet (`SIM_FAILED`). It never says that the screen is empty, or that the label is not there.
 - Given Rotate without an orientation, should turn a quarter clockwise, and go past upside down when the app does not follow, as iPhone apps don't. An orientation asked for by name is tried once.
+- Given a simulator that was turned off and on, by PurePoint or by the person, should connect to the new boot by itself within seconds, so touches keep arriving. The iOS screen server is started anew for it (it keeps sending touches to the old boot); another iOS simulator's pane reconnects too.
 - Given a label, should act on the one thing with that label, and refuse when there are several (`SIM_AMBIGUOUS`). A row and what is inside it count as one. An empty field with no label is found by its placeholder.
 - Given text for a field, should replace what is in it, and type any language and emoji as written.
 - Given a recording, should save it when it is stopped, when its claim ends or after 30 minutes. Android before 14 stops by itself after three.
@@ -80,4 +81,4 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 ## How it is tested
 
 - Every rule above runs against fake engines (`crates/pu-engine/src/sim/tests.rs`), and the Android control port against a fake gRPC server.
-- `crates/pu-cli/tests/sim_e2e.rs` drives real ones through `pu sim` and a pane, with a daemon on a socket and in a home of its own. **Android** runs in CI (`simulator.yml`) whenever simulator code changes. **iOS** builds its own small test app with Xcode's compiler, and is run by hand on a Mac: `cargo test -p pu-cli --test sim_e2e ios -- --ignored --nocapture`.
+- `crates/pu-cli/tests/sim_e2e.rs` drives real ones through `pu sim` and a pane, with a daemon on a socket and in a home of its own. **Android** runs in CI (`simulator.yml`) whenever simulator code changes. **iOS** builds its own small test app with Xcode's compiler, and is run by hand on a Mac: `cargo test -p pu-cli --test sim_e2e ios -- --ignored --nocapture --test-threads=1`.

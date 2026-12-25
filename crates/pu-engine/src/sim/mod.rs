@@ -704,7 +704,8 @@ impl SimManager {
                 }
             })
         };
-        let screen = platform.screens.open(&sim.native, events).await?;
+        let boot = self.machine(platform, sim).await.and_then(|m| m.boot);
+        let screen = platform.screens.open(&sim.native, boot, events).await?;
         sim.set_screen(Some(screen));
         if let Ok(appearance) = platform.host.appearance(&sim.native).await {
             sim.update(|info| info.appearance = Some(appearance));

@@ -130,8 +130,13 @@ pub trait Screen: Send + Sync {
 pub trait Screens: Send + Sync {
     /// Installs and starts what the screen needs, saying so in `progress`.
     fn ready(&self, progress: Progress) -> Fut<'_, ()>;
-    /// Connects to `id`, which is on.
-    fn open<'a>(&'a self, id: &'a str, events: ScreenEvents) -> Fut<'a, Arc<dyn Screen>>;
+    /// Connects to `id`, which is on; `boot` tells this boot from any other.
+    fn open<'a>(
+        &'a self,
+        id: &'a str,
+        boot: Option<String>,
+        events: ScreenEvents,
+    ) -> Fut<'a, Arc<dyn Screen>>;
     /// Stops the engine and everything it started.
     fn stop(&self) -> Fut<'_, ()>;
 }

@@ -35,6 +35,8 @@ pub struct State {
     pub video: Mutex<Option<u32>>,
     pub events: Mutex<Option<ScreenEvents>>,
     pub opened: AtomicUsize,
+    /// The boot each screen was opened on.
+    pub boots_seen: Mutex<Vec<Option<String>>>,
     pub prepared: AtomicUsize,
     pub nodes: Mutex<Vec<Node>>,
     pub typed: Mutex<Vec<(String, String)>>,
@@ -354,7 +356,13 @@ impl Screens for Fake {
         })
     }
 
-    fn open<'a>(&'a self, _: &'a str, events: ScreenEvents) -> Fut<'a, Arc<dyn Screen>> {
+    fn open<'a>(
+        &'a self,
+        _: &'a str,
+        boot: Option<String>,
+        events: ScreenEvents,
+    ) -> Fut<'a, Arc<dyn Screen>> {
+        self.boots_seen.lock().unwrap().push(boot);
         self.opened.fetch_add(1, Ordering::SeqCst);
         *self.events.lock().unwrap() = Some(events.clone());
         events(ScreenEvent::Turned(SimOrientation::Portrait));

@@ -604,6 +604,19 @@ async fn given_a_wait_should_return_when_the_text_shows_or_time_is_up() {
     assert_eq!(w.code(A, &ag, brief).await, "SIM_FAILED");
 }
 
+#[tokio::test]
+async fn given_one_turned_off_and_on_should_open_its_screen_on_the_new_boot() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    assert_eq!(w.code(A, &ag, r#"{"action":"shutdown"}"#).await, "ok");
+    w.open(A, &ag, OPEN).await;
+    let boots = w.fake.boots_seen.lock().unwrap().clone();
+    assert_eq!(boots.len(), 2);
+    assert!(boots[0].is_some() && boots[1].is_some(), "{boots:?}");
+    assert_ne!(boots[0], boots[1]);
+}
+
 /// An iPhone app answers with an application that holds nothing just after it comes up.
 #[tokio::test(start_paused = true)]
 async fn given_an_outline_with_nothing_in_it_should_look_again_and_never_call_the_screen_empty() {
