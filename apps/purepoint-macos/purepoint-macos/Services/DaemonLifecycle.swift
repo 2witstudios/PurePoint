@@ -147,7 +147,12 @@ private actor DaemonLauncher {
         // `pu` auto-starts the engine in ~/.pu/bin, so that copy must be this
         // app's before any daemon is started or judged.
         await CLIInstaller.waitUntilInstalled()
+        return try await DaemonStartupPolicy.settle { attempt in
+            try await judgeDaemon(expectedEngine: expectedEngine, replacesMatching: replacesMatching && attempt == 0)
+        }
+    }
 
+    private func judgeDaemon(expectedEngine: String?, replacesMatching: Bool) async throws -> DaemonStartupPolicy.Pass {
         let health = await checkHealth(attempts: 3)
         var expected: EngineFileIdentity?
         var running: EngineFileIdentity?
@@ -163,7 +168,7 @@ private actor DaemonLauncher {
         if replacesMatching, decision == .attach, case .healthy = health { decision = .restart(.executableMismatch) }
         print("[Daemon] health=\(health), decision=\(decision)")
 
-        if decision == .attach { return false }
+        if decision == .attach { return .kept }
         var reported: pid_t?
         if case .healthy(let pid, _) = health { reported = pid_t(pid) }
         let action = DaemonCompatibility.stopAction(
@@ -176,8 +181,7 @@ private actor DaemonLauncher {
         case .stop(let pid):
             await stopDaemon(pid)
         }
-        try await launchDaemon(binaryPath: DaemonLifecycle.findBinary())
-        return true
+        return try await launchDaemon(binaryPath: DaemonLifecycle.findBinary()) ? .started : .overtaken
     }
 
     // MARK: - Private
@@ -218,7 +222,8 @@ private actor DaemonLauncher {
         return URL(fileURLWithPath: String(cString: buffer)).lastPathComponent == "pu-engine"
     }
 
-    private func launchDaemon(binaryPath: String?) async throws {
+    /// Returns whether the daemon that answers is the one started here.
+    private func launchDaemon(binaryPath: String?) async throws -> Bool {
         guard let binaryPath else {
             throw DaemonLifecycleError.binaryNotFound
         }
@@ -259,7 +264,7 @@ private actor DaemonLauncher {
             switch DaemonStartupPolicy.launchOutcome(of: await probe(timeout: 2.0), launchedPid: launched) {
             case .alive(let ownedPid):
                 launchedPid = ownedPid
-                return
+                return ownedPid != nil
             case .keepPolling:
                 continue
             }

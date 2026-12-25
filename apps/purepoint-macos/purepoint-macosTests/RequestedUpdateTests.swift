@@ -274,10 +274,13 @@ struct AppUpdateRegistrationTests {
 
     private final class Seen { var begun: [String] = []; var restarts = 0 }
 
-    private func registration(_ daemon: Daemon, _ seen: Seen, arguments: [String] = [], owns: Bool = true) -> AppUpdateRegistration {
+    private func registration(
+        _ daemon: Daemon, _ seen: Seen, arguments: [String] = [], owns: Bool = true,
+        ensure: @escaping () async throws -> Void = {}
+    ) -> AppUpdateRegistration {
         AppUpdateRegistration(
             client: DaemonClient(transport: daemon.transport), version: "0.21.0", canUpdate: true, arguments: arguments,
-            ensureDaemon: {}, ownsDaemon: { owns }, restartDaemon: { seen.restarts += 1 },
+            ensureDaemon: ensure, ownsDaemon: { owns }, restartDaemon: { seen.restarts += 1 },
             sleep: { try await Task.sleep(for: min($0, .milliseconds(10))) }, begin: { seen.begun.append($0) })
     }
 
@@ -326,6 +329,35 @@ struct AppUpdateRegistrationTests {
         try await Task.sleep(for: .milliseconds(100))
         #expect(seen.restarts == 1)
         #expect(untouched.restarts == 0)
+    }
+
+    @Test func givenTheDaemonDoesntStartAtOnceShouldTryAgain() async throws {
+        let daemon = Daemon()
+        var tries = 0
+        registration(daemon, Seen(), ensure: {
+            tries += 1
+            if tries < 3 { throw DaemonLifecycleError.startupTimeout }
+        }).start()
+        try await until("the registration") { !daemon.requests.isEmpty }
+        #expect(tries == 3)
+    }
+
+    @Test func givenAnotherDaemonGetsInFirstShouldJudgeThatOneToo() async throws {
+        func settle(_ passes: [DaemonStartupPolicy.Pass]) async throws -> (started: Bool, looks: Int) {
+            var looks = 0
+            let started = try await DaemonStartupPolicy.settle { attempt in
+                looks += 1
+                return passes[min(attempt, passes.count - 1)]
+            }
+            return (started, looks)
+        }
+        // An old daemon came back while this app started its own: it is replaced.
+        #expect(try await settle([.overtaken, .started]) == (true, 2))
+        // The other one is the same version: it stays.
+        #expect(try await settle([.overtaken, .kept]) == (true, 2))
+        #expect(try await settle([.kept]) == (false, 1))
+        // Something that starts its own every time isn't fought forever.
+        #expect(try await settle([.overtaken]) == (true, 5))
     }
 
     @Test func givenTheAppsFolderShouldKnowWhenSparkleWouldAskForAPassword() throws {

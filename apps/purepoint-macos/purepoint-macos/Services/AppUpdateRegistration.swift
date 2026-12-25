@@ -114,10 +114,13 @@ final class AppUpdateRegistration {
     }
 
     private func run() async {
-        do { try await ensureDaemon() } catch { DaemonLog.background(error, context: "start the daemon to register the app") }
         var backoff = Self.initialBackoff
+        var isReady = false
         while !Task.isCancelled {
             do {
+                // Until it worked once: after an update there may be nothing else open to start the daemon.
+                if !isReady { try await ensureDaemon() }
+                isReady = true
                 if await ownsDaemon() { try await register { backoff = Self.initialBackoff } }
             } catch {
                 DaemonLog.background(error, context: "register the app for updates")
