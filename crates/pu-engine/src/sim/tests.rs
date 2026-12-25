@@ -834,3 +834,110 @@ async fn given_another_projects_claim_should_end_a_recording_begun_before_it() {
     tokio::task::yield_now().await;
     assert_eq!(w.fake.finished.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn given_a_simulator_that_does_not_exist_should_say_not_found_to_attach_and_every_op() {
+    let w = world(&[("Mine", true)]);
+    w.open(A, &agent("ag-1"), OPEN).await;
+    let ops = [
+        r#""action":"open","sim":"ID""#,
+        r#""action":"close""#,
+        r#""action":"shutdown""#,
+        r#""action":"snapshot""#,
+        r#""action":"tap","target":{"by":"point","x":1,"y":2}"#,
+        r#""action":"type","text":"a""#,
+        r#""action":"swipe","from":{"x":1,"y":2},"to":{"x":1,"y":9}"#,
+        r#""action":"scroll","direction":"down""#,
+        r#""action":"press","key":"Enter""#,
+        r#""action":"button","button":"home""#,
+        r#""action":"rotate""#,
+        r#""action":"appearance","appearance":"dark""#,
+        r#""action":"screenshot""#,
+        r#""action":"record","on":true"#,
+        r#""action":"install","path":"/b/App.app""#,
+        r#""action":"apps""#,
+        r#""action":"launch","app_id":"com.x""#,
+        r#""action":"terminate","app_id":"com.x""#,
+        r#""action":"open_url","url":"https://example.com""#,
+        r#""action":"logs""#,
+        r#""action":"wait","text":"x""#,
+        r#""action":"control","driver":"human""#,
+    ];
+    let on = |rest: &str, id: &str| match rest.contains(r#""sim""#) {
+        true => format!("{{{}}}", rest.replace("ID", id)),
+        false => format!(r#"{{{rest},"sim_id":"{id}"}}"#),
+    };
+    for asker in [B, PEER] {
+        for caller in [&Caller::Person, &agent("ag-2")] {
+            for rest in ops {
+                let code = w.code(asker, caller, &on(rest, "ios:Nope")).await;
+                assert_eq!(code, "SIM_NOT_FOUND", "{rest}");
+            }
+        }
+        let refused = w.sims.attach(asker, "ios:Nope").await.err().unwrap();
+        assert_eq!(refused.code, "SIM_NOT_FOUND");
+    }
+    // Only a pane's stream takes these, and it is attached to one: no simulator is looked for.
+    let panes = [
+        r#""action":"input","event":{"kind":"text","text":"a"}"#,
+        r#""action":"resize","width":600,"height":1300"#,
+        r#""action":"frame_ack","seq":4"#,
+    ];
+    for rest in panes {
+        for id in ["ios:Nope", "ios:Mine"] {
+            let code = w.code(PEER, &Caller::Person, &on(rest, id)).await;
+            assert_eq!(code, "ATTACH_REQUIRED", "{rest}");
+        }
+    }
+    // A peer cannot tell one it may not know of from one that is not there.
+    for rest in ops {
+        let hidden = w.run(PEER, &Caller::Person, &on(rest, "ios:Mine")).await;
+        let absent = w.run(PEER, &Caller::Person, &on(rest, "ios:Nope")).await;
+        let (hidden, absent) = (hidden.unwrap_err(), absent.unwrap_err());
+        assert_eq!(
+            (hidden.code, hidden.message),
+            (absent.code, absent.message),
+            "{rest}"
+        );
+    }
+    let hidden = w.sims.attach(PEER, "ios:Mine").await.err().unwrap();
+    let absent = w.sims.attach(PEER, "ios:Nope").await.err().unwrap();
+    assert_eq!((hidden.code, hidden.message), (absent.code, absent.message));
+}
+
+/// Clients read the codes where the wire types are, so that list is the whole one.
+#[test]
+fn given_every_code_the_engine_answers_should_be_listed_with_the_wire_types_and_in_the_docs() {
+    fn codes(text: &str, quote: char) -> std::collections::BTreeSet<String> {
+        text.split(quote)
+            .filter(|word| {
+                word.strip_prefix("SIM_").is_some_and(|rest| {
+                    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+                })
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+    fn sources(dir: &std::path::Path, into: &mut String) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, into);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                into.push_str(&std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut engine = String::new();
+    sources(&here.join("src"), &mut engine);
+    let answered = codes(&engine, '"');
+    assert!(answered.len() > 20, "{answered:?}");
+    for list in [
+        "../pu-core/src/protocol/sim.rs",
+        "../../docs/reference/ipc-api.md",
+    ] {
+        let listed = std::fs::read_to_string(here.join(list)).unwrap();
+        assert_eq!(codes(&listed, '`'), answered, "{list}");
+    }
+}

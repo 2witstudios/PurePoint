@@ -40,7 +40,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 
 ! [SIM-D8] **Watching is View, driving is Control** (`sim_attach` and `sim` in a grant). Every op on a pane's stream is checked as an op of its own.
 
-! [SIM-D9] **Another machine's member sees only what its projects have.** With a grant for project A it sees PurePoint's own simulators that are free, and those an agent of project A has. Anything else (another project's, or the person's own that nobody claimed) answers `SIM_NOT_FOUND`, the same as one that does not exist. It may name only agents of its project (`SIM_NOT_YOUR_AGENT`). An open pane closes as soon as another project's agent claims what it shows.
+! [SIM-D9] **Another machine's member sees only what its projects have.** With a grant for project A it sees PurePoint's own simulators that are free, and those an agent of project A has. PurePoint's own that another project's agent has answers `SIM_IN_USE`, without saying whose. The person's own, unless an agent of project A has it, answers `SIM_NOT_FOUND`, word for word the same as one that does not exist. It may name only agents of its project (`SIM_NOT_YOUR_AGENT`). An open pane closes as soon as another project's agent claims what it shows.
 
 ! [SIM-D10] **Files stay where they may.** A path from another machine's member must lie inside its project after links and `..` are resolved (`SIM_BAD_PATH`). No screenshot or recording ever replaces a file, whoever asks (`SIM_FILE_EXISTS`).
 
@@ -49,7 +49,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 ## Requirements
 
 - Given an agent opens a simulator without naming one, should use PurePoint's own on iOS where the machine can run it, else Android, and make it once however many agents ask.
-- Given an agent opens one, should show it in the agent's workspace while it starts, with what it is waiting for (`--no-show` leaves it out). Should open it all the same when no app is there to show it.
+- Given an agent opens one, should show it in the agent's workspace while it starts, with what it is waiting for (`--no-show` leaves it out). Should open it all the same, with a note, when no app is there to show it or the app declines.
 - Given an opening that fails, should say why in the pane, with a way to try again, and end the claim that opening made.
 - Given a snapshot, should print each thing once, with a ref (`e5`) on it. Refs hold until the next snapshot. A ref whose element moved is tapped where it is now; one that is gone is `SIM_STALE_REF`.
 - Given a label, should act on the one thing with that label, and refuse when there are several (`SIM_AMBIGUOUS`). A row and what is inside it count as one. An empty field with no label is found by its placeholder.
