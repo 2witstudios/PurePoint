@@ -482,13 +482,16 @@ fn android_simulator_through_pu_sim() {
 }
 
 /// Deletes the simulator the test had made, whatever happened.
-struct Delete(String);
+struct Delete {
+    sim: String,
+    home: PathBuf,
+}
 
 impl Drop for Delete {
     fn drop(&mut self) {
         for step in ["shutdown", "delete"] {
-            let _ = std::process::Command::new("xcrun")
-                .args(["simctl", step, &self.0])
+            let _ = test_isolation::program("xcrun", &self.home)
+                .args(["simctl", step, &self.sim])
                 .status();
         }
     }
@@ -503,7 +506,10 @@ fn ios_simulator_through_pu_sim() {
     let opened = world.pu(&["open", "--platform", "ios", "--no-show"]);
     let info = sim(&world);
     let sim_id = info["sim_id"].as_str().unwrap().to_string();
-    let _delete = Delete(sim_id.trim_start_matches("ios:").into());
+    let _delete = Delete {
+        sim: sim_id.trim_start_matches("ios:").into(),
+        home: world.home.clone(),
+    };
     assert!(opened.contains("on"), "{opened}");
 
     world.pu(&["launch", SETTINGS]);
