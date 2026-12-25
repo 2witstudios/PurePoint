@@ -48,6 +48,8 @@ pub struct State {
     pub list_ms: AtomicU64,
     /// How long typing a character takes.
     pub type_ms: AtomicU64,
+    /// How much longer than a moment starting one takes.
+    pub boot_ms: AtomicU64,
     pub cannot_ready: AtomicBool,
     /// How long getting ready takes.
     pub ready_ms: AtomicU64,
@@ -90,6 +92,7 @@ impl Fake {
         let mut machines = self.machines.lock().unwrap();
         let machine = machines.iter_mut().find(|m| m.id == id).unwrap();
         machine.on = on;
+        machine.starting = false;
         machine.boot = on.then(|| format!("boot-{boot}"));
     }
 
@@ -162,6 +165,7 @@ pub fn machine(id: &str, on: bool) -> Machine {
         name: id.into(),
         os_version: "26.3".into(),
         on,
+        starting: false,
         boot: on.then(|| "the person's".into()),
     }
 }
@@ -201,7 +205,11 @@ impl Host for Fake {
 
     fn boot<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
         Box::pin(async move {
+            for machine in self.machines.lock().unwrap().iter_mut() {
+                machine.starting |= machine.id == id;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            self.slow(&self.boot_ms).await;
             self.person_turns(id, true);
             Ok(())
         })

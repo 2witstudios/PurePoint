@@ -148,6 +148,7 @@ fn avds(folder: &Path) -> Vec<Machine> {
             name: name.map_or_else(|| id.replace('_', " "), Into::into),
             os_version: version.map_or_else(String::new, |v| format!("API {v}")),
             on: false,
+            starting: false,
             boot: None,
         });
     }
@@ -464,6 +465,7 @@ impl Android {
         for running in self.adb.running().await? {
             if let Some(machine) = machines.iter_mut().find(|m| m.id == running.avd) {
                 machine.on = running.boot.is_some();
+                machine.starting = !machine.on;
                 machine.boot = running.boot;
             }
         }

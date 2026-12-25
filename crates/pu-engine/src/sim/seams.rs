@@ -31,6 +31,8 @@ pub struct Machine {
     pub name: String,
     pub os_version: String,
     pub on: bool,
+    /// On its way to being on.
+    pub starting: bool,
     /// Tells this boot from any other, so the daemon knows the one it started.
     pub boot: Option<String>,
 }

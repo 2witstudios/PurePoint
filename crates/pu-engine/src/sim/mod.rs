@@ -181,6 +181,28 @@ struct Ours {
     /// The boot it started, by id: any other boot is the person's.
     #[serde(default)]
     started: HashMap<String, String>,
+    /// Those it is starting, whose boot is not known yet.
+    #[serde(default)]
+    starting: HashSet<String>,
+}
+
+impl Ours {
+    /// Settles whether `machine`, called `id`, came on as this daemon wanted. Says whether
+    /// that changed anything.
+    fn settle(&mut self, id: &str, machine: &Machine) -> bool {
+        if !self.starting.contains(id) || machine.starting {
+            return false;
+        }
+        match &machine.boot {
+            Some(boot) if machine.on => {
+                self.started.insert(id.into(), boot.clone());
+            }
+            _ if machine.on => return false,
+            // It never came on: the next boot is someone else's.
+            _ => {}
+        }
+        self.starting.remove(id)
+    }
 }
 
 struct Shared {
@@ -277,8 +299,27 @@ impl SimManager {
     /// simulators it had turned on, so they too turn off once idle.
     pub async fn resume(&self) {
         self.clear().await;
-        if !lock(&self.0.ours).started.is_empty() {
+        let any = {
+            let ours = lock(&self.0.ours);
+            !(ours.started.is_empty() && ours.starting.is_empty())
+        };
+        if any {
             self.refresh().await;
+        }
+    }
+
+    /// Looks again at those whose start was given up on, or begun by an earlier daemon.
+    async fn settle(&self) {
+        let starting = lock(&self.0.ours).starting.clone();
+        for platform in &self.0.platforms {
+            let all = sim_id(platform.host.platform(), "");
+            let waits = starting.iter().filter(|id| id.starts_with(&all)).any(|id| {
+                let sim = self.get(id);
+                sim.is_none_or(|sim| sim.power.try_lock().is_ok())
+            });
+            if waits && let Ok(machines) = platform.host.list().await {
+                self.found(platform, &machines);
+            }
         }
     }
 
@@ -353,6 +394,7 @@ impl SimManager {
         let kind = platform.host.platform();
         let mut gone = Vec::new();
         let mut off = Vec::new();
+        let mut settled = false;
         {
             let mut sims = lock(&self.0.sims);
             let here: HashSet<String> = machines.iter().map(|m| sim_id(kind, &m.id)).collect();
@@ -363,7 +405,10 @@ impl SimManager {
                 }
                 stays
             });
-            let ours = lock(&self.0.ours);
+            let mut ours = lock(&self.0.ours);
+            let all = sim_id(kind, "");
+            ours.starting
+                .retain(|id| !id.starts_with(&all) || here.contains(id));
             for machine in machines {
                 let id = sim_id(kind, &machine.id);
                 let sim = sims.entry(id.clone()).or_insert_with(|| {
@@ -378,6 +423,7 @@ impl SimManager {
                 let Ok(_still) = sim.power.try_lock() else {
                     continue;
                 };
+                settled |= ours.settle(&id, machine);
                 let ours = ours
                     .started
                     .get(&id)
@@ -396,6 +442,9 @@ impl SimManager {
                     };
                 });
             }
+        }
+        if settled {
+            self.remember(|_| {});
         }
         for sim in off {
             sim.set_screen(None);
@@ -618,8 +667,11 @@ impl SimManager {
             if was_on {
                 return Ok(());
             }
+            // Noted first: it may come on after this daemon died or gave up on it.
+            self.remember(|ours| {
+                ours.starting.insert(sim.id.clone());
+            });
             platform.host.boot(&sim.native).await?;
-            // Whose it is, noted at once: a daemon that dies here still turns it off later.
             let boot = self
                 .machine(platform, sim)
                 .await
@@ -627,6 +679,7 @@ impl SimManager {
             if let Some(boot) = &boot {
                 self.remember(|ours| {
                     ours.started.insert(sim.id.clone(), boot.clone());
+                    ours.starting.remove(&sim.id);
                 });
             }
             sim.set_started(boot);
@@ -735,6 +788,7 @@ impl SimManager {
             sim.set_started(None);
             self.remember(|ours| {
                 ours.started.remove(&sim.id);
+                ours.starting.remove(&sim.id);
             });
             return Ok(());
         }
@@ -748,6 +802,7 @@ impl SimManager {
     /// Ends claims that are over and lets idle simulators go. `alive` says whether an
     /// agent of this daemon still runs.
     pub async fn upkeep(&self, alive: impl Fn(&str) -> bool) {
+        self.settle().await;
         let mut in_use = false;
         for sim in self.all() {
             if sim.claim_over(&alive) {

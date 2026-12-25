@@ -296,6 +296,42 @@ async fn given_a_restarted_daemon_should_still_turn_off_what_it_had_started() {
     assert!(!w.fake.is_on("made-0"));
 }
 
+#[tokio::test(start_paused = true)]
+async fn given_a_daemon_that_ended_during_a_start_should_still_turn_off_only_what_it_started() {
+    let day = Duration::from_secs(24 * 60 * 60);
+    for came_on in [true, false] {
+        let w = world(&[]);
+        let boot = if came_on {
+            Duration::from_secs(60)
+        } else {
+            day
+        };
+        w.fake
+            .boot_ms
+            .store(boot.as_millis() as u64, Ordering::SeqCst);
+        w.open(A, &agent("ag-1"), r#"{"action":"open","wait":false}"#)
+            .await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(w.fake.machines.lock().unwrap()[0].starting);
+        let next = w.fake.manager(w.dir.path());
+        if came_on {
+            next.resume().await;
+            next.upkeep(|_| true).await;
+            tokio::time::sleep(boot).await;
+        } else {
+            // It ended too, and then the person started it.
+            w.fake.person_turns("made-0", false);
+            next.resume().await;
+            w.fake.person_turns("made-0", true);
+        }
+        next.upkeep(|_| true).await;
+        assert!(w.fake.is_on("made-0"));
+        tokio::time::advance(REST_AFTER).await;
+        next.upkeep(|_| true).await;
+        assert_eq!(w.fake.is_on("made-0"), !came_on);
+    }
+}
+
 #[tokio::test]
 async fn given_a_person_driving_should_refuse_agents_acts_until_the_last_pane_goes() {
     let w = world(&[]);
