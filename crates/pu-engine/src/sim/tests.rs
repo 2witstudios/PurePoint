@@ -1,6 +1,6 @@
 //! The rules, against fake engines.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -736,8 +736,9 @@ async fn given_a_peers_path_should_stay_inside_its_project_wherever_links_lead()
     };
     let ag = agent("ag-1");
     w.open(peer, &ag, OPEN).await;
-    let install =
-        |path: PathBuf| serde_json::json!({ "action": "install", "path": path }).to_string();
+    let install = |path: std::path::PathBuf| {
+        serde_json::json!({ "action": "install", "path": path }).to_string()
+    };
     for (json, code) in [
         (shot(&root.join("in.png")), "ok"),
         (shot(&outside.join("out.png")), "SIM_BAD_PATH"),

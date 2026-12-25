@@ -77,7 +77,7 @@ impl Kit {
     pub fn node(&self, run: &Path, script: &str) -> Command {
         let mut report = std::ffi::OsString::from("--report-directory=");
         report.push(run);
-        let mut command = Command::new(self.root.join(node_name()));
+        let mut command = Command::from(pu_core::process::command(self.root.join(node_name())));
         procs::clean(&mut command);
         command.arg(report).arg(self.module(script));
         command
@@ -245,7 +245,11 @@ async fn make(source: &Source, to: &Path, progress: &Progress) -> SimResult<()> 
 
     progress("Unpacking simulator support", None);
     // Part of macOS, Windows and every Linux; Windows's reads zip files too.
-    let mut tar = Command::new(if cfg!(windows) { "tar.exe" } else { "tar" });
+    let mut tar = Command::from(pu_core::process::command(if cfg!(windows) {
+        "tar.exe"
+    } else {
+        "tar"
+    }));
     tar.arg("-xf").arg(&archive).arg("-C").arg(&unpacked);
     tar.arg("--strip-components=1");
     let output = procs::run(tar, UNPACK_PATIENCE).await?;
@@ -262,7 +266,7 @@ async fn make(source: &Source, to: &Path, progress: &Progress) -> SimResult<()> 
     } else {
         ("bin/node", "lib/node_modules/npm/bin/npm-cli.js")
     };
-    let mut ci = Command::new(unpacked.join(node));
+    let mut ci = Command::from(pu_core::process::command(unpacked.join(node)));
     procs::clean(&mut ci);
     ci.arg(unpacked.join(npm))
         .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
