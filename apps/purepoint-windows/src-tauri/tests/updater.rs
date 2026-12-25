@@ -112,6 +112,9 @@ impl FeedServer {
                 "windows-aarch64": platform,
                 "windows-x86_64-nsis": platform,
                 "windows-aarch64-nsis": platform,
+                // So these tests also run on a Mac.
+                "darwin-x86_64": platform,
+                "darwin-aarch64": platform,
             },
         });
         let routes = vec![
@@ -125,9 +128,12 @@ impl FeedServer {
         let counter = requests.clone();
         std::thread::spawn(move || {
             let stalls = AtomicUsize::new(stalls);
-            for stream in listener.incoming().flatten() {
-                respond(stream, &routes, &counter, &stalls);
-            }
+            // A thread each: a stalled download must not hold up the next try.
+            std::thread::scope(|scope| {
+                for stream in listener.incoming().flatten() {
+                    scope.spawn(|| respond(stream, &routes, &counter, &stalls));
+                }
+            });
         });
         Self { base, requests }
     }
