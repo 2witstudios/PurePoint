@@ -385,6 +385,8 @@ pub async fn serve_inbound<S>(
                 hello_pending = false;
                 match agreed {
                     Ok(Ok(agreed)) => {
+                        // It sends its hello only once its policy has let us in.
+                        engine.mesh_routes().lists_us(&peer.cert.member_id);
                         if let Some(code) = &refusal {
                             // Admitted to say why not (C25 overflow after TLS).
                             let _ = notice_tx.try_send(code.clone());

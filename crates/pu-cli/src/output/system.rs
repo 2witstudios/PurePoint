@@ -24,6 +24,39 @@ pub(crate) fn print_init_result(created: bool) {
     }
 }
 
+pub(crate) fn counts_line(c: &pu_core::protocol::InventoryCounts) -> String {
+    format!(
+        "{} projects, {} worktrees, {} running ({} AI, {} terminals), {} suspended, {} broken, {} unknown",
+        c.projects,
+        c.worktrees,
+        c.running,
+        c.running_ai_agents,
+        c.running_terminals,
+        c.suspended,
+        c.broken,
+        c.unknown
+    )
+}
+
+pub(crate) fn agent_line(a: &pu_core::protocol::AgentInventoryEntry) -> String {
+    let state = match a.state {
+        pu_core::protocol::AgentQueryState::Broken => super::ended_label(a.exit_code),
+        state => format!("{state:?}"),
+    };
+    format!(
+        "{}  {}  {}  {}  {}",
+        a.id,
+        a.name,
+        a.agent_type,
+        state,
+        a.project_root.as_deref().unwrap_or("standalone")
+    )
+}
+
+pub(crate) fn worktree_line(w: &pu_core::protocol::WorktreeInventoryEntry) -> String {
+    format!("{}  {}  {}  {}", w.id, w.name, w.branch, w.project_root)
+}
+
 /// One project of an inventory: its root, the repository it belongs to (its
 /// remote key; why it could not be read; or "no remote" for a local-only
 /// project) and its counts. A daemon older than protocol 23 reports no

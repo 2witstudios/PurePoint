@@ -1,19 +1,29 @@
 use owo_colors::OwoColorize;
 use pu_core::protocol::{
-    AgentInventoryEntry, AgentStatusReport, InventoryKind, ProjectGitIdentity, Request, Response,
+    AgentInventoryEntry, AgentStatusReport, InventoryKind, MeshDeviceAccess, ProjectGitIdentity,
+    Request, Response, UnboundMachineSocket,
 };
 use pu_core::signals::{SignalActivity, SignalSnapshot};
-use pu_core::types::{AgentStatus, WorktreeEntry};
+use pu_core::types::AgentStatus;
 
 use crate::client;
-use crate::commands::{agent_project_root, machine_view, project_root_string};
+use crate::commands::machine_rows::{self, Row};
+use crate::commands::machine_view::{self, MachineProject};
+use crate::commands::machines::{self, Checkout, Machine, Pick, Question, View};
+use crate::commands::{agent_project_root, project_root_string};
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-pub async fn run(socket: &Path, agent: Option<String>, json: bool) -> Result<(), CliError> {
+pub async fn run(
+    socket: &Path,
+    agent: Option<String>,
+    timeout: Option<u64>,
+    json: bool,
+) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
 
     if let Some(agent) = agent {
@@ -31,25 +41,45 @@ pub async fn run(socket: &Path, agent: Option<String>, json: bool) -> Result<(),
         return Ok(());
     }
     // An explicit --project (or --home) keeps the single-project view, with
-    // the machine and mesh identity beside it; plain status answers for the
-    // whole machine, from any directory.
+    // the machine and mesh identity beside it; plain status answers for every
+    // project, from any directory.
     if crate::commands::explicit_project().is_some() {
-        return single_project(socket, json).await;
+        return single_project(socket, timeout, json).await;
     }
-    machine_board(socket, json).await
+    board(socket, timeout, json).await
 }
 
-async fn single_project(socket: &Path, json: bool) -> Result<(), CliError> {
-    let project_root = project_root_string()?;
-    let resp = client::send_request(
-        socket,
-        &Request::Status {
-            project_root: project_root.clone(),
+/// A project's agents and worktrees.
+pub fn question() -> Question<fn(&str) -> Request> {
+    Question {
+        request: |root| Request::Status {
+            project_root: root.to_owned(),
             agent_id: None,
         },
-    )
-    .await?;
-    let resp = output::check_response(resp, json)?;
+        nothing: Response::StatusReport {
+            worktrees: Vec::new(),
+            agents: Vec::new(),
+        },
+    }
+}
+
+/// Print a project's agents and worktrees; `false` when it has none.
+fn print_report(answer: &Response) -> Result<bool, CliError> {
+    if matches!(answer, Response::StatusReport { worktrees, agents }
+        if worktrees.is_empty() && agents.is_empty())
+    {
+        return Ok(false);
+    }
+    output::print_response(answer, false)?;
+    Ok(true)
+}
+
+async fn single_project(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), CliError> {
+    let project_root = project_root_string()?;
+    let mut view = machines::view(socket, timeout, question())
+        .await
+        .map_err(|error| output::refused(error, json))?;
+    let rows = view.one_project()?;
     // The machine this project is on (C9). The local enrolment record adds its
     // key store, but never to a remote daemon's ID.
     let pu_dir = if crate::address::is_remote() {
@@ -63,11 +93,9 @@ async fn single_project(socket: &Path, json: bool) -> Result<(), CliError> {
     if json {
         // The project's git identity (C1) and the machine's identity (C9),
         // beside `worktrees` and `agents`.
-        let project = match resp {
-            Response::StatusReport { .. } => project_identity(socket, &project_root).await,
-            _ => None,
-        };
-        let mut value = status_json(&resp, project.as_ref())?;
+        let project = project_identity(socket, &project_root).await;
+        let mut value = status_json(rows.into(), project.as_ref())?;
+        view.add_json(&mut value);
         if let Some(object) = value.as_object_mut() {
             identity.add_json_fields(object);
             // MESH-ROOT: this machine's mesh, when it is in one (an older
@@ -79,205 +107,242 @@ async fn single_project(socket: &Path, json: bool) -> Result<(), CliError> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
-    output::print_response(&resp, json)?;
+    if view.several {
+        view.print(print_report, "no agents", |_| {})?;
+        machines::print_unanswered(&view.unanswered);
+    } else if let Some(Ok(report)) = view.checkouts.first().map(|checkout| &checkout.answer) {
+        output::print_response(report, false)?;
+    }
     if let Some(line) = identity.describe() {
         println!("Machine {line}");
     }
     Ok(())
 }
 
-/// One section of the machine board, in registry order.
-enum Section {
-    Agents {
-        worktrees: Vec<WorktreeEntry>,
-        agents: Vec<AgentStatusReport>,
-    },
-    Empty,
-    Unavailable(String),
+/// What one machine shows on the board.
+struct MachineBoard {
+    row: Row,
+    checkouts: Vec<Checkout>,
+    /// Agents the per-project reports cannot show: standalone shells come
+    /// from the global inventory, machine Home agents from a Home-scoped
+    /// query (global inventory excludes them by design).
+    standalone: Vec<AgentInventoryEntry>,
+    /// Why Home could not be read, instead of passing it as empty.
+    standalone_error: Option<String>,
+    /// Live sessions of unavailable projects, kept beside those projects'
+    /// errors.
+    by_unavailable_root: HashMap<String, Vec<AgentInventoryEntry>>,
 }
 
-impl Section {
-    /// Add every agent in the section — root plus each worktree's roster —
-    /// to the machine totals. Worktree entries carry the same live signal
-    /// root agents do, so pending attention counts identically.
-    fn tally(&self, totals: &mut Totals) {
-        if let Section::Agents { worktrees, agents } = self {
-            for agent in agents {
-                totals.record_report(agent);
-            }
-            for worktree in worktrees {
-                for agent in worktree.agents.values() {
-                    totals.record_entry(agent);
-                }
-            }
+/// Read one machine's board. `load`: its load too, which is only as good as
+/// the wait allows and never holds the rest up.
+async fn machine_board(
+    machine: Machine,
+    load: bool,
+    wait: Duration,
+) -> Result<MachineBoard, CliError> {
+    let started = Instant::now();
+    let daemon = &machine.daemon;
+    let stats = async {
+        if !load {
+            return None;
         }
-    }
-}
-
-async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
-    let projects = machine_view::registered_projects(socket).await?;
-    // Agents the per-project reports cannot show: standalone shells come
-    // from the global inventory, machine Home agents from a Home-scoped
-    // query (global inventory excludes them by design), and live sessions
-    // of unavailable projects are kept beside those projects' errors. A
-    // failed lookup keeps the section marked unavailable instead of
-    // passing as empty.
-    let mut standalone = Vec::new();
-    let mut by_unavailable_root: HashMap<String, Vec<AgentInventoryEntry>> = HashMap::new();
-    let mut standalone_error: Option<String> = None;
-    match machine_view::inventory_extras(socket, &projects).await {
-        Ok(mut extras) => {
-            standalone.append(&mut extras.standalone);
-            by_unavailable_root = extras.by_unavailable_root;
+        match daemon.within(wait).ask(&Request::MachineStats).await {
+            Ok(Response::MachineStats(stats)) => Some(stats),
+            _ => None,
         }
-        Err(error) => standalone_error = Some(error.to_string()),
-    }
-    match machine_view::home_agents(socket).await {
-        Ok(Some(mut agents)) => standalone.append(&mut agents),
-        Ok(None) => {}
-        Err(error) => {
-            standalone_error.get_or_insert_with(|| error.to_string());
-        }
-    }
-    if projects.is_empty() && standalone.is_empty() && standalone_error.is_none() {
-        if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "type": "machine_status",
-                    "projects": [],
-                }))?
-            );
-        } else {
-            println!("No registered projects — add one with `pu projects add` or `pu init`");
-        }
-        return Ok(());
-    }
-
-    let fetchable: Vec<machine_view::MachineProject> =
-        projects.iter().filter(|p| p.available).cloned().collect();
-    let results = machine_view::fan_out(socket, &fetchable, |root| Request::Status {
-        project_root: root.to_owned(),
-        agent_id: None,
-    })
-    .await;
-    let reports: HashMap<String, Result<Response, CliError>> = results.into_iter().collect();
-
-    let mut sections = Vec::new();
-    for project in &projects {
-        let section = if !project.available {
-            Section::Unavailable(
-                project
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "project unavailable".into()),
-            )
-        } else {
-            match reports.get(&project.root) {
-                Some(Ok(Response::StatusReport { worktrees, agents })) => {
-                    if worktrees.is_empty() && agents.is_empty() {
-                        Section::Empty
-                    } else {
-                        Section::Agents {
-                            worktrees: worktrees.clone(),
-                            agents: agents.clone(),
-                        }
-                    }
-                }
-                Some(Err(error)) => Section::Unavailable(error.to_string()),
-                Some(other) => Section::Unavailable(format!("unexpected daemon reply: {other:?}")),
-                None => Section::Unavailable("no daemon reply".into()),
+    };
+    let board = async {
+        let (health, report) = tokio::join!(
+            daemon.ask(&Request::Health),
+            machines::inventory(daemon, None, InventoryKind::Agents, None)
+        );
+        let report = report?;
+        let projects: Vec<MachineProject> =
+            report.projects.iter().cloned().map(Into::into).collect();
+        let extras = machine_view::inventory_extras(&projects, report.agents.clone());
+        let home = async {
+            match &health {
+                Ok(health) => machine_view::home_agents(daemon, health).await,
+                Err(error) => Err(CliError::Other(error.to_string())),
             }
         };
-        sections.push((project, section));
+        let question = question();
+        let (home, checkouts) = tokio::join!(
+            home,
+            machines::checkouts(&machine, projects, &Pick::All, &question)
+        );
+        Ok::<_, CliError>((
+            health.ok(),
+            report,
+            extras,
+            home,
+            checkouts,
+            started.elapsed(),
+        ))
+    };
+    let (stats, board) = tokio::join!(stats, board);
+    let (health, report, extras, home, checkouts, took) = board?;
+    let mut standalone = extras.standalone;
+    let standalone_error = match home {
+        Ok(mut agents) => {
+            standalone.append(&mut agents);
+            None
+        }
+        Err(error) => Some(error.to_string()),
+    };
+    Ok(MachineBoard {
+        row: Row {
+            health,
+            report: Some(report),
+            stats,
+            ms: took.as_millis() as u64,
+            ..Row::new(machine)
+        },
+        checkouts,
+        standalone,
+        standalone_error,
+        by_unavailable_root: extras.by_unavailable_root,
+    })
+}
+
+async fn board(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), CliError> {
+    let covered = machines::covered(socket).await?;
+    let several = covered.several();
+    let wait = machines::wait(timeout);
+    // One machine's text has no load to show, so it doesn't wait for it.
+    let load = json || several;
+    let (answered, unanswered) = machines::ask_all(&covered.machines, wait, |machine| {
+        machine_board(machine, load, wait)
+    })
+    .await?;
+
+    let mut rows = Vec::new();
+    let mut checkouts = Vec::new();
+    let mut standalone = Vec::new();
+    let mut standalone_errors = Vec::new();
+    let mut live: HashMap<(String, String), Vec<AgentInventoryEntry>> = HashMap::new();
+    for (machine, board) in answered {
+        rows.push(board.row);
+        checkouts.extend(board.checkouts);
+        standalone.extend(
+            board
+                .standalone
+                .into_iter()
+                .map(|agent| (machine.clone(), agent)),
+        );
+        if let Some(error) = board.standalone_error {
+            standalone_errors.push(if several {
+                format!("{}: {error}", machine.name)
+            } else {
+                error
+            });
+        }
+        for (root, agents) in board.by_unavailable_root {
+            live.insert((machine.name.clone(), root), agents);
+        }
     }
+    rows.extend(unanswered.iter().map(Row::unanswered));
+    // In roster order, like every list of machines.
+    let place = |row: &Row| {
+        covered
+            .machines
+            .iter()
+            .position(|machine| machine.member_id == row.machine.member_id)
+    };
+    rows.sort_by_key(place);
+    let standalone_error = (!standalone_errors.is_empty()).then(|| standalone_errors.join("; "));
+    if rows.first().is_some_and(|row| row.machine.local)
+        && let Ok(here) = crate::commands::local_project_root_string()
+    {
+        machine_rows::find_checkouts(&mut rows, Path::new(&here));
+    }
+    let facts = match covered.mesh {
+        Some(_) => add_routes(socket, &mut rows).await,
+        None => MeshFacts::default(),
+    };
+    let view = View {
+        checkouts,
+        unanswered,
+        several,
+    };
+    let live_of = |checkout: &Checkout| {
+        live.get(&(checkout.machine.name.clone(), checkout.project.root.clone()))
+    };
 
     if json {
         let mut list = Vec::new();
-        for (project, section) in &sections {
-            let mut entry = serde_json::json!({
-                "project_root": project.root,
-                "name": project.name,
-                "available": project.available,
-            });
-            match section {
-                Section::Agents { worktrees, agents } => {
-                    entry["worktrees"] = serde_json::to_value(worktrees)?;
-                    entry["agents"] = serde_json::to_value(agents)?;
-                }
-                Section::Empty => {
-                    entry["worktrees"] = serde_json::Value::Array(Vec::new());
-                    entry["agents"] = serde_json::Value::Array(Vec::new());
-                }
-                Section::Unavailable(error) => {
-                    entry["error"] = serde_json::Value::String(error.clone());
+        for project in view.projects() {
+            let mut entry = project.json();
+            entry["available"] = project
+                .checkouts
+                .iter()
+                .any(|checkout| checkout.project.available)
+                .into();
+            if let Some(mut rows) = project.rows() {
+                entry["worktrees"] = rows.remove("worktrees").unwrap_or_default();
+                entry["agents"] = rows.remove("agents").unwrap_or_default();
+            }
+            let mut live_agents = Vec::new();
+            for checkout in &project.checkouts {
+                for agent in live_of(checkout).into_iter().flatten() {
+                    live_agents.push(tagged(agent, &checkout.machine)?);
                 }
             }
-            if let Some(live) = by_unavailable_root.get(&project.root) {
-                entry["live_agents"] = serde_json::to_value(live)?;
+            if !live_agents.is_empty() {
+                entry["live_agents"] = live_agents.into();
             }
             list.push(entry);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "type": "machine_status",
-                "projects": list,
-                "standalone": serde_json::to_value(&standalone)?,
-                "standalone_error": standalone_error,
-            }))?
-        );
+        let standalone = standalone
+            .iter()
+            .map(|(machine, agent)| tagged(agent, machine))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut value = serde_json::json!({
+            "type": "machine_status",
+            "mesh_id": covered.mesh.as_ref().map(|mesh| &mesh.mesh_id),
+            "policy_version": covered.mesh.as_ref().map(|mesh| mesh.policy_version),
+            "machines": rows.iter().map(machine_rows::row_json).collect::<Vec<_>>(),
+            "projects": list,
+            "standalone": standalone,
+            "standalone_error": standalone_error,
+            "unanswered": machines::unanswered_json(&view.unanswered),
+        });
+        if !facts.unbound.is_empty() {
+            value["unbound_machine_sockets"] = serde_json::to_value(&facts.unbound)?;
+        }
+        if let Some(devices) = &facts.devices {
+            value["devices"] = serde_json::to_value(devices)?;
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
 
-    let mut totals = Totals::default();
-    for (_, section) in &sections {
-        section.tally(&mut totals);
+    if several {
+        let name = covered.mesh.as_ref().map_or("", |mesh| mesh.name.as_str());
+        println!("{}", machine_rows::table(name, &rows));
+        facts.print(&rows);
     }
-    for agent in &standalone {
+    let projects = view.projects().len();
+    if projects == 0 && standalone.is_empty() && standalone_error.is_none() {
+        println!("No registered projects — add one with `pu projects add` or `pu init`");
+        machines::print_unanswered(&view.unanswered);
+        return Ok(());
+    }
+    let mut totals = Totals::default();
+    for answer in view.checkouts.iter().filter_map(|c| c.answer.as_ref().ok()) {
+        totals.record_answer(answer);
+    }
+    let live_agents = live.values().flatten();
+    for agent in standalone.iter().map(|(_, agent)| agent).chain(live_agents) {
         totals.record_inventory(agent);
     }
-    for agents in by_unavailable_root.values() {
-        for agent in agents {
-            totals.record_inventory(agent);
+    println!("{}", totals.header(projects).bold());
+    view.print(print_report, "no agents", |checkout| {
+        if let Some(agents) = live_of(checkout) {
+            print_inventory(agents.iter().map(|agent| (agent, None)));
         }
-    }
-    println!("{}", totals.header(projects.len()).bold());
-
-    for (project, section) in &sections {
-        println!("\n{} {}", project.name.bold(), project.root.dimmed());
-        match section {
-            Section::Agents { worktrees, agents } => {
-                output::print_response(
-                    &Response::StatusReport {
-                        worktrees: worktrees.clone(),
-                        agents: agents.clone(),
-                    },
-                    false,
-                )?;
-            }
-            Section::Empty => println!("{}", "no agents".dimmed()),
-            Section::Unavailable(error) => {
-                println!("{} {error}", "unavailable:".red().bold());
-                if let Some(live) = by_unavailable_root.get(&project.root) {
-                    println!(
-                        "{:<14} {:<16} {}",
-                        "ID".bold(),
-                        "NAME".bold(),
-                        "STATUS".bold()
-                    );
-                    for agent in live {
-                        println!(
-                            "{:<14} {:<16} {}",
-                            agent.id.dimmed(),
-                            agent.name,
-                            inventory_state_colored(agent.state, agent.exit_code),
-                        );
-                    }
-                }
-            }
-        }
-    }
+    })?;
 
     if let Some(error) = &standalone_error {
         println!(
@@ -292,22 +357,103 @@ async fn machine_board(socket: &Path, json: bool) -> Result<(), CliError> {
             "Home & standalone".bold(),
             "(no project)".dimmed()
         );
-        println!(
-            "{:<14} {:<16} {}",
-            "ID".bold(),
-            "NAME".bold(),
-            "STATUS".bold()
+        print_inventory(
+            standalone
+                .iter()
+                .map(|(machine, agent)| (agent, several.then_some(machine.name.as_str()))),
         );
-        for agent in &standalone {
+    }
+    machines::print_unanswered(&view.unanswered);
+    Ok(())
+}
+
+fn tagged(agent: &AgentInventoryEntry, machine: &Machine) -> Result<serde_json::Value, CliError> {
+    let mut row = serde_json::to_value(agent)?;
+    machines::tag(&mut row, machine, None);
+    Ok(row)
+}
+
+/// Agents known only from the inventory, with their machine when it matters.
+fn print_inventory<'a>(agents: impl Iterator<Item = (&'a AgentInventoryEntry, Option<&'a str>)>) {
+    println!(
+        "{:<14} {:<16} {}",
+        "ID".bold(),
+        "NAME".bold(),
+        "STATUS".bold()
+    );
+    for (agent, machine) in agents {
+        println!(
+            "{:<14} {:<16} {}{}",
+            agent.id.dimmed(),
+            agent.name,
+            inventory_state_colored(agent.state, agent.exit_code),
+            machine.map_or(String::new(), |name| format!(" on {name}")),
+        );
+    }
+}
+
+/// What this machine's daemon says of its own part in the mesh.
+#[derive(Default)]
+struct MeshFacts {
+    /// The virtual sockets it could not bind (C41).
+    unbound: Vec<UnboundMachineSocket>,
+    devices: Option<MeshDeviceAccess>,
+}
+
+/// Add the route of this machine's session to each machine (C38), as it is
+/// once they have been asked.
+async fn add_routes(socket: &Path, rows: &mut [Row]) -> MeshFacts {
+    let Ok(Response::MeshResult {
+        sessions: Some(sessions),
+        unbound_machine_sockets,
+        devices,
+        ..
+    }) = client::send_local_request(socket, &Request::MeshStatus).await
+    else {
+        return MeshFacts::default();
+    };
+    for row in rows.iter_mut().filter(|row| !row.machine.local) {
+        // The newest outbound session: an upgraded route (C38).
+        row.route = sessions
+            .iter()
+            .rev()
+            .find(|session| {
+                Some(&session.member_id) == row.machine.member_id.as_ref()
+                    && session.direction == "outbound"
+            })
+            .and_then(|session| session.route.clone());
+    }
+    MeshFacts {
+        unbound: unbound_machine_sockets.unwrap_or_default(),
+        devices,
+    }
+}
+
+impl MeshFacts {
+    fn print(&self, rows: &[Row]) {
+        for socket in &self.unbound {
+            let name = rows
+                .iter()
+                .find(|row| row.machine.member_id.as_ref() == Some(&socket.member_id))
+                .map_or(socket.member_id.as_str(), |row| row.machine.name.as_str());
             println!(
-                "{:<14} {:<16} {}",
-                agent.id.dimmed(),
-                agent.name,
-                inventory_state_colored(agent.state, agent.exit_code),
+                "{name}'s virtual socket could not be bound (retrying): {}\n",
+                socket.error
+            );
+        }
+        // Say why phones and tablets can't connect here.
+        if let Some(MeshDeviceAccess {
+            offered: false,
+            reason,
+            ..
+        }) = &self.devices
+        {
+            println!(
+                "Phones and tablets can't connect to this machine: {}\n",
+                reason.as_deref().unwrap_or("the mesh port isn't open")
             );
         }
     }
-    Ok(())
 }
 
 /// The board's only place the coarse inventory state appears, for sessions
@@ -340,6 +486,21 @@ struct Totals {
 }
 
 impl Totals {
+    /// Count every agent of a project: root plus each worktree's roster.
+    /// Worktree entries carry the same live signal root agents do, so
+    /// pending attention counts identically.
+    fn record_answer(&mut self, answer: &Response) {
+        let Response::StatusReport { worktrees, agents } = answer else {
+            return;
+        };
+        for agent in agents {
+            self.record_report(agent);
+        }
+        for agent in worktrees.iter().flat_map(|w| w.agents.values()) {
+            self.record_entry(agent);
+        }
+    }
+
     fn record_report(&mut self, agent: &AgentStatusReport) {
         self.record(
             agent.status,
@@ -464,10 +625,9 @@ async fn project_identity(socket: &Path, project_root: &str) -> Option<ProjectGi
 /// A status report as JSON with the project's git identity fields
 /// (`project_id`, `remote_key`, …) beside `worktrees` and `agents`.
 fn status_json(
-    response: &Response,
+    mut value: serde_json::Value,
     identity: Option<&ProjectGitIdentity>,
 ) -> Result<serde_json::Value, CliError> {
-    let mut value = serde_json::to_value(response)?;
     if let (Some(object), Some(identity)) = (value.as_object_mut(), identity)
         && let serde_json::Value::Object(fields) = serde_json::to_value(identity)?
     {
@@ -506,17 +666,14 @@ mod tests {
 
     #[test]
     fn given_an_identity_should_add_its_fields_to_the_status_json() {
-        let response = Response::StatusReport {
-            worktrees: vec![],
-            agents: vec![],
-        };
+        let report = serde_json::to_value(question().nothing).unwrap();
         let identity = ProjectGitIdentity {
             project_id: Some("p-abcdefghijklmnop".into()),
             remote_key: Some("github.com/o/r".into()),
             current_branch: Some("main".into()),
             ..Default::default()
         };
-        let json = status_json(&response, Some(&identity)).unwrap();
+        let json = status_json(report.clone(), Some(&identity)).unwrap();
         assert_eq!(json["type"], "status_report");
         assert_eq!(json["project_id"], "p-abcdefghijklmnop");
         assert_eq!(json["remote_key"], "github.com/o/r");
@@ -524,7 +681,7 @@ mod tests {
         assert!(json.get("head").is_none());
         assert!(json["worktrees"].is_array());
 
-        let plain = status_json(&response, None).unwrap();
+        let plain = status_json(report, None).unwrap();
         assert!(plain.get("project_id").is_none());
     }
 

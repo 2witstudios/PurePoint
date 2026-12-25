@@ -7,8 +7,9 @@ use crate::{ProjectsAction, client, daemon_ctrl, output};
 
 pub async fn run(socket: &Path, action: ProjectsAction) -> Result<(), CliError> {
     match action {
-        ProjectsAction::List { json, .. } => {
-            crate::commands::inventory::run(socket, InventoryKind::Projects, None, json).await
+        ProjectsAction::List { timeout, json } => {
+            crate::commands::inventory::run(socket, InventoryKind::Projects, None, timeout, json)
+                .await
         }
         ProjectsAction::Add { path, json } => {
             let root = resolve(path, RootDefault::Init)?;
@@ -245,7 +246,7 @@ async fn set_location(socket: &Path, project_root: &str, location: &str) -> Resu
     let stored = if option.key == LOCAL_LOCATION {
         crate::address::local_mesh(socket)
             .await?
-            .map_or_else(|| LOCAL_LOCATION.to_owned(), |(me, _)| me)
+            .map_or_else(|| LOCAL_LOCATION.to_owned(), |(mesh, _)| mesh.member_id)
     } else {
         option.key.clone()
     };

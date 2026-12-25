@@ -134,6 +134,33 @@ pub enum PresetCommand {
     },
 }
 
+impl Command {
+    /// The agent it names, whether it changes something, and its `--json`.
+    pub fn agent(&mut self) -> Option<(&mut String, bool, bool)> {
+        match self {
+            Self::List {
+                agent: Some(id),
+                json,
+            } => Some((id, false, *json)),
+            Self::Add {
+                agent: id, json, ..
+            }
+            | Self::Subscribe {
+                agent: Some(id),
+                json,
+            }
+            | Self::Dismiss {
+                agent: Some(id),
+                json,
+            } => Some((id, true, *json)),
+            Self::Pause { which } | Self::Resume { which } | Self::Remove { which } => {
+                Some((&mut which.agent, true, which.json))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// One trigger.
 #[derive(clap::Args)]
 pub struct TriggerFlags {

@@ -94,6 +94,15 @@ relaunch. If recovery already ran, you're done.
 ### Changed
 
 - **Messages that had to wait reach a chat together.** When a chat becomes free, the first plain message starts a turn and the ones right behind it join it, instead of each taking a turn. An agent that takes no input while it works still gets them one turn at a time. Messages sent with **Queue for next turn** or `--queue`, commands and triggers keep a turn of their own, and the order never changes.
+- **`pu` treats all your machines as one, as the apps do.** `pu status`, `projects list`, `agents list`, `worktrees list`, `pulse`, `diff` and `watch` show every project on every machine in your mesh. An agent or worktree ID works from any machine and any folder: `pu read ag-xxx`. A machine that is offline or slow is named, and the rest is still shown. `--machine <name>` narrows a command to one machine, and `pu spawn` still runs here unless you add `--at`. `clean --all`, `kill --all` and `bench --all` still act on one machine, and now say what the project has left on the others. If a script reads one machine only, add `--machine local`.
+
+### Removed
+
+- **`pu status --mesh` and `--global`.** Showing every machine is now the default. In `pu status --json`, the machines are in `machines`, and their agents are with their projects.
+
+### Fixed
+
+- **A machine that just joined your mesh can be reached a few seconds sooner.** If it was called before the other machine had heard of it, calls kept answering that it wasn't known for up to 5 seconds, even after the other machine had connected to it.
 
 ### Fixed
 
