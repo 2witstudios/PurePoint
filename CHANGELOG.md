@@ -100,6 +100,7 @@ relaunch. If recovery already ran, you're done.
 - **Stopping an agent also ends processes that ignore the request and outlive it**, such as a dev server. They kept running once the agent itself had exited; now they get the rest of the 5 seconds, then are ended.
 - **Debug builds of the iPhone and iPad apps can register for notifications.** They called Apple's test environment `sandbox`, a name the push relay refuses; they now say `development`. If you set `PPPushEnvironment` to `sandbox` in your own build, change it to `development`.
 - **On the Mac and iPad, recording ⇧⌘[ or ⇧⌘] as a shortcut says that the tab shortcuts already use it.** It was saved as ⇧⌘{ or ⇧⌘}, beside the one it clashed with. Shortcuts you saved that way are corrected once, when the app next starts, wherever the key is certain. If one with Shift and a symbol or number stops working, record it again.
+- **A message to a working Claude chat reaches it at its next step again**, whether you or another agent sent it. With Claude Code 2.1.336 or later, each one waited for the turn to end and then took a turn of its own, so messages piled up.
 
 ## [0.19.0] — 2026-12-24
 
