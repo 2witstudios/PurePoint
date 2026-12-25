@@ -116,6 +116,9 @@ jobs:
           persist-credentials: false
       - name: Shared chat Markdown parser tests
         run: python3 ../shared/ChatMarkdown/check-markdown.py
+      - name: Turn on keyboard navigation
+        # PullRequestOfferFocusTests skip without it. A step of its own, so local-gate.sh never sets it on a person's Mac.
+        run: defaults write -g AppleKeyboardUIMode -int 2
       - name: Shared agent chat tests (composer, highlighter, tokens)
         run: python3 ../shared/AgentChat/check-agent-chat.py
       - name: Shared push sources (preview decryption, registration, extension typecheck)
