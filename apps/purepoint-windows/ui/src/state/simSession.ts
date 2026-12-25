@@ -428,8 +428,10 @@ export class SimSession {
     } else {
       drivingHere = false;
     }
-    // Off: the last picture is stale.
-    const frame = sim.power === 'on' ? this.state.frame : null;
+    // Off or turning off: the last picture is stale. A frame that came while it was starting
+    // is kept (a still screen may send no other), under the cover until the state says on.
+    const stale = sim.power === 'off' || sim.power === 'shutting_down';
+    const frame = stale ? null : this.state.frame;
     this.store.setState({ sim, frame, drivingHere });
     if (renamed) this.onSim(sim);
   }
