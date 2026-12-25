@@ -1171,7 +1171,7 @@ async fn given_text_that_does_not_arrive_should_tell_only_the_pane_that_sent_it(
     let sim = w.open(A, &ag, OPEN).await;
     let (device, one) = w.sims.attach(A, &sim.sim_id).await.unwrap();
     let (_, two) = w.sims.attach(A, &sim.sim_id).await.unwrap();
-    let (mut told, untold) = (one.not_typed(), two.not_typed());
+    let (mut told, untold) = (one.failed(), two.failed());
     let text = SimInputEvent::Text { text: "é".into() };
     device.input(&one, text).unwrap();
     w.fake.emit(ScreenEvent::NotTyped("no clipboard".into()));
@@ -1185,6 +1185,23 @@ async fn given_text_that_does_not_arrive_should_tell_only_the_pane_that_sent_it(
     assert_eq!(w.code(A, &ag, typed).await, "ok");
     w.fake.emit(ScreenEvent::NotTyped("no keys".into()));
     assert!(!told.has_changed().unwrap());
+    assert!(!untold.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn given_a_slow_button_that_fails_should_tell_only_the_pane_that_pressed_it() {
+    let w = world(&[]);
+    let sim = w.open(A, &agent("ag-1"), OPEN).await;
+    let (_, one) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let (_, two) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let (mut told, untold) = (one.failed(), two.failed());
+    w.fake.cannot_lock.store(true, Ordering::SeqCst);
+    let press = r#"{"action":"input","event":{"kind":"button","button":"lock"}}"#;
+    let press = press.replacen('{', &format!(r#"{{"sim_id":"{}","#, sim.sim_id), 1);
+    assert_eq!(w.code(A, &Caller::Viewer(one), &press).await, "ok");
+    told.changed().await.unwrap();
+    let error = told.borrow_and_update().clone().unwrap();
+    assert_eq!((error.code, &*error.message), ("SIM_FAILED", "no lock"));
     assert!(!untold.has_changed().unwrap());
 }
 

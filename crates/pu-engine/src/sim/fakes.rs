@@ -68,6 +68,7 @@ pub struct State {
     /// Why it refuses text, if it does.
     pub refuses_text: Mutex<Option<String>>,
     pub cannot_ready: AtomicBool,
+    pub cannot_lock: AtomicBool,
     /// How long getting ready takes.
     pub ready_ms: AtomicU64,
     pub cannot_list: AtomicBool,
@@ -485,6 +486,9 @@ impl Control for Fake {
     }
 
     fn lock<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
+        if self.cannot_lock.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(SimError::new("SIM_FAILED", "no lock")) });
+        }
         ok(())
     }
 

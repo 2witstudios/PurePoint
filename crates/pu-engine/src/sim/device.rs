@@ -63,7 +63,7 @@ fn address(viewer: &Viewer) -> usize {
 }
 
 /// Holds why text did not arrive, for whoever sent it.
-type NotTyped = watch::Sender<Option<SimError>>;
+type Failed = watch::Sender<Option<SimError>>;
 
 /// A pane showing the simulator.
 #[derive(Debug)]
@@ -74,8 +74,8 @@ pub struct Viewer {
     /// The longest side it draws, in pixels.
     longest: Mutex<Option<u32>>,
     closed: watch::Sender<bool>,
-    /// The last text it sent that did not arrive.
-    not_typed: NotTyped,
+    /// Why the last thing it sent that was answered at once did not work after all.
+    failed: Failed,
     why: Mutex<Option<(SimClosedReason, String)>>,
 }
 
@@ -84,8 +84,13 @@ impl Viewer {
         self.closed.subscribe()
     }
 
-    pub fn not_typed(&self) -> watch::Receiver<Option<SimError>> {
-        self.not_typed.subscribe()
+    pub fn failed(&self) -> watch::Receiver<Option<SimError>> {
+        self.failed.subscribe()
+    }
+
+    /// Tells it so.
+    pub fn fail(&self, error: SimError) {
+        self.failed.send_replace(Some(error));
     }
 
     /// Why its stream is over.
@@ -170,7 +175,7 @@ pub struct Sim {
     viewers: Mutex<Vec<Arc<Viewer>>>,
     held: Mutex<Held>,
     /// Told when the text sent last does not arrive.
-    typed_by: Mutex<Option<NotTyped>>,
+    typed_by: Mutex<Option<Failed>>,
     state: Mutex<State>,
     /// Where an agent's finger is, while down.
     agents_finger: Mutex<Option<(f64, f64)>>,
@@ -551,7 +556,7 @@ impl Sim {
             peer: asker.peer,
             longest: Mutex::default(),
             closed: watch::Sender::new(false),
-            not_typed: watch::Sender::new(None),
+            failed: watch::Sender::new(None),
             why: Mutex::default(),
         });
         // Listed before it is checked, so a claim made or ended meanwhile closes it.
@@ -721,7 +726,7 @@ impl Sim {
             }
             SimInputEvent::Key { action, code } => ScreenInput::Key { action, code },
             SimInputEvent::Text { text } => {
-                *lock(&self.typed_by) = Some(viewer.not_typed.clone());
+                *lock(&self.typed_by) = Some(viewer.failed.clone());
                 ScreenInput::Text(text.as_str().into())
             }
             SimInputEvent::Button { button } => {

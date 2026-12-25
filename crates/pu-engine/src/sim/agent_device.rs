@@ -177,6 +177,16 @@ impl AgentDevice {
         Ok(())
     }
 
+    async fn turn_lock(&self, id: &str) -> SimResult<()> {
+        let now = self.ask(id, &["lock-screen", "status"], LATER).await?;
+        let to = match now["state"].as_str() {
+            Some("locked") => "unlock",
+            _ => "lock",
+        };
+        self.ask(id, &["lock-screen", to], LATER).await?;
+        Ok(())
+    }
+
     /// Its daemon does not name the folder on its command line, but notes its id there.
     fn daemon_id(&self) -> Option<u32> {
         #[derive(Deserialize)]
@@ -241,13 +251,13 @@ impl Control for AgentDevice {
     fn lock<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
         Box::pin(async move {
             self.started(id).await?;
-            let now = self.ask(id, &["lock-screen", "status"], LATER).await?;
-            let to = match now["state"].as_str() {
-                Some("locked") => "unlock",
-                _ => "lock",
-            };
-            self.ask(id, &["lock-screen", to], LATER).await?;
-            Ok(())
+            // It needs a session, on whatever: the home screen's leaves the app in front there.
+            if !lock(&self.open).contains_key(id) {
+                self.follow(id, HOME_SCREEN).await?;
+            }
+            self.turn_lock(id).await.inspect_err(|_| {
+                lock(&self.open).remove(id);
+            })
         })
     }
 
@@ -343,6 +353,36 @@ mod tests {
         assert!(state.owned_processes().await.unwrap().is_empty());
         let daemon = nix::unistd::Pid::from_raw(i32::try_from(daemon).unwrap());
         let _ = nix::sys::signal::kill(daemon, nix::sys::signal::Signal::SIGKILL);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_nothing_typed_yet_should_lock_and_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        // As the real one: only `open` starts a session, and the lock needs one.
+        let script = r#"[ -e state ] || echo unlocked > state
+            case "$*" in
+            *' open '*) echo "$*" >> opened;;
+            *lock-screen*) [ -e opened ] || {
+                echo '{"success":false,"error":{"message":"No active session"}}'; exit; };;
+            esac
+            case "$*" in
+            *' lock '*) echo locked > state;;
+            *' unlock '*) echo unlocked > state;;
+            esac
+            echo "{\"success\":true,\"data\":{\"state\":\"$(cat state)\"}}""#;
+        let kits = Arc::new(Kits::with_node(&dir.path().join("kits"), script));
+        let run = dir.path().join("run");
+        let control = AgentDevice::new(kits, run.clone(), Owner::default());
+        for wanted in ["locked", "unlocked"] {
+            control.lock("ID").await.unwrap();
+            let state = std::fs::read_to_string(run.join("work/state")).unwrap();
+            assert_eq!(state.trim(), wanted);
+        }
+        // Once, and never an app: that would come to the front.
+        let opened = std::fs::read_to_string(run.join("work/opened")).unwrap();
+        assert_eq!(opened.lines().count(), 1, "{opened}");
+        assert!(opened.contains("--surface springboard"), "{opened}");
     }
 
     #[test]

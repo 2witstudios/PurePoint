@@ -247,6 +247,16 @@ impl World {
         self.pu(&["snapshot"])
     }
 
+    /// Locked, an iPhone shows its lock screen; the same button opens it again, with the
+    /// app that shows `text` still in front.
+    #[track_caller]
+    fn locks_and_unlocks(&self, text: &str) {
+        self.pu(&["button", "lock"]);
+        self.see("Swipe up to unlock");
+        self.pu(&["button", "lock"]);
+        self.see(text);
+    }
+
     /// Waits until `text` is gone.
     #[track_caller]
     fn see_no(&self, text: &str) {
@@ -908,6 +918,8 @@ fn ios_simulator_through_pu_sim() {
 
     world.pu(&["launch", SETTINGS]);
     world.see("General");
+    // Before anything was typed, too.
+    world.locks_and_unlocks("General");
     // A scroll goes as far as it says and no further: a fling would end where the long one does,
     // with Accessibility gone. The same one back shows the top again.
     for (amount, stays) in [("0.5", true), ("0.8", false)] {
@@ -1058,11 +1070,7 @@ fn ios_simulator_through_pu_sim() {
     world.picks_red(&sim_id);
     ios_settings(&world);
 
-    // Locked, it shows the lock screen; the same button opens it again.
-    world.pu(&["button", "lock"]);
-    world.see("Swipe up to unlock");
-    world.pu(&["button", "lock"]);
-    world.see("Greeted");
+    world.locks_and_unlocks("Greeted");
     world.pu(&["button", "home"]);
     world.see_no("Greeted");
     world.pu(&["launch", APP]);
