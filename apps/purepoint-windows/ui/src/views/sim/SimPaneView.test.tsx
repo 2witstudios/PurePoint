@@ -360,6 +360,90 @@ describe('SimPaneView', () => {
     }
   });
 
+  it('lets only Escape and the shortcuts reach the simulator while selecting, and lifts a finger first', async () => {
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly report: () => void) {}
+      observe() {
+        this.report();
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    const box = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ width: 400, height: 800, left: 0, top: 0 } as DOMRect);
+    // jsdom has no pointer capture.
+    Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+      value: vi.fn(),
+      configurable: true,
+    });
+    try {
+      const { send, sent, clipboard } = setup();
+      await send({
+        type: 'sim',
+        sim: sim({ screen: { width: 400, height: 800, orientation: 'portrait' } }),
+      });
+      await send({ type: 'live' });
+      await send({ type: 'frame', seq: 1, data: 'x', width: 400, height: 800, rotation: 0 });
+      const canvas = screen.getByTestId('sim-canvas');
+      const input = () => sent.filter((op) => op.action !== 'frame_ack' && op.action !== 'resize');
+      fireEvent.pointerDown(canvas, {
+        clientX: 200,
+        clientY: 400,
+        button: 0,
+        pointerType: 'mouse',
+        pointerId: 1,
+      });
+      fireEvent.pointerMove(canvas, {
+        clientX: 100,
+        clientY: 200,
+        pointerType: 'mouse',
+        pointerId: 1,
+      });
+      // A key held into selecting keeps its release out of the simulator too.
+      fireEvent.keyDown(canvas, { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+      const before = input().length;
+      fireEvent.click(screen.getByRole('button', { name: 'Select Element' }));
+      // The finger that was down is lifted where it was.
+      expect(input().slice(before)).toEqual([
+        { action: 'input', event: { kind: 'touch', phase: 'end', x: 0.25, y: 0.25 } },
+      ]);
+      const lifted = input().length;
+      fireEvent.pointerUp(canvas, {
+        clientX: 100,
+        clientY: 200,
+        pointerType: 'mouse',
+        pointerId: 1,
+      });
+      fireEvent.keyDown(canvas, { key: 'a', code: 'KeyA' });
+      fireEvent.keyUp(canvas, { key: 'a', code: 'KeyA' });
+      fireEvent.keyDown(canvas, { key: 'v', code: 'KeyV', ctrlKey: true });
+      fireEvent.wheel(canvas, { clientX: 200, clientY: 400, deltaY: 120 });
+      fireEvent.compositionEnd(canvas, { data: 'か' });
+      await flush();
+      expect(clipboard.readText).not.toHaveBeenCalled();
+      expect(input().length).toBe(lifted);
+      fireEvent.keyDown(canvas, { key: 's', code: 'KeyS', ctrlKey: true });
+      expect(input().slice(lifted)).toEqual([{ action: 'screenshot' }]);
+      fireEvent.keyDown(canvas, { key: 'Escape', code: 'Escape' });
+      expect(screen.queryByTestId('sim-select-card')).not.toBeInTheDocument();
+      fireEvent.keyUp(canvas, { key: 'Escape', code: 'Escape' });
+      fireEvent.keyUp(canvas, { key: 'Shift', code: 'ShiftLeft' });
+      expect(input().slice(lifted + 1)).toEqual([]);
+      // Selecting over, keys reach the simulator again.
+      fireEvent.keyDown(canvas, { key: 'a', code: 'KeyA' });
+      expect(input().slice(lifted + 1)).toEqual([
+        { action: 'input', event: { kind: 'key', action: 'down', code: 'KeyA' } },
+        { action: 'input', event: { kind: 'key', action: 'up', code: 'KeyA' } },
+      ]);
+    } finally {
+      box.mockRestore();
+      Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture');
+      globalThis.ResizeObserver = original;
+    }
+  });
+
   it('offers no Select Element to a pane that may only watch (C2 v2)', async () => {
     const { send } = setup({ mayDrive: false });
     await send({ type: 'sim', sim: sim() });

@@ -1027,7 +1027,13 @@ function SimCanvas({
   /** Where the upright screen is drawn, in CSS pixels of the pane: input maps through it. */
   const drawnRect = useRef<Rect | null>(null);
   /** The mouse or pen drag in progress (a pinch when it began with Alt held). */
-  const drag = useRef<{ pointerId: number; pinch: boolean } | null>(null);
+  const drag = useRef<{
+    pointerId: number;
+    pinch: boolean;
+    at: { x: number; y: number };
+  } | null>(null);
+  /** Keys pressed while selecting: their release must not reach the simulator either. */
+  const heldWhileSelecting = useRef(new Set<string>());
   /** Fingers on a touchscreen, and the wait for a second one. */
   const fingers = useRef(new SimTouchTracker());
   const fingerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1183,6 +1189,22 @@ function SimCanvas({
     drag.current = null;
     fingers.current.cancelled();
   }, [interactive]);
+  // Selecting starts: a finger already down is lifted, so nothing stays pressed while a click
+  // only picks (SimCanvas lifts it too).
+  useEffect(() => {
+    if (!selecting || !interactive) return;
+    if (fingerTimer.current !== null) {
+      clearTimeout(fingerTimer.current);
+      fingerTimer.current = null;
+    }
+    const events = fingers.current.cancelled();
+    const current = drag.current;
+    drag.current = null;
+    if (current !== null) events.push(touchInput('end', current.at, current.pinch));
+    for (const event of events) live.current.onInput(event);
+    // Only on the change: `interactive` turning off lifts on its own, sending nothing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selecting]);
   useEffect(
     () => () => {
       if (fingerTimer.current !== null) clearTimeout(fingerTimer.current);
@@ -1269,7 +1291,7 @@ function SimCanvas({
         if (point === null) return;
         // Captured, so a drag that leaves the pane keeps reaching the simulator until release.
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { pointerId: event.pointerId, pinch: event.altKey };
+        drag.current = { pointerId: event.pointerId, pinch: event.altKey, at: point };
         onInput(touchInput('begin', point, event.altKey));
       }}
       onPointerMove={(event) => {
@@ -1282,7 +1304,9 @@ function SimCanvas({
         const current = drag.current;
         if (current?.pointerId !== event.pointerId) return;
         const point = fraction(event, true);
-        if (point !== null) onInput(touchInput('move', point, current.pinch));
+        if (point === null) return;
+        current.at = point;
+        onInput(touchInput('move', point, current.pinch));
       }}
       onPointerUp={endDrag}
       onPointerCancel={(event) => {
@@ -1296,7 +1320,8 @@ function SimCanvas({
         event.preventDefault();
       }}
       onWheel={(event) => {
-        if (!interactive) return;
+        // While selecting, a scroll would take control from whoever drives.
+        if (!interactive || selecting) return;
         const element = box.current;
         if (element === null) return;
         const rect = inputRect();
@@ -1323,7 +1348,8 @@ function SimCanvas({
       }}
       onCompositionEnd={(event) => {
         // What an input method composed: typed as committed text.
-        if (interactive && event.data !== '') onInput({ kind: 'text', text: event.data });
+        if (interactive && !selecting && event.data !== '')
+          onInput({ kind: 'text', text: event.data });
         if (keys.current !== null) keys.current.value = '';
       }}
     >
@@ -1349,6 +1375,7 @@ function SimCanvas({
     if (!interactive) return;
     if (selecting && down && event.key === 'Escape') {
       event.preventDefault();
+      heldWhileSelecting.current.add(event.code);
       onStopSelecting();
       return;
     }
@@ -1369,6 +1396,15 @@ function SimCanvas({
         }
       }
     }
+    // While selecting only Escape and the shortcuts work: a key, a paste or typed text would
+    // take control from whoever drives (SimCanvas: guard !selects). A key held across the
+    // change keeps its release to itself too.
+    if (selecting) {
+      if (down) heldWhileSelecting.current.add(event.code);
+      else heldWhileSelecting.current.delete(event.code);
+      return;
+    }
+    if (!down && heldWhileSelecting.current.delete(event.code)) return;
     const action = simKeyPress(
       {
         key: event.key,
