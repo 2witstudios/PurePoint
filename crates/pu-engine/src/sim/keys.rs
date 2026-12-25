@@ -3,6 +3,7 @@
 
 /// A key: its DOM code, USB HID usage, Android key code, and what it types alone and
 /// with Shift.
+#[allow(dead_code)] // Android's code, until its driver lands (SIM-19).
 struct Key(&'static str, u32, u32, Option<(char, char)>);
 
 const fn types(code: &'static str, hid: u32, android: u32, plain: char, shifted: char) -> Key {
