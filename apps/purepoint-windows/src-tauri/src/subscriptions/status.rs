@@ -127,8 +127,7 @@ async fn stream(
                     agents,
                 })
             }
-            // The daemon ended the stream but leaves the connection open, so waiting for the
-            // next line would wait forever.
+            // An error in place of a status ends the stream.
             Ok(reply @ (Ok(Response::Error { .. }) | Err(DaemonError::Busy(_)))) => {
                 return Failure::Refused(refusal(reply));
             }

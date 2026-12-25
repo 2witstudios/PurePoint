@@ -154,8 +154,7 @@ actor DaemonStatusSubscription {
                 let agentModels = agents.map(AgentModel.init(from:))
                 await onEvent(worktreeModels, agentModels)
             case .error(_, let msg, _):
-                // The daemon ended the stream but leaves the connection open, so waiting for
-                // the next line would wait forever.
+                // An error in place of a status ends the stream.
                 throw DaemonStatusError.refused(msg)
             default:
                 break

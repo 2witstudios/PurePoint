@@ -531,7 +531,9 @@ pub(super) async fn handle_workspace_stream(
 
 /// Streaming status subscription: pushes a full StatusEvent on every state
 /// change. The project's status feed builds each event once and every
-/// subscriber writes the same bytes (see `engine::status_feed`).
+/// subscriber writes the same bytes (see `engine::status_feed`). Only a request
+/// returns the connection to request mode: a stream that ends any other way
+/// closes it, so a client never waits on one that has ended.
 pub(super) async fn handle_status_stream(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
@@ -547,7 +549,7 @@ pub(super) async fn handle_status_stream(
         tokio::select! {
             changed = rx.changed() => {
                 if changed.is_err() {
-                    break;
+                    return false;
                 }
                 let frame = newest(writer.account(), || {
                     let frame = rx.borrow_and_update().clone()?;
@@ -557,7 +559,7 @@ pub(super) async fn handle_status_stream(
                 match frame.await {
                     Ok(Some((frame, _room))) => {
                         if writer.write_all(&frame.line).await.is_err() {
-                            break;
+                            return false;
                         }
                     }
                     Ok(None) => {}
@@ -567,7 +569,7 @@ pub(super) async fn handle_status_stream(
                             "remove agents and worktrees that are done",
                         );
                         let _ = write_response(writer, &told).await;
-                        break;
+                        return false;
                     }
                 }
             }
