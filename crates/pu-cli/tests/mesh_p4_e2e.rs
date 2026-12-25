@@ -183,7 +183,8 @@ async fn eventually(what: &str, wait: Duration, mut check: impl AsyncFnMut() -> 
     }
 }
 
-/// A free loopback port, so the hub keeps one address across a restart.
+/// A free loopback port, for a daemon that keeps its address across a restart.
+/// Any other takes `meshPort: 0`: this one can be taken before it is bound.
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -561,15 +562,17 @@ async fn given_a_hub_should_meet_c40() {
 /// covers that alone), or a session between members (V9).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_new_hub_down_for_the_move_should_take_every_link_when_it_returns() {
-    let port = free_port();
     let b_port = free_port();
-    let h = Daemon::start("hotel", &format!("meshPort: {port}\n"), &[]).await;
+    let h = Daemon::start("hotel", "meshPort: 0\n", &[]).await;
     let a = Daemon::start("alpha", "meshPort: 0\n", &[("PU_MESH_LISTEN", "off")]).await;
     let mut b = Daemon::start("bravo", &format!("meshPort: {b_port}\n"), &[]).await;
     h.send(json!({"type": "mesh_create", "name": "home"})).await;
     join(&h, &a).await;
     join(&h, &b).await;
-    let hub_address = format!("127.0.0.1:{port}");
+    let hub_address = h.status().await["listening"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
     let on = h
         .pu(&["mesh", "hub", "on", "--address", &hub_address])
         .await;
