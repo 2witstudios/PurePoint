@@ -240,7 +240,7 @@ final class RequestedUpdate {
             answer.send(.cancel)
             return finish(.failed, message: reason)
         }
-        let accepted = await send(.restarting).value
+        let accepted = await send(.restarting, endsIfRefused: false).value
         // It ended while the daemon answered.
         guard id != nil else { return answer.send(.cancel) }
         guard accepted == true else {
@@ -322,15 +322,17 @@ final class RequestedUpdate {
         }
     }
 
-    /// Reports in order. Told to stop, the update ends without another word.
-    private func send(_ phase: UpdateState.Phase, message: String? = nil) -> Task<Bool?, Never> {
+    /// Reports in order. Told to stop, the update ends without another word, unless the caller sees to
+    /// that. An installation Sparkle has already begun stays, and finishes when this app quits.
+    private func send(
+        _ phase: UpdateState.Phase, message: String? = nil, endsIfRefused: Bool = true
+    ) -> Task<Bool?, Never> {
         lastReport = environment.now()
         let (before, id, version) = (reports, id ?? "", version)
         let task = Task { [weak self, environment] in
             _ = await before?.value
             let accepted = await environment.report(id, phase, version, message)
-            // `restart` hears its own answer.
-            if accepted == false, let self, self.id == id, phase != .restarting {
+            if accepted == false, endsIfRefused, let self, self.id == id {
                 self.cancelCurrent()
                 self.end()
             }

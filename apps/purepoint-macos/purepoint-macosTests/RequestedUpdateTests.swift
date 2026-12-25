@@ -151,6 +151,21 @@ struct RequestedUpdateTests {
         #expect(late.reports.last == "up-1 restarting")
     }
 
+    @Test func givenAnInstallationTakenOverThatIsRefusedShouldStopAskingToQuit() async {
+        let sparkle = FakeSparkle()
+        sparkle.answers = [.restarting: false]
+        let pending = sparkle.step(.installing)
+        await sparkle.update.begin("up-1")
+        await settle()
+        #expect(sparkle.reports == ["up-1 downloading", "up-1 restarting"])
+        #expect(sparkle.update.id == nil)
+        sparkle.pass(16)
+        sparkle.pass(60)
+        await settle()
+        #expect(pending.all.isEmpty)
+        #expect(sparkle.reports.count == 2)
+    }
+
     @Test func givenADownloadThatStallsShouldTryTwiceMoreThenSaySo() async {
         let sparkle = await checking()
         for attempt in 1...3 {
