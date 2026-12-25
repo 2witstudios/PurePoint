@@ -22,7 +22,7 @@ enum LaunchLog {
     @ViewBuilder private var root: some View {
         #if DEBUG
         let environment = ProcessInfo.processInfo.environment
-        if let mode = environment["PUREPOINT_MANAGED_CHAT_FIXTURE"], ["fresh", "active", "view", "inventory-gap"].contains(mode),
+        if let mode = environment["PUREPOINT_MANAGED_CHAT_FIXTURE"], ["fresh", "active", "view", "inventory-gap", "actions", "locations"].contains(mode),
            let session = environment["PUREPOINT_MANAGED_CHAT_SESSION"].flatMap(UUID.init(uuidString:)) {
             ManagedChatAcceptanceFixture(
                 mode: mode, width: environment["PUREPOINT_MANAGED_CHAT_WIDTH"] == "320" ? 320 : nil, session: session)

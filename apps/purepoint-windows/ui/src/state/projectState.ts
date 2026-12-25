@@ -773,6 +773,8 @@ export class ProjectState {
     isWorktree?: boolean;
     selection: SidebarSelection | null;
     command?: string | null;
+    /** Runs once the daemon has started the agent, and not when it fails. */
+    onStarted?: (() => void) | undefined;
   }): void {
     const target = resolveSpawnTarget({
       isWorktree: options.isWorktree ?? false,
@@ -811,6 +813,7 @@ export class ProjectState {
       (response) => {
         if (response.type !== 'spawn_result') return;
         this.showSpawnedAgent(response.agent_id);
+        options.onStarted?.();
       },
     );
   }
@@ -1077,6 +1080,7 @@ export class ProjectState {
     selection: SidebarSelection | null,
     runLocalSwarm?: (projectRoot: string, name: string) => Promise<void>,
     parentWorktreeId = this.worktreeParentForSelection(selection),
+    onAgentStarted?: () => void,
   ): void {
     switch (result.kind) {
       case 'spawnBuiltIn':
@@ -1085,11 +1089,12 @@ export class ProjectState {
           prompt: result.prompt ?? '',
           isWorktree: createsWorktree(result.variant),
           selection,
+          onStarted: onAgentStarted,
         });
         return;
       case 'spawnAgentDef':
         this.withAgentLaunch(result.def, result.prompt, (launch) => {
-          this.createAgent({ ...launch, selection });
+          this.createAgent({ ...launch, selection, onStarted: onAgentStarted });
         });
         return;
       case 'runSwarm':

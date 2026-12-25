@@ -57,6 +57,10 @@ export interface SpawnLocationChoice {
   readonly projectId: string;
   readonly options: readonly SpawnLocation[];
   readonly selectedId: string | null;
+  /** The computer the palette was opened from, where whatever doesn't start at the Location stays. */
+  readonly openedFromId: string | null;
+  /** Whether the palette fills a tab, which only an agent on the tab's own computer can. */
+  readonly fillsTab: boolean;
 }
 
 export const isSpawnLocationEnabled = (location: SpawnLocation): boolean =>
@@ -136,6 +140,31 @@ export function defaultSpawnLocation(
 export function blockedReason(choice: SpawnLocationChoice): string | null {
   const chosen = choice.options.find((option) => option.id === choice.selectedId);
   return chosen === undefined ? 'Choose a location first' : chosen.reason;
+}
+
+/**
+ * The line under the Location for `item` (the highlighted or picked one): why it can't start
+ * there, or where it goes when that isn't where the palette was opened. Null when the computer's
+ * name says it all.
+ */
+export function locationNote(
+  choice: SpawnLocationChoice,
+  item: { readonly name: string; readonly startsAtLocation: boolean } | null,
+): string | null {
+  const opened = choice.options.find((option) => option.id === choice.openedFromId);
+  if (item !== null && !item.startsAtLocation) {
+    return opened === undefined || opened.id === choice.selectedId
+      ? null
+      : `${item.name} stays on ${opened.name}.`;
+  }
+  const blocked = blockedReason(choice);
+  if (blocked !== null) return `${blocked}. Choose another location, or try again later.`;
+  const chosen = choice.options.find((option) => option.id === choice.selectedId);
+  if (chosen === undefined || opened === undefined || chosen.id === opened.id) return null;
+  if (chosen.checkoutId === null) return `Clones the project on ${chosen.name}, then starts there.`;
+  return choice.fillsTab
+    ? `Opens in its own workspace on ${chosen.name}, not in this tab.`
+    : `Starts on ${chosen.name}.`;
 }
 
 /** Ctrl+Tab: the next (or, with a negative `step`, previous) enabled computer, wrapping. */

@@ -47,11 +47,22 @@ final class SpawnLocationChoice {
     let projectId: String
     private(set) var options: [SpawnLocation]
     private(set) var selectedId: String?
+    /// The computer the palette was opened from, where whatever doesn't start at the Location stays.
+    let openedFromId: String?
+    /// Whether the palette fills a tab, which only an agent on the tab's own computer can.
+    let fillsTab: Bool
+    /// The options or the choice changed: the palette showing them redraws its Location.
+    @ObservationIgnored var onChange: (() -> Void)?
 
-    init(projectId: String, options: [SpawnLocation], selectedId: String?) {
+    init(
+        projectId: String, options: [SpawnLocation], selectedId: String?, openedFromId: String? = nil,
+        fillsTab: Bool = false
+    ) {
         self.projectId = projectId
         self.options = options
         self.selectedId = selectedId
+        self.openedFromId = openedFromId
+        self.fillsTab = fillsTab
     }
 
     var selected: SpawnLocation? { options.first { $0.id == selectedId && $0.isEnabled } }
@@ -62,9 +73,29 @@ final class SpawnLocationChoice {
         return chosen.unavailableReason
     }
 
+    /// What the menu shows for `option`: the chosen computer by name alone, since the note under it
+    /// says why it can't be used; the others with their reasons.
+    func title(of option: SpawnLocation) -> String { option.id == selectedId ? option.name : option.title }
+
+    /// The line under the Location for `item` (the highlighted or picked one): why it can't start
+    /// there, or where it goes when that isn't where the palette was opened. Nil when the
+    /// computer's name says it all.
+    func note(for item: CommandPaletteItem?) -> String? {
+        let opened = options.first { $0.id == openedFromId }
+        if let item, !item.startsAtLocation {
+            guard let opened, opened.id != selectedId else { return nil }
+            return "\(item.displayName) stays on \(opened.name)."
+        }
+        if let blockedReason { return "\(blockedReason). Choose another location, or try again later." }
+        guard let selected, let opened, opened.id != selected.id else { return nil }
+        if selected.clonesFirst { return "Clones the project on \(selected.name), then starts there." }
+        return fillsTab ? "Opens in its own workspace on \(selected.name), not in this tab." : "Starts on \(selected.name)."
+    }
+
     func select(_ id: String) {
         guard options.contains(where: { $0.id == id && $0.isEnabled }) else { return }
         selectedId = id
+        onChange?()
     }
 
     /// The next (or, with a negative `step`, previous) enabled computer, wrapping around: ⌃Tab.
@@ -74,11 +105,15 @@ final class SpawnLocationChoice {
         let index = enabled.firstIndex { $0.id == selectedId } ?? (step > 0 ? -1 : 0)
         let count = enabled.count
         selectedId = enabled[((index + step) % count + count) % count].id
+        onChange?()
     }
 
     /// The local daemon's `ProjectLocations` arrived after the palette opened: the options take
     /// it. The choice stays, even on a computer it says can't be used: only the person changes it.
-    func update(_ options: [SpawnLocation]) { self.options = options }
+    func update(_ options: [SpawnLocation]) {
+        self.options = options
+        onChange?()
+    }
 }
 
 enum WorktreeLocationPicker {

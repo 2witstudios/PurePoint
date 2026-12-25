@@ -147,7 +147,9 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
     var onDismiss: (() -> Void)?
     var scopeLabel: String?
     /// Which computer a new agent or worktree starts on; nil where there is no choice.
-    var location: SpawnLocationChoice?
+    var location: SpawnLocationChoice? {
+        didSet { location?.onChange = { [weak self] in self?.refreshLocation() } }
+    }
 
     private enum Phase {
         case selection
@@ -169,8 +171,6 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
     private let promptHeader = NSStackView()
     private let promptHeaderIcon = NSImageView()
     private let promptHeaderLabel = NSTextField(labelWithString: "")
-    private let locationRow = NSStackView()
-    private let locationPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let nameLabel = NSTextField(labelWithString: "Name")
     private let nameField = NSTextField()
     private let slugPreview = NSTextField(labelWithString: "")
@@ -181,6 +181,13 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
     private var nameFieldConstraints: [NSLayoutConstraint] = []
 
     // Shared
+    private let locationRow = NSStackView()
+    private let locationPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let locationNote = NSTextField(labelWithString: "")
+    private var searchTopConstraint: NSLayoutConstraint?
+    private var promptHeaderTopConstraint: NSLayoutConstraint?
+    /// The prompt step's height below the Location.
+    private var promptPanelHeight: CGFloat = 170
     private let containerView = NSVisualEffectView()
     private let separatorView = NSBox()
     private var promptScrollTopConstraint: NSLayoutConstraint?
@@ -204,6 +211,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         setupSeparator()
         setupTableView()
         setupPromptViews()
+        setupLocationRow()
 
         showSelectionPhase()
     }
@@ -241,8 +249,10 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             ])
             searchField.toolTip = scopeLabel
         }
+        let top = searchField.topAnchor.constraint(equalTo: containerView.topAnchor, constant: scopeLabel == nil ? 16 : 30)
+        searchTopConstraint = top
         NSLayoutConstraint.activate([
-            searchField.topAnchor.constraint(equalTo: containerView.topAnchor, constant: scopeLabel == nil ? 16 : 30),
+            top,
             searchField.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 16),
             searchField.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -16),
             searchField.heightAnchor.constraint(equalToConstant: 24),
@@ -313,8 +323,10 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             slugPreview.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -16),
         ]
 
+        let top = promptHeader.topAnchor.constraint(equalTo: containerView.topAnchor, constant: scopeLabel == nil ? 16 : 30)
+        promptHeaderTopConstraint = top
         NSLayoutConstraint.activate([
-            promptHeader.topAnchor.constraint(equalTo: containerView.topAnchor, constant: scopeLabel == nil ? 16 : 30),
+            top,
             promptHeader.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 16),
             promptHeader.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -16),
 
@@ -354,75 +366,117 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         promptHeader.addArrangedSubview(spacer)
-        setupLocationRow()
-        promptHeader.addArrangedSubview(locationRow)
         promptHeader.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(promptHeader)
     }
 
-    /// "on <computer> ⌃⇥": the Location (MESH-FOUNDATION), a menu of every computer, which ⌃Tab
-    /// steps through without leaving the keyboard.
+    /// "Location <computer> ⌃⇥" across the top of both steps (MESH-FOUNDATION): a menu of every
+    /// computer, which ⌃Tab steps through without leaving the keyboard, over a line that says why
+    /// nothing can start there or where the item goes instead.
     private func setupLocationRow() {
-        let on = NSTextField(labelWithString: "on")
-        on.font = .systemFont(ofSize: 13)
-        on.textColor = .secondaryLabelColor
+        let label = NSTextField(labelWithString: "Location")
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.textColor = .secondaryLabelColor
+        label.setContentHuggingPriority(.required, for: .horizontal)
         locationPopUp.controlSize = .small
         locationPopUp.font = .systemFont(ofSize: 13, weight: .medium)
-        locationPopUp.isBordered = false
         locationPopUp.autoenablesItems = false
         locationPopUp.target = self
         locationPopUp.action = #selector(locationPopUpChanged)
         locationPopUp.setAccessibilityIdentifier("command-palette-location")
+        locationPopUp.setAccessibilityLabel("Location")
         locationPopUp.setContentHuggingPriority(.required, for: .horizontal)
-        locationPopUp.setContentCompressionResistancePriority(.required, for: .horizontal)
+        locationPopUp.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let key = NSTextField(labelWithString: "\u{2303}\u{21E5}")
         key.font = .systemFont(ofSize: 11)
         key.textColor = .tertiaryLabelColor
         locationRow.orientation = .horizontal
-        locationRow.spacing = 4
-        locationRow.alignment = .firstBaseline
-        locationRow.addArrangedSubview(on)
-        locationRow.addArrangedSubview(locationPopUp)
-        locationRow.addArrangedSubview(key)
-        locationRow.setContentHuggingPriority(.required, for: .horizontal)
+        locationRow.spacing = 8
+        locationRow.alignment = .centerY
+        for view in [label, locationPopUp, key] { locationRow.addArrangedSubview(view) }
         locationRow.isHidden = true
+        locationNote.font = .systemFont(ofSize: 12)
+        locationNote.textColor = .secondaryLabelColor
+        locationNote.lineBreakMode = .byTruncatingTail
+        locationNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        locationNote.isHidden = true
+        for view in [locationRow, locationNote] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            containerView.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            locationRow.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 12),
+            locationRow.heightAnchor.constraint(equalToConstant: 22),
+            locationRow.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 16),
+            locationRow.trailingAnchor.constraint(lessThanOrEqualTo: containerView.trailingAnchor, constant: -16),
+            locationNote.topAnchor.constraint(equalTo: locationRow.bottomAnchor, constant: 4),
+            locationNote.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 16),
+            locationNote.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -16),
+        ])
     }
 
-    /// Shows the Location for `item` when it starts work somewhere, with the current choice.
-    private func showLocation(for item: CommandPaletteItem) {
-        guard let location, item.startsAtLocation else {
-            locationRow.isHidden = true
-            return
+    /// The highlighted item, or the one picked.
+    private var currentItem: CommandPaletteItem? {
+        switch phase {
+        case .selection: filteredItems.indices.contains(selectedIndex) ? filteredItems[selectedIndex] : nil
+        case .prompt(let item): item
         }
-        locationPopUp.removeAllItems()
-        for option in location.options {
-            locationPopUp.addItem(withTitle: option.title)
-            let menuItem = locationPopUp.lastItem
-            menuItem?.isEnabled = option.isEnabled
-            menuItem?.toolTip = option.warning
-            menuItem?.representedObject = option.id
+    }
+
+    /// Shows the Location and its note for the current item, and makes room for them. A step whose
+    /// item doesn't start at the Location (a Child Worktree) has none.
+    private func refreshLocation() {
+        let before = locationHeight
+        var shown = location
+        if case .prompt(let item) = phase, !item.startsAtLocation { shown = nil }
+        locationRow.isHidden = shown == nil
+        let note = shown?.note(for: currentItem)
+        locationNote.isHidden = note == nil
+        locationNote.stringValue = note ?? ""
+        locationNote.toolTip = note
+        if let shown {
+            locationPopUp.removeAllItems()
+            for option in shown.options {
+                locationPopUp.addItem(withTitle: shown.title(of: option))
+                let menuItem = locationPopUp.lastItem
+                menuItem?.isEnabled = option.isEnabled
+                menuItem?.toolTip = option.warning
+                menuItem?.representedObject = option.id
+            }
+            locationPopUp.toolTip = shown.selected?.warning ?? "Where this starts. \u{2303}Tab to change"
+            locationPopUp.selectItem(at: shown.options.firstIndex { $0.id == shown.selectedId } ?? -1)
         }
-        // A computer that can't be used shows its reason, which may not fit beside the item's name.
-        locationPopUp.setContentCompressionResistancePriority(
-            location.selected == nil ? .defaultLow : .required, for: .horizontal)
-        locationPopUp.toolTip = location.blockedReason ?? "Where this starts. \u{2303}Tab to change"
-        if let index = location.options.firstIndex(where: { $0.id == location.selectedId }) {
-            locationPopUp.selectItem(at: index)
+        let height = locationHeight
+        guard height != before else { return }
+        for constraint in [searchTopConstraint, promptHeaderTopConstraint] {
+            constraint?.constant = (scopeLabel == nil ? 16 : 30) + height
         }
-        locationRow.isHidden = false
+        resizePanel()
+    }
+
+    /// The room the Location takes above the rest.
+    private var locationHeight: CGFloat {
+        locationRow.isHidden ? 0 : locationNote.isHidden ? 28 : 50
     }
 
     @objc private func locationPopUpChanged() {
         guard let id = locationPopUp.selectedItem?.representedObject as? String else { return }
         location?.select(id)
-        if case .prompt(let item) = phase { showLocation(for: item) }
     }
 
     /// ⌃Tab: the next computer (`step` -1: the previous). False when no Location is showing.
     func cycleLocation(by step: Int) -> Bool {
         guard let location, !locationRow.isHidden else { return false }
         location.cycle(by: step)
-        if case .prompt(let item) = phase { showLocation(for: item) }
+        return true
+    }
+
+    /// Whether `item` can't start now because the Location's computer can't be used. The palette
+    /// stays open, with the reason under the Location, for the person to choose another.
+    private func isBlocked(_ item: CommandPaletteItem) -> Bool {
+        guard item.startsAtLocation, location?.blockedReason != nil else { return false }
+        refreshLocation()
+        NSSound.beep()
         return true
     }
 
@@ -491,7 +545,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         selectedIndex = 0
         tableView.reloadData()
         updateHighlight()
-        resizePanel(rowCount: filteredItems.count)
+        resizePanel()
     }
 
     // MARK: - Phase Transitions
@@ -518,7 +572,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         tableView.reloadData()
         updateHighlight()
 
-        resizePanel(rowCount: filteredItems.count)
+        resizePanel()
 
         DispatchQueue.main.async { [weak self] in
             self?.focusSearchFieldIfSelecting()
@@ -544,7 +598,6 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         promptHeaderIcon.contentTintColor = .labelColor
         promptHeaderLabel.stringValue = item.displayName
         promptHeader.isHidden = false
-        showLocation(for: item)
 
         if draftItemID != item.id {
             promptTextView.string = ""
@@ -608,7 +661,9 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             panelHeight = 170
         }
         focus(showName ? nameField : promptTextView)
-        resizePanelHeight(to: panelHeight + (scopeLabel == nil ? 0 : 14))
+        promptPanelHeight = panelHeight + (scopeLabel == nil ? 0 : 14)
+        refreshLocation()
+        resizePanel()
     }
 
     private func resizePanelHeight(to height: CGFloat, animate: Bool = true) {
@@ -620,12 +675,15 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         panel.setFrame(frame, display: true, animate: animate)
     }
 
-    private func resizePanel(rowCount: Int) {
-        let headerHeight: CGFloat = scopeLabel == nil ? 57 : 71
-        let rowsHeight = CGFloat(max(rowCount, 1)) * 44
+    private func resizePanel(animate: Bool = true) {
+        guard case .selection = phase else {
+            resizePanelHeight(to: promptPanelHeight + locationHeight, animate: animate)
+            return
+        }
+        let headerHeight: CGFloat = (scopeLabel == nil ? 57 : 71) + locationHeight
+        let rowsHeight = CGFloat(max(filteredItems.count, 1)) * 44
         let bottomPadding: CGFloat = 8
-        let panelHeight = min(headerHeight + rowsHeight + bottomPadding, 380)
-        resizePanelHeight(to: panelHeight)
+        resizePanelHeight(to: min(headerHeight + rowsHeight + bottomPadding, 380), animate: animate)
     }
 
     // MARK: - Filtering
@@ -656,7 +714,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         selectedIndex = filteredItems.isEmpty ? -1 : 0
         tableView.reloadData()
         updateHighlight()
-        resizePanel(rowCount: filteredItems.count)
+        resizePanel()
     }
 
     private static let maxFileResults = 30
@@ -674,6 +732,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             }
             cellView.setHighlighted(row == selectedIndex)
         }
+        refreshLocation()
     }
 
     // MARK: - Actions
@@ -686,6 +745,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
 
     func selectItem(_ item: CommandPaletteItem) {
         if item.skipsPromptPhase {
+            if isBlocked(item) { return }
             let result: CommandPaletteResult
             switch item {
             case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: nil)
@@ -704,12 +764,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
 
     private func submitPrompt() {
         guard case .prompt(let item) = phase else { return }
-        if item.startsAtLocation, location?.blockedReason != nil {
-            // Stays open, with the reason in the Location, for the person to choose another.
-            showLocation(for: item)
-            NSSound.beep()
-            return
-        }
+        if isBlocked(item) { return }
         let prompt = promptTextView.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let promptOrNil = prompt.isEmpty ? nil : prompt
 
@@ -866,7 +921,8 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         promptHeightConstraint.constant = newHeight
 
         let panelHeight: CGFloat = 16 + 22 + 16 + newHeight + 12 + 16 + 16
-        resizePanelHeight(to: panelHeight + (scopeLabel == nil ? 0 : 14), animate: false)
+        promptPanelHeight = panelHeight + (scopeLabel == nil ? 0 : 14)
+        resizePanel(animate: false)
     }
 }
 

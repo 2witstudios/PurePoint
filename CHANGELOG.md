@@ -95,6 +95,8 @@ relaunch. If recovery already ran, you're done.
 
 - **Messages that had to wait reach a chat together.** When a chat becomes free, the first plain message starts a turn and the ones right behind it join it, instead of each taking a turn. An agent that takes no input while it works still gets them one turn at a time. Messages sent with **Queue for next turn** or `--queue`, commands and triggers keep a turn of their own, and the order never changes.
 - **`pu` treats all your machines as one, as the apps do.** `pu status`, `projects list`, `agents list`, `worktrees list`, `pulse`, `diff` and `watch` show every project on every machine in your mesh. An agent or worktree ID works from any machine and any folder: `pu read ag-xxx`. A machine that is offline or slow is named, and the rest is still shown. `--machine <name>` narrows a command to one machine, and `pu spawn` still runs here unless you add `--at`. `clean --all`, `kill --all` and `bench --all` still act on one machine, and now say what the project has left on the others. If a script reads one machine only, add `--machine local`.
+- **The palette shows which machine an agent starts on from the start.** On the Mac, iPad and Windows, a Location row is above the list before you pick anything, including in a new tab. If you choose another machine for a new tab's agent, it opens in its own workspace there, the app goes to it, and the tab you started from closes unless it is the only one in its pane. Files, the browser and swarms stay on the machine you opened the palette from, and the palette says so.
+- **New… on the iPhone lets you choose the machine**, as New worktree does.
 
 ### Removed
 
@@ -105,6 +107,7 @@ relaunch. If recovery already ran, you're done.
 - **A machine that just joined your mesh can be reached a few seconds sooner.** If it was called before the other machine had heard of it, calls kept answering that it wasn't known for up to 5 seconds, even after the other machine had connected to it.
 - **An agent no longer starts on a different machine from the one you chose.** On the Mac, iPad and Windows, if that machine was still connecting or stopped answering, the command palette quietly moved to another one, often this computer. It now stays where it was, says why nothing can start there, and waits for you to choose another.
 - **A new tab starts its agent on the machine it is on**, even when a workspace on another machine has the same ID, as when `.pu/workspaces.json` was copied or committed. The agent could start on the other machine.
+- **New on a project's row starts on this computer even while its daemon is stopped**, instead of moving to another machine. The palette says why nothing can start there until you choose another.
 - **No more black corners above the iPhone keyboard.** With the keyboard open, black showed beside its rounded top corners in chats, terminals and the browser. The color above the keyboard now continues behind it.
 - **A change on another machine whose answer is lost says so**: "<machine> may have done this: the connection ended before it answered. Check before trying again." The connection used to just close, or the machine was called unreachable although it may have made the change. It is never sent again by itself.
 
