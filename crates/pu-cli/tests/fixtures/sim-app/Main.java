@@ -45,8 +45,8 @@ public class Main extends Activity implements SensorEventListener, LocationListe
     }
 
     @Override
-    protected void onCreate(Bundle state) {
-        super.onCreate(state);
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         said = new TextView(this);
