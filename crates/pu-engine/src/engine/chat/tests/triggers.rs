@@ -741,6 +741,81 @@ async fn given_a_restart_during_a_check_should_run_the_check_again() {
     assert_eq!(chat.lines("runs"), 2);
 }
 
+/// Restart with an agent program that isn't the one the person approved.
+async fn restart_with_another_program(chat: &mut Chat) {
+    let script = chat._tmp.path().join("agent.sh");
+    let other = chat._tmp.path().join("other.sh");
+    std::fs::write(&other, format!("touch changed-ran\n{AGENT}")).unwrap();
+    std::fs::rename(other, script).unwrap();
+    chat.restart().await;
+}
+
+#[tokio::test]
+async fn given_a_restart_with_a_changed_program_should_still_run_the_check_again() {
+    let mut chat = Chat::new().await;
+    chat.say("hello").await;
+    chat.heard(&["hello"]).await;
+    let command = "[ -f passes ]; found=$?; echo run >> runs; [ $found = 0 ] || sleep 30";
+    chat.add(json!([check(command, "until_passes")])).await;
+    chat.say("again").await;
+    chat.file("runs").await;
+    chat.touch("passes");
+    restart_with_another_program(&mut chat).await;
+    // Asking for the chat would open it, so only look at the file.
+    for _ in 0..1000 {
+        if chat.lines("runs") == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(chat.lines("runs"), 2);
+    assert!(!chat.root.join("changed-ran").exists());
+}
+
+#[tokio::test]
+async fn given_a_restart_with_a_changed_program_should_leave_the_loop_for_the_person() {
+    let mut chat = Chat::new().await;
+    chat.say("hello").await;
+    chat.heard(&["hello"]).await;
+    let id = chat.add(json!([send("go on", "every")])).await.remove(0);
+    chat.engine.stop_all_chats(Duration::from_secs(5)).await;
+    pu_core::manifest::update_manifest(&chat.root, |mut manifest| {
+        let agent = manifest.find_agent_mut(&chat.id).unwrap();
+        agent
+            .triggers
+            .iter_mut()
+            .for_each(|t| t.due = t.trigger.id == id);
+        manifest
+    })
+    .unwrap();
+    restart_with_another_program(&mut chat).await;
+    // Said once: not again on a wake, nor after another restart.
+    let said = |s: &Snapshot| {
+        let notices = s.items.iter().filter(|item| {
+            matches!(&item.body, ItemBody::Notice { text, .. } if text == crate::chat::PROGRAM_CHANGED)
+        });
+        notices.count()
+    };
+    let turn = chat.until("the notice", |s| said(s) == 1).await.turn;
+    for wake in ["edit", "restart"] {
+        if wake == "restart" {
+            chat.restart().await;
+        }
+        chat.add(json!([check("true", "every")])).await;
+        chat.settle().await;
+        let snapshot = conversation(&chat.engine, &chat.id).await;
+        assert_eq!(said(&snapshot), 1, "{wake}");
+        assert_eq!(snapshot.turn, turn, "{wake}");
+        assert_eq!(chat.trigger(&id).await.paused, None, "{wake}");
+        assert!(!chat.root.join("changed-ran").exists(), "{wake}");
+    }
+
+    // Once the person uses the changed program, the loop goes on.
+    chat.say("carry on").await;
+    chat.until("the loop's message", |s| first_lines(s).contains(&"go on"))
+        .await;
+}
+
 #[tokio::test]
 async fn given_a_message_that_may_not_have_arrived_should_pause_and_never_resend() {
     let mut chat = Chat::new().await;

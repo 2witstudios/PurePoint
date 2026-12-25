@@ -101,7 +101,7 @@ every ~2 min, while wanted ──gh──► one reading ──evaluate──►
 - REQ-TRIG-005: Given a loop added to an idle chat, should start round 1 at once. Given one added with a new chat, should wait for the first turn to end.
 - REQ-TRIG-006: Given a person's message mid-loop, should let it go first and keep the loop.
 - REQ-TRIG-007: Given Stop, a failed turn, `pu trigger stuck` or the round limit, should pause the loop with that reason and send nothing more.
-- REQ-TRIG-008: Given a daemon restart while a message is with the agent, should settle it from its receipt and not send it again. Given one during a check, should run the check again.
+- REQ-TRIG-008: Given a daemon restart while a message is with the agent, should settle it from its receipt and not send it again. Given one during a check, should run the check again. Given the project changed the agent's program meanwhile, should still run the check, start no agent, and keep a message due until the person starts the changed program, saying so in the chat once per wait.
 - REQ-TRIG-009: Given a preset file with an unknown field, an empty entry or an impossible combination, should list it as invalid with the reason.
 - REQ-TRIG-010: Given a saved prompt with variables that are not filled in, should refuse to add it and name them.
 - REQ-TRIG-011: Given a peer without `spawn`, should refuse to add, change or resume a trigger that runs a command.
