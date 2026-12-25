@@ -74,7 +74,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 
 ## Limits
 
-- **iOS paste**: text a person pastes in a pane that no key types (é, emoji) makes iOS ask "Allow Paste". Agents' text does not. The first time an agent types such text, or uses the lock, a test runner starts on the simulator, which takes about half a minute.
+- **iOS paste**: text a person pastes in a pane that no key types (é, emoji) makes iOS ask "Allow Paste", every time, and arrives once they allow it. Agents' text does not. The first time an agent types such text, or uses the lock, a test runner starts on the simulator, which takes about half a minute.
 - **Android paste**: such text goes through the phone's clipboard, and replaces what was there.
 - **Android outlines** cannot be read while something on the screen keeps moving. Take a screenshot instead.
 - **Empty fields on Android 14**: a field shows its hint as its text while it is empty, and that Android does not say which it is. The outline then adds `(maybe its hint)` to the field's value, typed or not. An Android that names the hint reads an empty field as empty. `type` with a ref or a label replaces the text either way.
