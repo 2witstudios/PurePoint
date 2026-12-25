@@ -380,8 +380,8 @@ impl SimManager {
             std::fs::create_dir_all(run)?;
             let mut file = tempfile::NamedTempFile::new_in(run)?;
             std::io::Write::write_all(&mut file, &bytes)?;
-            file.persist(run.join("ours.json"))?;
-            Ok::<_, std::io::Error>(())
+            // Closed first: Windows does not move a file that is open.
+            pu_core::fs_retry::rename(file.into_temp_path(), run.join("ours.json"))
         };
         if let Err(error) = write() {
             tracing::warn!(%error, "could not note which simulators are PurePoint's");
