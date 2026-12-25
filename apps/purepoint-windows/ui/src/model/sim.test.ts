@@ -1,0 +1,447 @@
+// The simulator pane's pure half; cases mirror purepoint-macosTests/SimulatorInputTests.swift and
+// SimulatorPaneTests.swift where the rules are shared.
+import { describe, expect, it } from 'vitest';
+import type { SimInfo, SimInputEvent, SimOp } from '../protocol';
+import {
+  SimTouchTracker,
+  asRotation,
+  canDriveSims,
+  controlIcon,
+  controlLabel,
+  drawPlan,
+  driverText,
+  fitScreen,
+  joinSimOps,
+  screenFraction,
+  scrollInput,
+  simControls,
+  simCover,
+  simDetail,
+  simKeyPress,
+  simTabTitle,
+  streamSize,
+  supportNotes,
+  touchInput,
+  uprightSize,
+} from './sim';
+
+function sim(overrides: Partial<SimInfo> = {}): SimInfo {
+  return {
+    sim_id: 'S1',
+    name: 'iPhone 17',
+    platform: 'ios',
+    os_version: '26.3',
+    power: 'on',
+    driver: 'agent',
+    buttons: ['home', 'app_switcher'],
+    appearance: 'light',
+    ...overrides,
+  };
+}
+
+const keys = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+const down = (code: string): SimInputEvent => ({ kind: 'key', action: 'down', code });
+const up = (code: string): SimInputEvent => ({ kind: 'key', action: 'up', code });
+const at = (x: number, y = 0.5) => ({ x, y });
+
+describe('names', () => {
+  it('names the simulator, or says Simulator while choosing', () => {
+    expect(simTabTitle('Pixel 9')).toBe('Pixel 9');
+    expect(simTabTitle(null)).toBe('Simulator');
+  });
+
+  it('describes a picker row: system, state, and who uses it or that PurePoint made it', () => {
+    const names = (id: string) => (id === 'ag-1' ? 'builder' : null);
+    expect(simDetail(sim({ claim: { agent_id: 'ag-1' } }), names)).toBe(
+      'iOS 26.3 · On · Used by builder',
+    );
+    expect(simDetail(sim({ power: 'off', made_by_purepoint: true }), names)).toBe(
+      'iOS 26.3 · Made by PurePoint',
+    );
+    expect(simDetail(sim({ power: 'booting', claim: {} }), names)).toBe(
+      'iOS 26.3 · Starting · Used by an agent',
+    );
+  });
+});
+
+describe('geometry', () => {
+  it('turns a sideways picture upright', () => {
+    expect(uprightSize({ width: 1170, height: 2532 }, 90)).toEqual({ width: 2532, height: 1170 });
+    expect(uprightSize({ width: 1170, height: 2532 }, 180)).toEqual({ width: 1170, height: 2532 });
+    expect(asRotation(-90)).toBe(270);
+    expect(asRotation(450)).toBe(90);
+  });
+
+  it('maps points on a letterboxed picture only, and clamps a finger already down', () => {
+    const picture = fitScreen({ width: 1000, height: 400 }, { width: 200, height: 400 });
+    expect(picture).toEqual({ x: 400, y: 0, width: 200, height: 400 });
+    expect(screenFraction(500, 100, picture, false)).toEqual({ x: 0.5, y: 0.25 });
+    expect(screenFraction(399, 100, picture, false)).toBeNull();
+    expect(screenFraction(0, 900, picture, true)).toEqual({ x: 0, y: 1 });
+    expect(screenFraction(1, 1, { x: 0, y: 0, width: 0, height: 0 }, true)).toBeNull();
+  });
+
+  it('maps a landscape simulator the same way once its picture is upright', () => {
+    const screen = uprightSize({ width: 100, height: 200 }, 90);
+    const rect = fitScreen({ width: 400, height: 400 }, screen);
+    expect(rect).toEqual({ x: 0, y: 100, width: 400, height: 200 });
+    expect(screenFraction(300, 150, rect, false)).toEqual({ x: 0.75, y: 0.25 });
+  });
+
+  it('draws a turned picture with its sides swapped about the screen centre', () => {
+    const plan = drawPlan({ x: 0, y: 100, width: 400, height: 200 }, 90);
+    expect(plan).toEqual({ cx: 200, cy: 200, radians: Math.PI / 2, width: 200, height: 400 });
+  });
+
+  it('asks for the drawn screen in physical pixels, or the whole pane before its shape is known', () => {
+    expect(streamSize({ width: 1000, height: 400 }, { width: 400, height: 800 }, 2)).toEqual({
+      width: 400,
+      height: 800,
+    });
+    expect(streamSize({ width: 300, height: 500 }, null, 1.5)).toEqual({ width: 450, height: 750 });
+    expect(streamSize({ width: 0, height: 500 }, null, 1)).toBeNull();
+  });
+});
+
+describe('pointer input', () => {
+  const rect = { x: 0, y: 0, width: 200, height: 400 };
+
+  it('pinches with Alt by mirroring the finger through the centre', () => {
+    expect(touchInput('begin', at(0.25), true)).toEqual({
+      kind: 'touch',
+      phase: 'begin',
+      x: 0.25,
+      y: 0.5,
+      x2: 0.75,
+      y2: 0.5,
+    });
+    expect(touchInput('end', at(0.25), false)).toEqual({
+      kind: 'touch',
+      phase: 'end',
+      x: 0.25,
+      y: 0.5,
+    });
+  });
+
+  it('scrolls in fractions of the screen, lines as 40 px', () => {
+    expect(scrollInput(at(0.5), { deltaX: 0, deltaY: 100, deltaMode: 0 }, rect)).toEqual({
+      kind: 'scroll',
+      x: 0.5,
+      y: 0.5,
+      dx: 0,
+      dy: 0.25,
+    });
+    expect(scrollInput(at(0.5), { deltaX: 1, deltaY: 0, deltaMode: 1 }, rect)).toEqual({
+      kind: 'scroll',
+      x: 0.5,
+      y: 0.5,
+      dx: 0.2,
+      dy: 0,
+    });
+    expect(scrollInput(at(0), { deltaX: 0, deltaY: 0, deltaMode: 0 }, rect)).toBeNull();
+  });
+});
+
+describe('SimTouchTracker', () => {
+  const a = at(0.25, 0.25);
+  const b = at(0.75, 0.75);
+  const c = at(0.5, 0.5);
+
+  it('makes a quick tap whole, and begins a held finger after the wait', () => {
+    const tap = new SimTouchTracker();
+    expect(tap.began(1, a)).toEqual([]);
+    expect(tap.waiting).toBe(true);
+    expect(tap.ended(1, a)).toEqual([touchInput('begin', a, false), touchInput('end', a, false)]);
+    expect(tap.waiting).toBe(false);
+
+    const held = new SimTouchTracker();
+    held.began(1, a);
+    expect(held.flush()).toEqual([touchInput('begin', a, false)]);
+    expect(held.flush()).toEqual([]);
+    expect(held.moved(new Map([[1, b]]))).toEqual([touchInput('move', b, false)]);
+    expect(held.ended(1, b)).toEqual([touchInput('end', b, false)]);
+  });
+
+  it('begins a drag where the finger landed, and a tremor is not a drag', () => {
+    const tracker = new SimTouchTracker();
+    tracker.began(1, a);
+    expect(tracker.moved(new Map([[1, at(0.255, 0.25)]]))).toEqual([]);
+    expect(tracker.moved(new Map([[1, c]]))).toEqual([
+      touchInput('begin', a, false),
+      touchInput('move', c, false),
+    ]);
+  });
+
+  it('pinches with two fingers, and the last one lifting adds no tap', () => {
+    const tracker = new SimTouchTracker();
+    tracker.began(1, a);
+    expect(tracker.began(2, b)).toEqual([
+      { kind: 'touch', phase: 'begin', x: a.x, y: a.y, x2: b.x, y2: b.y },
+    ]);
+    expect(tracker.moved(new Map([[2, c]]))).toEqual([
+      { kind: 'touch', phase: 'move', x: a.x, y: a.y, x2: c.x, y2: c.y },
+    ]);
+    expect(tracker.ended(1, a)).toEqual([
+      { kind: 'touch', phase: 'end', x: a.x, y: a.y, x2: c.x, y2: c.y },
+    ]);
+    expect(tracker.moved(new Map([[2, b]]))).toEqual([]);
+    expect(tracker.ended(2, b)).toEqual([]);
+    expect(tracker.flush()).toEqual([]);
+    tracker.began(3, c);
+    expect(tracker.ended(3, c)).toEqual([
+      touchInput('begin', c, false),
+      touchInput('end', c, false),
+    ]);
+  });
+
+  it('ends the first gesture before a late second finger begins its own', () => {
+    const tracker = new SimTouchTracker();
+    tracker.began(1, a);
+    tracker.flush();
+    expect(tracker.began(2, b)).toEqual([
+      touchInput('end', a, false),
+      { kind: 'touch', phase: 'begin', x: a.x, y: a.y, x2: b.x, y2: b.y },
+    ]);
+    expect(tracker.cancelled()).toEqual([
+      { kind: 'touch', phase: 'end', x: a.x, y: a.y, x2: b.x, y2: b.y },
+    ]);
+    expect(tracker.cancelled()).toEqual([]);
+  });
+});
+
+describe('simKeyPress', () => {
+  it('sends a key by its place when this layout agrees, as text otherwise', () => {
+    expect(simKeyPress({ ...keys, key: 'a', code: 'KeyA' }, true, 'ios')).toEqual({
+      kind: 'send',
+      events: [down('KeyA'), up('KeyA')],
+    });
+    expect(simKeyPress({ ...keys, shiftKey: true, key: 'A', code: 'KeyA' }, true, 'ios')).toEqual({
+      kind: 'send',
+      events: [down('ShiftLeft'), down('KeyA'), up('KeyA'), up('ShiftLeft')],
+    });
+    // AZERTY's A sits where a US keyboard has Q.
+    expect(simKeyPress({ ...keys, key: 'a', code: 'KeyQ' }, true, 'ios')).toEqual({
+      kind: 'send',
+      events: [{ kind: 'text', text: 'a' }],
+    });
+    // AltGr types its character.
+    expect(
+      simKeyPress({ ...keys, ctrlKey: true, altKey: true, key: '€', code: 'KeyE' }, true, 'ios'),
+    ).toEqual({ kind: 'send', events: [{ kind: 'text', text: '€' }] });
+    expect(simKeyPress({ ...keys, key: 'Enter', code: 'Enter' }, true, 'ios')).toEqual({
+      kind: 'send',
+      events: [down('Enter'), up('Enter')],
+    });
+    expect(simKeyPress({ ...keys, key: 'ArrowUp', code: 'ArrowUp' }, true, 'android')).toEqual({
+      kind: 'send',
+      events: [down('ArrowUp'), up('ArrowUp')],
+    });
+  });
+
+  it('sends each press whole on key-down, and nothing for a lone modifier or a key-up', () => {
+    expect(simKeyPress({ ...keys, key: 'a', code: 'KeyA' }, false, 'ios')).toEqual({
+      kind: 'ignore',
+    });
+    expect(
+      simKeyPress({ ...keys, shiftKey: true, key: 'Shift', code: 'ShiftLeft' }, true, 'ios'),
+    ).toEqual({ kind: 'ignore' });
+    expect(simKeyPress({ ...keys, key: 'Unidentified', code: '' }, true, 'ios')).toEqual({
+      kind: 'ignore',
+    });
+  });
+
+  it('edits text with Ctrl+A/C/X/Z as Command on iOS and Control on Android; Ctrl+V pastes', () => {
+    const copy = { ...keys, ctrlKey: true, key: 'c', code: 'KeyC' };
+    expect(simKeyPress(copy, true, 'ios')).toEqual({
+      kind: 'send',
+      events: [down('MetaLeft'), down('KeyC'), up('KeyC'), up('MetaLeft')],
+    });
+    expect(simKeyPress(copy, true, 'android')).toEqual({
+      kind: 'send',
+      events: [down('ControlLeft'), down('KeyC'), up('KeyC'), up('ControlLeft')],
+    });
+    expect(simKeyPress({ ...keys, ctrlKey: true, key: 'v', code: 'KeyV' }, true, 'ios')).toEqual({
+      kind: 'paste',
+    });
+    // Other chords are the app's.
+    expect(simKeyPress({ ...keys, ctrlKey: true, key: 't', code: 'KeyT' }, true, 'ios')).toEqual({
+      kind: 'ignore',
+    });
+  });
+});
+
+describe('joinSimOps', () => {
+  const move = (x: number, second = false): SimOp => ({
+    action: 'input',
+    event: second
+      ? { kind: 'touch', phase: 'move', x, y: 0.5, x2: 0.7, y2: 0.5 }
+      : { kind: 'touch', phase: 'move', x, y: 0.5 },
+  });
+
+  it('joins waiting ops only where nothing is lost', () => {
+    expect(joinSimOps(move(0.1), move(0.3))).toEqual(move(0.3));
+    expect(
+      joinSimOps(move(0.1), {
+        action: 'input',
+        event: { kind: 'touch', phase: 'end', x: 0.3, y: 0.5 },
+      }),
+    ).toBeNull();
+    expect(joinSimOps(move(0.1), move(0.3, true))).toBeNull();
+    expect(
+      joinSimOps(
+        { action: 'input', event: { kind: 'scroll', x: 0.2, y: 0.5, dx: 0.25, dy: -0.25 } },
+        { action: 'input', event: { kind: 'scroll', x: 0.3, y: 0.5, dx: 0.25, dy: 0.5 } },
+      ),
+    ).toEqual({ action: 'input', event: { kind: 'scroll', x: 0.3, y: 0.5, dx: 0.5, dy: 0.25 } });
+    expect(
+      joinSimOps(
+        { action: 'resize', width: 1, height: 1 },
+        { action: 'resize', width: 2, height: 2 },
+      ),
+    ).toEqual({ action: 'resize', width: 2, height: 2 });
+    expect(
+      joinSimOps(
+        { action: 'input', event: { kind: 'key', action: 'down', code: 'KeyA' } },
+        { action: 'input', event: { kind: 'key', action: 'down', code: 'KeyA' } },
+      ),
+    ).toBeNull();
+    expect(joinSimOps({ action: 'frame_ack', seq: 1 }, { action: 'frame_ack', seq: 2 })).toBeNull();
+  });
+});
+
+describe('header', () => {
+  it('shows the buttons the simulator has, Back first, then the tools, Lock last', () => {
+    const android = sim({
+      platform: 'android',
+      buttons: ['home', 'back', 'app_switcher', 'lock'],
+    });
+    expect(simControls(android).map(controlLabel)).toEqual([
+      'Back',
+      'Home',
+      'App Switcher',
+      'Rotate',
+      'Switch to Dark',
+      'Take Screenshot',
+      'Record',
+      'Lock',
+    ]);
+  });
+
+  it('draws Apple’s Home as a house and Android’s as a circle', () => {
+    const home = { kind: 'button', button: 'home' } as const;
+    expect(controlIcon(home, 'ios')).toBe('house');
+    expect(controlIcon(home, 'android')).toBe('circle');
+    expect(controlIcon({ kind: 'record', on: false }, 'ios')).toBe('stop.circle.fill');
+  });
+
+  it('offers Stop Recording while recording, and nothing while off', () => {
+    expect(simControls(sim({ recording: true })).map(controlLabel)).toContain('Stop Recording');
+    expect(simControls(sim({ power: 'off' }))).toEqual([]);
+    expect(simControls(null)).toEqual([]);
+  });
+
+  it('says who is driving', () => {
+    const names = (id: string) => (id === 'ag-1' ? 'builder' : null);
+    expect(driverText(sim({ driver: 'human' }), true, names)).toBe('You’re driving');
+    expect(driverText(sim({ driver: 'human' }), false, names)).toBe('A person is driving');
+    expect(driverText(sim({ claim: { agent_id: 'ag-1' } }), false, names)).toBe(
+      'builder is driving',
+    );
+    expect(driverText(sim({ claim: { agent_id: 'ag-9' } }), false, names)).toBe(
+      'An agent is driving',
+    );
+    expect(driverText(sim(), false, names)).toBe('No agent is using it');
+  });
+});
+
+describe('simCover', () => {
+  it('shows progress while starting, with the first-use download text', () => {
+    const booting = sim({
+      power: 'booting',
+      progress: { message: 'Downloading simulator support (first use only)', percent: 40 },
+    });
+    expect(simCover({ kind: 'live' }, booting, false, 'iPhone 17')).toMatchObject({
+      text: 'Downloading simulator support (first use only)',
+      working: true,
+      percent: 40,
+      action: null,
+    });
+  });
+
+  it('offers Start when off or stopped with a problem', () => {
+    expect(simCover({ kind: 'live' }, sim({ power: 'off' }), false, 'x')).toMatchObject({
+      text: 'iPhone 17 is off.',
+      action: 'start',
+    });
+    const stopped = sim({ problem: { code: 'SIM_STOPPED', message: 'The simulator quit.' } });
+    expect(simCover({ kind: 'live' }, stopped, true, 'x')).toMatchObject({
+      text: 'The simulator quit.',
+      action: 'start',
+    });
+  });
+
+  it('shows the picture once on with a frame, and keeps it while reconnecting', () => {
+    expect(simCover({ kind: 'live' }, sim(), true, 'x')).toBeNull();
+    expect(simCover({ kind: 'connecting' }, sim(), true, 'x')).toBeNull();
+    expect(simCover({ kind: 'connecting' }, null, false, 'Pixel 9')).toMatchObject({
+      text: 'Connecting to Pixel 9…',
+      working: true,
+    });
+    expect(simCover({ kind: 'live' }, sim(), false, 'x')).toMatchObject({
+      text: 'Waiting for the picture…',
+    });
+    expect(simCover({ kind: 'live' }, sim({ power: 'shutting_down' }), true, 'x')).toMatchObject({
+      text: 'Turning off iPhone 17…',
+    });
+  });
+
+  it('offers Try Again, and another simulator unless the machine cannot run any', () => {
+    expect(
+      simCover({ kind: 'failed', code: 'SIM_NOT_FOUND', message: 'Gone' }, null, false, 'x'),
+    ).toMatchObject({ text: 'Gone', action: 'retry', offersOthers: true });
+    expect(
+      simCover({ kind: 'failed', code: 'SIM_UNAVAILABLE', message: 'No Xcode' }, null, false, 'x'),
+    ).toMatchObject({ action: 'retry', offersOthers: false });
+    expect(simCover({ kind: 'closed', message: 'In use' }, null, false, 'x')).toMatchObject({
+      action: 'retry',
+      offersOthers: true,
+    });
+  });
+});
+
+describe('picking', () => {
+  it('says iOS runs on a Mac for a Windows project, and passes on other reasons', () => {
+    expect(
+      supportNotes(
+        [
+          { platform: 'ios', available: false, reason: 'iOS simulators need macOS' },
+          {
+            platform: 'android',
+            available: false,
+            reason: 'No Android SDK. Install Android Studio.',
+          },
+        ],
+        true,
+      ),
+    ).toEqual([
+      'iOS simulators run only on a Mac. Open this project on a Mac in your mesh to use one.',
+      'No Android SDK. Install Android Studio.',
+    ]);
+    expect(
+      supportNotes([{ platform: 'ios', available: false, reason: 'Install Xcode.' }], false),
+    ).toEqual(['Install Xcode.']);
+  });
+});
+
+describe('canDriveSims', () => {
+  it('needs the sim grant in the project or on the whole machine; watching is not driving', () => {
+    expect(canDriveSims(null, 'p-a')).toBe(true);
+    expect(canDriveSims({ all: true, ops: [] }, 'p-b')).toBe(true);
+    expect(canDriveSims({ all: false, ops: [{ op: 'sim_attach' }] }, 'p-a')).toBe(false);
+    const one = { all: false, ops: [{ op: 'sim', projects: ['p-a'] }] };
+    expect(canDriveSims(one, 'p-a')).toBe(true);
+    expect(canDriveSims(one, 'p-b')).toBe(false);
+    expect(canDriveSims(one, null)).toBe(false);
+    expect(canDriveSims({ all: false, ops: [{ op: 'sim' }] }, null)).toBe(true);
+  });
+});

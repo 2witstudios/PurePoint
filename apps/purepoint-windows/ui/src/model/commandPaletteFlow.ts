@@ -134,6 +134,8 @@ function immediateResult(item: CommandPaletteItem): CommandPaletteResult | null 
       return { kind: 'addProject' };
     case 'browser':
       return { kind: 'openBrowserPane' };
+    case 'simulator':
+      return { kind: 'openSimulatorPane' };
     case 'file':
       return { kind: 'openFilePane', path: item.file.absolutePath };
     case 'builtIn':

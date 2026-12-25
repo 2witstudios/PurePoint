@@ -18,9 +18,7 @@
 
 pub mod session;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 
 use pu_core::protocol::BrowserOp;
 use tauri::State;
@@ -29,64 +27,25 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use crate::daemon::DaemonState;
 use crate::daemon::client::{DaemonClient, DaemonError};
 use crate::daemon::machine::MachineClients;
+use crate::viewer::Sessions;
 use session::{BrowserEvent, BrowserOptions, BrowserSession, BrowserSink};
 
-type Sessions = HashMap<u32, Arc<BrowserSession>>;
+/// A session's events as a [`BrowserSink`].
+struct ToSink(crate::viewer::stream::Sink<BrowserEvent>);
 
-fn lock(sessions: &Mutex<Sessions>) -> std::sync::MutexGuard<'_, Sessions> {
-    sessions.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// A Tauri channel as a [`BrowserSink`]. As with terminal sessions, the first send that fails
-/// (the page reloaded or its renderer crashed) removes the session, which closes its stream.
-pub struct ChannelSink {
-    channel: Channel<InvokeResponseBody>,
-    failed: AtomicBool,
-    id: u32,
-    sessions: Weak<Mutex<Sessions>>,
-}
-
-impl ChannelSink {
-    fn new(channel: Channel<InvokeResponseBody>, id: u32, sessions: &Arc<Mutex<Sessions>>) -> Self {
-        Self {
-            channel,
-            failed: AtomicBool::new(false),
-            id,
-            sessions: Arc::downgrade(sessions),
-        }
-    }
-
-    fn failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
-    }
-}
-
-impl BrowserSink for ChannelSink {
+impl BrowserSink for ToSink {
     fn event(&self, event: BrowserEvent) {
-        if self.failed() {
-            return;
-        }
-        let Ok(json) = serde_json::to_string(&event) else {
-            return;
-        };
-        if self.channel.send(InvokeResponseBody::Json(json)).is_err()
-            && !self.failed.swap(true, Ordering::AcqRel)
-        {
-            let removed = self
-                .sessions
-                .upgrade()
-                .and_then(|sessions| lock(&sessions).remove(&self.id));
-            // Dropped outside the lock: this aborts the session's own task.
-            drop(removed);
-        }
+        (self.0)(event);
     }
 }
 
 /// Tauri state: the open browser sessions by id.
-#[derive(Default)]
-pub struct BrowserState {
-    next_id: AtomicU32,
-    sessions: Arc<Mutex<Sessions>>,
+pub struct BrowserState(Sessions<BrowserSession>);
+
+impl Default for BrowserState {
+    fn default() -> Self {
+        Self(Sessions::new("browser session"))
+    }
 }
 
 impl BrowserState {
@@ -97,40 +56,30 @@ impl BrowserState {
         options: BrowserOptions,
         channel: Channel<InvokeResponseBody>,
     ) -> u32 {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let sink = Arc::new(ChannelSink::new(channel, id, &self.sessions));
-        let session = BrowserSession::start(client, options, sink.clone());
-        let mut sessions = lock(&self.sessions);
-        // The channel may already have failed (a reload raced the open): then never insert.
-        if !sink.failed() {
-            sessions.insert(id, Arc::new(session));
-        }
-        id
+        self.0.open(channel, |sink| {
+            BrowserSession::start(client, options, Arc::new(ToSink(sink)))
+        })
     }
 
     fn get(&self, id: u32) -> Result<Arc<BrowserSession>, DaemonError> {
-        lock(&self.sessions)
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| DaemonError::InvalidRequest(format!("no browser session {id}")))
+        self.0.get(id)
     }
 
     fn remove(&self, id: u32) -> Option<Arc<BrowserSession>> {
-        lock(&self.sessions).remove(&id)
+        self.0.remove(id)
     }
 
     /// Closes every session (the page that opened them is gone). Returns how many.
     pub fn clear(&self) -> usize {
-        let drained: Vec<_> = lock(&self.sessions).drain().collect();
-        drained.len()
+        self.0.clear()
     }
 
     pub fn len(&self) -> usize {
-        lock(&self.sessions).len()
+        self.0.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.0.is_empty()
     }
 }
 

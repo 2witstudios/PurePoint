@@ -3,11 +3,8 @@
 // `browser_attach` stream to the project's daemon (this PC's, or a mesh machine's, reached as
 // its terminals are). Every message is a JSON {@link BrowserStreamEvent}, in stream order;
 // frames carry the daemon's base64 JPEG unchanged.
-import { Channel, invoke } from '@tauri-apps/api/core';
 import type { BrowserOp, BrowserTabInfo } from '../protocol';
-import { serialSender } from './attach';
-
-export type BrowserSessionId = number;
+import { type LiveStream, openLiveStream } from './liveStream';
 
 /** What the backend reports (`session::BrowserEvent`). */
 export type BrowserStreamEvent =
@@ -36,18 +33,8 @@ export interface BrowserOpenOptions {
   machineId?: string | null;
 }
 
-/** One pane's stream. */
-export interface BrowserStream {
-  readonly id: BrowserSessionId;
-  /**
-   * An op on the stream's tab (leave `tab_id` out). With `live`, the stream it was made
-   * for (counted from 1, one per `live` event; 0 before any): the backend drops it unless
-   * that stream is the live one when it is written, so a late ack or keystroke never
-   * reaches a replacement stream. Resizes still apply.
-   */
-  send(op: BrowserOp, live?: number): Promise<void>;
-  close(): Promise<void>;
-}
+/** One pane's stream (see `LiveStream.send` for `live`). */
+export type BrowserStream = LiveStream<BrowserOp>;
 
 /** Opens a stream; injectable so the session logic tests without Tauri. */
 export type OpenBrowserStream = (
@@ -57,27 +44,14 @@ export type OpenBrowserStream = (
 ) => Promise<BrowserStream>;
 
 /** Open a browser session on `projectRoot`'s browser (`browser_open`). */
-export const openBrowserStream: OpenBrowserStream = async (projectRoot, options, onEvent) => {
-  const channel = new Channel<BrowserStreamEvent>((event) => {
-    onEvent(event);
-  });
-  const id = await invoke<BrowserSessionId>('browser_open', {
-    projectRoot,
-    tabId: options.tabId,
-    url: options.url,
-    onEvent: channel,
-    machineId: options.machineId ?? null,
-  });
-  // Input reaches the page in the order it was sent (key down before up, press before release):
-  // concurrent invocations could otherwise arrive in either order (see `serialSender`).
-  const inOrder = serialSender();
-  return {
-    id,
-    async send(op, live) {
-      await inOrder(() => invoke('browser_send', { sessionId: id, op, stream: live ?? null }));
+export const openBrowserStream: OpenBrowserStream = (projectRoot, options, onEvent) =>
+  openLiveStream(
+    { open: 'browser_open', send: 'browser_send', close: 'browser_close' },
+    {
+      projectRoot,
+      tabId: options.tabId,
+      url: options.url,
+      machineId: options.machineId ?? null,
     },
-    async close() {
-      await invoke('browser_close', { sessionId: id });
-    },
-  };
-};
+    onEvent,
+  );

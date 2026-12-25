@@ -30,6 +30,7 @@ import {
   paneActiveTab,
   paneCount,
   primaryAgentId,
+  simulatorContent,
   splitPane,
   surfaceById,
   tabCount,
@@ -47,6 +48,7 @@ import type {
   WorkspaceSnapshot,
   WorkspaceSummary,
 } from '../protocol';
+import { simTabTitle } from '../model/sim';
 
 /** A split may not leave a pane narrower than this (side by side). */
 export const MIN_PANE_WIDTH = 480;
@@ -213,6 +215,7 @@ function tabSnapshot(
     agent_id: null,
     url: null,
     path: null,
+    sim_id: null,
     opened_by: surface.openedBy ?? null,
     opened_at_ms: surface.openedAtMs ?? null,
   };
@@ -227,6 +230,13 @@ function tabSnapshot(
       };
     case 'browser':
       return { ...base, content: 'page', title: content.url ?? 'Page', url: content.url };
+    case 'simulator':
+      return {
+        ...base,
+        content: 'simulator',
+        title: simTabTitle(content.simName),
+        sim_id: content.simId,
+      };
     case 'file':
       return {
         ...base,
@@ -610,18 +620,26 @@ export function runWorkspaceCommand(
     }
 
     case 'show_page':
-      return showPage(
+      return showBeside(
         workspace,
         name,
         resolved.callerPane,
         request.caller,
-        command.browser_tab,
+        PAGE(command.browser_tab),
         env,
         done,
       );
 
     case 'show_sim':
-      return done('refused', 'This app cannot show simulators yet.');
+      return showBeside(
+        workspace,
+        name,
+        resolved.callerPane,
+        request.caller,
+        SIMULATOR(command.sim_id),
+        env,
+        done,
+      );
   }
 }
 
@@ -631,13 +649,38 @@ type Done = (
   next?: Workspace | null,
 ) => WorkspaceCommandResult;
 
-/** The placement rule for a page an agent shows the person. */
-function showPage(
+/** What an agent shows the person beside its chat: a page, or a simulator. */
+interface Shown {
+  /** "page", "simulator": what the answer calls it. */
+  readonly noun: string;
+  readonly content: SurfaceContent;
+  /** A tab already showing it. */
+  readonly isIt: (content: SurfaceContent) => boolean;
+  /** A tab of the same kind, whose pane takes it as another tab. */
+  readonly isKind: (content: SurfaceContent) => boolean;
+}
+
+const PAGE = (browserTab: string): Shown => ({
+  noun: 'page',
+  content: browserContent(browserTab, null),
+  isIt: (content) => content.kind === 'browser' && content.tabId === browserTab,
+  isKind: (content) => content.kind === 'browser',
+});
+
+const SIMULATOR = (simId: string): Shown => ({
+  noun: 'simulator',
+  content: simulatorContent(simId, null),
+  isIt: (content) => content.kind === 'simulator' && content.simId === simId,
+  isKind: (content) => content.kind === 'simulator',
+});
+
+/** The placement rule for a page or simulator an agent shows the person. */
+function showBeside(
   workspace: Workspace,
   name: string,
   callerPane: number | null,
   caller: string | null,
-  browserTab: string,
+  shown: Shown,
   env: WorkspaceCommandEnv,
   done: Done,
 ): WorkspaceCommandResult {
@@ -647,9 +690,7 @@ function showPage(
   );
 
   // 1. Already open: bring it forward.
-  const open = surfaces.find(
-    ({ surface }) => surface.content.kind === 'browser' && surface.content.tabId === browserTab,
-  );
+  const open = surfaces.find(({ surface }) => shown.isIt(surface.content));
   if (open !== undefined) {
     const shown = workspace.panes[open.leafId];
     if (shown !== undefined && paneActiveTab(shown)?.id === open.surface.id) {
@@ -662,14 +703,15 @@ function showPage(
     );
   }
 
-  const page = browserContent(browserTab, null);
+  const page = shown.content;
+  const noun = shown.noun;
 
-  // 2. A pane already showing this agent's pages (any pages, without an agent), other than the
-  // chat's own: a page put beside the chat must not later be selected over it.
+  // 2. A pane already showing this agent's pages or simulators (any, without an agent), other
+  // than the chat's own: one put beside the chat must not later be selected over it.
   const pages = surfaces.find(
     ({ leafId, surface }) =>
       leafId !== callerPane &&
-      surface.content.kind === 'browser' &&
+      shown.isKind(surface.content) &&
       (caller === null || surface.openedBy === caller),
   );
   if (pages !== undefined) {
@@ -677,7 +719,7 @@ function showPage(
     if (result.surfaceId !== null) {
       return done(
         'applied',
-        `Opened the page as ${tab(result.surfaceId)} in ${pane(pages.leafId)}, beside your other pages.`,
+        `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(pages.leafId)}, beside your other ${noun}s.`,
         stamped(result.workspace, result.surfaceId, caller, env.now),
       );
     }
@@ -692,7 +734,7 @@ function showPage(
       const beside = callerPane === null ? pane(anchor) : 'your chat';
       return done(
         'applied',
-        `Opened the page as ${tab(created.activeTabId)} in a new pane ${pane(result.leafId)} to the right of ${beside}.`,
+        `Opened the ${noun} as ${tab(created.activeTabId)} in a new pane ${pane(result.leafId)} to the right of ${beside}.`,
         stamped(keepingFocus(workspace, result.workspace), created.activeTabId, caller, env.now),
       );
     }
@@ -703,7 +745,7 @@ function showPage(
   const result = addedTab(workspace, anchor, page, !besideChat);
   if (result.surfaceId === null) return done('not_found', `No pane ${pane(anchor)} in ${name}.`);
   const message = !besideChat
-    ? `Opened the page as ${tab(result.surfaceId)} in ${pane(anchor)}.`
-    : `Opened the page as ${tab(result.surfaceId)} in ${pane(anchor)}, beside your chat; there is no room for another pane. Ask the person to look at it, or select it with \`pu tab select ${tab(result.surfaceId)}\`.`;
+    ? `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}.`
+    : `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}, beside your chat; there is no room for another pane. Ask the person to look at it, or select it with \`pu tab select ${tab(result.surfaceId)}\`.`;
   return done('applied', message, stamped(result.workspace, result.surfaceId, caller, env.now));
 }
