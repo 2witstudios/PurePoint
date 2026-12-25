@@ -55,7 +55,7 @@ import {
   type WorktreeMigrationPreview,
   contextMenu,
 } from '../../model/sidebarMenu.ts';
-import { groupPrimary, isReachable } from '../../model/projectGroup.ts';
+import { groupSpawnDefault, isReachable } from '../../model/projectGroup.ts';
 import {
   hasDisclosure,
   type WorkspacesByProject,
@@ -775,9 +775,9 @@ export function SidebarOutlineViewController({
       // The launcher at that computer's root, which starts a session there.
       callbacks.onShowMachinePalette?.(node.location.machineId ?? 'local');
     } else if (node.kind === 'projectGroup') {
-      // The palette starts at the first reachable checkout; its Location offers the others.
-      const primary = groupPrimary(node.group);
-      if (primary !== null) callbacks.onShowCommandPalette?.(primary.projectId, null, true);
+      // The palette starts on this computer's checkout; its Location offers the others.
+      const project = groupSpawnDefault(node.group);
+      if (project !== null) callbacks.onShowCommandPalette?.(project.projectId, null, true);
     } else if (node.kind !== 'section') {
       callbacks.onShowCommandPalette?.(node.projectId, selectionFor(node), true);
     }

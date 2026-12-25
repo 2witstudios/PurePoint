@@ -106,7 +106,7 @@ struct BrowserPaneTests {
         let splitPane = try #require(registry.workspace(id: id)?.focusedLeafId)
 
         for target in [emptySurface, newTab, splitSurface] {
-            PaneCellView.fillSurface(.openBrowserPane, workspaceId: id, surfaceId: target,
+            PaneCellView.fillSurface(.openBrowserPane, workspaceId: id, surfaceId: target, at: nil,
                                      appState: appState, registry: registry)
         }
 

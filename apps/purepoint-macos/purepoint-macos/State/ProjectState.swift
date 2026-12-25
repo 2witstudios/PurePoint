@@ -647,9 +647,10 @@ final class ProjectState: Identifiable {
 
     // MARK: - Agent Operations
 
+    /// `onStarted` runs once the daemon has started the agent, and not when it fails or is cancelled.
     func createAgent(
         agent: String, prompt: String, isWorktree: Bool = false, selection: SidebarSelection?,
-        command: String? = nil, fetch: WorktreeFetch? = nil
+        command: String? = nil, fetch: WorktreeFetch? = nil, onStarted: (() -> Void)? = nil
     ) {
         let root = projectRoot
         let target = SpawnTargetResolver.resolve(
@@ -669,7 +670,7 @@ final class ProjectState: Identifiable {
         guard let registry, let placement = registry.addReservedWorkspace(projectRoot: projectId, container: container)
         else {
             sendUnplacedSpawn(
-                agent: agent, prompt: prompt, target: target, command: command, fetch: fetch)
+                agent: agent, prompt: prompt, target: target, command: command, fetch: fetch, onStarted: onStarted)
             return
         }
         beginSpawn(placement, title: title, container: container)
@@ -685,7 +686,9 @@ final class ProjectState: Identifiable {
             fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false,
             baseCommit: fetch?.baseCommit)
         let request = isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)
-        afterPublishing(fetch?.baseCommit) { self.sendReservedSpawn(request, placement: placement, fetch: fetch) }
+        afterPublishing(fetch?.baseCommit) {
+            self.sendReservedSpawn(request, placement: placement, fetch: fetch, onStarted: onStarted)
+        }
     }
 
     /// Runs `send` once a pinned commit is in the hub's mirror (MESH-MIRROR); at once when nothing
@@ -704,7 +707,8 @@ final class ProjectState: Identifiable {
     /// A spawn with no placeholder, for a project whose layout could not be loaded: the agent
     /// shows once the manifest lists it.
     private func sendUnplacedSpawn(
-        agent: String, prompt: String, target: SpawnTarget, command: String?, fetch: WorktreeFetch?
+        agent: String, prompt: String, target: SpawnTarget, command: String?, fetch: WorktreeFetch?,
+        onStarted: (() -> Void)?
     ) {
         let spawn = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
@@ -725,6 +729,7 @@ final class ProjectState: Identifiable {
                         self.appState?.activeProjectRoot = self.projectId
                     }
                     self.appState?.selectWhenReady(agentId: agentId, machineId: self.endpoint.machineId)
+                    onStarted?()
                 }
             }
         }
@@ -763,7 +768,9 @@ final class ProjectState: Identifiable {
     }
 
     /// Send a spawn for a reserved tab and settle its placeholder with the outcome.
-    private func sendReservedSpawn(_ request: DaemonRequest, placement: SpawnPlacement, fetch: WorktreeFetch? = nil) {
+    private func sendReservedSpawn(
+        _ request: DaemonRequest, placement: SpawnPlacement, fetch: WorktreeFetch? = nil, onStarted: (() -> Void)? = nil
+    ) {
         guard let registry else { return }
         let root = projectId
         let workspaceId = placement.workspace
@@ -773,7 +780,7 @@ final class ProjectState: Identifiable {
         // it has nowhere to put it: write the layout first.
         registry.saveNow(projectRoot: root)
         guard let saver = remoteLayoutSaver else {
-            sendSurfaceSpawn(request, placement: placement, fetch: fetch)
+            sendSurfaceSpawn(request, placement: placement, fetch: fetch, onStarted: onStarted)
             return
         }
         Task {
@@ -790,11 +797,13 @@ final class ProjectState: Identifiable {
                 fetch?.onResult(.failed)
                 return
             }
-            self.sendSurfaceSpawn(request, placement: placement, fetch: fetch)
+            self.sendSurfaceSpawn(request, placement: placement, fetch: fetch, onStarted: onStarted)
         }
     }
 
-    private func sendSurfaceSpawn(_ request: DaemonRequest, placement: SpawnPlacement, fetch: WorktreeFetch? = nil) {
+    private func sendSurfaceSpawn(
+        _ request: DaemonRequest, placement: SpawnPlacement, fetch: WorktreeFetch?, onStarted: (() -> Void)?
+    ) {
         sendDaemonRequest(
             request,
             onFailure: { [weak self] in
@@ -804,8 +813,9 @@ final class ProjectState: Identifiable {
         ) { [weak self] response in
             guard let self else { return }
             if case .spawnResult(_, let agentId, _) = response {
-                self.spawnReturned(placement, agentId: agentId)
+                let kept = self.spawnReturned(placement, agentId: agentId)
                 fetch?.onResult(.created)
+                if kept { onStarted?() }
             } else if case .worktreeFetchFailed(let failure) = response {
                 // Nothing was created: the placeholder goes, and the failure is shown with its
                 // explicit "Use local <base>" choice, never a silent fallback (C6).
@@ -844,8 +854,8 @@ final class ProjectState: Identifiable {
 
     /// The spawn reply named the agent: bind it to its tab. A snapshot that does not list the
     /// agent yet keeps the tab bound through `OptimisticAgents.pendingLive`, for at most
-    /// `spawnSettleTimeout`.
-    private func spawnReturned(_ placement: SpawnPlacement, agentId: String) {
+    /// `spawnSettleTimeout`. False when the user had closed the placeholder, which ends the agent.
+    private func spawnReturned(_ placement: SpawnPlacement, agentId: String) -> Bool {
         let settleWithin = spawnSettleTimeout
         let wasPending = optimistic.spawnReturned(
             token: placement, agentId: agentId, now: .now, settleWithin: settleWithin)
@@ -860,12 +870,13 @@ final class ProjectState: Identifiable {
             // The user closed the placeholder row or tab while it waited: that cancels the spawn.
             endSpawn(placement)
             killAgent(agentId)
-            return
+            return false
         }
         // The snapshot may have delivered and placed the agent already. Binding again is a no-op,
         // and binding a tab that timed out and was removed does nothing either.
         registry?.fulfillReservation(
             projectRoot: projectId, workspaceId: placement.workspace, surfaceId: placement.surface, agentId: agentId)
+        return true
     }
 
     /// The spawn is over without an agent, or its agent has arrived: drop its placeholder and
@@ -987,17 +998,19 @@ final class ProjectState: Identifiable {
     }
 
     func handlePaletteResult(
-        _ result: CommandPaletteResult, selection: SidebarSelection?, parentWorktreeId: String?, definitions: DefinitionsState
+        _ result: CommandPaletteResult, selection: SidebarSelection?, parentWorktreeId: String?, definitions: DefinitionsState,
+        onAgentStarted: (() -> Void)? = nil
     ) {
         switch result {
         case .spawnBuiltIn(let variant, let prompt):
             createAgent(
                 agent: variant.id, prompt: prompt ?? "", isWorktree: variant.createsWorktree,
-                selection: selection)
+                selection: selection, onStarted: onAgentStarted)
         case .spawnAgentDef(let def, let prompt):
             definitions.launch(def, typed: prompt, root: projectRoot, failed: { [weak self] in self?.appState?.showError($0) }) {
                 [weak self] in
-                self?.createAgent(agent: $0.agent, prompt: $0.prompt, selection: selection, command: $0.command)
+                self?.createAgent(
+                    agent: $0.agent, prompt: $0.prompt, selection: selection, command: $0.command, onStarted: onAgentStarted)
             }
         case .runSwarm(let def):
             let root = projectRoot
