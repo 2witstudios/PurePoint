@@ -22,7 +22,7 @@ use pu_core::protocol::{Request, Response, SimClosedReason, SimInfo, SimOp};
 use serde::Serialize;
 
 use crate::daemon::client::DaemonClient;
-use crate::viewer::stream::{Step, Stream, Timing, Viewer};
+use crate::viewer::stream::{Step, Stream, Timing, Viewer, passes};
 
 /// What the session tells the view.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -159,6 +159,8 @@ impl Viewer for SimViewer {
             Response::SimClosed {
                 reason, message, ..
             } => Step::End(SimEvent::Closed { reason, message }),
+            // The machine is out of reach for now, or its session is being opened again.
+            Response::Error { message, code, .. } if passes(&code) => Step::Retry(message),
             Response::Error { code, message, .. } => {
                 let message = describe(&code, &message);
                 Step::End(SimEvent::Failed { code, message })

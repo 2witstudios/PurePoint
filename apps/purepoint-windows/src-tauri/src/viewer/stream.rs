@@ -36,6 +36,22 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Swift's schedule: three quick retries, then every two seconds.
 pub const FAST_RETRIES: u32 = 3;
 
+/// Refusals that pass by themselves, such as a machine that can't be reached for now: an
+/// attach refused with one is tried again, not ended (Apple's `MeshErrors.passingCodes`).
+pub const PASSING_CODES: [&str; 6] = [
+    "BUSY",
+    "PEER_BUSY",
+    "PEER_UNREACHABLE",
+    "SHUTDOWN",
+    "CERT_EXPIRED",
+    "OPENING_ENDED",
+];
+
+/// Whether a daemon refusal passes by itself (see [`PASSING_CODES`]).
+pub fn passes(code: &str) -> bool {
+    PASSING_CODES.contains(&code)
+}
+
 /// The wait before retry `attempt` (1-based).
 pub fn retry_delay(attempt: u32, fast: Duration, slow: Duration) -> Duration {
     if attempt <= FAST_RETRIES { fast } else { slow }
