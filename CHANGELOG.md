@@ -91,6 +91,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **On Linux, terminals and agents start again after the last one ends.** Where PurePoint keeps each agent in a cgroup of its own, ending the only one running made every later start fail with `SPAWN_FAILED: could not create the run's cgroup`, until the daemon restarted.
+
 ## [0.19.0] — 2026-12-24
 
 This release lets a chat carry on by itself: until its tests pass, until it says it is done, or while its pull request needs work.
