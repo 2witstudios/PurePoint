@@ -359,9 +359,9 @@ async fn given_a_hub_should_meet_c40() {
 
     // 2. From B, A answers only over the hub route.
     let (_project, agent) = agent_on(&a).await;
-    let mesh = b.pu(&["status", "--mesh", "--json"]).await;
+    let mesh = b.pu(&["status", "--timeout", "5", "--json"]).await;
     assert!(mesh.ok, "{mesh:?}");
-    let alpha = mesh.json()["computers"]
+    let alpha = mesh.json()["machines"]
         .as_array()
         .unwrap()
         .iter()

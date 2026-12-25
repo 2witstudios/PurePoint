@@ -5,7 +5,7 @@ Your machines reach each other through the [mesh](../product/machines.md): each 
 To see how each machine is doing, run:
 
 ```sh
-pu status --mesh          # each machine: whether it answers, and by which route (direct or hub)
+pu status                 # each machine: whether it answers, and by which route (direct or hub)
 pu mesh status            # this machine's membership, and its link to the hub
 ```
 

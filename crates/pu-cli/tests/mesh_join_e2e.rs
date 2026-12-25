@@ -473,9 +473,9 @@ async fn given_a_machine_that_has_not_heard_of_the_new_one_should_say_so_until_i
     // C reaches B, but nothing has told B of C.
     c.can_dial(&b).await;
     let row = async || {
-        let shown = c.pu(&["status", "--mesh", "--json"]).await.unwrap();
+        let shown = c.pu(&["status", "--timeout", "5", "--json"]).await.unwrap();
         let shown: Value = serde_json::from_str(&shown).unwrap();
-        shown["computers"]
+        shown["machines"]
             .as_array()
             .unwrap()
             .iter()
