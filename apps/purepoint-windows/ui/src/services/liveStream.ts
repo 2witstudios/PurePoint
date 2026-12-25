@@ -26,6 +26,8 @@ export interface LiveStreamCommands {
 }
 
 /** Opens a session with `args` (plus the event channel) and returns its stream. */
+// `Event` names what the channel carries for each kind of pane, though it appears once.
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters
 export async function openLiveStream<Event, Op>(
   commands: LiveStreamCommands,
   args: Record<string, unknown>,

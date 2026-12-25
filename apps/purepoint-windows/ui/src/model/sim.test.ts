@@ -130,9 +130,9 @@ describe('input', () => {
       kind: 'send',
       event: { kind: 'key', action: 'down', code: 'KeyA' },
     });
-    expect(simKeyInput({ ...keys, shiftKey: true, key: 'Shift', code: 'ShiftLeft' }, false)).toEqual(
-      { kind: 'send', event: { kind: 'key', action: 'up', code: 'ShiftLeft' } },
-    );
+    expect(
+      simKeyInput({ ...keys, shiftKey: true, key: 'Shift', code: 'ShiftLeft' }, false),
+    ).toEqual({ kind: 'send', event: { kind: 'key', action: 'up', code: 'ShiftLeft' } });
     expect(simKeyInput({ ...keys, ctrlKey: true, key: 'v', code: 'KeyV' }, true)).toEqual({
       kind: 'paste',
     });
@@ -225,7 +225,11 @@ describe('picking', () => {
       supportNotes(
         [
           { platform: 'ios', available: false, reason: 'iOS simulators need macOS' },
-          { platform: 'android', available: false, reason: 'No Android SDK. Install Android Studio.' },
+          {
+            platform: 'android',
+            available: false,
+            reason: 'No Android SDK. Install Android Studio.',
+          },
         ],
         true,
       ),

@@ -348,7 +348,8 @@ export function streamSize(
   devicePixelRatio: number,
 ): { width: number; height: number } | null {
   const scale = devicePixelRatio > 0 ? devicePixelRatio : 1;
-  const area = screen === null ? { width: view.width, height: view.height } : fitScreen(view, screen);
+  const area =
+    screen === null ? { width: view.width, height: view.height } : fitScreen(view, screen);
   const width = Math.round(area.width * scale);
   const height = Math.round(area.height * scale);
   if (width < 1 || height < 1) return null;
@@ -385,8 +386,7 @@ export function scrollInput(
   rect: Rect,
 ): SimInputEvent | null {
   if (rect.width <= 0 || rect.height <= 0) return null;
-  const factor =
-    wheel.deltaMode === 1 ? WHEEL_LINE_PX : wheel.deltaMode === 2 ? rect.height : 1;
+  const factor = wheel.deltaMode === 1 ? WHEEL_LINE_PX : wheel.deltaMode === 2 ? rect.height : 1;
   const dx = (wheel.deltaX * factor) / rect.width;
   const dy = (wheel.deltaY * factor) / rect.height;
   if (dx === 0 && dy === 0) return null;
