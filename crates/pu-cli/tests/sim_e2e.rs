@@ -462,9 +462,8 @@ fn android_simulator_through_pu_sim() {
     world.pu(&["launch", APP]);
     let outline = world.see("Ready");
     assert!(outline.contains("button \"Greet\""), "{outline}");
-    // An empty field shows its hint, and this Android does not tell that from typed text.
-    let empty = "text-field value=\"Name\" (maybe its hint)";
-    assert!(outline.contains(empty), "{outline}");
+    // An empty field shows its hint, on this Android as its text.
+    assert!(outline.contains("text-field value=\"Name\""), "{outline}");
 
     let mut parts = Parts::of(&world);
     let size = &info["screen"];
@@ -493,9 +492,10 @@ fn android_simulator_through_pu_sim() {
         world.see("Tapped Row 2");
         world.pu(&["swipe", &at(0.5, 0.85), &at(0.5, 0.35)]);
         world.see_no("\"Row 1\"");
-        // The swipe may fling, so any number of rows.
+        // The swipe may fling, so any number of rows. Half the screen, because a longer one
+        // begins above the list.
         let back = (0..10).any(|_| {
-            world.pu(&["scroll", "up", "0.8"]);
+            world.pu(&["scroll", "up", "0.5"]);
             world.pu(&["snapshot"]).contains("\"Row 1\"")
         });
         assert!(back, "no Row 1:\n{}", world.pu(&["snapshot"]));
