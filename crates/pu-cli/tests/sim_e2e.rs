@@ -711,7 +711,9 @@ fn ios_simulator_through_pu_sim() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/sim-app-ios/build.sh"
     );
-    let built = std::process::Command::new(build).arg(&app).status();
+    let built = test_isolation::program(build, &world.home)
+        .arg(&app)
+        .status();
     assert!(built.unwrap().success());
     assert!(world.pu(&["install", app.to_str().unwrap()]).contains(APP));
     assert!(world.pu(&["apps"]).contains(APP));
