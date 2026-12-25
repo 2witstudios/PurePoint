@@ -9,6 +9,7 @@ import {
   fileContent,
   focusedSurface,
   paneCount,
+  simulatorContent,
   tabCount,
   workspaceAgentIds,
   type Workspace,
@@ -175,6 +176,50 @@ describe('show_page placement', () => {
   });
 });
 
+describe('show_sim placement', () => {
+  const showSim = (simId: string): WorkspaceCommand => ({ action: 'show_sim', sim_id: simId });
+
+  it('opens a simulator beside the chat without moving focus, and reuses a pane already showing it', () => {
+    const registry = makeRegistry();
+
+    const first = run(registry, showSim('S1'));
+    expect(first.outcome).toBe('applied');
+    expect(first.message).toBe(
+      'Opened the simulator as t1 in a new pane p1 to the right of your chat.',
+    );
+    expect(ws(registry).panes[1]?.tabs[0]?.content).toEqual(simulatorContent('S1', null));
+    expect(ws(registry).panes[1]?.tabs[0]?.openedBy).toBe('ag-a');
+    expect(ws(registry).focusedLeafId).toBe(0);
+
+    const again = run(registry, showSim('S1'));
+    expect(again.outcome).toBe('unchanged');
+    expect(again.message).toBe('Already open as t1 in p1.');
+    expect(paneCount(ws(registry))).toBe(2);
+  });
+
+  it('puts a second simulator beside the first, not beside the agent’s pages', () => {
+    const registry = makeRegistry();
+    run(registry, showSim('S1'));
+
+    const second = run(registry, showSim('S2'));
+
+    expect(second.message).toBe('Opened the simulator as t2 in p1, beside your other simulators.');
+  });
+
+  it('lists a simulator tab in the workspace an agent reads', () => {
+    const registry = makeRegistry();
+    run(registry, showSim('S1'));
+
+    const tab = run(registry, { action: 'snapshot', all: false }).snapshot?.panes[1]?.tabs[0];
+
+    expect(tab).toMatchObject({
+      content: 'simulator',
+      sim_id: 'S1',
+      title: 'Simulator',
+    });
+  });
+});
+
 describe('split guard', () => {
   it('refuses a split that leaves panes under the minimum width', () => {
     const registry = makeRegistry();
@@ -299,6 +344,7 @@ describe('snapshot', () => {
       agent_id: 'ag-a',
       url: null,
       path: null,
+      sim_id: null,
       opened_by: null,
       opened_at_ms: null,
     });
@@ -331,6 +377,7 @@ describe('snapshot', () => {
       agent_id: null,
       url: null,
       path: null,
+      sim_id: null,
       opened_by: 'ag-a',
       opened_at_ms: NOW,
     });

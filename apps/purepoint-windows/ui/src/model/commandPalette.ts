@@ -21,6 +21,8 @@ export type CommandPaletteItem =
   | { readonly kind: 'addProject' }
   | { readonly kind: 'files' }
   | { readonly kind: 'browser' }
+  /** Shows a simulator of the project's machine (the pane offers them). */
+  | { readonly kind: 'simulator' }
   /** Opens a specific file in a pane. Only offered once the user types a query. */
   | { readonly kind: 'file'; readonly file: PaletteFileEntry };
 
@@ -44,6 +46,7 @@ export type CommandPaletteResult =
   /** Show the file navigator in the pane, optionally opened on `path`. */
   | { readonly kind: 'openFilePane'; readonly path: string | null }
   | { readonly kind: 'openBrowserPane' }
+  | { readonly kind: 'openSimulatorPane' }
   | { readonly kind: 'addProject' };
 
 /**
@@ -76,6 +79,7 @@ export const agentDefItem = (def: AgentDefInfo): CommandPaletteItem => ({ kind: 
 export const swarmItem = (swarm: SwarmDefInfo): CommandPaletteItem => ({ kind: 'swarm', swarm });
 export const FILES_ITEM: CommandPaletteItem = { kind: 'files' };
 export const BROWSER_ITEM: CommandPaletteItem = { kind: 'browser' };
+export const SIMULATOR_ITEM: CommandPaletteItem = { kind: 'simulator' };
 export const fileItem = (file: PaletteFileEntry): CommandPaletteItem => ({ kind: 'file', file });
 
 /** `AgentDefinition.id` / `SwarmDefinition.id` on the Mac. */
@@ -104,6 +108,8 @@ export function itemId(item: CommandPaletteItem): string {
       return 'files';
     case 'browser':
       return 'browser';
+    case 'simulator':
+      return 'simulator';
     case 'addProject':
       return 'add-project';
     case 'file':
@@ -123,6 +129,8 @@ export function displayName(item: CommandPaletteItem): string {
       return 'Files';
     case 'browser':
       return 'Browser';
+    case 'simulator':
+      return 'Simulator';
     case 'addProject':
       return 'Add Project…';
     case 'file':
@@ -149,6 +157,8 @@ export function itemIcon(
       return 'folder';
     case 'browser':
       return 'globe';
+    case 'simulator':
+      return 'iphone';
     case 'addProject':
       return 'folder';
     case 'file':
@@ -172,6 +182,8 @@ export function subtitle(item: CommandPaletteItem): string {
       return 'Browse and edit files';
     case 'browser':
       return 'Browse the web';
+    case 'simulator':
+      return 'Watch and drive an iOS simulator or Android emulator';
     case 'addProject':
       return 'Choose a folder on this machine';
     case 'file':
@@ -216,6 +228,8 @@ export function searchableText(item: CommandPaletteItem): string {
       return 'files file browser explorer navigator editor markdown';
     case 'browser':
       return 'browser web url page site';
+    case 'simulator':
+      return 'simulator emulator ios iphone ipad android phone app mobile';
     case 'addProject':
       return 'add project folder git initialize';
     case 'file':
@@ -261,6 +275,7 @@ export interface BuildItemsInput {
   readonly swarms: readonly SwarmDefInfo[];
   readonly includeFiles?: boolean;
   readonly includeBrowser?: boolean;
+  readonly includeSimulator?: boolean;
   readonly files?: readonly PaletteFileEntry[];
   /** Item ids in the user's order; unknown and repeated ids are ignored. */
   readonly preferredOrder?: readonly string[];
@@ -279,11 +294,17 @@ function withSubtitle(variant: AgentVariant, subtitle: string): AgentVariant {
 }
 
 /**
- * Built-ins, then Files and Browser when offered, then agents shown in the dialog, then swarms,
+ * Built-ins, then Files, Browser and Simulator when offered, then agents shown in the dialog, then swarms,
  * stably re-sorted so ids in `preferredOrder` come first in that order.
  */
 export function buildItems(input: BuildItemsInput): CommandPaletteItem[] {
-  const { includeFiles = false, includeBrowser = false, files = [], preferredOrder = [] } = input;
+  const {
+    includeFiles = false,
+    includeBrowser = false,
+    includeSimulator = false,
+    files = [],
+    preferredOrder = [],
+  } = input;
   const items: CommandPaletteItem[] = [
     ...input.builtInVariants.flatMap((variant) => {
       if (variant.kind === 'childWorktree') {
@@ -299,6 +320,7 @@ export function buildItems(input: BuildItemsInput): CommandPaletteItem[] {
     }),
     ...(includeFiles ? [FILES_ITEM] : []),
     ...(includeBrowser ? [BROWSER_ITEM] : []),
+    ...(includeSimulator ? [SIMULATOR_ITEM] : []),
     ...(includeFiles ? files.map(fileItem) : []),
     ...input.agents.filter((d) => d.available_in_command_dialog).map(agentDefItem),
     ...input.swarms.map(swarmItem),

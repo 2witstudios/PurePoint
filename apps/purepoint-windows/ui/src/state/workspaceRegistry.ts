@@ -26,6 +26,7 @@ import {
   agentContent,
   breakTab,
   browserContent,
+  simulatorContent,
   closePane,
   closeTab,
   containsAgent,
@@ -911,6 +912,33 @@ export class WorkspaceRegistry {
   }
 
   /**
+   * Show a simulator in a tab: `simId` on the project's machine, or (with none) a picker that
+   * chooses one.
+   */
+  openSimulator(
+    workspaceId: string,
+    surfaceId: number,
+    simId: string | null = null,
+    simName: string | null = null,
+  ): void {
+    this.mutate(workspaceId, (w) =>
+      setSurfaceContent(w, simulatorContent(simId, simName), surfaceId),
+    );
+  }
+
+  /**
+   * Record which simulator a pane shows and its name, so it reattaches after a relaunch with
+   * its title. Leaves the tab alone if it shows something else by now.
+   */
+  updateSimulator(workspaceId: string, surfaceId: number, simId: string, simName: string): void {
+    const current = this.workspace(workspaceId);
+    const surface = current === null ? null : surfaceById(current, surfaceId);
+    if (surface?.content.kind !== 'simulator') return;
+    if (surface.content.simId === simId && surface.content.simName === simName) return;
+    this.openSimulator(workspaceId, surfaceId, simId, simName);
+  }
+
+  /**
    * Bind an agent to a tab (`null` empties it). The binding wins over any other tab still claiming
    * the same agent, and the project is reconciled straight away so selection and persistence see
    * one consistent result.
@@ -998,6 +1026,11 @@ export class WorkspaceRegistry {
   /** The area workspaces are shown in was measured (the split guard reads it). */
   setViewportSize(width: number, height: number): void {
     this.viewport = width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  /** An agent of `projectRoot` by name, when this app knows it (a simulator's driver). */
+  agentName(projectRoot: string, agentId: string): string | null {
+    return this.agentNames.get(projectRoot)?.get(agentId) ?? null;
   }
 
   private commandEnv(projectRoot: string): WorkspaceCommandEnv {

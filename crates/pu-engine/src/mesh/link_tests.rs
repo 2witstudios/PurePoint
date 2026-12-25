@@ -630,6 +630,113 @@ async fn given_a_hub_route_should_upgrade_to_direct_when_one_answers() {
     }
 }
 
+/// C38: a status stream opened on the hub route outlives that route's
+/// replacement. It still delivers the next change, a worktree removed, and
+/// the reaper leaves its session open for longer than an idle one's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_status_stream_on_a_replaced_hub_route_should_still_deliver_the_next_change() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let (_hub, a, b, hub_address, a_address) = hub_mesh().await;
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let root = root.to_string_lossy().into_owned();
+    let init = Request::Init {
+        project_root: root.clone(),
+    };
+    a.engine.handle_request(init.clone()).await;
+    let mut manifest = pu_core::types::Manifest::new(root.clone());
+    let worktree = serde_json::from_value(serde_json::json!({
+        "id": "wt-1",
+        "name": "one",
+        "path": project.path().join("wt-1"),
+        "branch": "pu/one",
+        "baseBranch": "main",
+        "status": "active",
+        "agents": {},
+        "createdAt": "2026-01-01T00:00:00Z",
+    }))
+    .unwrap();
+    manifest.worktrees.insert("wt-1".into(), worktree);
+    pu_core::manifest::write_manifest(project.path(), &manifest).unwrap();
+
+    let idle = Duration::from_millis(200);
+    let limits = crate::mesh::route::DialLimits {
+        upgrade_every: Duration::ZERO,
+        idle,
+        ..Default::default()
+    };
+    let routes = b.engine.mesh_routes();
+    let through_hub = crate::mesh::route::Candidates {
+        direct: vec![],
+        hub: vec![hub_address],
+    };
+    let first = routes
+        .route(&b.engine, &a.member_id, through_hub, limits)
+        .await
+        .unwrap();
+    assert_eq!(first.kind, crate::mesh::sessions::RouteKind::Hub);
+    let (read, mut write, _in_use) = first.open().await.unwrap();
+    // Only the stream holds the old route now, as in the relay.
+    drop(first);
+    let mut request = serde_json::to_vec(&Request::SubscribeStatus {
+        project_root: root.clone(),
+    })
+    .unwrap();
+    request.push(b'\n');
+    write.write_all(&request).await.unwrap();
+    let mut lines = tokio::io::BufReader::new(read).lines();
+    let mut next = async || {
+        let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("a line within 5 s")
+            .unwrap()
+            .expect("the stream is open");
+        serde_json::from_str::<Response>(&line).unwrap()
+    };
+    let subscribed = next().await;
+    assert!(
+        matches!(subscribed, Response::StatusSubscribed),
+        "{subscribed:?}"
+    );
+    let Response::StatusEvent { worktrees, .. } = next().await else {
+        panic!("the first status")
+    };
+    assert_eq!(worktrees.len(), 1);
+
+    let with_direct = crate::mesh::route::Candidates {
+        direct: vec![a_address],
+        hub: vec![hub_address],
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while routes
+        .route(&b.engine, &a.member_id, with_direct.clone(), limits)
+        .await
+        .unwrap()
+        .kind
+        != crate::mesh::sessions::RouteKind::Direct
+    {
+        assert!(tokio::time::Instant::now() < deadline, "never upgraded");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(idle * 3).await;
+
+    pu_core::manifest::update_manifest(project.path(), |mut m| {
+        m.worktrees.clear();
+        m
+    })
+    .unwrap();
+    // Init pushes the project's status to its subscribers.
+    a.engine.handle_request(init).await;
+    loop {
+        match next().await {
+            Response::StatusEvent { worktrees, .. } if worktrees.is_empty() => break,
+            Response::StatusEvent { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// C34/C35: a member with no listener (reached only through the hub)
 /// still answers dial-backs, and the hub itself reaches it through its own
 /// front door.

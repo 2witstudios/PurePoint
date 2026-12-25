@@ -171,7 +171,7 @@ final class SimSession: ViewerStreamOwner {
     }
 
     func turnOff(_ target: SimInfo) async {
-        if let failure = await request(.shutdown(simId: target.simId), { _ in }) { say(failure) }
+        if let failure = await request(.turnOff(simId: target.simId), { _ in }) { say(failure) }
         await refreshList()
     }
 

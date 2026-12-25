@@ -205,7 +205,7 @@ nonisolated enum SimOp: Encodable, Equatable, Sendable {
     /// Turn one on: `sim` by id, or PurePoint's own on `platform`. Answered at once; the
     /// stream shows the progress.
     case open(sim: String?, platform: SimPlatform? = nil)
-    case shutdown(simId: String?)
+    case turnOff(simId: String?)
     /// Without an orientation, a quarter turn clockwise.
     case rotate
     case appearance(SimAppearance)
@@ -228,7 +228,7 @@ nonisolated enum SimOp: Encodable, Equatable, Sendable {
             try c.encodeIfPresent(sim, forKey: .key("sim"))
             try c.encodeIfPresent(platform, forKey: .key("platform"))
             try c.encode(false, forKey: .key("wait"))
-        case .shutdown(let simId):
+        case .turnOff(let simId):
             try action("shutdown")
             try c.encodeIfPresent(simId, forKey: .key("sim_id"))
         case .rotate:

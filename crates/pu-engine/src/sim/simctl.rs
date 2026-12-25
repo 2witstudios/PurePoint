@@ -183,7 +183,7 @@ fn refused(output: &Output) -> SimError {
 }
 
 fn tool(program: &str) -> Command {
-    let mut command = Command::new(program);
+    let mut command = Command::from(pu_core::process::command(program));
     if let Some(dir) = developer_dir() {
         command.env("DEVELOPER_DIR", dir);
     }

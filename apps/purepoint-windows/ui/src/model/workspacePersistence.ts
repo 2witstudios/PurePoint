@@ -29,6 +29,7 @@ import {
   PROJECT_ROOT,
   agentContent,
   browserContent,
+  simulatorContent,
   containerWorktreeId,
   contentAgentId,
   fileContent,
@@ -47,9 +48,9 @@ import {
  * would load it as an empty tab and save it back as one, so every build refuses to overwrite a
  * document newer than it understands (`isNewerThanSupported`).
  */
-export const CURRENT_DOCUMENT_VERSION = 4;
+export const CURRENT_DOCUMENT_VERSION = 5;
 
-/** Swift `PersistedSurface`. `kind` is `agent`, `file`, `browser` or `empty`. */
+/** Swift `PersistedSurface`. `kind` is `agent`, `file`, `browser`, `simulator` or `empty`. */
 export interface PersistedSurface {
   readonly id: number;
   readonly kind: string;
@@ -59,6 +60,10 @@ export interface PersistedSurface {
   readonly browserTab?: string;
   /** Browser tabs: the last page shown. */
   readonly url?: string;
+  /** Simulator tabs (version 5): the daemon's simulator, absent while choosing one. */
+  readonly simId?: string;
+  /** Simulator tabs: its name, for the tab's title. */
+  readonly simName?: string;
   /** The agent that opened the tab; absent when the person did. */
   readonly openedBy?: string;
   /** When the tab was opened, in milliseconds since the Unix epoch. */
@@ -212,6 +217,8 @@ function decodeSurface(value: unknown): PersistedSurface {
     ...present('path', optional(object, 'path', asString)),
     ...present('browserTab', optional(object, 'browserTab', asString)),
     ...present('url', optional(object, 'url', asString)),
+    ...present('simId', optional(object, 'simId', asString)),
+    ...present('simName', optional(object, 'simName', asString)),
     ...present('openedBy', optional(object, 'openedBy', asString)),
     ...present('openedAtMs', optional(object, 'openedAtMs', asInt)),
   };
@@ -353,6 +360,13 @@ function persistedContent(surface: Surface): PersistedSurface {
         ...present('browserTab', content.tabId ?? undefined),
         ...present('url', content.url ?? undefined),
       };
+    case 'simulator':
+      return {
+        id,
+        kind: 'simulator',
+        ...present('simId', content.simId ?? undefined),
+        ...present('simName', content.simName ?? undefined),
+      };
   }
 }
 
@@ -368,6 +382,9 @@ export function surfaceFromPersisted(persisted: PersistedSurface): Surface {
       break;
     case 'browser':
       content = browserContent(persisted.browserTab ?? null, persisted.url ?? null);
+      break;
+    case 'simulator':
+      content = simulatorContent(persisted.simId ?? null, persisted.simName ?? null);
       break;
     default:
       content = EMPTY_CONTENT;

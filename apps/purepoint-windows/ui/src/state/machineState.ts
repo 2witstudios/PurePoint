@@ -13,8 +13,8 @@
 // - Like the Mac, the machine's `subscribe_projects` stream (through the backend's relay) brings
 //   roots and identities, C16 upstream included, as the daemon pushes them, once its daemon
 //   reports protocol 13 or later; it closes on a disconnect or removal. The project list is also
-//   polled (`inventory`, every 30 s while the daemon runs) as the fallback, and re-read after an
-//   open or a removal.
+//   polled (`inventory`, every 30 s while the daemon runs) as the fallback, with each project's
+//   status, and re-read after an open or a removal.
 // - Disconnect has no forward to close: pending layout saves are flushed (bounded) and probing
 //   stops. Quit's synchronous flush is the backend's to do (each remote save is its own relay).
 // - The editor windows of worktree and checkout views (`OpenEditors`) are not ported yet, so
@@ -233,6 +233,7 @@ export class LiveMachineState implements MachineState {
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private readonly projectsStream: MachineProjectsStream;
   private followsProjects = false;
+  private isPolling = false;
   private refreshStart: ReturnType<typeof setTimeout> | null = null;
   private readonly resumeDelay: () => number;
   private readonly now: () => number;
@@ -530,11 +531,27 @@ export class LiveMachineState implements MachineState {
       void this.refreshProjects();
       this.refreshTimer = setInterval(() => {
         void this.refreshProjects();
+        void this.pollStatuses();
       }, this.refreshIntervalMs);
     };
     const delay = this.resumeDelay();
     if (delay <= 0) begin();
     else this.refreshStart = setTimeout(begin, delay);
+  }
+
+  /** Re-reads each followed project's status, one at a time; a round still running is let finish. */
+  private async pollStatuses(): Promise<void> {
+    if (this.isPolling) return;
+    this.isPolling = true;
+    try {
+      const home = this.homeWorkspace;
+      for (const project of [...this.projects, ...(home === null ? [] : [home])]) {
+        if (!isDaemonRunning(this.state)) return;
+        await project.pollStatus();
+      }
+    } finally {
+      this.isPolling = false;
+    }
   }
 
   private stopRefreshing(): void {

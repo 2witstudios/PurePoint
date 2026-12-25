@@ -1134,3 +1134,40 @@ async fn given_a_simulator_stream_should_show_and_drive_only_what_the_device_was
     assert_eq!(reason, SimClosedReason::InUse);
     assert!(!message.contains("ag-secret") && !message.contains(&b));
 }
+
+/// A status too large to send ends the stream with an error, and then the connection: one left
+/// open would look like a stream with nothing new to say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_status_too_large_to_send_should_close_the_connection_after_the_error() {
+    let (_mesh, engine, open, _close) = device_session(&["subscribe_status"]);
+    let project = tempfile::tempdir().unwrap();
+    let project_root = project.path().canonicalize().unwrap().display().to_string();
+    let init = Request::Init {
+        project_root: project_root.clone(),
+    };
+    engine.handle_request(init).await;
+    pu_core::manifest::update_manifest(project.path(), |mut manifest| {
+        let agent = serde_json::json!({
+            "id": "ag-long", "name": "x".repeat(4 * 1024 * 1024), "agentType": "claude",
+            "status": "running", "startedAt": "2026-01-01T00:00:00Z",
+        });
+        manifest
+            .agents
+            .insert("ag-long".into(), serde_json::from_value(agent).unwrap());
+        manifest
+    })
+    .unwrap();
+    let member = pu_transport::budget::Member::standalone(8 * 1024 * 1024);
+    let mut client = serve(&engine, &open.id, conn::channel_for(member).await);
+
+    let subscribed = client
+        .call(&Request::SubscribeStatus { project_root })
+        .await;
+    assert!(
+        matches!(subscribed, Response::StatusSubscribed),
+        "{subscribed:?}"
+    );
+    let refused = client.next().await.expect("the error");
+    assert_eq!(code(&refused), Some("REPLY_TOO_LARGE"));
+    assert!(client.next().await.is_none(), "the connection stays open");
+}

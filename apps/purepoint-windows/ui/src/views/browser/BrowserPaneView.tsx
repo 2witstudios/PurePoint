@@ -46,6 +46,7 @@ import {
   type BrowserSessionOptions,
 } from '../../state/browserSession.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { useLiveFrames } from './liveFrames.ts';
 import './browser.css';
 
 export interface BrowserPaneViewProps {
@@ -425,14 +426,6 @@ interface BrowserCanvasProps {
   onFocus: () => void;
 }
 
-/** Decodes a frame's base64 JPEG (an `ImageBitmap` where the page has one). */
-async function decodeFrame(data: string): Promise<CanvasImageSource> {
-  const image = new Image();
-  image.src = `data:image/jpeg;base64,${data}`;
-  await image.decode();
-  return image;
-}
-
 /** Swift `BrowserCanvas`: draws frames, reports its size, and maps input to the page. */
 function BrowserCanvas({
   ref,
@@ -450,20 +443,14 @@ function BrowserCanvas({
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement | null>(null);
   const lastHover = useRef(0);
-  const drawnSeq = useRef(-1);
   /**
    * The CSS viewport of the frame on screen. A newer frame's size arrives before its
    * picture decodes; until it draws, clicks land on the old picture, so they map with this.
    */
   const drawnSize = useRef<Size | null>(null);
-  /** Bumped when the tab closes or a new stream starts, so a decode started before it never draws. */
-  const epoch = useRef(0);
-  /** The attach stream whose frames the canvas shows. */
-  const frameStream = useRef<number | null>(null);
-  const unmounted = useRef(false);
-  const handlers = useRef({ onResize, onDrawn, liveStream });
+  const handlers = useRef({ onResize });
   useLayoutEffect(() => {
-    handlers.current = { onResize, onDrawn, liveStream };
+    handlers.current = { onResize };
   });
 
   const setBox = useCallback(
@@ -498,76 +485,26 @@ function BrowserCanvas({
     };
   }, []);
 
-  // A new attach stream (a reconnect, or a lost tab replaced without a close) starts
-  // a new epoch as soon as it is live, before its first frame: a frame of the old
-  // stream still decoding then neither draws nor acks on the new one. Declared
-  // before the draw effect, so it runs first when both change together.
-  useEffect(() => {
-    if (stream === frameStream.current) return;
-    frameStream.current = stream;
-    epoch.current += 1;
-    drawnSeq.current = -1;
-  }, [stream]);
-
-  // Draw each frame, then ack it: the daemon sends at most two ahead of the screen.
-  // A newer frame never cancels an older one's decode (when decoding is slower
-  // than frames arrive, that would starve the canvas); `seq` keeps an older frame
-  // from painting over a newer one. Only unmounting, a closed tab or a new attach
-  // stream (a reconnect, or a lost tab replaced without a close) starts a new
-  // `epoch`, which drops pending draws: a replaced tab numbers its frames from 1.
-  useEffect(() => {
-    if (frame === null) {
-      // The tab closed (or reopens): blank the page; a new tab numbers its frames afresh.
-      epoch.current += 1;
-      if (drawnSeq.current >= 0) {
-        const target = canvas.current;
-        target?.getContext('2d')?.clearRect(0, 0, target.width, target.height);
-        drawnSeq.current = -1;
-      }
+  // Draw each frame, then ack it (a closed tab blanks the page; a new tab numbers its
+  // frames afresh).
+  useLiveFrames({
+    frame,
+    stream,
+    liveStream,
+    onDrawn,
+    draw: (image, drawn) => {
+      const target = canvas.current;
+      if (target === null) return false;
+      target.getContext('2d')?.drawImage(image, 0, 0, target.width, target.height);
+      drawnSize.current = { width: drawn.width, height: drawn.height };
+      return true;
+    },
+    clear: () => {
+      const target = canvas.current;
+      target?.getContext('2d')?.clearRect(0, 0, target.width, target.height);
       drawnSize.current = null;
-      return;
-    }
-    const { seq, data } = frame;
-    if (frame.stream !== frameStream.current) {
-      // A frame from a stream the canvas has not seen go live yet (the stream effect
-      // normally runs first). The old picture stays until this frame replaces it.
-      frameStream.current = frame.stream;
-      epoch.current += 1;
-      drawnSeq.current = -1;
-    }
-    const startedIn = epoch.current;
-    decodeFrame(data)
-      .then((image) => {
-        const target = canvas.current;
-        const current =
-          startedIn === epoch.current && frame.stream === handlers.current.liveStream();
-        if (unmounted.current || !current || target === null) return;
-        if (seq < drawnSeq.current) return; // a newer frame is already on screen
-        drawnSeq.current = seq;
-        target.getContext('2d')?.drawImage(image, 0, 0, target.width, target.height);
-        drawnSize.current = { width: frame.width, height: frame.height };
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        // Ack frames this stream sent once they are handled: drawn, superseded by a
-        // newer drawn frame, or undecodable (unacked, it would pin one of only two
-        // flow-control slots and stall the pane). A frame from before the tab closed
-        // or the stream changed belongs to an old stream and is never acked on the new one,
-        // and nothing is acked once the canvas is gone.
-        if (unmounted.current || canvas.current === null || startedIn !== epoch.current) return;
-        if (frame.stream !== handlers.current.liveStream()) return;
-        handlers.current.onDrawn(seq);
-      });
-  }, [frame]);
-
-  // A layout effect, so the flag flips as the canvas leaves the page, before passive
-  // cleanup: a decode settling in between neither draws nor acks.
-  useLayoutEffect(() => {
-    unmounted.current = false;
-    return () => {
-      unmounted.current = true;
-    };
-  }, []);
+    },
+  });
 
   /** The page size input maps to: the picture on screen, else the newest frame's. */
   const pageSize = (): Size => drawnSize.current ?? cssSize;

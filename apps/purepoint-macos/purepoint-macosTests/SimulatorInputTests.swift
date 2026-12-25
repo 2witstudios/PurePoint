@@ -17,7 +17,7 @@ struct SimulatorInputTests {
             (.list, ["action": "list"]),
             (.open(sim: "S1"), ["action": "open", "sim": "S1", "wait": false]),
             (.open(sim: nil, platform: .android), ["action": "open", "platform": "android", "wait": false]),
-            (.shutdown(simId: "S1"), ["action": "shutdown", "sim_id": "S1"]),
+            (.turnOff(simId: "S1"), ["action": "shutdown", "sim_id": "S1"]),
             (.rotate, ["action": "rotate"]),
             (.appearance(.dark), ["action": "appearance", "appearance": "dark"]),
             (.record(on: true), ["action": "record", "on": true]),

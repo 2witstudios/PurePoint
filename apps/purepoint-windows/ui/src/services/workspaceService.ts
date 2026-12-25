@@ -77,7 +77,9 @@ export function rootAgentModels(reports: readonly AgentStatusReport[]): AgentMod
       name: report.name,
       agentType: report.agent_type,
       status: normalizeAgentStatus(report.status),
-      prompt: report.prompt ?? '',
+      // Not kept, as nothing shows it: the status stream leaves it out and a status report
+      // doesn't, and the two must read as the same agent.
+      prompt: '',
       startedAt: report.started_at,
       sessionId: report.session_id ?? null,
       suspended: report.suspended,

@@ -13,6 +13,7 @@ import v3 from '../../../../../docs/reference/fixtures/workspaces/v3.json?raw';
 import v3Expected from '../../../../../docs/reference/fixtures/workspaces/v3.expected.json?raw';
 import v4 from '../../../../../docs/reference/fixtures/workspaces/v4.json?raw';
 import v4Expected from '../../../../../docs/reference/fixtures/workspaces/v4.expected.json?raw';
+import v5 from '../../../../../docs/reference/fixtures/workspaces/v5.json?raw';
 import { compareSwiftKeys, encodeSwiftJson, swiftNumber, swiftString } from './swiftJson';
 import { PROJECT_ROOT, adoptingWorkspace, browserContent, type Workspace } from './workspace';
 import {
@@ -97,23 +98,33 @@ describe('swiftJson (JSONEncoder [.prettyPrinted, .sortedKeys])', () => {
 });
 
 describe('WorkspacePersistence golden fixtures', () => {
-  it('givenVersionFourDocumentShouldRoundTripByteIdentically', () => {
+  it('givenVersionFiveDocumentShouldRoundTripByteIdentically', () => {
     expect(reencode(v4Expected)).toBe(v4Expected);
   });
 
-  it('givenVersionFourDocumentWithPointGuardShouldDropItsWorkspace', () => {
+  it('givenVersionFiveSimulatorTabsShouldRoundTripChosenAndChoosing', () => {
+    expect(reencode(v5)).toBe(v5);
+    const tabs = workspacesFromText(v5)[0]?.panes[1]?.tabs ?? [];
+    expect(tabs.map((tab) => tab.content)).toEqual([
+      { kind: 'simulator', simId: 'S1', simName: 'iPhone 17' },
+      { kind: 'simulator', simId: null, simName: null },
+    ]);
+    expect(tabs[0]?.openedBy).toBe('ag-a');
+  });
+
+  it('givenVersionFourDocumentShouldLoadAndSaveAsVersionFiveDroppingPointGuard', () => {
     expect(reencode(v4)).toBe(v4Expected);
   });
 
-  it('givenVersionThreeDocumentShouldLoadAndSaveAsVersionFour', () => {
+  it('givenVersionThreeDocumentShouldLoadAndSaveAsVersionFive', () => {
     expect(reencode(v3)).toBe(v3Expected);
   });
 
-  it('givenVersionTwoDocumentShouldMigrateToTheExpectedVersionFour', () => {
+  it('givenVersionTwoDocumentShouldMigrateToTheExpectedVersionFive', () => {
     expect(reencode(v2)).toBe(v2Expected);
   });
 
-  it('givenLegacyGridLayoutShouldMigrateToTheExpectedVersionFour', async () => {
+  it('givenLegacyGridLayoutShouldMigrateToTheExpectedVersionFive', async () => {
     const io = memoryWorkspaceFileIO(new Map([[legacyGridLayoutPath(ROOT), gridLayout]]));
 
     await loadWorkspaces(io, ROOT);
@@ -156,7 +167,8 @@ describe('WorkspacePersistence', () => {
   it('givenAnyDocumentShouldProbeItsVersionBeforeDecoding', () => {
     expect(probeDocumentVersion('{"version":99,"workspaces":"something else"}')).toBe(99);
     expect(probeDocumentVersion('{"workspaces":[]}')).toBeNull();
-    expect(isNewerThanSupported('{"version":5}')).toBe(true);
+    expect(isNewerThanSupported('{"version":6}')).toBe(true);
+    expect(isNewerThanSupported('{"version":5}')).toBe(false);
     expect(isNewerThanSupported('{"version":4}')).toBe(false);
     expect(isNewerThanSupported('garbage')).toBe(false);
     expect(isNewerThanSupported(null)).toBe(false);
@@ -391,7 +403,7 @@ describe('WorkspacePersistence conditional saves', () => {
     });
 
     it(`${name}: givenNewerDocumentShouldSkipEvenWhenUnchanged`, async () => {
-      const newer = '{"version":5,"workspaces":[]}';
+      const newer = '{"version":6,"workspaces":[]}';
       const host = fakeHost({ text: newer, modifiedMs: 50 });
       expect(await save(host, text, ROOT, 50)).toEqual({ kind: 'skipped' });
       expect(await save(host, text, ROOT, 49)).toEqual({ kind: 'skipped' });

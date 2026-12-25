@@ -768,5 +768,16 @@ async fn given_a_machine_let_in_as_an_admin_should_run_the_mesh_until_it_is_remo
     for machine in [&a_id, &c_id, &d_id] {
         assert_ne!(reaches(&b, machine).await, "ok", "{machine}");
     }
-    assert_eq!(reaches(&d, &c_id).await, "ok");
+    // D may have called C before C learned of D. It then repeats C's "not
+    // listed" for 5 s without asking again (`UNLISTED_HOLD`), so allow a
+    // little longer than that.
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let answer = reaches(&d, &c_id).await;
+        if answer == "ok" {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{answer}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }

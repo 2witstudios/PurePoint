@@ -179,7 +179,8 @@ impl AgentDevice {
     }
 
     async fn end_runner(id: &str) {
-        let mut command = tokio::process::Command::new("/usr/bin/xcrun");
+        let mut command =
+            tokio::process::Command::from(pu_core::process::command("/usr/bin/xcrun"));
         if let Some(dir) = simctl::developer_dir() {
             command.env("DEVELOPER_DIR", dir);
         }
