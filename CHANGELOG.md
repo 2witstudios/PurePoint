@@ -109,7 +109,7 @@ It works together with v0.20.0: the daemon protocol is still version 27, and iPh
 
 ### Changed
 
-- **Settings › Machines & devices says when this machine isn't allowed to update another one.** Where that machine runs an older version, its page on the Mac, Windows and iPad now says so, instead of only leaving out **Update…**. On an iPad this needs a new build of the app.
+- **Settings › Machines & devices says when this machine isn't allowed to update another one.** Where that machine runs an older version, its page on the Mac and Windows now says so, instead of only leaving out **Update…**.
 
 ### Fixed
 
