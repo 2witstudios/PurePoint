@@ -1092,7 +1092,7 @@ mod tests {
         let (_turned, turns) = watch::channel(SimOrientation::Portrait);
         let hands = Hands {
             rpc,
-            adb: Adb,
+            adb: Adb::default(),
             serial: String::new(),
             panel: (101.0, 201.0),
             turned: turns,

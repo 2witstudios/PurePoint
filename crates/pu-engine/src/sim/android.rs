@@ -1,6 +1,7 @@
 //! Android emulators through the person's own Android SDK: `emulator` runs them and `adb`
 //! does the rest. Nothing is downloaded, and phones on a cable are left alone.
 
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use std::time::Duration;
 
 use pu_core::protocol::{SimApp, SimAppearance, SimButton, SimPlatform};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
+use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStdout, Command};
 
 use super::android_screen::Emulators;
@@ -20,6 +22,9 @@ const QUICK: Duration = Duration::from_secs(60);
 /// The first boot of a new one prepares its data, which takes minutes on a slow machine.
 const BOOT: Duration = Duration::from_secs(10 * 60);
 const INSTALL: Duration = Duration::from_secs(5 * 60);
+/// Something that listens on this machine takes a connection at once. Windows takes seconds
+/// to say that nothing does.
+const LISTENS: Duration = Duration::from_millis(300);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 const NAME: &str = "PurePoint Phone";
 const AVD: &str = "PurePoint_Phone";
@@ -271,13 +276,42 @@ fn serials(listed: &str) -> Vec<(String, bool)> {
 }
 
 /// `adb`, asked of one emulator by its AVD's name.
-#[derive(Clone, Default)]
-pub struct Adb;
+#[derive(Clone)]
+pub struct Adb {
+    /// Something listens on one of these when `adb` can know of an emulator.
+    signs: Vec<u16>,
+}
+
+impl Default for Adb {
+    fn default() -> Self {
+        let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok();
+        let server = port.and_then(|port| port.parse().ok()).unwrap_or(5037);
+        // Those a new server of `adb` looks for emulators on. An emulator on another port
+        // is known only to a server that ran before it.
+        let consoles = (5554..=5584).step_by(2);
+        Self {
+            signs: std::iter::once(server).chain(consoles).collect(),
+        }
+    }
+}
 
 impl Adb {
     fn command(&self) -> SimResult<Command> {
         let sdk = Sdk::find().ok_or_else(|| SimError::new("SIM_UNAVAILABLE", NO_SDK))?;
-        Ok(Command::from(pu_core::process::command(sdk.adb())))
+        let mut command = Command::from(pu_core::process::command(sdk.adb()));
+        // The server it may start stays for good, and in this folder.
+        command.current_dir(&sdk.0);
+        Ok(command)
+    }
+
+    /// Whether an emulator may be there. Asking `adb` would start its server.
+    async fn may_find(&self) -> bool {
+        let tries = self
+            .signs
+            .iter()
+            .map(|port| Box::pin(TcpStream::connect((Ipv4Addr::LOCALHOST, *port))));
+        let first = futures_util::future::select_ok(tries);
+        matches!(tokio::time::timeout(LISTENS, first).await, Ok(Ok(_)))
     }
 
     async fn try_run(&self, args: &[&str], patience: Duration) -> SimResult<Output> {
@@ -295,6 +329,9 @@ impl Adb {
     }
 
     async fn running(&self) -> SimResult<Vec<Running>> {
+        if !self.may_find().await {
+            return Ok(Vec::new());
+        }
         let listed = self.run(&["devices"], QUICK).await?.text();
         let ask = serials(&listed)
             .into_iter()
@@ -488,6 +525,8 @@ impl Android {
             .args(["-no-window", "-no-audio", "-no-boot-anim", "-no-metrics"])
             .env("ANDROID_SDK_ROOT", &sdk.0)
             .env("ANDROID_HOME", &sdk.0)
+            // It outlives the daemon, and starts `adb` too.
+            .current_dir(&sdk.0)
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err);
@@ -873,12 +912,12 @@ impl Control for Adb {
 pub fn platform(run: &Path, owner: Owner) -> Platform {
     Platform {
         host: Arc::new(Android {
-            adb: Adb,
+            adb: Adb::default(),
             owner,
             logs: run.join("android"),
         }),
-        screens: Arc::new(Emulators::new(Adb)),
-        control: Arc::new(Adb),
+        screens: Arc::new(Emulators::new(Adb::default())),
+        control: Arc::new(Adb::default()),
     }
 }
 
@@ -887,10 +926,11 @@ mod tests {
     use super::*;
 
     /// An `adb` with one phone on it, whose recorder runs until it is interrupted. It notes
-    /// what it is asked in `said`, and pulls nothing until there is a file `pulls`.
+    /// what it is asked in `said`, and where when that is not the SDK, and pulls nothing until there is a file `pulls`.
     #[cfg(unix)]
     const PHONE: &str = r#"#!/bin/sh
-cd "$ANDROID_HOME"; echo "$*" >> said
+from=$(pwd -P); cd "$ANDROID_HOME"; echo "$*" >> said
+[ "$from" = "$(pwd -P)" ] || echo "asked in $from" >> said
 case "$*" in
     devices) printf 'List of devices attached\nemulator-5554\tdevice\n';;
     *"emu avd name") echo Phone;;
@@ -914,7 +954,23 @@ esac
         let state = EngineState::open(&dir, "none", None, Limits::default()).unwrap();
         let owner = Owner::default();
         owner.record_in(state.clone());
-        let host = platform(&dir.join("run"), owner).host;
+        // With nothing there, `adb` is not run: that would start its server.
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let nowhere = Adb { signs: vec![port] };
+        assert!(nowhere.running().await.unwrap().is_empty());
+        assert!(!dir.join("said").exists());
+        let emulator = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let adb = Adb {
+            signs: vec![port, emulator.local_addr().unwrap().port()],
+        };
+        assert_eq!(adb.running().await.unwrap()[0].avd, "Phone");
+        let host = Android {
+            adb,
+            owner,
+            logs: dir.join("run"),
+        };
         // The person's own sleeps when they set it to.
         host.prepare("Phone", false).await.unwrap();
         assert!(said().contains("WAKEUP") && !said().contains("stayon"));
@@ -938,6 +994,7 @@ esac
         recording.finish().await.unwrap();
         assert!(said().contains("rm -f /data/local/tmp/pu-"));
         assert!(state.owned_processes().await.unwrap().is_empty());
+        assert!(!said().contains("asked in"), "{}", said());
         println!("it recorded");
     }
 
@@ -1015,6 +1072,13 @@ esac
         } else {
             "x86_64"
         }
+    }
+
+    #[test]
+    fn given_no_settings_should_look_where_adb_finds_emulators() {
+        let signs = Adb::default().signs;
+        assert_eq!(signs.len(), 17);
+        assert_eq!((signs[1], signs[16]), (5554, 5584));
     }
 
     #[test]
