@@ -342,8 +342,9 @@ export class SimSession {
 
   /**
    * Installs a dropped app from `path` on this computer, then opens it when the install says
-   * which app it was (SIM-35, C6 v2); one it cannot name is only installed. On the pane's
-   * stream, as everything the person does there.
+   * which app it was (SIM-35, C6 v2); one it cannot name is only installed. Only `sim_apps`
+   * ends an install that worked (C6 v3: it never answers `ok`). On the pane's stream, as
+   * everything the person does there.
    */
   installAndLaunch(path: string, name: string): void {
     if (!this.isOn || !this.begun) {
@@ -365,8 +366,11 @@ export class SimSession {
         if (only !== undefined) {
           this.say(`Installed ${only.name}.`);
           this.run({ action: 'launch', app_id: only.app_id });
-        } else if (answer.type === 'apps' || answer.type === 'done') {
+        } else if (answer.type === 'apps') {
           this.say(`Installed ${name}.`);
+        } else if (answer.type === 'done') {
+          // Not an install that worked (C6 v3); nothing to say it did.
+          this.notices.hide();
         }
       },
       () => this.forget(path),

@@ -393,7 +393,6 @@ describe('SimSession tasks: install, links, location, text size (SIM-32, 34, 35)
 
   it('launches nothing when the install does not say which app it was (C6 v2)', async () => {
     const answers: SimStreamEvent[] = [
-      { type: 'done' },
       { type: 'apps', apps: [] },
       {
         type: 'apps',
@@ -410,6 +409,16 @@ describe('SimSession tasks: install, links, location, text size (SIM-32, 34, 35)
       expect(s.state.notice).toEqual({ kind: 'text', text: 'Installed x.apk.' });
       expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
     }
+  });
+
+  it('takes only sim_apps as an install that worked, never a plain ok (C6 v3)', async () => {
+    const { s, stream, forgotten } = await live();
+    s.installAndLaunch('/d/x.apk', 'x.apk');
+    stream?.emit({ type: 'done' });
+    expect(s.state.notice).toBeNull();
+    expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
+    // Its copy is still let go of: the install has answered.
+    expect(forgotten).toEqual(['/d/x.apk']);
   });
 
   it('sends one task at a time, so each answer is its own', async () => {
