@@ -114,6 +114,16 @@ struct RequestedUpdateTests {
         #expect(!sparkle.update.owns)
     }
 
+    @Test func givenWorkLeftUnsavedDuringTheCheckShouldNotDownload() async {
+        let sparkle = await checking()
+        sparkle.unsaved = "A file has unsaved changes."
+        #expect(sparkle.step(.found(version: "0.21.0")).all == [.cancel])
+        sparkle.end()
+        await settle()
+        #expect(sparkle.reports == ["up-1 downloading", "up-1 failed 0.21.0 A file has unsaved changes."])
+        #expect(!sparkle.update.owns)
+    }
+
     @Test func givenWorkLeftUnsavedDuringTheDownloadShouldNotQuit() async {
         let sparkle = await checking()
         sparkle.step(.extracting)

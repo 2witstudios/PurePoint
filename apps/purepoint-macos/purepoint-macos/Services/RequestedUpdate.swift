@@ -197,6 +197,11 @@ final class RequestedUpdate {
             fetch()
         case .found(let version):
             self.version = version
+            // Checking took a while: something may have been left unsaved since.
+            if let reason = environment.unsaved() {
+                finish(.failed, message: reason)
+                return answer.send(.cancel)
+            }
             fetch()
             answer.send(.proceed)
         case .extracting:
