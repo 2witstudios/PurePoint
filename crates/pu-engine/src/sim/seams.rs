@@ -37,6 +37,11 @@ pub struct Machine {
     pub boot: Option<String>,
 }
 
+/// Whether these are two boots. One that could not be told is not another.
+pub fn another_boot(one: Option<&str>, other: Option<&str>) -> bool {
+    matches!((one, other), (Some(one), Some(other)) if one != other)
+}
+
 /// A recording under way.
 pub trait Recording: Send + Sync {
     /// Stops it, and returns once the file is complete.
@@ -132,8 +137,28 @@ pub trait Screen: Send + Sync {
 pub trait Screens: Send + Sync {
     /// Installs and starts what the screen needs, saying so in `progress`.
     fn ready(&self, progress: Progress) -> Fut<'_, ()>;
-    /// Connects to `id`, which is on.
-    fn open<'a>(&'a self, id: &'a str, events: ScreenEvents) -> Fut<'a, Arc<dyn Screen>>;
+    /// Connects to `id`, which is on since `boot`.
+    fn open<'a>(
+        &'a self,
+        id: &'a str,
+        boot: Option<&'a str>,
+        events: ScreenEvents,
+    ) -> Fut<'a, Arc<dyn Screen>>;
+    /// Ends what the engine keeps of `id`, which is off, or is being turned off: this may
+    /// turn it off.
+    fn retire<'a>(&'a self, _id: &'a str) -> Fut<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Whether the engine still keeps what it had of another boot of `id` than `boot`.
+    /// Only [`stop`](Self::stop) ends that while `id` is on.
+    fn is_stale<'a>(&'a self, _id: &'a str, _boot: Option<&'a str>) -> Fut<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+    /// Whether a screen may seem live after its simulator went off, restarted or was
+    /// deleted, so the machine has to be asked.
+    fn outlives(&self) -> bool {
+        false
+    }
     /// Stops the engine and everything it started.
     fn stop(&self) -> Fut<'_, ()>;
 }

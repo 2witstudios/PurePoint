@@ -782,6 +782,199 @@ async fn given_a_deleted_simulator_should_end_its_panes() {
     assert!(w.sims.attach(A, "ios:Mine").await.is_err());
 }
 
+/// Until `sim` is connected again, or says why not.
+async fn settled(w: &World, sim: &str, opened: usize) -> SimInfo {
+    let device = w.sims.get(sim).unwrap();
+    let mut info = device.subscribe_info();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while w.fake.opened.load(Ordering::SeqCst) < opened {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let done = |i: &SimInfo| i.power == SimPower::On && i.progress.is_none();
+        info.wait_for(done).await.unwrap().clone()
+    })
+    .await
+    .expect("it connects again")
+}
+
+// The fake engine, as the real one, loses the touches of any boot but the first it knew,
+// and `Fake::open` fails the test when that would happen.
+
+#[tokio::test]
+async fn given_off_and_on_here_should_end_what_the_engine_kept_before_connecting_again() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let sim = w.open(A, &ag, r#"{"action":"shutdown"}"#).await;
+    assert_eq!(sim.power, SimPower::Off);
+    assert_eq!(*w.fake.retired.lock().unwrap(), ["made-0"]);
+    w.open(A, &ag, OPEN).await;
+    assert_eq!(w.code(A, &ag, TAP).await, "ok");
+    assert_eq!(w.fake.stopped.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn given_an_engine_that_kept_an_old_boot_should_restart_it() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    w.fake.cannot_retire.store(true, Ordering::SeqCst);
+    let sim = w.open(A, &ag, r#"{"action":"shutdown"}"#).await;
+    // What the engine answered is not what turning it off came to.
+    assert_eq!((sim.power, sim.problem), (SimPower::Off, None));
+    w.open(A, &ag, OPEN).await;
+    assert_eq!(w.fake.stopped.load(Ordering::SeqCst), 1);
+    assert_eq!(w.code(A, &ag, TAP).await, "ok");
+}
+
+#[tokio::test]
+async fn given_off_outside_should_say_so_and_connect_again_once_it_is_back_on() {
+    let w = world(&[("Mine", true)]);
+    w.sims.refresh().await;
+    let (sim, _viewer) = w.sims.attach(A, "ios:Mine").await.unwrap();
+    settled(&w, "ios:Mine", 1).await;
+    w.fake.person_turns("Mine", false);
+    w.sims.upkeep(|_| true).await;
+    let off = sim.info();
+    assert_eq!(off.power, SimPower::Off);
+    assert_eq!(off.problem.unwrap().code, "SIM_TURNED_OFF");
+    assert!(sim.screen().is_none());
+    // It is the person's to turn on.
+    assert!(!w.fake.is_on("Mine") && w.fake.retired.lock().unwrap().is_empty());
+    w.fake.person_turns("Mine", true);
+    w.sims.upkeep(|_| true).await;
+    assert_eq!(settled(&w, "ios:Mine", 2).await.problem, None);
+    assert!(w.fake.is_on("Mine"), "and never turned off for it");
+    assert!(w.fake.retired.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn given_off_outside_should_end_what_the_engine_kept_before_turning_it_on() {
+    let w = world(&[("Mine", true)]);
+    let open = r#"{"action":"open","sim":"Mine"}"#;
+    w.open(A, &Caller::Person, open).await;
+    w.fake.person_turns("Mine", false);
+    w.open(A, &Caller::Person, open).await;
+    assert_eq!(*w.fake.retired.lock().unwrap(), ["Mine"]);
+    assert_eq!(w.fake.stopped.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn given_a_restart_outside_should_connect_to_the_new_boot() {
+    let w = world(&[("Mine", true)]);
+    w.sims.refresh().await;
+    let (sim, _viewer) = w.sims.attach(A, "ios:Mine").await.unwrap();
+    settled(&w, "ios:Mine", 1).await;
+    // Too quick for anyone to see it off, and the stream says nothing.
+    w.fake.person_turns("Mine", false);
+    w.fake.person_turns("Mine", true);
+    w.sims.upkeep(|_| true).await;
+    settled(&w, "ios:Mine", 2).await;
+    assert_eq!(w.fake.stopped.load(Ordering::SeqCst), 1);
+    assert!(sim.screen().is_some() && w.fake.is_on("Mine"));
+    // Once is enough.
+    w.sims.upkeep(|_| true).await;
+    assert_eq!(w.fake.opened.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn given_another_simulator_in_use_should_not_restart_the_engine_under_it() {
+    let w = world(&[("Mine", true), ("Two", true)]);
+    let ag = agent("ag-1");
+    let mine = r#"{"action":"open","sim":"Mine"}"#;
+    w.open(A, &ag, mine).await;
+    w.open(A, &ag, r#"{"action":"open","sim":"Two"}"#).await;
+    w.fake.person_turns("Mine", false);
+    w.fake.person_turns("Mine", true);
+    let refused = w.run(A, &ag, mine).await.unwrap_err();
+    assert_eq!(refused.code, "SIM_NOT_READY");
+    assert!(refused.message.contains("Turn it off"), "{refused:?}");
+    assert_eq!(w.fake.stopped.load(Ordering::SeqCst), 0);
+    // What it says to do works.
+    let off = r#"{"action":"shutdown","sim_id":"ios:Mine"}"#;
+    assert_eq!(w.code(A, &Caller::Person, off).await, "ok");
+    w.open(A, &ag, mine).await;
+    assert_eq!(w.fake.stopped.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn given_all_restarted_at_once_should_connect_each_again() {
+    let w = world(&[("Mine", true), ("Two", true)]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, r#"{"action":"open","sim":"Mine"}"#).await;
+    w.open(A, &ag, r#"{"action":"open","sim":"Two"}"#).await;
+    for name in ["Mine", "Two"] {
+        w.fake.person_turns(name, false);
+        w.fake.person_turns(name, true);
+    }
+    w.sims.upkeep(|_| true).await;
+    for name in ["ios:Mine", "ios:Two"] {
+        assert_eq!(settled(&w, name, 4).await.problem, None);
+    }
+    assert_eq!(w.fake.stopped.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn given_a_simulator_deleted_while_shown_should_end_it_all_by_itself() {
+    let w = world(&[("Mine", true)]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, r#"{"action":"open","sim":"Mine"}"#).await;
+    let record = r#"{"action":"record","on":true}"#;
+    w.run(A, &ag, record).await.unwrap();
+    let (sim, viewer) = w.sims.attach(A, "ios:Mine").await.unwrap();
+    // A list that fails says nothing about it.
+    w.fake.machines.lock().unwrap().clear();
+    w.fake.cannot_list.store(true, Ordering::SeqCst);
+    w.sims.upkeep(|_| true).await;
+    assert!(!*viewer.closed().borrow());
+    w.fake.cannot_list.store(false, Ordering::SeqCst);
+    w.sims.upkeep(|_| true).await;
+    assert!(*viewer.closed().borrow());
+    assert_eq!(viewer.why().0, SimClosedReason::Removed);
+    assert!(sim.screen().is_none() && sim.claim_used().is_none());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while w.fake.finished.load(Ordering::SeqCst) == 0
+            || w.fake.kept.lock().unwrap().contains_key("Mine")
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("its recording saved, and the engine's part of it ended");
+    assert_eq!(w.code(A, &ag, TAP).await, "SIM_NOT_OPEN");
+}
+
+#[tokio::test]
+async fn given_a_stream_that_ends_as_its_simulator_is_deleted_should_say_deleted() {
+    let w = world(&[("Mine", true)]);
+    w.sims.refresh().await;
+    let (_, viewer) = w.sims.attach(A, "ios:Mine").await.unwrap();
+    settled(&w, "ios:Mine", 1).await;
+    w.fake.machines.lock().unwrap().clear();
+    w.fake.emit(ScreenEvent::Lost);
+    let mut closed = viewer.closed();
+    closed.wait_for(|closed| *closed).await.unwrap();
+    assert_eq!(viewer.why().0, SimClosedReason::Removed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_an_answer_older_than_the_last_change_should_not_believe_it() {
+    let w = world(&[]);
+    let asked = Instant::now();
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let sim = w.open(A, &agent("ag-1"), OPEN).await;
+    let device = w.sims.get(&sim.sim_id).unwrap();
+    let start = || lock(&w.sims.0.ours).starting.insert(sim.sim_id.clone());
+    start();
+    // Asked before it was made, and before it was on.
+    w.sims.found(&w.sims.0.platforms[0], asked, &[]);
+    let off = [super::fakes::machine("made-0", false)];
+    w.sims.found(&w.sims.0.platforms[0], asked, &off);
+    assert!(w.sims.get(&sim.sim_id).is_some());
+    assert!(device.is_on() && device.screen().is_some());
+    assert!(!start(), "nor forget that it is being started");
+}
+
 #[tokio::test(start_paused = true)]
 async fn given_an_app_that_is_never_upside_down_should_turn_past_it() {
     let w = world(&[]);

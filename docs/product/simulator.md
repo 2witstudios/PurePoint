@@ -59,6 +59,9 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - Given text for a field, should replace what is in it, and type any language and emoji as written.
 - Given a recording, should save it when it is stopped, when its claim ends or after 30 minutes. Android before 14 stops by itself after three.
 - Given a turned simulator, should take positions on the upright screen as it looks now, from agents and panes alike.
+- Given a simulator that goes off, on or both, here or outside PurePoint, should take touches in its new boot. A pane says it was turned off, and shows it again by itself once it is back on.
+- Given a simulator restarted outside PurePoint while another is in use, should refuse to connect to it (`SIM_NOT_READY`) and say to turn it off first: the iOS engine must restart to touch the new boot, and that would interrupt the other one.
+- Given a simulator that is deleted, should end its claim and close its panes (`removed`) within seconds. A list that fails is not a deletion.
 - Given a daemon that stops, starts again or dies, should leave none of the engines' processes behind.
 
 ## Interfaces
