@@ -696,7 +696,7 @@ impl Host for Android {
             self.adb
                 .run(&["-s", &this.serial, "emu", "kill"], QUICK)
                 .await?;
-            // It saves its state first, for a quick start.
+            // It may save its state first, for a quick start.
             let deadline = tokio::time::Instant::now() + QUICK;
             while tokio::time::Instant::now() < deadline {
                 let listed = self.adb.run(&["devices"], QUICK).await?.text();

@@ -1018,7 +1018,7 @@ impl SimManager {
                     project: asker.project.into(),
                     since: Instant::now(),
                 });
-                if let Err(refused) = right.check(true) {
+                if let Err(refused) = right.check(false) {
                     save_later(sim.take_recording());
                     return Err(refused);
                 }
