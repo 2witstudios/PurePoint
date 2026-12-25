@@ -35,8 +35,9 @@ pub struct State {
     pub video: Mutex<Option<u32>>,
     pub events: Mutex<Option<ScreenEvents>>,
     pub opened: AtomicUsize,
+    pub prepared: AtomicUsize,
     pub nodes: Mutex<Vec<Node>>,
-    pub typed: Mutex<Vec<(Option<String>, String)>>,
+    pub typed: Mutex<Vec<(String, String)>>,
     pub readied: AtomicUsize,
     pub stopped: AtomicUsize,
     pub finished: AtomicUsize,
@@ -84,9 +85,7 @@ impl Fake {
     pub fn show(&self, labels: &[(&str, f64)]) {
         *self.nodes.lock().unwrap() = labels
             .iter()
-            .enumerate()
-            .map(|(i, (label, y))| Node {
-                handle: format!("@e{}", i + 1),
+            .map(|(label, y)| Node {
                 kind: "button".into(),
                 label: (*label).into(),
                 rect: Rect {
@@ -178,6 +177,11 @@ impl Host for Fake {
         ok(())
     }
 
+    fn prepare<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
+        self.prepared.fetch_add(1, Ordering::SeqCst);
+        ok(())
+    }
+
     fn size<'a>(&'a self, _: &'a str) -> Fut<'a, (f64, f64)> {
         ok((400.0, 800.0))
     }
@@ -248,6 +252,18 @@ impl Screen for FakeScreen {
         *self.0.video.lock().unwrap() = longest;
     }
 
+    fn outline(&self) -> Fut<'_, Vec<Node>> {
+        Box::pin(async move {
+            let ms = self.0.look_ms.load(Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            Ok(self.0.nodes.lock().unwrap().clone())
+        })
+    }
+
+    fn can_type(&self, text: &str) -> bool {
+        super::keys::can_type(text)
+    }
+
     fn front(&self) -> Fut<'_, Option<String>> {
         ok(Some("com.example.app".into()))
     }
@@ -279,21 +295,8 @@ impl Screens for Fake {
 }
 
 impl Control for Fake {
-    fn warm<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
-        ok(())
-    }
-
-    fn outline<'a>(&'a self, _: &'a str, _: Option<&'a str>) -> Fut<'a, Vec<Node>> {
-        Box::pin(async move {
-            let ms = self.look_ms.load(Ordering::SeqCst);
-            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-            Ok(self.nodes.lock().unwrap().clone())
-        })
-    }
-
-    fn type_text<'a>(&'a self, _: &'a str, into: Option<&'a str>, text: &'a str) -> Fut<'a, ()> {
-        let typed = (into.map(str::to_owned), text.to_owned());
-        self.typed.lock().unwrap().push(typed);
+    fn type_text<'a>(&'a self, _: &'a str, front: &'a str, text: &'a str) -> Fut<'a, ()> {
+        self.typed.lock().unwrap().push((front.into(), text.into()));
         ok(())
     }
 

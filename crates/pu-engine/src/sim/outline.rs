@@ -25,6 +25,11 @@ fn one_line(text: &str) -> String {
     }
 }
 
+/// On one line, in quotes, and as it is written in any language.
+fn quoted(text: &str) -> String {
+    serde_json::Value::from(one_line(text)).to_string()
+}
+
 /// The nodes worth a line: what can be read or used, each said once. Apps repeat
 /// themselves: a button holds a text and an image of the same name, inside containers
 /// that carry it too.
@@ -44,7 +49,9 @@ fn worth(nodes: &[Node]) -> Vec<&Node> {
                 .any(|inner| inner.label == node.label && inner.kind != "text")
         };
         let said = |outer: &&Node| {
-            outer.label.contains(&node.label) || (node.kind == "image" && outer.kind == "button")
+            outer.label.contains(&node.label)
+                || outer.value.contains(&node.label)
+                || (node.kind == "image" && outer.kind == "button")
         };
         let idle = match node.kind.as_str() {
             "other" | "application" => {
@@ -83,12 +90,12 @@ pub fn render(nodes: &[Node], first: u64) -> (String, Vec<Shown>) {
         let name = format!("e{}", first + shown.len() as u64);
         let _ = write!(tree, "{}- {}", "  ".repeat(above.len()), node.kind);
         if !node.label.is_empty() {
-            let _ = write!(tree, " {:?}", one_line(&node.label));
+            let _ = write!(tree, " {}", quoted(&node.label));
         } else if !node.identifier.is_empty() {
-            let _ = write!(tree, " id={:?}", one_line(&node.identifier));
+            let _ = write!(tree, " id={}", quoted(&node.identifier));
         }
         if !node.value.is_empty() && node.value != node.label {
-            let _ = write!(tree, " value={:?}", one_line(&node.value));
+            let _ = write!(tree, " value={}", quoted(&node.value));
         }
         if !node.enabled {
             tree.push_str(" (disabled)");
@@ -154,7 +161,11 @@ pub fn find<'a>(
         }
         SimTarget::Label { label } => {
             let all = worth(now);
-            let named: Vec<&Node> = all.into_iter().filter(|n| n.label == *label).collect();
+            let named: Vec<&Node> = all
+                .into_iter()
+                // An empty field shows what goes in it, and may have no other name.
+                .filter(|n| n.label == *label || n.label.is_empty() && n.value == *label)
+                .collect();
             if named.is_empty() {
                 return Err(SimError::new(
                     "SIM_NOT_FOUND",
@@ -252,7 +263,7 @@ mod tests {
     #[test]
     fn given_nodes_should_nest_what_can_be_read_and_number_on_from_the_last_outline() {
         let mut field = node("text-field", "Name", 3, 80.0);
-        field.value = "Ada\nLovelace".into();
+        field.value = "Adá\nLovelace".into();
         let mut off = node("button", "Save", 1, 120.0);
         off.enabled = false;
         let nodes = [
@@ -267,7 +278,7 @@ mod tests {
             tree,
             "- application \"Settings\" [ref=e7]\n\
              \x20 - cell \"General\" [ref=e8]\n\
-             \x20   - text-field \"Name\" value=\"Ada Lovelace\" [ref=e9]\n\
+             \x20   - text-field \"Name\" value=\"Adá Lovelace\" [ref=e9]\n\
              \x20 - button \"Save\" (disabled) [ref=e10]\n"
         );
         assert_eq!(shown.len(), 4);
@@ -305,5 +316,8 @@ mod tests {
         let code = |nodes: &[Node], l: &str| find(&label(l), &[], nodes).unwrap_err().code;
         assert_eq!(code(&two, "Wi-Fi"), "SIM_AMBIGUOUS");
         assert_eq!(code(&two, "Bluetooth"), "SIM_NOT_FOUND");
+        let mut field = node("text-field", "", 1, 200.0);
+        field.value = "Search".into();
+        assert!(find(&label("Search"), &[], &[field]).unwrap().is_some());
     }
 }

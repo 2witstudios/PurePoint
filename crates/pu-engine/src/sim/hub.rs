@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+use super::input::{join, unturned, unturned_by};
 use super::kit::{Kit, Kits};
 use super::procs::{self, Owner, Recorded};
 use super::seams::*;
@@ -29,14 +30,14 @@ const SCRIPT: &str = "expo-device-hub/dist/server/cli.mjs";
 const START: Duration = Duration::from_secs(60);
 /// How long a simulator that just started may take to give its screen.
 const CONNECT: Duration = Duration::from_secs(45);
+/// Reading the outline takes a second or two on a busy Mac.
+const ANSWER: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_millis(400);
 /// A stream that brings nothing this long is asked for again. The engine repeats a still
 /// screen several times a second.
 const QUIET: Duration = Duration::from_secs(15);
 /// Streams that fail in a row before the screen counts as lost.
 const TRIES: u32 = 8;
-/// Up to this many characters are typed as keys; more, or others, are pasted.
-const TYPED: usize = 64;
 /// A picture larger than this is not one.
 const MOST_PICTURE: usize = 32 * 1024 * 1024;
 
@@ -192,13 +193,13 @@ impl Hub {
         };
         let (inputs, queue) = mpsc::unbounded_channel();
         let (size, sizes) = watch::channel(None);
-        let front = format!("http://{}", at.helper(&format!("{id}/foreground")));
+        let base = format!("http://{}", at.helper(id));
         let http = self.http.clone();
         let token = at.token.clone();
         let video = Video {
             http: http.clone(),
             token: token.clone(),
-            base: format!("http://{}", at.helper(id)),
+            base: base.clone(),
             sizes,
             events: events.clone(),
         };
@@ -214,7 +215,7 @@ impl Hub {
             inputs,
             size,
             http,
-            front,
+            base,
             token,
             _task: super::procs::AbortOnDrop(task),
         }))
@@ -253,27 +254,6 @@ fn message(kind: u8, body: &Value) -> Message {
     Message::Binary(bytes.into())
 }
 
-/// Turns a point of the upright screen into one of the unturned picture, which is what
-/// the engine takes.
-fn unturned(turned: SimOrientation, (x, y): (f64, f64)) -> (f64, f64) {
-    match turned {
-        SimOrientation::Portrait => (x, y),
-        SimOrientation::PortraitUpsideDown => (1.0 - x, 1.0 - y),
-        SimOrientation::LandscapeLeft => (y, 1.0 - x),
-        SimOrientation::LandscapeRight => (1.0 - y, x),
-    }
-}
-
-/// The same for a distance.
-fn unturned_by(turned: SimOrientation, (dx, dy): (f64, f64)) -> (f64, f64) {
-    match turned {
-        SimOrientation::Portrait => (dx, dy),
-        SimOrientation::PortraitUpsideDown => (-dx, -dy),
-        SimOrientation::LandscapeLeft => (dy, -dx),
-        SimOrientation::LandscapeRight => (-dy, dx),
-    }
-}
-
 /// The engine's number for the picture's edge that is at the bottom when upright.
 fn bottom(turned: SimOrientation) -> u8 {
     let (x, y) = unturned(turned, (0.5, 1.0));
@@ -296,34 +276,6 @@ fn turned(body: &[u8]) -> Option<SimOrientation> {
     let told: Told = serde_json::from_slice(body).ok()?;
     // The first is what was asked for; an app may not follow.
     told.screen_orientation.or(told.orientation)
-}
-
-/// Adds `next` to `queued`, joining moves and scrolls that wait together: a slow engine
-/// gets the newest place, not a backlog.
-fn join(queued: &mut Vec<ScreenInput>, next: ScreenInput) {
-    use ScreenInput::{Scroll, Touch};
-    match (queued.last_mut(), &next) {
-        (
-            Some(Touch {
-                phase: SimTouchPhase::Move,
-                at: old,
-                second: old_second,
-            }),
-            Touch {
-                phase: SimTouchPhase::Move,
-                at,
-                second,
-            },
-        ) if old_second.is_some() == second.is_some() => {
-            *old = *at;
-            *old_second = *second;
-        }
-        (Some(Scroll { at: old, by: sum }), Scroll { at, by }) => {
-            *old = *at;
-            *sum = (sum.0 + by.0, sum.1 + by.1);
-        }
-        _ => queued.push(next),
-    }
 }
 
 fn key_message(action: SimKeyAction, usage: u32) -> Message {
@@ -369,9 +321,9 @@ fn messages(input: &ScreenInput, turned: SimOrientation, pasted: &mut u64) -> Ve
             .into_iter()
             .collect(),
         ScreenInput::Text(text) => {
-            let strokes: Option<Vec<_>> = text.chars().take(TYPED + 1).map(keys::stroke).collect();
+            let strokes: Option<Vec<_>> = text.chars().map(keys::stroke).collect();
             match strokes {
-                Some(strokes) if strokes.len() <= TYPED => {
+                Some(strokes) => {
                     let shift = keys::hid_usage("ShiftLeft").expect("in the table");
                     let mut sent = Vec::new();
                     for (code, shifted) in strokes {
@@ -387,9 +339,10 @@ fn messages(input: &ScreenInput, turned: SimOrientation, pasted: &mut u64) -> Ve
                     }
                     sent
                 }
-                _ => {
+                // iOS asks the person first whether the app may paste.
+                None => {
                     *pasted += 1;
-                    let body = json!({ "requestId": pasted.to_string(), "text": text });
+                    let body = json!({ "requestId": *pasted, "text": text });
                     vec![message(kind::PASTE, &body)]
                 }
             }
@@ -467,10 +420,15 @@ async fn drive(
                         switch_apps(&mut socket, now).await
                     } else {
                         let mut sent = Ok(());
+                        let typing = matches!(input, ScreenInput::Text(_));
                         for message in messages(&input, now, &mut pasted) {
-                            sent = sent.and(socket.feed(message).await);
+                            sent = sent.and(socket.send(message).await);
+                            if typing {
+                                // Down and up make a character.
+                                tokio::time::sleep(keys::PACE / 2).await;
+                            }
                         }
-                        sent.and(socket.flush().await)
+                        sent
                     };
                     if sent.is_err() {
                         return;
@@ -626,11 +584,81 @@ fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// One element of the engine's outline, with those inside it.
+#[derive(Deserialize)]
+struct Element {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(rename = "AXLabel", default)]
+    label: Option<String>,
+    #[serde(rename = "AXValue", default)]
+    value: Option<Value>,
+    #[serde(rename = "AXUniqueId", default)]
+    identifier: Option<String>,
+    #[serde(default)]
+    frame: Rect,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    children: Vec<Element>,
+}
+
+/// `StaticText` as `text`, `TextField` as `text-field`.
+fn kind_name(kind: &str) -> String {
+    match kind {
+        "StaticText" => return "text".into(),
+        "GenericElement" | "" => return "other".into(),
+        _ => {}
+    }
+    let mut name = String::new();
+    for c in kind.chars() {
+        if c.is_ascii_uppercase() && !name.is_empty() {
+            name.push('-');
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    name
+}
+
+/// A settings row is one wide check box here, but only the switch at its end takes a tap.
+fn pressable(kind: &str, row: Rect) -> Rect {
+    /// The switch and the row's margin.
+    const END: f64 = 70.0;
+    if !matches!(kind, "CheckBox" | "Switch") || row.width <= 2.0 * END {
+        return row;
+    }
+    Rect {
+        x: row.x + row.width - END,
+        width: END,
+        ..row
+    }
+}
+
+fn flatten(elements: Vec<Element>, depth: usize, nodes: &mut Vec<Node>) {
+    for element in elements {
+        nodes.push(Node {
+            kind: kind_name(&element.kind),
+            label: element.label.unwrap_or_default(),
+            value: match element.value {
+                Some(Value::String(text)) => text,
+                Some(Value::Null) | None => String::new(),
+                Some(other) => other.to_string(),
+            },
+            identifier: element.identifier.unwrap_or_default(),
+            depth,
+            rect: pressable(&element.kind, element.frame),
+            enabled: element.enabled.unwrap_or(true),
+        });
+        flatten(element.children, depth + 1, nodes);
+    }
+}
+
 struct HubScreen {
     inputs: mpsc::UnboundedSender<ScreenInput>,
     size: watch::Sender<Option<u32>>,
     http: reqwest::Client,
-    front: String,
+    /// Of this simulator's own part of the server.
+    base: String,
     token: String,
     _task: super::procs::AbortOnDrop,
 }
@@ -650,6 +678,22 @@ impl Screen for HubScreen {
         });
     }
 
+    fn outline(&self) -> Fut<'_, Vec<Node>> {
+        Box::pin(async move {
+            let elements: Vec<Element> = self.ask("ax").await.map_err(|error| {
+                tracing::debug!(%error, "a simulator's outline could not be read");
+                failed("its outline could not be read; try again, or take a screenshot")
+            })?;
+            let mut nodes = Vec::new();
+            flatten(elements, 0, &mut nodes);
+            Ok(nodes)
+        })
+    }
+
+    fn can_type(&self, text: &str) -> bool {
+        keys::can_type(text)
+    }
+
     fn front(&self) -> Fut<'_, Option<String>> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -657,14 +701,22 @@ impl Screen for HubScreen {
             bundle_id: Option<String>,
         }
         Box::pin(async move {
-            let asked = async {
-                let request = self.http.get(&self.front).bearer_auth(&self.token);
-                let answer = request.timeout(Duration::from_secs(10)).send().await?;
-                answer.error_for_status()?.json::<Front>().await
-            };
-            // Only a hint: without it the outline is of the app last seen in front.
-            Ok(asked.await.ok().and_then(|front| front.bundle_id))
+            // It lags an app switch by up to a second, so it is never used to look.
+            let front = self.ask::<Front>("foreground").await;
+            Ok(front.ok().and_then(|front| front.bundle_id))
         })
+    }
+}
+
+impl HubScreen {
+    async fn ask<T: serde::de::DeserializeOwned>(&self, what: &str) -> reqwest::Result<T> {
+        let request = self
+            .http
+            .get(format!("{}/{what}", self.base))
+            .bearer_auth(&self.token);
+        // Its errors would name the address, which has no token in it.
+        let answer = request.timeout(ANSWER).send().await?;
+        answer.error_for_status()?.json().await
     }
 }
 
@@ -750,36 +802,35 @@ mod tests {
     }
 
     #[test]
-    fn given_waiting_input_should_join_moves_and_scrolls_but_keep_their_ends() {
-        let touch = |phase, x| ScreenInput::Touch {
-            phase,
-            at: (x, 0.0),
-            second: None,
-        };
-        let scroll = |dy| ScreenInput::Scroll {
-            at: (0.5, 0.5),
-            by: (0.0, dy),
-        };
-        let mut queued = Vec::new();
-        for input in [
-            touch(SimTouchPhase::Begin, 0.1),
-            touch(SimTouchPhase::Move, 0.2),
-            touch(SimTouchPhase::Move, 0.3),
-            touch(SimTouchPhase::End, 0.3),
-            scroll(0.25),
-            scroll(0.5),
-        ] {
-            join(&mut queued, input);
-        }
+    fn given_the_engines_outline_should_flatten_it_in_order() {
+        let said = r#"[{"type":"Application","AXLabel":"Settings","AXValue":null,"enabled":true,
+            "frame":{"x":0,"y":0,"width":402,"height":874},"children":[
+            {"type":"TextField","AXLabel":"Search","AXValue":"x","AXUniqueId":"s","enabled":false,
+             "frame":{"y":2,"x":1,"height":4,"width":3},"children":[]},
+            {"type":"StaticText","AXLabel":null,"AXValue":1,"children":[]}]}]"#;
+        let mut nodes = Vec::new();
+        flatten(serde_json::from_str(said).unwrap(), 0, &mut nodes);
+        let kinds: Vec<_> = nodes.iter().map(|n| (n.kind.as_str(), n.depth)).collect();
+        assert_eq!(kinds, [("application", 0), ("text-field", 1), ("text", 1)]);
+        assert_eq!(nodes[1].rect.centre(), (2.5, 4.0));
         assert_eq!(
-            queued,
-            [
-                touch(SimTouchPhase::Begin, 0.1),
-                touch(SimTouchPhase::Move, 0.3),
-                touch(SimTouchPhase::End, 0.3),
-                scroll(0.75),
-            ]
+            (nodes[1].identifier.as_str(), nodes[1].enabled),
+            ("s", false)
         );
+        assert_eq!(nodes[2].value, "1");
+    }
+
+    #[test]
+    fn given_a_settings_row_should_press_its_switch_and_not_its_middle() {
+        let row = |width| Rect {
+            x: 20.0,
+            y: 100.0,
+            width,
+            height: 52.0,
+        };
+        assert_eq!(pressable("CheckBox", row(362.0)).centre(), (347.0, 126.0));
+        assert_eq!(pressable("CheckBox", row(63.0)), row(63.0));
+        assert_eq!(pressable("Button", row(362.0)), row(362.0));
     }
 
     #[test]
@@ -792,7 +843,15 @@ mod tests {
         };
         assert_eq!(kinds("aB"), [kind::KEY; 6]);
         assert_eq!(kinds("é"), [kind::PASTE]);
-        assert_eq!(kinds(&"a".repeat(65)), [kind::PASTE]);
+        assert_eq!(kinds("a\n"), [kind::KEY; 4]);
+        let pasted = messages(
+            &ScreenInput::Text("é".into()),
+            SimOrientation::Portrait,
+            &mut 6,
+        );
+        // The engine takes only a number.
+        let body: Value = serde_json::from_slice(&pasted[0].clone().into_data()[1..]).unwrap();
+        assert_eq!(body, json!({ "requestId": 7, "text": "é" }));
     }
 
     #[test]

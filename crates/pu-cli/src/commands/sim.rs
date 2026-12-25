@@ -48,6 +48,7 @@ pub enum SimAction {
     Type {
         /// A ref (e5), a label, or "focused"
         target: String,
+        #[arg(allow_hyphen_values = true)]
         text: String,
         /// Press Return afterwards
         #[arg(long)]

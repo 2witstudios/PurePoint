@@ -107,6 +107,7 @@ async fn given_an_agent_that_names_none_should_get_purepoints_own_made_once() {
     assert!(sim.made_by_purepoint);
     assert_eq!(sim.power, SimPower::On);
     assert_eq!(sim.progress, None);
+    assert_eq!(w.fake.prepared.load(Ordering::SeqCst), 1);
     assert_eq!(w.fake.machines.lock().unwrap().len(), 2);
     // Another daemon run finds the same one.
     let again = w.fake.manager(w.dir.path()).own(None).await.unwrap();
@@ -344,22 +345,50 @@ async fn given_a_ref_should_tap_where_the_element_is_now() {
     assert_eq!(w.code(A, &ag, &tap("e2")).await, "SIM_STALE_REF");
 }
 
-#[tokio::test]
-async fn given_text_should_type_into_the_target_then_submit() {
+#[tokio::test(start_paused = true)]
+async fn given_text_should_replace_the_targets_then_submit() {
     let w = world(&[]);
     let ag = agent("ag-1");
     w.open(A, &ag, OPEN).await;
     w.fake.show(&[("Email", 100.0)]);
-    let into = r#"{"action":"type","target":{"by":"label","label":"Email"},"text":"--udid x","submit":true}"#;
-    assert_eq!(w.code(A, &ag, into).await, "ok");
-    let typed = w.fake.typed.lock().unwrap().clone();
-    assert_eq!(typed, [(Some("@e1".into()), "--udid x".into())]);
-    let inputs = w.fake.inputs.lock().unwrap().clone();
-    let enter = |action| ScreenInput::Key {
-        action,
-        code: "Enter".into(),
+    let into = |text: &str, submit: bool| {
+        let target = serde_json::json!({ "by": "label", "label": "Email" });
+        serde_json::json!({ "action": "type", "target": target, "text": text, "submit": submit })
+            .to_string()
     };
-    assert_eq!(inputs, [enter(SimKeyAction::Down), enter(SimKeyAction::Up)]);
+    let key = |action, code: &str| ScreenInput::Key {
+        action,
+        code: code.into(),
+    };
+    let (down, up) = (SimKeyAction::Down, SimKeyAction::Up);
+    let all = [
+        key(down, "MetaLeft"),
+        key(down, "KeyA"),
+        key(up, "KeyA"),
+        key(up, "MetaLeft"),
+    ];
+    let after_tap = || {
+        let inputs = std::mem::take(&mut *w.fake.inputs.lock().unwrap());
+        let taps = inputs
+            .iter()
+            .filter(|i| matches!(i, ScreenInput::Touch { .. }));
+        assert_eq!(taps.count(), 2);
+        inputs[2..].to_vec()
+    };
+    assert_eq!(w.code(A, &ag, &into("--udid x", true)).await, "ok");
+    let mut wanted = all.to_vec();
+    wanted.push(ScreenInput::Text("--udid x".into()));
+    wanted.extend([key(down, "Enter"), key(up, "Enter")]);
+    assert_eq!(after_tap(), wanted);
+    assert_eq!(w.code(A, &ag, &into("", false)).await, "ok");
+    let mut wanted = all.to_vec();
+    wanted.extend([key(down, "Backspace"), key(up, "Backspace")]);
+    assert_eq!(after_tap(), wanted);
+    // What no key types goes another way, which asks the person nothing.
+    assert_eq!(w.code(A, &ag, &into("é", false)).await, "ok");
+    assert_eq!(after_tap(), all);
+    let typed = w.fake.typed.lock().unwrap().clone();
+    assert_eq!(typed, [("com.example.app".into(), "é".into())]);
 }
 
 #[tokio::test(start_paused = true)]
