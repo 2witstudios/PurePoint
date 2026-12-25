@@ -22,6 +22,7 @@ import Testing
             case .agent(let id): id
             case .file(let path): path ?? "files"
             case .empty: "+"
+            case .simulator(let simId, _): "simulator:\(simId ?? "new")"
             case .browser(let tabId, _): "browser:\(tabId ?? "new")"
             }
         } ?? []
