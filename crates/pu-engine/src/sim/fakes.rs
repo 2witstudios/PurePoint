@@ -44,6 +44,8 @@ pub struct State {
     /// How long stopping a recording takes.
     pub finish_ms: AtomicU64,
     pub locks: AtomicUsize,
+    /// How long listing the machine's simulators takes.
+    pub list_ms: AtomicU64,
     pub cannot_ready: AtomicBool,
     /// How long getting ready takes.
     pub ready_ms: AtomicU64,
@@ -175,7 +177,10 @@ impl Host for Fake {
     }
 
     fn list(&self) -> Fut<'_, Vec<Machine>> {
-        ok(self.machines.lock().unwrap().clone())
+        Box::pin(async move {
+            self.slow(&self.list_ms).await;
+            Ok(self.machines.lock().unwrap().clone())
+        })
     }
 
     fn create(&self) -> Fut<'_, String> {

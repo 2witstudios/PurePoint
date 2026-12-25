@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use pu_core::protocol::{SimClosedReason, SimInputEvent};
 
-use super::device::{CLAIM_IDLE, LONGEST_RECORDING};
+use super::device::{CLAIM_IDLE, LONGEST_RECORDING, REST_AFTER};
 use super::fakes::Fake;
 use super::*;
 
@@ -258,6 +258,29 @@ async fn given_an_idle_simulator_should_turn_off_only_the_boot_it_started() {
     // With nothing in use, the engines end too.
     w.sims.upkeep(|_| false).await;
     assert!(w.fake.stopped.load(Ordering::SeqCst) > 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_someone_who_comes_as_it_is_turned_off_for_idleness_should_leave_it_on() {
+    let w = world(&[]);
+    let sim = w.open(A, &Caller::Person, OPEN).await;
+    let device = w.sims.get(&sim.sim_id).unwrap();
+    for claims in [false, true] {
+        tokio::time::advance(REST_AFTER).await;
+        w.fake.list_ms.store(1000, Ordering::SeqCst);
+        let ((), viewer) = tokio::join!(w.sims.upkeep(|_| true), async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if claims {
+                device.claim("ag-1", A, true).unwrap();
+                return None;
+            }
+            Some(w.sims.attach(A, &sim.sim_id).await.unwrap().1)
+        });
+        assert!(w.fake.is_on("made-0") && device.screen().is_some());
+        if let Some(viewer) = viewer {
+            device.detach(&viewer);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

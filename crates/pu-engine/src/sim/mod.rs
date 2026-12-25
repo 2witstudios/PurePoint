@@ -42,9 +42,6 @@ use kit::Kits;
 pub use procs::Owner;
 use seams::{Machine, Node, Platform, ScreenEvent, ScreenInput, SimDirs};
 
-/// A simulator nobody uses is let go of after this long, and turned off if the daemon
-/// turned it on.
-const REST_AFTER: Duration = Duration::from_secs(15 * 60);
 /// How often claims and idle simulators are looked at.
 pub const UPKEEP_EVERY: Duration = Duration::from_secs(5);
 /// Steps of a drag are this far apart.
@@ -688,6 +685,31 @@ impl SimManager {
         let platform = self.of(sim)?;
         let _power = sim.power.lock().await;
         self.finish_recording(sim).await;
+        self.turn_off(platform, sim).await
+    }
+
+    /// Lets go of one nobody has used for long, and turns it off if this daemon turned it on.
+    async fn rest(&self, sim: &Arc<Sim>) {
+        let Ok(platform) = self.of(sim) else { return };
+        // Being turned on or off right now: not idle.
+        let Ok(_power) = sim.power.try_lock() else {
+            return;
+        };
+        let ours = sim.is_on() && self.still_ours(sim).await;
+        // Someone may have come meanwhile.
+        if !sim.rests() {
+            return;
+        }
+        if ours {
+            let _ = self.turn_off(platform, sim).await;
+        } else if sim.screen().is_some() {
+            sim.set_screen(None);
+            let _ = platform.control.release(&sim.native).await;
+        }
+    }
+
+    /// The caller holds `sim.power`.
+    async fn turn_off(&self, platform: &Platform, sim: &Arc<Sim>) -> SimResult<()> {
         sim.update(|info| {
             info.power = SimPower::ShuttingDown;
             info.progress = None;
@@ -723,7 +745,7 @@ impl SimManager {
             if sim.claim_over(&alive) {
                 save_later(sim.release(|_, _| true));
             }
-            let resting = sim.unused_for().is_some_and(|idle| idle >= REST_AFTER);
+            let resting = sim.rests();
             // One started without a claim ends here, whoever turned the simulator on.
             if resting || sim.recording_over() {
                 save_later(sim.take_recording());
@@ -732,14 +754,7 @@ impl SimManager {
                 in_use |= sim.screen().is_some() || sim.claim_used().is_some();
                 continue;
             }
-            if sim.is_on() && self.still_ours(&sim).await {
-                let _ = self.shutdown_sim(&sim).await;
-            } else if sim.screen().is_some() {
-                sim.set_screen(None);
-                if let Ok(platform) = self.of(&sim) {
-                    let _ = platform.control.release(&sim.native).await;
-                }
-            }
+            self.rest(&sim).await;
         }
         let starting = self.all().iter().any(|sim| sim.power.try_lock().is_err());
         if !in_use && !starting {
