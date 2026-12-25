@@ -293,6 +293,8 @@ function SimViewer({
             </button>
           ))}
         {phase.kind === 'live' && sim !== null && (
+          // The same room whoever drives, and with no agent there: a touch takes control,
+          // and the picture must not move under the finger.
           <DriverControl
             sim={sim}
             drives={drives}
@@ -400,7 +402,7 @@ function DriverControl({
       </button>
     );
   }
-  if (sim.claim == null || !isOn) return null;
+  if (sim.claim == null || !isOn) return <span className="sim-driver-slot" aria-hidden="true" />;
   return (
     <button
       type="button"
