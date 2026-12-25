@@ -188,12 +188,11 @@ mod imp {
         }
     }
 
-    /// Remove `dir` and its parent base if they are empty; never fails.
-    pub fn remove_if_empty(dir: &Path) {
+    /// Remove a run's leaf if it is empty; never fails. Its base stays, empty
+    /// or not: the daemon makes the next run's leaf there. Only
+    /// [`super::kill_base`] removes a base.
+    pub fn remove_leaf(dir: &Path) {
         let _ = std::fs::remove_dir(dir);
-        if let Some(base) = dir.parent() {
-            let _ = std::fs::remove_dir(base);
-        }
     }
 }
 
@@ -226,10 +225,10 @@ mod imp {
         !dir.exists()
     }
 
-    pub fn remove_if_empty(_dir: &Path) {}
+    pub fn remove_leaf(_dir: &Path) {}
 }
 
-pub use imp::{delegated, own_dir, remove_if_empty};
+pub use imp::{delegated, own_dir, remove_leaf};
 
 /// Freeze, kill and remove a run's leaf; see the Linux implementation.
 pub fn kill(dir: &Path, deadline: Instant) -> bool {
