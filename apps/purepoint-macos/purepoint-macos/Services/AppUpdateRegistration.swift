@@ -105,10 +105,11 @@ final class AppUpdateRegistration {
 
     func start() {
         guard task == nil else { return }
-        task = Task { [weak self] in await self?.run() }
+        // For as long as the app runs.
+        task = Task { await run() }
     }
 
-    func run() async {
+    private func run() async {
         do { try await ensureDaemon() } catch { DaemonLog.background(error, context: "start the daemon to register the app") }
         var backoff = Self.initialBackoff
         while !Task.isCancelled {

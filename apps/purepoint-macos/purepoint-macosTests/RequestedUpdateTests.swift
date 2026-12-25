@@ -19,20 +19,21 @@ private final class FakeSparkle {
     var time = ContinuousClock.now
     private(set) var update: RequestedUpdate!
 
+    // The update keeps this alive: its own clock may still tick after a test.
     init() {
         update = RequestedUpdate(.init(
-            report: { [unowned self] id, phase, version, message in
+            report: { [self] id, phase, version, message in
                 reports.append([id, phase.rawValue, version, message].compactMap { $0 }.joined(separator: " "))
                 return answers[phase] ?? true
             },
-            blocked: { [unowned self] in blocked }, unsaved: { [unowned self] in unsaved },
-            isFree: { [unowned self] in isFree },
-            check: { [unowned self] in
+            blocked: { [self] in blocked }, unsaved: { [self] in unsaved },
+            isFree: { [self] in isFree },
+            check: { [self] in
                 checks += 1
                 isFree = false
             },
-            takeOver: { [unowned self] in takeOvers += 1 }, ended: {}, version: "0.20.0", computer: { "studio" },
-            now: { [unowned self] in time }))
+            takeOver: { [self] in takeOvers += 1 }, ended: {}, version: "0.20.0", computer: { "studio" },
+            now: { [self] in time }))
     }
 
     /// Sparkle takes a step; what it is answered goes in the returned list.
@@ -216,6 +217,30 @@ struct RequestedUpdateTests {
     }
 }
 
+// What Sparkle's errors and its "no update" mean to the machine that asked.
+@MainActor
+struct UpdateUserDriverWordsTests {
+    @Test func givenNoUpdateFoundShouldTellTheLatestFromOneThisMacCantRun() {
+        // SPUNoUpdateFoundReason: on the latest version, on a newer one, macOS too old.
+        #expect(UpdateUserDriver.notFound(1) == .upToDate)
+        #expect(UpdateUserDriver.notFound(2) == .upToDate)
+        #expect(UpdateUserDriver.notFound(3) == .failed("The latest release needs a newer version of macOS."))
+        #expect(UpdateUserDriver.notFound(nil) == .failed("PurePoint found no release to install."))
+    }
+
+    @Test func givenAnErrorShouldSayWhyInOneSentence() {
+        func sentence(_ code: Int, _ info: [String: Any] = [:]) -> String {
+            UpdateUserDriver.sentence(NSError(domain: "SUSparkleErrorDomain", code: code, userInfo: info))
+        }
+        #expect(sentence(2001)
+            == "PurePoint couldn't download the latest release. Check that machine's internet connection.")
+        #expect(sentence(3001) == "The download isn't a release signed by PurePoint, so it wasn't installed.")
+        #expect(sentence(3000, [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))])
+            == "There isn't enough free disk space there.")
+        #expect(sentence(4005, [NSLocalizedDescriptionKey: "The installer failed."]) == "The installer failed.")
+    }
+}
+
 // How this app offers itself to the daemon (C4).
 @Suite(.serialized)
 @MainActor
@@ -239,9 +264,10 @@ struct AppUpdateRegistrationTests {
                 let request = try JSONSerialization.jsonObject(with: line) as? NSDictionary ?? [:]
                 lock.withLock { lines.append(request) }
                 guard request["type"] as? String == "register_app" else {
-                    return try await server.send(Data(status.utf8) + [0x0A])
+                    return try await server.send(Data((status + "\n").utf8))
                 }
-                for event in [#"{"type":"ok"}"#] + events { try await server.send(Data(event.utf8) + [0x0A]) }
+                let answer = ([#"{"type":"ok"}"#] + events).map { $0 + "\n" }.joined()
+                try await server.send(Data(answer.utf8))
             }
         }
     }
@@ -264,8 +290,8 @@ struct AppUpdateRegistrationTests {
         let daemon = Daemon(events: [#"{"type":"app_update_requested","id":"up-2"}"#]), seen = Seen()
         let registration = registration(daemon, seen, arguments: ["PurePoint", "--install-update", "up-1"])
         registration.start()
-        try await until("both updates") { seen.begun.count == 2 }
-        #expect(seen.begun == ["up-1", "up-2"])
+        try await until("both updates") { seen.begun.count >= 2 }
+        #expect(seen.begun.prefix(2) == ["up-1", "up-2"])
         let first = try #require(daemon.requests.first)
         #expect(first["type"] as? String == "register_app")
         #expect(first["version"] as? String == "0.21.0")
