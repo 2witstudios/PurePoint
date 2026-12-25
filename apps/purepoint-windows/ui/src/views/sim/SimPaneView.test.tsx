@@ -152,6 +152,17 @@ describe('SimPaneView', () => {
     ]);
   });
 
+  it('types what an input method composed, and nothing for its keys', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const field = screen.getByTestId('sim-keys');
+    fireEvent.keyDown(field, { key: 'Process', code: 'KeyN' });
+    fireEvent.compositionStart(field);
+    fireEvent.compositionEnd(field, { data: 'にほん' });
+    expect(sent).toEqual([{ action: 'input', event: { kind: 'text', text: 'にほん' } }]);
+  });
+
   it('shows the first-use download while it starts, and Start when it is off', async () => {
     const { send, requests } = setup({
       reply: () => ({ type: 'sim', sim: sim({ power: 'booting' }) }),

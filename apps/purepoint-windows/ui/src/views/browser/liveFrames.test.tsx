@@ -45,7 +45,7 @@ describe('useLiveFrames', () => {
           onDrawn,
         });
       },
-      { initialProps: { current: frame(1) as LiveFrame | null } },
+      { initialProps: { current: frame(1) } },
     );
     rerender({ current: frame(2) });
     // Turned off, then on again in the same pane, while both still decode.
