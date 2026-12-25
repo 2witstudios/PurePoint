@@ -349,11 +349,10 @@ impl SimManager {
     }
 
     fn remember(&self, change: impl FnOnce(&mut Ours)) {
-        let bytes = {
-            let mut ours = lock(&self.0.ours);
-            change(&mut ours);
-            serde_json::to_vec(&*ours).unwrap_or_default()
-        };
+        // Held while it is written, so an older list never replaces a newer one.
+        let mut ours = lock(&self.0.ours);
+        change(&mut ours);
+        let bytes = serde_json::to_vec(&*ours).unwrap_or_default();
         let run = &self.0.dirs.run;
         let write = || {
             std::fs::create_dir_all(run)?;

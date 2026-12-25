@@ -150,6 +150,25 @@ async fn given_an_agent_that_names_none_should_get_purepoints_own_made_once() {
     assert_eq!(again.id, sim.sim_id);
 }
 
+#[test]
+fn given_notes_at_the_same_time_should_never_save_an_older_list() {
+    let w = world(&[]);
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let sims = &w.sims;
+            scope.spawn(move || {
+                for i in 0..25 {
+                    let id = format!("ios:{thread}-{i}");
+                    sims.remember(|ours| ours.made.push(id.clone()));
+                    let saved = std::fs::read(sims.0.dirs.run.join("ours.json")).unwrap();
+                    let saved: Ours = serde_json::from_slice(&saved).unwrap();
+                    assert!(saved.made.contains(&id), "{id}");
+                }
+            });
+        }
+    });
+}
+
 #[tokio::test]
 async fn given_a_named_simulator_should_use_the_persons_and_ask_which_of_several() {
     let w = world(&[("iPhone", false), ("iPad", false)]);
