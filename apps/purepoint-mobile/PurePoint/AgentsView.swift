@@ -619,7 +619,6 @@ struct LaunchDialog: View {
     @Environment(\.dismiss) private var dismiss
     @State private var catalog: WorkspaceCatalog?
     @State private var error: String?
-    @State private var loading = false
     /// The computer picked in the Location; nil until the person picks one.
     @State private var machine: String?
 
@@ -631,7 +630,9 @@ struct LaunchDialog: View {
             in: PhoneProjectGrouping.groups(model.machines, connected: model.connected))
     }
     private var chosen: PhoneProjectCheckout? {
-        group?.checkouts.first { $0.machine.id == (machine ?? target.machine) }
+        let there = group?.checkouts.filter { $0.machine.id == machine ?? target.machine } ?? []
+        // This place's own checkout, when its machine holds several.
+        return there.first { $0.project.id == target.project } ?? there.first
     }
     /// Where a tap launches.
     private var place: WorkspaceTarget { chosen.map(target.at) ?? target }
@@ -670,7 +671,7 @@ struct LaunchDialog: View {
                     if !model.canManage(place.machine) {
                         NoticeBanner(text: "Launching needs Full access for this phone, set in Settings › Machines & devices on a machine in your mesh.", systemImage: "lock.fill", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
                     }
-                    if loading && catalog == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
+                    if catalog == nil && error == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
                     if let catalog {
                         let agents = catalog.agents.filter(\.available)
                         if !agents.isEmpty {
@@ -742,21 +743,20 @@ struct LaunchDialog: View {
 
     /// What can start at `place`; its agents and presets are its own computer's.
     private func load() async {
-        let place = place
-        catalog = nil
-        loading = true; defer { loading = false }
+        let place = self.place
+        catalog = nil; error = nil
         do {
             let loaded = try await model.catalog(machine: place.machine, project: place.project, home: place.isMachineHome)
             // Another location may have been picked while this one answered.
             guard !Task.isCancelled else { return }
-            catalog = loaded; error = nil
+            catalog = loaded
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
     }
     private func launch(_ kind: String, label: String, agentType: String? = nil, preset: String? = nil) {
-        let place = place
+        let place = self.place
         if let group, let chosen, machine != nil { PhoneWorktreeLocations.remember(chosen, in: group, defaults: defaults) }
         actions.run(QuickLaunch(id: UUID().uuidString, host: place.host, machine: place.machine, machineName: place.machineName, project: place.project, projectName: place.projectName, worktree: place.worktree, branch: place.branch, kind: kind, label: label, agentType: agentType, presetId: preset, placement: place.placement, home: place.isMachineHome ? true : nil), model: model, open: open)
         dismiss()
