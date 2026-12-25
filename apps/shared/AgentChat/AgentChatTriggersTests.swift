@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import PurePoint
@@ -469,3 +470,140 @@ final class CommitChecksTests: XCTestCase {
         XCTAssertEqual(asked, [.get, .set(.beforePush, command: "cargo clippy", enabled: false)])
     }
 }
+
+#if os(macOS)
+/// The pull request offer answered from the keyboard (TRIG-ISSUE.8): the real bar above a
+/// button and two text views, in a window that counts as key without taking the screen.
+@MainActor
+final class PullRequestOfferFocusTests: XCTestCase {
+    private struct Refused: LocalizedError { var errorDescription: String? { "Not allowed here." } }
+
+    private final class KeyWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var isKeyWindow: Bool { true }
+    }
+
+    private struct Field: NSViewRepresentable {
+        let view: NSTextView
+        func makeNSView(context: Context) -> NSTextView { view }
+        func updateNSView(_ view: NSTextView, context: Context) {}
+    }
+
+    private struct Chat: View {
+        let triggers: AgentChatTriggers
+        let message: NSTextView
+        let other: NSTextView
+
+        var body: some View {
+            VStack {
+                if let pullRequest = triggers.offer {
+                    PullRequestOfferBar(
+                        triggers: triggers, pullRequest: pullRequest,
+                        onLeaveFocused: { [message] in message.window?.makeFirstResponder(message) })
+                }
+                // As the queued messages' button is: the system moves the focus here by itself.
+                Button("Queued") {}
+                Field(view: message).frame(height: 30)
+                Field(view: other).frame(height: 30)
+            }
+            .frame(width: 500, height: 200)
+        }
+    }
+
+    private let message = NSTextView()
+    private let other = NSTextView()
+    private var window: NSWindow!
+    private var triggers: AgentChatTriggers!
+    private var asked: [AgentTriggersRequest] = []
+    private var reply: CheckedContinuation<AgentTriggers, Error>?
+    private var defaults: [String: Any] = [:]
+
+    private func list(_ revision: UInt64, offer: Bool) -> AgentTriggers {
+        AgentTriggers(
+            agentId: "ag-1", revision: revision,
+            pullRequest: PullRequestLink(number: 702, url: "https://example.com/702", title: "Fix the pane"),
+            offerPrEvents: offer, triggers: [])
+    }
+
+    override func setUp() async throws {
+        // Buttons take the keyboard focus only with keyboard navigation on; this process only.
+        defaults = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(
+            defaults.merging(["AppleKeyboardUIMode": 2]) { $1 }, forName: UserDefaults.argumentDomain)
+        _ = NSApplication.shared
+        triggers = AgentChatTriggers(
+            source: .init(
+                ask: { [unowned self] request in
+                    asked.append(request)
+                    if request == .get { return list(1, offer: true) }
+                    return try await withCheckedThrowingContinuation { reply = $0 }
+                },
+                presets: { [] }, commitChecks: { _ in throw Refused() }))
+        triggers.show(TriggerSummary(on: 0, paused: 0, revision: 1, offerPrEvents: true))
+        window = KeyWindow(
+            contentRect: CGRect(x: -3000, y: -3000, width: 500, height: 200), styleMask: .borderless,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Chat(triggers: triggers, message: message, other: other))
+        window.orderFrontRegardless()
+    }
+
+    override func tearDown() async throws {
+        window.close()
+        UserDefaults.standard.setVolatileDomain(defaults, forName: UserDefaults.argumentDomain)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(condition())
+    }
+
+    /// Tabs into the offer and subscribes; returns with the change in flight. The change is started
+    /// here: SwiftUI hears no key press in a window that isn't really key.
+    private func subscribeFromTheOffer() async throws -> NSResponder {
+        var focused: NSResponder?
+        try await waitUntil {
+            guard triggers.offer != nil, focused == nil else { return focused != nil }
+            window.makeFirstResponder(other)
+            window.selectNextKeyView(nil)
+            if let next = window.firstResponder, !(next is NSTextView), next !== window { focused = next }
+            return focused != nil
+        }
+        let button = try XCTUnwrap(focused)
+        try await Task.sleep(for: .milliseconds(100))
+        Task { await triggers.change(.subscribe) }
+        try await waitUntil { reply != nil }
+        XCTAssertEqual(asked, [.get, .subscribe])
+        try await Task.sleep(for: .milliseconds(100))
+        return button
+    }
+
+    func testSubscribingByKeyboardMovesTheFocusToTheMessageField() async throws {
+        let button = try await subscribeFromTheOffer()
+        XCTAssertTrue(window.firstResponder === button, "the focus stays while the change is in flight")
+        reply?.resume(returning: list(2, offer: false))
+        try await waitUntil { window.firstResponder === message }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(window.firstResponder === message)
+    }
+
+    func testTheOfferLeavesTheFocusWithSomeoneTypingElsewhere() async throws {
+        _ = try await subscribeFromTheOffer()
+        window.makeFirstResponder(other)
+        try await Task.sleep(for: .milliseconds(100))
+        reply?.resume(returning: list(2, offer: false))
+        try await waitUntil { triggers.offer == nil }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(window.firstResponder === other)
+    }
+
+    func testARefusalKeepsTheFocusInTheOffer() async throws {
+        let button = try await subscribeFromTheOffer()
+        reply?.resume(throwing: Refused())
+        try await waitUntil { triggers.error != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(window.firstResponder === button)
+    }
+}
+#endif

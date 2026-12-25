@@ -111,6 +111,7 @@ relaunch. If recovery already ran, you're done.
 - **New on a project's row starts on this computer even while its daemon is stopped**, instead of moving to another machine. The palette says why nothing can start there until you choose another.
 - **No more black corners above the iPhone keyboard.** With the keyboard open, black showed beside its rounded top corners in chats, terminals and the browser. The color above the keyboard now continues behind it.
 - **A change on another machine whose answer is lost says so**: "<machine> may have done this: the connection ended before it answered. Check before trying again." The connection used to just close, or the machine was called unreachable although it may have made the change. It is never sent again by itself.
+- **Answering a chat's pull request offer from the keyboard on the Mac and iPad moves the focus to the message field**, as on Windows. It could land on the queued messages instead, or nowhere. It stays put if you are typing elsewhere.
 
 ## [0.19.1] — 2026-12-24
 

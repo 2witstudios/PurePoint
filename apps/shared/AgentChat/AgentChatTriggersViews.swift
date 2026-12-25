@@ -496,6 +496,9 @@ struct PullRequestOfferBar: View {
     let pullRequest: PullRequestLink
     /// Touch sizes, for the iPhone and a compact iPad.
     var touch = false
+    /// The offer went away with the keyboard focus in it.
+    var onLeaveFocused: () -> Void = {}
+    @FocusState private var focused: Bool
 
     private var metrics: TriggersPanelMetrics { TriggersPanelMetrics(touch: touch) }
 
@@ -515,7 +518,9 @@ struct PullRequestOfferBar: View {
             }
             if let error = triggers.error { TriggersErrorLine(text: error) }
         }
-        .disabled(triggers.isChanging)
+        // Not disabled while a change is in flight: that can take the focus, and `change` ignores a second press.
+        .focused($focused)
+        .onDisappear { if focused, triggers.offer == nil { onLeaveFocused() } }
         .padding(.leading, 14).padding([.vertical, .trailing], AgentChatTheme.space6)
         .background(AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: 12))
         .outline(AgentChatTheme.borderStrong, in: RoundedRectangle(cornerRadius: 12))
