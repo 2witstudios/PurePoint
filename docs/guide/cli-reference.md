@@ -2,13 +2,27 @@
 
 `pu` is the command-line interface to PurePoint. All commands support `--json` for machine-readable output.
 
+## What a command covers
+
+If your machines are in a [mesh](#mesh), `pu` treats them as one.
+
+- **Commands that look** (`status`, `projects list`, `agents list`, `worktrees list`, `pulse`, `diff`, `watch`) cover every project on every machine, from any directory. The same repository on two machines is one project, and each row names its machine. `--project <root>` narrows to one project, on every machine that has it.
+- **An agent or worktree ID works from anywhere**, with no machine or folder: `pu read ag-xxx`. This machine is asked first. If a command that changes something finds the ID on two machines, it does nothing and lists both; name one as `<machine>:<id>`. If the ID isn't found and a machine didn't answer, the error (`MACHINES_UNANSWERED`) names that machine.
+- **`pu spawn` runs here**, unless `--at` names a machine.
+- **`clean --all`, `kill --all` and `bench --all` act on one machine**: this one, or the one `--machine` names. Afterwards they say what the project still has on the others.
+- **`--machine <name>` narrows any of these to one machine.** `local` is this one.
+
+A machine that is offline, too old or refuses is named with the reason, and the rest is shown as usual. Commands that look wait 1 second for the other machines. `--timeout <1-30>` waits longer.
+
+With `--json`, every row has `machine` (`{member_id, name, local}`) and machines that couldn't be asked are in `unanswered` (`[{machine, state, error}]`). The fields are the same with no mesh: `member_id` is `null`, `local` is `true` and `unanswered` is empty. Each project has `checkouts`, one for each machine that has it, with the folder there.
+
 ## Commands
 
 | Command | Description |
 |---|---|
 | [`pu init`](#init) | Initialize a PurePoint workspace |
 | [`pu spawn`](#spawn) | Spawn an agent in a new worktree |
-| [`pu status`](#status) | Show the machine board: every project's agents and worktrees |
+| [`pu status`](#status) | Show every project's agents and worktrees, on every machine |
 | [`pu bench`](#bench) | Suspend agents |
 | [`pu play`](#play) | Resume a suspended agent |
 | [`pu kill`](#kill) | Kill agents |
@@ -150,20 +164,17 @@ Lists this machine first, then each machine in the mesh, with its state, its che
 
 ## status
 
-Show the machine board: every registered project's agents and worktrees, from
+Show every registered project's agents and worktrees, on every machine, from
 any directory.
 
 ```sh
-pu status [--project <root>] [--agent <id>] [--json]
+pu status [--project <root>] [--machine <name>] [--agent <id>] [--timeout <1-30>] [--json]
 ```
 
-Plain `pu status` answers for the whole machine: a totals line, then one
-section per project with its agents and worktree lanes. Pass `--project <root>`
-for one project's report or `--agent <id>` for a single agent; agent IDs
-resolve on the daemon, so no cd or `--project` is needed. `--global` is a
-deprecated alias of the machine view. `--json` emits
-`{ "type": "machine_status", "projects": [...] }` with each project's
-`worktrees` and `agents`.
+A totals line, then one section per project with its agents and worktrees. Pass
+`--project <root>` for one project or `--agent <id>` for a single agent.
+`--json` emits `{ "type": "machine_status", "machines": [...], "projects": [...],
+"unanswered": [...] }` with each project's `checkouts`, `worktrees` and `agents`.
 
 `pu --project <root> status` names the machine: its machine ID (`machine_id`
 in JSON) and, on this machine, where its key is kept (`machine_key_backend`:
@@ -178,13 +189,9 @@ Windows; on Linux `cgroup` when the daemon's cgroup is delegated, otherwise
 `tree-sweep`; `tree-sweep` on macOS). An `unknown` run is one a restarted
 daemon could not confirm had stopped; it keeps its place against the run limit.
 
-### status --mesh
+### The machines
 
-Every machine in the mesh at once, this one first.
-
-```sh
-pu status --mesh [--timeout <1-30>] [--json]
-```
+With more than one machine, `pu status` first lists them, this one first.
 
 Each row shows the machine's state (`self`, `ok`, `unreachable`, `timeout`,
 `not_granted`, …), its operating system, agent count, protocol, load and member
@@ -193,10 +200,10 @@ ID. Run in a project with a git remote, it also shows whether each machine has i
 column reads `load 2.1/10 · mem 61% · 212 GB free · 3 agents`, adding
 `on battery` and `building` (a heavy build holds its lock) when they apply. A
 machine whose daemon is too old to report its load shows `—`. Each machine
-is asked for its health, agents and load in one parallel round, within one
-deadline (3 s by default).
+is asked for its health, agents and load at the same time, within one deadline
+(1 s, or `--timeout`).
 
-`--json` gives each machine's full `stats` (MESH-LOAD): `cpu_count`,
+In `--json`, each of `machines` has its full `stats` (MESH-LOAD): `cpu_count`,
 `load_1m`, `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`,
 `disk_total_bytes` (the volume holding worktrees), `agents_running`,
 `heavy_builds_running`, `on_battery` (absent without a battery),
@@ -214,7 +221,7 @@ Suspend (bench) agents. Pauses the agent process.
 pu bench [agent_id] [--all] [--json]
 ```
 
-When using `--all`, the invoking agent may also be suspended. Use `pu play` to resume.
+`--all` suspends the project's agents on this machine, or on the one `--machine` names, except the agent that runs it. Use `pu play` to resume.
 
 ## play
 
@@ -236,7 +243,7 @@ pu kill [options]
 |---|---|
 | `--agent <id>` | Kill a specific agent (exclusive with `--worktree`, `--all`) |
 | `-w, --worktree <id>` | Kill all agents in a worktree (exclusive with `--all`) |
-| `--all` | Kill all worktree agents |
+| `--all` | Kill all the project's worktree agents on this machine, or on the one `--machine` names |
 | `--include-root` | Also kill root agents (requires `--all`) |
 | `--json` | Machine-readable output |
 
@@ -374,7 +381,7 @@ Update every machine, phone and tablet first. PurePoint asks the machines, and n
 
 **Add a phone or tablet.** `pu mesh invite --phone` shows a QR code to scan in the app within 5 minutes. Approve it the same way; without `--preset` it gets `manage`.
 
-`pu status --mesh` shows a session's route as `direct` or `hub`. Just after a join, a machine that has not got the new mesh policy yet shows `not_listed`: it doesn't know the new machine yet, and will once the policy reaches it.
+`pu status` shows a session's route as `direct` or `hub`. Just after a join, a machine that has not got the new mesh policy yet shows `not_listed`: it doesn't know the new machine yet, and will once the policy reaches it.
 
 A change you sign on an admin (a grant, a new name, a revocation) spreads to the other machines by itself, with or without a hub. Each machine passes it on to every other it can reach, so the admin doesn't need to reach them all. One that is offline catches up when it reconnects.
 
@@ -400,10 +407,10 @@ pu daemon uninstall      # remove that service
 
 ## pulse
 
-Machine pulse: per-project agent runtimes and git stats, labeled by project.
+Each project's agent runtimes and git stats, on every machine.
 
 ```sh
-pu pulse [--project <root>] [--json]
+pu pulse [--project <root>] [--timeout <1-30>] [--json]
 ```
 
 Plain `pu pulse` covers every registered project from any directory (one
@@ -411,10 +418,10 @@ section each, totals first). `--project` narrows to one project's pulse.
 
 ## diff
 
-Show git diffs across agent worktrees, for every project by default.
+Show git diffs across agent worktrees, for every project on every machine by default.
 
 ```sh
-pu diff [--project <root>] [--worktree <id>] [--stat] [--json]
+pu diff [--project <root>] [--worktree <id>] [--stat] [--timeout <1-30>] [--json]
 ```
 
 | Flag | Description |
@@ -425,16 +432,17 @@ pu diff [--project <root>] [--worktree <id>] [--stat] [--json]
 
 ## watch
 
-Live TUI dashboard across every project by default.
+Live TUI dashboard across every project on every machine by default.
 
 ```sh
-pu watch [--project <root>] [--interval <ms>]
+pu watch [--project <root>] [--interval <ms>] [--timeout <1-30>]
 ```
 
-Default refresh: 800ms for one project, 2000ms machine-wide (each tick fans
-out one Status request per project). Alt-screen mode. Press `Ctrl+C` to exit.
+Default refresh: 800ms for one project, 2000ms for all. Each machine is read at
+its own pace: one that stops answering keeps its last rows, marked as old,
+while it is asked again. Alt-screen mode. Press `Ctrl+C` to exit.
 
-Shows a machine summary bar, then per project: root agents and worktree lanes
+Shows a summary bar, then per project: root agents and worktree lanes
 with status, elapsed time, and prompt preview.
 
 ## clean
@@ -444,6 +452,8 @@ Remove worktrees, kill their agents, and delete branches.
 ```sh
 pu clean [--worktree <id>] [--all] [--json]
 ```
+
+`--all` removes the project's worktrees on this machine, or on the one `--machine` names, then says which ones the project still has on other machines and the command that removes them.
 
 ## prompt
 
@@ -652,10 +662,10 @@ pu gate pre-commit|pre-push [--project-root <path>]
 
 ## Working on another machine
 
-Run any daemon command on another machine in your mesh with the global `--machine <name>` flag (not combinable with `--socket`). It takes the same names as a `<machine>:<id>` address: `local` for this machine, or a mesh machine's name or member ID.
+An agent or worktree ID needs nothing more: `pu send ag-xxx "continue"` finds its machine. To run any daemon command on one machine, use the global `--machine <name>` flag (not combinable with `--socket`). It takes the same names as a `<machine>:<id>` address: `local` for this machine, or a mesh machine's name or member ID.
 
 ```sh
-pu --machine studio agents list --global --json
+pu --machine studio agents list --json
 pu --machine studio --project /Users/me/code/app spawn "fix the build" --name fix
 pu --machine studio attach ag-xxx
 ```

@@ -143,7 +143,7 @@ live PR base at handoff.
 Decompose into worktree-per-module. Each agent gets the full spec context plus their specific module scope.
 
 ### Spreading work across machines
-In a mesh, place heavy or long work on the best machine before you spawn it. A machine the person names always wins. Otherwise read `pu status --mesh --json` in the project, then prefer a machine that is reachable, runs the right system (`stats.os`), is idle relative to its cores (low `load_1m / cpu_count`, no heavy build running), is not on battery, has disk to spare and has the agent's CLI installed. Spawn it there with `pu spawn --at <machine>`. Keep interactive work, and anything the person is steering, on this machine. Read the stats again before each batch: load changes as your own agents start.
+In a mesh, place heavy or long work on the best machine before you spawn it. A machine the person names always wins. Otherwise read `machines` in `pu status --json`, run in the project, then prefer a machine that is reachable, runs the right system (`stats.os`), is idle relative to its cores (low `load_1m / cpu_count`, no heavy build running), is not on battery, has disk to spare and has the agent's CLI installed. Spawn it there with `pu spawn --at <machine>`. Keep interactive work, and anything the person is steering, on this machine. Read the stats again before each batch: load changes as your own agents start.
 
 ### When to use what
 

@@ -126,8 +126,17 @@ impl World {
     /// Waits until `text` is gone.
     #[track_caller]
     fn see_no(&self, text: &str) {
-        let gone = || !self.pu(&["snapshot"]).contains(text);
-        eventually(text, Duration::from_secs(20), gone);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let outline = self.pu(&["snapshot"]);
+            if !outline.contains(text) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{text} is still there:\n{outline}"
+            );
+        }
     }
 }
 

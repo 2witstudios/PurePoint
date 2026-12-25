@@ -1,4 +1,5 @@
 use crate::client;
+use crate::commands::elsewhere::{self, What};
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
@@ -14,7 +15,10 @@ pub async fn run_bench(
     all: bool,
     json: bool,
 ) -> Result<(), CliError> {
-    let self_agent_id = std::env::var("PU_AGENT_ID").ok();
+    // This agent's ID means nothing on another machine, where IDs can repeat.
+    let self_agent_id = std::env::var("PU_AGENT_ID")
+        .ok()
+        .filter(|_| !crate::address::is_remote());
 
     let target = if all {
         self_agent_id.map_or(SuspendTarget::All, SuspendTarget::AllExcept)
@@ -42,15 +46,16 @@ pub async fn run_bench(
     let resp = client::send_request(
         socket,
         &Request::Suspend {
-            project_root,
+            project_root: project_root.clone(),
             target,
         },
     )
     .await?;
     let resp = output::check_response(resp, json)?;
-
-    output::print_response(&resp, json)?;
-    Ok(())
+    if all {
+        return elsewhere::print_with(socket, &resp, &project_root, What::Running, json).await;
+    }
+    output::print_response(&resp, json)
 }
 
 /// Resume a previously benched agent, putting it back in play.

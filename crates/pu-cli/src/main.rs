@@ -26,7 +26,9 @@ struct Cli {
     /// Connect to a specific daemon socket
     #[arg(long, global = true, value_name = "PATH")]
     socket: Option<std::path::PathBuf>,
-    /// Run on another machine in the mesh (its name or ID; see `pu mesh status`)
+    /// Only this machine in the mesh (`local`, or a name or ID from `pu
+    /// status`). Without it, commands that look cover every machine, and
+    /// commands that change something run here unless they are given an ID
     #[arg(long, global = true, value_name = "NAME", conflicts_with = "socket")]
     machine: Option<String>,
     #[command(subcommand)]
@@ -160,21 +162,15 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Show the machine board: every project's agents and worktrees
-    /// (deprecated alias: --global). Use --project for one project's view
-    /// and --agent for a single agent
+    /// Show every project's agents and worktrees on every machine. Use
+    /// --project for one project, --machine for one machine and --agent for
+    /// a single agent
     Status {
-        /// Deprecated: machine scope is the default; use --project to narrow
-        #[arg(long, hide = true, conflicts_with_all = ["agent", "project", "home"])]
-        global: bool,
-        /// Show single agent status (`<machine>:<agent-id>` for another machine)
+        /// Show a single agent, whichever machine it is on
         #[arg(long)]
         agent: Option<String>,
-        /// Every machine in the mesh at once: its health and its agents
-        #[arg(long, conflicts_with_all = ["agent", "global", "project", "home"])]
-        mesh: bool,
-        /// With --mesh: seconds to wait for each machine (1-30, default 3)
-        #[arg(long, requires = "mesh", value_name = "SECS")]
+        /// Seconds to wait for the other machines (1-30, default 1)
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=30))]
         timeout: Option<u64>,
         /// Output as JSON
         #[arg(long)]
@@ -190,7 +186,7 @@ enum Commands {
         #[command(subcommand)]
         action: InventoryAction,
     },
-    /// List worktrees known to the daemon
+    /// List worktrees
     Worktrees {
         #[command(subcommand)]
         action: InventoryAction,
@@ -203,7 +199,7 @@ enum Commands {
         /// Agent ID to bench
         #[arg(conflicts_with = "all")]
         agent_id: Option<String>,
-        /// Bench all active agents
+        /// Bench all the project's active agents on one machine: this one, or --machine
         #[arg(long)]
         all: bool,
         /// Output as JSON
@@ -226,7 +222,7 @@ enum Commands {
         /// Kill all agents in worktree
         #[arg(short, long, conflicts_with = "all")]
         worktree: Option<String>,
-        /// Kill all agents
+        /// Kill all the project's agents on one machine: this one, or --machine
         #[arg(long)]
         all: bool,
         /// Also kill root-level agents (point guards). By default --all only kills worktree agents.
@@ -422,7 +418,7 @@ enum Commands {
     /// Release an agent's runs left `unknown` by a daemon that died (C12)
     ///
     /// Sweeps each run again and marks the ones confirmed gone `interrupted`,
-    /// freeing their capacity. Local only.
+    /// freeing their capacity. Run it on the agent's own machine.
     Recover {
         /// Agent ID
         agent_id: String,
@@ -518,6 +514,9 @@ enum Commands {
     },
     /// Workspace pulse — agents, runtimes, and git stats at a glance
     Pulse {
+        /// Seconds to wait for the other machines (1-30, default 1)
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=30))]
+        timeout: Option<u64>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -530,6 +529,9 @@ enum Commands {
         /// Show file summary instead of full diff
         #[arg(long)]
         stat: bool,
+        /// Seconds to wait for the other machines (1-30, default 1)
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=30))]
+        timeout: Option<u64>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -539,6 +541,9 @@ enum Commands {
         /// Refresh interval in milliseconds (default: 800)
         #[arg(long)]
         interval: Option<u64>,
+        /// Seconds to wait for the other machines (1-30, default 1)
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=30))]
+        timeout: Option<u64>,
     },
     /// Drive the project's tabs in this machine's headless browser (shared with browser
     /// panes in the app; sign-ins are shared by every project)
@@ -581,7 +586,7 @@ enum Commands {
         /// Remove a specific worktree
         #[arg(long, conflicts_with = "all")]
         worktree: Option<String>,
-        /// Remove all worktrees
+        /// Remove all the project's worktrees on one machine: this one, or --machine
         #[arg(long)]
         all: bool,
         /// Keep remote branches. Unsaved changes and local-only commits may be lost.
@@ -788,13 +793,14 @@ enum SwarmAction {
 
 #[derive(Subcommand)]
 enum InventoryAction {
-    /// List across all registered projects by default; --project narrows the scope
+    /// List every project's on every machine; --project and --machine narrow it
     List {
-        #[arg(long, conflicts_with = "project")]
-        global: bool,
         /// Filter agent instances by observed state (agents list only)
         #[arg(long, value_parser = ["running", "suspended", "broken", "unknown"])]
         state: Option<String>,
+        /// Seconds to wait for the other machines (1-30, default 1)
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=30))]
+        timeout: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -802,10 +808,11 @@ enum InventoryAction {
 
 #[derive(Subcommand)]
 enum ProjectsAction {
-    /// List all registered projects by default; --project narrows the scope
+    /// List every machine's projects; --project and --machine narrow it
     List {
-        #[arg(long, conflicts_with = "project")]
-        global: bool,
+        /// Seconds to wait for the other machines (1-30, default 1)
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=30))]
+        timeout: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -922,39 +929,134 @@ fn main() {
         .block_on(Box::pin(async_main()));
 }
 
-/// `pu status --mesh` runs on this machine only (C31): never with
-/// `--machine`, whichever side of the subcommand it is given on.
-fn check_mesh_status_target(cli: &Cli) -> Result<(), error::CliError> {
-    if matches!(cli.command, Commands::Status { mesh: true, .. }) && cli.machine.is_some() {
-        return Err(error::CliError::Other(
-            "`pu status --mesh` runs on this machine and asks every other one; it can't be used with --machine".into(),
-        ));
-    }
-    Ok(())
+/// The ID a command works on, wherever it is.
+struct Target<'a> {
+    /// `<id>`, or `<machine>:<id>` (C28).
+    id: &'a mut String,
+    kind: address::IdKind,
+    /// It changes something, or could.
+    acts: bool,
+    json: bool,
 }
 
-/// The argument a command addresses with `<machine>:<id>` (C28), and the
-/// kind of ID it takes there.
-fn address_slot(command: &mut Commands) -> Option<(&mut String, address::IdKind)> {
-    use address::IdKind;
-    match command {
+/// The agent or worktree `command` works on. `spawn --worktree` isn't one: a
+/// spawn runs here unless `--at` says where.
+fn target(command: &mut Commands) -> Option<Target<'_>> {
+    use address::IdKind::{Agent, Worktree};
+    let (id, kind, acts, json) = match command {
         Commands::Status {
-            agent: Some(id), ..
+            agent: Some(id),
+            json,
+            ..
+        } => (id, Agent, false, *json),
+        Commands::Read {
+            agent_id,
+            session_id,
+            json,
+            ..
+        } => (agent_id, Agent, session_id.is_some(), *json),
+        Commands::Chat { agent_id, json }
+        | Commands::Sessions { agent_id, json }
+        | Commands::Wait { agent_id, json, .. }
+        | Commands::Logs { agent_id, json, .. } => (agent_id, Agent, false, *json),
+        Commands::Effort {
+            agent_id,
+            level: value,
+            json,
         }
-        | Commands::Kill {
-            agent: Some(id), ..
+        | Commands::Mode {
+            agent_id,
+            mode: value,
+            json,
         }
-        | Commands::Attach { agent_id: id }
-        | Commands::Read { agent_id: id, .. }
-        | Commands::Logs { agent_id: id, .. }
-        | Commands::Send { agent_id: id, .. }
-        | Commands::Wait { agent_id: id, .. }
-        | Commands::Play { agent_id: id, .. } => Some((id, IdKind::Agent)),
+        | Commands::Setting {
+            agent_id,
+            value,
+            json,
+            ..
+        } => (agent_id, Agent, value.is_some(), *json),
+        Commands::Attach { agent_id } => (agent_id, Agent, true, false),
         Commands::Kill {
-            worktree: Some(id), ..
-        } => Some((id, IdKind::Worktree)),
-        _ => None,
+            agent: Some(agent_id),
+            json,
+            ..
+        }
+        | Commands::Bench {
+            agent_id: Some(agent_id),
+            json,
+            ..
+        }
+        | Commands::Play { agent_id, json }
+        | Commands::Send { agent_id, json, .. }
+        | Commands::Stop { agent_id, json }
+        | Commands::Approve { agent_id, json, .. }
+        | Commands::Deny { agent_id, json, .. }
+        | Commands::Answer { agent_id, json, .. }
+        | Commands::Fork { agent_id, json, .. }
+        | Commands::Rewind { agent_id, json, .. }
+        | Commands::Redo { agent_id, json }
+        | Commands::Action { agent_id, json, .. }
+        | Commands::Recover { agent_id, json, .. } => (agent_id, Agent, true, *json),
+        Commands::Trigger { action } => {
+            let (id, acts, json) = action.agent()?;
+            (id, Agent, acts, json)
+        }
+        Commands::Diff {
+            worktree: Some(id),
+            json,
+            ..
+        }
+        | Commands::WorktreeBase {
+            worktree: Some(id),
+            json,
+            ..
+        } => (id, Worktree, false, *json),
+        Commands::Kill {
+            worktree: Some(id),
+            json,
+            ..
+        }
+        | Commands::Clean {
+            worktree: Some(id),
+            json,
+            ..
+        } => (id, Worktree, true, *json),
+        _ => return None,
+    };
+    Some(Target {
+        id,
+        kind,
+        acts,
+        json,
+    })
+}
+
+/// Find the machine that has the ID the command was given, and run there.
+async fn find_target(
+    socket: &std::path::Path,
+    command: &mut Commands,
+) -> Result<(), error::CliError> {
+    let any_project = matches!(command, Commands::Diff { .. });
+    let recovers = matches!(command, Commands::Recover { .. });
+    let Some(target) = target(command) else {
+        return Ok(());
+    };
+    let wanted = commands::locate::Wanted {
+        id: target.id,
+        kind: target.kind,
+        acts: target.acts,
+        any_project,
+    };
+    commands::locate::locate(socket, &wanted)
+        .await
+        .map_err(|error| output::refused(error, target.json))?;
+    if recovers && let Some((_, name)) = address::routed_member() {
+        return Err(error::CliError::Other(format!(
+            "{} is on {name}. Its runs are recovered there: run `pu recover {}` on {name}",
+            target.id, target.id
+        )));
     }
+    Ok(())
 }
 
 /// Arguments that name an agent or a worktree, whatever the command.
@@ -1012,9 +1114,10 @@ async fn resolve_machine(
     } else {
         None
     };
-    let mesh = mesh
-        .as_ref()
-        .map(|(me, roster)| address::MeshView { me, roster });
+    let mesh = mesh.as_ref().map(|(mesh, roster)| address::MeshView {
+        me: &mesh.member_id,
+        roster,
+    });
     address::resolve(machine, mesh).map_err(|e| CliError::DaemonError {
         code: e.code.into(),
         message: e.message,
@@ -1043,7 +1146,7 @@ async fn route_machine_flag(cli: &mut Cli) -> Result<(), error::CliError> {
 /// the local daemon. The argument is left as the bare ID.
 async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
     use error::CliError;
-    let Some((slot, kind)) = address_slot(&mut cli.command) else {
+    let Some(Target { id: slot, kind, .. }) = target(&mut cli.command) else {
         // Commands that don't take an address refuse the form rather than
         // send `mini:ag-x` on as an ID.
         // Only target arguments count, never free text such as a name or a
@@ -1109,11 +1212,6 @@ async fn async_main() {
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
     }
-    // `pu status --mesh` asks this machine's daemon about every other one.
-    if let Err(e) = check_mesh_status_target(&cli) {
-        eprintln!("error: {e}");
-        std::process::exit(1);
-    }
     // `<machine>:<id>` (C28, C29): resolved before the socket is chosen.
     if let Err(e) = route_address(&mut cli).await {
         eprintln!("error: {e}");
@@ -1157,6 +1255,10 @@ async fn async_main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+    // Each machine has its own Home: this one's, unless one is named.
+    if cli.home && !address::is_remote() {
+        address::set_routed(address::Target::Local);
+    }
     let custom_socket = cli.socket.is_some();
     let socket = match cli
         .socket
@@ -1178,6 +1280,11 @@ async fn async_main() {
                 std::process::exit(1);
             }
         }
+    }
+
+    if let Err(error) = find_target(&socket, &mut cli.command).await {
+        eprintln!("error: {error}");
+        std::process::exit(1);
     }
 
     // A command's own exit status (`pu wait`), applied at the end.
@@ -1266,19 +1373,9 @@ async fn async_main() {
         }
         Commands::Status {
             agent,
-            global: _,
-            mesh,
             timeout,
             json,
-        } => {
-            if mesh {
-                commands::mesh_status::run(&socket, timeout, json).await
-            } else {
-                // `--global` is a deprecated alias: machine scope is the default,
-                // and `--project` narrows to one project.
-                commands::status::run(&socket, agent, json).await
-            }
-        }
+        } => commands::status::run(&socket, agent, timeout, json).await,
         Commands::Projects { action } => commands::projects::run(&socket, action).await,
         Commands::Agents { action } => {
             commands::inventory::run_list(&socket, pu_core::protocol::InventoryKind::Agents, action)
@@ -1598,13 +1695,16 @@ async fn async_main() {
             GateAction::PreCommit(gate) => gate.run(&socket, "pre-commit").await,
             GateAction::PrePush(gate) => gate.run(&socket, "pre-push").await,
         },
-        Commands::Pulse { json } => commands::pulse::run(&socket, json).await,
+        Commands::Pulse { timeout, json } => commands::pulse::run(&socket, timeout, json).await,
         Commands::Diff {
             worktree,
             stat,
+            timeout,
             json,
-        } => commands::diff::run(&socket, worktree, stat, json).await,
-        Commands::Watch { interval } => commands::watch::run(&socket, interval).await,
+        } => commands::diff::run(&socket, worktree, stat, timeout, json).await,
+        Commands::Watch { interval, timeout } => {
+            commands::watch::run(&socket, interval, timeout).await
+        }
         Commands::Mesh { action } => commands::mesh::run(&socket, action).await,
         Commands::Sim { sim, json, action } => commands::sim::run(&socket, action, sim, json).await,
         Commands::Browser { tab, json, action } => {
@@ -1676,7 +1776,7 @@ mod tests {
     fn given_an_addressable_command_should_expose_its_target_slot() {
         let slot = |args: &[&str]| {
             let mut cli = Cli::try_parse_from(args).unwrap();
-            address_slot(&mut cli.command).map(|(id, kind)| (id.clone(), kind))
+            target(&mut cli.command).map(|target| (target.id.clone(), target.kind))
         };
         use address::IdKind::{Agent, Worktree};
         assert_eq!(
@@ -1711,8 +1811,45 @@ mod tests {
             slot(&["pu", "kill", "--worktree", "m:wt-1"]),
             Some(("m:wt-1".into(), Worktree))
         );
+        assert_eq!(
+            slot(&["pu", "clean", "--worktree", "m:wt-1"]),
+            Some(("m:wt-1".into(), Worktree))
+        );
+        assert_eq!(
+            slot(&["pu", "trigger", "pause", "m:ag-1", "tr-1"]),
+            Some(("m:ag-1".into(), Agent))
+        );
         assert_eq!(slot(&["pu", "status"]), None);
         assert_eq!(slot(&["pu", "spawn", "hello"]), None);
+    }
+
+    /// An ID on two machines is only guessed at by a command that reads.
+    #[test]
+    fn given_an_id_command_should_know_whether_it_changes_something() {
+        let acts = |args: &[&str]| {
+            let mut cli = Cli::try_parse_from(args).unwrap();
+            target(&mut cli.command).unwrap().acts
+        };
+        for reads in [
+            &["pu", "read", "ag-1"][..],
+            &["pu", "wait", "ag-1"],
+            &["pu", "mode", "ag-1"],
+            &["pu", "diff", "--worktree", "wt-1"],
+            &["pu", "trigger", "list", "ag-1"],
+        ] {
+            assert!(!acts(reads), "{reads:?}");
+        }
+        for changes in [
+            &["pu", "send", "ag-1", "hi"][..],
+            &["pu", "read", "ag-1", "--session", "s"],
+            &["pu", "mode", "ag-1", "plan"],
+            &["pu", "setting", "ag-1", "fast", "true"],
+            &["pu", "bench", "ag-1"],
+            &["pu", "clean", "--worktree", "wt-1"],
+            &["pu", "trigger", "remove", "ag-1", "tr-1"],
+        ] {
+            assert!(acts(changes), "{changes:?}");
+        }
     }
 
     #[test]
@@ -1727,10 +1864,13 @@ mod tests {
         );
         assert_eq!(elsewhere(&["pu", "spawn", "look at mini:ag-1"]), None);
         assert_eq!(
-            elsewhere(&["pu", "stop", "mini:ag-1"]).as_deref(),
-            Some("stop")
+            elsewhere(&["pu", "spawn", "--worktree", "mini:wt-1", "hi"]).as_deref(),
+            Some("spawn")
         );
-        assert_eq!(elsewhere(&["pu", "stop", "ag-1"]), None);
+        assert_eq!(
+            elsewhere(&["pu", "spawn", "--worktree", "wt-1", "hi"]),
+            None
+        );
     }
 
     /// C42: a preset stands in for `--ops`; one of them is needed.
@@ -1847,31 +1987,24 @@ mod tests {
     }
 
     #[test]
-    fn given_status_mesh_should_take_a_timeout_and_refuse_other_targets() {
-        let cli =
-            Cli::try_parse_from(["pu", "status", "--mesh", "--timeout", "10", "--json"]).unwrap();
-        assert!(matches!(
-            cli.command,
-            Commands::Status {
-                mesh: true,
-                timeout: Some(10),
-                json: true,
-                ..
+    fn given_a_view_should_take_a_timeout_and_no_scope_flags() {
+        for view in [
+            &["status"][..],
+            &["agents", "list"],
+            &["worktrees", "list"],
+            &["projects", "list"],
+            &["pulse"],
+            &["diff"],
+            &["watch"],
+        ] {
+            let with = |more: &[&str]| {
+                let args: Vec<_> = ["pu"].iter().chain(view).chain(more).copied().collect();
+                Cli::try_parse_from(args).is_ok()
+            };
+            assert!(with(&["--timeout", "10"]), "{view:?}");
+            for refused in [&["--timeout", "0"][..], &["--mesh"], &["--global"]] {
+                assert!(!with(refused), "{view:?} {refused:?}");
             }
-        ));
-        assert!(Cli::try_parse_from(["pu", "status", "--timeout", "10"]).is_err());
-        for conflict in [
-            &["pu", "status", "--mesh", "--agent", "ag-1"][..],
-            &["pu", "status", "--mesh", "--global"],
-        ] {
-            assert!(Cli::try_parse_from(conflict).is_err(), "{conflict:?}");
-        }
-        for order in [
-            &["pu", "--machine", "studio", "status", "--mesh"][..],
-            &["pu", "status", "--mesh", "--machine", "studio"],
-        ] {
-            let cli = Cli::try_parse_from(order).unwrap();
-            assert!(check_mesh_status_target(&cli).is_err(), "{order:?}");
         }
     }
 
@@ -1956,9 +2089,8 @@ mod tests {
     }
 
     #[test]
-    fn given_global_queries_and_explicit_scope_should_parse_without_ambiguous_scope() {
+    fn given_lists_and_an_explicit_scope_should_parse() {
         for args in [
-            vec!["pu", "status", "--global", "--json"],
             vec!["pu", "projects", "list", "--json"],
             vec!["pu", "projects", "add", "--json"],
             vec!["pu", "projects", "add", "/project"],
@@ -1971,7 +2103,7 @@ mod tests {
                 "--json",
             ],
             vec!["pu", "agents", "list", "--state", "running", "--json"],
-            vec!["pu", "worktrees", "list", "--global", "--json"],
+            vec!["pu", "worktrees", "list", "--json"],
         ] {
             assert!(Cli::try_parse_from(args).is_ok());
         }
@@ -1987,14 +2119,7 @@ mod tests {
         .unwrap();
         assert_eq!(cli.project.as_deref(), Some("/project"));
         assert_eq!(cli.socket, Some(std::path::PathBuf::from("/test.sock")));
-        for args in [
-            vec!["pu", "status", "--global", "--agent", "ag-1"],
-            vec!["pu", "status", "--global", "--project", "/project"],
-            vec!["pu", "agents", "list", "--global", "--project", "/project"],
-            vec!["pu", "agents", "list", "--state", "idle"],
-        ] {
-            assert!(Cli::try_parse_from(args).is_err());
-        }
+        assert!(Cli::try_parse_from(["pu", "agents", "list", "--state", "idle"]).is_err());
     }
 
     #[test]

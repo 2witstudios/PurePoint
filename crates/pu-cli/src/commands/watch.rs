@@ -1,5 +1,5 @@
 use crate::client;
-use crate::commands::project_root_string;
+use crate::commands::machines::{self, Checkout, Machine, Pick, Unanswered};
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use chrono::Utc;
@@ -8,6 +8,7 @@ use pu_core::protocol::{AgentStatusReport, Response};
 use pu_core::types::{AgentStatus, WorktreeEntry};
 use std::io::Write;
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const REFRESH_MS: u64 = 800;
@@ -35,144 +36,221 @@ impl Drop for TermGuard {
     }
 }
 
-pub async fn run(socket: &Path, interval: Option<u64>) -> Result<(), CliError> {
+/// One machine's rows as last read.
+struct Panel {
+    machine: Machine,
+    /// `None` until it first answers.
+    checkouts: Option<Vec<Checkout>>,
+    /// Why its last read failed: the rows, if any, are from before that.
+    failed: Option<CliError>,
+}
+
+pub async fn run(
+    socket: &Path,
+    interval: Option<u64>,
+    timeout: Option<u64>,
+) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
 
     // An explicit --project keeps the single-project dashboard; plain watch
-    // follows every registered project on the machine.
-    let machine = crate::commands::explicit_project().is_none();
-    let refresh_ms = interval.unwrap_or(if machine {
-        MACHINE_REFRESH_MS
-    } else {
+    // follows every project on every machine.
+    let one_project = crate::commands::explicit_project().is_some();
+    let refresh_ms = interval.unwrap_or(if one_project {
         REFRESH_MS
+    } else {
+        MACHINE_REFRESH_MS
     });
     if refresh_ms == 0 {
         return Err(CliError::Other("--interval must be at least 1ms".into()));
     }
     let refresh = std::time::Duration::from_millis(refresh_ms);
+    let mut covered = machines::covered(socket).await?;
+    let pick = machines::pick(&mut covered).await?;
+    let several = covered.several();
+    let panels: Vec<_> = covered
+        .machines
+        .iter()
+        .map(|machine| {
+            Arc::new(Mutex::new(Panel {
+                machine: machine.clone(),
+                checkouts: None,
+                failed: None,
+            }))
+        })
+        .collect();
+    // Each machine is read at its own pace, so a slow one never holds up the
+    // others' rows. They stop with the command.
+    let mut readers = tokio::task::JoinSet::new();
+    for (machine, panel) in covered.machines.iter().zip(&panels) {
+        let (machine, panel, pick) = (machine.clone(), panel.clone(), pick.clone());
+        readers.spawn(async move {
+            loop {
+                let asked = if several {
+                    machine.within(machines::wait(timeout))
+                } else {
+                    machine.clone()
+                };
+                let answer = read(&asked, &pick).await;
+                record(&mut lock(&panel), answer);
+                tokio::time::sleep(refresh).await;
+            }
+        });
+    }
+
     let mut tick: usize = 0;
     let mut stdout = std::io::stdout();
-    let project_root = if machine {
-        None
-    } else {
-        Some(project_root_string()?)
-    };
-
     let _guard = TermGuard::enter();
-
     loop {
-        match &project_root {
-            Some(project_root) => match fetch_status(socket, project_root).await {
-                Ok((worktrees, agents)) => {
-                    render_dashboard(&mut stdout, &worktrees, &agents, tick)?;
-                }
-                Err(CliError::DaemonNotRunning) => {
-                    render_no_daemon(&mut stdout)?;
-                }
-                Err(e) => {
-                    render_error(&mut stdout, &e.to_string())?;
-                }
-            },
-            None => match fetch_machine_groups(socket).await {
-                Ok(groups) => {
-                    render_machine_dashboard(&mut stdout, &groups, tick)?;
-                }
-                Err(CliError::DaemonNotRunning) => {
-                    render_no_daemon(&mut stdout)?;
-                }
-                Err(e) => {
-                    render_error(&mut stdout, &e.to_string())?;
-                }
-            },
+        {
+            let shown: Vec<_> = panels.iter().map(|panel| lock(panel)).collect();
+            render(&mut stdout, &shown, &pick, several, tick)?;
         }
         tick = tick.wrapping_add(1);
-
+        // Drawn soon after the first answers, then at the refresh rate.
+        let pause = if tick == 1 {
+            refresh.min(std::time::Duration::from_millis(100))
+        } else {
+            refresh
+        };
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
-            _ = tokio::time::sleep(refresh) => {}
+            _ = tokio::time::sleep(pause) => {}
         }
     }
 
     Ok(())
 }
 
-/// One project's slice of the machine dashboard.
-struct MachineGroup {
-    name: String,
+fn lock(panel: &Mutex<Panel>) -> MutexGuard<'_, Panel> {
+    panel.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One machine's projects and their agents.
+async fn read(machine: &Machine, pick: &Pick) -> Result<Vec<Checkout>, CliError> {
+    let question = super::status::question();
+    if let Pick::Only(root) = pick {
+        return Ok(machines::only(machine, root, &question).await?.checkouts);
+    }
+    let projects = super::machine_view::registered_projects(&machine.daemon).await?;
+    let mut checkouts = machines::checkouts(machine, projects, pick, &question).await;
+    // Cut off by the deadline part-way: the last whole answer says more.
+    let late = checkouts.iter().position(
+        |c| matches!(&c.answer, Err(CliError::DaemonError { code, .. }) if code == client::TIMEOUT),
+    );
+    match late.map(|index| checkouts.swap_remove(index).answer) {
+        Some(Err(error)) => Err(error),
+        _ => Ok(checkouts),
+    }
+}
+
+/// A failed read keeps the rows it could not replace.
+fn record(panel: &mut Panel, answer: Result<Vec<Checkout>, CliError>) {
+    match answer {
+        Ok(checkouts) => {
+            panel.checkouts = Some(checkouts);
+            panel.failed = None;
+        }
+        Err(error) => panel.failed = Some(error),
+    }
+}
+
+fn render(
+    stdout: &mut std::io::Stdout,
+    panels: &[MutexGuard<'_, Panel>],
+    pick: &Pick,
+    several: bool,
+    tick: usize,
+) -> Result<(), CliError> {
+    // This machine, or the only one watched, has to answer.
+    if let Some(error) = &panels[0].failed {
+        return match error {
+            CliError::DaemonNotRunning => render_no_daemon(stdout),
+            error => render_error(stdout, &error.to_string()),
+        };
+    }
+    let checkouts: Vec<&Checkout> = panels
+        .iter()
+        .flat_map(|panel| panel.checkouts.iter().flatten())
+        .collect();
+    if let Pick::Only(_) = pick {
+        return match checkouts.first().map(|checkout| &checkout.answer) {
+            Some(Ok(Response::StatusReport { worktrees, agents })) => {
+                render_dashboard(stdout, worktrees, agents, tick)
+            }
+            _ => Ok(()),
+        };
+    }
+    let wanted = pick.narrow(checkouts.iter().map(|checkout| &checkout.project));
+    let checkouts = checkouts
+        .iter()
+        .copied()
+        .filter(|checkout| wanted(&checkout.project));
+    let groups: Vec<MachineGroup> = machines::join(checkouts, several)
+        .into_iter()
+        .map(|project| group(&project.checkouts, several))
+        .collect();
+    let notes: Vec<String> = panels.iter().filter_map(|panel| note(panel)).collect();
+    render_machine_dashboard(stdout, &groups, &notes, tick)
+}
+
+/// What a person has to know about a machine whose rows aren't current.
+fn note(panel: &Panel) -> Option<String> {
+    match (&panel.failed, &panel.checkouts) {
+        (None, Some(_)) => None,
+        (None, None) if panel.machine.local => None,
+        (None, None) => Some(format!("asking {}…", panel.machine.name)),
+        (Some(error), rows) => {
+            let why = Unanswered::new(panel.machine.clone(), error).line();
+            Some(match rows {
+                Some(_) => format!("{why}; its rows are old, asking again"),
+                None => format!("{why}; asking again"),
+            })
+        }
+    }
+}
+
+/// One project's slice of the dashboard.
+struct MachineGroup<'a> {
+    name: &'a str,
+    parts: Vec<Part<'a>>,
+}
+
+/// One machine's copy of the project.
+#[derive(Default)]
+struct Part<'a> {
+    /// Named when there are several machines.
+    machine: Option<&'a str>,
     /// Why this project has no report (unreadable manifest, failed reply).
     unavailable: Option<String>,
-    worktrees: Vec<WorktreeEntry>,
-    agents: Vec<AgentStatusReport>,
+    worktrees: &'a [WorktreeEntry],
+    agents: &'a [AgentStatusReport],
 }
 
-async fn fetch_machine_groups(socket: &Path) -> Result<Vec<MachineGroup>, CliError> {
-    let projects = crate::commands::machine_view::registered_projects(socket).await?;
-    let fetchable: Vec<crate::commands::machine_view::MachineProject> =
-        projects.iter().filter(|p| p.available).cloned().collect();
-    let results = crate::commands::machine_view::fan_out(socket, &fetchable, |root| {
-        pu_core::protocol::Request::Status {
-            project_root: root.to_owned(),
-            agent_id: None,
-        }
-    })
-    .await;
-    let reports: std::collections::HashMap<String, Result<Response, CliError>> =
-        results.into_iter().collect();
-    let mut groups = Vec::new();
-    for project in &projects {
-        // An unreadable manifest stays visible as an unavailable group, so a
-        // registry of dead projects never masquerades as an empty machine.
-        let group = match reports.get(&project.root) {
-            Some(Ok(Response::StatusReport { worktrees, agents })) => MachineGroup {
-                name: project.name.clone(),
+fn group<'a>(checkouts: &[&'a Checkout], several: bool) -> MachineGroup<'a> {
+    let part = |checkout: &&'a Checkout| {
+        let machine = several.then_some(checkout.machine.name.as_str());
+        // An unreadable manifest stays visible as unavailable, so a registry
+        // of dead projects never masquerades as an empty machine.
+        match &checkout.answer {
+            Ok(Response::StatusReport { worktrees, agents }) => Part {
+                machine,
                 unavailable: None,
-                worktrees: worktrees.clone(),
-                agents: agents.clone(),
+                worktrees,
+                agents,
             },
-            other => MachineGroup {
-                name: project.name.clone(),
+            other => Part {
+                machine,
                 unavailable: Some(match other {
-                    Some(Err(error)) => error.to_string(),
-                    Some(Ok(_)) => "unexpected daemon reply".into(),
-                    _ => project
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "project unavailable".into()),
+                    Err(error) => error.to_string(),
+                    Ok(_) => "unexpected daemon reply".into(),
                 }),
-                worktrees: Vec::new(),
-                agents: Vec::new(),
+                ..Part::default()
             },
-        };
-        groups.push(group);
-    }
-    Ok(groups)
-}
-
-async fn fetch_status(
-    socket: &Path,
-    project_root: &str,
-) -> Result<(Vec<WorktreeEntry>, Vec<AgentStatusReport>), CliError> {
-    let resp = client::send_request(
-        socket,
-        &pu_core::protocol::Request::Status {
-            project_root: project_root.to_string(),
-            agent_id: None,
-        },
-    )
-    .await?;
-
-    match resp {
-        Response::StatusReport { worktrees, agents } => Ok((worktrees, agents)),
-        Response::Error {
-            code,
-            message,
-            detail,
-        } => Err(CliError::DaemonError {
-            code,
-            message,
-            detail,
-        }),
-        _ => Err(CliError::Other("unexpected response".into())),
+        }
+    };
+    MachineGroup {
+        name: &checkouts[0].project.name,
+        parts: checkouts.iter().map(part).collect(),
     }
 }
 
@@ -220,7 +298,8 @@ fn render_dashboard(
 
 fn render_machine_dashboard(
     stdout: &mut std::io::Stdout,
-    groups: &[MachineGroup],
+    groups: &[MachineGroup<'_>],
+    notes: &[String],
     tick: usize,
 ) -> Result<(), CliError> {
     let mut buf = String::with_capacity(8192);
@@ -237,19 +316,17 @@ fn render_machine_dashboard(
     let mut running = 0usize;
     let mut done = 0usize;
     let mut broken = 0usize;
-    for group in groups {
+    let parts = || groups.iter().flat_map(|group| &group.parts);
+    for part in parts() {
         count_all(
-            &group.worktrees,
-            &group.agents,
+            part.worktrees,
+            part.agents,
             &mut running,
             &mut done,
             &mut broken,
         );
     }
-    let unavailable = groups
-        .iter()
-        .filter(|group| group.unavailable.is_some())
-        .count();
+    let unavailable = parts().filter(|part| part.unavailable.is_some()).count();
 
     // Summary bar across every project; partial when some could not report.
     let scope = if unavailable > 0 {
@@ -277,8 +354,14 @@ fn render_machine_dashboard(
         },
         scope.dimmed(),
     ));
+    for note in notes {
+        buf.push_str(&format!(" {}\n", note.yellow()));
+    }
+    if !notes.is_empty() {
+        buf.push('\n');
+    }
 
-    if running + done + broken == 0 && unavailable == 0 {
+    if running + done + broken == 0 && unavailable == 0 && notes.is_empty() {
         buf.push_str(&format!(
             " {}\n",
             "No agents in registered projects. Use `pu spawn` to start one.".dimmed()
@@ -288,7 +371,9 @@ fn render_machine_dashboard(
     for group in groups {
         let (group_running, group_done, group_broken) = {
             let (mut r, mut d, mut b) = (0, 0, 0);
-            count_all(&group.worktrees, &group.agents, &mut r, &mut d, &mut b);
+            for part in &group.parts {
+                count_all(part.worktrees, part.agents, &mut r, &mut d, &mut b);
+            }
             (r, d, b)
         };
         buf.push_str(&format!(
@@ -306,39 +391,19 @@ fn render_machine_dashboard(
                 String::new()
             },
         ));
-        if let Some(error) = &group.unavailable {
-            buf.push_str(&format!("   {} {error}\n", "unavailable:".red().bold()));
-        }
+        for part in &group.parts {
+            if let Some(machine) = part.machine {
+                buf.push_str(&format!(" {}\n", format!("on {machine}").dimmed()));
+            }
+            if let Some(error) = &part.unavailable {
+                buf.push_str(&format!("   {} {error}\n", "unavailable:".red().bold()));
+            }
 
-        if !group.agents.is_empty() {
-            buf.push_str(&format!(" {}\n", "Root agents".bold().underline()));
-            render_agent_table(
-                &mut buf,
-                group.agents.iter().map(|a| AgentView {
-                    id: &a.id,
-                    name: &a.name,
-                    status: a.status,
-                    exit_code: a.exit_code,
-                    started_at: a.started_at,
-                    prompt: a.prompt.as_deref(),
-                    suspended: a.suspended,
-                }),
-                tick,
-            );
-        }
-        for wt in &group.worktrees {
-            buf.push_str(&format!(
-                " {} {} {}\n",
-                wt.name.bold().underline(),
-                wt.branch.dimmed(),
-                format!("{:?}", wt.status).dimmed()
-            ));
-            if wt.agents.is_empty() {
-                buf.push_str(&format!("   {}\n", "(no agents)".dimmed()));
-            } else {
+            if !part.agents.is_empty() {
+                buf.push_str(&format!(" {}\n", "Root agents".bold().underline()));
                 render_agent_table(
                     &mut buf,
-                    wt.agents.values().map(|a| AgentView {
+                    part.agents.iter().map(|a| AgentView {
                         id: &a.id,
                         name: &a.name,
                         status: a.status,
@@ -349,6 +414,31 @@ fn render_machine_dashboard(
                     }),
                     tick,
                 );
+            }
+            for wt in part.worktrees {
+                buf.push_str(&format!(
+                    " {} {} {}\n",
+                    wt.name.bold().underline(),
+                    wt.branch.dimmed(),
+                    format!("{:?}", wt.status).dimmed()
+                ));
+                if wt.agents.is_empty() {
+                    buf.push_str(&format!("   {}\n", "(no agents)".dimmed()));
+                } else {
+                    render_agent_table(
+                        &mut buf,
+                        wt.agents.values().map(|a| AgentView {
+                            id: &a.id,
+                            name: &a.name,
+                            status: a.status,
+                            exit_code: a.exit_code,
+                            started_at: a.started_at,
+                            prompt: a.prompt.as_deref(),
+                            suspended: a.suspended,
+                        }),
+                        tick,
+                    );
+                }
             }
         }
         buf.push('\n');
