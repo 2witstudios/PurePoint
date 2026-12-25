@@ -877,4 +877,112 @@ mod tests {
         assert_eq!(parts.add(&two), Some(Some(jpeg.to_vec())));
         assert_eq!(parts.add(b"HTTP nonsense\r\n\r\n"), None);
     }
+
+    /// The engine's server for one simulator: it wants the token, says "ready", shows one
+    /// picture and an outline, and passes on what it is asked. Its socket ends on "home".
+    async fn server() -> (Address, mpsc::UnboundedReceiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const JPEG: [u8; 19] = [
+            0xff, 0xd8, 0xff, 0xc4, 0, 3, 0, 0xff, 0xc0, 0, 11, 8, 0, 2, 0, 3, 1, 0, 0,
+        ];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = Address {
+            port: listener.local_addr().unwrap().port(),
+            token: "secret".into(),
+        };
+        let (asked, asks) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let asked = asked.clone();
+                tokio::spawn(async move {
+                    let mut head = [0; 2048];
+                    // Whole requests are this short, and come in one piece on loopback.
+                    let read = stream.peek(&mut head).await.unwrap();
+                    let head = String::from_utf8_lossy(&head[..read]).to_lowercase();
+                    assert!(head.contains("authorization: bearer secret"), "{head}");
+                    let what = head.split(' ').nth(1).unwrap().rsplit('/').next().unwrap();
+                    if what.starts_with("ws") {
+                        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                        let ready = message(kind::READY, &Value::Null);
+                        socket.send(ready).await.unwrap();
+                        while let Some(Ok(said)) = socket.next().await {
+                            let said = said.into_data();
+                            let body = String::from_utf8_lossy(&said[1..]).into_owned();
+                            let _ = asked.send(format!("{} {body}", said[0]));
+                            if body.contains("home") {
+                                return;
+                            }
+                        }
+                        return;
+                    }
+                    let _ = stream.read(&mut [0; 2048]).await;
+                    let ok = "HTTP/1.1 200 OK\r\nconnection: close\r\n";
+                    let mut answer = match what {
+                        "stream.mjpeg" => format!(
+                            "{ok}content-type: multipart/x-mixed-replace; boundary=f\r\n\r\n\
+                             --f\r\nContent-Length: {}\r\n\r\n",
+                            JPEG.len()
+                        ),
+                        "ax" => format!("{ok}\r\n[{{\"type\":\"Button\",\"AXLabel\":\"Go\"}}]"),
+                        _ => format!("{ok}content-length: 0\r\n\r\n"),
+                    }
+                    .into_bytes();
+                    if what == "stream.mjpeg" {
+                        answer.extend(JPEG);
+                    }
+                    let _ = asked.send(what.into());
+                    stream.write_all(&answer).await.unwrap();
+                    if what == "stream.mjpeg" {
+                        // A still screen.
+                        std::future::pending::<()>().await;
+                    }
+                });
+            }
+        });
+        (at, asks)
+    }
+
+    #[tokio::test]
+    async fn given_the_engines_server_should_show_and_drive_and_notice_when_it_ends() {
+        let (at, mut asks) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let kits = Arc::new(Kits::new(dir.path().into()));
+        let hub = Hub::new(kits, dir.path().join("run"), Owner::default());
+        *hub.running.lock().await = Some(Running {
+            // Stands in for the server's process.
+            child: tokio::process::Command::from(pu_core::process::command(
+                std::env::current_exe().unwrap(),
+            ))
+            .arg("--list")
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap(),
+            recorded: Recorded::default(),
+            at,
+        });
+        let (seen, mut events) = mpsc::unbounded_channel();
+        let events_to: ScreenEvents = Arc::new(move |event| {
+            let _ = seen.send(event);
+        });
+        let screen = hub.connect("ID", events_to).await.unwrap();
+        // No pane, no pictures.
+        assert_eq!(screen.outline().await.unwrap()[0].label, "Go");
+        assert_eq!(asks.recv().await.unwrap(), "ax");
+        screen.video(Some(800));
+        assert_eq!(asks.recv().await.unwrap(), "stream-settings");
+        assert_eq!(asks.recv().await.unwrap(), "stream.mjpeg");
+        let picture = events.recv().await.unwrap();
+        assert!(
+            matches!(&picture, ScreenEvent::Picture(p) if (p.width, p.height) == (3, 2)),
+            "{picture:?}"
+        );
+        screen.send(ScreenInput::Text("a".into())).unwrap();
+        for action in ["down", "up"] {
+            let want = format!("6 {{\"type\":\"{action}\",\"usage\":4}}");
+            assert_eq!(asks.recv().await.unwrap(), want);
+        }
+        screen.send(ScreenInput::Button(SimButton::Home)).unwrap();
+        assert_eq!(events.recv().await.unwrap(), ScreenEvent::Lost);
+    }
 }
