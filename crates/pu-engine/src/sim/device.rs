@@ -131,6 +131,10 @@ struct State {
     shown: Vec<Shown>,
     next_ref: u64,
     screen: Option<Arc<dyn Screen>>,
+    /// The boot that screen was connected to.
+    connected: Option<String>,
+    /// When it was first seen, or last turned on or off here.
+    settled: Instant,
     taping: Option<Taping>,
 }
 
@@ -220,6 +224,8 @@ impl Sim {
                 shown: Vec::new(),
                 next_ref: 1,
                 screen: None,
+                connected: None,
+                settled: Instant::now(),
                 taping: None,
             }),
             power: tokio::sync::Mutex::default(),
@@ -688,6 +694,18 @@ impl Sim {
         })
     }
 
+    /// Shows `screen` from now on, which is of `boot`.
+    pub fn connect(&self, screen: Arc<dyn Screen>, boot: Option<String>) {
+        lock(&self.state).connected = boot;
+        self.set_screen(Some(screen));
+    }
+
+    /// The boot the live screen shows, if it can be told.
+    pub fn connected(&self) -> Option<String> {
+        let state = lock(&self.state);
+        state.connected.clone().filter(|_| state.screen.is_some())
+    }
+
     /// Shows `screen` from now on, or none.
     pub fn set_screen(&self, screen: Option<Arc<dyn Screen>>) {
         let gone = screen.is_none();
@@ -802,6 +820,20 @@ impl Sim {
         let state = lock(&self.state);
         let taping = state.taping.as_ref();
         taping.is_some_and(|taping| taping.since.elapsed() >= LONGEST_RECORDING)
+    }
+
+    /// Whether a pane shows it or an agent has it.
+    pub fn is_used(&self) -> bool {
+        self.info.borrow().viewers > 0 || self.claim_used().is_some()
+    }
+
+    /// Notes that turning it on or off is done: what the machine said earlier is old.
+    pub fn settle(&self) {
+        lock(&self.state).settled = Instant::now();
+    }
+
+    pub fn settled(&self) -> Instant {
+        lock(&self.state).settled
     }
 
     pub fn started(&self) -> Option<String> {

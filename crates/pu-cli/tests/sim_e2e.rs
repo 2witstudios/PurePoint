@@ -611,6 +611,27 @@ fn ios_simulator_through_pu_sim() {
     world.pu(&["record", "stop"]);
     assert!(is_mp4(&world.project.join("film.mp4")));
     assert!(!world.pu(&["logs", SETTINGS]).is_empty());
+
+    // Touches land in each boot, whoever turned it off and on.
+    let simctl = |step: &str| {
+        let done = test_isolation::program("xcrun", &world.home)
+            .args(["simctl", step, sim_id.trim_start_matches("ios:")])
+            .status();
+        assert!(done.unwrap().success(), "simctl {step}");
+    };
+    for turn in ["off and on here", "restarted outside", "off outside"] {
+        println!("{turn}");
+        match turn {
+            "off and on here" => drop(world.pu(&["shutdown"])),
+            "restarted outside" => ["shutdown", "boot"].into_iter().for_each(simctl),
+            _ => simctl("shutdown"),
+        }
+        world.pu(&["open", &sim_id, "--no-show"]);
+        world.pu(&["launch", SETTINGS, "--relaunch"]);
+        world.see("General");
+        world.pu(&["tap", "General"]);
+        world.see("About");
+    }
     world.pu(&["shutdown"]);
     assert_eq!(sim(&world)["power"], "off");
 }

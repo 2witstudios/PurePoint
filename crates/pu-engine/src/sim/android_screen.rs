@@ -868,7 +868,12 @@ impl Screens for Emulators {
         Box::pin(async { Ok(()) })
     }
 
-    fn open<'a>(&'a self, id: &'a str, events: ScreenEvents) -> Fut<'a, Arc<dyn Screen>> {
+    fn open<'a>(
+        &'a self,
+        id: &'a str,
+        _boot: Option<&'a str>,
+        events: ScreenEvents,
+    ) -> Fut<'a, Arc<dyn Screen>> {
         Box::pin(self.connect(id, events))
     }
 
