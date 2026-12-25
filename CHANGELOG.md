@@ -91,6 +91,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Changed
+
+- **Messages that had to wait reach a chat together.** When a chat becomes free, the first plain message starts a turn and the ones right behind it join it, instead of each taking a turn. An agent that takes no input while it works still gets them one turn at a time. Messages sent with **Queue for next turn** or `--queue`, commands and triggers keep a turn of their own, and the order never changes.
+
 ## [0.19.1] — 2026-12-24
 
 ### Fixed
