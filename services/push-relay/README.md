@@ -14,7 +14,8 @@ only ciphertext.
 `{ "ticket" }`. The iOS app calls this after iOS gives it an APNs token, then
 hands the ticket to each daemon it is paired with. `topic` is the app's bundle
 id (allowed: `dev.purepoint.ios`, `com.2witstudios.PurePoint.ipad`), and
-`environment` is `production` or `development` (Xcode debug builds).
+`environment` is `production` or `development` (Xcode debug builds; `sandbox`
+means the same).
 
 A ticket is the token, topic and environment sealed with AES-256-GCM under a
 key derived from `TICKET_SECRET`. A daemon can store and present a ticket but

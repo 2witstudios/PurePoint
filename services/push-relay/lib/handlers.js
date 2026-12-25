@@ -29,7 +29,9 @@ const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 export function register(body, config) {
   if (!config.secrets.length) return reply(503, { error: "not_configured" });
   if (!isObject(body)) return reply(400, { error: "bad_request" });
-  const { apnsToken, topic, environment } = body;
+  const { apnsToken, topic } = body;
+  // Debug apps send Apple's other name for it; tickets only ever hold "development".
+  const environment = body.environment === "sandbox" ? "development" : body.environment;
   if (typeof apnsToken !== "string" || !/^[0-9a-fA-F]{32,200}$/.test(apnsToken)) {
     return reply(400, { error: "bad_token" });
   }
