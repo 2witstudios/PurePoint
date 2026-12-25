@@ -628,6 +628,10 @@ impl Hands {
                     SimButton::AppSwitcher => "AppSwitch",
                     // `Control::lock`.
                     SimButton::Lock => return Ok(()),
+                    // Not listed yet, so never sent.
+                    SimButton::VolumeUp | SimButton::VolumeDown | SimButton::Shake => {
+                        return Ok(());
+                    }
                 };
                 self.rpc.ask("sendKey", button(name)).await.map(|_| ())
             }

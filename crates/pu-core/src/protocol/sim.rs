@@ -53,7 +53,9 @@
 //! - `SIM_RECORDING`, `SIM_NOT_RECORDING`: it is recording already; it is not.
 //!
 //! Anything else:
-//! - `SIM_TIMEOUT`: it took too long, or the text did not appear.
+//! - `SIM_UNSUPPORTED`: that platform, or that version of it, cannot do this; the message
+//!   says what and why.
+//! - `SIM_TIMEOUT`: it took too long, or the text did not appear (or go).
 //! - `SIM_FAILED`: a tool failed; the message says how.
 //! - `SIM_OTHER`: on an attach stream, the op names another simulator.
 //! - `SIM_BUSY`: on an attach stream, too many ops are waiting.
@@ -237,6 +239,77 @@ pub enum SimButton {
     Back,
     AppSwitcher,
     Lock,
+    VolumeUp,
+    VolumeDown,
+    /// Shakes the phone.
+    Shake,
+}
+
+/// A size for the system's text, which apps that follow it take too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SimTextSize {
+    Small,
+    Default,
+    Large,
+    ExtraLarge,
+    /// The largest sizes, which people turn on under Accessibility.
+    Accessibility,
+}
+
+/// What an app must ask the person for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SimPermission {
+    Camera,
+    Microphone,
+    Photos,
+    Contacts,
+    Calendar,
+    Location,
+    Notifications,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SimDecision {
+    Grant,
+    Revoke,
+    /// The app has to ask again.
+    Reset,
+}
+
+/// A place on Earth, in degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SimPlace {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+/// Something on the screen, as `pick` finds it. Texts it does not have are left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+pub struct SimElement {
+    /// As in an outline, e.g. "button", "text-field".
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// The accessibility identifier, or the resource id on Android.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    pub enabled: bool,
+    /// Its rectangle, in fractions (0–1) of the upright screen.
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -452,6 +525,16 @@ pub enum SimOp {
         #[serde(default)]
         path: Option<String>,
     },
+    /// What is at a point of the screen, given in fractions (0–1) of it upright, as a pane's
+    /// input is: the smallest element holding the point, and a PNG of it with a margin, saved
+    /// on the daemon's machine as `screenshot` saves without a path. It only reads. Nothing
+    /// there is `SIM_NOT_FOUND`. → `SimPicked`
+    Pick {
+        #[serde(default)]
+        sim_id: Option<String>,
+        x: f64,
+        y: f64,
+    },
     /// Start recording the screen (→ `Sim`), or stop and save it on the daemon's machine
     /// (default `~/.pu/sim/recordings/`; → `SimRecording`). `path` is read when starting.
     Record {
@@ -496,6 +579,37 @@ pub enum SimOp {
         sim_id: Option<String>,
         url: String,
     },
+    /// *Acts.* Say where it is; without `at`, stop saying so. → `Ok`
+    Location {
+        #[serde(default)]
+        sim_id: Option<String>,
+        #[serde(default)]
+        at: Option<SimPlace>,
+    },
+    /// *Acts.* → `Ok`
+    TextSize {
+        #[serde(default)]
+        sim_id: Option<String>,
+        size: SimTextSize,
+    },
+    /// *Acts.* Settle a permission of an installed app. The app may be quit by it. → `Ok`
+    Permission {
+        #[serde(default)]
+        sim_id: Option<String>,
+        /// A bundle id or package name.
+        app: String,
+        permission: SimPermission,
+        decision: SimDecision,
+    },
+    /// *Acts.* Deliver a push notification to an app. iOS only. → `Ok`
+    Push {
+        #[serde(default)]
+        sim_id: Option<String>,
+        /// A bundle id.
+        app: String,
+        /// The notification as JSON text, an object with `aps`.
+        payload: String,
+    },
     /// The last log lines, oldest first, of `app_id` or the app in front. → `SimLogs`
     Logs {
         #[serde(default)]
@@ -506,11 +620,15 @@ pub enum SimOp {
         #[serde(default)]
         lines: Option<u32>,
     },
-    /// Wait until `text` is on the screen. → `Ok`, or `SIM_TIMEOUT`.
+    /// Wait until `text` is on the screen, or with `gone` until it is not. → `Ok`, or
+    /// `SIM_TIMEOUT`.
     Wait {
         #[serde(default)]
         sim_id: Option<String>,
         text: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        gone: bool,
         #[serde(default)]
         timeout_ms: Option<u64>,
     },
@@ -586,12 +704,17 @@ macro_rules! with_sim_id {
             | Self::Rotate { sim_id: $id, .. }
             | Self::Appearance { sim_id: $id, .. }
             | Self::Screenshot { sim_id: $id, .. }
+            | Self::Pick { sim_id: $id, .. }
             | Self::Record { sim_id: $id, .. }
             | Self::Install { sim_id: $id, .. }
             | Self::Apps { sim_id: $id }
             | Self::Launch { sim_id: $id, .. }
             | Self::Terminate { sim_id: $id, .. }
             | Self::OpenUrl { sim_id: $id, .. }
+            | Self::Location { sim_id: $id, .. }
+            | Self::TextSize { sim_id: $id, .. }
+            | Self::Permission { sim_id: $id, .. }
+            | Self::Push { sim_id: $id, .. }
             | Self::Logs { sim_id: $id, .. }
             | Self::Wait { sim_id: $id, .. }
             | Self::Control { sim_id: $id, .. }
@@ -631,12 +754,17 @@ impl SimOp {
             | Self::Launch { .. }
             | Self::Terminate { .. }
             | Self::OpenUrl { .. }
+            | Self::Location { .. }
+            | Self::TextSize { .. }
+            | Self::Permission { .. }
+            | Self::Push { .. }
             | Self::Input { .. } => true,
             Self::List
             | Self::Open { .. }
             | Self::Close { .. }
             | Self::Snapshot { .. }
             | Self::Screenshot { .. }
+            | Self::Pick { .. }
             | Self::Record { .. }
             | Self::Apps { .. }
             | Self::Logs { .. }

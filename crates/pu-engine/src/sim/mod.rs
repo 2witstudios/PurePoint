@@ -1358,6 +1358,15 @@ impl SimManager {
                     app_id: app,
                 })
             }
+            // Stubs: only the wire types exist in this commit.
+            SimOp::Pick { .. }
+            | SimOp::Location { .. }
+            | SimOp::TextSize { .. }
+            | SimOp::Permission { .. }
+            | SimOp::Push { .. }
+            | SimOp::Wait { gone: true, .. } => {
+                Err(SimError::new("SIM_UNSUPPORTED", "this is not built yet"))
+            }
             SimOp::Wait {
                 text, timeout_ms, ..
             } => {
