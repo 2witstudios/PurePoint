@@ -972,7 +972,8 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
-/// A free loopback port, so the hub's address is known before it listens.
+/// A free loopback port, for a hub that keeps its address across a restart.
+/// Any other takes `meshPort: 0`: this one can be taken before it is bound.
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -1636,13 +1637,11 @@ async fn sync_policy(h: &Daemon, on: &Daemon) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     use pu_core::mesh::root::MemberKind;
-    let port = free_port();
-    let hub_address = format!("127.0.0.1:{port}");
     // The joins and every session here dial H from 127.0.0.1: more than
     // C25's 20 new sessions a minute from one source.
     let mut h = Daemon::start_with(
         "hotel",
-        &format!("meshPort: {port}\nmeshLimits:\n  newSessionsPerMinute: 1000\n"),
+        "meshPort: 0\nmeshLimits:\n  newSessionsPerMinute: 1000\n",
     )
     .await;
     let mut a = Daemon::start("alpha").await;
@@ -1650,6 +1649,7 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
     let (h_id, ids) = mesh(&h, &[&a, &b]).await;
     let a_id = ids[0].clone();
     let b_id = ids[1].clone();
+    let hub_address = h.listening().await;
     let on = h
         .pu(&["mesh", "hub", "on", "--address", &hub_address])
         .await;
@@ -1891,11 +1891,10 @@ async fn given_an_enrolled_device_should_reach_a_computer_through_the_hub() {
 /// with nothing sent and says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_b2_device_should_prove_its_secure_enclave_key_through_the_hub() {
-    let port = free_port();
-    let hub_address = format!("127.0.0.1:{port}");
-    let mut h = Daemon::start_with("hotel", &format!("meshPort: {port}\n")).await;
+    let mut h = Daemon::start("hotel").await;
     let mut a = Daemon::start("alpha").await;
     let (_, ids) = mesh(&h, &[&a]).await;
+    let hub_address = h.listening().await;
     let a_id = ids[0].clone();
     let on = h
         .pu(&["mesh", "hub", "on", "--address", &hub_address])

@@ -44,6 +44,7 @@ use pu_core::protocol::TriedRoute;
 /// takes from one address (C25: 20). Dialling for every call would pass that
 /// soon after a join, and it would then cut the connection without a word:
 /// `unreachable`, where the reason is known.
+/// A session it opens here ends this early ([`Routes::lists_us`]).
 const UNLISTED_HOLD: Duration = Duration::from_secs(5);
 
 /// How a dial is bounded (C22, C23).
@@ -503,6 +504,16 @@ impl Routes {
             .unwrap_or_else(|e| e.into_inner())
             .insert(member_id.to_string(), route.clone());
         Ok(route)
+    }
+
+    /// `member_id` lists this machine now: it opened a session here, which it
+    /// does only with a machine its own policy lists. The next call dials it.
+    /// This lets nothing in: a dial still checks both policies.
+    pub(super) fn lists_us(&self, member_id: &str) {
+        self.unlisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(member_id);
     }
 
     /// `member_id`'s answer that it doesn't list this machine, while it is

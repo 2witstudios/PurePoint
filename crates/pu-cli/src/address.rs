@@ -7,6 +7,7 @@ pub use pu_core::mesh::machine_address::{
     IdKind, LOCAL, MeshView, Target, check_machine_flag, parse, resolve,
 };
 use pu_core::mesh::policy::RosterEntry;
+use pu_core::mesh::store::MeshSummary;
 
 /// The refusal for a command that does not take an address.
 pub fn not_addressable(command: &str) -> String {
@@ -26,6 +27,11 @@ pub fn routed_member() -> Option<(&'static str, &'static str)> {
         Target::Mesh { member_id, name } => Some((member_id, name)),
         Target::Local => None,
     }
+}
+
+/// Whether this invocation names this machine alone (`--machine local`).
+pub fn names_this_machine() -> bool {
+    matches!(ROUTED.get(), Some(Target::Local))
 }
 
 /// Whether this invocation runs on another machine, where this machine's
@@ -124,13 +130,13 @@ pub fn has_membership(socket: &std::path::Path) -> bool {
     })
 }
 
-/// The mesh as the local daemon reports it (`MeshStatus`): this machine's
-/// member ID and the roster, or `None` when it is in no mesh. Only that
+/// The mesh as the local daemon reports it (`MeshStatus`): its summary, with
+/// this machine's member ID, and the roster, or `None` when it is in no mesh. Only that
 /// answer means "no mesh" (ruling 12.4): any other failure is an error, so
 /// a hiccup never reads as "no machine is called that".
 pub async fn local_mesh(
     socket: &std::path::Path,
-) -> Result<Option<(String, Vec<RosterEntry>)>, crate::error::CliError> {
+) -> Result<Option<(MeshSummary, Vec<RosterEntry>)>, crate::error::CliError> {
     use crate::error::CliError;
     use pu_core::protocol::{Request, Response};
     match crate::client::send_local_request(socket, &Request::MeshStatus).await? {
@@ -139,7 +145,7 @@ pub async fn local_mesh(
             mesh: Some(mesh),
             policy: Some(policy),
             ..
-        } => Ok(Some((mesh.member_id, policy.members))),
+        } => Ok(Some((mesh, policy.members))),
         Response::Error {
             code,
             message,

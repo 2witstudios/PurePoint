@@ -17,7 +17,7 @@ You are an AI agent managed by PurePoint. You may be:
 - A **worktree agent**: Working in an isolated git worktree (`pu/<branch-name>`). You have your own branch, your own working directory, and your own terminal. Other agents are working in parallel on other branches.
 - A **root agent** (point guard): Operating in the project root, directing and monitoring other agents. You don't write code — you orchestrate.
 
-A managed agent gets its own ID in `PU_AGENT_ID`, its project in `PU_PROJECT_ROOT`, and an inspectable workspace note at `PU_AGENT_CONTEXT`. For your current display name and status, run `pu --project <project-root> status --agent <your-agent-id> --json` with those values. Check `pu status --json` to see the current project. An independent Point Guard can use `pu status --global --json` and `pu projects list --json` from any directory to see the daemon-wide inventory. Use `pu agents list --global --json` and `pu worktrees list --json` for flat records with ownership; the daemon resolves targeted agent IDs. Use `pu --project /absolute/project <command>` for explicit project routing. Check inventory `complete` and project errors before claiming exhaustive totals.
+A managed agent gets its own ID in `PU_AGENT_ID`, its project in `PU_PROJECT_ROOT`, and an inspectable workspace note at `PU_AGENT_CONTEXT`. For your current display name and status, run `pu --project <project-root> status --agent <your-agent-id> --json` with those values. `pu status --json` shows every project on every machine in the person's mesh, from any directory; `--project /absolute/project` narrows it to one project, still on every machine, and `--machine <name>` to one machine. `pu projects list`, `pu agents list` and `pu worktrees list` give the same as flat records. An agent or worktree ID works from anywhere, whichever machine it is on. Check `unanswered` (machines that couldn't be asked), `complete` and project errors before claiming exhaustive totals.
 
 ## Long-Horizon Expectations
 
@@ -47,16 +47,15 @@ PurePoint tasks are expected to be **completed fully**. This means:
 
 The full CLI reference is in [reference.md](reference.md), beside this skill. Run these CLI commands in your shell.
 
-- `pu status --global --json` — compact summary across known projects
-- `pu agents list --global --json` — agent instances with project/worktree ownership
+- `pu status` — every project's agents and worktrees, on every machine. `--project <root>` for one project
+- `pu agents list --json` — agent instances with their machine, project and worktree
 - `pu worktrees list --json` — all known worktrees
-- `pu status` — see agents and worktrees in the current project
 - `pu read <agent_id>` — read the exact agent conversation; `--json` returns records and cursor
 - `pu logs <agent_id>` — deprecated raw terminal diagnostics
 - `pu send <agent_id> "message"` — follow up in a chat or submit terminal text. Use `--queue` for a distinct next chat turn
 - `pu spawn "prompt" --name <name>` — spawn a new agent as a chat when supported (use `--terminal` to opt out)
 - `pu kill --agent <agent_id>` — stop an agent
-- `pu mesh status` / `pu --machine <name> <command>` — work with another machine in the mesh (project commands need `--project <root there>`); `<machine>:<agent-id>` addresses one of its agents, and `pu status --mesh` shows every machine's agents
+- `pu --machine <name> <command>` — only that machine (project commands need `--project <root there>`). Agent and worktree IDs don't need it: `pu read ag-xxx` finds the machine. If an ID is on two machines, `<machine>:<id>` names one
 - `pu browser open <url>` — open a page in this machine's browser for your own checks. Your project sees only its own tabs, shared with the person's browser panes
 - `pu browser snapshot` → `pu browser click e3` / `pu browser type e5 "text" [--submit]` — read the page as an outline with `[ref=eN]` handles, then act on them; re-snapshot after the page changes
 - `pu browser wait --text "…"`, `pu browser screenshot`, `pu browser console`, `pu browser eval "<js>"` — check results; `BROWSER_HUMAN_DRIVING` means the person took control: wait and retry, don't fight it
@@ -72,7 +71,7 @@ Work on another machine is an ordinary agent or terminal, started with `--at <ma
 
 A machine the person names always wins. If it can't be reached, say so instead of picking another.
 
-`pu status --mesh --json`, run in the project, shows what each machine has:
+`pu status --json`, run in the project, shows what each machine has, in `machines`:
 
 - `state`: only `ok` and `self` can take work
 - `stats.os`: `macos`, `linux` or `windows`. Xcode needs `macos`
@@ -84,8 +83,8 @@ To run one command there on exactly your code, commit and then:
 
 ```sh
 pu spawn --at mini --agent terminal --command "bun test" --name tests   # prints its ID, such as ag-1a2b3c4d
-pu wait mini:ag-1a2b3c4d     # ends when the command does, with its exit code
-pu read mini:ag-1a2b3c4d     # its output
+pu wait ag-1a2b3c4d     # ends when the command does, with its exit code
+pu read ag-1a2b3c4d     # its output
 ```
 
 It runs in a new worktree there, at the last commit of the worktree you are in. Uncommitted changes don't go, so commit first. An unpushed commit travels through the mesh's hub; if that is refused (`SOURCE_UNAVAILABLE`), push the branch. The project's `setup` command runs before yours. While it runs, do something else useful.

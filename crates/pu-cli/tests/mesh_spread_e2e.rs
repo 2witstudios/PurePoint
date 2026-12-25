@@ -338,8 +338,9 @@ async fn given_the_recovery_key_on_a_joined_machine_should_make_every_machine_li
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_the_other_admin_off_should_list_both_admins_once_it_is_back() {
     let (mut a, mut b, c) = tokio::join!(
+        // The hub: the others dial it where it was.
         Daemon::start_on("alpha", free_port()),
-        Daemon::start_on("bravo", free_port()),
+        Daemon::start("bravo"),
         Daemon::start("charlie")
     );
     let made = a.ok(json!({"type": "mesh_create", "name": "home"})).await;
@@ -366,10 +367,7 @@ async fn given_the_other_admin_off_should_list_both_admins_once_it_is_back() {
 /// would take its admin set, so the key is refused and says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_machine_removed_while_off_should_refuse_the_recovery_key_and_say_so() {
-    let (a, mut b) = tokio::join!(
-        Daemon::start_on("alpha", free_port()),
-        Daemon::start_on("bravo", free_port())
-    );
+    let (a, mut b) = tokio::join!(Daemon::start("alpha"), Daemon::start("bravo"));
     let made = a.ok(json!({"type": "mesh_create", "name": "home"})).await;
     let key = made["recovery_key"].as_str().unwrap();
     b.join(&a).await;

@@ -47,7 +47,7 @@ Each project is registered with the server's daemon, so every client of that dae
 The server and the machine you work on have to be in the same [mesh](../product/machines.md). From then on, on your machine:
 
 ```sh
-pu status --mesh                              # each machine, and whether it answers
+pu status                                     # each machine, and whether it answers
 pu --machine server --project ~/src/my-repo status
 ```
 

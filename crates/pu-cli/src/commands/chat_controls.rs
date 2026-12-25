@@ -33,9 +33,8 @@ async fn snapshot(socket: &Path, agent_id: &str, json: bool) -> Result<Snapshot,
 
 fn done(agent_id: &str, json: bool, field: &str, value: &str, text: String) {
     if json {
-        println!(
-            "{}",
-            serde_json::json!({"status": "ok", "agent_id": agent_id, field: value})
+        crate::output::print_json(
+            serde_json::json!({"status": "ok", "agent_id": agent_id, field: value}),
         );
     } else {
         println!("{text}");
@@ -52,14 +51,11 @@ pub async fn effort(
     let Some(level) = level else {
         let session = snapshot(socket, agent_id, json).await?.session;
         if json {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "agent_id": agent_id,
-                    "efforts": session.efforts,
-                    "current_effort": session.current_effort,
-                })
-            );
+            crate::output::print_json(serde_json::json!({
+                "agent_id": agent_id,
+                "efforts": session.efforts,
+                "current_effort": session.current_effort,
+            }));
         } else {
             println!("{}", format_efforts(&session));
         }
@@ -102,14 +98,11 @@ pub async fn mode(
     let session = snapshot(socket, agent_id, json).await?.session;
     let Some(mode) = mode else {
         if json {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "agent_id": agent_id,
-                    "modes": session.modes,
-                    "current_mode": session.current_mode,
-                })
-            );
+            crate::output::print_json(serde_json::json!({
+                "agent_id": agent_id,
+                "modes": session.modes,
+                "current_mode": session.current_mode,
+            }));
         } else {
             println!("{}", format_modes(&session));
         }
@@ -145,9 +138,8 @@ pub async fn setting(
     let Some((setting_id, value)) = change else {
         let settings = snapshot(socket, agent_id, json).await?.session.settings;
         if json {
-            println!(
-                "{}",
-                serde_json::json!({"agent_id": agent_id, "settings": settings})
+            crate::output::print_json(
+                serde_json::json!({"agent_id": agent_id, "settings": settings}),
             );
         } else {
             println!("{}", format_settings(&settings));
@@ -218,9 +210,8 @@ pub async fn action(
     {
         Response::ConversationActionResult { agent_id, result } => {
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({"agent_id": agent_id, "result": result})
+                crate::output::print_json(
+                    serde_json::json!({"agent_id": agent_id, "result": result}),
                 );
             } else {
                 println!("{}", format_action_result(&agent_id, &result));

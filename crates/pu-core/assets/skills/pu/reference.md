@@ -2,20 +2,26 @@
 
 Spawn parallel AI coding agents in isolated git worktrees. Each agent gets its own branch, terminal, and working directory.
 
-## Global inventory and project routing
+## What a command covers
 
 ```bash
-pu status --global --json                         # compact daemon-wide summary
-pu projects list --json                          # durable known-project inventory
-pu agents list --global --state running --json    # flat live-agent records
+pu status --json                                 # every project on every machine
+pu projects list --json                          # known projects
+pu agents list --state running --json            # flat live-agent records
 pu worktrees list --json                         # flat worktrees with owning project
-pu status --agent ag-xxx --json                   # daemon resolves project by ID
+pu status --agent ag-xxx --json                  # an ID is found on whichever machine has it
 pu --project /absolute/project spawn "fix bug" --name fix
 pu --project /absolute/project init              # initialize/register, including existing projects
 pu skills                                        # the skills every agent gets (PurePoint's, yours, the project's)
 ```
 
-The three list commands are global by default and ignore cwd and PU_PROJECT_ROOT. --project narrows them to one project. Project commands resolve --project first, then PU_PROJECT_ROOT, then cwd. Targeted status, kill, bench and play resolve IDs globally unless --project is supplied; logs/send/attach already address daemon sessions globally, and --project constrains them. `pu agent` manages saved definitions; `pu agents` queries instances. `--socket PATH` selects another daemon.
+`status`, `projects list`, `agents list`, `worktrees list`, `pulse`, `diff` and `watch` cover every project on every machine in the mesh, from any directory. The same repository on two machines is one project, and rows name their machine. `--project` narrows to one project on every machine, `--machine` to one machine (`local` is this one). A machine that can't be asked is listed in `unanswered` with the reason, and never fails the command; they wait 1 second for the others, or `--timeout` seconds.
+
+Commands that take an agent or worktree ID need no machine or folder. This machine is asked first, then the others. A command that changes something refuses an ID that is on two machines and lists both: name one with `<machine>:<id>`. `MACHINES_UNANSWERED` means no machine that answered has the ID, and names the ones that didn't.
+
+`spawn` runs here unless `--at` names a machine. `clean --all`, `kill --all` and `bench --all` act on one machine, this one or `--machine`'s, and say what the project still has on the others (`left_elsewhere` in `kill` and `bench` JSON, stderr with `clean --json`).
+
+Commands that act on a project resolve --project first, then PU_PROJECT_ROOT, then cwd. `pu agent` manages saved definitions; `pu agents` queries instances. `--socket PATH` selects another daemon.
 
 Inventory responses contain a compact summary plus projects and the requested flat records. Check `complete` and per-project errors before treating totals as exhaustive. `running` counts daemon-owned live processes; `running_ai_agents` excludes terminals and `running_terminals` counts them separately. Suspended, broken and unknown states are separate. Unknown means persisted state has no matching owned session and has not been reconciled. Agent-state filters only filter records; summary counts cover the entire scope. Standalone shells have null project_root and support status/logs/send/attach/kill. Queries omit full prompts and logs and perform no git diff scans. No manifest discovery is required by callers.
 
@@ -23,9 +29,9 @@ Inventory responses contain a compact summary plus projects and the requested fl
 
 ```bash
 pu mesh status                                    # this machine's mesh, if it is in one
-pu status --mesh --json                           # every machine's health and agents
-pu send studio:ag-xxx "continue"                  # an agent on another machine: <machine>:<agent-id>
-pu --machine studio agents list --global --json   # any daemon command, on that machine
+pu send ag-xxx "continue"                         # an agent, on whichever machine it is
+pu send studio:ag-xxx "continue"                  # the one on studio
+pu --machine studio agents list --json            # any daemon command, on that machine alone
 pu --machine studio --project /root/there spawn "fix bug" --name fix
 pu spawn "fix bug" --name fix --at studio         # this project's checkout there, from the same base commit
 ```
@@ -81,14 +87,13 @@ pu spawn "prompt" --name task --plan                      # agent starts in plan
 
 ### Check status
 ```bash
-pu status                          # all agents and worktrees
+pu status                          # every machine: state, load, agents and worktrees
 pu status --agent ag-xxx           # single agent
-pu status --json                   # machine-readable
-pu status --mesh                   # every mesh machine: state, agents, load
-pu status --mesh --json            # ...with each machine's full `stats`
+pu status --json                   # machine-readable, with each machine's full `stats`
+pu status --machine local          # this machine alone
 ```
 
-`pu status --mesh` shows a load column such as `load 2.1/10 · mem 61% · 212 GB free · 3 agents` (plus `on battery`, `building`), or `—` for a machine too old to report it. In `--json`, `stats` holds `cpu_count`, `load_1m` (load average in CPUs; on Windows, CPU busy fraction × cores), `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`, `disk_total_bytes` (the volume holding worktrees), `agents_running`, `heavy_builds_running` (0 or 1), `on_battery` (absent without a battery), `agent_clis` (`[{name, installed}]`), `os` (`macos`, `linux` or `windows`) and `sampled_at`. Run in a project, each machine also has `project_root`: its path there, or `null` when that machine has yet to clone it (absent when it can't say). Use it to pick a machine for heavy work, then `pu spawn --at <machine>` (see "Choosing a machine for heavy work" in SKILL.md).
+With more than one machine, `pu status` shows a load column such as `load 2.1/10 · mem 61% · 212 GB free · 3 agents` (plus `on battery`, `building`), or `—` for a machine too old to report it. In `--json`, each of `machines` has `stats`, which holds `cpu_count`, `load_1m` (load average in CPUs; on Windows, CPU busy fraction × cores), `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`, `disk_total_bytes` (the volume holding worktrees), `agents_running`, `heavy_builds_running` (0 or 1), `on_battery` (absent without a battery), `agent_clis` (`[{name, installed}]`), `os` (`macos`, `linux` or `windows`) and `sampled_at`. Run in a project, each machine also has `project_root`: its path there, or `null` when that machine has yet to clone it (absent when it can't say). Use it to pick a machine for heavy work, then `pu spawn --at <machine>` (see "Choosing a machine for heavy work" in SKILL.md).
 
 ### Read agent output
 ```bash

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -152,15 +152,88 @@ pub async fn send_request(socket: &Path, request: &Request) -> Result<Response, 
     send_raw_request(socket, request).await
 }
 
-/// Send `request` to mesh machine `member` through the local daemon (one
-/// `MeshPeerCall`), whatever this invocation's own route is: `pu status
-/// --mesh` calls every machine this way (C31).
-pub async fn call_member(
-    socket: &Path,
-    member: &str,
-    request: &Request,
-) -> Result<Response, CliError> {
-    exchange(socket, request, line_for(Some(member), request)?).await
+/// One machine's daemon, as this machine reaches it: directly, or relayed by
+/// the local daemon to a mesh member. Commands that ask several machines hold
+/// one for each; the others use this invocation's own route.
+#[derive(Debug, Clone)]
+pub struct Daemon {
+    socket: PathBuf,
+    member: Option<String>,
+    /// When to stop waiting, and how long that was. The local daemon keeps
+    /// each request's own limit.
+    until: Option<(tokio::time::Instant, Duration)>,
+}
+
+/// The code of a machine that gave no answer in time.
+pub const TIMEOUT: &str = "TIMEOUT";
+
+impl Daemon {
+    /// The daemon this invocation is routed to.
+    pub fn selected(socket: &Path) -> Self {
+        Self::new(socket, mesh_member().map(str::to_owned))
+    }
+
+    pub fn new(socket: &Path, member: Option<String>) -> Self {
+        Self {
+            socket: socket.to_path_buf(),
+            member,
+            until: None,
+        }
+    }
+
+    /// The same daemon, with every answer due within `limit` from now.
+    pub fn within(&self, limit: Duration) -> Self {
+        Self {
+            until: Some((tokio::time::Instant::now() + limit, limit)),
+            ..self.clone()
+        }
+    }
+
+    /// Its answer to `request`; a refusal is an error. Hanging up at the
+    /// deadline cancels the request there too.
+    pub async fn ask(&self, request: &Request) -> Result<Response, CliError> {
+        let answer = exchange(
+            &self.socket,
+            request,
+            line_for(self.member.as_deref(), request)?,
+        );
+        let answer = match self.until {
+            None => answer.await?,
+            Some((until, limit)) => tokio::time::timeout_at(until, answer)
+                .await
+                .map_err(|_| timed_out(limit))??,
+        };
+        match answer {
+            Response::Error {
+                code,
+                message,
+                detail,
+            } => Err(CliError::DaemonError {
+                code,
+                message,
+                detail,
+            }),
+            answer => Ok(answer),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Daemon {
+    /// What asking a daemon that never answers comes to.
+    pub async fn at_deadline(&self) -> CliError {
+        let (until, limit) = self.until.expect("a deadline");
+        tokio::time::sleep_until(until).await;
+        timed_out(limit)
+    }
+}
+
+fn timed_out(limit: Duration) -> CliError {
+    CliError::DaemonError {
+        code: TIMEOUT.into(),
+        message: format!("didn't answer in {} s", limit.as_secs_f32()),
+        detail: None,
+    }
 }
 
 /// Send `request` to the local daemon itself, never relayed to a mesh

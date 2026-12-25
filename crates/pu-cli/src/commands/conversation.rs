@@ -208,15 +208,12 @@ pub async fn wait(
         }
     };
     if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "agent_id": agent_id,
-                "state": state,
-                "turn": snapshot.turn,
-                "requests": snapshot.requests,
-            })
-        );
+        crate::output::print_json(serde_json::json!({
+            "agent_id": agent_id,
+            "state": state,
+            "turn": snapshot.turn,
+            "requests": snapshot.requests,
+        }));
     } else if timed_out {
         println!("Timed out; the agent is still working.");
     } else {
@@ -309,13 +306,10 @@ pub async fn wait_delivery(
         }
     };
     if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "agent_id": agent_id, "state": state, "delivery": last, "requests": requests,
-                "request_id": request_id, "turn_id": turn_id,
-            })
-        );
+        crate::output::print_json(serde_json::json!({
+            "agent_id": agent_id, "state": state, "delivery": last, "requests": requests,
+            "request_id": request_id, "turn_id": turn_id,
+        }));
     } else {
         println!("{state}");
         if let Some(delivery) = last.as_ref() {
@@ -370,7 +364,9 @@ pub async fn show(socket: &Path, agent_id: &str, json: bool) -> Result<(), CliEr
     .await?;
     match response {
         Response::Conversation { snapshot, .. } if json => {
-            println!("{}", serde_json::to_string_pretty(&snapshot)?)
+            let mut value = serde_json::to_value(&snapshot)?;
+            crate::address::add_machine(&mut value);
+            println!("{}", serde_json::to_string_pretty(&value)?);
         }
         Response::Conversation { snapshot, .. } => print_snapshot(&snapshot),
         other => output::print_response(&other, json)?,
@@ -389,12 +385,9 @@ pub async fn stop(socket: &Path, agent_id: &str, json: bool) -> Result<(), CliEr
     )
     .await?;
     if json {
-        println!(
-            "{}",
-            serde_json::json!({"status": "ok", "agent_id": agent_id})
-        );
+        crate::output::print_json(serde_json::json!({"status": "ok", "agent_id": agent_id}));
     } else {
-        println!("Stopping {agent_id}'s turn");
+        println!("Stopping {}'s turn", crate::address::label(agent_id));
     }
     Ok(())
 }
@@ -464,9 +457,8 @@ async fn respond(
     )
     .await?;
     if json {
-        println!(
-            "{}",
-            serde_json::json!({"status": "ok", "agent_id": agent_id, "request_id": request_id})
+        crate::output::print_json(
+            serde_json::json!({"status": "ok", "agent_id": agent_id, "request_id": request_id}),
         );
     } else {
         println!("Answered {request_id}");

@@ -7,17 +7,20 @@ pub mod clean;
 pub mod conversation;
 pub mod daemon;
 pub mod diff;
+pub mod elsewhere;
 pub mod gate;
 pub mod gate_checks;
 pub mod health;
 pub mod init;
 pub mod inventory;
 pub mod kill;
+pub mod locate;
 pub mod lockfiles;
 pub mod logs;
+pub mod machine_rows;
 pub mod machine_view;
+pub mod machines;
 pub mod mesh;
-pub mod mesh_status;
 pub mod project_root;
 pub mod projects;
 pub mod prompt;
@@ -41,13 +44,18 @@ use std::collections::HashMap;
 
 use crate::error::CliError;
 
-static PROJECT_OVERRIDE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static PROJECT_OVERRIDE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// The project commands act on: `--project`, or the one holding the ID a
+/// command was given.
 pub fn set_project_override(root: String) {
-    let _ = PROJECT_OVERRIDE.set(root);
+    *PROJECT_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(root);
 }
 pub fn explicit_project() -> Option<String> {
-    PROJECT_OVERRIDE.get().cloned()
+    PROJECT_OVERRIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// Agent IDs are daemon-wide; only --project constrains targeted operations.
@@ -76,8 +84,8 @@ pub(super) fn project_command(program: &str, directory: &std::path::Path) -> std
 /// Resolve the project root directory.
 /// Checks --project first, then PU_PROJECT_ROOT (set for worktree agents),
 /// then the project whose worktree home holds the current working directory
-/// (its marker names it), then the current working directory. With --machine or a mesh address only --project counts:
-/// local paths mean nothing on another machine.
+/// (its marker names it), then the current working directory. With --machine
+/// or a mesh address only --project counts: local paths mean nothing on another machine.
 pub fn project_root_string() -> Result<String, CliError> {
     if explicit_project().is_none()
         && let Some((_, name)) = crate::address::routed_member()
