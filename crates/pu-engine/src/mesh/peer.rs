@@ -160,6 +160,18 @@ impl PeerError {
         }
     }
 
+    /// `member` got a request, or may have, and the connection ended before
+    /// its answer came. The clients' error table has the same words, with
+    /// the machine's name.
+    pub fn answer_lost(member: &str) -> Self {
+        Self::new(
+            crate::engine_state::codes::ANSWER_LOST,
+            format!(
+                "{member} may have done this: the connection ended before it answered. Check before trying again."
+            ),
+        )
+    }
+
     pub fn into_response(self) -> pu_core::protocol::Response {
         pu_core::protocol::Response::Error {
             code: self.code,
@@ -173,6 +185,32 @@ impl std::fmt::Display for PeerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
     }
+}
+
+/// Send a request `line` to `member`. An error says whether it may have
+/// arrived: once part of it has left, the rest may have too.
+pub(crate) async fn send_request_line(
+    write: &mut (impl AsyncWrite + Unpin),
+    line: &[u8],
+    member: &str,
+) -> Result<(), PeerError> {
+    let mut left = line;
+    while !left.is_empty() {
+        let failed = match write.write(left).await {
+            Ok(0) => "the session is closed".to_string(),
+            Ok(n) => {
+                left = &left[n..];
+                continue;
+            }
+            Err(error) => error.to_string(),
+        };
+        return Err(if left.len() == line.len() {
+            PeerError::new(PEER_UNREACHABLE, failed)
+        } else {
+            PeerError::answer_lost(member)
+        });
+    }
+    Ok(())
 }
 
 /// Check `theirs` against the TLS peer and agree a version and features

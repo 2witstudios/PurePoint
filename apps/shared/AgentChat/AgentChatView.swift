@@ -34,9 +34,18 @@ struct AgentChatView<Header: View, Transcript: View, Composer: View>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AgentChatTheme.background)
+        .backgroundUnderKeyboard(AgentChatTheme.background)
         .foregroundStyle(AgentChatTheme.textPrimary)
         .environment(\.chatCodeHighlighter, codeHighlighter)
+    }
+}
+
+extension View {
+    /// `color` behind a view that sits on the keyboard, and on under it: `background(_:)` alone stops
+    /// at the keyboard's top, and black shows beside its rounded corners. Only the color reaches
+    /// there; the view stays above the keyboard.
+    func backgroundUnderKeyboard(_ color: Color) -> some View {
+        background(color).background { color.ignoresSafeArea(.keyboard, edges: .bottom) }
     }
 }
 

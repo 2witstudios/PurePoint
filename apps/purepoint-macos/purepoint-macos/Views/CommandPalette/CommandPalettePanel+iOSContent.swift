@@ -246,8 +246,11 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
 
     private func updateLocationTitle() {
         guard let location else { return }
-        let name = location.options.first { $0.id == location.selectedId }?.name ?? ""
-        locationButton.setTitle("on \(name) \u{2303}\u{21E5}", for: .normal)
+        // A computer that can't be used shows its reason, which may not fit beside the item's name.
+        let place = location.options.first { $0.id == location.selectedId }?.title ?? ""
+        locationButton.setTitle("on \(place) \u{2303}\u{21E5}", for: .normal)
+        locationButton.setContentCompressionResistancePriority(
+            location.selected == nil ? .defaultLow : .required, for: .horizontal)
     }
 
     @objc private func nextLocationPressed() {
@@ -562,6 +565,11 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
 
     private func submitPrompt() {
         guard case .prompt(let item) = phase else { return }
+        if item.startsAtLocation, location?.blockedReason != nil {
+            // Stays open, with the reason in the Location, for the person to choose another.
+            showLocation(for: item)
+            return
+        }
         let prompt = promptTextView.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let promptOrNil = prompt.isEmpty ? nil : prompt
 

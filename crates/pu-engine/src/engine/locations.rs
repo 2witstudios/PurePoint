@@ -28,7 +28,7 @@ const ASK_DEADLINE: Duration = Duration::from_secs(3);
 /// The C31 state a failed call to a computer shows as.
 fn state_of(code: &str) -> &'static str {
     match code {
-        codes::PEER_UNREACHABLE => "unreachable",
+        codes::PEER_UNREACHABLE | codes::ANSWER_LOST => "unreachable",
         crate::principal::NOT_GRANTED => "not_granted",
         codes::REVOKED => "revoked",
         codes::PEER_IDENTITY => "identity",

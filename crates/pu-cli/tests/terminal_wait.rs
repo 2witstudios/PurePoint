@@ -188,6 +188,9 @@ async fn wait_ends_as_stopped(last: Value) {
                         2 => json!({
                             "type": "error", "code": "PEER_UNREACHABLE", "message": "no route",
                         }),
+                        3 => json!({
+                            "type": "error", "code": "ANSWER_LOST", "message": "lost",
+                        }),
                         _ => last.clone(),
                     }
                 }

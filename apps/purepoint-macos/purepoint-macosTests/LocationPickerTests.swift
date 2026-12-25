@@ -38,11 +38,12 @@ private let other = ProjectIdentity(
 
 @MainActor
 private func checkout(
-    _ root: String, machine: UUID? = nil, identity: ProjectIdentity?, transport: PickerRecordingTransport? = nil
+    _ root: String, machine: UUID? = nil, identity: ProjectIdentity?, transport: PickerRecordingTransport? = nil,
+    registry: WorkspaceRegistry? = nil
 ) -> ProjectState {
     let make = {
         ProjectState(
-            projectRoot: root, service: PickerTestWorkspaceService(), registry: nil,
+            projectRoot: root, service: PickerTestWorkspaceService(), registry: registry,
             endpoint: machine.map { DaemonEndpoint.machine($0) } ?? .local, host: UnavailableProjectHost())
     }
     let project: ProjectState
@@ -57,17 +58,25 @@ private func checkout(
     return project
 }
 
-/// Answers every request with `create_worktree_result` and keeps each request's type.
+/// Answers every request with `create_worktree_result` and keeps each request's type, and the
+/// workspace a spawn names.
 private final class PickerRecordingTransport: DaemonTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var received: [String] = []
+    private var placed: [String] = []
 
     var requests: [String] { lock.withLock { received } }
+    var placedWorkspaces: [String] { lock.withLock { placed } }
 
     func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
         PickerRecordingStream { [weak self] data in
-            let type = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["type"] as? String
-            self?.lock.withLock { self?.received.append(type ?? "?") }
+            let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let type = request?["type"] as? String
+            let workspace = (request?["placement"] as? [String: Any])?["workspace"] as? String
+            self?.lock.withLock {
+                self?.received.append(type ?? "?")
+                if let workspace { self?.placed.append(workspace) }
+            }
         }
     }
 }
@@ -273,14 +282,127 @@ struct LocationPickerTests {
         #expect(app.spawnLocationChoice(for: local)?.selected?.id == "local")
     }
 
-    @Test func givenTheLocalDaemonStoppedShouldShowLocalDisabledAndStartElsewhere() throws {
-        let (app, local, studio, _) = threeLocations()
+    @Test func givenTheLocalDaemonStoppedShouldStayOnLocalWithItsReasonAndStartNowhere() throws {
+        let (app, local, _, _) = threeLocations()
         app.noteLocalDaemonConnection(false)
         let choice = try #require(app.spawnLocationChoice(for: local))
         let localOption = try #require(choice.options.first { $0.id == "local" })
         #expect(!localOption.isEnabled)
         #expect(localOption.unavailableReason == "\(app.localMachineName): Daemon stopped")
-        #expect(choice.selected?.checkoutId == studio.projects.first?.projectId)
+        #expect(choice.selectedId == "local")
+        #expect(choice.selected == nil)
+        #expect(choice.blockedReason == localOption.unavailableReason)
+    }
+
+    @Test func givenTheCloneItOpenedFromCannotBeUsedShouldNotOfferAnotherCloneThere() throws {
+        let studioId = UUID()
+        let up = checkout("/srv/a", machine: studioId, identity: notes)
+        let loading = checkout("/srv/b", machine: studioId, identity: notes)
+        let location = CheckoutLocation.local(name: "studio")
+        var down = location
+        down.health = .offline("down")
+        for checkouts in [
+            [ProjectCheckout(project: up, location: location), ProjectCheckout(project: loading, location: down)],
+            [ProjectCheckout(project: loading, location: down), ProjectCheckout(project: up, location: location)],
+        ] {
+            let group = ProjectGroup(id: "p", name: "notes", remoteKey: nil, checkouts: checkouts)
+            let offered = WorktreeLocationPicker.spawnLocations(for: group, computers: [], preferring: loading.projectId)
+            #expect(offered.map(\.checkoutId) == [loading.projectId])
+        }
+    }
+
+    // MARK: - The machine an agent starts on (MESH-ISSUE.115)
+
+    /// Fills a new tab in studio's workspace with an agent, while this computer's checkout is the
+    /// active project. Returns the requests each got, and the workspace studio's spawn named.
+    private func newTabOnStudio(localWorkspace: String, studioWorkspace: String) async throws
+        -> (local: [String], studio: [String], placed: [String])
+    {
+        let registry = WorkspaceRegistry(loadWorkspaces: { _ in [] })
+        let localTransport = PickerRecordingTransport()
+        let studioTransport = PickerRecordingTransport()
+        let local = checkout("/Users/me/notes", identity: notes, transport: localTransport, registry: registry)
+        let remote = checkout(
+            "/srv/notes", machine: UUID(), identity: notes, transport: studioTransport, registry: registry)
+        let app = app([local], machines: [machine("studio", projects: [remote])])
+        app.registry = registry
+        app.activeProjectRoot = local.projectId
+        for (project, agent, id) in [(local, "ag-l", localWorkspace), (remote, "ag-s", studioWorkspace)] {
+            registry.registerRemoteProject(
+                project.projectId, restored: [.adopting(agentId: agent, container: .projectRoot, id: id)]
+            ) { _, _ in }
+        }
+        defer { for project in [local, remote] { registry.forgetProject(project.projectId) } }
+
+        let shown = try #require(registry.workspaces(forProject: remote.projectId).first)
+        let tab = try #require(registry.newTab(workspaceId: shown.id, leafId: 0))
+        let claude = try #require(AgentVariant.allVariants.first { $0.id == "claude" })
+        PaneCellView.fillSurface(
+            .spawnBuiltIn(variant: claude, prompt: "x"), workspaceId: shown.id, surfaceId: tab,
+            appState: app, registry: registry)
+        await waitUntil { !(localTransport.requests + studioTransport.requests).isEmpty }
+        return (localTransport.requests, studioTransport.requests, studioTransport.placedWorkspaces)
+    }
+
+    @Test func givenANewTabShouldStartItsAgentOnItsWorkspacesMachine() async throws {
+        let sent = try await newTabOnStudio(localWorkspace: "ws-l", studioWorkspace: "ws-s")
+        #expect(sent.local.isEmpty)
+        #expect(sent.studio == ["spawn"])
+        #expect(sent.placed == ["ws-s"])
+    }
+
+    @Test func givenBothMachinesHoldOneWorkspaceIdShouldStillStartOnTheTabsMachine() async throws {
+        let sent = try await newTabOnStudio(localWorkspace: "ws-x", studioWorkspace: "ws-x")
+        #expect(sent.local.isEmpty)
+        #expect(sent.studio == ["spawn"])
+        // Its daemon knows the workspace by the saved ID.
+        #expect(sent.placed == ["ws-x"])
+    }
+
+    @Test func givenTheChosenMachineStopsAnsweringWhileThePaletteIsOpenShouldStartNothing() async throws {
+        let localTransport = PickerRecordingTransport()
+        let studioTransport = PickerRecordingTransport()
+        let local = checkout("/Users/me/notes", identity: notes, transport: localTransport)
+        let remote = checkout("/srv/notes", machine: UUID(), identity: notes, transport: studioTransport)
+        let studio = machine("studio", projects: [remote])
+        let app = app([local], machines: [studio])
+        let choice = try #require(app.spawnLocationChoice(for: remote))
+        #expect(choice.selected?.name == "studio")
+
+        choice.update(choice.options.map { option in
+            var option = option
+            if option.name == "studio" { option.unavailableReason = "studio didn't answer in time" }
+            return option
+        })
+        #expect(choice.selectedId == studio.machine.id.uuidString)
+        #expect(choice.blockedReason == "studio didn't answer in time")
+        start(app, from: remote, at: choice)
+
+        #expect(app.toast?.text == "Nothing was started: studio didn't answer in time")
+        // Choosing this computer is the only way to start there.
+        choice.select("local")
+        start(app, from: remote, at: choice)
+        await waitUntil { !localTransport.requests.isEmpty }
+        #expect(localTransport.requests == ["create_worktree"])
+        #expect(studioTransport.requests.isEmpty)
+    }
+
+    @Test func givenAMachineStillConnectingWhenThePaletteOpensShouldStayOnIt() throws {
+        let local = checkout("/Users/me/notes", identity: notes)
+        let remote = checkout("/srv/notes", machine: UUID(), identity: notes)
+        let studio = machine("studio", state: .connecting, projects: [remote])
+        let app = app([local], machines: [studio])
+        let choice = try #require(app.spawnLocationChoice(for: remote))
+        #expect(choice.selectedId == studio.machine.id.uuidString)
+        #expect(choice.blockedReason != nil)
+        start(app, from: remote, at: choice)
+        #expect(app.toast?.text.hasPrefix("Nothing was started") == true)
+    }
+
+    private func start(_ app: AppState, from checkout: ProjectState, at choice: SpawnLocationChoice) {
+        app.handlePaletteResult(
+            .createWorktree(name: "feature", nested: false), from: checkout, at: choice, selection: nil,
+            parentWorktreeId: nil, definitions: app.definitionsState)
     }
 
     @Test func givenControlTabShouldStepThroughTheComputersThatCanBeUsedAndWrap() throws {

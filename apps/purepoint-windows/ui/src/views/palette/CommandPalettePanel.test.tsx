@@ -39,8 +39,10 @@ import { MAX_FILE_RESULTS, filterPaletteItems, isSubsequence } from './paletteFi
 import {
   dismissPalette,
   isPaletteVisible,
+  refineLocation,
   requestPaletteOpen,
   showPalette,
+  shownPaletteId,
 } from './paletteStore.ts';
 
 beforeAll(() => {
@@ -700,7 +702,51 @@ describe('CommandPaletteHost', () => {
     key(screen.getByRole('textbox', { name: 'Name' }), 'Enter');
     expect(onSelect).toHaveBeenCalledWith(
       { kind: 'createWorktree', name: null, nested: false },
-      'l1',
+      expect.objectContaining({ selectedId: 'l1' }),
+    );
+  });
+
+  it('stays on a computer that stops being available, says why, and starts nothing', () => {
+    const onSelect = vi.fn();
+    const option = (id: string, name: string, reason: string | null) => ({
+      id,
+      machineId: id === 'local' ? null : id,
+      name,
+      checkoutId: `${id}|/r`,
+      reason,
+      warning: null,
+    });
+    const local = option('local', 'Windows', null);
+    const location = {
+      projectId: 'p-abcdefghijklmnop',
+      options: [local, option('s1', 'studio', null)],
+      selectedId: 's1',
+    };
+    render(<CommandPaletteHost />);
+    act(() => {
+      showPalette({ items: [builtInItem(WORKTREE)], location, onSelect });
+    });
+    key(search(), 'Enter');
+    act(() => {
+      refineLocation(shownPaletteId() ?? -1, [
+        local,
+        option('s1', 'studio', "studio didn't answer in time"),
+      ]);
+    });
+    const menu = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Location' });
+    expect(menu().value).toBe('s1');
+    expect(screen.getByRole('status')).toHaveTextContent("studio didn't answer in time");
+    key(screen.getByRole('textbox', { name: 'Name' }), 'Enter');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(isPaletteVisible()).toBe(true);
+
+    // Only the person moves it.
+    fireEvent.change(menu(), { target: { value: 'local' } });
+    expect(screen.queryByRole('status')).toBeNull();
+    key(screen.getByRole('textbox', { name: 'Name' }), 'Enter');
+    expect(onSelect).toHaveBeenCalledWith(
+      { kind: 'createWorktree', name: null, nested: false },
+      expect.objectContaining({ selectedId: 'local' }),
     );
   });
 

@@ -70,8 +70,8 @@ export function spawnLocationTitle(location: SpawnLocation): string {
 
 /**
  * One location per computer, this computer first, then by name: each computer holding a checkout
- * of the project (its first that can be used, or `preferred`, the checkout the palette opened
- * from), then each of `cloneTargets` (the computers that can clone it, `openAtTargets`).
+ * of the project (`preferred`, the checkout the palette opened from, even while it can't be used,
+ * else its first that can), then each of `cloneTargets` (the computers that can clone it, `openAtTargets`).
  */
 export function spawnLocations(
   group: ProjectGroup,
@@ -82,9 +82,11 @@ export function spawnLocations(
   for (const checkout of group.checkouts) {
     const id = locationKey(checkout.location);
     const reason = isReachable(checkout.location) ? null : unreachableReason(checkout.location);
-    const isPreferred = reason === null && checkout.project.projectId === preferred;
+    const isPreferred = checkout.project.projectId === preferred;
     const held = byLocation.get(id);
-    if (held !== undefined && !isPreferred && (held.reason === null || reason !== null)) continue;
+    if (held !== undefined && !isPreferred) {
+      if (held.checkoutId === preferred || held.reason === null || reason !== null) continue;
+    }
     byLocation.set(id, {
       id,
       machineId: checkout.location.machineId,
@@ -112,7 +114,8 @@ export function spawnLocations(
 
 /**
  * Where a spawn starts unless the person changes it: the computer of the checkout the palette
- * opened from, else the last one chosen in the project, else the first that can be used.
+ * opened from, even while it can't be used (its reason shows, and nothing starts until the person
+ * chooses another), else the last one chosen in the project, else the first that can be used.
  */
 export function defaultSpawnLocation(
   options: readonly SpawnLocation[],
@@ -122,11 +125,17 @@ export function defaultSpawnLocation(
   const enabled = options.filter(isSpawnLocationEnabled);
   return (
     (
-      enabled.find((option) => option.checkoutId !== null && option.checkoutId === fromCheckout) ??
+      options.find((option) => option.checkoutId !== null && option.checkoutId === fromCheckout) ??
       enabled.find((option) => option.id === stored) ??
       enabled[0]
     )?.id ?? null
   );
+}
+
+/** Why nothing can start on `choice`'s chosen computer now; null when it can. */
+export function blockedReason(choice: SpawnLocationChoice): string | null {
+  const chosen = choice.options.find((option) => option.id === choice.selectedId);
+  return chosen === undefined ? 'Choose a location first' : chosen.reason;
 }
 
 /** Ctrl+Tab: the next (or, with a negative `step`, previous) enabled computer, wrapping. */

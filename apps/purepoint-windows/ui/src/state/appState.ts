@@ -138,9 +138,9 @@ import {
   type NewWorktreeOutcome,
   type SpawnLocation,
   type SpawnLocationChoice,
+  blockedReason,
   defaultSpawnLocation,
   isFullCommit,
-  isSpawnLocationEnabled,
   launchErrorMessage,
   locationKey,
   spawnLocations,
@@ -686,23 +686,26 @@ export class AppState implements ProjectStateOwner {
   }
 
   /**
-   * The palette's answer, started on the computer `locationId` names: on `from` itself (`start`
+   * The palette's answer, started on the computer `choice` names: on `from` itself (`start`
    * is told `here`, so it keeps the palette's selection), on that computer's checkout of the
-   * project (at its root), or, when it has none, once the project has been cloned there. A Child
+   * project (at its root), or, when it has none, once the project has been cloned there. While that
+   * computer can't be used nothing starts, here or anywhere else, and the reason is shown. A Child
    * Worktree, and anything else that is not a spawn, stays with `from`.
    */
   startAtLocation(
     from: ProjectState,
     result: CommandPaletteResult,
     choice: SpawnLocationChoice | null,
-    locationId: string | null,
     start: (target: ProjectState, here: boolean) => void,
   ): void {
-    const chosen = choice?.options.find(
-      (option) => option.id === locationId && isSpawnLocationEnabled(option),
-    );
-    if (choice === null || chosen === undefined || !startsAtLocation(result)) {
+    if (choice === null || !startsAtLocation(result)) {
       start(from, true);
+      return;
+    }
+    const blocked = blockedReason(choice);
+    const chosen = choice.options.find((option) => option.id === choice.selectedId);
+    if (blocked !== null || chosen === undefined) {
+      this.showError(`Nothing was started: ${blocked ?? 'choose a location first'}`);
       return;
     }
     this.updateProjectSettings({
