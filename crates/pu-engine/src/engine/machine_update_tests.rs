@@ -237,6 +237,10 @@ async fn given_a_connected_app_should_ask_it_and_follow_its_reports() {
         refused(say(UpdatePhase::Done, Some("9.9.9"))).0,
         "INVALID_ARGUMENT"
     );
+    for to in [None, Some(VERSION)] {
+        let early = refused(say(UpdatePhase::Done, to)).0;
+        assert_eq!(early, "INVALID_ARGUMENT", "{to:?} while 9.9.9 is installed");
+    }
     started(say(UpdatePhase::Restarting, None));
 
     // Past the time an app has to answer, which it did.

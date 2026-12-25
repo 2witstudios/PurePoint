@@ -705,7 +705,10 @@ impl Engine {
         }
         match phase {
             UpdatePhase::Done => {
-                if to_version.is_some_and(|v| !same_version(&v, VERSION)) {
+                // What it says now, and what it said it was installing.
+                let stored = self.updates.running().and_then(|state| state.to_version);
+                let mut targets = [to_version, stored].into_iter().flatten();
+                if targets.any(|v| !same_version(&v, VERSION)) {
                     return error(
                         "INVALID_ARGUMENT",
                         "only a daemon running the new version can say the update is done",
