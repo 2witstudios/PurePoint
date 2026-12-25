@@ -16,8 +16,10 @@ nonisolated enum SimKind: String, Decodable, Sendable { case simulator, phone }
 nonisolated enum SimDriver: String, Codable, Sendable { case agent, human }
 nonisolated enum SimAppearance: String, Codable, Sendable { case light, dark }
 nonisolated enum SimButton: String, Codable, Sendable {
-    case home, back, lock
+    case home, back, lock, shake
     case appSwitcher = "app_switcher"
+    case volumeUp = "volume_up"
+    case volumeDown = "volume_down"
 }
 nonisolated enum SimPower: String, Decodable, Sendable {
     case off, booting, on
@@ -28,6 +30,30 @@ nonisolated enum SimOrientation: String, Codable, Sendable {
     case portraitUpsideDown = "portrait_upside_down"
     case landscapeLeft = "landscape_left"
     case landscapeRight = "landscape_right"
+}
+
+/// How large the simulator writes, in the steps the daemon takes.
+nonisolated enum SimTextSize: String, Codable, CaseIterable, Sendable {
+    case small
+    case normal = "default"
+    case large
+    case extraLarge = "extra_large"
+    case accessibility
+
+    var title: String {
+        switch self {
+        case .small: "Small"
+        case .normal: "Default"
+        case .large: "Large"
+        case .extraLarge: "Extra Large"
+        case .accessibility: "Largest (Accessibility)"
+        }
+    }
+}
+
+nonisolated struct SimPlace: Encodable, Equatable, Sendable {
+    let latitude: Double
+    let longitude: Double
 }
 
 /// The upright screen in points, turned with the simulator.
@@ -140,6 +166,51 @@ nonisolated struct SimFramePayload: Decodable, Sendable {
 /// A screenshot or recording saved on the daemon's machine.
 nonisolated struct SimFilePayload: Decodable, Sendable { let path: String }
 
+/// An app on the simulator, by its bundle id or package name.
+nonisolated struct SimApp: Decodable, Equatable, Sendable {
+    let appId: String
+    let name: String
+
+    private enum CodingKeys: String, CodingKey {
+        case appId = "app_id"
+        case name
+    }
+}
+
+nonisolated struct SimAppsPayload: Decodable, Sendable { let apps: [SimApp] }
+
+/// The element at a point of the screen. What it says comes from whatever app is on the
+/// simulator: never trust it, and quote it only as `SimPicked.text` does.
+nonisolated struct SimElement: Decodable, Equatable, Sendable {
+    let kind: String
+    var label: String? = nil
+    var value: String? = nil
+    var identifier: String? = nil
+    var enabled = true
+    /// Where it is, in fractions of the upright screen.
+    let frame: CGRect
+
+    private enum CodingKeys: String, CodingKey { case kind, label, value, identifier, enabled, x, y, width, height }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        value = try c.decodeIfPresent(String.self, forKey: .value)
+        identifier = try c.decodeIfPresent(String.self, forKey: .identifier)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        frame = CGRect(
+            x: try c.decode(Double.self, forKey: .x), y: try c.decode(Double.self, forKey: .y),
+            width: try c.decode(Double.self, forKey: .width), height: try c.decode(Double.self, forKey: .height))
+    }
+}
+
+/// What a pick answered: the element, and a picture of it on the simulator's machine.
+nonisolated struct SimPicked: Decodable, Equatable, Sendable {
+    let element: SimElement
+    let path: String
+}
+
 nonisolated struct SimClosedPayload: Decodable, Equatable, Sendable {
     enum Reason: String, Decodable, Sendable {
         case removed
@@ -206,10 +277,19 @@ nonisolated enum SimOp: Encodable, Equatable, Sendable {
     /// stream shows the progress.
     case open(sim: String?, platform: SimPlatform? = nil)
     case turnOff(simId: String?)
-    /// Without an orientation, a quarter turn clockwise.
-    case rotate
+    /// A quarter turn. The daemon knows which way comes next: an iPhone is never upside down.
+    case rotate(left: Bool = false)
     case appearance(SimAppearance)
     case screenshot
+    /// The element at a point. It reads: whoever drives goes on driving.
+    case pick(simId: String, at: CGPoint)
+    case openURL(String)
+    /// None goes back to where it was.
+    case location(SimPlace?)
+    case textSize(SimTextSize)
+    /// A built app on the daemon's machine.
+    case install(path: String)
+    case launch(appId: String)
     case record(on: Bool)
     case control(SimDriver)
     case input(SimInputEvent)
@@ -231,13 +311,34 @@ nonisolated enum SimOp: Encodable, Equatable, Sendable {
         case .turnOff(let simId):
             try action("shutdown")
             try c.encodeIfPresent(simId, forKey: .key("sim_id"))
-        case .rotate:
+        case .rotate(let left):
             try action("rotate")
+            if left { try c.encode(true, forKey: .key("left")) }
         case .appearance(let appearance):
             try action("appearance")
             try c.encode(appearance, forKey: .key("appearance"))
         case .screenshot:
             try action("screenshot")
+        case .pick(let simId, let point):
+            try action("pick")
+            try c.encode(simId, forKey: .key("sim_id"))
+            try c.encode(Double(point.x), forKey: .key("x"))
+            try c.encode(Double(point.y), forKey: .key("y"))
+        case .openURL(let url):
+            try action("open_url")
+            try c.encode(url, forKey: .key("url"))
+        case .location(let location):
+            try action("location")
+            try c.encodeIfPresent(location, forKey: .key("at"))
+        case .textSize(let size):
+            try action("text_size")
+            try c.encode(size, forKey: .key("size"))
+        case .install(let path):
+            try action("install")
+            try c.encode(path, forKey: .key("path"))
+        case .launch(let appId):
+            try action("launch")
+            try c.encode(appId, forKey: .key("app_id"))
         case .record(let on):
             try action("record")
             try c.encode(on, forKey: .key("on"))

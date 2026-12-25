@@ -62,6 +62,132 @@ import XCTest
         XCTAssertEqual(chosen, ["S1 iPhone 17"], "the name is kept for the next launch")
     }
 
+    // MARK: - Select Element
+
+    private static let element = #"{"type":"sim_picked","element":{"kind":"button","label":"Save","enabled":true,"x":0,"y":0,"width":1,"height":1},"path":"/s/1.png"}"#
+
+    private func showPicture() async {
+        machine.push("sim_attach", #"{"type":"sim_frame","sim_id":"S1","seq":1,"data":"\#(Self.picture)","width":2,"height":1,"rotation":0}"#)
+        await until("a picture") { self.session.hasPicture }
+    }
+
+    func testGivenAPickItShouldGoToTheChatAndTakeNoControl() async throws {
+        await attach(extra: #","claim":{"agent_id":"ag-1","project_root":"/repo"}"#)
+        await showPicture()
+        machine.always("sim") { request in
+            (request["op"] as? [String: Any])?["action"] as? String == "pick" ? [ScriptedMachine.frame(Self.element)] : nil
+        }
+        session.startSelecting()
+        XCTAssertEqual(session.selection, .aiming)
+        await session.select(at: CGPoint(x: 0.5, y: 0.25))
+        guard case .picked(let picked) = session.selection else { return XCTFail("nothing picked") }
+        XCTAssertEqual(picked.element.label, "Save")
+        XCTAssertEqual(sent("pick").first?["x"] as? Double, 0.5)
+        XCTAssertFalse(session.holdsControl)
+        XCTAssertTrue(sent("input").isEmpty && sent("control").isEmpty)
+
+        session.addSelection(to: nil)
+        guard case .picked = session.selection else { return XCTFail("lost without a chat") }
+        guard case .text(let said) = session.notice else { return XCTFail("said nothing") }
+        XCTAssertTrue(said.contains("no chat"))
+
+        var added: [String] = []
+        session.addSelection(to: SimChat(name: "Fixer", add: { added.append($0) }))
+        XCTAssertEqual(added, [#"On iPhone 17: button "Save". Picture: /s/1.png"#])
+        XCTAssertEqual(session.selection, .off)
+    }
+
+    func testGivenNothingAtThePointItShouldSaySoAndGoOnSelecting() async {
+        await attach()
+        await showPicture()
+        machine.always("sim") { _ in [["type": "error", "code": "SIM_NOT_FOUND", "message": "nothing"]] }
+        session.startSelecting()
+        await session.select(at: .zero)
+        XCTAssertEqual(session.selection, .aiming)
+        XCTAssertEqual(session.notice, .text("There is nothing to select there."))
+        session.stopSelecting()
+        await session.select(at: .zero)
+        XCTAssertEqual(sent("pick").count, 1, "not selecting: nothing is asked")
+    }
+
+    func testGivenTheScreenTurnsOrGoesOffWhatWasSelectedShouldGo() async {
+        await attach(extra: #","screen":{"width":402,"height":874,"orientation":"portrait"}"#)
+        await showPicture()
+        machine.always("sim") { _ in [ScriptedMachine.frame(Self.element)] }
+        session.startSelecting()
+        await session.select(at: .zero)
+        machine.push("sim_attach", state(extra: #","screen":{"width":874,"height":402,"orientation":"landscape_left"}"#))
+        await until("aims again") { self.session.selection == .aiming }
+        machine.push("sim_attach", state(power: "off"))
+        await until("stopped") { self.session.selection == .off }
+    }
+
+    // MARK: - Installing
+
+    func testGivenADroppedAppItShouldInstallAndThenLaunchIt() async {
+        await attach()
+        session.install([URL(fileURLWithPath: "/a/readme.txt"), URL(fileURLWithPath: "/a/B.app")], isLocal: true, machine: nil)
+        await until("the install") { self.sent("install").first?["path"] as? String == "/a/B.app" }
+        session.openLink("example.com")
+        await until("the link") { self.sent("open_url").count == 1 }
+        // The link's answer, not the install's. A state after it, to know that it was read.
+        machine.push("sim_attach", #"{"type":"ok"}"#)
+        machine.push("sim_attach", state(extra: #","recording":true"#))
+        await until("read") { self.session.sim?.recording == true }
+        XCTAssertEqual(session.notice, .text("Installing B.app\u{2026}"))
+        XCTAssertTrue(sent("launch").isEmpty)
+        machine.push("sim_attach", #"{"type":"sim_apps","sim_id":"S1","apps":[{"app_id":"a.b","name":"B"}]}"#)
+        await until("the launch") { self.sent("launch").first?["app_id"] as? String == "a.b" }
+        XCTAssertEqual(session.notice, .text("Installed B."))
+    }
+
+    func testGivenAnotherOpFailsDuringAnInstallItShouldStillLaunchTheApp() async {
+        await attach()
+        session.install([URL(fileURLWithPath: "/a/B.app")], isLocal: true, machine: nil)
+        session.screenshot()
+        await until("both") { self.sent("install").count == 1 && self.sent("screenshot").count == 1 }
+        machine.push("sim_attach", #"{"type":"error","code":"SIM_FAILED","message":"No picture."}"#)
+        await until("told") { self.session.notice == .text("No picture.") }
+        machine.push("sim_attach", #"{"type":"sim_apps","sim_id":"S1","apps":[{"app_id":"a.b","name":"B"}]}"#)
+        await until("the launch") { self.sent("launch").first?["app_id"] as? String == "a.b" }
+    }
+
+    func testGivenAnInstallThatNamesNoAppOrFailsItShouldLaunchNothing() async {
+        await attach()
+        session.install([URL(fileURLWithPath: "/a/B.apk")], isLocal: true, machine: nil)
+        await until("the install") { self.sent("install").count == 1 }
+        machine.push("sim_attach", #"{"type":"sim_apps","sim_id":"S1","apps":[]}"#)
+        await until("said") { self.session.notice == .text("Installed B.apk.") }
+        session.install([URL(fileURLWithPath: "/a/C.apk")], isLocal: true, machine: nil)
+        await until("the next") { self.sent("install").count == 2 }
+        machine.push("sim_attach", #"{"type":"error","code":"SIM_FAILED","message":"It is for another chip."}"#)
+        await until("told why") { self.session.notice == .text("It is for another chip.") }
+        XCTAssertTrue(sent("launch").isEmpty)
+    }
+
+    func testGivenAnAppDroppedOnASimulatorElsewhereItShouldSaySoAndSendNothing() async {
+        await attach()
+        session.install([URL(fileURLWithPath: "/a/B.app")], isLocal: false, machine: "Studio")
+        guard case .text(let said) = session.notice else { return XCTFail("said nothing") }
+        XCTAssertTrue(said.contains("Studio"))
+        session.install([URL(fileURLWithPath: "/a/B.zip")], isLocal: true, machine: nil)
+        session.setLocation("here")
+        session.setLocation("51.5, -0.125")
+        await until("the location") { self.sent("location").count == 1 }
+        XCTAssertTrue(sent("install").isEmpty)
+    }
+
+    func testGivenAppleSimulatorsShortcutsItShouldDoWhatTheySay() async {
+        await attach(extra: #","screen":{"width":402,"height":874,"orientation":"portrait"}"#)
+        for shortcut in [SimShortcut.home, .lock, .rotateLeft, .rotateLeft, .rotateRight, .screenshot, .record] {
+            session.perform(shortcut)
+        }
+        await until("all sent") { self.sent("record").count == 1 }
+        XCTAssertEqual(sent("input").count, 1, "Home; it has no Lock")
+        XCTAssertEqual(sent("rotate").map { $0["left"] as? Bool }, [true, true, nil])
+        XCTAssertEqual(sent("screenshot").count, 1)
+    }
+
     func testGivenATouchThisPersonShouldDriveUntilTheyHandBack() async {
         await attach(extra: #","claim":{"agent_id":"ag-1","project_root":"/repo"}"#)
         XCTAssertEqual(session.driverText(agent: "Fixer"), "Fixer is driving")

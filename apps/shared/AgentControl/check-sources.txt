@@ -24,6 +24,7 @@ shared/Viewer/ViewerFrame.swift
 shared/Viewer/ViewerStream.swift
 shared/Simulator/SimTypes.swift
 shared/Simulator/SimInput.swift
+shared/Simulator/SimPick.swift
 shared/Simulator/SimSession.swift
 shared/AgentChat/AgentConversationControls.swift
 shared/AgentChat/KnownAgent.swift
