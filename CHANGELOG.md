@@ -99,6 +99,7 @@ relaunch. If recovery already ran, you're done.
 ### Removed
 
 - **`pu status --mesh` and `--global`.** Showing every machine is now the default. In `pu status --json`, the machines are in `machines`, and their agents are with their projects.
+
 ### Fixed
 
 - **A machine that just joined your mesh can be reached a few seconds sooner.** If it was called before the other machine had heard of it, calls kept answering that it wasn't known for up to 5 seconds, even after the other machine had connected to it.
