@@ -245,7 +245,7 @@ struct SimView: View {
     private var screen: some View {
         ZStack {
             Color.primary.opacity(0.04)
-            SimCanvas(session: session, drives: drives && isOn, showsKeyboard: showsKeyboard, onFocus: onFocus)
+            SimPicture(session: session, drives: drives && isOn, showsKeyboard: showsKeyboard, onFocus: onFocus)
                 .padding(8)
                 .opacity(session.cover == nil ? 1 : 0)
                 .accessibilityHidden(session.cover != nil)
@@ -345,5 +345,20 @@ struct SimView: View {
             #endif
             session.hideNotice()
         }
+    }
+}
+
+/// The live picture, apart so that a new frame draws only this again and not the pane's
+/// controls: an open menu would be rebuilt with every frame.
+private struct SimPicture: View {
+    let session: SimSession
+    let drives: Bool
+    let showsKeyboard: Bool
+    let onFocus: () -> Void
+
+    var body: some View {
+        SimCanvas(
+            session: session, image: session.frame, screen: session.screenSize, drives: drives,
+            showsKeyboard: showsKeyboard, onFocus: onFocus)
     }
 }

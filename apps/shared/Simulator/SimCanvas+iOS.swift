@@ -7,6 +7,8 @@ import UIKit
 /// asked for, since the simulator shows its own.
 struct SimCanvas: UIViewRepresentable {
     let session: SimSession
+    let image: CGImage?
+    let screen: CGSize?
     /// False for a person who may only watch.
     let drives: Bool
     var showsKeyboard = false
@@ -21,8 +23,8 @@ struct SimCanvas: UIViewRepresentable {
         view.onFocus = onFocus
         view.drives = drives
         view.platform = session.sim?.platform ?? .ios
-        view.image = session.frame
-        view.screen = session.screenSize
+        view.image = image
+        view.screen = screen
         view.showsKeyboard = showsKeyboard
         view.accessibilityLabel = session.name
     }

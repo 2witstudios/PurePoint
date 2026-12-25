@@ -6,6 +6,8 @@ import SwiftUI
 /// keyboard into its input. Holding Option while dragging pinches, as in Apple's Simulator.
 struct SimCanvas: NSViewRepresentable {
     let session: SimSession
+    let image: CGImage?
+    let screen: CGSize?
     /// False for a person who may only watch.
     let drives: Bool
     /// The simulator is to type into; ignored here, where the keyboard is always at hand.
@@ -21,8 +23,8 @@ struct SimCanvas: NSViewRepresentable {
         view.onFocus = onFocus
         view.drives = drives
         view.platform = session.sim?.platform ?? .ios
-        view.image = session.frame
-        view.screen = session.screenSize
+        view.image = image
+        view.screen = screen
         view.setAccessibilityLabel(session.name)
     }
 }

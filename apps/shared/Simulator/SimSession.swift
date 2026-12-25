@@ -29,8 +29,12 @@ final class SimSession: ViewerStreamOwner {
 
     private(set) var phase: Phase
     private(set) var sim: SimInfo?
-    /// The latest picture, already upright.
-    private(set) var frame: CGImage?
+    /// The latest picture, already upright. It changes many times a second: a view that reads it
+    /// is drawn again each time, so only the canvas should. `hasPicture` is for the rest.
+    private(set) var frame: CGImage? {
+        didSet { if hasPicture != (frame != nil) { hasPicture = frame != nil } }
+    }
+    private(set) var hasPicture = false
     /// This pane's person took control (another pane's may have).
     private(set) var isDrivingHere = false
     /// The daemon refused an op because this device or machine may only watch.
@@ -359,7 +363,7 @@ final class SimSession: ViewerStreamOwner {
         case .choosing: return nil
         case .closed(let message): return Cover(text: message, action: .tryAgain)
         case .failed(let message): return Cover(text: message, action: .tryAgain, offersOthers: !isUnavailable)
-        case .connecting where frame == nil: return Cover(text: "Connecting to \(name)\u{2026}", isWorking: true)
+        case .connecting where !hasPicture: return Cover(text: "Connecting to \(name)\u{2026}", isWorking: true)
         case .connecting: return nil
         case .live: break
         }
@@ -372,7 +376,7 @@ final class SimSession: ViewerStreamOwner {
                 text: sim.progress?.message ?? "Starting \(sim.name)\u{2026}", isWorking: true,
                 percent: sim.progress?.percent)
         case .shuttingDown: return Cover(text: "Turning off \(sim.name)\u{2026}", isWorking: true)
-        case .on: return frame == nil ? Cover(text: sim.progress?.message ?? "Waiting for the picture\u{2026}", isWorking: true, percent: sim.progress?.percent) : nil
+        case .on: return !hasPicture ? Cover(text: sim.progress?.message ?? "Waiting for the picture\u{2026}", isWorking: true, percent: sim.progress?.percent) : nil
         }
     }
 
