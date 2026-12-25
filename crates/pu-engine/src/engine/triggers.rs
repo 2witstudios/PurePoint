@@ -149,10 +149,7 @@ impl Engine {
                     if switch != TriggerSwitch::Off && spec.command().is_some() {
                         may_spawn?;
                     }
-                    state::edit(agent, at, |stored| {
-                        state::switch(stored, switch);
-                        true
-                    });
+                    state::set(agent, at, switch);
                     Ok(())
                 })
                 .await
