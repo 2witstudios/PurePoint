@@ -1238,6 +1238,26 @@ async fn given_a_slow_button_that_waits_should_press_it_once_and_only_while_that
 }
 
 #[tokio::test(start_paused = true)]
+async fn given_a_peers_slow_button_that_waits_should_not_press_it_once_another_project_has_it() {
+    let w = world(&[]);
+    let sim = w.open(PEER, &agent("ag-b"), OPEN).await;
+    let (device, peers) = w.sims.attach(PEER, &sim.sim_id).await.unwrap();
+    let press = r#"{"action":"input","event":{"kind":"button","button":"lock"}}"#;
+    let press = press.replacen('{', &format!(r#"{{"sim_id":"{}","#, sim.sim_id), 1);
+    let held = device.acting.lock().await;
+    assert_eq!(w.code(PEER, &Caller::Viewer(peers), &press).await, "ok");
+    // Let go in B, claimed in A, whose person drives now. The peer's stream has not ended yet.
+    device.set_driver(SimDriver::Agent).unwrap();
+    device.release(|_, _| true);
+    device.claim("ag-a", A, false).unwrap();
+    device.attach(A).unwrap();
+    device.set_driver(SimDriver::Human).unwrap();
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(w.fake.done.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn given_an_agents_text_that_does_not_arrive_should_not_answer_ok() {
     let w = world(&[]);
     let ag = agent("ag-1");
