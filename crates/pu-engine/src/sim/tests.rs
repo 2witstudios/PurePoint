@@ -892,6 +892,28 @@ async fn given_a_person_taking_over_while_an_agent_looks_should_touch_and_type_n
 
 // --- Files ---
 
+#[tokio::test]
+async fn given_a_file_address_should_open_it_only_for_this_machine() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(B, &ag, OPEN).await;
+    let sim_id = w.sims.all()[0].id.clone();
+    let viewer = Caller::Viewer(w.sims.attach(PEER, &sim_id).await.unwrap().1);
+    for (asker, caller, url, code) in [
+        (B, &ag, "file:///etc/hosts", "ok"),
+        (PEER, &ag, "file:///etc/hosts", "SIM_BAD_URL"),
+        (PEER, &viewer, "FiLe:/etc/hosts", "SIM_BAD_URL"),
+        (PEER, &ag, "https://example.com/file:x", "ok"),
+    ] {
+        let open = serde_json::json!({ "action": "open_url", "url": url, "sim_id": sim_id });
+        assert_eq!(
+            w.code(asker, caller, &open.to_string()).await,
+            code,
+            "{url}"
+        );
+    }
+}
+
 fn shot(path: &Path) -> String {
     serde_json::json!({ "action": "screenshot", "path": path }).to_string()
 }

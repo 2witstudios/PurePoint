@@ -1148,6 +1148,13 @@ impl SimManager {
                 if !named || url.chars().any(char::is_control) {
                     return Err(SimError::new("SIM_BAD_URL", "that is not an address"));
                 }
+                // An iOS simulator's apps read this machine's own files.
+                if asker.peer && scheme.eq_ignore_ascii_case("file") {
+                    return Err(SimError::new(
+                        "SIM_BAD_URL",
+                        "file: addresses are only for this simulator's own machine",
+                    ));
+                }
                 host.open_url(native, &url).await?;
                 Ok(Response::Ok)
             }
