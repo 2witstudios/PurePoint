@@ -210,6 +210,23 @@ import XCTest
         XCTAssertEqual(session.cover?.offersOthers, false)
     }
 
+    func testGivenARefusalRightAfterAttachingItShouldSayWhyAndOfferToTryAgain() async {
+        await attach()
+        machine.push("sim_attach", #"{"type":"error","code":"SIM_UNAVAILABLE","message":"Simulators can\u2019t be listed right now."}"#)
+        await until("failed") { self.session.phase == .failed("Simulators can\u{2019}t be listed right now.") }
+        XCTAssertEqual(session.cover?.action, .tryAgain)
+        await until("ended") { self.session.hasEnded }
+        machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim())}"#)
+        session.tryAgain()
+        await until("live again") { self.session.phase == .live }
+        // Once it has begun, an error is about something the person did, and the stream goes on.
+        machine.push("sim_attach", state(driver: "human"))
+        await until("begun") { self.session.isHumanDriving }
+        machine.push("sim_attach", #"{"type":"error","code":"SIM_FAILED","message":"It would not turn."}"#)
+        await until("told") { self.session.notice == .text("It would not turn.") }
+        XCTAssertEqual(session.phase, .live)
+    }
+
     func testGivenNoSimulatorOneShouldBeChosenTurnedOnAndShown() async {
         open(nil)
         XCTAssertEqual(session.phase, .choosing)

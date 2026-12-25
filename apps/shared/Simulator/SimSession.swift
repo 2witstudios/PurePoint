@@ -69,6 +69,8 @@ final class SimSession: ViewerStreamOwner {
     @ObservationIgnored private var drawnSize: (width: Int, height: Int)?
     /// Input went out that takes control; the state that says so has not come back.
     @ObservationIgnored private var tookControl = false
+    /// This attach sent a state or a picture, which a stream that works does at once.
+    @ObservationIgnored private var hasBegun = false
 
     init(
         client: DaemonClient, projectRoot: String, simId: String?, name: String?,
@@ -289,6 +291,7 @@ final class SimSession: ViewerStreamOwner {
     }
 
     func attached(_ reply: DaemonResponse) throws -> [DaemonRequest] {
+        hasBegun = false
         switch reply {
         case .simAttached(let info): adopt(info)
         case .error(let code, let message, _):
@@ -303,6 +306,7 @@ final class SimSession: ViewerStreamOwner {
     func received(_ response: DaemonResponse) async -> Bool {
         switch response {
         case .simFrame(let payload):
+            hasBegun = true
             let decoded = await ViewerFrame.decoded(payload.data, turned: payload.rotation)
             // A session stopped while the frame decoded must not touch the pane.
             guard !Task.isCancelled else { return false }
@@ -312,6 +316,7 @@ final class SimSession: ViewerStreamOwner {
             // Acked once drawn: the daemon sends at most two frames ahead of the screen.
             send(.frameAck(seq: payload.seq))
         case .simState(let info), .sim(let info):
+            hasBegun = true
             adopt(info)
         case .simScreenshot(let path):
             notices.show(.saved(path: path, recording: false), for: .seconds(8))
@@ -324,6 +329,12 @@ final class SimSession: ViewerStreamOwner {
             return false
         case .error(let code, let message, _):
             tookControl = false
+            if !hasBegun, code.hasPrefix("SIM_") {
+                // Attached, then refused after all: the daemon sends nothing more.
+                isUnavailable = code == "SIM_UNAVAILABLE"
+                phase = .failed(describe(code: code, message: message))
+                return false
+            }
             noteRefusal(code)
             if code != "not_granted" || acted { say(describe(code: code, message: message)) }
         default:
