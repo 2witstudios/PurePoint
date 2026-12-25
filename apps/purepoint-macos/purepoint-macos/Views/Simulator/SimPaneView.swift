@@ -6,6 +6,9 @@ struct SimPaneView: View {
     let simId: String?
     let name: String?
     let onFocus: () -> Void
+    private let workspaceId: String
+    private let surfaceId: Int
+    private let registry: WorkspaceRegistry
     @State private var session: SimSession
     @Environment(AppState.self) private var appState
 
@@ -13,6 +16,7 @@ struct SimPaneView: View {
         workspaceId: String, surfaceId: Int, project: ProjectState, simId: String?, name: String?,
         registry: WorkspaceRegistry, onFocus: @escaping () -> Void
     ) {
+        (self.workspaceId, self.surfaceId, self.registry) = (workspaceId, surfaceId, registry)
         self.project = project
         self.simId = simId
         self.name = name
@@ -34,12 +38,20 @@ struct SimPaneView: View {
             agentName: { [appState] in appState.agent(byId: $0)?.displayName },
             onFocus: onFocus
         )
-        .onAppear { session.start() }
-        .onDisappear { session.stop() }
+        .onAppear {
+            session.start()
+            registry.simulatorAppeared(session, workspaceId: workspaceId, surfaceId: surfaceId)
+        }
+        .onDisappear {
+            registry.simulatorDisappeared(session, workspaceId: workspaceId, surfaceId: surfaceId)
+            session.stop()
+        }
         // Another app may have chosen another simulator for this tab.
         .onChange(of: simId) { _, simId in session.follow(simId, name: name) }
     }
 }
+
+extension SimSession: SimOnScreen {}
 
 nonisolated extension MeshGrants.Effective {
     /// Whether `op` is granted here: on the whole machine, or in this project.
