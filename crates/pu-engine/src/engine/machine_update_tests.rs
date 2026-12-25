@@ -61,6 +61,7 @@ fn engine(dir: &Path, app: &Arc<FakeApp>, script: &str, limits: Limits) -> Arc<E
     engine.init_updates(dir);
     let engine = Arc::new(engine);
     engine.set_mesh_self_for_test();
+    engine.watch_kept_update();
     engine
 }
 
@@ -117,7 +118,7 @@ async fn register(engine: &Arc<Engine>, can_update: bool) -> AppConnection {
 
 /// What the next daemon, on `version`, makes of the record in `dir`.
 fn after_restart(dir: &Path, version: &str) -> UpdateState {
-    let mut state: UpdateState = read_json(&dir.join("update.json")).unwrap();
+    let Saved { mut state, .. } = read_json(&dir.join("update.json")).unwrap();
     settle(&mut state, version);
     state
 }
@@ -245,6 +246,79 @@ async fn given_a_connected_app_should_ask_it_and_follow_its_reports() {
     assert!(app.opened.lock().unwrap().is_empty(), "it was already open");
     let arrived = after_restart(dir.path(), "9.9.9");
     assert_eq!(arrived.phase, UpdatePhase::Done);
+}
+
+/// A service or a `pu` command starts the old daemon again while the app
+/// installs: the update goes on, and ends with the new daemon or at its limit.
+#[tokio::test]
+async fn given_the_old_daemon_back_during_an_app_install_should_go_on_with_the_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    let short = Limits {
+        install: Duration::from_secs(3),
+        ..limits()
+    };
+    let install = async |engine: &Arc<Engine>| {
+        let connection = register(engine, true).await;
+        let id = started(update(engine, None).await).id;
+        started(engine.report_app_update(report(&id, UpdatePhase::Installing, Some("9.9.9"))));
+        drop(connection);
+        id
+    };
+
+    // The old daemon, then the new one.
+    let id = install(&engine(dir.path(), &app, "exit 9", limits())).await;
+    let back = engine(dir.path(), &app, "exit 9", limits());
+    let state = back.updates.state().unwrap();
+    assert_eq!((&state.id, state.phase), (&id, UpdatePhase::Installing));
+    assert_eq!(started(update(&back, None).await).id, id, "still that one");
+    started(back.report_app_update(report(&id, UpdatePhase::Restarting, None)));
+    drop(back);
+    let again = engine(dir.path(), &app, "exit 9", limits());
+    let state = again.updates.state().unwrap();
+    assert_eq!(
+        (state.phase, state.message),
+        (UpdatePhase::Restarting, None)
+    );
+    let arrived = after_restart(dir.path(), "9.9.9");
+    assert_eq!((arrived.id, arrived.phase), (id, UpdatePhase::Done));
+
+    // The old daemon, and nothing after: what was left of the limit.
+    let dir = tempfile::tempdir().unwrap();
+    let began = Instant::now();
+    let id = install(&engine(dir.path(), &app, "exit 9", short)).await;
+    let back = engine(dir.path(), &app, "exit 9", limits());
+    assert!(!back.updates.state().unwrap().phase.is_over());
+    let state = record(&back, |state| state.phase.is_over()).await;
+    assert_eq!((state.id, state.phase), (id.clone(), UpdatePhase::Failed));
+    assert_eq!(state.message.as_deref(), Some("Installing took too long."));
+    assert!(began.elapsed() < limits().install);
+    assert_ne!(started(update(&back, None).await).id, id, "a new one");
+}
+
+/// Who asked is still checked by the old daemon that came back.
+#[tokio::test]
+async fn given_a_caller_revoked_while_the_old_daemon_was_away_should_stop_the_app() {
+    let mesh = TestMesh::new();
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    let first = engine(dir.path(), &app, "exit 9", limits());
+    mesh.install(&first);
+    let peer = mesh.peer("laptop", &["daemon_update"]);
+    let Principal::Peer(context) = &peer else {
+        unreachable!()
+    };
+    let connection = register(&first, true).await;
+    let id = started(first.start_update(&peer, None).await).id;
+    started(first.report_app_update(report(&id, UpdatePhase::Installing, None)));
+    drop((connection, first));
+
+    let back = engine(dir.path(), &app, "exit 9", limits());
+    back.refuse_members(&[context.member_id().to_string()]);
+    let answer = back.report_app_update(report(&id, UpdatePhase::Restarting, None));
+    assert_eq!(refused(answer).0, REVOKED);
+    let state = back.updates.state().unwrap();
+    assert!(state.message.unwrap().contains("removed from the mesh"));
 }
 
 #[tokio::test]
@@ -382,6 +456,27 @@ fn given_an_error_line_should_make_a_short_sentence_of_it() {
     let long = sentence(&"é".repeat(500));
     assert_eq!(long.chars().count(), MAX_MESSAGE + 1);
     assert!(long.ends_with('…'));
+}
+
+/// Another machine's record is printed to a terminal here.
+#[test]
+fn given_a_record_with_an_id_or_version_that_is_not_one_should_drop_it() {
+    let state = |id: &str, from: &str, to: Option<&str>| UpdateState {
+        id: id.into(),
+        phase: UpdatePhase::Failed,
+        from_version: from.into(),
+        to_version: to.map(str::to_string),
+        message: Some("no\u{1b}[2J room".into()),
+        started_at: 0,
+        updated_at: 0,
+    };
+    let kept = tidy(state(&pu_core::id::update_id(), "0.19.0", Some("0.20.0"))).unwrap();
+    assert_eq!(kept.message.as_deref(), Some("No room."));
+    assert!(tidy(state("up-1", "0.19.0", None)).is_some());
+    let bad = "0.20.0\u{1b}[2J";
+    assert!(tidy(state(bad, "0.19.0", None)).is_none());
+    assert!(tidy(state("up-1", bad, None)).is_none());
+    assert!(tidy(state("up-1", "0.19.0", Some(bad))).is_none());
 }
 
 #[test]

@@ -163,7 +163,7 @@ impl Engine {
             self.audit_admin(OP_DAEMON_UPDATE, &member_id, None, &answer);
         }
         let update = match answer {
-            Response::UpdateStatus { update, .. } => update.map(super::machine_update::tidy),
+            Response::UpdateStatus { update, .. } => update.and_then(super::machine_update::tidy),
             // v0.19: it started one, and has no way to say how it goes.
             Response::Ok if starts => None,
             Response::Error { ref code, .. } if !starts && code == "PARSE_ERROR" => None,
