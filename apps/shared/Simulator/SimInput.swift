@@ -119,7 +119,18 @@ nonisolated struct SimKeyPress: Equatable, Sendable {
     /// Shortcuts that edit text, which go to the simulator rather than this app.
     static let editing: Set<String> = ["KeyA", "KeyC", "KeyX", "KeyZ"]
 
+    /// A shortcut this app (or the system) may have; the simulator gets only the editing ones.
+    var isAppShortcut: Bool { command && !(code.map(Self.editing.contains) ?? false) }
+
+    /// An accent waiting for its letter: it types nothing yet, and where it sits on a US keyboard
+    /// is another character.
+    var isDead: Bool { characters.isEmpty && isTyping }
+
+    /// A key that types a character, whichever that is here.
+    var isTyping: Bool { !command && !control && code.flatMap { Self.typed($0, shift: false) } != nil }
+
     func events(on platform: SimPlatform) -> [SimInputEvent] {
+        guard !isDead else { return [] }
         if !command, !control, Self.isPrintable(characters) {
             if let code, Self.typed(code, shift: shift) == characters { return chord(shift ? ["ShiftLeft"] : [], code) }
             return [.text(characters)]

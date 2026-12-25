@@ -80,13 +80,17 @@ impl World {
     }
 
     fn try_pu(&self, args: &[&str]) -> Result<String, String> {
+        self.try_pu_as(AGENT, args)
+    }
+
+    fn try_pu_as(&self, agent: &str, args: &[&str]) -> Result<String, String> {
         let start = Instant::now();
         let output = test_isolation::program(env!("CARGO_BIN_EXE_pu"), &self.home)
             .arg("--socket")
             .arg(&self.socket)
             .arg("sim")
             .args(args)
-            .env("PU_AGENT_ID", AGENT)
+            .env("PU_AGENT_ID", agent)
             .env("PU_PROJECT_ROOT", &self.project)
             .current_dir(&self.project)
             .output()
@@ -111,7 +115,12 @@ impl World {
     /// The code `pu sim` refuses with.
     #[track_caller]
     fn refusal(&self, args: &[&str]) -> String {
-        let said = self.try_pu(args).expect_err("it should refuse");
+        self.refusal_as(AGENT, args)
+    }
+
+    #[track_caller]
+    fn refusal_as(&self, agent: &str, args: &[&str]) -> String {
+        let said = self.try_pu_as(agent, args).expect_err("it should refuse");
         let code = said.split(['[', ']']).nth(1);
         code.unwrap_or_else(|| panic!("no code in {said:?}")).into()
     }
@@ -374,6 +383,59 @@ fn sim(world: &World) -> Value {
     ours.expect("PurePoint's own").clone()
 }
 
+/// A test in parts. Each runs though an earlier one failed, so one run reports every problem:
+/// a run on CI takes 20 minutes.
+struct Parts<'a> {
+    world: &'a World,
+    failed: Vec<&'static str>,
+    /// The last one failed, and may have left the phone in any state.
+    astray: bool,
+}
+
+impl<'a> Parts<'a> {
+    fn of(world: &'a World) -> Self {
+        Self {
+            world,
+            failed: Vec::new(),
+            astray: false,
+        }
+    }
+
+    fn run(&mut self, name: &'static str, part: impl FnOnce()) {
+        if self.astray {
+            self.start_over();
+        }
+        println!("--- {name} ---");
+        // What went wrong is printed where it does.
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(part));
+        self.astray = ran.is_err();
+        if self.astray {
+            println!("--- {name} FAILED ---");
+            self.failed.push(name);
+        }
+    }
+
+    /// The test app on an upright phone that is on, as far as that can be had.
+    fn start_over(&self) {
+        let pu = |args: &[&str]| self.world.try_pu(args);
+        let _ = self.world.try_pu_as("ag-other", &["close"]);
+        let _ = pu(&["open", "--platform", "android", "--no-show"]);
+        let _ = pu(&["record", "stop"]);
+        let _ = pu(&["control", "agent"]);
+        if pu(&["snapshot"]).is_err_and(|why| why.contains("the lock button turns it on")) {
+            let _ = pu(&["button", "lock"]);
+        }
+        let _ = pu(&["rotate", "portrait"]);
+        let _ = pu(&["launch", APP, "--relaunch"]);
+        let _ = pu(&["wait", "Greet", "--timeout", "30000"]);
+    }
+
+    #[track_caller]
+    fn end(self) {
+        assert!(self.failed.is_empty(), "these failed: {:?}", self.failed);
+    }
+}
+
 fn is_mp4(path: &Path) -> bool {
     let bytes = std::fs::read(path).unwrap();
     bytes.len() > 1000 && bytes[4..8] == *b"ftyp"
@@ -384,7 +446,8 @@ fn is_mp4(path: &Path) -> bool {
 fn android_simulator_through_pu_sim() {
     let apk = std::env::var("PU_SIM_TEST_APK").expect("PU_SIM_TEST_APK names the test app");
     let world = World::start();
-    world.pu(&["open", "--platform", "android", "--no-show"]);
+    let open = ["open", "--platform", "android", "--no-show"];
+    world.pu(&open);
     let info = sim(&world);
     assert_eq!(
         (&info["power"], &info["platform"]),
@@ -402,123 +465,148 @@ fn android_simulator_through_pu_sim() {
     // An empty field shows its hint, on this Android as its text.
     assert!(outline.contains("text-field value=\"Name\""), "{outline}");
 
-    // Text arrives as it was written, whether keys can type it or not; a second one
-    // replaces the first.
-    for name in ["it's -- \"Ok\" #1!", "Zoë 😀"] {
-        let field = element(&world.pu(&["snapshot"]), "text-field");
-        world.pu(&["type", &field, name]);
-        world.pu(&["tap", "Greet"]);
-        let greeting = format!("Hello, {name}");
-        let outline = world.see(&greeting);
-        let whole = serde_json::to_string(&greeting).unwrap();
-        assert!(outline.contains(&whole), "{outline}");
-    }
-    assert!(world.pu(&["logs", APP]).contains("Hello, Zoë"));
-
-    // A ref, a point, and lists that move.
-    world.pu(&["tap", &element(&world.pu(&["snapshot"]), "\"Row 2\"")]);
-    world.see("Tapped Row 2");
+    let mut parts = Parts::of(&world);
     let size = &info["screen"];
     let (width, height) = (
         size["width"].as_f64().unwrap(),
         size["height"].as_f64().unwrap(),
     );
     let at = |x: f64, y: f64| format!("{:.0},{:.0}", x * width, y * height);
-    world.pu(&["swipe", &at(0.5, 0.85), &at(0.5, 0.35)]);
-    world.see_no("\"Row 1\"");
-    world.pu(&["scroll", "up", "0.8"]);
-    world.pu(&["scroll", "up", "0.8"]);
-    world.see("Row 1");
-    assert_eq!(world.refusal(&["tap", "5000,5000"]), "SIM_OFF_SCREEN");
-
-    // A pane: frames, touches, the wheel, keys, and taking over.
-    let mut pane = Pane::attach(&world, &sim_id);
-    pane.shows();
-    // Now and then a frame changes by itself (the clock, a cursor), so of several.
-    let mut times: Vec<_> = (0..6)
-        .map(|n| {
-            std::thread::sleep(Duration::from_millis(1500));
-            pane.until_it_changes(|pane| {
-                if n % 2 == 0 {
-                    pane.drag(0.85, 0.45);
-                } else {
-                    pane.drag(0.45, 0.85);
-                }
+    parts.run("text", || {
+        // Text arrives as it was written, whether keys can type it or not; a second one
+        // replaces the first.
+        for name in ["it's -- \"Ok\" #1!", "Zoë 😀"] {
+            let field = element(&world.pu(&["snapshot"]), "text-field");
+            world.pu(&["type", &field, name]);
+            world.pu(&["tap", "Greet"]);
+            let greeting = format!("Hello, {name}");
+            let outline = world.see(&greeting);
+            let whole = serde_json::to_string(&greeting).unwrap();
+            assert!(outline.contains(&whole), "{outline}");
+        }
+        assert!(world.pu(&["logs", APP]).contains("Hello, Zoë"));
+    });
+    parts.run("refs and lists", || {
+        // A ref, a point, and lists that move.
+        world.pu(&["tap", &element(&world.pu(&["snapshot"]), "\"Row 2\"")]);
+        world.see("Tapped Row 2");
+        world.pu(&["swipe", &at(0.5, 0.85), &at(0.5, 0.35)]);
+        world.see_no("\"Row 1\"");
+        world.pu(&["scroll", "up", "0.8"]);
+        world.pu(&["scroll", "up", "0.8"]);
+        world.see("Row 1");
+        assert_eq!(world.refusal(&["tap", "5000,5000"]), "SIM_OFF_SCREEN");
+    });
+    parts.run("a pane", || {
+        // A pane: frames, touches, the wheel, keys, and taking over.
+        let mut pane = Pane::attach(&world, &sim_id);
+        pane.shows();
+        // Now and then a frame changes by itself (the clock, a cursor), so of several.
+        let mut times: Vec<_> = (0..6)
+            .map(|n| {
+                std::thread::sleep(Duration::from_millis(1500));
+                pane.until_it_changes(|pane| {
+                    if n % 2 == 0 {
+                        pane.drag(0.85, 0.45);
+                    } else {
+                        pane.drag(0.45, 0.85);
+                    }
+                })
             })
-        })
-        .collect();
-    times.sort();
-    println!("touch to a changed frame, after a drag began: {times:?}");
-    assert_eq!(world.refusal(&["tap", "Greet"]), "SIM_HUMAN_DRIVING");
-    pane.tap(0.5, 0.6);
-    world.see("Tapped Row");
-    pane.input(json!({"kind": "scroll", "x": 0.5, "y": 0.6, "dx": 0.0, "dy": 0.4}));
-    world.see_no("\"Row 1\"");
-    pane.input(json!({"kind": "button", "button": "home"}));
-    world.see_no("Greet");
-    world.pu(&["control", "agent"]);
-    world.pu(&["launch", APP]);
-    world.see("Greet");
-
-    // Turned: what is tapped is what is seen, and the pane is told how to turn its picture.
-    world.pu(&["tap", "Greet"]);
-    let turned = world.pu(&["rotate", "landscape-left"]);
-    assert!(turned.contains("landscape"), "{turned}");
-    world.see("Ready");
-    world.pu(&["tap", "Row 1"]);
-    world.see("Tapped Row 1");
-    let turn = || pane.frame()["rotation"].as_u64();
-    eventually("a turned frame", Duration::from_secs(10), || {
-        turn() == Some(90)
+            .collect();
+        times.sort();
+        println!("touch to a changed frame, after a drag began: {times:?}");
+        assert_eq!(world.refusal(&["tap", "Greet"]), "SIM_HUMAN_DRIVING");
+        pane.tap(0.5, 0.6);
+        world.see("Tapped Row");
+        pane.input(json!({"kind": "scroll", "x": 0.5, "y": 0.6, "dx": 0.0, "dy": 0.4}));
+        world.see_no("\"Row 1\"");
+        pane.input(json!({"kind": "button", "button": "home"}));
+        world.see_no("Greet");
+        world.pu(&["control", "agent"]);
+        world.pu(&["launch", APP]);
+        world.see("Greet");
+        pane.report();
     });
-    world.pu(&["rotate", "portrait"]);
-    eventually("an upright frame", Duration::from_secs(10), || {
-        turn() == Some(0)
+    parts.run("turning", || {
+        // Turned: what is tapped is what is seen, and the pane is told how to turn its picture.
+        let mut pane = Pane::attach(&world, &sim_id);
+        pane.shows();
+        world.pu(&["tap", "Greet"]);
+        let turned = world.pu(&["rotate", "landscape-left"]);
+        assert!(turned.contains("landscape"), "{turned}");
+        world.see("Ready");
+        world.pu(&["tap", "Row 1"]);
+        world.see("Tapped Row 1");
+        let turn = || pane.frame()["rotation"].as_u64();
+        eventually("a turned frame", Duration::from_secs(10), || {
+            turn() == Some(90)
+        });
+        world.pu(&["rotate", "portrait"]);
+        eventually("an upright frame", Duration::from_secs(10), || {
+            turn() == Some(0)
+        });
     });
-    pane.report();
-    drop(pane);
-
-    // Buttons.
-    world.see("Greet");
-    world.pu(&["button", "home"]);
-    world.see_no("Greet");
-    world.pu(&["launch", APP]);
-    world.see("Greet");
-    world.pu(&["button", "back"]);
-    world.see_no("Greet");
-    world.pu(&["button", "app-switcher"]);
-    // The launcher's own buttons there; it does not name the apps it shows.
-    let switcher = world.see("Screenshot");
-    assert!(switcher.contains("\"Select\""), "{switcher}");
-    world.pu(&["open-url", "pusimtest://hello"]);
-    world.see("Opened pusimtest://hello");
-    assert_eq!(world.refusal(&["open-url", "nosuch:thing"]), "SIM_BAD_URL");
-    world.pu(&["button", "lock"]);
-    std::thread::sleep(Duration::from_secs(2));
-    // A phone that is off shows nothing to read, and says so.
-    let dark = world.try_pu(&["snapshot"]).unwrap_err();
-    assert!(dark.contains("the lock button turns it on"), "{dark}");
-    world.pu(&["button", "lock"]);
-    world.see("Greet");
-
-    // Files.
-    world.pu(&["appearance", "dark"]);
-    let shot = world.pu(&["screenshot", "shot.png"]);
-    assert_eq!(png_size(Path::new(shot.trim())), (1080, 2400));
-    assert_eq!(
-        world.refusal(&["screenshot", "shot.png"]),
-        "SIM_FILE_EXISTS"
-    );
-    world.pu(&["record", "start", "film.mp4"]);
-    world.pu(&["scroll", "down"]);
-    std::thread::sleep(Duration::from_secs(2));
-    world.pu(&["record", "stop"]);
-    assert!(is_mp4(&world.project.join("film.mp4")));
-
-    world.pu(&["terminate", APP]);
-    world.see_no("Greet");
-    world.pu(&["shutdown"]);
-    assert_eq!(sim(&world)["power"], "off");
+    parts.run("buttons", || {
+        // Buttons.
+        world.see("Greet");
+        world.pu(&["button", "home"]);
+        world.see_no("Greet");
+        world.pu(&["launch", APP]);
+        world.see("Greet");
+        world.pu(&["button", "back"]);
+        world.see_no("Greet");
+        world.pu(&["button", "app-switcher"]);
+        // The launcher's own buttons there; it does not name the apps it shows.
+        let switcher = world.see("Screenshot");
+        assert!(switcher.contains("\"Select\""), "{switcher}");
+        world.pu(&["open-url", "pusimtest://hello"]);
+        world.see("Opened pusimtest://hello");
+        assert_eq!(world.refusal(&["open-url", "nosuch:thing"]), "SIM_BAD_URL");
+    });
+    parts.run("a phone that is off", || {
+        world.pu(&["button", "lock"]);
+        std::thread::sleep(Duration::from_secs(2));
+        // A phone that is off shows nothing to read, and says so.
+        let dark = world.try_pu(&["snapshot"]).unwrap_err();
+        assert!(dark.contains("the lock button turns it on"), "{dark}");
+        world.pu(&["button", "lock"]);
+        world.see("Greet");
+    });
+    parts.run("a screenshot", || {
+        world.pu(&["appearance", "dark"]);
+        let shot = world.pu(&["screenshot", "shot.png"]);
+        assert_eq!(png_size(Path::new(shot.trim())), (1080, 2400));
+        assert_eq!(
+            world.refusal(&["screenshot", "shot.png"]),
+            "SIM_FILE_EXISTS"
+        );
+    });
+    parts.run("a recording", || {
+        world.pu(&["record", "start", "film.mp4"]);
+        world.pu(&["scroll", "down"]);
+        std::thread::sleep(Duration::from_secs(2));
+        world.pu(&["record", "stop"]);
+        assert!(is_mp4(&world.project.join("film.mp4")));
+    });
+    parts.run("ending an app", || {
+        world.pu(&["terminate", APP]);
+        world.see_no("Greet");
+    });
+    parts.run("claims", || {
+        assert_eq!(world.refusal_as("ag-other", &open), "SIM_IN_USE");
+        world.pu(&["close"]);
+        assert_eq!(world.refusal(&["snapshot"]), "SIM_NOT_OPEN");
+        world.try_pu_as("ag-other", &open).unwrap();
+        assert_eq!(world.refusal(&open), "SIM_IN_USE");
+        world.try_pu_as("ag-other", &["close"]).unwrap();
+        world.pu(&open);
+    });
+    parts.run("shutdown", || {
+        world.pu(&["shutdown"]);
+        assert_eq!(sim(&world)["power"], "off");
+    });
+    parts.end();
 }
 
 /// Deletes the simulator the test had made, whatever happened.
@@ -623,7 +711,10 @@ fn ios_simulator_through_pu_sim() {
         println!("{turn}");
         match turn {
             "off and on here" => drop(world.pu(&["shutdown"])),
-            "restarted outside" => ["shutdown", "boot"].into_iter().for_each(simctl),
+            // `bootstatus` returns once it can start apps.
+            "restarted outside" => ["shutdown", "boot", "bootstatus"]
+                .into_iter()
+                .for_each(simctl),
             _ => simctl("shutdown"),
         }
         world.pu(&["open", &sim_id, "--no-show"]);

@@ -31,6 +31,8 @@ pub struct Machine {
     pub name: String,
     pub os_version: String,
     pub on: bool,
+    /// On its way to being on.
+    pub starting: bool,
     /// Tells this boot from any other, so the daemon knows the one it started.
     pub boot: Option<String>,
 }
@@ -110,7 +112,8 @@ pub enum ScreenInput {
         action: SimKeyAction,
         code: String,
     },
-    Text(String),
+    /// The engine lets go of the text only once it is typed, so whoever sent it can tell.
+    Text(Arc<str>),
     Button(SimButton),
     Turn(SimOrientation),
 }

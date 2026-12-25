@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use pu_core::protocol::{SimClosedReason, SimInputEvent};
 
-use super::device::{CLAIM_IDLE, LONGEST_RECORDING};
+use super::device::{CLAIM_IDLE, LONGEST_RECORDING, REST_AFTER};
 use super::fakes::Fake;
 use super::*;
 
@@ -83,6 +83,42 @@ fn touch(phase: SimTouchPhase) -> SimInputEvent {
     }
 }
 
+/// Not a test: what `given_no_ca_certificates…` runs this program for.
+#[cfg(unix)]
+#[test]
+fn a_daemon_gets_its_simulators() {
+    if std::env::var_os("PU_TEST_NO_ROOTS").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = SimDirs {
+        shared: dir.path().join("shared"),
+        run: dir.path().join("run"),
+    };
+    let _ = SimManager::real(dirs, Owner::default());
+    println!("it has them");
+}
+
+/// Only Linux reads the certificates from files, which a test can take away.
+#[cfg(unix)]
+#[test]
+fn given_no_ca_certificates_should_start_all_the_same() {
+    let mut daemon = pu_core::process::command(std::env::current_exe().unwrap());
+    let output = daemon
+        .args(["--exact", "sim::tests::a_daemon_gets_its_simulators"])
+        .arg("--nocapture")
+        .env("PU_TEST_NO_ROOTS", "1")
+        .env("SSL_CERT_FILE", "/nonexistent/roots.pem")
+        .env("SSL_CERT_DIR", "/nonexistent")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && said.contains("it has them"),
+        "{said}"
+    );
+}
+
 #[tokio::test]
 async fn given_a_list_should_boot_and_install_nothing() {
     let w = world(&[("Old", false), ("Used", true)]);
@@ -112,6 +148,25 @@ async fn given_an_agent_that_names_none_should_get_purepoints_own_made_once() {
     // Another daemon run finds the same one.
     let again = w.fake.manager(w.dir.path()).own(None).await.unwrap();
     assert_eq!(again.id, sim.sim_id);
+}
+
+#[test]
+fn given_notes_at_the_same_time_should_never_save_an_older_list() {
+    let w = world(&[]);
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let sims = &w.sims;
+            scope.spawn(move || {
+                for i in 0..25 {
+                    let id = format!("ios:{thread}-{i}");
+                    sims.remember(|ours| ours.made.push(id.clone()));
+                    let saved = std::fs::read(sims.0.dirs.run.join("ours.json")).unwrap();
+                    let saved: Ours = serde_json::from_slice(&saved).unwrap();
+                    assert!(saved.made.contains(&id), "{id}");
+                }
+            });
+        }
+    });
 }
 
 #[tokio::test]
@@ -225,16 +280,90 @@ async fn given_an_idle_simulator_should_turn_off_only_the_boot_it_started() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn given_someone_who_comes_as_it_is_turned_off_for_idleness_should_leave_it_on() {
+    let w = world(&[]);
+    let sim = w.open(A, &Caller::Person, OPEN).await;
+    let device = w.sims.get(&sim.sim_id).unwrap();
+    for claims in [false, true] {
+        tokio::time::advance(REST_AFTER).await;
+        w.fake.list_ms.store(1000, Ordering::SeqCst);
+        let ((), viewer) = tokio::join!(w.sims.upkeep(|_| true), async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if claims {
+                device.claim("ag-1", A, true).unwrap();
+                return None;
+            }
+            Some(w.sims.attach(A, &sim.sim_id).await.unwrap().1)
+        });
+        assert!(w.fake.is_on("made-0") && device.screen().is_some());
+        if let Some(viewer) = viewer {
+            device.detach(&viewer);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_one_opened_while_another_is_turned_off_should_keep_the_engines() {
+    let w = world(&[("First", false)]);
+    w.open(A, &Caller::Person, OPEN).await;
+    let first = w.sims.get("ios:First").unwrap();
+    tokio::time::advance(REST_AFTER).await;
+    w.fake.list_ms.store(1000, Ordering::SeqCst);
+    tokio::join!(w.sims.upkeep(|_| true), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        first.claim("ag-1", A, true).unwrap();
+    });
+    assert!(!w.fake.is_on("made-1"));
+    assert_eq!(w.fake.stopped.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn given_a_restarted_daemon_should_still_turn_off_what_it_had_started() {
     let w = world(&[]);
     w.open(A, &agent("ag-1"), OPEN).await;
-    w.sims.shutdown().await;
+    w.sims.shutdown(Duration::from_secs(5)).await;
     assert!(w.fake.is_on("made-0"));
     let next = w.fake.manager(w.dir.path());
     next.refresh().await;
     tokio::time::advance(REST_AFTER).await;
     next.upkeep(|_| true).await;
     assert!(!w.fake.is_on("made-0"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_daemon_that_ended_during_a_start_should_still_turn_off_only_what_it_started() {
+    let day = Duration::from_secs(24 * 60 * 60);
+    for came_on in [true, false] {
+        let w = world(&[]);
+        let boot = if came_on {
+            Duration::from_secs(60)
+        } else {
+            day
+        };
+        w.fake
+            .boot_ms
+            .store(boot.as_millis() as u64, Ordering::SeqCst);
+        w.open(A, &agent("ag-1"), r#"{"action":"open","wait":false}"#)
+            .await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(w.fake.machines.lock().unwrap()[0].starting);
+        let next = w.fake.manager(w.dir.path());
+        if came_on {
+            next.resume().await;
+            next.upkeep(|_| true).await;
+            tokio::time::sleep(boot).await;
+        } else {
+            // It ended too, and then the person started it.
+            w.fake.person_turns("made-0", false);
+            next.resume().await;
+            w.fake.person_turns("made-0", true);
+        }
+        next.upkeep(|_| true).await;
+        assert!(w.fake.is_on("made-0"));
+        tokio::time::advance(REST_AFTER).await;
+        next.upkeep(|_| true).await;
+        assert_eq!(w.fake.is_on("made-0"), !came_on);
+    }
 }
 
 #[tokio::test]
@@ -285,6 +414,35 @@ async fn given_a_person_taking_over_during_a_swipe_should_lift_and_stop() {
     assert_eq!(touches.last().unwrap().0, SimTouchPhase::End);
     assert!(touches.len() < 45, "{}", touches.len());
     device.detach(&viewer);
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_persons_touch_during_a_swipe_should_lift_the_agents_finger_first() {
+    let w = world(&[]);
+    let caller = agent("ag-1");
+    let sim = w.open(A, &caller, OPEN).await;
+    let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let swipe =
+        r#"{"action":"swipe","from":{"x":0,"y":0},"to":{"x":400,"y":800},"duration_ms":1000}"#;
+    let hold = r#"{"action":"tap","target":{"by":"point","x":4,"y":8},"hold_ms":1000}"#;
+    for act in [swipe, hold] {
+        w.fake.inputs.lock().unwrap().clear();
+        let (acted, ()) = tokio::join!(w.code(A, &caller, act), async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            device.input(&viewer, touch(SimTouchPhase::Begin)).unwrap();
+        });
+        assert_eq!(acted, "SIM_HUMAN_DRIVING");
+        let touches = w.fake.touches();
+        let last: Vec<_> = touches.iter().rev().take(2).collect();
+        // The person's finger is still down.
+        assert_eq!(last[0], &(SimTouchPhase::Begin, (0.5, 0.25)));
+        assert_eq!(last[1].0, SimTouchPhase::End);
+        let ends = touches
+            .iter()
+            .filter(|(phase, _)| *phase == SimTouchPhase::End);
+        assert_eq!(ends.count(), 1);
+        device.set_driver(SimDriver::Agent).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -392,6 +550,41 @@ async fn given_text_should_replace_the_targets_then_submit() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn given_a_person_taking_over_during_a_long_text_should_stop_typing() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    let sim = w.open(A, &ag, OPEN).await;
+    let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    // Slower than the pace it is sent at, as real ones are.
+    w.fake.type_ms.store(20, Ordering::SeqCst);
+    let long = "Type this. ".repeat(100);
+    let into = serde_json::json!({ "action": "type", "text": long }).to_string();
+    let typed = || -> String {
+        let inputs = w.fake.inputs.lock().unwrap();
+        let texts = inputs.iter().filter_map(|input| match input {
+            ScreenInput::Text(text) => Some(&**text),
+            _ => None,
+        });
+        texts.collect()
+    };
+    let (code, ()) = tokio::join!(w.code(A, &ag, &into), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        device.set_driver(SimDriver::Human).unwrap();
+    });
+    assert_eq!(code, "SIM_HUMAN_DRIVING");
+    let before = typed();
+    assert!(
+        long.starts_with(&before) && (30..80).contains(&before.len()),
+        "{before}"
+    );
+    // Undisturbed, all of it arrives once.
+    device.detach(&viewer);
+    w.fake.inputs.lock().unwrap().clear();
+    assert_eq!(w.code(A, &ag, &into).await, "ok");
+    assert_eq!(typed(), long);
+}
+
+#[tokio::test(start_paused = true)]
 async fn given_a_wait_should_return_when_the_text_shows_or_time_is_up() {
     let w = world(&[]);
     let ag = agent("ag-1");
@@ -409,6 +602,32 @@ async fn given_a_wait_should_return_when_the_text_shows_or_time_is_up() {
     w.fake.blind.store(usize::MAX, Ordering::SeqCst);
     let brief = r#"{"action":"wait","text":"Done","timeout_ms":600}"#;
     assert_eq!(w.code(A, &ag, brief).await, "SIM_FAILED");
+}
+
+/// An iPhone app answers with an application that holds nothing just after it comes up.
+#[tokio::test(start_paused = true)]
+async fn given_an_outline_with_nothing_in_it_should_look_again_and_never_call_the_screen_empty() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let bare = || {
+        *w.fake.nodes.lock().unwrap() = vec![Node {
+            kind: "application".into(),
+            label: "Settings".into(),
+            ..Node::default()
+        }];
+    };
+    let tap = r#"{"action":"tap","target":{"by":"label","label":"Go"}}"#;
+    for json in [r#"{"action":"snapshot"}"#, tap] {
+        bare();
+        let (code, ()) = tokio::join!(w.code(A, &ag, json), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            w.fake.show(&[("Go", 10.0)]);
+        });
+        assert_eq!(code, "ok", "{json}");
+        bare();
+        assert_eq!(w.code(A, &ag, json).await, "SIM_FAILED", "{json}");
+    }
 }
 
 #[tokio::test]
@@ -433,6 +652,31 @@ async fn given_engines_that_cannot_install_should_show_why_and_free_the_claim() 
     w.fake.cannot_ready.store(false, Ordering::SeqCst);
     let sim = w.open(A, &agent("ag-2"), OPEN).await;
     assert_eq!((sim.problem, sim.power), (None, SimPower::On));
+}
+
+/// As `pu sim open` asks: once to show it, then once more to wait.
+#[tokio::test(start_paused = true)]
+async fn given_an_opening_that_fails_after_its_answer_should_free_the_claim_and_fail_once() {
+    let w = world(&[]);
+    w.fake.cannot_ready.store(true, Ordering::SeqCst);
+    w.fake.ready_ms.store(1000, Ordering::SeqCst);
+    let at_once = r#"{"action":"open","wait":false}"#;
+    let sim = w.open(A, &agent("ag-1"), at_once).await;
+    assert!(sim.claim.is_some());
+    assert_eq!(w.code(A, &agent("ag-1"), OPEN).await, "SIM_INSTALL_FAILED");
+    assert_eq!(w.fake.readied.load(Ordering::SeqCst), 1);
+    assert_eq!(w.sims.all()[0].info().claim, None);
+    // And when nobody waits.
+    w.open(A, &agent("ag-1"), at_once).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(w.sims.all()[0].info().claim, None);
+    w.fake.cannot_ready.store(false, Ordering::SeqCst);
+    assert_eq!(w.code(A, &agent("ag-2"), OPEN).await, "ok");
+    // A claim it had already stays when the screen cannot be had again.
+    w.sims.all()[0].set_screen(None);
+    w.fake.cannot_ready.store(true, Ordering::SeqCst);
+    assert_eq!(w.code(A, &agent("ag-2"), OPEN).await, "SIM_INSTALL_FAILED");
+    assert!(w.sims.all()[0].info().claim.is_some());
 }
 
 #[tokio::test]
@@ -652,9 +896,15 @@ async fn given_a_simulator_deleted_while_shown_should_end_it_all_by_itself() {
     assert!(*viewer.closed().borrow());
     assert_eq!(viewer.why().0, SimClosedReason::Removed);
     assert!(sim.screen().is_none() && sim.claim_used().is_none());
-    while w.fake.finished.load(Ordering::SeqCst) == 0 || w.fake.retired.lock().unwrap().is_empty() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while w.fake.finished.load(Ordering::SeqCst) == 0
+            || w.fake.kept.lock().unwrap().contains_key("Mine")
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("its recording saved, and the engine's part of it ended");
     assert_eq!(w.code(A, &ag, TAP).await, "SIM_NOT_OPEN");
 }
 
@@ -1040,6 +1290,28 @@ async fn given_a_person_taking_over_while_an_agent_looks_should_touch_and_type_n
 
 // --- Files ---
 
+#[tokio::test]
+async fn given_a_file_address_should_open_it_only_for_this_machine() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(B, &ag, OPEN).await;
+    let sim_id = w.sims.all()[0].id.clone();
+    let viewer = Caller::Viewer(w.sims.attach(PEER, &sim_id).await.unwrap().1);
+    for (asker, caller, url, code) in [
+        (B, &ag, "file:///etc/hosts", "ok"),
+        (PEER, &ag, "file:///etc/hosts", "SIM_BAD_URL"),
+        (PEER, &viewer, "FiLe:/etc/hosts", "SIM_BAD_URL"),
+        (PEER, &ag, "https://example.com/file:x", "ok"),
+    ] {
+        let open = serde_json::json!({ "action": "open_url", "url": url, "sim_id": sim_id });
+        assert_eq!(
+            w.code(asker, caller, &open.to_string()).await,
+            code,
+            "{url}"
+        );
+    }
+}
+
 fn shot(path: &Path) -> String {
     serde_json::json!({ "action": "screenshot", "path": path }).to_string()
 }
@@ -1071,6 +1343,21 @@ async fn given_a_file_that_exists_should_never_replace_it() {
     for file in [&taken, &movie] {
         assert_eq!(std::fs::read(file).unwrap(), b"mine");
     }
+}
+
+#[tokio::test]
+async fn given_a_recording_that_does_not_end_well_should_keep_what_there_is() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let record = r#"{"action":"record","on":true}"#;
+    assert_eq!(w.code(A, &ag, record).await, "ok");
+    w.fake.cannot_finish.store(true, Ordering::SeqCst);
+    let stop = r#"{"action":"record","on":false}"#;
+    let error = w.run(A, &ag, stop).await.unwrap_err();
+    assert_eq!(error.code, "SIM_FAILED");
+    let left = error.message.rsplit("left at ").next().unwrap();
+    assert_eq!(std::fs::read(left).unwrap(), b"mp4");
 }
 
 #[cfg(unix)]
@@ -1140,6 +1427,24 @@ async fn given_a_forgotten_recording_should_end_when_idle_or_too_long() {
     }
     assert_eq!(finished(), 2);
     assert!(!w.sims.get("ios:Mine").unwrap().info().recording);
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_persons_recording_should_be_saved_before_the_idle_simulator_goes_off() {
+    let w = world(&[]);
+    let sim = w.open(A, &Caller::Person, OPEN).await;
+    let movie = w.dir.path().join("movie.mp4");
+    let record = serde_json::json!({
+        "action": "record", "on": true, "sim_id": sim.sim_id, "path": movie,
+    });
+    assert_eq!(w.code(A, &Caller::Person, &record.to_string()).await, "ok");
+    w.fake.finish_ms.store(5000, Ordering::SeqCst);
+    tokio::time::advance(REST_AFTER).await;
+    let ((), ()) = tokio::join!(w.sims.upkeep(|_| true), async {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(w.fake.is_on("made-0"));
+    });
+    assert!(movie.exists() && !w.fake.is_on("made-0"));
 }
 
 #[tokio::test]

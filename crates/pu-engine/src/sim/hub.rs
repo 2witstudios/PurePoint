@@ -95,7 +95,6 @@ pub struct Hub {
     kits: Arc<Kits>,
     run: PathBuf,
     owner: Owner,
-    http: reqwest::Client,
     running: tokio::sync::Mutex<Option<Running>>,
 }
 
@@ -110,22 +109,26 @@ fn printed(line: &str) -> Option<Address> {
     })
 }
 
+/// Made for each screen, not with the daemon: it fails on a machine without CA
+/// certificates, even though it only talks to this one.
+fn client() -> SimResult<reqwest::Client> {
+    #[allow(deprecated)] // As in `opencode_sidecar`: reqwest has no provider of its own.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|error| failed(&error.to_string()))
+}
+
 impl Hub {
     /// `run` is this engine's own folder.
     pub fn new(kits: Arc<Kits>, run: PathBuf, owner: Owner) -> Self {
-        #[allow(deprecated)] // As in `opencode_sidecar`: reqwest has no provider of its own.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(2))
-            .build()
-            .expect("a client without TLS roots");
         Self {
             kits,
             run,
             owner,
-            http,
             running: tokio::sync::Mutex::default(),
         }
     }
@@ -213,7 +216,7 @@ impl Hub {
             Some(running) if running.boots.contains_key(id) => running.at.clone(),
             _ => return Ok(()),
         };
-        self.http
+        client()?
             .post(at.retire())
             .bearer_auth(&at.token)
             .timeout(RETIRE)
@@ -237,6 +240,7 @@ impl Hub {
         boot: Option<&str>,
         events: ScreenEvents,
     ) -> SimResult<Arc<dyn Screen>> {
+        let http = client()?;
         let deadline = tokio::time::Instant::now() + CONNECT;
         // The server knows a simulator only a moment after it is on.
         let (at, socket) = loop {
@@ -261,7 +265,6 @@ impl Hub {
         let (inputs, queue) = mpsc::unbounded_channel();
         let (size, sizes) = watch::channel(None);
         let base = format!("http://{}", at.helper(id));
-        let http = self.http.clone();
         let token = at.token.clone();
         let video = Video {
             http: http.clone(),
@@ -409,7 +412,7 @@ fn messages(input: &ScreenInput, turned: SimOrientation, pasted: &mut u64) -> Ve
                 // iOS asks the person first whether the app may paste.
                 None => {
                     *pasted += 1;
-                    let body = json!({ "requestId": *pasted, "text": text });
+                    let body = json!({ "requestId": *pasted, "text": &**text });
                     vec![message(kind::PASTE, &body)]
                 }
             }
@@ -843,7 +846,9 @@ impl Screens for Hub {
 
     fn stop(&self) -> Fut<'_, ()> {
         Box::pin(async move {
-            let Some(mut hub) = self.running.lock().await.take() else {
+            // Held through the sweep, which would end one that starts meanwhile too.
+            let mut running = self.running.lock().await;
+            let Some(mut hub) = running.take() else {
                 return Ok(());
             };
             let _ = hub.child.start_kill();
@@ -1055,17 +1060,13 @@ mod tests {
         Hub::new(kits, dir.join("run"), Owner::default())
     }
 
-    fn running(at: Address) -> Running {
+    /// Stands in for the server's process.
+    fn stand_in(at: Address) -> Running {
+        let program = std::env::current_exe().unwrap();
+        let mut command = tokio::process::Command::from(pu_core::process::command(program));
+        command.arg("--list").stdout(Stdio::null());
         Running {
-            // Stands in for the server's process.
-            child: tokio::process::Command::from(pu_core::process::command(
-                std::env::current_exe().unwrap(),
-            ))
-            .arg("--list")
-            .stdout(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap(),
+            child: command.kill_on_drop(true).spawn().unwrap(),
             recorded: Recorded::default(),
             at,
             boots: HashMap::new(),
@@ -1073,11 +1074,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_a_server_that_is_stopped_should_let_none_start_until_the_sweep_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        *hub.running.lock().await = Some(stand_in(Address {
+            port: 1,
+            token: String::new(),
+        }));
+        let mut stopping = hub.stop();
+        std::future::poll_fn(|context| {
+            assert!(stopping.as_mut().poll(context).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(hub.running.try_lock().is_err());
+        stopping.await.unwrap();
+        assert!(hub.running.try_lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn given_the_engines_server_should_show_and_drive_and_notice_when_it_ends() {
         let (at, mut asks) = server().await;
         let dir = tempfile::tempdir().unwrap();
         let hub = hub(dir.path());
-        *hub.running.lock().await = Some(running(at));
+        *hub.running.lock().await = Some(stand_in(at));
         let (seen, mut events) = mpsc::unbounded_channel();
         let events_to: ScreenEvents = Arc::new(move |event| {
             let _ = seen.send(event);
@@ -1111,7 +1131,7 @@ mod tests {
         // Without a server there is nothing to end.
         hub.retire("ID").await.unwrap();
         assert!(!hub.is_stale("ID", Some("1")).await.unwrap());
-        *hub.running.lock().await = Some(running(at));
+        *hub.running.lock().await = Some(stand_in(at));
         // The server never heard of this one, and must not turn it off.
         hub.retire("ID").await.unwrap();
         let _screen = hub.open("ID", Some("1"), Arc::new(|_| {})).await.unwrap();

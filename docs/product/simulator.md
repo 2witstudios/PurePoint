@@ -40,9 +40,9 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 
 ! [SIM-D8] **Watching is View, driving is Control** (`sim_attach` and `sim` in a grant). Every op on a pane's stream is checked as an op of its own.
 
-! [SIM-D9] **Another machine's member sees only what its projects have.** With a grant for project A it sees PurePoint's own simulators that are free, and those an agent of project A has. PurePoint's own that another project's agent has answers `SIM_IN_USE`, without saying whose. The person's own, unless an agent of project A has it, answers `SIM_NOT_FOUND`, word for word the same as one that does not exist. It may name only agents of its project (`SIM_NOT_YOUR_AGENT`). An open pane closes as soon as another project's agent claims what it shows, and a read under way answers nothing. PurePoint's own is not wiped between claims: once a claim ends, a peer may see what it left there, such as another project's app, its data and its log.
+! [SIM-D9] **Another machine's member sees only what its projects have.** With a grant for project A it sees PurePoint's own simulators, and those an agent of project A has. While another project's agent has one of PurePoint's own, a peer sees that it is in use, but not by which agent or project, and ops on it answer `SIM_IN_USE`. The person's own, unless an agent of project A has it, answers `SIM_NOT_FOUND`, word for word the same as one that does not exist. It may name only agents of its project (`SIM_NOT_YOUR_AGENT`). An open pane closes as soon as another project's agent claims what it shows, and a read under way answers nothing. PurePoint's own is not wiped between claims: once a claim ends, a peer may see what it left there, such as another project's app, its data and its log.
 
-! [SIM-D10] **Files stay where they may.** A path from another machine's member must lie inside its project after links and `..` are resolved (`SIM_BAD_PATH`). No screenshot or recording ever replaces a file, whoever asks (`SIM_FILE_EXISTS`).
+! [SIM-D10] **Files stay where they may.** A path from another machine's member must lie inside its project after links and `..` are resolved (`SIM_BAD_PATH`), and it opens no `file:` address (`SIM_BAD_URL`): an iOS simulator's apps read the Mac's own files. No screenshot or recording ever replaces a file, whoever asks (`SIM_FILE_EXISTS`).
 
 ! [SIM-D11] **Opening changes a few of the simulator's settings, the person's own included.** iOS: accessibility is on, or apps have no outline; smart punctuation, autocorrection, automatic capitals and the double-space period are off, or `--` arrives as a dash. Android: the screen stays awake, and the on-screen keyboard stays closed, or it covers where a swipe begins.
 
@@ -53,6 +53,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - Given an agent opens one, should show it in the agent's workspace while it starts, with what it is waiting for (`--no-show` leaves it out). Should open it all the same, with a note, when no app is there to show it or the app declines.
 - Given an opening that fails, should say why in the pane, with a way to try again, and end the claim that opening made.
 - Given a snapshot, should print each thing once, with a ref (`e5`) on it. Refs hold until the next snapshot. A ref whose element moved is tapped where it is now; one that is gone is `SIM_STALE_REF`.
+- Given a screen with nothing to read but the app itself, as just after an app comes up, a snapshot or a label should look again for up to 4 s, then answer that it cannot be read yet (`SIM_FAILED`). It never says that the screen is empty, or that the label is not there.
 - Given a label, should act on the one thing with that label, and refuse when there are several (`SIM_AMBIGUOUS`). A row and what is inside it count as one. An empty field with no label is found by its placeholder.
 - Given text for a field, should replace what is in it, and type any language and emoji as written.
 - Given a recording, should save it when it is stopped, when its claim ends or after 30 minutes. Android before 14 stops by itself after three.
@@ -66,7 +67,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 
 - CLI: [`pu sim`](cli.md). Wire: [IPC reference, Simulator](../reference/ipc-api.md#simulator). Protocol 27.
 - Files on the daemon's machine: `~/.pu/sim/screenshots/`, `~/.pu/sim/recordings/`, `~/.pu/sim/<version set>/`, and `sim/` in each daemon's own state folder.
-- Workspace: a tab of kind `simulator`, opened with `show_sim`.
+- Workspace: a tab of kind `simulator`, opened with `show_sim`. Showing one whose pane's stream has ended connects it again. To a daemon older than protocol 27, the Mac and iPad describe such a tab as a page: it can't read the word, and would end the project's workspace stream.
 
 ## Limits
 
@@ -75,6 +76,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - **Android outlines** cannot be read while something on the screen keeps moving. Take a screenshot instead.
 - **Android app names** are package names: its shell does not tell what an icon is called.
 - **An emulator the person started without its control port** has to be turned off and opened from PurePoint.
+- **A daemon that is a systemd service** (Linux) takes the emulators it started with it when the service stops: systemd ends everything the service started.
 - Real phones, audio, camera, location and biometrics are not there.
 
 ## How it is tested

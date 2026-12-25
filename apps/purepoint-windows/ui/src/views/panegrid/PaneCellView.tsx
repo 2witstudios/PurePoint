@@ -339,6 +339,28 @@ function SimTab({
     },
     [registry, surfaceId, workspaceId],
   );
+  const projectRoot = project?.projectRoot ?? null;
+  const onDriven = useCallback(
+    (driven: boolean) => {
+      if (projectRoot !== null && simId !== null) registry.setSimDriven(projectRoot, simId, driven);
+    },
+    [registry, projectRoot, simId],
+  );
+  const onEnded = useCallback(
+    (ended: boolean) => {
+      if (projectRoot !== null && simId !== null) registry.setSimEnded(projectRoot, simId, ended);
+    },
+    [registry, projectRoot, simId],
+  );
+  // An agent showed this simulator again (`show_sim`): a stream that ended attaches again.
+  const [revive, setRevive] = useState(0);
+  useEffect(
+    () =>
+      registry.onSimShown((shownIn, shown) => {
+        if (shownIn === workspaceId && shown === surfaceId) setRevive((n) => n + 1);
+      }),
+    [registry, surfaceId, workspaceId],
+  );
   if (project === null) {
     return (
       <div className="pane-browser-unavailable" onMouseDown={onFocus}>
@@ -363,6 +385,9 @@ function SimTab({
       onChoose={onChoose}
       agentName={(agentId) => registry.agentName(project.projectRoot, agentId)}
       request={request}
+      revive={revive}
+      onDriven={onDriven}
+      onEnded={onEnded}
     />
   );
 }

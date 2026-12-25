@@ -11,10 +11,12 @@
 //! - a simulator that is turned off does not end the stream: the daemon sends its state with
 //!   `power: off` and frames follow again once something opens it (the pane's Start button
 //!   sends `open` as a one-shot request, not on this stream);
-//! - `sim_closed` (it was removed, or another project's agent has it) ends the session
-//!   ([`SimEvent::Closed`]);
-//! - an error answering the attach is final ([`SimEvent::Failed`]): `SIM_NOT_FOUND` (it is gone)
-//!   and `SIM_UNAVAILABLE` (no simulator support on that machine) need the person;
+//! - `sim_closed` ends the session ([`SimEvent::Closed`]), and is the daemon's answer only when
+//!   the simulator is gone (`removed`, also for an attach to one that no longer exists) or
+//!   another project's agent has it (`in_use`);
+//! - any other error answering the attach (`SIM_UNAVAILABLE`, `SIM_NOT_READY`, ...) is shown as
+//!   an error with Try Again ([`SimEvent::Failed`]), not as a removed simulator; those that
+//!   pass by themselves (`viewer::stream::PASSING_CODES`) are retried;
 //! - an error on a live stream is a refused op, shown for a moment ([`SimEvent::Notice`]);
 //! - a screenshot or recording saved on the daemon's machine is reported ([`SimEvent::Saved`]).
 
@@ -22,7 +24,7 @@ use pu_core::protocol::{Request, Response, SimClosedReason, SimInfo, SimOp};
 use serde::Serialize;
 
 use crate::daemon::client::DaemonClient;
-use crate::viewer::stream::{Step, Stream, Timing, Viewer};
+use crate::viewer::stream::{Step, Stream, Timing, Viewer, passes};
 
 /// What the session tells the view.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -94,9 +96,6 @@ impl SimOptions {
 /// The message the pane shows for a final error.
 pub fn describe(code: &str, message: &str) -> String {
     match code {
-        "SIM_NOT_FOUND" if message.is_empty() => {
-            "This simulator is no longer on the project's machine.".into()
-        }
         "SIM_UNAVAILABLE" if message.is_empty() => {
             "The project's machine cannot run simulators yet. Update PurePoint there.".into()
         }
@@ -117,6 +116,7 @@ impl SimSession {
         let viewer = SimViewer {
             project_root: options.project_root,
             sim_id: options.sim_id,
+            watching: false,
         };
         Self(Stream::start(client, viewer, options.timing, sink))
     }
@@ -137,6 +137,8 @@ impl SimSession {
 pub(crate) struct SimViewer {
     project_root: String,
     sim_id: String,
+    /// The daemon refused this viewer as one that may only watch: it sends no size again.
+    watching: bool,
 }
 
 impl Viewer for SimViewer {
@@ -156,6 +158,8 @@ impl Viewer for SimViewer {
             Response::SimClosed {
                 reason, message, ..
             } => Step::End(SimEvent::Closed { reason, message }),
+            // The machine is out of reach for now, or its session is being opened again.
+            Response::Error { message, code, .. } if passes(&code) => Step::Retry(message),
             Response::Error { code, message, .. } => {
                 let message = describe(&code, &message);
                 Step::End(SimEvent::Failed { code, message })
@@ -194,7 +198,10 @@ impl Viewer for SimViewer {
                 what: Saved::Recording,
                 path,
             },
-            Response::Error { code, message, .. } => SimEvent::Notice { code, message },
+            Response::Error { code, message, .. } => {
+                self.watching |= code == "not_granted";
+                SimEvent::Notice { code, message }
+            }
             _ => return Step::Go(Vec::new()),
         };
         Step::Go(vec![event])
@@ -210,6 +217,10 @@ impl Viewer for SimViewer {
 
     fn is_resize(op: &SimOp) -> bool {
         matches!(op, SimOp::Resize { .. })
+    }
+
+    fn replays_size(&self) -> bool {
+        !self.watching
     }
 
     fn live() -> SimEvent {

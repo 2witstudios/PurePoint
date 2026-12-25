@@ -162,23 +162,46 @@ async fn given_a_simulator_should_attach_stream_frames_and_send_ops_as_the_perso
 }
 
 #[tokio::test]
-async fn given_a_simulator_that_is_gone_should_fail_with_its_message() {
+async fn given_an_attach_to_a_simulator_that_is_gone_should_close_as_removed() {
+    // The engine answers an attach to a simulator that no longer exists with `sim_closed`.
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let _session = SimSession::start(daemon.client(), options(), sink);
+    let mut conn = daemon.accept().await;
+    conn.request().await;
+    conn.send(&Response::SimClosed {
+        sim_id: "S1".into(),
+        reason: SimClosedReason::Removed,
+        message: "No simulator S1 on this machine".into(),
+    })
+    .await;
+    assert_eq!(
+        next(&mut seen).await,
+        SimEvent::Closed {
+            reason: SimClosedReason::Removed,
+            message: "No simulator S1 on this machine".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn given_any_other_refused_attach_should_fail_as_an_error_not_a_removed_simulator() {
     let mut daemon = FakeDaemon::start();
     let (sink, mut seen) = sink();
     let _session = SimSession::start(daemon.client(), options(), sink);
     let mut conn = daemon.accept().await;
     conn.request().await;
     conn.send(&Response::Error {
-        code: "SIM_NOT_FOUND".into(),
-        message: "No simulator S1 on this machine".into(),
+        code: "SIM_UNAVAILABLE".into(),
+        message: "This Mac cannot list simulators right now".into(),
         detail: None,
     })
     .await;
     assert_eq!(
         next(&mut seen).await,
         SimEvent::Failed {
-            code: "SIM_NOT_FOUND".into(),
-            message: "No simulator S1 on this machine".into()
+            code: "SIM_UNAVAILABLE".into(),
+            message: "This Mac cannot list simulators right now".into()
         }
     );
 }
@@ -251,4 +274,89 @@ async fn given_a_dropped_stream_should_reattach_and_replay_the_last_size() {
     next(&mut seen).await;
     assert_eq!(next(&mut seen).await, SimEvent::Live);
     assert_request(conn.request().await, resize);
+}
+
+#[tokio::test]
+async fn given_a_refused_size_should_not_replay_it_after_a_reconnect() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let session = SimSession::start(daemon.client(), options(), sink);
+    session.send(SimOp::Resize {
+        sim_id: None,
+        width: 600,
+        height: 1300,
+    });
+    let mut conn = daemon.accept().await;
+    conn.request().await;
+    conn.send(&Response::SimAttached {
+        sim: sim(SimPower::On),
+    })
+    .await;
+    next(&mut seen).await;
+    assert_eq!(next(&mut seen).await, SimEvent::Live);
+    conn.request().await; // the size
+    conn.send(&Response::Error {
+        code: "not_granted".into(),
+        message: "Not allowed".into(),
+        detail: None,
+    })
+    .await;
+    assert!(matches!(next(&mut seen).await, SimEvent::Notice { .. }));
+
+    drop(conn);
+    assert!(matches!(next(&mut seen).await, SimEvent::Retrying { .. }));
+    let mut conn = daemon.accept().await;
+    conn.request().await;
+    conn.send(&Response::SimAttached {
+        sim: sim(SimPower::On),
+    })
+    .await;
+    next(&mut seen).await;
+    assert_eq!(next(&mut seen).await, SimEvent::Live);
+    // An ack is the next thing written: no size went before it.
+    session.send_on(
+        SimOp::FrameAck {
+            sim_id: None,
+            seq: 1,
+        },
+        2,
+    );
+    assert_request(
+        conn.request().await,
+        serde_json::json!({
+            "type": "sim",
+            "project_root": "/p",
+            "op": {"action": "frame_ack", "sim_id": null, "seq": 1}
+        }),
+    );
+}
+
+#[tokio::test]
+async fn given_a_refusal_that_passes_should_attach_again_not_end() {
+    for code in crate::viewer::stream::PASSING_CODES {
+        let mut daemon = FakeDaemon::start();
+        let (sink, mut seen) = sink();
+        let _session = SimSession::start(daemon.client(), options(), sink);
+        let mut conn = daemon.accept().await;
+        conn.request().await;
+        conn.send(&Response::Error {
+            code: code.into(),
+            message: "for now".into(),
+            detail: None,
+        })
+        .await;
+        assert!(
+            matches!(next(&mut seen).await, SimEvent::Retrying { attempt: 1, .. }),
+            "{code}"
+        );
+        let mut again = daemon.accept().await;
+        again.request().await;
+        again
+            .send(&Response::SimAttached {
+                sim: sim(SimPower::On),
+            })
+            .await;
+        next(&mut seen).await;
+        assert_eq!(next(&mut seen).await, SimEvent::Live, "{code}");
+    }
 }

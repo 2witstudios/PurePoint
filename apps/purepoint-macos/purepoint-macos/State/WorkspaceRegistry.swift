@@ -16,6 +16,15 @@ private struct SurfaceReservation {
     let container: WorkspaceContainer
 }
 
+/// A simulator in view, as far as an agent's request to show something needs to know it.
+@MainActor protocol SimOnScreen: AnyObject {
+    /// Its stream is over, and stays so until `tryAgain`.
+    var hasEnded: Bool { get }
+    /// The person drives it from this tab.
+    var holdsControl: Bool { get }
+    func tryAgain()
+}
+
 /// The single source of truth for pane grouping across every open project.
 ///
 /// The sidebar, the detail view, and the menu commands all read workspaces from here and
@@ -61,6 +70,8 @@ final class WorkspaceRegistry {
     @ObservationIgnored var agentName: ((String, String) -> String?)?
     /// The clock stamped on tabs workspace commands open; tests replace it.
     @ObservationIgnored var now: () -> Date = Date.init
+    /// The simulators in view, by the tab showing each.
+    @ObservationIgnored private var simulators: [SimTab: any SimOnScreen] = [:]
     /// Each workspace's on-screen size in points, reported by its pane grid view.
     @ObservationIgnored private var containerSizes: [String: CGSize] = [:]
 
@@ -643,6 +654,21 @@ final class WorkspaceRegistry {
         openSimulator(workspaceId: workspaceId, surfaceId: surfaceId, simId: simId, name: name)
     }
 
+    func simulatorAppeared(_ shown: any SimOnScreen, workspaceId: String, surfaceId: Int) {
+        simulators[SimTab(workspaceId: workspaceId, surfaceId: surfaceId)] = shown
+    }
+
+    /// A tab moved to another pane appears there before it disappears here.
+    func simulatorDisappeared(_ shown: any SimOnScreen, workspaceId: String, surfaceId: Int) {
+        let tab = SimTab(workspaceId: workspaceId, surfaceId: surfaceId)
+        if simulators[tab] === shown { simulators[tab] = nil }
+    }
+
+    private struct SimTab: Hashable {
+        var workspaceId: String
+        var surfaceId: Int
+    }
+
     /// Show the file navigator in a tab (optionally opened on a file). No daemon involved.
     func openFile(workspaceId: String, surfaceId: Int, path: String?) {
         mutate(workspaceId) { $0.setContent(.file(path: path), forSurface: surfaceId) }
@@ -966,12 +992,18 @@ final class WorkspaceRegistry {
 
     /// Put a page or a simulator on screen: already shown → bring it forward; a pane with the
     /// caller's pages or simulators → a tab there; room → a new pane right of the caller's chat; no room → a
-    /// tab beside the chat that does not cover it. Never moves the person's focus.
+    /// tab beside the chat that does not cover it. Never moves the person's focus, and never
+    /// covers a simulator the person is driving: a hidden one would lose their control.
     private func showBeside(
         _ content: SurfaceContent, called thing: String, isShowing: (SurfaceContent) -> Bool, in current: Workspace, named workspaceName: String, caller: String?, callerLeaf: Int,
         containerSize: CGSize?, openedAt: Int64
     ) -> (WorkspaceOutcome, String) {
         let workspaceId = current.id
+        func simulator(_ surfaceId: Int?) -> (any SimOnScreen)? {
+            surfaceId.flatMap { simulators[SimTab(workspaceId: workspaceId, surfaceId: $0)] }
+        }
+        func isDriven(_ leafId: Int) -> Bool { simulator(current.panes[leafId]?.activeTabId)?.holdsControl ?? false }
+        let behind = "behind the simulator the person is driving. Ask them to look at it."
         func isPage(_ surface: Surface) -> Bool {
             switch surface.content {
             case .browser, .simulator: true
@@ -981,7 +1013,14 @@ final class WorkspaceRegistry {
         // 1. Already shown.
         if let shown = current.surfaces.first(where: { isShowing($0.surface.content) }) {
             if current.panes[shown.leafId]?.activeTabId == shown.surface.id {
+                if let ended = simulator(shown.surface.id), ended.hasEnded {
+                    ended.tryAgain()
+                    return (.applied, "Already open as t\(shown.surface.id) in p\(shown.leafId); connected to it again.")
+                }
                 return (.unchanged, "Already open as t\(shown.surface.id) in p\(shown.leafId).")
+            }
+            if isDriven(shown.leafId) {
+                return (.unchanged, "Already open as t\(shown.surface.id) in p\(shown.leafId), \(behind)")
             }
             mutate(workspaceId) { $0.panes[shown.leafId]?.activeTabId = shown.surface.id }
             return (.applied, "Already open as t\(shown.surface.id) in p\(shown.leafId); brought it forward.")
@@ -993,9 +1032,10 @@ final class WorkspaceRegistry {
                 && (current.panes[leafId]?.tabs ?? []).contains(where: { isPage($0) && (caller == nil || $0.openedBy == caller) })
         }),
             let tab = newTabKeepingFocus(
-                workspaceId: workspaceId, leafId: pagesLeaf, content: content, select: true, openedBy: caller,
-                at: openedAt)
+                workspaceId: workspaceId, leafId: pagesLeaf, content: content, select: !isDriven(pagesLeaf),
+                openedBy: caller, at: openedAt)
         {
+            if isDriven(pagesLeaf) { return (.applied, "Opened \(thing) as t\(tab) in p\(pagesLeaf), \(behind)") }
             return (.applied, "Opened \(thing) as t\(tab) in p\(pagesLeaf), beside your other pages.")
         }
         // 3. Room for a pane to the right of the caller's chat.
@@ -1011,8 +1051,9 @@ final class WorkspaceRegistry {
         }
         // 4. No room: a tab beside the chat, left behind it so the chat stays visible.
         let besideChat = callerChatLeaf == callerLeaf
+        let covers = !besideChat && isDriven(callerLeaf)
         guard let tab = newTabKeepingFocus(
-            workspaceId: workspaceId, leafId: callerLeaf, content: content, select: !besideChat, openedBy: caller,
+            workspaceId: workspaceId, leafId: callerLeaf, content: content, select: !besideChat && !covers, openedBy: caller,
             at: openedAt)
         else { return (.notFound, "No pane p\(callerLeaf) in \(workspaceName).") }
         if besideChat {
@@ -1022,6 +1063,7 @@ final class WorkspaceRegistry {
                     + "Ask the person to look at it, or select it with `pu tab select t\(tab)`."
             )
         }
+        if covers { return (.applied, "Opened \(thing) as t\(tab) in p\(callerLeaf), \(behind)") }
         return (.applied, "Opened \(thing) as t\(tab) in p\(callerLeaf).")
     }
 

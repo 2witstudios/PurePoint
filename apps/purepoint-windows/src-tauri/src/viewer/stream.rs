@@ -36,6 +36,22 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Swift's schedule: three quick retries, then every two seconds.
 pub const FAST_RETRIES: u32 = 3;
 
+/// Refusals that pass by themselves, such as a machine that can't be reached for now: an
+/// attach refused with one is tried again, not ended (Apple's `MeshErrors.passingCodes`).
+pub const PASSING_CODES: [&str; 6] = [
+    "BUSY",
+    "PEER_BUSY",
+    "PEER_UNREACHABLE",
+    "SHUTDOWN",
+    "CERT_EXPIRED",
+    "OPENING_ENDED",
+];
+
+/// Whether a daemon refusal passes by itself (see [`PASSING_CODES`]).
+pub fn passes(code: &str) -> bool {
+    PASSING_CODES.contains(&code)
+}
+
 /// The wait before retry `attempt` (1-based).
 pub fn retry_delay(attempt: u32, fast: Duration, slow: Duration) -> Duration {
     if attempt <= FAST_RETRIES { fast } else { slow }
@@ -104,6 +120,11 @@ pub trait Viewer: Send + 'static {
 
     /// The size the pane asks for, when `op` is one: kept, and replayed on each attach.
     fn is_resize(op: &Self::Op) -> bool;
+
+    /// Whether the kept size is replayed on the next attach (a viewer refused it may not send it).
+    fn replays_size(&self) -> bool {
+        true
+    }
 
     fn live() -> Self::Event;
 
@@ -325,7 +346,7 @@ impl<V: Viewer> Worker<V> {
         self.live_since = Some(tokio::time::Instant::now());
         self.streams += 1;
         (self.sink)(V::live());
-        if let Some(size) = self.size.clone() {
+        if let Some(size) = self.size.clone().filter(|_| self.viewer.replays_size()) {
             let request = self.viewer.request(size);
             if let Err(message) =
                 write_within(self.timing.write_timeout, &mut writer, &request).await

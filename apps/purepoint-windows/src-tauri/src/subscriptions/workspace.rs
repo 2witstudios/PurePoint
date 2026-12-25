@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use pu_core::protocol::{Request, Response, WorkspaceAnswer, WorkspaceOutcome};
+use pu_core::protocol::{Request, Response, TabContent, WorkspaceAnswer, WorkspaceOutcome};
 
 use super::{
     Emit, Gated, Retries, RetryPolicy, SubscriptionEvent, SubscriptionKind, SubscriptionState,
@@ -20,11 +20,79 @@ use super::{
 use super::{emit_state, next_reply};
 use crate::daemon::client::{BoxWrite, DaemonClient, DaemonError, parse, write_request};
 
-/// The write half of the current workspace connection, shared with [`AnswerWriter::answer`].
+/// The first protocol whose daemon knows a simulator tab.
+pub const SIMULATOR_PROTOCOL: u32 = 27;
+
+/// The write half of the current workspace connection, shared with [`AnswerWriter::answer`],
+/// and what the app knows of the daemon on the other end.
 #[derive(Clone, Default)]
-pub struct AnswerWriter(Arc<tokio::sync::Mutex<Option<BoxWrite>>>);
+pub struct AnswerWriter {
+    write: Arc<tokio::sync::Mutex<Option<BoxWrite>>>,
+    /// The daemon the connection is to, asked its protocol when an answer names a simulator.
+    client: Arc<std::sync::Mutex<Option<DaemonClient>>>,
+    /// Whether that daemon can read a simulator tab; asked once per connection, when needed.
+    knows_simulators: Arc<tokio::sync::Mutex<Option<bool>>>,
+}
+
+/// Whether `answer` names a simulator tab.
+fn names_simulator(answer: &WorkspaceAnswer) -> bool {
+    answer.snapshot.as_ref().is_some_and(|snapshot| {
+        snapshot.panes.iter().any(|pane| {
+            pane.tabs
+                .iter()
+                .any(|tab| tab.content == TabContent::Simulator)
+        })
+    })
+}
+
+/// The same answer without the one word a daemon older than [`SIMULATOR_PROTOCOL`] can't read,
+/// which would end the project's workspace stream: a simulator tab is a page to it, under its
+/// own name (as Apple's `WorkspaceAnswer.withoutSimulators`).
+fn without_simulators(mut answer: WorkspaceAnswer) -> WorkspaceAnswer {
+    if let Some(snapshot) = answer.snapshot.as_mut() {
+        for tab in snapshot
+            .panes
+            .iter_mut()
+            .flat_map(|pane| pane.tabs.iter_mut())
+        {
+            if tab.content == TabContent::Simulator {
+                tab.content = TabContent::Page;
+                tab.sim_id = None;
+            }
+        }
+    }
+    answer
+}
 
 impl AnswerWriter {
+    fn set_client(&self, client: DaemonClient) {
+        *self.client.lock().unwrap_or_else(|e| e.into_inner()) = Some(client);
+    }
+
+    /// Whether the daemon reads simulator tabs, asked once per connection. A daemon that
+    /// cannot say is treated as an older one: a page is always readable.
+    async fn daemon_knows_simulators(&self) -> bool {
+        let mut known = self.knows_simulators.lock().await;
+        if let Some(knows) = *known {
+            return knows;
+        }
+        let client = self
+            .client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let knows = match client {
+            Some(client) => matches!(
+                client.request(&Request::Health).await,
+                Ok(Response::HealthReport { protocol_version, .. })
+                    if protocol_version >= SIMULATOR_PROTOCOL
+            ),
+            None => false,
+        };
+        *known = Some(knows);
+        knows
+    }
+
     /// Write the app's answer to `request_id` on the current connection; false when there is
     /// none or the write failed (the daemon then reports that no app answered).
     pub async fn answer(
@@ -33,7 +101,12 @@ impl AnswerWriter {
         request_id: &str,
         answer: WorkspaceAnswer,
     ) -> bool {
-        let mut slot = self.0.lock().await;
+        let answer = if names_simulator(&answer) && !self.daemon_knows_simulators().await {
+            without_simulators(answer)
+        } else {
+            answer
+        };
+        let mut slot = self.write.lock().await;
         let Some(writer) = slot.as_mut() else {
             return false;
         };
@@ -62,13 +135,16 @@ pub async fn run(
             state,
         )
     };
+    writer.set_client(client.clone());
     let mut retries = Retries::new(policy);
     let mut gated = Gated::new(&client);
     loop {
         gated.before_attempt().await;
         let mut subscribed = false;
         let error = stream(&client, &project_root, &emit, &writer, &mut subscribed).await;
-        *writer.0.lock().await = None;
+        *writer.write.lock().await = None;
+        // The daemon may come back updated: ask again what it reads.
+        *writer.knows_simulators.lock().await = None;
         // A remote stream that subscribed starts its count again, also when it then failed
         // because the machine went down (that failure is not counted below either).
         if subscribed && gated.is_remote() {
@@ -100,7 +176,7 @@ async fn stream(
         Err(error) => return error,
     };
     {
-        let mut slot = writer.0.lock().await;
+        let mut slot = writer.write.lock().await;
         let write = slot.insert(write);
         let request = Request::SubscribeWorkspace {
             project_root: project_root.to_owned(),

@@ -29,8 +29,12 @@ final class SimSession: ViewerStreamOwner {
 
     private(set) var phase: Phase
     private(set) var sim: SimInfo?
-    /// The latest picture, already upright.
-    private(set) var frame: CGImage?
+    /// The latest picture, already upright. It changes many times a second: a view that reads it
+    /// is drawn again each time, so only the canvas should. `hasPicture` is for the rest.
+    private(set) var frame: CGImage? {
+        didSet { if hasPicture != (frame != nil) { hasPicture = frame != nil } }
+    }
+    private(set) var hasPicture = false
     /// This pane's person took control (another pane's may have).
     private(set) var isDrivingHere = false
     /// The daemon refused an op because this device or machine may only watch.
@@ -65,6 +69,8 @@ final class SimSession: ViewerStreamOwner {
     @ObservationIgnored private var drawnSize: (width: Int, height: Int)?
     /// Input went out that takes control; the state that says so has not come back.
     @ObservationIgnored private var tookControl = false
+    /// This attach sent a state or a picture, which a stream that works does at once.
+    @ObservationIgnored private var hasBegun = false
 
     init(
         client: DaemonClient, projectRoot: String, simId: String?, name: String?,
@@ -87,6 +93,11 @@ final class SimSession: ViewerStreamOwner {
     var screenSize: CGSize? {
         sim?.screen?.size ?? frame.map { CGSize(width: $0.width, height: $0.height) }
     }
+
+    /// The stream is over, and only `tryAgain` brings it back.
+    var hasEnded: Bool { simId != nil && !stream.isRunning }
+    /// This pane's person has control, or did something that takes it.
+    var holdsControl: Bool { isDrivingHere || tookControl }
 
     // MARK: - Lifecycle
 
@@ -280,6 +291,7 @@ final class SimSession: ViewerStreamOwner {
     }
 
     func attached(_ reply: DaemonResponse) throws -> [DaemonRequest] {
+        hasBegun = false
         switch reply {
         case .simAttached(let info): adopt(info)
         case .error(let code, let message, _):
@@ -294,6 +306,7 @@ final class SimSession: ViewerStreamOwner {
     func received(_ response: DaemonResponse) async -> Bool {
         switch response {
         case .simFrame(let payload):
+            hasBegun = true
             let decoded = await ViewerFrame.decoded(payload.data, turned: payload.rotation)
             // A session stopped while the frame decoded must not touch the pane.
             guard !Task.isCancelled else { return false }
@@ -303,6 +316,7 @@ final class SimSession: ViewerStreamOwner {
             // Acked once drawn: the daemon sends at most two frames ahead of the screen.
             send(.frameAck(seq: payload.seq))
         case .simState(let info), .sim(let info):
+            hasBegun = true
             adopt(info)
         case .simScreenshot(let path):
             notices.show(.saved(path: path, recording: false), for: .seconds(8))
@@ -315,6 +329,12 @@ final class SimSession: ViewerStreamOwner {
             return false
         case .error(let code, let message, _):
             tookControl = false
+            if !hasBegun, code.hasPrefix("SIM_") {
+                // Attached, then refused after all: the daemon sends nothing more.
+                isUnavailable = code == "SIM_UNAVAILABLE"
+                phase = .failed(describe(code: code, message: message))
+                return false
+            }
             noteRefusal(code)
             if code != "not_granted" || acted { say(describe(code: code, message: message)) }
         default:
@@ -332,7 +352,9 @@ final class SimSession: ViewerStreamOwner {
         let renamed = info.name != knownName
         sim = info
         knownName = info.name
-        if info.power != .on { frame = nil }
+        // Kept while it starts: the first picture may come before the state that says it is on,
+        // and a still screen sends no other.
+        if info.power == .off || info.power == .shuttingDown { frame = nil }
         if info.isHumanDriving {
             if tookControl { (isDrivingHere, tookControl) = (true, false) }
         } else {
@@ -359,7 +381,7 @@ final class SimSession: ViewerStreamOwner {
         case .choosing: return nil
         case .closed(let message): return Cover(text: message, action: .tryAgain)
         case .failed(let message): return Cover(text: message, action: .tryAgain, offersOthers: !isUnavailable)
-        case .connecting where frame == nil: return Cover(text: "Connecting to \(name)\u{2026}", isWorking: true)
+        case .connecting where !hasPicture: return Cover(text: "Connecting to \(name)\u{2026}", isWorking: true)
         case .connecting: return nil
         case .live: break
         }
@@ -372,7 +394,7 @@ final class SimSession: ViewerStreamOwner {
                 text: sim.progress?.message ?? "Starting \(sim.name)\u{2026}", isWorking: true,
                 percent: sim.progress?.percent)
         case .shuttingDown: return Cover(text: "Turning off \(sim.name)\u{2026}", isWorking: true)
-        case .on: return frame == nil ? Cover(text: sim.progress?.message ?? "Waiting for the picture\u{2026}", isWorking: true, percent: sim.progress?.percent) : nil
+        case .on: return !hasPicture ? Cover(text: sim.progress?.message ?? "Waiting for the picture\u{2026}", isWorking: true, percent: sim.progress?.percent) : nil
         }
     }
 

@@ -25,6 +25,9 @@ use crate::viewers::Audience;
 
 /// An agent that does nothing with its simulator for this long loses it.
 pub const CLAIM_IDLE: Duration = Duration::from_secs(10 * 60);
+/// A simulator nobody uses is let go of after this long, and turned off if the daemon
+/// turned it on.
+pub const REST_AFTER: Duration = Duration::from_secs(15 * 60);
 /// A recording ends by itself after this long, so a forgotten one cannot fill the disk.
 pub const LONGEST_RECORDING: Duration = Duration::from_secs(30 * 60);
 /// Longest side of the video, in pixels: sharp on a phone-sized pane, and still under
@@ -116,8 +119,10 @@ pub struct Taping {
 impl Taping {
     /// Stops it and puts it in its place.
     pub async fn save(self) -> SimResult<PathBuf> {
-        self.recording.finish().await?;
-        self.file.keep()
+        match self.recording.finish().await {
+            Ok(()) => self.file.keep(),
+            Err(why) => Err(self.file.leave(why)),
+        }
     }
 }
 
@@ -136,6 +141,8 @@ struct State {
     /// When it was first seen, or last turned on or off here.
     settled: Instant,
     taping: Option<Taping>,
+    /// How often starting it failed, and why the last time.
+    failures: (u64, Option<SimError>),
 }
 
 pub struct Sim {
@@ -151,6 +158,8 @@ pub struct Sim {
     viewers: Mutex<Vec<Arc<Viewer>>>,
     held: Mutex<Held>,
     state: Mutex<State>,
+    /// Where an agent's finger is, while down.
+    agents_finger: Mutex<Option<(f64, f64)>>,
     /// Held while it is turned on or off.
     pub power: tokio::sync::Mutex<()>,
     /// Held while an agent's action or outline runs: the control engine takes one at a time.
@@ -227,7 +236,9 @@ impl Sim {
                 connected: None,
                 settled: Instant::now(),
                 taping: None,
+                failures: (0, None),
             }),
+            agents_finger: Mutex::default(),
             power: tokio::sync::Mutex::default(),
             acting: tokio::sync::Mutex::default(),
         }
@@ -282,6 +293,22 @@ impl Sim {
                 message: error.message.clone(),
             });
         });
+    }
+
+    pub fn failures(&self) -> u64 {
+        lock(&self.state).failures.0
+    }
+
+    /// Why starting it failed, if it has since there were `before` failures.
+    pub fn failed_since(&self, before: u64) -> Option<SimError> {
+        let state = lock(&self.state);
+        let (count, why) = &state.failures;
+        why.clone().filter(|_| *count > before)
+    }
+
+    pub fn failed(&self, why: &SimError) {
+        let mut state = lock(&self.state);
+        state.failures = (state.failures.0 + 1, Some(why.clone()));
     }
 
     // --- The agent that has it ---
@@ -476,15 +503,15 @@ impl Sim {
         claim.used.elapsed() >= CLAIM_IDLE || (claim.ours && !alive(&claim.agent))
     }
 
-    /// How long nobody has had or watched it.
-    pub fn unused_for(&self) -> Option<Duration> {
+    /// Whether nobody has had or watched it for [`REST_AFTER`].
+    pub fn rests(&self) -> bool {
         let watched = !self.audience.is_empty();
         let mut state = lock(&self.state);
         if watched || state.claim.is_some() {
             state.used = Instant::now();
-            return None;
+            return false;
         }
-        Some(state.used.elapsed())
+        state.used.elapsed() >= REST_AFTER
     }
 
     // --- Viewers ---
@@ -576,7 +603,48 @@ impl Sim {
                 ));
             }
         }
+        if driver == SimDriver::Human {
+            self.lift_agents_finger();
+        }
         Ok(())
+    }
+
+    /// Moves an agent's finger if it still `may`, or lifts it unless a person's coming did.
+    pub fn agent_touch(
+        &self,
+        phase: SimTouchPhase,
+        at: (f64, f64),
+        may: impl FnOnce() -> SimResult<()>,
+    ) -> SimResult<()> {
+        // Held while it is sent, so nothing follows a finger that was lifted.
+        let mut finger = lock(&self.agents_finger);
+        match phase {
+            SimTouchPhase::End if finger.take().is_none() => return Ok(()),
+            SimTouchPhase::End => {}
+            SimTouchPhase::Move if finger.is_none() => return Err(self.human()),
+            SimTouchPhase::Begin | SimTouchPhase::Move => {
+                may()?;
+                *finger = Some(at);
+            }
+        }
+        self.live()?.send(ScreenInput::Touch {
+            phase,
+            at,
+            second: None,
+        })
+    }
+
+    /// Before a person's own finger comes down, which this would lift otherwise.
+    fn lift_agents_finger(&self) {
+        if let Some(at) = lock(&self.agents_finger).take()
+            && let Some(screen) = self.screen()
+        {
+            let _ = screen.send(ScreenInput::Touch {
+                phase: SimTouchPhase::End,
+                at,
+                second: None,
+            });
+        }
     }
 
     /// What a person did at `viewer`. Doing something takes control, from agents and from
@@ -623,7 +691,7 @@ impl Sim {
                 }
             }
             SimInputEvent::Key { action, code } => ScreenInput::Key { action, code },
-            SimInputEvent::Text { text } => ScreenInput::Text(text),
+            SimInputEvent::Text { text } => ScreenInput::Text(text.into()),
             SimInputEvent::Button { button } => {
                 self.check_button(button)?;
                 ScreenInput::Button(button)
