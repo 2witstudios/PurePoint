@@ -45,7 +45,7 @@ final class SimSession: ViewerStreamOwner {
         didSet {
             guard mayDrive, !oldValue else { return }
             isRefused = false
-            if let drawnSize { send(.resize(width: drawnSize.width, height: drawnSize.height)) }
+            sendSize()
         }
     }
     /// The person did something here, so a refusal is worth a notice.
@@ -69,7 +69,8 @@ final class SimSession: ViewerStreamOwner {
     @ObservationIgnored private var drawnSize: (width: Int, height: Int)?
     /// Input went out that takes control; the state that says so has not come back.
     @ObservationIgnored private var tookControl = false
-    /// This attach sent a state or a picture, which a stream that works does at once.
+    /// This attach sent a state or a picture, which a stream that works does at once. Nothing
+    /// goes out before, so an error that comes first is about the attach and not an op.
     @ObservationIgnored private var hasBegun = false
 
     init(
@@ -215,7 +216,7 @@ final class SimSession: ViewerStreamOwner {
     // MARK: - Driving
 
     func input(_ event: SimInputEvent) {
-        guard isOn else { return }
+        guard isOn, hasBegun else { return }
         takeControl()
         send(.input(event))
     }
@@ -230,6 +231,7 @@ final class SimSession: ViewerStreamOwner {
     }
 
     func setHumanDriving(_ human: Bool) {
+        guard hasBegun else { return }
         if human {
             takeControl()
         } else {
@@ -255,11 +257,22 @@ final class SimSession: ViewerStreamOwner {
     func resize(width: Int, height: Int) {
         guard width > 0, height > 0, drawnSize.map({ $0 != (width, height) }) ?? true else { return }
         drawnSize = (width, height)
-        guard mayDrive, !isRefused else { return }
-        send(.resize(width: width, height: height))
+        sendSize()
+    }
+
+    private func sendSize() {
+        guard let drawnSize, mayDrive, !isRefused else { return }
+        send(.resize(width: drawnSize.width, height: drawnSize.height))
+    }
+
+    private func begin() {
+        guard !hasBegun else { return }
+        hasBegun = true
+        sendSize()
     }
 
     private func send(_ op: SimOp) {
+        guard hasBegun else { return }
         switch op {
         case .resize, .frameAck: break
         default: acted = true
@@ -287,7 +300,7 @@ final class SimSession: ViewerStreamOwner {
             case .failed(let reason): .failed(reason)
             }
         // Control is the stream's: the daemon gives it back when the connection drops.
-        if state != .live { (isDrivingHere, tookControl) = (false, false) }
+        if state != .live { (isDrivingHere, tookControl, hasBegun) = (false, false, false) }
     }
 
     func attached(_ reply: DaemonResponse) throws -> [DaemonRequest] {
@@ -299,14 +312,13 @@ final class SimSession: ViewerStreamOwner {
             throw ViewerStreamError.daemon(code, message)
         default: throw ViewerStreamError.unexpected
         }
-        guard let drawnSize, mayDrive, !isRefused else { return [] }
-        return [.sim(projectRoot: projectRoot, op: .resize(width: drawnSize.width, height: drawnSize.height))]
+        return []
     }
 
     func received(_ response: DaemonResponse) async -> Bool {
         switch response {
         case .simFrame(let payload):
-            hasBegun = true
+            begin()
             let decoded = await ViewerFrame.decoded(payload.data, turned: payload.rotation)
             // A session stopped while the frame decoded must not touch the pane.
             guard !Task.isCancelled else { return false }
@@ -316,7 +328,7 @@ final class SimSession: ViewerStreamOwner {
             // Acked once drawn: the daemon sends at most two frames ahead of the screen.
             send(.frameAck(seq: payload.seq))
         case .simState(let info), .sim(let info):
-            hasBegun = true
+            begin()
             adopt(info)
         case .simScreenshot(let path):
             notices.show(.saved(path: path, recording: false), for: .seconds(8))

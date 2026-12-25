@@ -280,6 +280,36 @@ describe('simKeyPress', () => {
     expect(simKeyPress({ ...keys, ctrlKey: true, key: 'v', code: 'KeyV' }, true, 'ios')).toEqual({
       kind: 'paste',
     });
+    // Matched by the letter typed, not the key's place: AZERTY's Ctrl+A sits on US Q, and
+    // the key on US A types Q there, which is the app's.
+    expect(simKeyPress({ ...keys, ctrlKey: true, key: 'a', code: 'KeyQ' }, true, 'ios')).toEqual({
+      kind: 'send',
+      events: [down('MetaLeft'), down('KeyA'), up('KeyA'), up('MetaLeft')],
+    });
+    expect(simKeyPress({ ...keys, ctrlKey: true, key: 'q', code: 'KeyA' }, true, 'ios')).toEqual({
+      kind: 'ignore',
+    });
+    expect(
+      simKeyPress(
+        { ...keys, ctrlKey: true, shiftKey: true, key: 'Z', code: 'KeyW' },
+        true,
+        'android',
+      ),
+    ).toEqual({
+      kind: 'send',
+      events: [
+        down('ControlLeft'),
+        down('ShiftLeft'),
+        down('KeyZ'),
+        up('KeyZ'),
+        up('ShiftLeft'),
+        up('ControlLeft'),
+      ],
+    });
+    // Ctrl+V pastes by the letter too.
+    expect(simKeyPress({ ...keys, ctrlKey: true, key: 'v', code: 'KeyB' }, true, 'ios')).toEqual({
+      kind: 'paste',
+    });
     // Other chords are the app's.
     expect(simKeyPress({ ...keys, ctrlKey: true, key: 't', code: 'KeyT' }, true, 'ios')).toEqual({
       kind: 'ignore',

@@ -520,6 +520,9 @@ async fn drive(
                         }
                         sent
                     };
+                    if let ScreenInput::Text(text) = &input {
+                        text.done(sent.as_ref().map(|_| ()).map_err(ToString::to_string));
+                    }
                     if sent.is_err() {
                         return;
                     }
@@ -1150,7 +1153,8 @@ mod tests {
             matches!(&picture, ScreenEvent::Picture(p) if (p.width, p.height) == (3, 2)),
             "{picture:?}"
         );
-        screen.send(ScreenInput::Text("a".into())).unwrap();
+        let typed = Text::from("a");
+        screen.send(ScreenInput::Text(typed.clone())).unwrap();
         for action in ["down", "up"] {
             let want = format!("6 {{\"type\":\"{action}\",\"usage\":4}}");
             assert_eq!(asks.recv().await.unwrap(), want);
@@ -1158,8 +1162,16 @@ mod tests {
         screen.send(ScreenInput::Text("é".into())).unwrap();
         let refused = ScreenEvent::NotTyped("no clipboard".into());
         assert_eq!(events.recv().await.unwrap(), refused);
+        assert_eq!(typed.result(), Some(Ok(())));
         screen.send(ScreenInput::Button(SimButton::Home)).unwrap();
+        // Long enough for the server to be gone before the end of it.
+        let cut_off = Text::from(&*"a".repeat(100));
+        screen.send(ScreenInput::Text(cut_off.clone())).unwrap();
         assert_eq!(events.recv().await.unwrap(), ScreenEvent::Lost);
+        while cut_off.result().is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(cut_off.result().unwrap().is_err());
     }
 
     #[tokio::test]

@@ -195,6 +195,8 @@ struct Seen {
     /// The first frame that differed since this was cleared.
     changed: Option<Instant>,
     sim: Value,
+    /// Why the stream ended, once it has.
+    closed: String,
 }
 
 /// What an app's pane does: shows the newest frame, says so, and sends input.
@@ -230,6 +232,9 @@ impl Pane {
                         seen.last = said;
                     }
                     Some("sim_state" | "sim_attached") => seen.sim = said["sim"].clone(),
+                    Some("sim_closed") => {
+                        seen.closed = said["reason"].as_str().unwrap().into();
+                    }
                     Some("ok") => {}
                     _ => println!("the pane was told {said}"),
                 }
@@ -462,8 +467,9 @@ fn android_simulator_through_pu_sim() {
     world.pu(&["launch", APP]);
     let outline = world.see("Ready");
     assert!(outline.contains("button \"Greet\""), "{outline}");
-    // An empty field shows its hint, on this Android as its text.
-    assert!(outline.contains("text-field value=\"Name\""), "{outline}");
+    // An empty field shows its hint. This Android gives it as text, without saying which it is.
+    let empty = "text-field value=\"Name\" (maybe its hint)";
+    assert!(outline.contains(empty), "{outline}");
 
     let mut parts = Parts::of(&world);
     let size = &info["screen"];
@@ -492,10 +498,10 @@ fn android_simulator_through_pu_sim() {
         world.see("Tapped Row 2");
         world.pu(&["swipe", &at(0.5, 0.85), &at(0.5, 0.35)]);
         world.see_no("\"Row 1\"");
-        // The swipe may fling, so any number of rows. Half the screen, because a longer one
-        // begins above the list.
+        // The swipe may fling, so any number of rows. One drag this long would begin above the
+        // list and move nothing.
         let back = (0..10).any(|_| {
-            world.pu(&["scroll", "up", "0.5"]);
+            world.pu(&["scroll", "up", "0.8"]);
             world.pu(&["snapshot"]).contains("\"Row 1\"")
         });
         assert!(back, "no Row 1:\n{}", world.pu(&["snapshot"]));
@@ -648,6 +654,20 @@ fn ios_simulator_through_pu_sim() {
 
     world.pu(&["launch", SETTINGS]);
     world.see("General");
+    // A scroll goes as far as it says and no further: a fling would end where the long one does,
+    // with Accessibility gone. The same one back shows the top again.
+    for (amount, stays) in [("0.5", true), ("0.8", false)] {
+        world.pu(&["scroll", "down", amount]);
+        let outline = world.pu(&["snapshot"]);
+        assert!(!outline.contains("\"Apple Account"), "{amount}: {outline}");
+        assert_eq!(
+            outline.contains("\"Accessibility\""),
+            stays,
+            "{amount}: {outline}"
+        );
+        world.pu(&["scroll", "up", amount]);
+        world.see("Apple Account");
+    }
     world.pu(&["tap", "General"]);
     world.see("About");
     world.pu(&["tap", "Keyboard"]);
@@ -791,7 +811,10 @@ fn ios_simulator_through_pu_sim() {
     for turn in ["off and on here", "restarted outside", "off outside"] {
         println!("{turn}");
         match turn {
-            "off and on here" => drop(world.pu(&["shutdown"])),
+            "off and on here" => {
+                world.pu(&["shutdown"]);
+                assert_eq!(sim(&world)["power"], "off");
+            }
             // `bootstatus` returns once it can start apps.
             "restarted outside" => ["shutdown", "boot", "bootstatus"]
                 .into_iter()
@@ -804,6 +827,16 @@ fn ios_simulator_through_pu_sim() {
         world.pu(&["tap", "General"]);
         world.see("About");
     }
-    world.pu(&["shutdown"]);
-    assert_eq!(sim(&world)["power"], "off");
+    // Deleted as from Xcode, while it is on and shown.
+    simctl("delete");
+    let deleted = Instant::now();
+    eventually("the pane to end", Duration::from_secs(30), || {
+        pane.seen.lock().unwrap().closed == "removed"
+    });
+    println!(
+        "a deleted simulator's pane ended after {:?}",
+        deleted.elapsed()
+    );
+    assert_eq!(world.refusal(&["snapshot"]), "SIM_NOT_OPEN");
+    assert!(!world.pu(&["list", "--json"]).contains(&sim_id));
 }

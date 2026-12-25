@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pu_core::protocol::{
     SimApp, SimAppearance, SimButton, SimKeyAction, SimOrientation, SimPlatform, SimTouchPhase,
@@ -117,12 +117,60 @@ pub enum ScreenInput {
         action: SimKeyAction,
         code: String,
     },
-    /// The engine lets go of the text only once it is typed, so whoever sent it can tell.
-    Text(Arc<str>),
+    Text(Text),
     /// Does nothing. The engine lets go of it once it has handed over all that came before.
     Mark(Arc<()>),
     Button(SimButton),
     Turn(SimOrientation),
+}
+
+/// Text on its way to a simulator, and what became of it. An engine that lets go of it
+/// without a word has not typed it.
+#[derive(Debug, Clone)]
+pub struct Text {
+    text: Arc<str>,
+    result: Arc<OnceLock<Result<(), String>>>,
+}
+
+impl Text {
+    /// For the engine: it was typed, or why not.
+    pub fn done(&self, result: Result<(), String>) {
+        let _ = self.result.set(result);
+    }
+
+    /// What became of it, or nothing while an engine still has it.
+    pub fn result(&self) -> Option<Result<(), String>> {
+        // Asked first: it says what it did before it lets go.
+        let held = Arc::strong_count(&self.result) > 1;
+        match self.result.get() {
+            Some(result) => Some(result.clone()),
+            None if held => None,
+            None => Some(Err("the connection to it was lost".into())),
+        }
+    }
+}
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            result: Arc::default(),
+        }
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
 }
 
 /// A live connection to one running simulator's screen. Dropping it ends it.

@@ -51,6 +51,9 @@ const DEFAULT_DRAG: Duration = Duration::from_millis(300);
 /// snapshot shows stays where it was. Android wants 40 ms between the last move and the lift
 /// (`VelocityTracker`), by the clock of a phone that may itself be late to see either.
 const DRAG_REST: Duration = Duration::from_millis(250);
+/// How far a finger that rests on an iPhone moves, back and forth. One that does not move at
+/// all sends nothing there, and lifting it flings the list however long it rested.
+const HAIR: f64 = 0.0005;
 /// How long the engine may take to hand a touch over.
 const TOUCH_PATIENCE: Duration = Duration::from_secs(10);
 const TAP: Duration = Duration::from_millis(40);
@@ -1494,16 +1497,13 @@ impl SimManager {
             } else {
                 usize::MAX
             };
-            let failed = sim.agent_types();
+            sim.agent_types();
             let all: Vec<char> = text.chars().collect();
             for part in all.chunks(most) {
                 right.check(true)?;
-                typed(&*screen, part.iter().collect::<String>().into()).await?;
+                typed(&*screen, &part.iter().collect::<String>()).await?;
             }
             tokio::time::sleep(SHOWN).await;
-            if let Some(why) = &*failed.borrow() {
-                return Err(why.clone());
-            }
         } else {
             let front = screen.front().await?.ok_or_else(|| {
                 SimError::new(
@@ -1573,7 +1573,15 @@ impl SimManager {
             }
         }
         if still.is_ok() {
-            still = self.hold(right, rest).await;
+            let length = (to.0 - from.0).hypot(to.1 - from.1);
+            let stirs = right.sim.platform == SimPlatform::Ios && length > 0.0;
+            // Back along the way it came, which is on the screen.
+            let aside = stirs.then(|| {
+                let back = HAIR / length;
+                let along = |a: f64, b: f64| b + (a - b) * back;
+                [(along(from.0, to.0), along(from.1, to.1)), to]
+            });
+            still = self.hold(right, rest, aside).await;
         }
         touch(SimTouchPhase::End, at)?;
         still
@@ -1581,7 +1589,13 @@ impl SimManager {
 
     /// Keeps the finger where it is for `rest`, counted from when the engine has handed over
     /// where that is: behind a slow one, the last move and the lift would land together.
-    async fn hold(&self, right: &Right<'_>, rest: Duration) -> SimResult<()> {
+    /// Meanwhile it goes to and fro between the points of `aside`, if any.
+    async fn hold(
+        &self,
+        right: &Right<'_>,
+        rest: Duration,
+        aside: Option<[(f64, f64); 2]>,
+    ) -> SimResult<()> {
         if rest.is_zero() {
             return Ok(());
         }
@@ -1589,6 +1603,7 @@ impl SimManager {
         right.sim.live()?.send(ScreenInput::Mark(waiting.clone()))?;
         let sent = Instant::now();
         let mut since = sent;
+        let mut stirs = aside.iter().flatten().cycle();
         while since.elapsed() < rest {
             tokio::time::sleep(DRAG_STEP).await;
             right.check(true)?;
@@ -1600,6 +1615,8 @@ impl SimManager {
                     ));
                 }
                 since = Instant::now();
+            } else if let Some(at) = stirs.next() {
+                (right.sim).agent_touch(SimTouchPhase::Move, *at, || right.check(true))?;
             }
         }
         Ok(())
@@ -1664,11 +1681,18 @@ async fn stop(platform: &Platform) {
     let _ = platform.control.stop().await;
 }
 
-/// Types `text` and returns once that is done.
-async fn typed(screen: &dyn seams::Screen, text: Arc<str>) -> SimResult<()> {
+/// Types `text` and returns once that is done, or why it was not.
+async fn typed(screen: &dyn seams::Screen, text: &str) -> SimResult<()> {
+    let text = seams::Text::from(text);
     screen.send(ScreenInput::Text(text.clone()))?;
     let deadline = Instant::now() + TYPING_PATIENCE;
-    while Arc::strong_count(&text) > 1 {
+    loop {
+        if let Some(result) = text.result() {
+            return result.map_err(|why| {
+                let message = format!("the text did not arrive, or not all of it: {why}");
+                SimError::new("SIM_FAILED", message)
+            });
+        }
         if Instant::now() >= deadline {
             return Err(SimError::new(
                 "SIM_FAILED",
@@ -1677,7 +1701,6 @@ async fn typed(screen: &dyn seams::Screen, text: Arc<str>) -> SimResult<()> {
         }
         tokio::time::sleep(keys::PACE).await;
     }
-    Ok(())
 }
 
 /// Saves a recording whose owner is not waiting for it.

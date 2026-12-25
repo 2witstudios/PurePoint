@@ -444,8 +444,13 @@ async fn given_a_scroll_should_rest_where_it_ends_once_the_phone_has_it_there() 
         assert_eq!(touches[0], (SimTouchPhase::Begin, (0.5, 0.25)));
         assert!(touches.windows(2).all(|two| {
             let step = two[1].1.1 - two[0].1.1;
-            (0.0..0.05).contains(&step)
+            (-0.001..0.05).contains(&step)
         }));
+        // Never quite still, or an iPhone takes the lift for a flick.
+        let there = touches.iter().rev().take_while(|t| t.1.1 > 0.749);
+        let there: Vec<_> = there.map(|t| t.1).collect();
+        assert!(there.len() > 10, "{there:?}");
+        assert!(there[1..].windows(2).all(|two| two[0] != two[1]));
         let lifts = touches.iter().filter(|t| t.0 == SimTouchPhase::End);
         assert_eq!(lifts.count(), 1);
         assert_eq!(touches.last(), Some(&(SimTouchPhase::End, (0.5, 0.75))));
@@ -1074,13 +1079,40 @@ async fn given_an_agents_text_that_does_not_arrive_should_not_answer_ok() {
         assert_eq!(error.code, "SIM_FAILED");
         assert!(error.message.contains("did not arrive"), "{error:?}");
     }
-    // The phone itself may say so, also when no field was named.
-    let typed = r#"{"action":"type","text":"x"}"#;
-    let (code, ()) = tokio::join!(w.code(A, &ag, typed), async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        w.fake.emit(ScreenEvent::NotTyped("no clipboard".into()));
-    });
-    assert_eq!(code, "SIM_FAILED");
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_text_the_phone_refuses_or_loses_should_say_so_and_submit_nothing() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let submit = r#"{"action":"type","text":"x","submit":true}"#;
+    let entered = || {
+        let inputs = std::mem::take(&mut *w.fake.inputs.lock().unwrap());
+        (inputs.iter()).any(|i| matches!(i, ScreenInput::Key { code, .. } if code == "Enter"))
+    };
+    assert_eq!(w.code(A, &ag, submit).await, "ok");
+    assert!(entered());
+    let failed = async |why: &str| {
+        let error = w.run(A, &ag, submit).await.unwrap_err();
+        assert_eq!(error.code, "SIM_FAILED");
+        assert!(error.message.contains(why), "{error:?}");
+        assert!(!entered(), "{why}");
+    };
+    *w.fake.refuses_text.lock().unwrap() = Some("no clipboard".into());
+    failed("no clipboard").await;
+    w.fake.loses_text.store(true, Ordering::SeqCst);
+    failed("connection to it was lost").await;
+    // Nor when the field stays as it was.
+    w.fake.loses_text.store(false, Ordering::SeqCst);
+    *w.fake.refuses_text.lock().unwrap() = None;
+    w.fake.deaf.store(true, Ordering::SeqCst);
+    w.fake.show(&[("Name", 100.0)]);
+    w.fake.nodes.lock().unwrap()[0].kind = "text-field".into();
+    let into =
+        r#"{"action":"type","target":{"by":"label","label":"Name"},"text":"x","submit":true}"#;
+    assert_eq!(w.code(A, &ag, into).await, "SIM_FAILED");
+    assert!(!entered());
 }
 
 #[tokio::test(start_paused = true)]

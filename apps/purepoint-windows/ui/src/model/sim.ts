@@ -453,8 +453,11 @@ export type SimKeyAction =
   /** Not the simulator's: a lone modifier, a key it has no use for, or the app's shortcut. */
   | { readonly kind: 'ignore' };
 
-/** Shortcuts that edit text (Ctrl here, Command on the Mac), which go to the simulator. */
-const EDITING_CODES: ReadonlySet<string> = new Set(['KeyA', 'KeyC', 'KeyX', 'KeyZ']);
+/**
+ * Shortcuts that edit text (Ctrl here, Command on the Mac), which go to the simulator, by the
+ * letter typed: on AZERTY, Ctrl+A is the key a US keyboard calls Q.
+ */
+const EDITING_LETTERS: ReadonlySet<string> = new Set(['a', 'c', 'x', 'z']);
 
 const US_SYMBOLS: Readonly<Record<string, string>> = {
   Digit1: '1!',
@@ -552,11 +555,20 @@ export function simKeyPress(
     return { kind: 'send', events: [{ kind: 'text', text: input.key }] };
   }
   if (code === null || input.metaKey) return { kind: 'ignore' };
-  if (command && !EDITING_CODES.has(code)) return { kind: 'ignore' };
   const modifiers: string[] = [];
-  if (command) modifiers.push(platform === 'ios' ? 'MetaLeft' : 'ControlLeft');
   if (input.altKey && !altGr) modifiers.push('AltLeft');
   if (input.shiftKey) modifiers.push('ShiftLeft');
+  if (command) {
+    // Matched by the letter this layout types, and sent as that letter's US key, which is how
+    // the simulator reads a key.
+    const letter = input.key.toLowerCase();
+    if (!EDITING_LETTERS.has(letter)) return { kind: 'ignore' };
+    const commandKey = platform === 'ios' ? 'MetaLeft' : 'ControlLeft';
+    return {
+      kind: 'send',
+      events: chord([commandKey, ...modifiers], `Key${letter.toUpperCase()}`),
+    };
+  }
   return { kind: 'send', events: chord(modifiers, code) };
 }
 
