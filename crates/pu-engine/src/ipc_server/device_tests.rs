@@ -1121,6 +1121,18 @@ async fn given_a_simulator_stream_should_show_and_drive_only_what_the_device_was
     };
     assert_eq!(code(&failed), Some("SIM_FAILED"), "{failed:?}");
 
+    // The state comes before the answer to anything sent with the attach.
+    let elsewhere = r#"{"action":"snapshot","sim_id":"ios:Mine"}"#;
+    for _ in 0..20 {
+        let mut early = channel(&engine, control).await;
+        early.send(&attach(&sim.sim_id)).await;
+        early.send(&op(&a, None, elsewhere)).await;
+        let first = early.next().await.unwrap();
+        assert!(matches!(first, Response::SimAttached { .. }), "{first:?}");
+        let second = early.next().await.unwrap();
+        assert!(matches!(second, Response::SimState { .. }), "{second:?}");
+    }
+
     // Another simulator is not this stream's.
     let other = r#"{"action":"snapshot","sim_id":"ios:Mine"}"#;
     phone.send(&op(&a, None, other)).await;
