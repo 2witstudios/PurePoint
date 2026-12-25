@@ -14,7 +14,8 @@
 //!
 //! Nothing is installed over unsaved work: the window says what it holds
 //! (`ui/src/services/unsavedWork.ts`) before the download, before the daemon stops, and once
-//! more after that, just before the installer starts. An update it stands in the way of fails with that sentence.
+//! more after that, just before the installer starts. An update it stands in the way of fails with
+//! that sentence.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
