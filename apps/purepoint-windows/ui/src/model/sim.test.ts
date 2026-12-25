@@ -9,6 +9,12 @@ import {
   canDriveSims,
   canDoShortcut,
   droppedApp,
+  TEXT_SIZES,
+  chooseChat,
+  draftAdding,
+  locationFrom,
+  moreButtons,
+  pickedCard,
   pickChatText,
   pickedText,
   controlShortcut,
@@ -549,38 +555,117 @@ describe('Simulator-app shortcuts (SIM-36)', () => {
   });
 });
 
-describe('linkToOpen (SIM-32)', () => {
-  it('opens a web address or deep link as typed, and a bare host as https', () => {
+describe('linkToOpen (SIM-32), as Swift SimEntry.link', () => {
+  it('opens a link with a scheme as typed, and a bare host as a web page', () => {
     expect(linkToOpen(' https://example.com/a?b=1 ')).toBe('https://example.com/a?b=1');
     expect(linkToOpen('myapp://orders/42')).toBe('myapp://orders/42');
-    expect(linkToOpen('tel:+15551234')).toBe('tel:+15551234');
+    expect(linkToOpen('tel:5551234')).toBe('tel:5551234');
     expect(linkToOpen('example.com')).toBe('https://example.com');
-    expect(linkToOpen('localhost:3000/x')).toBe('https://localhost:3000/x');
-    expect(linkToOpen('')).toBeNull();
-    expect(linkToOpen('two words')).toBeNull();
+    // This machine's own names and addresses, unencrypted; a port is no scheme.
+    expect(linkToOpen('localhost:3000/x')).toBe('http://localhost:3000/x');
+    expect(linkToOpen('192.168.1.5:8080')).toBe('http://192.168.1.5:8080');
+    expect(linkToOpen('  ')).toBeNull();
+  });
+});
+
+describe('the More menu (SIM-33, SIM-34)', () => {
+  it('reads a location as latitude, longitude, as maps copy it', () => {
+    expect(locationFrom('37.33, -122.03')).toEqual({ latitude: 37.33, longitude: -122.03 });
+    expect(locationFrom('51.5074 -0.1278')).toEqual({ latitude: 51.5074, longitude: -0.1278 });
+    expect(locationFrom('91, 0')).toBeNull();
+    expect(locationFrom('London')).toBeNull();
+    expect(locationFrom('1, 2, 3')).toBeNull();
+  });
+
+  it('offers volume and shake only where the simulator lists them (C1)', () => {
+    expect(moreButtons(sim({ buttons: ['home', 'volume_up', 'shake'] }))).toEqual([
+      { button: 'volume_up', title: 'Volume Up' },
+      { button: 'shake', title: 'Shake' },
+    ]);
+    expect(moreButtons(sim({ buttons: ['home'] }))).toEqual([]);
+    expect(TEXT_SIZES.map((t) => t.title)).toEqual([
+      'Small',
+      'Default',
+      'Large',
+      'Extra Large',
+      'Largest (Accessibility)',
+    ]);
+  });
+
+  it('turns an iPhone left without ever turning it upside down', () => {
+    expect(quarterTurnLeft('landscape_right', true)).toBe('landscape_left');
+    expect(quarterTurnLeft('landscape_right', false)).toBe('portrait_upside_down');
+  });
+});
+
+describe('Select Element’s chat and card (SIM-31)', () => {
+  it('goes to the chat used last, else the first on screen, else the first', () => {
+    const used: Record<string, number> = { b: 5, c: 9 };
+    const shown = new Set(['b']);
+    expect(
+      chooseChat(
+        ['a', 'b', 'c'],
+        (c) => used[c] ?? null,
+        (c) => shown.has(c),
+      ),
+    ).toBe('c');
+    expect(
+      chooseChat(
+        ['a', 'b'],
+        () => null,
+        (c) => shown.has(c),
+      ),
+    ).toBe('b');
+    expect(
+      chooseChat(
+        ['a', 'd'],
+        () => null,
+        () => false,
+      ),
+    ).toBe('a');
+    expect(
+      chooseChat(
+        [],
+        () => null,
+        () => false,
+      ),
+    ).toBeNull();
+  });
+
+  it('adds to a draft on a line of its own, keeping what is typed', () => {
+    expect(draftAdding('', 'On X: button.')).toBe('On X: button.\n');
+    expect(draftAdding('Look at', 'On X: button.')).toBe('Look at\nOn X: button.\n');
+    expect(draftAdding('Look at\n', 'On X: button.')).toBe('Look at\nOn X: button.\n');
+  });
+
+  it('titles the card by its first text, else its kind, and says when it is disabled', () => {
+    const at = { x: 0, y: 0, width: 1, height: 1 };
+    expect(pickedCard({ kind: 'button', label: 'Sign in', enabled: true, ...at })).toEqual({
+      title: 'Sign in',
+      kind: 'Button',
+    });
+    expect(pickedCard({ kind: 'image', label: ' ', enabled: false, ...at })).toEqual({
+      title: 'Image',
+      kind: 'Image, disabled',
+    });
   });
 });
 
 describe('droppedApp (SIM-35, C6)', () => {
-  it('takes an app file for the platform, on a simulator on this computer', () => {
-    expect(droppedApp('Example.APK', 'android', true, null)).toEqual({ ok: true });
-    expect(droppedApp('Example.ipa', 'ios', true, null)).toEqual({ ok: true });
-    expect(droppedApp('Example.app', 'ios', true, null)).toEqual({ ok: true });
+  it('takes an app file on a simulator on this computer; the daemon refuses the other platform’s', () => {
+    expect(droppedApp('Example.APK', true, null)).toEqual({ ok: true });
+    expect(droppedApp('Example.ipa', true, null)).toEqual({ ok: true });
+    expect(droppedApp('Example.app', true, null)).toEqual({ ok: true });
   });
 
-  it('says why not: no app file, another machine, or the other platform’s app', () => {
-    expect(droppedApp('notes.txt', 'android', true, null)).toEqual({
+  it('says why not, as the Mac does', () => {
+    expect(droppedApp('notes.txt', true, null)).toEqual({
       ok: false,
-      message: 'Drop an app: an .app or .ipa for iOS, or an .apk for Android.',
+      message: 'Drop an app here: a .app, .ipa or .apk file.',
     });
-    expect(droppedApp('Example.apk', 'android', false, 'Studio')).toEqual({
+    expect(droppedApp('Example.apk', false, 'Studio')).toEqual({
       ok: false,
-      message:
-        'This simulator is on Studio: drop the app on a pane there, or install it with `pu sim install`.',
-    });
-    expect(droppedApp('Example.ipa', 'android', true, null)).toEqual({
-      ok: false,
-      message: 'This is an Android simulator: it installs an .apk.',
+      message: 'This simulator is on Studio. Only one on this computer can take a dropped app.',
     });
   });
 });

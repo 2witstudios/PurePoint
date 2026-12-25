@@ -367,7 +367,7 @@ describe('SimSession', () => {
   });
 });
 
-describe('SimSession dropped apps (SIM-35)', () => {
+describe('SimSession tasks: install, links, location, text size (SIM-32, 34, 35)', () => {
   async function live() {
     const made = session();
     made.s.start();
@@ -378,7 +378,7 @@ describe('SimSession dropped apps (SIM-35)', () => {
     return { ...made, stream };
   }
 
-  it('installs the dropped app on the stream, then opens the app it answers', async () => {
+  it('installs a dropped app, then opens the one app the install names', async () => {
     const { s, stream, forgotten } = await live();
     s.installAndLaunch('C:\\drops\\a\\Example.apk', 'Example.apk');
     expect(s.state.notice).toEqual({ kind: 'text', text: 'Installing Example.apk\u2026' });
@@ -387,48 +387,185 @@ describe('SimSession dropped apps (SIM-35)', () => {
       { action: 'install', path: 'C:\\drops\\a\\Example.apk' },
       { action: 'launch', app_id: 'com.example' },
     ]);
-    expect(s.state.notice).toEqual({ kind: 'text', text: 'Installed Example; opening it.' });
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'Installed Example.' });
     expect(forgotten).toEqual(['C:\\drops\\a\\Example.apk']);
   });
 
-  it('says to open it from the home screen when the install could not say which app', async () => {
+  it('launches nothing when the install does not say which app it was (C6 v2)', async () => {
+    const answers: SimStreamEvent[] = [
+      { type: 'done' },
+      { type: 'apps', apps: [] },
+      {
+        type: 'apps',
+        apps: [
+          { app_id: 'a', name: 'A' },
+          { app_id: 'b', name: 'B' },
+        ],
+      },
+    ];
+    for (const answer of answers) {
+      const { s, stream } = await live();
+      s.installAndLaunch('/d/x.apk', 'x.apk');
+      stream?.emit(answer);
+      expect(s.state.notice).toEqual({ kind: 'text', text: 'Installed x.apk.' });
+      expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
+    }
+  });
+
+  it('sends one task at a time, so each answer is its own', async () => {
     const { s, stream } = await live();
     s.installAndLaunch('/d/x.apk', 'x.apk');
+    s.openLink('example.com');
+    s.setTextSize('large');
+    expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
+    // A refused install still answers, and the next goes.
+    stream?.emit({ type: 'notice', code: 'SIM_BAD_APP', message: 'Not an app' });
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'Not an app' });
+    expect(stream?.sent.at(-1)).toEqual({ action: 'open_url', url: 'https://example.com' });
     stream?.emit({ type: 'done' });
+    expect(stream?.sent.at(-1)).toEqual({ action: 'text_size', size: 'large' });
+    stream?.emit({ type: 'done' });
+    expect(stream?.sent).toHaveLength(3);
+  });
+
+  it('sets and clears a location, and says how to type one it cannot read', async () => {
+    const { s, stream } = await live();
+    s.setLocation('London');
     expect(s.state.notice).toEqual({
       kind: 'text',
-      text: 'Installed x.apk. Open it from the home screen.',
+      text: 'Type a location as latitude, longitude: 51.5074, -0.1278',
     });
-    expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
+    s.setLocation('51.5074, -0.1278');
+    stream?.emit({ type: 'done' });
+    s.clearLocation();
+    expect(stream?.sent).toEqual([
+      { action: 'location', at: { latitude: 51.5074, longitude: -0.1278 } },
+      { action: 'location', at: null },
+    ]);
   });
 
-  it('drops the copy on a refused install, but not on an unrelated refusal', async () => {
-    const { s, stream, forgotten } = await live();
-    s.installAndLaunch('/d/x.apk', 'x.apk');
-    stream?.emit({ type: 'notice', code: 'SIM_NO_BUTTON', message: 'No such button' });
-    expect(forgotten).toEqual([]);
-    stream?.emit({ type: 'notice', code: 'SIM_BAD_APP', message: 'Not an app' });
-    expect(forgotten).toEqual(['/d/x.apk']);
-    expect(s.state.notice).toEqual({ kind: 'text', text: 'Not an app' });
-    // Its late answer opens nothing.
-    stream?.emit({ type: 'apps', apps: [{ app_id: 'com.x', name: 'X' }] });
-    expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
-  });
-
-  it('refuses a drop while it is off, or while another install runs', async () => {
+  it('forgets a dropped copy whose answer never comes, and refuses a drop while off', async () => {
     const { s, stream, forgotten } = await live();
     s.installAndLaunch('/d/a.apk', 'a.apk');
-    s.installAndLaunch('/d/b.apk', 'b.apk');
-    expect(s.state.notice).toEqual({ kind: 'text', text: 'a.apk is still being installed.' });
-    expect(forgotten).toEqual(['/d/b.apk']);
+    stream?.emit({ type: 'retrying', attempt: 1, delayMs: 300, message: 'x' });
+    expect(forgotten).toEqual(['/d/a.apk']);
+    stream?.emit({ type: 'live' });
     stream?.emit({ type: 'sim', sim: sim({ power: 'off' }) });
     s.installAndLaunch('/d/c.apk', 'c.apk');
     expect(s.state.notice).toEqual({
       kind: 'text',
       text: 'Start the simulator first, then drop the app again.',
     });
-    s.stop();
-    expect(forgotten).toEqual(['/d/b.apk', '/d/c.apk', '/d/a.apk']);
+    expect(forgotten).toEqual(['/d/a.apk', '/d/c.apk']);
+  });
+});
+
+describe('SimSession Select Element (SIM-31)', () => {
+  const element = {
+    kind: 'button',
+    label: 'Sign in',
+    enabled: true,
+    x: 0.1,
+    y: 0.5,
+    width: 0.8,
+    height: 0.05,
+  };
+
+  async function live(options: Partial<SimSessionOptions> = {}) {
+    const made = session(options);
+    made.s.start();
+    await settle();
+    const stream = made.backend.streams[0];
+    stream?.emit({ type: 'sim', sim: sim({ name: 'iPhone 17', claim: { agent_id: 'ag-1' } }) });
+    stream?.emit({ type: 'live' });
+    stream?.emit({ type: 'frame', seq: 1, data: 'x', width: 1, height: 2, rotation: 0 });
+    return { ...made, stream };
+  }
+
+  it('picks beside the stream, with no touch and no control, then adds it to the chat', async () => {
+    const { s, stream, requests, reply } = await live();
+    reply.mockImplementation(() => ({
+      type: 'sim_picked',
+      element,
+      path: '/shots/pick.png',
+    }));
+    s.startSelecting();
+    expect(s.state.selection).toEqual({ kind: 'aiming' });
+    await s.select({ x: 0.5, y: 0.52 });
+    expect(requests).toEqual([
+      { type: 'sim', project_root: '/p', op: { action: 'pick', sim_id: 'S1', x: 0.5, y: 0.52 } },
+    ]);
+    expect(stream?.sent).toEqual([]);
+    expect(s.state.selection).toEqual({ kind: 'picked', element, path: '/shots/pick.png' });
+
+    const add = vi.fn();
+    s.addSelection({ name: 'builder', sharesFiles: true, add });
+    expect(add).toHaveBeenCalledWith('On iPhone 17: button "Sign in". Picture: /shots/pick.png');
+    expect(s.state.selection).toEqual({ kind: 'off' });
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'Added to builder\u2019s message box.' });
+  });
+
+  it('leaves the picture out for a chat on another machine, and says when there is no chat', async () => {
+    const { s, reply } = await live();
+    reply.mockImplementation(() => ({ type: 'sim_picked', element, path: '/shots/pick.png' }));
+    s.startSelecting();
+    await s.select({ x: 0.5, y: 0.5 });
+    s.addSelection(null);
+    expect(s.state.notice).toEqual({
+      kind: 'text',
+      text: 'There is no chat in this workspace. Open one here, then add this again.',
+    });
+    const add = vi.fn();
+    s.addSelection({ name: 'far', sharesFiles: false, add });
+    expect(add).toHaveBeenCalledWith('On iPhone 17: button "Sign in".');
+  });
+
+  it('says when there is nothing there, and keeps aiming', async () => {
+    const { s, reply } = await live();
+    reply.mockImplementation(() => ({ type: 'error', code: 'SIM_NOT_FOUND', message: 'none' }));
+    s.startSelecting();
+    await s.select({ x: 0.01, y: 0.01 });
+    expect(s.state.selection).toEqual({ kind: 'aiming' });
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'There is nothing to select there.' });
+  });
+
+  it('drops an older pick’s answer, and starts over when the screen turns', async () => {
+    // The first pick's answer is held until after the second's.
+    let release: (reply: Response) => void = () => undefined;
+    const held = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let picks = 0;
+    const { s, stream } = await live({
+      request: () => {
+        picks += 1;
+        return picks === 1
+          ? held
+          : Promise.resolve({ type: 'sim_picked', element, path: '/b.png' });
+      },
+    });
+    s.startSelecting();
+    const older = s.select({ x: 0.1, y: 0.1 });
+    await s.select({ x: 0.5, y: 0.5 });
+    release({ type: 'sim_picked', element: { ...element, label: 'Old' }, path: '/a.png' });
+    await older;
+    expect(s.state.selection).toEqual({ kind: 'picked', element, path: '/b.png' });
+    stream?.emit({
+      type: 'sim',
+      sim: sim({
+        name: 'iPhone 17',
+        screen: { width: 874, height: 402, orientation: 'landscape_left' },
+      }),
+    });
+    expect(s.state.selection).toEqual({ kind: 'aiming' });
+    stream?.emit({ type: 'sim', sim: sim({ power: 'off' }) });
+    expect(s.state.selection).toEqual({ kind: 'off' });
+  });
+
+  it('is not offered to a viewer that may only watch (C2 v2)', async () => {
+    const { s } = await live({ mayDrive: false });
+    s.startSelecting();
+    expect(s.state.selection).toEqual({ kind: 'off' });
   });
 });
 

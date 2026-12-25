@@ -656,6 +656,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `text.cursor` | `text-cursor` | — |
 | `tray` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `tray.full` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
+| `viewfinder` | `scan` | — |
 | `waveform.path.ecg` | `activity` | — |
 | `wifi` | `wifi` | — |
 | `xmark` | `x` | `Views/Browser/BrowserPaneView.swift`, `Views/Library/LibraryColumn.swift`, `Views/Library/LibraryFields.swift` (+7) |

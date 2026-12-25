@@ -281,3 +281,59 @@
   outline-offset: -8px;
   pointer-events: none;
 }
+
+/* Select Element (SIM-31): the outline of what was picked, and its card. */
+.browser-toolbar-button[data-on='true'] {
+  color: var(--pp-accent, inherit);
+}
+
+.sim-select-outline {
+  position: absolute;
+  z-index: 4;
+  border: 2px solid var(--pp-accent, #3b82f6);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--pp-accent, #3b82f6) 12%, transparent);
+  pointer-events: none;
+}
+
+.sim-select-card {
+  position: absolute;
+  left: 50%;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 320px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--pp-card-background);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  font-size: 13px;
+  transform: translateX(-50%);
+}
+
+.sim-select-card[data-edge='bottom'] {
+  bottom: 10px;
+}
+
+.sim-select-card[data-edge='top'] {
+  top: 10px;
+}
+
+.sim-select-about {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sim-select-title {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sim-select-kind {
+  font-size: 11px;
+  opacity: 0.7;
+}

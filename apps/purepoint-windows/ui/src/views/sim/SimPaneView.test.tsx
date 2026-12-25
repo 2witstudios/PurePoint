@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response, SimInfo, SimOp } from '../../protocol';
 import type { OpenSimStream, SimStreamEvent } from '../../services/sim.ts';
 import { SimPaneView } from './SimPaneView.tsx';
+import type { SimChat } from '../../state/simSession.ts';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { keyBinding } from '../../model/keyBinding.ts';
 
@@ -30,6 +31,7 @@ function setup(
     machineId?: string | null;
     reply?: (request: Request) => Response;
     revive?: number;
+    chat?: () => SimChat | null;
   } = {},
 ) {
   const sent: SimOp[] = [];
@@ -62,6 +64,7 @@ function setup(
       revive={revive}
       onDriven={onDriven}
       saveDrop={saveDrop}
+      {...(props.chat === undefined ? {} : { chat: props.chat })}
       onEnded={onEnded}
       projectRoot="/p"
       machineId={props.machineId ?? null}
@@ -238,12 +241,115 @@ describe('SimPaneView', () => {
     await send({ type: 'live' });
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Open Link…' }));
-    const field = screen.getByRole('textbox', { name: 'Web address or deep link' });
+    const field = screen.getByRole('textbox', { name: 'Web address or app link' });
     expect(screen.getByRole('button', { name: 'Open' })).toBeDisabled();
-    fireEvent.change(field, { target: { value: 'example.com/a' } });
+    fireEvent.change(field, { target: { value: 'localhost:3000/a' } });
     fireEvent.click(screen.getByRole('button', { name: 'Open' }));
-    expect(sent).toEqual([{ action: 'open_url', url: 'https://example.com/a' }]);
+    expect(sent).toEqual([{ action: 'open_url', url: 'http://localhost:3000/a' }]);
     expect(screen.queryByRole('form', { name: 'Open Link' })).not.toBeInTheDocument();
+  });
+
+  it('sets the location, the text size and the buttons the simulator lists, from More', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'sim', sim: sim({ buttons: ['home', 'back', 'volume_up', 'shake'] }) });
+    await send({ type: 'live' });
+    const more = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    };
+    more();
+    expect(screen.queryByRole('menuitem', { name: 'Volume Down' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Volume Up' }));
+    more();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Shake' }));
+    more();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Text Size' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Extra Large' }));
+    await send({ type: 'done' });
+    more();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Set Location…' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Latitude, longitude' }), {
+      target: { value: '37.33, -122.03' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Set' }));
+    expect(sent).toEqual([
+      { action: 'input', event: { kind: 'button', button: 'volume_up' } },
+      { action: 'input', event: { kind: 'button', button: 'shake' } },
+      { action: 'text_size', size: 'extra_large' },
+      { action: 'location', at: { latitude: 37.33, longitude: -122.03 } },
+    ]);
+  });
+
+  it('selects an element without a touch, outlines it, and adds it to the chat', async () => {
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly report: () => void) {}
+      observe() {
+        this.report();
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    const box = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ width: 400, height: 800, left: 0, top: 0 } as DOMRect);
+    try {
+      const added: string[] = [];
+      const element = {
+        kind: 'button',
+        label: 'Sign in',
+        enabled: true,
+        x: 0.25,
+        y: 0.5,
+        width: 0.5,
+        height: 0.05,
+      };
+      const { send, sent, requests } = setup({
+        chat: () => ({ name: 'builder', sharesFiles: true, add: (text) => added.push(text) }),
+        reply: (request) =>
+          request.type === 'sim' && request.op.action === 'pick'
+            ? { type: 'sim_picked', element, path: '/shots/pick.png' }
+            : { type: 'ok' },
+      });
+      await send({
+        type: 'sim',
+        sim: sim({ screen: { width: 400, height: 800, orientation: 'portrait' } }),
+      });
+      await send({ type: 'live' });
+      await send({ type: 'frame', seq: 1, data: 'x', width: 400, height: 800, rotation: 0 });
+      fireEvent.click(screen.getByRole('button', { name: 'Select Element' }));
+      expect(screen.getByTestId('sim-select-card')).toHaveTextContent('Click an element');
+      fireEvent.pointerDown(screen.getByTestId('sim-canvas'), {
+        clientX: 200,
+        clientY: 410,
+        button: 0,
+        pointerType: 'mouse',
+        pointerId: 1,
+      });
+      await flush();
+      expect(requests.at(-1)).toEqual({
+        type: 'sim',
+        project_root: '/p',
+        op: { action: 'pick', sim_id: 'S1', x: 0.5, y: 410 / 800 },
+      });
+      // No touch, and no control taken.
+      expect(sent.filter((op) => op.action !== 'frame_ack' && op.action !== 'resize')).toEqual([]);
+      expect(screen.getByTestId('sim-select-card')).toHaveTextContent('Sign in');
+      expect(screen.getByTestId('sim-select-card')).toHaveTextContent('Button');
+      expect(screen.getByTestId('sim-select-outline')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Add to Chat' }));
+      expect(added).toEqual(['On Pixel 9: button "Sign in". Picture: /shots/pick.png']);
+      expect(screen.queryByTestId('sim-select-card')).not.toBeInTheDocument();
+    } finally {
+      box.mockRestore();
+      globalThis.ResizeObserver = original;
+    }
+  });
+
+  it('offers no Select Element to a pane that may only watch (C2 v2)', async () => {
+    const { send } = setup({ mayDrive: false });
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    expect(screen.queryByRole('button', { name: 'Select Element' })).not.toBeInTheDocument();
   });
 
   it('installs and opens an app dropped on a simulator on this computer', async () => {
@@ -274,7 +380,7 @@ describe('SimPaneView', () => {
     expect(sent).toEqual([]);
     expect(
       screen.getByText(
-        'This simulator is on Studio: drop the app on a pane there, or install it with `pu sim install`.',
+        'This simulator is on Studio. Only one on this computer can take a dropped app.',
       ),
     ).toBeInTheDocument();
   });
