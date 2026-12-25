@@ -394,6 +394,46 @@ async fn given_an_app_whose_installer_cannot_start_should_keep_its_reason_after_
     assert_eq!(later.updates.state().unwrap().message.as_deref(), kept);
 }
 
+/// The installer is gone by the time its update is called failed, so none
+/// installs after it or beside the next one.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_an_installer_out_of_time_should_be_gone_before_the_update_is_failed() {
+    use nix::{sys::signal::kill, unistd::Pid};
+    let dir = tempfile::tempdir().unwrap();
+    let pids = dir.path().join("pids");
+    // It and a program it started, both deaf to a polite request to stop.
+    let script = format!(
+        "trap '' TERM; echo $$ >> '{0}'; sh -c 'trap \"\" TERM; echo $$ >> \"{0}\"; while :; do sleep 1; done'",
+        pids.display()
+    );
+    let slow_poll = Limits {
+        quiet: Duration::from_millis(700),
+        poll: Duration::from_millis(400),
+        ..limits()
+    };
+    let engine = engine(dir.path(), &Arc::default(), &script, slow_poll);
+    let first = started(update(&engine, None).await).id;
+    // Until it is over, a second request answers the first.
+    let mut seen = Vec::new();
+    while engine.updates.running().is_some() {
+        seen.push(started(update(&engine, None).await).id);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let installers: Vec<i32> = std::fs::read_to_string(&pids)
+        .unwrap()
+        .lines()
+        .map(|pid| pid.parse().unwrap())
+        .collect();
+    assert_eq!(installers.len(), 2, "{installers:?}");
+    for pid in installers {
+        assert!(kill(Pid::from_raw(pid), None).is_err(), "{pid} still runs");
+    }
+    assert!(seen.iter().all(|id| *id == first), "{seen:?}");
+    let state = engine.updates.state().unwrap();
+    assert_eq!((state.id, state.phase), (first, UpdatePhase::Failed));
+}
+
 /// With no record on disk nobody could learn how it went: nothing starts,
 /// and nothing restarts.
 #[cfg(unix)]

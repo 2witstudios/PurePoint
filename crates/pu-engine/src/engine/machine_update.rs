@@ -628,8 +628,8 @@ impl Engine {
             self.end_update(&state.id, Ok(()));
             return self.update_status();
         }
-        tokio::spawn(watch(engine.clone(), state.id.clone()));
         if let Some(app) = app {
+            tokio::spawn(watch(engine.clone(), state.id.clone()));
             tokio::spawn(ask_app(engine, state.id, app));
         } else if let Some(command) = installer {
             tokio::spawn(run_installer(engine, state.id, command));
@@ -776,7 +776,17 @@ impl Engine {
     }
 }
 
-/// Fail update `id` when it stops moving.
+/// Why an update that ran out of time in `phase` failed.
+fn overdue(engine: &Engine, phase: UpdatePhase) -> String {
+    match phase {
+        UpdatePhase::Downloading => "The download stopped before it was finished.".into(),
+        UpdatePhase::Installing => "Installing took too long.".into(),
+        _ => format!("PurePoint on {} didn't restart.", engine.shown_name()),
+    }
+}
+
+/// Fail update `id` when it stops moving. While the release installer runs,
+/// [`installed`] does that instead: it stops the installer first.
 async fn watch(engine: Weak<Engine>, id: String) {
     loop {
         let Some((deadline, _)) = engine.upgrade().and_then(|e| e.updates.deadline(&id)) else {
@@ -792,12 +802,7 @@ async fn watch(engine: Weak<Engine>, id: String) {
         if Instant::now() < deadline {
             continue;
         }
-        let why = match phase {
-            UpdatePhase::Downloading => "The download stopped before it was finished.".to_string(),
-            UpdatePhase::Installing => "Installing took too long.".to_string(),
-            _ => format!("PurePoint on {} didn't restart.", engine.shown_name()),
-        };
-        engine.end_update(&id, Err(why));
+        engine.end_update(&id, Err(overdue(&engine, phase)));
         return;
     }
 }
@@ -877,7 +882,10 @@ async fn run_installer(engine: Weak<Engine>, id: String, command: Command) {
             Err("The update is installed but not started: whoever asked for it was removed from the mesh.".into()),
         ),
         Ok(_) => match engine.updates.advance(&id, UpdatePhase::Restarting, None) {
-            Ok(()) => engine.request_restart(),
+            Ok(()) => {
+                tokio::spawn(watch(Arc::downgrade(&engine), id));
+                engine.request_restart();
+            }
             Err(Stopped::Over) => {}
             Err(Stopped::NotSaved(why)) => engine.end_update(
                 &id,
@@ -889,7 +897,9 @@ async fn run_installer(engine: Weak<Engine>, id: String, command: Command) {
     }
 }
 
-/// Run `command` to its end: what it said, or why the update failed.
+/// Run `command` to its end: what it said, or why the update failed. One
+/// that runs out of time is stopped first, so nothing installs after the
+/// update is called failed, or beside the next one.
 async fn installed(engine: &Weak<Engine>, id: &str, mut command: Command) -> Result<Said, String> {
     use std::process::Stdio;
     const NOT_STARTED: &str = "The installer couldn't be started.";
@@ -942,16 +952,23 @@ async fn installed(engine: &Weak<Engine>, id: &str, mut command: Command) -> Res
             status = child.wait() => break status,
             () = tokio::time::sleep(poll) => {
                 let now = size_of(work.path()).await;
-                let running = engine.upgrade().is_some_and(|engine| {
-                    if now != size {
-                        let _ = engine.updates.advance(id, UpdatePhase::Downloading, None);
+                let over = match engine.upgrade() {
+                    None => Some("The update was stopped.".to_string()),
+                    Some(engine) => {
+                        if now != size {
+                            let _ = engine.updates.advance(id, UpdatePhase::Downloading, None);
+                        }
+                        let (deadline, phase) = engine
+                            .updates
+                            .deadline(id)
+                            .unwrap_or((Instant::now(), UpdatePhase::Downloading));
+                        (Instant::now() >= deadline).then(|| overdue(&engine, phase))
                     }
-                    engine.updates.deadline(id).is_some()
-                });
+                };
                 size = now;
-                if !running {
+                if let Some(why) = over {
                     stop(&mut child, pid).await;
-                    return Err("The update was stopped.".into());
+                    return Err(why);
                 }
             }
         }
@@ -1021,17 +1038,34 @@ async fn size_of(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// Stop the installer and what it started, so nothing installs after the
-/// update was called failed.
+/// Stop the installer and what it started, and wait until they are gone.
 async fn stop(child: &mut tokio::process::Child, pid: Option<u32>) {
     #[cfg(unix)]
-    if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
+    {
         use nix::sys::signal::{Signal, killpg};
-        let _ = killpg(nix::unistd::Pid::from_raw(pid), Signal::SIGKILL);
+        let group = pid.and_then(|pid| i32::try_from(pid).ok());
+        let group = group.map(nix::unistd::Pid::from_raw);
+        if let Some(group) = group {
+            let _ = killpg(group, Signal::SIGKILL);
+        }
+        let _ = child.kill().await;
+        // The group lasts until the last of them has ended.
+        for _ in 0..250 {
+            if group.is_none_or(|group| killpg(group, None).is_err()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tracing::warn!("the stopped installer left a program that hasn't ended");
     }
     #[cfg(windows)]
-    let _ = pid;
-    let _ = child.kill().await;
+    {
+        if let Some(pid) = pid {
+            let tree = move || crate::pty_manager::stop_process_tree(pid);
+            let _ = tokio::task::spawn_blocking(tree).await;
+        }
+        let _ = child.kill().await;
+    }
 }
 
 #[cfg(test)]
