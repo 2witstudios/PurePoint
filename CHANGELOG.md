@@ -91,6 +91,11 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A worktree removed on another machine no longer stays in the sidebar.** The Mac, iPad and Windows apps stopped following a project for good if a machine was out of reach at the wrong moment, or answered with an error. They now keep trying, less often while it keeps failing, and also check each project on your other machines every 30 seconds.
+- **Removing a worktree that is already gone takes its row away**, on every app, instead of saying it wasn't found and leaving the row there.
+
 ## [0.19.0] — 2026-12-24
 
 This release lets a chat carry on by itself: until its tests pass, until it says it is done, or while its pull request needs work.

@@ -11,6 +11,7 @@ import { MemoryStorage } from '../model/sidebarFixtures';
 import { MachineCheckoutSnapshotStore } from './machineCheckoutSnapshotStore';
 import {
   LiveMachineState,
+  PROJECT_REFRESH_INTERVAL_MS,
   type MachineConnectionLike,
   type MachineStateOwner,
   isUserDisconnected,
@@ -718,6 +719,31 @@ describe('LiveMachineState', () => {
       },
     ]);
     await settle();
+  });
+
+  it("given its refresh interval, should re-read each project's status until it goes offline", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      live.push(t.machine);
+      t.daemon.roots = ['/srv/app', '/srv/api'];
+      t.machine.connect();
+      t.connection.onState(RUNNING);
+      await vi.advanceTimersByTimeAsync(0);
+      for (const project of t.machine.projects) project.startWatching();
+      await vi.advanceTimersByTimeAsync(0);
+      const statuses = () => t.daemon.requests.filter((r) => r.type === 'status').length;
+      const before = statuses();
+
+      await vi.advanceTimersByTimeAsync(PROJECT_REFRESH_INTERVAL_MS);
+      expect(statuses()).toBe(before + 2);
+
+      t.connection.onState({ kind: 'offline', reason: 'x' });
+      await vi.advanceTimersByTimeAsync(PROJECT_REFRESH_INTERVAL_MS * 2);
+      expect(statuses()).toBe(before + 2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('given a reconnect, should start the project refresh after the resume jitter', async () => {

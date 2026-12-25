@@ -66,9 +66,9 @@ final class MachineState: Identifiable {
     /// Set when it leaves the mesh: nothing it still reports may write its snapshot back.
     @ObservationIgnored private var isForgotten = false
 
-    /// How often the project list is re-read while the daemon is up, in case a pushed
-    /// change was missed.
-    private static let refreshInterval: Duration = .seconds(30)
+    /// How often the project list and each project's status are re-read while the daemon is up,
+    /// in case a pushed change was missed.
+    @ObservationIgnored private let refreshInterval: Duration
     @ObservationIgnored private var projectListRevision = 0
     /// Bumped when the daemon stops running, so a late `health` reply can't stamp a newer one.
     @ObservationIgnored private var daemonRunRevision = 0
@@ -78,13 +78,14 @@ final class MachineState: Identifiable {
 
     init(
         machine: Machine, appState: AppState?, registry: WorkspaceRegistry?,
-        snapshots: MachineCheckoutSnapshotStore = .shared
+        snapshots: MachineCheckoutSnapshotStore = .shared, refreshInterval: Duration = .seconds(30)
     ) {
         self.machine = machine
         self.machineId = machine.id
         self.appState = appState
         self.registry = registry
         self.snapshots = snapshots
+        self.refreshInterval = refreshInterval
         hiddenRoots = Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey(machine.id)) ?? [])
         connection = Self.makeConnection(for: self, generation: connectionGeneration)
         seedFromSnapshot()
@@ -398,7 +399,10 @@ final class MachineState: Identifiable {
                 self.saveCheckoutSnapshot()
             }
         }
+        let interval = refreshInterval
         refreshTask = Task { [weak self] in
+            // The first round leaves statuses to the streams, which are only now opening.
+            var streamsOpened = false
             while !Task.isCancelled {
                 #if os(iOS)
                 // Paused in the background; the return to the foreground refreshes at once.
@@ -411,8 +415,18 @@ final class MachineState: Identifiable {
                 self?.refreshMeshGrants()
                 #endif
                 await self?.refreshProjects()
-                do { try await Task.sleep(for: Self.refreshInterval) } catch { return }
+                if streamsOpened { await self?.pollStatuses() }
+                streamsOpened = true
+                do { try await Task.sleep(for: interval) } catch { return }
             }
+        }
+    }
+
+    /// Re-reads each watched project's status, one at a time.
+    private func pollStatuses() async {
+        for project in projects + [homeWorkspace].compactMap({ $0 }) {
+            guard !Task.isCancelled, state.isDaemonRunning else { return }
+            await project.pollStatus()
         }
     }
 
