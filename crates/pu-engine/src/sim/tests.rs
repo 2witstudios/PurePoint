@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use pu_core::protocol::{SimClosedReason, SimInputEvent};
+use pu_core::protocol::{SimClosedReason, SimInputEvent, SimOrientation};
 
 use super::device::{CLAIM_IDLE, LONGEST_RECORDING, REST_AFTER};
 use super::fakes::Fake;
@@ -976,23 +976,77 @@ async fn given_an_answer_older_than_the_last_change_should_not_believe_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn given_an_app_that_is_never_upside_down_should_turn_past_it() {
+async fn given_a_screen_that_is_never_upside_down_should_still_turn_all_the_way_round() {
+    use SimOrientation::{LandscapeLeft, LandscapeRight, Portrait};
+    const TURN: &str = r#"{"action":"rotate"}"#;
+    // An iPhone is not asked; anything else is, and goes on from there the next time.
+    for (iphone, shown) in [
+        (
+            true,
+            [
+                LandscapeLeft,
+                LandscapeRight,
+                Portrait,
+                LandscapeLeft,
+                LandscapeRight,
+            ],
+        ),
+        (
+            false,
+            [
+                LandscapeLeft,
+                LandscapeLeft,
+                LandscapeRight,
+                Portrait,
+                LandscapeLeft,
+            ],
+        ),
+    ] {
+        let w = world(&[("Mine", true)]);
+        w.fake.machines.lock().unwrap()[0].iphone = iphone;
+        w.fake.never_upside_down.store(true, Ordering::SeqCst);
+        let ag = agent("ag-1");
+        w.open(A, &ag, r#"{"action":"open","sim":"Mine"}"#).await;
+        for shown in shown {
+            let turned = w.open(A, &ag, TURN).await;
+            assert_eq!(
+                turned.screen.unwrap().orientation,
+                shown,
+                "iPhone: {iphone}"
+            );
+        }
+        // By name it is asked for as it is, and what is shown is told.
+        w.fake.inputs.lock().unwrap().clear();
+        let named = r#"{"action":"rotate","orientation":"portrait_upside_down"}"#;
+        let turned = w.open(A, &ag, named).await;
+        assert_eq!(turned.screen.unwrap().orientation, shown[4]);
+        let asked = ScreenInput::Turn(SimOrientation::PortraitUpsideDown);
+        assert_eq!(*w.fake.inputs.lock().unwrap(), [asked]);
+    }
+}
+
+#[tokio::test]
+async fn given_text_that_does_not_arrive_should_tell_only_the_pane_that_sent_it() {
     let w = world(&[]);
     let ag = agent("ag-1");
-    w.open(A, &ag, OPEN).await;
-    w.fake.never_upside_down.store(true, Ordering::SeqCst);
-    for shown in [
-        SimOrientation::LandscapeLeft,
-        SimOrientation::LandscapeRight,
-        SimOrientation::Portrait,
-    ] {
-        let turned = w.open(A, &ag, r#"{"action":"rotate"}"#).await;
-        assert_eq!(turned.screen.unwrap().orientation, shown);
-    }
-    // Asked for by name, it stays as it is and says so.
-    let named = r#"{"action":"rotate","orientation":"portrait_upside_down"}"#;
-    let turned = w.open(A, &ag, named).await;
-    assert_eq!(turned.screen.unwrap().orientation, SimOrientation::Portrait);
+    let sim = w.open(A, &ag, OPEN).await;
+    let (device, one) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let (_, two) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let (mut told, untold) = (one.not_typed(), two.not_typed());
+    let text = SimInputEvent::Text { text: "é".into() };
+    device.input(&one, text).unwrap();
+    w.fake.emit(ScreenEvent::NotTyped("no clipboard".into()));
+    let error = told.borrow_and_update().clone().unwrap();
+    assert_eq!(error.code, "SIM_FAILED");
+    assert!(error.message.ends_with("no clipboard"), "{}", error.message);
+    // An agent's text is no pane's.
+    w.open(A, &ag, r#"{"action":"control","driver":"agent"}"#)
+        .await;
+    let typed = r#"{"action":"type","text":"x"}"#;
+    assert_eq!(w.code(A, &ag, typed).await, "ok");
+    w.fake.emit(ScreenEvent::NotTyped("no keys".into()));
+    assert!(!told.has_changed().unwrap());
+    assert!(!untold.has_changed().unwrap());
 }
 
 #[tokio::test]

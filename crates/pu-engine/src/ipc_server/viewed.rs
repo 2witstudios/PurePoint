@@ -25,7 +25,7 @@ use crate::browser::{BrowserManager, Caller, tab};
 use crate::engine::Engine;
 use crate::parts::{Parts, newest};
 use crate::principal::Principal;
-use crate::sim::{self, Asker, SimManager, device::Sim};
+use crate::sim::{self, Asker, SimError, SimManager, device::Sim};
 use crate::viewers::InFlight;
 
 /// A viewer that stops reading must not hold its stream (and what it shows) forever: a
@@ -61,6 +61,10 @@ pub(super) trait Viewed: Clone + Send + Sync + 'static {
     fn frames(&self) -> watch::Receiver<Option<Arc<Self::Frame>>>;
     fn states(&self) -> watch::Receiver<Self::State>;
     fn closed(&self) -> watch::Receiver<bool>;
+    /// What went wrong with an op after it was answered.
+    fn late(&self) -> Option<watch::Receiver<Option<SimError>>> {
+        None
+    }
 
     /// The frame's number, and the bytes of its picture.
     fn weigh(frame: &Self::Frame) -> (u64, usize);
@@ -139,6 +143,18 @@ fn resizer<V: Viewed>(
 /// counts against [`OPS_OUTSTANDING`] until its reply is written, not just until it ran.
 type Reply = (Response, Option<(Parts, tokio::sync::OwnedSemaphorePermit)>);
 
+/// The next of [`Viewed::late`], or never.
+async fn next_late(late: &mut Option<watch::Receiver<Option<SimError>>>) -> SimError {
+    if let Some(late) = late {
+        while late.changed().await.is_ok() {
+            if let Some(error) = late.borrow_and_update().clone() {
+                return error;
+            }
+        }
+    }
+    std::future::pending().await
+}
+
 /// Serves `pane` to one viewer. Returns whether the connection may go back to requests.
 async fn pane_stream<V: Viewed>(
     reader: &mut IpcReader,
@@ -151,6 +167,7 @@ async fn pane_stream<V: Viewed>(
     let mut frames = pane.frames();
     let mut states = pane.states();
     let mut closed = pane.closed();
+    let mut late = pane.late();
     // A frame drawn before this viewer arrived is still worth showing now.
     frames.mark_changed();
     // So is the state: a change between the attach reply and here (another pane taking
@@ -206,6 +223,12 @@ async fn pane_stream<V: Viewed>(
             changed = closed.changed() => {
                 if changed.is_err() || *closed.borrow() {
                     return write_bounded(writer, &pane.closed_line()).await.is_ok();
+                }
+            }
+            error = next_late(&mut late) => {
+                let line = Response::error(error.code, error.message);
+                if write_bounded(writer, &line).await.is_err() {
+                    return false;
                 }
             }
             Some((reply, held)) = replies_rx.recv() => {
@@ -514,6 +537,10 @@ impl Viewed for SimPane {
 
     fn closed(&self) -> watch::Receiver<bool> {
         self.viewer.closed()
+    }
+
+    fn late(&self) -> Option<watch::Receiver<Option<SimError>>> {
+        Some(self.viewer.not_typed())
     }
 
     fn weigh(frame: &sim::device::Frame) -> (u64, usize) {

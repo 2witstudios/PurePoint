@@ -177,6 +177,7 @@ pub fn machine(id: &str, on: bool) -> Machine {
         os_version: "26.3".into(),
         on,
         starting: false,
+        iphone: true,
         boot: on.then(|| "the person's".into()),
     }
 }

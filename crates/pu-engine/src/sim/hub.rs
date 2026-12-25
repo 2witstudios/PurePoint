@@ -358,7 +358,7 @@ fn not_pasted(body: &[u8]) -> Option<String> {
     }
     match serde_json::from_slice(body) {
         Ok(Told { ok: true, .. }) => None,
-        Ok(told) => Some(told.error.unwrap_or_default()),
+        Ok(told) => Some(told.error.unwrap_or_else(|| "it gave no reason".into())),
         Err(error) => Some(error.to_string()),
     }
 }
@@ -496,7 +496,7 @@ async fn drive(
                 if data.first() == Some(&kind::PASTED)
                     && let Some(why) = not_pasted(&data[1..])
                 {
-                    tracing::warn!(why, "a simulator took no pasted text");
+                    events(ScreenEvent::NotTyped(why));
                 }
             }
             input = queue.recv() => {
@@ -962,6 +962,7 @@ mod tests {
         assert_eq!(not_pasted(br#"{"requestId":1,"ok":true}"#), None);
         let refused = br#"{"requestId":1,"ok":false,"error":"no clipboard"}"#;
         assert_eq!(not_pasted(refused).unwrap(), "no clipboard");
+        assert_eq!(not_pasted(br#"{"ok":false}"#).unwrap(), "it gave no reason");
         assert!(not_pasted(b"?").is_some());
     }
 
@@ -1041,6 +1042,12 @@ mod tests {
                             let said = said.into_data();
                             let body = String::from_utf8_lossy(&said[1..]).into_owned();
                             let _ = asked.send(format!("{} {body}", said[0]));
+                            if said[0] == kind::PASTE {
+                                let refused = json!({
+                                    "requestId": 1, "ok": false, "error": "no clipboard",
+                                });
+                                socket.send(message(kind::PASTED, &refused)).await.unwrap();
+                            }
                             if body.contains("home") {
                                 return;
                             }
@@ -1147,6 +1154,9 @@ mod tests {
             let want = format!("6 {{\"type\":\"{action}\",\"usage\":4}}");
             assert_eq!(asks.recv().await.unwrap(), want);
         }
+        screen.send(ScreenInput::Text("é".into())).unwrap();
+        let refused = ScreenEvent::NotTyped("no clipboard".into());
+        assert_eq!(events.recv().await.unwrap(), refused);
         screen.send(ScreenInput::Button(SimButton::Home)).unwrap();
         assert_eq!(events.recv().await.unwrap(), ScreenEvent::Lost);
     }

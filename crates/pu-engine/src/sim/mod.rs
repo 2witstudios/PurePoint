@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use pu_core::protocol::{
     Response, SimButton, SimDirection, SimDriver, SimInfo, SimInputEvent, SimKeyAction, SimOp,
-    SimOrientation, SimPlatform, SimPoint, SimPower, SimSupport, SimTarget, SimTouchPhase,
+    SimPlatform, SimPoint, SimPower, SimSupport, SimTarget, SimTouchPhase,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -1241,23 +1241,13 @@ impl SimManager {
                 Ok(Response::Ok)
             }
             SimOp::Rotate { orientation, .. } => {
-                let now = sim.info().screen.map(|s| s.orientation).unwrap_or_default();
-                let mut to = orientation.unwrap_or(quarter_turn(now));
+                let to = orientation.unwrap_or_else(|| sim.next_turn());
                 let mut info = sim.subscribe_info();
-                loop {
-                    screen.send(ScreenInput::Turn(to))?;
-                    // An app that does not turn leaves the screen as it was, and says so.
-                    let turned = info.wait_for(|i| i.screen.is_some_and(|s| s.orientation == to));
-                    let turned = tokio::time::timeout(TURN_PATIENCE, turned).await.is_ok();
-                    // iPhone apps are never upside down: the next turn goes past it, or
-                    // every later one would ask for it again.
-                    let upside_down = to == SimOrientation::PortraitUpsideDown;
-                    if turned || orientation.is_some() || !upside_down {
-                        break;
-                    }
-                    right.check(true)?;
-                    to = quarter_turn(to);
-                }
+                screen.send(ScreenInput::Turn(to))?;
+                // An app that does not turn leaves the screen as it was, and says so.
+                let turned = info.wait_for(|i| i.screen.is_some_and(|s| s.orientation == to));
+                let _ = tokio::time::timeout(TURN_PATIENCE, turned).await;
+                sim.asked_to_turn(to);
                 Ok(seen())
             }
             SimOp::Appearance { appearance, .. } => {
@@ -1469,6 +1459,7 @@ impl SimManager {
             let text: Vec<char> = text.chars().collect();
             for part in text.chunks(most) {
                 right.check(true)?;
+                sim.agent_types();
                 typed(&*screen, part.iter().collect::<String>().into()).await?;
             }
             tokio::time::sleep(SHOWN).await;
@@ -1686,16 +1677,6 @@ fn scroll(direction: SimDirection, amount: f64) -> ((f64, f64), (f64, f64)) {
         SimDirection::Up => ((0.5, near), (0.5, far)),
         SimDirection::Right => ((far, 0.5), (near, 0.5)),
         SimDirection::Left => ((near, 0.5), (far, 0.5)),
-    }
-}
-
-/// A quarter turn clockwise.
-fn quarter_turn(from: SimOrientation) -> SimOrientation {
-    match from {
-        SimOrientation::Portrait => SimOrientation::LandscapeLeft,
-        SimOrientation::LandscapeLeft => SimOrientation::PortraitUpsideDown,
-        SimOrientation::PortraitUpsideDown => SimOrientation::LandscapeRight,
-        SimOrientation::LandscapeRight => SimOrientation::Portrait,
     }
 }
 

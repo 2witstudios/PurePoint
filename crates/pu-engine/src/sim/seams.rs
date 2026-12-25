@@ -33,6 +33,8 @@ pub struct Machine {
     pub on: bool,
     /// On its way to being on.
     pub starting: bool,
+    /// An iPhone: its apps refuse to be upside down.
+    pub iphone: bool,
     /// Tells this boot from any other, so the daemon knows the one it started.
     pub boot: Option<String>,
 }
@@ -91,6 +93,8 @@ pub struct Picture {
 pub enum ScreenEvent {
     Picture(Picture),
     Turned(SimOrientation),
+    /// Text it was handed did not arrive, and why.
+    NotTyped(String),
     /// The connection ended by itself: the simulator went off, or the engine died.
     Lost,
 }

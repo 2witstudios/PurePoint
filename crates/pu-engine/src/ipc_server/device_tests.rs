@@ -952,6 +952,7 @@ async fn given_a_channel_that_asks_nothing_should_be_closed_after_the_first_line
 /// stream, one that may only view only watches, and neither gets at one project B has.
 #[tokio::test(flavor = "current_thread")]
 async fn given_a_simulator_stream_should_show_and_drive_only_what_the_device_was_granted() {
+    use crate::sim::seams::{ScreenEvent, ScreenInput};
     use pu_core::protocol::{SimClosedReason, SimDriver, SimInfo, SimOp, SimPower, SimTouchPhase};
     let mesh = crate::test_helpers::TestMesh::read_only();
     let dir = tempfile::tempdir().unwrap();
@@ -1089,6 +1090,27 @@ async fn given_a_simulator_stream_should_show_and_drive_only_what_the_device_was
     phone.send(&touch("begin")).await;
     state(&mut watcher, |sim| sim.driver == SimDriver::Human).await;
     assert_eq!(fake.touches(), [(SimTouchPhase::Begin, (0.5, 0.25))]);
+
+    // Text that does not arrive is told to the pane that sent it.
+    let text = r#"{"action":"input","event":{"kind":"text","text":"é"}}"#;
+    phone.send(&op(&a, None, text)).await;
+    let sent = || {
+        let inputs = fake.inputs.lock().unwrap();
+        inputs
+            .iter()
+            .any(|input| matches!(input, ScreenInput::Text(_)))
+    };
+    while !sent() {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    fake.emit(ScreenEvent::NotTyped("no clipboard".into()));
+    let failed = loop {
+        match phone.next().await.expect("the stream stays open") {
+            Response::SimFrame { .. } | Response::SimState { .. } => {}
+            answer => break answer,
+        }
+    };
+    assert_eq!(code(&failed), Some("SIM_FAILED"), "{failed:?}");
 
     // Another simulator is not this stream's.
     let other = r#"{"action":"snapshot","sim_id":"ios:Mine"}"#;

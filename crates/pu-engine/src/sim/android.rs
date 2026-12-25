@@ -149,6 +149,7 @@ fn avds(folder: &Path) -> Vec<Machine> {
             os_version: version.map_or_else(String::new, |v| format!("API {v}")),
             on: false,
             starting: false,
+            iphone: false,
             boot: None,
         });
     }

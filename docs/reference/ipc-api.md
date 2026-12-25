@@ -731,7 +731,7 @@ Watch and drive a simulator, as a pane does.
 - `{"type": "sim_state", "sim": {...}}` whenever anything in it changes: power, progress, problem, driver, claim, orientation.
 - `{"type": "sim_closed", "sim_id", "reason", "message"}` when it was deleted (`removed`) or another project's agent took it (`in_use`). Turning it off does not end the stream.
 
-The client sends `sim` requests on the same connection, for this simulator only. `input` carries an `event`: `touch` `{phase, x, y, x2?, y2?}`, `scroll` `{x, y, dx, dy}`, `key` `{action, code}` (a DOM `KeyboardEvent.code`), `text` or `button`. It takes control from an agent. `resize` `{width, height}` is the size the pane draws at, in pixels.
+The client sends `sim` requests on the same connection, for this simulator only. `input` carries an `event`: `touch` `{phase, x, y, x2?, y2?}`, `scroll` `{x, y, dx, dy}`, `key` `{action, code}` (a DOM `KeyboardEvent.code`), `text` or `button`. It takes control from an agent. `text` that does not arrive is answered later with `SIM_FAILED`, on the stream that sent it. `resize` `{width, height}` is the size the pane draws at, in pixels.
 
 ## Worktree management
 

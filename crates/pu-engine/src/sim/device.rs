@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use pu_core::protocol::{
@@ -71,12 +71,18 @@ pub struct Viewer {
     /// The longest side it draws, in pixels.
     longest: Mutex<Option<u32>>,
     closed: watch::Sender<bool>,
+    /// The last text it sent that did not arrive.
+    not_typed: watch::Sender<Option<SimError>>,
     why: Mutex<Option<(SimClosedReason, String)>>,
 }
 
 impl Viewer {
     pub fn closed(&self) -> watch::Receiver<bool> {
         self.closed.subscribe()
+    }
+
+    pub fn not_typed(&self) -> watch::Receiver<Option<SimError>> {
+        self.not_typed.subscribe()
     }
 
     /// Why its stream is over.
@@ -136,6 +142,8 @@ struct State {
     shown: Vec<Shown>,
     next_ref: u64,
     screen: Option<Arc<dyn Screen>>,
+    /// A turn the screen did not follow: what was asked for, and what it showed instead.
+    untaken: Option<(SimOrientation, SimOrientation)>,
     /// The boot that screen was connected to.
     connected: Option<String>,
     /// When it was first seen, or last turned on or off here.
@@ -151,12 +159,15 @@ pub struct Sim {
     pub platform: SimPlatform,
     /// The platform's.
     pub native: String,
+    iphone: bool,
     info: watch::Sender<SimInfo>,
     frames: watch::Sender<Option<Arc<Frame>>>,
     seq: AtomicU64,
     audience: Audience,
     viewers: Mutex<Vec<Arc<Viewer>>>,
     held: Mutex<Held>,
+    /// The pane that sent text last, unless an agent has since.
+    typed_by: Mutex<Weak<Viewer>>,
     state: Mutex<State>,
     /// Where an agent's finger is, while down.
     agents_finger: Mutex<Option<(f64, f64)>>,
@@ -182,6 +193,16 @@ fn unit(value: f64) -> f64 {
         value.clamp(0.0, 1.0)
     } else {
         0.0
+    }
+}
+
+/// A quarter turn clockwise.
+fn quarter_turn(from: SimOrientation) -> SimOrientation {
+    match from {
+        SimOrientation::Portrait => SimOrientation::LandscapeLeft,
+        SimOrientation::LandscapeLeft => SimOrientation::PortraitUpsideDown,
+        SimOrientation::PortraitUpsideDown => SimOrientation::LandscapeRight,
+        SimOrientation::LandscapeRight => SimOrientation::Portrait,
     }
 }
 
@@ -219,12 +240,14 @@ impl Sim {
             id,
             platform,
             native: machine.id.clone(),
+            iphone: machine.iphone,
             info: watch::Sender::new(info),
             frames: watch::Sender::new(None),
             seq: AtomicU64::new(0),
             audience: Audience::default(),
             viewers: Mutex::default(),
             held: Mutex::default(),
+            typed_by: Mutex::default(),
             state: Mutex::new(State {
                 claim: None,
                 used: Instant::now(),
@@ -233,6 +256,7 @@ impl Sim {
                 shown: Vec::new(),
                 next_ref: 1,
                 screen: None,
+                untaken: None,
                 connected: None,
                 settled: Instant::now(),
                 taping: None,
@@ -523,6 +547,7 @@ impl Sim {
             peer: asker.peer,
             longest: Mutex::default(),
             closed: watch::Sender::new(false),
+            not_typed: watch::Sender::new(None),
             why: Mutex::default(),
         });
         // Listed before it is checked, so a claim made or ended meanwhile closes it.
@@ -649,7 +674,7 @@ impl Sim {
 
     /// What a person did at `viewer`. Doing something takes control, from agents and from
     /// other viewers. The rest of a touch or a key that was lifted for them does nothing.
-    pub fn input(&self, viewer: &Viewer, event: SimInputEvent) -> SimResult<()> {
+    pub fn input(&self, viewer: &Arc<Viewer>, event: SimInputEvent) -> SimResult<()> {
         let mut held = lock(&self.held);
         let own = held.by == address(viewer);
         let over = match &event {
@@ -691,7 +716,10 @@ impl Sim {
                 }
             }
             SimInputEvent::Key { action, code } => ScreenInput::Key { action, code },
-            SimInputEvent::Text { text } => ScreenInput::Text(text.into()),
+            SimInputEvent::Text { text } => {
+                *lock(&self.typed_by) = Arc::downgrade(viewer);
+                ScreenInput::Text(text.into())
+            }
             SimInputEvent::Button { button } => {
                 self.check_button(button)?;
                 ScreenInput::Button(button)
@@ -811,8 +839,48 @@ impl Sim {
                 });
             }
             ScreenEvent::Turned(orientation) => self.turned(Some(orientation)),
+            ScreenEvent::NotTyped(why) => {
+                tracing::warn!(why, sim = self.id, "a simulator did not take text");
+                if let Some(viewer) = lock(&self.typed_by).upgrade() {
+                    let message = format!("{} did not take the text: {why}", self.name());
+                    let error = SimError::new("SIM_FAILED", message);
+                    viewer.not_typed.send_replace(Some(error));
+                }
+            }
             ScreenEvent::Lost => {}
         }
+    }
+
+    /// An agent's text is on its way: no pane is told how it fares.
+    pub fn agent_types(&self) {
+        *lock(&self.typed_by) = Weak::new();
+    }
+
+    /// What a turn without an orientation asks for: a quarter clockwise from what is shown,
+    /// or from what was asked for last if the screen did not follow.
+    pub fn next_turn(&self) -> SimOrientation {
+        let shown = self.orientation();
+        let from = match lock(&self.state).untaken {
+            Some((asked, instead)) if instead == shown => asked,
+            _ => shown,
+        };
+        match quarter_turn(from) {
+            SimOrientation::PortraitUpsideDown if self.iphone => {
+                quarter_turn(SimOrientation::PortraitUpsideDown)
+            }
+            to => to,
+        }
+    }
+
+    /// Notes whether the screen followed a turn to `asked`.
+    pub fn asked_to_turn(&self, asked: SimOrientation) {
+        let shown = self.orientation();
+        lock(&self.state).untaken = (shown != asked).then_some((asked, shown));
+    }
+
+    fn orientation(&self) -> SimOrientation {
+        let screen = self.info.borrow().screen;
+        screen.map(|s| s.orientation).unwrap_or_default()
     }
 
     pub fn set_portrait(&self, size: (f64, f64)) {

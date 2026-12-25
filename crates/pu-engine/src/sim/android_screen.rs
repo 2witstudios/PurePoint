@@ -493,6 +493,7 @@ struct Hands {
     turned: watch::Receiver<SimOrientation>,
     /// The finger a wheel moves, on the upright screen.
     wheel: Option<(f64, f64)>,
+    events: ScreenEvents,
 }
 
 impl Hands {
@@ -515,8 +516,12 @@ impl Hands {
                 if !matches!(input, ScreenInput::Scroll { .. }) {
                     self.lift_wheel().await;
                 }
+                let typing = matches!(input, ScreenInput::Text(_));
                 if let Err(error) = self.act(input).await {
                     tracing::debug!(error = error.message, "an emulator did not take input");
+                    if typing {
+                        (self.events)(ScreenEvent::NotTyped(error.message));
+                    }
                 }
                 lift = Instant::now() + WHEEL_REST;
             }
@@ -818,6 +823,7 @@ impl Emulators {
             panel,
             turned: turns,
             wheel: None,
+            events: events.clone(),
         };
         let (adb, of) = (self.adb.clone(), serial.clone());
         let task = tokio::spawn(async move {
@@ -1091,6 +1097,7 @@ mod tests {
             panel: (101.0, 201.0),
             turned: turns,
             wheel: None,
+            events: Arc::new(|_| {}),
         };
         let (inputs, queue) = mpsc::unbounded_channel();
         let _hands = super::super::procs::AbortOnDrop(tokio::spawn(hands.run(queue)));

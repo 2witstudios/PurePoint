@@ -22,6 +22,7 @@ const INSTALL: Duration = Duration::from_secs(5 * 60);
 const RUNTIME: &str = "com.apple.CoreSimulator.SimRuntime.iOS-";
 /// How far back `logs` looks: reading more takes `log` too long.
 const LOG_WINDOW: &str = "5m";
+const IPHONE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone";
 const NAME: &str = "PurePoint iPhone";
 
 /// The Xcode in use: the selected one, or the one in Applications when only the command
@@ -56,6 +57,8 @@ struct Device {
     udid: String,
     name: String,
     state: String,
+    #[serde(default)]
+    device_type_identifier: String,
     #[serde(default)]
     is_available: bool,
 }
@@ -109,6 +112,7 @@ fn machines(json: &[u8]) -> SimResult<Vec<Machine>> {
                 os_version: version.replace('-', "."),
                 on: device.state == "Booted",
                 starting: device.state == "Booting",
+                iphone: device.device_type_identifier.starts_with(IPHONE),
                 boot: None,
             });
         }
@@ -597,13 +601,16 @@ mod tests {
     fn given_what_simctl_lists_should_take_usable_ios_simulators() {
         let json = br#"{"devices":{
             "com.apple.CoreSimulator.SimRuntime.iOS-26-3":[
-                {"udid":"A","name":"iPhone 17","state":"Booted","isAvailable":true},
+                {"udid":"A","name":"Mine","state":"Booted","isAvailable":true,
+                 "deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"},
+                {"udid":"D","name":"iPhone, not","state":"Shutdown","isAvailable":true,
+                 "deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPad-A16"},
                 {"udid":"B","name":"Broken","state":"Shutdown","isAvailable":false}],
             "com.apple.CoreSimulator.SimRuntime.watchOS-26-2":[
                 {"udid":"C","name":"Watch","state":"Shutdown","isAvailable":true}]}}"#;
         let listed = machines(json).unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!((listed[0].id.as_str(), listed[0].on), ("A", true));
+        let seen: Vec<_> = listed.iter().map(|m| (&*m.id, m.on, m.iphone)).collect();
+        assert_eq!(seen, [("A", true, true), ("D", false, false)]);
         assert_eq!(listed[0].os_version, "26.3");
     }
 
