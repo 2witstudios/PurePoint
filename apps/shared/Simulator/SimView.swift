@@ -38,6 +38,9 @@ struct SimView: View {
             }
         }
         .onChange(of: mayDrive, initial: true) { _, may in session.mayDrive = may }
+        // The on-screen keyboard goes with the control it was typing with, and stays away until asked for.
+        .onChange(of: session.isDrivingHere) { _, driving in if !driving { showsKeyboard = false } }
+        .onChange(of: isOn) { _, on in if !on { showsKeyboard = false } }
     }
 
     // MARK: - Header
@@ -48,6 +51,8 @@ struct SimView: View {
             bar(wide: false)
             stacked
         }
+        // The picture needs the room more than the controls do.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .buttonStyle(.borderless)
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -64,7 +69,7 @@ struct SimView: View {
                 typing
                 #endif
             }
-            if session.phase == .live, session.sim != nil { driverControl(wide: wide) }
+            if session.phase == .live, session.sim != nil { driverControl }
         }
     }
 
@@ -74,7 +79,7 @@ struct SimView: View {
             HStack(spacing: 8) {
                 title
                 Spacer(minLength: 4)
-                if session.phase == .live, session.sim != nil { driverControl(wide: true) }
+                if session.phase == .live, session.sim != nil { driverControl }
             }
             if isOn, drives {
                 HStack(spacing: 20) {
@@ -104,6 +109,8 @@ struct SimView: View {
             .popover(isPresented: $showsPicker, arrowEdge: .bottom) {
                 SimPicker(session: session, drives: drives, agentName: agentName) { showsPicker = false }
                     .frame(minWidth: 320, minHeight: 360)
+                    // An iPhone shows this as a sheet.
+                    .presentationDragIndicator(.visible)
             }
             let driver = isOn ? session.driverText(agent: session.sim?.claim?.agentId.flatMap(agentName)) : ""
             if !driver.isEmpty {
@@ -202,24 +209,29 @@ struct SimView: View {
             .help(title)
     }
 
-    @ViewBuilder private func driverControl(wide: Bool) -> some View {
+    /// Takes the same room whoever drives, and with no agent there: a touch takes control, and
+    /// the picture must not move under the finger.
+    @ViewBuilder private var driverControl: some View {
         if !drives {
             Label("View Only", systemImage: "eye")
                 .font(.caption).foregroundStyle(.secondary)
-                .help(viewOnlyReason)
-        } else if session.isHumanDriving {
-            Button { session.setHumanDriving(false) } label: { Label("Hand Back", systemImage: "person.fill") }
-                .help("Agents\u{2019} actions wait while you drive. Hand the simulator back to them.")
                 .fixedSize()
-        } else if session.sim?.claim != nil, isOn {
-            Button { session.setHumanDriving(true) } label: {
-                if wide {
+                .help(viewOnlyReason)
+        } else {
+            ZStack(alignment: .trailing) {
+                Group {
                     Label("Take Control", systemImage: "hand.raised")
-                } else {
-                    Label("Take Control", systemImage: "hand.raised").labelStyle(.iconOnly)
+                    Label("Hand Back", systemImage: "person.fill")
+                }
+                .hidden()
+                if session.isHumanDriving {
+                    Button { session.setHumanDriving(false) } label: { Label("Hand Back", systemImage: "person.fill") }
+                        .help("Agents\u{2019} actions wait while you drive. Hand the simulator back to them.")
+                } else if session.sim?.claim != nil, isOn {
+                    Button { session.setHumanDriving(true) } label: { Label("Take Control", systemImage: "hand.raised") }
+                        .help("Stop agents from acting here until you hand it back. Touching the simulator does this too.")
                 }
             }
-            .help("Stop agents from acting here until you hand it back. Touching the simulator does this too.")
             .fixedSize()
         }
     }
@@ -235,7 +247,17 @@ struct SimView: View {
             Color.primary.opacity(0.04)
             SimCanvas(session: session, drives: drives && isOn, showsKeyboard: showsKeyboard, onFocus: onFocus)
                 .padding(8)
-            if let cover = session.cover { covering(cover) }
+                .opacity(session.cover == nil ? 1 : 0)
+                .accessibilityHidden(session.cover != nil)
+            if let cover = session.cover {
+                ViewThatFits(in: .vertical) {
+                    covering(cover)
+                    ScrollView { covering(cover) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded { onFocus() })
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
@@ -253,28 +275,29 @@ struct SimView: View {
             Text(cover.text)
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
                 .frame(maxWidth: 360)
-            HStack(spacing: 8) {
-                switch cover.action {
-                case .turnOn:
-                    if drives {
-                        Button("Start") { Task { await session.turnOn() } }.disabled(session.isAsking)
-                    } else {
-                        Text(viewOnlyReason).font(.caption).foregroundStyle(.tertiary)
-                    }
-                case .tryAgain:
-                    Button("Try Again", action: session.tryAgain)
-                case nil:
-                    EmptyView()
+            if let action = cover.action {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { actions(action, for: cover) }.fixedSize()
+                    VStack(spacing: 8) { actions(action, for: cover) }
                 }
-                if cover.action != nil, cover.offersOthers { Button("Choose Another\u{2026}") { showsPicker = true } }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
         }
         .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.background)
-        .contentShape(Rectangle())
-        .simultaneousGesture(TapGesture().onEnded { onFocus() })
+    }
+
+    @ViewBuilder private func actions(_ action: SimSession.Cover.Action, for cover: SimSession.Cover) -> some View {
+        switch action {
+        case .turnOn:
+            if drives {
+                Button("Start") { Task { await session.turnOn() } }.disabled(session.isAsking)
+            } else {
+                Text(viewOnlyReason).font(.caption).foregroundStyle(.tertiary).frame(maxWidth: 360)
+            }
+        case .tryAgain:
+            Button("Try Again", action: session.tryAgain)
+        }
+        if cover.offersOthers { Button("Choose Another\u{2026}") { showsPicker = true } }
     }
 
     // MARK: - Notice

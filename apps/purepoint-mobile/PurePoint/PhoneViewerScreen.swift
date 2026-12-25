@@ -26,6 +26,7 @@ struct PhoneSimulatorView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .tint(Theme.ink)
         .background(Theme.ground)
         .onAppear {
             visible = true

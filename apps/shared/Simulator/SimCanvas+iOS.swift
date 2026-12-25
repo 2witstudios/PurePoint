@@ -35,11 +35,7 @@ final class SimCanvasUIView: UIView, UIKeyInput {
     var onFocus: (() -> Void)?
     var platform = SimPlatform.ios
     var drives = true {
-        didSet {
-            guard drives != oldValue, !drives else { return }
-            send(tracker.cancelled())
-            if isFirstResponder { resignFirstResponder() }
-        }
+        didSet { if drives != oldValue { updateKeyboard() } }
     }
     var image: CGImage? {
         didSet {
@@ -54,9 +50,20 @@ final class SimCanvasUIView: UIView, UIKeyInput {
         didSet { if screen != oldValue { reportSize() } }
     }
     var showsKeyboard = false {
-        didSet {
-            guard showsKeyboard != oldValue else { return }
-            if showsKeyboard, drives, !isFirstResponder { becomeFirstResponder() }
+        didSet { if showsKeyboard != oldValue { updateKeyboard() } }
+    }
+
+    /// Runs after the SwiftUI update that asked for it: moving the keyboard lays the window out
+    /// again, and doing that inside the update sends SwiftUI round in circles for good.
+    private func updateKeyboard() {
+        Task { [weak self] in
+            guard let self else { return }
+            guard drives else {
+                send(tracker.cancelled())
+                if isFirstResponder { resignFirstResponder() }
+                return
+            }
+            if showsKeyboard, !isFirstResponder { becomeFirstResponder() }
             reloadInputViews()
         }
     }
