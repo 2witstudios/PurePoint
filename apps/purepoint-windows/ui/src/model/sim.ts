@@ -19,6 +19,7 @@
 import type {
   SimAppearance,
   SimButton,
+  SimElement,
   SimInfo,
   SimInputEvent,
   SimOp,
@@ -657,6 +658,67 @@ export function controlShortcut(control: SimControl): string | null {
     case 'appearance':
       return null;
   }
+}
+
+// MARK: - Picked elements
+
+/** How many Unicode code points of a picked text are kept (C5). */
+export const PICK_TEXT_MOST = 200;
+
+/** Removed from a picked text first (C5 v4): what would hide words from the person. */
+function hidden(code: number, char: string): boolean {
+  if (code === 0x200c || code === 0x200d) return false; // the joiners words and emoji need
+  if (code >= 0xe0000 && code <= 0xe0fff) return true; // tags and the rest of their plane
+  if (code >= 0xfe00 && code <= 0xfe0d) return true; // variation selectors but U+FE0E, U+FE0F
+  return /^\p{Cf}$/u.test(char);
+}
+
+/**
+ * A picked element's text as the chat gets it (C5): it comes from whatever app is on the phone,
+ * so it is untrusted. Invisible characters are removed; control characters and line and
+ * paragraph separators become a space each; double quotes become apostrophes; past 200 code
+ * points it is cut and gets an ellipsis. Null when nothing but spaces is left.
+ */
+export function pickedText(text: string | null | undefined): string | null {
+  if (text == null) return null;
+  const kept: string[] = [];
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (hidden(code, char)) continue;
+    if (/^\p{Cc}$/u.test(char) || code === 0x2028 || code === 0x2029) kept.push(' ');
+    else if (char === '"') kept.push("'");
+    else kept.push(char);
+  }
+  if (kept.every((char) => char === ' ')) return null;
+  return kept.length > PICK_TEXT_MOST
+    ? `${kept.slice(0, PICK_TEXT_MOST).join('')}\u2026`
+    : kept.join('');
+}
+
+/**
+ * What Add to Chat puts in the chat box for a picked element (C5), the same in every app:
+ * `On <simulator>: <kind> "<label>" (id <identifier>, value "<value>"). Picture: <path>`,
+ * leaving out what is empty. `picture` is null when the chat runs on another machine than the
+ * simulator, whose path would mean nothing there.
+ */
+export function pickChatText(
+  simulator: string,
+  element: Pick<SimElement, 'kind' | 'label' | 'value' | 'identifier'>,
+  picture: string | null,
+): string {
+  const label = pickedText(element.label);
+  const identifier = pickedText(element.identifier);
+  const value = pickedText(element.value);
+  let text = `On ${simulator}: ${element.kind}`;
+  if (label !== null) text += ` "${label}"`;
+  const details = [
+    ...(identifier === null ? [] : [`id ${identifier}`]),
+    ...(value === null ? [] : [`value "${value}"`]),
+  ];
+  if (details.length > 0) text += ` (${details.join(', ')})`;
+  text += '.';
+  if (picture !== null) text += ` Picture: ${picture}`;
+  return text;
 }
 
 // MARK: - Dropped apps

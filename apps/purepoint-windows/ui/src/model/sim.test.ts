@@ -1,13 +1,16 @@
 // The simulator pane's pure half; cases mirror purepoint-macosTests/SimulatorInputTests.swift and
 // SimulatorPaneTests.swift where the rules are shared.
 import { describe, expect, it } from 'vitest';
-import type { SimInfo, SimInputEvent, SimOp } from '../protocol';
+import type { SimElement, SimInfo, SimInputEvent, SimOp } from '../protocol';
+import pickCases from '../../../../../docs/reference/fixtures/sim-pick-text.json';
 import {
   SimTouchTracker,
   asRotation,
   canDriveSims,
   canDoShortcut,
   droppedApp,
+  pickChatText,
+  pickedText,
   controlShortcut,
   linkToOpen,
   quarterTurnLeft,
@@ -579,5 +582,32 @@ describe('droppedApp (SIM-35, C6)', () => {
       ok: false,
       message: 'This is an Android simulator: it installs an .apk.',
     });
+  });
+});
+
+describe('pickChatText (SIM-31, C5): the shared cases', () => {
+  const cases = pickCases.cases as {
+    name: string;
+    simulator: string;
+    element: SimElement;
+    path: string | null;
+    text: string;
+  }[];
+  it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    expect(pickChatText(c.simulator, c.element, c.path)).toBe(c.text);
+  });
+});
+
+describe('pickedText (C5 v4)', () => {
+  it('removes exactly v4’s invisible characters, keeping the joiners and emoji selectors', () => {
+    // A tag character past the assigned ones, and an unassigned code point of that plane.
+    expect(pickedText('a\u{E0200}b\u{E0FFF}c')).toBe('abc');
+    // Variation selectors 1 to 14 go; 15 and 16 (text and emoji style) stay.
+    expect(pickedText('x\uFE00y\uFE0Dz')).toBe('xyz');
+    expect(pickedText('\u2764\uFE0F \u263A\uFE0E')).toBe('\u2764\uFE0F \u263A\uFE0E');
+    expect(pickedText('\u{1F468}\u200D\u{1F469}')).toBe('\u{1F468}\u200D\u{1F469}');
+    expect(pickedText('   ')).toBeNull();
+    expect(pickedText('\u200B\u2028')).toBeNull();
+    expect(pickedText(null)).toBeNull();
   });
 });
