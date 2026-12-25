@@ -451,7 +451,9 @@ fn android_simulator_through_pu_sim() {
     world.pu(&["button", "back"]);
     world.see_no("Greet");
     world.pu(&["button", "app-switcher"]);
-    world.see("Sim Test");
+    // The launcher's own buttons there; it does not name the apps it shows.
+    let switcher = world.see("Screenshot");
+    assert!(switcher.contains("\"Select\""), "{switcher}");
     world.pu(&["open-url", "pusimtest://hello"]);
     world.see("Opened pusimtest://hello");
     assert_eq!(world.refusal(&["open-url", "nosuch:thing"]), "SIM_BAD_URL");
