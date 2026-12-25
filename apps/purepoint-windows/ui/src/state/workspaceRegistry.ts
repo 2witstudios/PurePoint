@@ -26,6 +26,7 @@ import {
   agentContent,
   breakTab,
   browserContent,
+  simulatorContent,
   closePane,
   closeTab,
   containsAgent,
@@ -908,6 +909,33 @@ export class WorkspaceRegistry {
     const surface = current === null ? null : surfaceById(current, surfaceId);
     if (surface?.content.kind !== 'browser') return;
     this.openBrowser(workspaceId, surfaceId, tabId, url);
+  }
+
+  /**
+   * Show a simulator in a tab: `simId` on the project's machine, or (with none) a picker that
+   * chooses one.
+   */
+  openSimulator(
+    workspaceId: string,
+    surfaceId: number,
+    simId: string | null = null,
+    simName: string | null = null,
+  ): void {
+    this.mutate(workspaceId, (w) =>
+      setSurfaceContent(w, simulatorContent(simId, simName), surfaceId),
+    );
+  }
+
+  /**
+   * Record which simulator a pane shows and its name, so it reattaches after a relaunch with
+   * its title. Leaves the tab alone if it shows something else by now.
+   */
+  updateSimulator(workspaceId: string, surfaceId: number, simId: string, simName: string): void {
+    const current = this.workspace(workspaceId);
+    const surface = current === null ? null : surfaceById(current, surfaceId);
+    if (surface?.content.kind !== 'simulator') return;
+    if (surface.content.simId === simId && surface.content.simName === simName) return;
+    this.openSimulator(workspaceId, surfaceId, simId, simName);
   }
 
   /**
