@@ -4,6 +4,7 @@ purepoint-macos/purepoint-macos/Services/DaemonTransport.swift
 purepoint-macos/purepoint-macos/Services/DaemonClient.swift
 purepoint-macos/purepoint-macos/Services/DaemonConnection.swift
 purepoint-macos/purepoint-macos/Services/DaemonProtocol.swift
+purepoint-macos/purepoint-macos/Services/ReplyDeadline.swift
 purepoint-macos/purepoint-macos/Services/DaemonProtocol+Browser.swift
 purepoint-macos/purepoint-macos/Services/DaemonProtocol+Workspace.swift
 purepoint-macos/purepoint-macos/Services/DaemonProtocol+Triggers.swift
