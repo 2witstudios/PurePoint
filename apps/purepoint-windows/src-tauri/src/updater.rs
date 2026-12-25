@@ -19,6 +19,7 @@
 //! carrying an [`UpdaterStatus`] on every change. The plugin's own commands are not granted to
 //! the window (`capabilities/default.json`), so every install goes through these.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -439,6 +440,16 @@ impl UpdaterService {
         })
     }
 
+    /// What was taken for installing is not installed now, and stays ready.
+    fn put_back(&self, update: Update, bytes: Vec<u8>) {
+        let version = update.version.clone();
+        *lock(&self.inner.pending) = Some(Release {
+            update,
+            bytes: Some(bytes),
+        });
+        self.set_status(UpdaterStatus::ReadyToRestart { version });
+    }
+
     /// The installer could not be started.
     pub fn fail(&self, message: String, reason: &str) {
         *lock(&self.inner.pending) = None;
@@ -503,36 +514,65 @@ pub async fn updater_download(state: State<'_, UpdaterService>) -> Result<Update
 /// relaunching the app) and this process exits.
 #[tauri::command]
 pub async fn updater_install(app: AppHandle) -> Result<UpdaterStatus, String> {
-    install(&app).await;
+    // The person here chose it, and sees what is open.
+    install(&app, async { None }).await;
     Ok(app.state::<UpdaterService>().status())
 }
 
 /// Install the verified download, if one is ready. Returns only when the installer did not
-/// start: the daemon runs again by then and the status says why.
-pub(crate) async fn install(app: &AppHandle) {
+/// start: the daemon runs again by then. `unsaved` is [`install_with`]'s.
+pub(crate) async fn install(
+    app: &AppHandle,
+    unsaved: impl Future<Output = Option<String>>,
+) -> Option<String> {
     let service = app.state::<UpdaterService>().inner().clone();
-    let Some((update, bytes)) = service.take_for_install() else {
-        return;
-    };
     let lifecycle = app
         .try_state::<crate::daemon::DaemonState>()
         .and_then(|daemon| daemon.lifecycle().ok());
-    // Held while the installer starts: this version must not start the daemon again under it.
-    let stopped = match &lifecycle {
-        Some(lifecycle) => Some(lifecycle.stop_daemon().await),
-        None => None,
+    let stop = async {
+        match &lifecycle {
+            Some(lifecycle) => Some(lifecycle.stop_daemon().await),
+            None => None,
+        }
+    };
+    let start = async {
+        if let Some(lifecycle) = &lifecycle {
+            // The daemon's own state shows a start that fails.
+            let _ = lifecycle.ensure_daemon().await;
+        }
     };
     // On Windows this launches the installer and exits the process.
-    let result = update.install(bytes);
+    let launch = |update: &Update, bytes: &[u8]| update.install(bytes);
+    install_with(&service, stop, unsaved, launch, start).await
+}
+
+/// `stop` the daemon, `launch` the installer, and `start` the daemon again if that returns. No
+/// daemon starts while what `stop` gave is held. Stopping takes a while, so `unsaved` is asked
+/// after it: when it gives a reason, nothing is launched, the download is kept, and the reason
+/// is returned.
+pub async fn install_with<Stopped>(
+    service: &UpdaterService,
+    stop: impl Future<Output = Stopped>,
+    unsaved: impl Future<Output = Option<String>>,
+    launch: impl FnOnce(&Update, &[u8]) -> Result<(), UpdateError>,
+    start: impl Future<Output = ()>,
+) -> Option<String> {
+    let (update, bytes) = service.take_for_install()?;
+    let stopped = stop.await;
+    let reason = unsaved.await;
+    let launched = match reason {
+        Some(_) => Ok(()),
+        None => launch(&update, &bytes),
+    };
     drop(stopped);
-    if let Some(lifecycle) = &lifecycle {
-        // The daemon's own state shows a start that fails.
-        let _ = lifecycle.ensure_daemon().await;
-    }
-    if let Err(error) = result {
+    start.await;
+    if reason.is_some() {
+        service.put_back(update, bytes);
+    } else if let Err(error) = launched {
         service.fail(
             format!("The update could not be installed. ({error})"),
             "Windows could not start the installer.",
         );
     }
+    reason
 }
