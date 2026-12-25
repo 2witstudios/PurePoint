@@ -43,7 +43,6 @@ pub struct State {
     pub finished: AtomicUsize,
     /// How long stopping a recording takes.
     pub finish_ms: AtomicU64,
-    pub locks: AtomicUsize,
     /// How long listing the machine's simulators takes.
     pub list_ms: AtomicU64,
     /// How long typing a character takes.
@@ -369,7 +368,6 @@ impl Control for Fake {
     }
 
     fn lock<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
-        self.locks.fetch_add(1, Ordering::SeqCst);
         ok(())
     }
 
