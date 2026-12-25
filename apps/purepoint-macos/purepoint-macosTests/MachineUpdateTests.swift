@@ -212,6 +212,21 @@ struct MachineUpdatesTests {
         #expect(never.shown("m-studio", name: "studio")?.text == "Couldn't update. The machine didn't answer in time.")
     }
 
+    @Test(arguments: ["ANSWER_LOST", "TIMEOUT"])
+    func givenTheDaemonLostTheAnswerShouldAskWhetherItStarted(code: String) async {
+        let machine = Machine([.error(code: code, message: "Lost."), status(.downloading), status(.done)])
+        let updates = machine.updates()
+        await updates.start("m-studio")
+        #expect(machine.asks == [.update, .status])
+        #expect(updates.shown("m-studio", name: "studio")?.text == "Downloading…")
+        // A clear no needs no second question.
+        let refusing = Machine([.error(code: "not_granted", message: "No."), status(.downloading)])
+        let refused = refusing.updates()
+        await refused.start("m-studio")
+        #expect(refusing.asks == [.update])
+        #expect(refused.shown("m-studio", name: "studio")?.text == "Couldn't update. No.")
+    }
+
     @Test func givenAVersionTooOldToReportShouldSayItStartedThenWhatItRuns() async {
         let updates = Machine([.updateStatus(member: "m-studio", update: nil)]).updates()
         await updates.start("m-studio", version: "0.19.0")

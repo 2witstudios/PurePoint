@@ -140,6 +140,8 @@ final class MachineUpdates {
     static let interval: Duration = .seconds(2)
     static let silentInterval: Duration = .seconds(15)
     static let silentAfter: Duration = .seconds(180)
+    /// This Mac's daemon asked the machine, and doesn't know what became of it. Any other error is a no.
+    private static let lostAnswer: Set = ["ANSWER_LOST", "TIMEOUT"]
 
     init(
         send: @escaping (Ask, String) async throws -> DaemonResponse,
@@ -185,16 +187,25 @@ final class MachineUpdates {
             switch try await send(.update, member) {
             case .updateStatus(_, let update?): apply(update, to: member)
             case .updateStatus(_, nil), .ok: stages[member] = .unreported(version: version)
-            case .error(_, let message, _): stages[member] = .refused(message, version: version)
-            default: stages[member] = .refused(MachinesPage.Words.answerUnread, version: version)
+            case .error(let code, let message, _):
+                if Self.lostAnswer.contains(code) {
+                    await recover(member, version: version, reason: message)
+                } else {
+                    stages[member] = .refused(message, version: version)
+                }
+            default: await recover(member, version: version, reason: MachinesPage.Words.answerUnread)
             }
         } catch {
-            // The answer was lost, and the update may have started all the same.
-            if case .updateStatus(_, let update?)? = try? await send(.status, member), !update.phase.isOver {
-                apply(update, to: member)
-            } else {
-                stages[member] = .refused(error.localizedDescription, version: version)
-            }
+            await recover(member, version: version, reason: error.localizedDescription)
+        }
+    }
+
+    /// The answer was lost, for `reason`, and the update may have started all the same.
+    private func recover(_ member: String, version: String?, reason: String) async {
+        if case .updateStatus(_, let update?)? = try? await send(.status, member), !update.phase.isOver {
+            apply(update, to: member)
+        } else {
+            stages[member] = .refused(reason, version: version)
         }
     }
 
