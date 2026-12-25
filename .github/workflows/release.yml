@@ -172,6 +172,12 @@ jobs:
             MARKETING_VERSION="$VERSION" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
 
+      # Other machines compare this version with the one an update installs.
+      - name: Run the app's daemon and check its version
+        run: |
+          bash .github/scripts/smoke-macos-app.sh \
+            build/PurePoint.xcarchive/Products/Applications/PurePoint.app "$VERSION"
+
       # tar keeps the bundle's symlinks and modes, which artifact upload drops.
       - name: Package unsigned app
         run: |

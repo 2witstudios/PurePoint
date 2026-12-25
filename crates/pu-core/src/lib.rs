@@ -1,8 +1,9 @@
 #![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
 #![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
 
-/// The version this build was released as: the tag when the release sets
-/// `PU_RELEASE_VERSION`, else the crate version.
+/// The version this build was released as: `PU_RELEASE_VERSION`, which the
+/// release sets to the tag and a Release build of the macOS app to the app's
+/// version, else the crate version.
 pub const VERSION: &str = match option_env!("PU_RELEASE_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),

@@ -67,11 +67,11 @@ struct MeshMachinesTests {
 
     @Test func givenAHealthReportShouldReadItsMachineId() {
         #expect(
-            MeshReply.decode(line(#"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":14,"agent_count":0,"machine_id":"m-b"}"#))
-                == .health(protocolVersion: 14, machineId: "m-b"))
+            MeshReply.decode(line(#"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":14,"agent_count":0,"machine_id":"m-b","daemon_version":"0.20.1"}"#))
+                == .health(protocolVersion: 14, machineId: "m-b", daemonVersion: "0.20.1"))
         #expect(
             MeshReply.decode(line(#"{"type":"health_report","pid":1,"uptime_seconds":2,"protocol_version":14,"agent_count":0}"#))
-                == .health(protocolVersion: 14, machineId: nil))
+                == .health(protocolVersion: 14, machineId: nil, daemonVersion: nil))
     }
 
     @Test func givenAnErrorShouldReadItsDetailAndIgnoreAMalformedOne() {

@@ -682,6 +682,7 @@ export function MachinesView({
         version={version}
         nowSeconds={nowSeconds}
         updates={mesh.updates}
+        mayUpdate={admin || grants != null ? allows('daemon_update') : null}
         actions={{
           rename: admin
             ? () => {

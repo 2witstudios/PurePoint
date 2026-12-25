@@ -60,6 +60,7 @@ struct MachinesPageFixtureTests {
             let expect: Expect
         }
         struct Version: Decodable { let version: String?; let mine: String; let older: Bool }
+        struct NotAllowed: Decodable { let version: String?; let mine: String; let allowed: Bool?; let shown: Bool }
         struct Network: Decodable { let address: String; let network: String }
         struct JoinCode: Decodable { let pasted: String; let code: String }
 
@@ -69,6 +70,7 @@ struct MachinesPageFixtureTests {
         let capabilities: [String: [Capability]]
         let changes: [Change]
         let versions: [Version]
+        let updateNotAllowed: [NotAllowed]
         let networks: [Network]
         let joinCodes: [JoinCode]
         let words: [String: String]
@@ -409,6 +411,12 @@ struct MachinesPageFixtureTests {
         let fixture = try fixture()
         for test in fixture.versions {
             #expect(MachinesPage.isOlder(test.version, than: test.mine) == test.older, "\(test)")
+        }
+        for test in fixture.updateNotAllowed {
+            let said = MachinesPage.updateNotAllowed(
+                name: "studio", version: test.version, mine: test.mine, allowed: test.allowed)
+            let expected = "\(MachinesPage.thisMachine) isn't allowed to update studio."
+            #expect(said == (test.shown ? expected : nil), "\(test)")
         }
         for test in fixture.networks { #expect(MachinesPage.network(of: test.address) == test.network, "\(test)") }
         for test in fixture.joinCodes { #expect(MachinesPage.joinCode(from: test.pasted) == test.code, "\(test)") }

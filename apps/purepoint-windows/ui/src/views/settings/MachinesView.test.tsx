@@ -551,6 +551,13 @@ describe('a machine', () => {
       });
     });
     expect(menuTitles(detail)).toEqual(['Restart PurePoint…']);
+    // It runs an older version, so its page says why Update… is missing.
+    const said = "This PC isn't allowed to update studio.";
+    expect(detail).toHaveTextContent(said);
+    mesh.send(meshSnapshot({ members: [{ ...ONLINE, daemon_version: '0.18.0' }] }));
+    expect(detail).not.toHaveTextContent(said);
+    mesh.send(meshSnapshot({ members: [OFFLINE] }));
+    expect(detail).not.toHaveTextContent(said);
   });
 
   it('should keep its connection controls in the menu, and show its failed action', async () => {

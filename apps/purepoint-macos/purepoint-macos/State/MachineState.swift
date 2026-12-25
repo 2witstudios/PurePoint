@@ -29,6 +29,8 @@ final class MachineState: Identifiable {
     /// The protocol its running daemon reported (`health`), read each time the daemon comes up;
     /// nil while it is not running or has not answered. Gates project placement (C5, C7).
     private(set) var daemonProtocol: Int?
+    /// The release that daemon says it is, read with it.
+    private(set) var daemonVersion: String?
     /// What this computer may call on the mesh computer by the signed policy (C43), for greying
     /// actions; nil while unknown (not read yet, an older daemon).
     private(set) var meshGrants: MeshGrants.Effective?
@@ -445,6 +447,7 @@ final class MachineState: Identifiable {
         daemonRunRevision += 1
         // A daemon that comes back may be another version: it is asked again then.
         if daemonProtocol != nil { daemonProtocol = nil }
+        if daemonVersion != nil { daemonVersion = nil }
         refreshTask?.cancel()
         refreshTask = nil
         let subscription = projectsSubscription
@@ -458,10 +461,12 @@ final class MachineState: Identifiable {
         // Raw: the typed reply drops `machine_id`.
         let line = try? await endpoint.makeClient().sendRaw(.health)
         guard state.isDaemonRunning, revision == daemonRunRevision else { return }
-        if let line, case .health(let version, _) = MeshReply.decode(line) {
+        if let line, case .health(let version, _, let release) = MeshReply.decode(line) {
             daemonProtocol = version
+            daemonVersion = release
         } else {
             daemonProtocol = nil
+            daemonVersion = nil
         }
     }
 

@@ -128,7 +128,8 @@ private struct MachinesPageView: View {
     @ViewBuilder
     private func machineDetail(_ item: MachineItem) -> some View {
         // Granted to this iPad by name; no access level includes it (C11).
-        let canUpdate = item.machine?.meshGrants?.allowsOnComputer("daemon_update") == true
+        let mayUpdate = item.machine?.meshGrants?.allowsOnComputer("daemon_update")
+        let canUpdate = mayUpdate == true
         MachineDetailHeader(
             name: item.name, symbol: "desktopcomputer", color: appState.machineColor(item.name), status: item.status,
             subtitle: mesh.connection.computer?.id == item.id ? mesh.statusText : ""
@@ -158,7 +159,7 @@ private struct MachinesPageView: View {
             }
         }
         MachineUpdateCard(item: item, canUpdate: canUpdate) { confirmUpdate(item) }
-        MachineConnectionCard(item: item)
+        MachineConnectionCard(item: item, mayUpdate: mayUpdate)
         if let grants = item.machine?.meshGrants {
             SettingsCard(title: "What this iPad can do there") {
                 SettingsCardSection {

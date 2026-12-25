@@ -213,6 +213,8 @@ struct MachineConnectionMenuItems: View {
 struct MachineConnectionCard: View {
     private typealias Words = MachinesPage.Words
     let item: MachineItem
+    /// Whether this app may update it; nil while that isn't known.
+    let mayUpdate: Bool?
 
     var body: some View {
         SettingsCard(title: "Connection") {
@@ -228,6 +230,14 @@ struct MachineConnectionCard: View {
                             .padding(.horizontal, 14).padding(.bottom, 14)
                     } else {
                         SettingsCardSection { Text(Words.machineNeedsUpdateFirst).foregroundStyle(.secondary) }
+                    }
+                }
+                if let text = MachinesPage.updateNotAllowed(
+                    name: item.name, version: item.daemonVersion, mine: Bundle.main.appVersion, allowed: mayUpdate)
+                {
+                    SettingsCardSection {
+                        Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("machines-update-not-allowed")
                     }
                 }
                 route

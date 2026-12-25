@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      # Neither the project's version nor the crates', so the check below proves it is passed on.
+      APP_VERSION: 0.0.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,7 +129,8 @@ jobs:
             -skipPackageUpdates \
             -archivePath "$RUNNER_TEMP/PurePoint.xcarchive" \
             ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=''
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM='' \
+            MARKETING_VERSION="$APP_VERSION"
       - name: Verify archived universal executables
         run: |
           app="$RUNNER_TEMP/PurePoint.xcarchive/Products/Applications/PurePoint.app"
@@ -135,6 +138,11 @@ jobs:
             /usr/bin/lipo "$app/Contents/MacOS/$binary" -verify_arch arm64 x86_64
           done
           /usr/bin/codesign --verify --deep --strict "$app"
+      # The check release.yml runs on the app before it is signed.
+      - name: Run the app's daemon and check its version
+        run: |
+          bash .github/scripts/smoke-macos-app.sh \
+            "$RUNNER_TEMP/PurePoint.xcarchive/Products/Applications/PurePoint.app" "$APP_VERSION"
       # The release signing job re-signs the unsigned build with this script;
       # an ad-hoc pass proves it covers every nested binary in the bundle.
       - name: Re-sign archived app inside-out
