@@ -385,7 +385,7 @@ async fn update(
                 return print_json(&reply);
             }
             println!(
-                "{member} started its update. Its version of PurePoint can't report progress: check `pu mesh status` in a few minutes."
+                "{member} started its update. Its version of PurePoint can't report progress: in a few minutes, `pu health --machine {target} --json` shows the version it runs as `daemon_version`."
             );
             return Ok(());
         };
