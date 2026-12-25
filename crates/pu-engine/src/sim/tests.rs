@@ -679,6 +679,89 @@ async fn given_the_persons_simulator_should_hide_it_from_a_peer_unless_its_proje
     assert_eq!(listed(PEER).await, ["made-1"]);
 }
 
+fn key(action: SimKeyAction, code: &str) -> SimInputEvent {
+    SimInputEvent::Key {
+        action,
+        code: code.into(),
+    }
+}
+
+#[tokio::test]
+async fn given_what_a_viewer_has_down_should_lift_it_when_it_stops_driving() {
+    use SimKeyAction::{Down, Up};
+    let ends = ["it leaves", "an agent gets control", "another viewer types"];
+    for end in ends {
+        let w = world(&[]);
+        let ag = agent("ag-1");
+        let sim = w.open(A, &ag, OPEN).await;
+        let (device, one) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+        let (_, two) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+        for event in [
+            key(Down, "ShiftLeft"),
+            key(Down, "KeyA"),
+            // It repeats while it is down.
+            key(Down, "KeyA"),
+            key(Down, "KeyB"),
+            key(Up, "KeyB"),
+            touch(SimTouchPhase::Begin),
+        ] {
+            device.input(&one, event).unwrap();
+        }
+        let sent = || std::mem::take(&mut *w.fake.inputs.lock().unwrap());
+        assert_eq!(sent().len(), 6);
+        let up = |code: &str| ScreenInput::Key {
+            action: Up,
+            code: code.into(),
+        };
+        let mut lifted = vec![
+            ScreenInput::Touch {
+                phase: SimTouchPhase::End,
+                at: (0.5, 0.25),
+                second: None,
+            },
+            up("KeyA"),
+            up("ShiftLeft"),
+        ];
+        let driver = match end {
+            "it leaves" => {
+                device.detach(&one);
+                SimDriver::Human
+            }
+            "an agent gets control" => {
+                device.set_driver(SimDriver::Agent).unwrap();
+                SimDriver::Agent
+            }
+            _ => {
+                device.input(&two, key(Down, "KeyC")).unwrap();
+                lifted.push(ScreenInput::Key {
+                    action: Down,
+                    code: "KeyC".into(),
+                });
+                SimDriver::Human
+            }
+        };
+        assert_eq!(sent(), lifted, "{end}");
+        if end == "it leaves" {
+            continue;
+        }
+        // The rest of what was lifted comes late: it takes no control and lifts no other's.
+        for event in [
+            touch(SimTouchPhase::Move),
+            touch(SimTouchPhase::End),
+            key(Up, "KeyA"),
+            key(Up, "ShiftLeft"),
+        ] {
+            device.input(&one, event).unwrap();
+        }
+        assert_eq!(sent(), [], "{end}");
+        assert_eq!(device.info().driver, driver);
+        // What it does anew works.
+        device.input(&one, key(Down, "KeyA")).unwrap();
+        assert_eq!(device.info().driver, SimDriver::Human);
+        assert!(!sent().is_empty());
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn given_a_right_lost_during_a_read_should_answer_nothing_of_it() {
     let reads = [

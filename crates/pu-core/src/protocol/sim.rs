@@ -299,7 +299,9 @@ pub enum SimTarget {
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
 pub enum SimInputEvent {
     /// One finger, or two when `x2` and `y2` are given (a pinch). A gesture keeps the
-    /// number of fingers it began with. A touch left down when the stream ends is lifted.
+    /// number of fingers it began with. What a viewer has down is lifted
+    /// when its stream ends, when agents get control back and when another viewer does
+    /// something. What it then still sends of that touch does nothing.
     Touch {
         phase: SimTouchPhase,
         x: f64,
@@ -319,7 +321,7 @@ pub enum SimInputEvent {
     },
     /// A physical key. `code` is a DOM `KeyboardEvent.code` (`"KeyA"`, `"Enter"`,
     /// `"ArrowLeft"`, `"ShiftLeft"`): the key's place, not what it types. Modifiers are
-    /// keys of their own.
+    /// keys of their own. A key left down is lifted, as a touch is.
     Key {
         action: SimKeyAction,
         code: String,

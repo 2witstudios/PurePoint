@@ -48,6 +48,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 
 ## Requirements
 
+- Given a finger or a key a viewer has down, should lift it when that viewer leaves, when agents get control back and when another viewer does something. Should ignore what the viewer still sends of it.
 - Given an agent opens a simulator without naming one, should use PurePoint's own on iOS where the machine can run it, else Android, and make it once however many agents ask.
 - Given an agent opens one, should show it in the agent's workspace while it starts, with what it is waiting for (`--no-show` leaves it out). Should open it all the same, with a note, when no app is there to show it or the app declines.
 - Given an opening that fails, should say why in the pane, with a way to try again, and end the claim that opening made.
