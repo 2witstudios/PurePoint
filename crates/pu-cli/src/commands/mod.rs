@@ -26,6 +26,7 @@ pub mod push;
 pub mod read;
 pub mod recover;
 pub mod send;
+pub mod sim;
 pub mod skills;
 pub mod spawn;
 pub mod status;
