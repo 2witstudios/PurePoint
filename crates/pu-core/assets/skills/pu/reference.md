@@ -261,15 +261,21 @@ pu sim open                            # start PurePoint's own, take it and show
 pu sim snapshot                        # screen outline; each line carries [ref=eN]
 pu sim tap e3                          # or a label ("Sign in") or a point (120,400); --hold 800
 pu sim type e5 "hello" --submit        # replace a field's text, then press Return
+pu sim type e5 - < secret.txt          # text from standard input; it is never printed
 pu sim scroll down                     # also: swipe 200,600 200,200
-pu sim button home                     # back (Android), app-switcher, lock
-pu sim wait "Saved"                    # wait for text (default 10 s)
+pu sim button home                     # app-switcher, lock, shake; on Android also back, volume-up, volume-down
+pu sim wait "Saved"                    # wait for text (default 10 s); --gone until it is no longer there
 pu sim install build/App.app           # .app or .ipa on iOS, .apk on Android
 pu sim launch com.example.app --relaunch
 pu sim logs com.example.app -n 100     # default: the app in front
 pu sim screenshot                      # PNG path on this machine; read it to see the screen
 pu sim record start | record stop      # an MP4
-pu sim rotate | appearance dark | open-url <address>
+pu sim rotate [--left]                 # a quarter turn; or name one: landscape-left
+pu sim appearance dark | open-url <address>
+pu sim text-size accessibility         # small, default, large, extra-large, accessibility
+pu sim location -33.861,151.209        # or clear
+pu sim permission grant camera com.example.app   # or revoke, reset; microphone, photos, contacts, calendar, location, notifications
+pu sim push com.example.app push.json  # {"aps":{"alert":"Hello"}}, or - for standard input (iOS only)
 pu sim close                           # let go of it; it turns off by itself once idle
 ```
 Take a new `snapshot` after the screen changes. `SIM_HUMAN_DRIVING` means the person took over; wait and retry. `SIM_IN_USE` means another agent has it. Name one of the person's own simulators only when they ask for it.

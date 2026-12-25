@@ -11,6 +11,8 @@ struct SimCanvas: UIViewRepresentable {
     let screen: CGSize?
     /// False for a person who may only watch.
     let drives: Bool
+    /// Taps pick an element instead of touching.
+    var selects = false
     var showsKeyboard = false
     let onFocus: () -> Void
 
@@ -20,6 +22,10 @@ struct SimCanvas: UIViewRepresentable {
         view.onInput = { [session] in session.input($0) }
         view.onPaste = { [session] in session.paste($0) }
         view.onResize = { [session] in session.resize(width: $0, height: $1) }
+        view.onShortcut = { [session] in session.perform($0) }
+        view.onSelect = { [session] point in Task { await session.select(at: point) } }
+        view.onCancel = { [session] in session.stopSelecting() }
+        view.selects = selects
         view.onFocus = onFocus
         view.drives = drives
         view.platform = session.sim?.platform ?? .ios
@@ -69,6 +75,18 @@ class SimCanvasUIView: UIView, UIKeyInput {
     var onPaste: ((String) -> Void)?
     var onResize: ((Int, Int) -> Void)?
     var onFocus: (() -> Void)?
+    var onShortcut: ((SimShortcut) -> Void)?
+    var onSelect: ((CGPoint) -> Void)?
+    var onCancel: (() -> Void)?
+    /// A finger already down when this changes is lifted there, and picks nothing.
+    var selects = false {
+        didSet {
+            guard selects != oldValue else { return }
+            waiting?.cancel()
+            held.stop()
+            send(tracker.cancelled())
+        }
+    }
     var platform = SimPlatform.ios
     var drives = true {
         didSet { if drives != oldValue { updateKeyboard() } }
@@ -170,6 +188,7 @@ class SimCanvasUIView: UIView, UIKeyInput {
         onFocus?()
         guard drives else { return }
         if !isFirstResponder { becomeFirstResponder() }
+        guard !selects else { return }
         for touch in touches {
             guard let point = SimGeometry.fraction(touch.location(in: self), in: picture) else { continue }
             send(tracker.began(touch.hash, at: point))
@@ -190,6 +209,14 @@ class SimCanvasUIView: UIView, UIKeyInput {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !selects else {
+            if drives, touches.count == 1, let touch = touches.first,
+                let point = SimGeometry.fraction(touch.location(in: self), in: picture)
+            {
+                onSelect?(point)
+            }
+            return
+        }
         for touch in touches {
             // Without a picture (it was turned off mid-touch) there is nowhere to lift it.
             guard let point = SimGeometry.clamped(touch.location(in: self), in: picture) else {
@@ -206,7 +233,7 @@ class SimCanvasUIView: UIView, UIKeyInput {
         let picture = picture
         let moved = gesture.translation(in: self)
         gesture.setTranslation(.zero, in: self)
-        guard drives, moved != .zero, let point = SimGeometry.fraction(gesture.location(in: self), in: picture)
+        guard drives, !selects, moved != .zero, let point = SimGeometry.fraction(gesture.location(in: self), in: picture)
         else { return }
         // Content follows the fingers: moving up shows what is further down.
         send([.scroll(point, dx: -moved.x / picture.width, dy: -moved.y / picture.height)])
@@ -217,7 +244,7 @@ class SimCanvasUIView: UIView, UIKeyInput {
     var hasText: Bool { true }
 
     func insertText(_ text: String) {
-        guard drives else { return }
+        guard drives, !selects else { return }
         switch text {
         case "\n": press(SimKeyPress(code: "Enter"))
         case "\t": press(SimKeyPress(code: "Tab"))
@@ -226,7 +253,7 @@ class SimCanvasUIView: UIView, UIKeyInput {
     }
 
     func deleteBackward() {
-        guard drives else { return }
+        guard drives, !selects else { return }
         press(SimKeyPress(code: "Backspace"))
     }
 
@@ -245,6 +272,14 @@ class SimCanvasUIView: UIView, UIKeyInput {
                 code: SimKeyPress.code(hidUsage: key.keyCode.rawValue), characters: Self.typed(key),
                 shift: flags.contains(.shift), control: flags.contains(.control),
                 option: flags.contains(.alternate), command: flags.contains(.command))
+            if let shortcut = pressed.simShortcut {
+                onShortcut?(shortcut)
+                continue
+            }
+            if selects {
+                if pressed.code == "Escape" { onCancel?() } else { unhandled.insert(press) }
+                continue
+            }
             if pressed.isAppShortcut {
                 if pressed.isPaste {
                     if let text = UIPasteboard.general.string { onPaste?(text) }

@@ -59,6 +59,7 @@ struct AgentChatPane: View {
         .onAppear(perform: claimNavigation)
         .onChange(of: conversation.snapshot == nil) { _, _ in claimNavigation() }
         .onDisappear { conversation.leaveTranscript() }
+        .onChange(of: isFocused, initial: true) { was, now in if was || now { conversation.usedAt = Date() } }
         .task(id: clientSocket) {
             conversation.workspace = place.workspace
             conversation.triggers?.show(agent.triggers)

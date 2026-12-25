@@ -645,6 +645,155 @@ async fn given_a_wait_should_return_when_the_text_shows_or_time_is_up() {
     assert_eq!(w.code(A, &ag, brief).await, "SIM_FAILED");
 }
 
+#[tokio::test(start_paused = true)]
+async fn given_a_wait_for_text_to_go_should_not_take_an_unread_screen_for_it() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    w.fake.show(&[("Loading", 10.0)]);
+    let gone = r#"{"action":"wait","text":"Loading","gone":true,"timeout_ms":3000}"#;
+    let late = w.run(A, &ag, gone).await.unwrap_err();
+    assert_eq!(late.code, "SIM_TIMEOUT");
+    assert!(late.message.contains("did not go away"), "{}", late.message);
+    let (waited, ()) = tokio::join!(w.code(A, &ag, gone), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        w.fake.show(&[("Home", 10.0)]);
+    });
+    assert_eq!(waited, "ok");
+    // Nothing to read yet is not an answer.
+    *w.fake.nodes.lock().unwrap() = Vec::new();
+    assert_eq!(w.code(A, &ag, gone).await, "SIM_TIMEOUT");
+}
+
+/// A picture of a whole screen of 400×800 points at two pixels a point, black but for a
+/// white button.
+fn picture(button: (u32, u32, u32, u32)) -> Vec<u8> {
+    let (x, y, width, height) = button;
+    let screen = image::GrayImage::from_fn(800, 1600, |px, py| {
+        let on = (x..x + width).contains(&(px / 2)) && (y..y + height).contains(&(py / 2));
+        image::Luma([if on { 255 } else { 0 }])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    screen.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+#[tokio::test]
+async fn given_a_point_should_pick_the_element_there_and_save_its_picture() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    let sim = w.open(A, &ag, OPEN).await;
+    w.fake.show(&[("Sign in", 100.0), ("Help", 300.0)]);
+    *w.fake.png.lock().unwrap() = picture((100, 100, 200, 40));
+    let saved = || {
+        let folder = std::fs::read_dir(w.dir.path().join("shared/screenshots"));
+        folder.map_or(0, |folder| folder.count())
+    };
+    let pick = |x: f64, y: f64| {
+        serde_json::json!({ "action": "pick", "x": x, "y": y, "sim_id": sim.sim_id }).to_string()
+    };
+    // Reading, whoever drives.
+    let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    device.input(&viewer, touch(SimTouchPhase::Begin)).unwrap();
+    for caller in [&ag, &Caller::Viewer(viewer.clone())] {
+        let Ok(Response::SimPicked { element, path }) = w.run(A, caller, &pick(0.5, 0.15)).await
+        else {
+            panic!()
+        };
+        assert_eq!(element.label.as_deref(), Some("Sign in"));
+        assert_eq!((element.kind.as_str(), element.value), ("button", None));
+        assert_eq!(
+            (element.x, element.y, element.width, element.height),
+            (0.25, 0.125, 0.5, 0.05)
+        );
+        // It, and 16 points around it.
+        let picture = image::open(&path).unwrap().to_luma8();
+        assert_eq!(picture.dimensions(), (464, 144));
+        assert_eq!(picture.get_pixel(31, 31).0, [0]);
+        assert_eq!(picture.get_pixel(32, 32).0, [255]);
+        assert_eq!(picture.get_pixel(431, 111).0, [255]);
+        assert_eq!(picture.get_pixel(432, 112).0, [0]);
+    }
+    assert_eq!(device.info().driver, SimDriver::Human);
+    assert_eq!(saved(), 2);
+    for (x, y, code) in [
+        (0.5, 0.9, "SIM_NOT_FOUND"),
+        (1.5, 0.5, "SIM_OFF_SCREEN"),
+        (0.5, -0.1, "SIM_OFF_SCREEN"),
+    ] {
+        assert_eq!(w.code(A, &ag, &pick(x, y)).await, code);
+    }
+    *w.fake.png.lock().unwrap() = b"no picture".to_vec();
+    assert_eq!(w.code(A, &ag, &pick(0.5, 0.15)).await, "SIM_FAILED");
+    assert_eq!(saved(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_setting_should_pass_it_on_unless_a_person_drives() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    let sim = w.open(A, &ag, OPEN).await;
+    let payload = r#"{"aps":{"alert":"Hi"}}"#;
+    let push = serde_json::json!({ "action": "push", "app": "com.x", "payload": payload });
+    let ops = [
+        r#"{"action":"location","at":{"latitude":-33.861,"longitude":151.209}}"#,
+        r#"{"action":"location"}"#,
+        r#"{"action":"text_size","size":"extra_large"}"#,
+        r#"{"action":"permission","app":"com.x","permission":"photos","decision":"reset"}"#,
+        &push.to_string(),
+        r#"{"action":"button","button":"shake"}"#,
+    ];
+    let done = || std::mem::take(&mut *w.fake.done.lock().unwrap());
+    for op in ops {
+        assert_eq!(w.code(A, &ag, op).await, "ok", "{op}");
+    }
+    assert_eq!(
+        done(),
+        [
+            "location Some((-33.861, 151.209))",
+            "location None",
+            "text ExtraLarge",
+            "Reset Photos com.x",
+            r#"push com.x {"aps":{"alert":"Hi"}}"#,
+            "shake",
+        ]
+    );
+    // A person's shake, on their pane's stream, takes over as their touch does.
+    let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let viewer = Caller::Viewer(viewer);
+    let shake = r#"{"action":"input","event":{"kind":"button","button":"shake"}}"#;
+    let shake = shake.replacen('{', &format!(r#"{{"sim_id":"{}","#, sim.sim_id), 1);
+    assert_eq!(w.code(A, &viewer, &shake).await, "ok");
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(done(), ["shake"]);
+    assert_eq!(device.info().driver, SimDriver::Human);
+    for op in ops {
+        assert_eq!(w.code(A, &ag, op).await, "SIM_HUMAN_DRIVING", "{op}");
+    }
+    assert!(done().is_empty());
+}
+
+#[tokio::test]
+async fn given_an_install_should_answer_with_the_app_or_with_none_it_can_name() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let app = w.dir.path().join("App.app");
+    std::fs::create_dir(&app).unwrap();
+    let install = serde_json::json!({ "action": "install", "path": app }).to_string();
+    let named = pu_core::protocol::SimApp {
+        app_id: "com.x".into(),
+        name: "X".into(),
+    };
+    for app in [None, Some(named)] {
+        *w.fake.installs.lock().unwrap() = app.clone();
+        let Ok(Response::SimApps { apps, .. }) = w.run(A, &ag, &install).await else {
+            panic!()
+        };
+        assert_eq!(apps, Vec::from_iter(app));
+    }
+}
+
 /// An iPhone app answers with an application that holds nothing just after it comes up.
 #[tokio::test(start_paused = true)]
 async fn given_an_outline_with_nothing_in_it_should_look_again_and_never_call_the_screen_empty() {
@@ -983,50 +1132,35 @@ async fn given_an_answer_older_than_the_last_change_should_not_believe_it() {
 #[tokio::test(start_paused = true)]
 async fn given_a_screen_that_is_never_upside_down_should_still_turn_all_the_way_round() {
     use SimOrientation::{LandscapeLeft, LandscapeRight, Portrait};
-    const TURN: &str = r#"{"action":"rotate"}"#;
+    const RIGHT: &str = r#"{"action":"rotate"}"#;
+    const LEFT: &str = r#"{"action":"rotate","left":true}"#;
+    let (l, r, p) = (LandscapeLeft, LandscapeRight, Portrait);
     // An iPhone is not asked; anything else is, and goes on from there the next time.
-    for (iphone, shown) in [
-        (
-            true,
-            [
-                LandscapeLeft,
-                LandscapeRight,
-                Portrait,
-                LandscapeLeft,
-                LandscapeRight,
-            ],
-        ),
-        (
-            false,
-            [
-                LandscapeLeft,
-                LandscapeLeft,
-                LandscapeRight,
-                Portrait,
-                LandscapeLeft,
-            ],
-        ),
+    for (iphone, turn, shown) in [
+        (true, RIGHT, [l, r, p, l, r]),
+        (true, LEFT, [r, l, p, r, l]),
+        (false, RIGHT, [l, l, r, p, l]),
+        (false, LEFT, [r, r, l, p, r]),
     ] {
         let w = world(&[("Mine", true)]);
         w.fake.machines.lock().unwrap()[0].iphone = iphone;
         w.fake.never_upside_down.store(true, Ordering::SeqCst);
         let ag = agent("ag-1");
         w.open(A, &ag, r#"{"action":"open","sim":"Mine"}"#).await;
+        let shows = async |json: &str| w.open(A, &ag, json).await.screen.unwrap().orientation;
         for shown in shown {
-            let turned = w.open(A, &ag, TURN).await;
-            assert_eq!(
-                turned.screen.unwrap().orientation,
-                shown,
-                "iPhone: {iphone}"
-            );
+            assert_eq!(shows(turn).await, shown, "iPhone: {iphone}, {turn}");
         }
         // By name it is asked for as it is, and what is shown is told.
         w.fake.inputs.lock().unwrap().clear();
-        let named = r#"{"action":"rotate","orientation":"portrait_upside_down"}"#;
-        let turned = w.open(A, &ag, named).await;
-        assert_eq!(turned.screen.unwrap().orientation, shown[4]);
+        let named = r#"{"action":"rotate","orientation":"portrait_upside_down","left":true}"#;
+        assert_eq!(shows(named).await, shown[4]);
         let asked = ScreenInput::Turn(SimOrientation::PortraitUpsideDown);
         assert_eq!(*w.fake.inputs.lock().unwrap(), [asked]);
+        // Back the other way from the one it did not take.
+        let back = if turn == LEFT { RIGHT } else { LEFT };
+        let other = if turn == LEFT { r } else { l };
+        assert_eq!(shows(back).await, other, "iPhone: {iphone}, {back}");
     }
 }
 
@@ -1037,7 +1171,7 @@ async fn given_text_that_does_not_arrive_should_tell_only_the_pane_that_sent_it(
     let sim = w.open(A, &ag, OPEN).await;
     let (device, one) = w.sims.attach(A, &sim.sim_id).await.unwrap();
     let (_, two) = w.sims.attach(A, &sim.sim_id).await.unwrap();
-    let (mut told, untold) = (one.not_typed(), two.not_typed());
+    let (mut told, untold) = (one.failed(), two.failed());
     let text = SimInputEvent::Text { text: "é".into() };
     device.input(&one, text).unwrap();
     w.fake.emit(ScreenEvent::NotTyped("no clipboard".into()));
@@ -1052,6 +1186,75 @@ async fn given_text_that_does_not_arrive_should_tell_only_the_pane_that_sent_it(
     w.fake.emit(ScreenEvent::NotTyped("no keys".into()));
     assert!(!told.has_changed().unwrap());
     assert!(!untold.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn given_a_slow_button_that_fails_should_tell_only_the_pane_that_pressed_it() {
+    let w = world(&[]);
+    let sim = w.open(A, &agent("ag-1"), OPEN).await;
+    let (_, one) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let (_, two) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let (mut told, untold) = (one.failed(), two.failed());
+    w.fake.cannot_lock.store(true, Ordering::SeqCst);
+    let press = r#"{"action":"input","event":{"kind":"button","button":"lock"}}"#;
+    let press = press.replacen('{', &format!(r#"{{"sim_id":"{}","#, sim.sim_id), 1);
+    assert_eq!(w.code(A, &Caller::Viewer(one), &press).await, "ok");
+    told.changed().await.unwrap();
+    let error = told.borrow_and_update().clone().unwrap();
+    assert_eq!((error.code, &*error.message), ("SIM_FAILED", "no lock"));
+    assert!(!untold.has_changed().unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_slow_button_that_waits_should_press_it_once_and_only_while_that_pane_drives() {
+    let w = world(&[]);
+    let sim = w.open(A, &agent("ag-1"), OPEN).await;
+    let press = r#"{"action":"input","event":{"kind":"button","button":"lock"}}"#;
+    let press = press.replacen('{', &format!(r#"{{"sim_id":"{}","#, sim.sim_id), 1);
+    let (_, other) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    for (gone, back, presses) in [(false, false, 1), (true, false, 0), (false, true, 0)] {
+        let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+        w.fake.done.lock().unwrap().clear();
+        let held = device.acting.lock().await;
+        for _ in 0..3 {
+            let caller = Caller::Viewer(viewer.clone());
+            assert_eq!(w.code(A, &caller, &press).await, "ok");
+        }
+        if gone {
+            device.detach(&viewer);
+        }
+        if back {
+            device.set_driver(SimDriver::Agent).unwrap();
+        }
+        drop(held);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let done = w.fake.done.lock().unwrap().clone();
+        assert_eq!(done, vec!["lock"; presses], "gone: {gone}, back: {back}");
+        // The next one counts again.
+        w.code(A, &Caller::Viewer(other.clone()), &press).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(w.fake.done.lock().unwrap().len(), presses + 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_peers_slow_button_that_waits_should_not_press_it_once_another_project_has_it() {
+    let w = world(&[]);
+    let sim = w.open(PEER, &agent("ag-b"), OPEN).await;
+    let (device, peers) = w.sims.attach(PEER, &sim.sim_id).await.unwrap();
+    let press = r#"{"action":"input","event":{"kind":"button","button":"lock"}}"#;
+    let press = press.replacen('{', &format!(r#"{{"sim_id":"{}","#, sim.sim_id), 1);
+    let held = device.acting.lock().await;
+    assert_eq!(w.code(PEER, &Caller::Viewer(peers), &press).await, "ok");
+    // Let go in B, claimed in A, whose person drives now. The peer's stream has not ended yet.
+    device.set_driver(SimDriver::Agent).unwrap();
+    device.release(|_, _| true);
+    device.claim("ag-a", A, false).unwrap();
+    device.attach(A).unwrap();
+    device.set_driver(SimDriver::Human).unwrap();
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(w.fake.done.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1191,6 +1394,30 @@ async fn given_unsafe_names_addresses_and_paths_should_refuse_them() {
             r#"{"action":"install","path":"/no/App.app"}"#,
             "SIM_BAD_PATH",
         ),
+        (
+            r#"{"action":"permission","app":"a b","permission":"camera","decision":"grant"}"#,
+            "SIM_BAD_APP",
+        ),
+        (
+            r#"{"action":"push","app":"-x","payload":"{\"aps\":{}}"}"#,
+            "SIM_BAD_APP",
+        ),
+        (
+            r#"{"action":"push","app":"com.x","payload":"{}"}"#,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"action":"push","app":"com.x","payload":"hi"}"#,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"action":"location","at":{"latitude":91,"longitude":0}}"#,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"action":"location","at":{"latitude":0,"longitude":-181}}"#,
+            "INVALID_ARGUMENT",
+        ),
         (r#"{"action":"press","key":"Hyper"}"#, "SIM_NO_KEY"),
         (r#"{"action":"button","button":"back"}"#, "SIM_NO_BUTTON"),
         (r#"{"action":"frame_ack","seq":1}"#, "ATTACH_REQUIRED"),
@@ -1235,6 +1462,12 @@ async fn given_a_peer_should_do_nothing_to_another_projects_simulator() {
     let ops = [
         r#""action":"snapshot""#,
         r#""action":"screenshot""#,
+        r#""action":"location","at":{"latitude":1,"longitude":2}"#,
+        r#""action":"text_size","size":"large""#,
+        r#""action":"permission","app":"com.x","permission":"camera","decision":"grant""#,
+        r#""action":"push","app":"com.x","payload":"{\"aps\":{}}""#,
+        r#""action":"button","button":"shake""#,
+        r#""action":"pick","x":0.5,"y":0.5"#,
         r#""action":"logs""#,
         r#""action":"apps""#,
         r#""action":"wait","text":"x""#,
@@ -1406,6 +1639,7 @@ async fn given_a_right_lost_during_a_read_should_answer_nothing_of_it() {
         r#"{"action":"apps"}"#,
         r#"{"action":"logs"}"#,
         r#"{"action":"wait","text":"Email"}"#,
+        r#"{"action":"pick","x":0.5,"y":0.15}"#,
     ];
     let half = Duration::from_millis(150);
     for json in reads {
@@ -1686,6 +1920,12 @@ async fn given_a_simulator_that_does_not_exist_should_say_not_found_to_attach_an
         r#""action":"rotate""#,
         r#""action":"appearance","appearance":"dark""#,
         r#""action":"screenshot""#,
+        r#""action":"location","at":{"latitude":1,"longitude":2}"#,
+        r#""action":"text_size","size":"large""#,
+        r#""action":"permission","app":"com.x","permission":"camera","decision":"grant""#,
+        r#""action":"push","app":"com.x","payload":"{\"aps\":{}}""#,
+        r#""action":"button","button":"shake""#,
+        r#""action":"pick","x":0.5,"y":0.5"#,
         r#""action":"record","on":true"#,
         r#""action":"install","path":"/b/App.app""#,
         r#""action":"apps""#,

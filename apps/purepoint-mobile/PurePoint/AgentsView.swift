@@ -1408,7 +1408,8 @@ struct AgentScreen: View {
                             machine: scope.machine, project: target.project, workspace: workspace, surface: inactiveSurface.id)
                         PhoneSimulatorView(
                             model: model, machine: scope.machine, project: target.project,
-                            simId: inactiveSurface.simId, name: inactiveSurface.simName)
+                            simId: inactiveSurface.simId, name: inactiveSurface.simName,
+                            agents: layoutInScope?.panes.flatMap(\.tabs).compactMap(\.agentId) ?? [])
                             .id(place)
                     } else {
                         VStack(spacing: 6) {

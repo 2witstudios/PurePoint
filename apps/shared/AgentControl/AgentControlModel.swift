@@ -950,6 +950,24 @@ import UserNotifications
         defaults.set(drafts, forKey: "pi.agentDrafts.v1")
     }
 
+    /// The chat among a simulator's workspace's `agents` that an element goes to: the open one,
+    /// which is the one used last, else the first.
+    func simulatorChat(on machine: String, among agents: [String]) -> SimChat? {
+        let known = machines.first { $0.id == machine }?.agents ?? []
+        let chats = agents.compactMap { id in known.first { $0.id == id && $0.isChat } }
+        let open = chats.first { selected?.machine == machine && selected?.agent == $0.id }
+        guard let chat = open ?? chats.first else { return nil }
+        let scope = AgentScope(host: host, machine: machine, agent: chat.id)
+        return SimChat(name: chat.displayName) { [weak self] text in
+            guard let self else { return }
+            if let conversation, conversation.scope == scope {
+                conversation.draft = SimPicked.draft(conversation.draft, adding: text)
+            } else {
+                saveConversationDraft(SimPicked.draft(drafts[scope.storageKey] ?? "", adding: text), scope: scope)
+            }
+        }
+    }
+
     private func saveComposer() {
         // A chat agent's draft lives in its conversation and is saved as it changes.
         guard let selected, conversation == nil else { return }

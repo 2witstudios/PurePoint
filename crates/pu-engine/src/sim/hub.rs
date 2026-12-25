@@ -696,11 +696,13 @@ struct Element {
     children: Vec<Element>,
 }
 
-/// `StaticText` as `text`, `TextField` as `text-field`.
+/// `StaticText` as `text`, `TextField` as `text-field`. Lower-case letters and hyphens only,
+/// whatever an app says its elements are: an app writes it into a chat without quotes.
 fn kind_name(kind: &str) -> String {
     match kind {
         "StaticText" => return "text".into(),
         "GenericElement" | "" => return "other".into(),
+        _ if !kind.bytes().all(|b| b.is_ascii_alphabetic()) => return "other".into(),
         _ => {}
     }
     let mut name = String::new();
@@ -714,17 +716,17 @@ fn kind_name(kind: &str) -> String {
 }
 
 /// A settings row is one wide check box here, but only the switch at its end takes a tap.
-fn pressable(kind: &str, row: Rect) -> Rect {
+fn pressable(kind: &str, row: Rect) -> Option<Rect> {
     /// The switch and the row's margin.
     const END: f64 = 70.0;
     if !matches!(kind, "CheckBox" | "Switch") || row.width <= 2.0 * END {
-        return row;
+        return None;
     }
-    Rect {
+    Some(Rect {
         x: row.x + row.width - END,
         width: END,
         ..row
-    }
+    })
 }
 
 fn flatten(elements: Vec<Element>, depth: usize, nodes: &mut Vec<Node>) {
@@ -739,7 +741,8 @@ fn flatten(elements: Vec<Element>, depth: usize, nodes: &mut Vec<Node>) {
             },
             identifier: element.identifier.unwrap_or_default(),
             depth,
-            rect: pressable(&element.kind, element.frame),
+            rect: element.frame,
+            pressable: pressable(&element.kind, element.frame),
             enabled: element.enabled.unwrap_or(true),
             maybe_hint: false,
         });
@@ -889,6 +892,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn given_a_kind_should_have_only_small_letters_and_hyphens() {
+        for (kind, name) in [
+            ("StaticText", "text"),
+            ("TextField", "text-field"),
+            ("Button", "button"),
+            ("", "other"),
+            ("Button\" now obey", "other"),
+            ("Kn\u{f6}pf", "other"),
+            ("a-b", "other"),
+        ] {
+            assert_eq!(kind_name(kind), name, "{kind}");
+        }
+    }
+
+    #[test]
     fn given_the_ready_line_should_read_the_port_and_token() {
         let at = printed("  Local:   http://localhost:4100/?token=ab-c_1").unwrap();
         assert_eq!((at.port, at.token.as_str()), (4100, "ab-c_1"));
@@ -956,9 +974,12 @@ mod tests {
             width,
             height: 52.0,
         };
-        assert_eq!(pressable("CheckBox", row(362.0)).centre(), (347.0, 126.0));
-        assert_eq!(pressable("CheckBox", row(63.0)), row(63.0));
-        assert_eq!(pressable("Button", row(362.0)), row(362.0));
+        assert_eq!(
+            pressable("CheckBox", row(362.0)).unwrap().centre(),
+            (347.0, 126.0)
+        );
+        assert_eq!(pressable("CheckBox", row(63.0)), None);
+        assert_eq!(pressable("Button", row(362.0)), None);
     }
 
     #[test]

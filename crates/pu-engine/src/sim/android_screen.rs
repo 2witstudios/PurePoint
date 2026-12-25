@@ -628,6 +628,16 @@ impl Hands {
                     SimButton::AppSwitcher => "AppSwitch",
                     // `Control::lock`.
                     SimButton::Lock => return Ok(()),
+                    // `Host::shake`.
+                    SimButton::Shake => return Ok(()),
+                    SimButton::VolumeUp | SimButton::VolumeDown => {
+                        let key = match which {
+                            SimButton::VolumeUp => "VOLUME_UP",
+                            _ => "VOLUME_DOWN",
+                        };
+                        let script = format!("input keyevent {key}");
+                        return self.adb.shell(&self.serial, &script).await.map(|_| ());
+                    }
                 };
                 self.rpc.ask("sendKey", button(name)).await.map(|_| ())
             }
@@ -794,6 +804,7 @@ fn add(node: roxmltree::Node<'_, '_>, depth: usize, scale: f64, nodes: &mut Vec<
             identifier: identifier.into(),
             depth,
             rect: bounds(says("bounds"), scale).unwrap_or_default(),
+            pressable: None,
             enabled: says("enabled") != "false",
             maybe_hint: kind == "text-field" && hint.is_none() && !text.is_empty(),
         });
