@@ -1140,11 +1140,14 @@ impl SimManager {
                     sim.check_button(button)?;
                     sim.set_driver(SimDriver::Human)?;
                     // Slower than input may be, which runs in the stream's order.
-                    let (platform, sim) = (platform.clone(), sim.clone());
+                    let (platform, sim, viewer) = (platform.clone(), sim.clone(), viewer.cloned());
                     tokio::spawn(async move {
                         let _acting = sim.acting.lock().await;
                         if let Err(error) = press_slowly(&platform, &sim, button).await {
                             tracing::warn!(sim = sim.id, ?button, "{}", error.message);
+                            if let Some(viewer) = viewer {
+                                viewer.fail(error);
+                            }
                         }
                     });
                 } else if let Some(viewer) = viewer {
