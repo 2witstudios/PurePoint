@@ -309,6 +309,17 @@ struct UserActionErrorTests {
         #expect(transport.opens == 1)
     }
 
+    /// The other machine may have done it: not sent again, not even one a repeat couldn't do twice.
+    @Test func aChangeWhoseAnswerWasLostIsNotResent() async throws {
+        let lost = #"{"type":"error","code":"ANSWER_LOST","message":"lost"}"#
+        let transport = ScriptedTransport([.answers(lost), .answers(healthReply)])
+        let reply = try await ProjectState.sendRetryingOnce(
+            .kill(projectRoot: "/tmp/pu-error-reporting", target: .agent("ag-1")),
+            client: DaemonClient(transport: transport), retryDelay: .zero)
+        guard case .error("ANSWER_LOST", _, _) = reply else { Issue.record("\(reply)"); return }
+        #expect(transport.opens == 1)
+    }
+
     @Test func aKillAllWhoseConnectFailedIsRetried() async throws {
         let transport = ScriptedTransport([.connectFails, .answers(healthReply)])
         let client = DaemonClient(transport: transport)

@@ -121,6 +121,7 @@ struct MeshProjectOrderTests {
             // A hub from before devices could ask names the request: no grant helps there.
             (get, notGranted(get, "get needs a grant"), old),
             (update, .error(code: "INVALID_ARGUMENT", message: "no"), "no"),
+            (update, .error(code: "ANSWER_LOST", message: "lost"), "lost"),
             (update, nil, "Can't reach studio. No route to studio answered. Retry."),
         ]
         for (request, answer, said) in cases {
@@ -129,6 +130,7 @@ struct MeshProjectOrderTests {
             mesh.move("p-c", before: "p-b")
             try await until { !mesh.refusals.isEmpty }
             #expect(mesh.refusals == [said])
+            #expect(mesh.asked.filter { $0.hasPrefix(update) }.count == (request == update ? 1 : 0), "never sent again")
             #expect(mesh.shown == ["p-b", "p-a", "p-c"])
         }
     }

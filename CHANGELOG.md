@@ -110,6 +110,10 @@ relaunch. If recovery already ran, you're done.
 
 - **No more black corners above the iPhone keyboard.** With the keyboard open, black showed beside its rounded top corners in chats, terminals and the browser. The color above the keyboard now continues behind it.
 
+### Fixed
+
+- **A change on another machine whose answer is lost says so**: "<machine> may have done this: the connection ended before it answered. Check before trying again." The connection used to just close, or the machine was called unreachable although it may have made the change. It is never sent again by itself.
+
 ## [0.19.1] — 2026-12-24
 
 ### Fixed

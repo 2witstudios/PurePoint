@@ -469,6 +469,139 @@ async fn given_a_session_closing_just_after_a_stream_ends_should_still_relay_its
     assert_eq!(code(&last), Some("REVOKED"), "{last:?}");
 }
 
+/// Bytes in a request that [`losing_the_next_request`] cuts off.
+const LONG: usize = 32 * 1024;
+
+fn long_request() -> Request {
+    Request::Rename {
+        project_root: "/repo".into(),
+        agent_id: "ag-1".into(),
+        name: "x".repeat(LONG),
+    }
+}
+
+/// B with an open session to A that is lost with B's next long request on its way
+/// (a network that drops, a machine that goes away): no code says why it ended.
+async fn losing_the_next_request() -> (MeshComputer, MeshComputer) {
+    let a = MeshComputer::create_read_only();
+    let b = MeshComputer::join(&a, "b");
+    let listener = Listener::start(
+        a.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    // What B dials: it passes everything on. Told to cut, it does so inside
+    // the next long request: whatever else B sends is far shorter.
+    let between = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    b.store
+        .add_peer(&a.member_id, &between.local_addr().unwrap().to_string())
+        .unwrap();
+    let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cuts = cut.clone();
+    tokio::spawn(async move {
+        let (from_b, _) = between.accept().await.unwrap();
+        let to_a = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (mut b_read, mut b_write) = from_b.into_split();
+        let (mut a_read, mut a_write) = to_a.into_split();
+        let back =
+            tokio::spawn(async move { tokio::io::copy(&mut a_read, &mut b_write).await.ok() });
+        let mut bytes = [0; 4096];
+        let mut left = LONG / 2;
+        while let Ok(n @ 1..) = b_read.read(&mut bytes).await {
+            if cuts.load(std::sync::atomic::Ordering::SeqCst) {
+                if n > left {
+                    break;
+                }
+                left -= n;
+            }
+            a_write.write_all(&bytes[..n]).await.unwrap();
+        }
+        back.abort();
+    });
+    let answered = call(&b.engine, &a.member_id, Request::Health).await;
+    assert!(
+        matches!(answered, Response::HealthReport { .. }),
+        "{answered:?}"
+    );
+
+    cut.store(true, std::sync::atomic::Ordering::SeqCst);
+    (a, b)
+}
+
+/// MESH-ISSUE.106: the client still gets an answer, which says that the
+/// member may have done it. Not `PEER_UNREACHABLE`, which says that nothing
+/// ran there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_connection_lost_before_the_answer_should_say_so() {
+    let (a, b) = losing_the_next_request().await;
+
+    let lost = call(&b.engine, &a.member_id, long_request()).await;
+
+    let expected = crate::mesh::peer::PeerError::answer_lost(&a.member_id);
+    let Response::Error { code, message, .. } = lost else {
+        panic!("{lost:?}")
+    };
+    assert_eq!((code, message), (expected.code, expected.message));
+}
+
+/// The daemon's own calls say it too, such as a project order it passes on
+/// to the hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_the_daemons_own_call_lost_before_the_answer_should_say_so() {
+    let (a, b) = losing_the_next_request().await;
+
+    let lost = crate::mesh::enroll::call(&b.engine, &a.member_id, &long_request()).await;
+
+    let expected = crate::mesh::peer::PeerError::answer_lost(&a.member_id);
+    assert_eq!(lost.unwrap_err(), expected);
+}
+
+/// A stream that only follows something just ends: a client opens it again,
+/// and would give up on an error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_subscription_lost_before_its_first_line_should_just_end() {
+    let (a, b) = losing_the_next_request().await;
+    let (server, client) = pair().await;
+    let (read, mut write) = server.into_conn();
+    let (mut client_read, _client_write) = client.into_conn();
+    let line = serde_json::to_string(&Request::MeshPeerCall {
+        member: a.member_id.clone(),
+        request: Box::new(Request::Attach {
+            agent_id: "x".repeat(LONG),
+            replay: None,
+            client_id: None,
+        }),
+    })
+    .unwrap();
+    let engine = b.engine.clone();
+    tokio::spawn(async move {
+        IpcServer::dispatch_request_as(
+            &line,
+            &mut BufReader::new(read),
+            &mut Vec::new(),
+            &mut write,
+            &engine,
+            &Notify::new(),
+            &Principal::Local,
+        )
+        .await
+    });
+
+    let mut said = String::new();
+    let ended = tokio::io::AsyncReadExt::read_to_string(&mut client_read, &mut said);
+    tokio::time::timeout(Duration::from_secs(10), ended)
+        .await
+        .expect("the stream never ended")
+        .unwrap();
+    assert_eq!(said, "");
+}
+
 /// C43 (Rev 2.8 rulings 7 and 8): what this side adds to a refusal.
 mod detail {
     use pu_core::protocol::{ErrorDetail, Response};
@@ -496,6 +629,17 @@ mod detail {
         for code in DETAILED {
             assert!(codes.contains(code), "{code} is not in the clients' table");
         }
+        // The daemon's own words are the table's (MESH-ISSUE.106).
+        let lost = table["codes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["code"] == crate::engine_state::codes::ANSWER_LOST)
+            .unwrap();
+        assert_eq!(
+            crate::mesh::peer::PeerError::answer_lost("<name>").message,
+            lost["message"].as_str().unwrap()
+        );
     }
 
     /// A line is parsed when its tag may spell `error`, whatever its key

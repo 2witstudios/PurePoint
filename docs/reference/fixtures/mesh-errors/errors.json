@@ -34,6 +34,14 @@
       }
     },
     {
+      "code": "ANSWER_LOST",
+      "title": "No answer from <name>",
+      "message": "<name> may have done this: the connection ended before it answered. Check before trying again.",
+      "offline": false,
+      "retry": "none",
+      "action": null
+    },
+    {
       "code": "PEER_IDENTITY",
       "title": "<name> answered with the wrong identity",
       "message": "The machine that answered is not <name>.",
@@ -471,6 +479,23 @@
         "offline": true,
         "retry": "backoff",
         "line": "Studio doesn't know this machine yet. It will once the mesh policy that added this machine reaches it. Trying again shortly."
+      }
+    },
+    {
+      "name": "the answer was lost: it may have been done, so never sent again by itself",
+      "code": "ANSWER_LOST",
+      "computerName": "Studio",
+      "detail": {
+        "op": "kill",
+        "member_id": "m-studio"
+      },
+      "expect": {
+        "title": "No answer from Studio",
+        "message": "Studio may have done this: the connection ended before it answered. Check before trying again.",
+        "action": null,
+        "offline": false,
+        "retry": "none",
+        "line": "No answer from Studio. Studio may have done this: the connection ended before it answered. Check before trying again."
       }
     },
     {
@@ -939,7 +964,7 @@
     }
   ],
   "probe": {
-    "about": "A mesh computer's health probe on its virtual socket (C41), and what the client does next. Loaded by the macOS Swift tests, the Windows vitest and the src-tauri tests (which check `expect.outcome`). `outcome` is what the probe got: `reply` (the JSON line) or `transport` (`connect_failed`, with whether this computer's own daemon answers `health`: `localDaemon` running or stopped; or `no_answer`: a deadline, a closed connection). `expect.outcome` normalizes it: `answered` (with its protocol), `refused` (with its code; a health_report naming a machine_id other than the member is `PEER_IDENTITY`), `local` (the socket could not be opened), or `no_answer` (anything else). Verdicts come from the `codes` table: a refused code in the table is `offline` with the presentation's title and message when its row is offline, and also when its row is online but the computer was not connected yet (`previous` connecting or offline: never Connecting… for good); an online row while connected is `keep` (the last state stays). A code not in the table, `no_answer` and `local` are a `strike`: the third in a row (`strikes` counts those before this probe) is `offline`, with no title and the message from `texts` (`noAnswer`; for `local`, `localDaemonDown` when this computer's daemon is stopped, else `noEndpoint`). Any verdict but a strike resets the count. `retry` is when to probe next: `probe` the normal interval (10 s), `strike` soon (2 s), `reconnect` and `backoff` MACH-016's reconnect backoff (reset by `connected`), `policy_apply` and `none` not by itself: only after a policy apply (a new roster or policy version) or the user's Connect. Running against incompatible for `answered` is the app's protocol check, outside this table.",
+    "about": "A mesh computer's health probe on its virtual socket (C41), and what the client does next. Loaded by the macOS Swift tests, the Windows vitest and the src-tauri tests (which check `expect.outcome`). `outcome` is what the probe got: `reply` (the JSON line) or `transport` (`connect_failed`, with whether this computer's own daemon answers `health`: `localDaemon` running or stopped; or `no_answer`: a deadline, a closed connection). `expect.outcome` normalizes it: `answered` (with its protocol), `refused` (with its code; a health_report naming a machine_id other than the member is `PEER_IDENTITY`), `local` (the socket could not be opened), or `no_answer` (anything else, and the daemon's `ANSWER_LOST`). Verdicts come from the `codes` table: a refused code in the table is `offline` with the presentation's title and message when its row is offline, and also when its row is online but the computer was not connected yet (`previous` connecting or offline: never Connecting… for good); an online row while connected is `keep` (the last state stays). A code not in the table, `no_answer` and `local` are a `strike`: the third in a row (`strikes` counts those before this probe) is `offline`, with no title and the message from `texts` (`noAnswer`; for `local`, `localDaemonDown` when this computer's daemon is stopped, else `noEndpoint`). Any verdict but a strike resets the count. `retry` is when to probe next: `probe` the normal interval (10 s), `strike` soon (2 s), `reconnect` and `backoff` MACH-016's reconnect backoff (reset by `connected`), `policy_apply` and `none` not by itself: only after a policy apply (a new roster or policy version) or the user's Connect. Running against incompatible for `answered` is the app's protocol check, outside this table.",
     "texts": {
       "noAnswer": "<name> did not answer through the mesh.",
       "localDaemonDown": "This machine's PurePoint daemon isn't running, so <name> can't be reached through the mesh.",
@@ -1315,6 +1340,31 @@
           "outcome": {
             "kind": "refused",
             "code": "BUSY"
+          },
+          "verdict": "strike",
+          "retry": "strike"
+        }
+      },
+      {
+        "name": "the answer to a probe was lost while connected: a strike, as without one",
+        "memberId": "m-studio",
+        "computerName": "studio",
+        "previous": "connected",
+        "strikes": 0,
+        "outcome": {
+          "reply": {
+            "type": "error",
+            "code": "ANSWER_LOST",
+            "message": "daemon words",
+            "detail": {
+              "op": "health",
+              "member_id": "m-studio"
+            }
+          }
+        },
+        "expect": {
+          "outcome": {
+            "kind": "no_answer"
           },
           "verdict": "strike",
           "retry": "strike"

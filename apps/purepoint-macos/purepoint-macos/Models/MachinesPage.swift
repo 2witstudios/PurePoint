@@ -641,7 +641,7 @@ nonisolated extension MachinesPage {
     private static func row(_ machine: Machine, refusal code: String?, message: String) -> MeshDeviceCatalog.ComputerRow {
         let code = code == "PARSE_ERROR" ? "PEER_VERSION" : code
         let state: MeshDeviceCatalog.State = switch code {
-        case nil, "PEER_UNREACHABLE"?: .unreachable
+        case nil, "PEER_UNREACHABLE"?, "ANSWER_LOST"?: .unreachable
         case "not_granted"?: .notGranted
         case "REVOKED"?: .revoked
         case "PEER_IDENTITY"?: .identity

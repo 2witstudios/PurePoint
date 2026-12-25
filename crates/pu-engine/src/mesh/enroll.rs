@@ -1107,24 +1107,32 @@ pub(crate) async fn call_sent(
         let (read, mut write, _in_use) = route.open().await?;
         let mut line = serde_json::to_vec(request).map_err(|e| unreachable(e.to_string()))?;
         line.push(b'\n');
-        write
-            .write_all(&line)
+        super::peer::send_request_line(&mut write, &line, member)
             .await
-            .map_err(|e| unreachable(e.to_string()))?;
+            .inspect_err(|error| {
+                let left = error.code == crate::engine_state::codes::ANSWER_LOST;
+                sent.store(left, std::sync::atomic::Ordering::Relaxed);
+            })?;
         sent.store(true, std::sync::atomic::Ordering::Relaxed);
+        let lost = || super::peer::PeerError::answer_lost(member);
         let mut answer = String::new();
         BufReader::new(read)
             .take(4 * 1024 * 1024)
             .read_line(&mut answer)
             .await
-            .map_err(|e| unreachable(e.to_string()))?;
-        serde_json::from_str::<Response>(answer.trim())
-            .map_err(|_| unreachable(format!("no answer from {member}")))
+            .map_err(|_| lost())?;
+        serde_json::from_str::<Response>(answer.trim()).map_err(|_| lost())
     })
     .await;
-    let asked =
-        asked.unwrap_or_else(|_| Err(unreachable(format!("{member} did not answer in time"))));
-    asked.map_err(|error| (error, sent.load(std::sync::atomic::Ordering::Relaxed)))
+    let sent = sent.load(std::sync::atomic::Ordering::Relaxed);
+    let asked = asked.unwrap_or_else(|_| {
+        Err(if sent {
+            super::peer::PeerError::answer_lost(member)
+        } else {
+            unreachable(format!("{member} did not answer in time"))
+        })
+    });
+    asked.map_err(|error| (error, sent))
 }
 
 #[cfg(test)]
