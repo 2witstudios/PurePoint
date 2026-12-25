@@ -282,6 +282,7 @@ pub fn op_for(
         SimAction::Wait { text, timeout } => SimOp::Wait {
             sim_id,
             text,
+            gone: false,
             timeout_ms: timeout,
         },
         SimAction::Control { driver } => SimOp::Control {

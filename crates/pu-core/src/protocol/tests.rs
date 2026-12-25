@@ -3306,6 +3306,26 @@ fn given_every_sim_op_should_round_trip_and_default_its_simulator() {
         r#"{"action":"open_url","url":"myapp://x"}"#,
         r#"{"action":"logs"}"#,
         r#"{"action":"wait","text":"Done"}"#,
+        r#"{"action":"wait","text":"Loading","gone":true}"#,
+        r#"{"action":"button","button":"volume_up"}"#,
+        r#"{"action":"button","button":"volume_down"}"#,
+        r#"{"action":"button","button":"shake"}"#,
+        r#"{"action":"pick","x":0.5,"y":0.25}"#,
+        r#"{"action":"location"}"#,
+        r#"{"action":"location","at":{"latitude":-33.86,"longitude":151.2}}"#,
+        r#"{"action":"text_size","size":"small"}"#,
+        r#"{"action":"text_size","size":"default"}"#,
+        r#"{"action":"text_size","size":"large"}"#,
+        r#"{"action":"text_size","size":"extra_large"}"#,
+        r#"{"action":"text_size","size":"accessibility"}"#,
+        r#"{"action":"permission","app":"com.example","permission":"camera","decision":"grant"}"#,
+        r#"{"action":"permission","app":"com.example","permission":"microphone","decision":"revoke"}"#,
+        r#"{"action":"permission","app":"com.example","permission":"photos","decision":"reset"}"#,
+        r#"{"action":"permission","app":"com.example","permission":"contacts","decision":"grant"}"#,
+        r#"{"action":"permission","app":"com.example","permission":"calendar","decision":"grant"}"#,
+        r#"{"action":"permission","app":"com.example","permission":"location","decision":"grant"}"#,
+        r#"{"action":"permission","app":"com.example","permission":"notifications","decision":"grant"}"#,
+        r#"{"action":"push","app":"com.example","payload":"{\"aps\":{\"alert\":\"hi\"}}"}"#,
         r#"{"action":"control","driver":"human"}"#,
         r#"{"action":"input","event":{"kind":"touch","phase":"end","x":0.1,"y":0.2}}"#,
         r#"{"action":"input","event":{"kind":"text","text":"é"}}"#,
@@ -3349,6 +3369,10 @@ fn given_sim_ops_should_say_which_act_and_which_need_a_stream() {
         r#"{"action":"shutdown"}"#,
         r#"{"action":"install","path":"a.app"}"#,
         r#"{"action":"rotate"}"#,
+        r#"{"action":"location"}"#,
+        r#"{"action":"text_size","size":"large"}"#,
+        r#"{"action":"permission","app":"a.b","permission":"camera","decision":"grant"}"#,
+        r#"{"action":"push","app":"a.b","payload":"{}"}"#,
     ] {
         assert!(op(json).acts(), "{json}");
         assert!(!op(json).is_stream_only(), "{json}");
@@ -3356,6 +3380,8 @@ fn given_sim_ops_should_say_which_act_and_which_need_a_stream() {
     for json in [
         r#"{"action":"snapshot"}"#,
         r#"{"action":"screenshot"}"#,
+        r#"{"action":"pick","x":0.5,"y":0.5}"#,
+        r#"{"action":"wait","text":"Loading","gone":true}"#,
         r#"{"action":"logs"}"#,
         r#"{"action":"control","driver":"agent"}"#,
     ] {
@@ -3387,6 +3413,34 @@ fn given_sim_responses_should_use_their_wire_names() {
         serde_json::to_string(&frame).unwrap(),
         r#"{"type":"sim_frame","sim_id":"S1","seq":3,"data":"/9j/","width":552,"height":1200,"rotation":90}"#
     );
+    let mut element = SimElement {
+        kind: "button".into(),
+        label: Some("Sign In".into()),
+        value: None,
+        identifier: Some("sign-in".into()),
+        enabled: true,
+        x: 0.25,
+        y: 0.5,
+        width: 0.5,
+        height: 0.125,
+    };
+    let picked = |element: &SimElement| {
+        let picked = Response::SimPicked {
+            element: element.clone(),
+            path: "/s/a.png".into(),
+        };
+        serde_json::to_string(&picked).unwrap()
+    };
+    assert_eq!(
+        picked(&element),
+        r#"{"type":"sim_picked","element":{"kind":"button","label":"Sign In","identifier":"sign-in","enabled":true,"x":0.25,"y":0.5,"width":0.5,"height":0.125},"path":"/s/a.png"}"#
+    );
+    (element.label, element.identifier) = (None, None);
+    assert_eq!(
+        picked(&element),
+        r#"{"type":"sim_picked","element":{"kind":"button","enabled":true,"x":0.25,"y":0.5,"width":0.5,"height":0.125},"path":"/s/a.png"}"#
+    );
+    assert_eq!(round_trip(&element), element);
     let closed = Response::SimClosed {
         sim_id: "S1".into(),
         reason: SimClosedReason::InUse,
