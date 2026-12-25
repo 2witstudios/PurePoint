@@ -427,13 +427,14 @@ async fn given_an_error_once_the_stream_has_begun_should_be_a_notice_and_go_on()
         SimOp::Rotate {
             sim_id: None,
             orientation: None,
+            left: true,
         },
         1,
     );
     assert_request(
         conn.request().await,
         serde_json::json!({"type": "sim", "project_root": "/p",
-            "op": {"action": "rotate", "sim_id": null, "orientation": null}}),
+            "op": {"action": "rotate", "sim_id": null, "orientation": null, "left": true}}),
     );
 }
 
