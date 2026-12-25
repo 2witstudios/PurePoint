@@ -25,6 +25,17 @@ nonisolated enum DaemonLifecycle {
         try await launcher.restartForUpdate()
     }
 
+    /// Whether the running daemon's engine is this app's or the copy it keeps in `~/.pu/bin`, both of
+    /// which an update of the app replaces.
+    static func runsInstalledEngine() async -> Bool {
+        guard let bundled = bundledBinary(),
+            case .healthReport(let pid, _, _, _)? = try? await DaemonEndpoint.local.makeClient().send(.health),
+            let running = DaemonCompatibility.runningImage(pid: pid_t(pid))
+        else { return false }
+        return DaemonCompatibility.isInstalledEngine(
+            running.path, bundled: bundled, home: FileManager.default.homeDirectoryForCurrentUser.path)
+    }
+
     /// True if this app instance launched the daemon it is talking to.
     /// Used to avoid shutting down a daemon we merely attached to (e.g. a
     /// second app instance quitting must not kill the shared daemon).

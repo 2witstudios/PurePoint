@@ -209,6 +209,12 @@ nonisolated enum DaemonCompatibility {
         }
     }
 
+    /// Whether the engine at `path` is the one in this app or the one it installs in `home`.
+    static func isInstalledEngine(_ path: String, bundled: String, home: String) -> Bool {
+        func real(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+        return [bundled, home + "/.pu/bin/pu-engine"].map(real).contains(real(path))
+    }
+
     // MARK: - Reading identities
 
     /// Identity of the file at `path` now.

@@ -43,7 +43,7 @@ struct MachineUpdatePageFixtureTests {
             "done": Words.done, "current": Words.current, "failed": Words.failed, "again": Words.again,
             "starting": Words.starting, "started": Words.started, "silent": Words.silent, "installs": Words.installs,
             "agentOne": Words.agentOne, "agentMany": Words.agentMany, "terminalOne": Words.terminalOne,
-            "terminalMany": Words.terminalMany, "nothingRuns": Words.nothingRuns, "unknownRuns": Words.unknownRuns,
+            "terminalMany": Words.terminalMany, "unknownRuns": Words.unknownRuns,
             "unsavedFileOne": Words.unsavedFileOne, "unsavedFileMany": Words.unsavedFileMany,
             "unsavedKey": Words.unsavedKey,
         ])
@@ -222,17 +222,21 @@ struct MachineUpdatesTests {
         }
     }
 
-    @Test func givenAgentsAndTerminalsShouldCountOnlyWhatRuns() throws {
-        func agent(_ type: String, _ state: String) throws -> InventoryAgentPayload {
-            try JSONDecoder().decode(
-                InventoryAgentPayload.self,
-                from: Data(#"{"id":"ag-1","name":"a","agent_type":"\#(type)","state":"\#(state)","cwd":"/"}"#.utf8))
+    @Test func givenTheMachinesStatsShouldReadWhatStopsUnlessItsTooOldToSay() throws {
+        func running(_ counts: String) throws -> MachineUpdatePage.Running? {
+            let reply = DaemonClient.parse(Data(#"{"type":"machine_stats","agents_running":3\#(counts)}"#.utf8))
+            guard case .machineStats(let stats) = reply else { throw Lost() }
+            return .init(stats)
         }
-        let agents = [
-            try agent("claude", "running"), try agent("codex", "suspended"), try agent("terminal", "running"),
-            try agent("terminal", "broken"),
-        ]
-        #expect(MachineState.running(agents, home: ["claude", "terminal"]) == .init(agents: 2, terminals: 2))
+        #expect(try running(#","agents_resumable":2,"agents_ending":1"#) == .init(agents: 2, terminals: 1))
+        #expect(try running("") == nil)
+    }
+
+    @Test func givenItUpdatedAfterAFailureShouldForgetTheFailure() async {
+        let updates = Machine([.error(code: "X", message: "No.")]).updates()
+        await updates.start("m-studio", version: "0.20.0")
+        #expect(updates.shown("m-studio", name: "studio", version: "0.20.0")?.again == true)
+        #expect(updates.shown("m-studio", name: "studio", version: "0.21.0") == nil)
     }
 
     @Test func givenAnIPadShouldUpdateOnlyWithTheGrantByName() throws {

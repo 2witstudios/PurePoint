@@ -7,7 +7,11 @@ import Sparkle
 @MainActor
 final class UpdateUserDriver: NSObject, SPUUserDriver {
     private let standard = SPUStandardUserDriver(hostBundle: .main, delegate: nil)
-    var update: RequestedUpdate?
+    /// Attached once the app is up. Sparkle may be asking something by then, so it hears that first.
+    var update: RequestedUpdate? {
+        didSet { if let current { update?.step(current.step, current.answer) } }
+    }
+    private var current: (step: RequestedUpdate.Step, answer: UpdateAnswer)?
     /// One of Sparkle's modal alerts is up.
     private var isAlerting = false
     /// The question about automatic checks was answered for the person, who is still to be asked.
@@ -21,6 +25,7 @@ final class UpdateUserDriver: NSObject, SPUUserDriver {
         show: (UpdateAnswer) -> Void
     ) {
         let answer = UpdateAnswer(repeats: repeats, reply)
+        current = (step, answer)
         update?.step(step, answer)
         if !owns { show(answer) }
     }
@@ -172,6 +177,7 @@ final class UpdateUserDriver: NSObject, SPUUserDriver {
     }
 
     func dismissUpdateInstallation() {
+        current = nil
         update?.sessionEnded()
         standard.dismissUpdateInstallation()
     }

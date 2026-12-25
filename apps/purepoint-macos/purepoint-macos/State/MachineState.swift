@@ -422,23 +422,14 @@ final class MachineState: Identifiable {
         }
     }
 
-    /// The agents and terminals running on this machine, in every project and its Home; nil when it
-    /// doesn't say in a few seconds.
+    /// What an update stops on this machine; nil when it doesn't say in a few seconds.
     func runningNow() async -> MachineUpdatePage.Running? {
         guard state.isDaemonRunning else { return nil }
         let client = endpoint.makeClient()
-        guard case .inventory(let report)? = try? await ReplyDeadline.within(5, {
-            try await client.send(.inventory(kind: "agents"))
-        }), report.complete else { return nil }
-        // The inventory leaves Home's out.
-        let home = (homeWorkspace?.allAgents ?? []).filter { $0.status.isAlive && !$0.suspended }.map(\.agentType)
-        return Self.running(report.agents, home: home)
-    }
-
-    nonisolated static func running(_ agents: [InventoryAgentPayload], home: [String]) -> MachineUpdatePage.Running {
-        let types = agents.filter { $0.state == "running" }.map(\.agentType) + home
-        let terminals = types.filter { $0 == "terminal" }.count
-        return .init(agents: types.count - terminals, terminals: terminals)
+        // A sample may take it 5 seconds.
+        guard case .machineStats(let stats)? = try? await ReplyDeadline.within(8, { try await client.send(.machineStats) })
+        else { return nil }
+        return MachineUpdatePage.Running(stats)
     }
 
     /// Re-reads each watched project's status, one at a time.

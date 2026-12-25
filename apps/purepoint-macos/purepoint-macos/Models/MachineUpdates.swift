@@ -16,12 +16,11 @@ nonisolated enum MachineUpdatePage {
         static let started = "Update started. The version on <name> can't report progress."
         static let silent = "<name> hasn't answered since the update began. Check it, or try again."
         static let installs = "<name> installs the latest release, then restarts PurePoint."
-        static let agentOne = "1 running agent stops, and can be resumed afterwards."
-        static let agentMany = "<count> running agents stop, and can be resumed afterwards."
-        static let terminalOne = "1 terminal closes."
-        static let terminalMany = "<count> terminals close."
-        static let nothingRuns = "No agents or terminals are running there."
-        static let unknownRuns = "Any agents running there stop, and can be resumed afterwards. Any terminals close."
+        static let agentOne = "1 agent will stop. You can resume it afterwards."
+        static let agentMany = "<count> agents will stop. You can resume them afterwards."
+        static let terminalOne = "1 terminal will close."
+        static let terminalMany = "<count> terminals will close."
+        static let unknownRuns = "Agents and terminals running there will stop."
         static let unsavedFileOne = "A file open in PurePoint on <name> has unsaved changes. Save it there, then try again."
         static let unsavedFileMany =
             "<count> files open in PurePoint on <name> have unsaved changes. Save them there, then try again."
@@ -29,10 +28,20 @@ nonisolated enum MachineUpdatePage {
             "PurePoint on <name> shows a recovery key that hasn't been saved. Save it there, then try again."
     }
 
-    /// What runs on a machine and an update ends.
+    /// What an update stops on a machine: sessions that can be resumed, and ones that end (C13).
     struct Running: Equatable, Sendable {
         var agents = 0
         var terminals = 0
+
+        init(agents: Int = 0, terminals: Int = 0) {
+            (self.agents, self.terminals) = (agents, terminals)
+        }
+
+        /// Nil from a machine too old to say.
+        init?(_ stats: MachineStats) {
+            guard let agents = stats.agentsResumable, let terminals = stats.agentsEnding else { return nil }
+            self.init(agents: agents, terminals: terminals)
+        }
     }
 
     /// The question's text before `name` updates; `running` is nil when it didn't say.
@@ -41,7 +50,6 @@ nonisolated enum MachineUpdatePage {
         if let running {
             if running.agents > 0 { parts.append(counted(running.agents, Words.agentOne, Words.agentMany)) }
             if running.terminals > 0 { parts.append(counted(running.terminals, Words.terminalOne, Words.terminalMany)) }
-            if running == Running() { parts.append(Words.nothingRuns) }
         } else {
             parts.append(Words.unknownRuns)
         }
@@ -112,8 +120,8 @@ final class MachineUpdates {
     /// Where an update stands, as far as this app knows.
     private enum Stage: Equatable {
         case asking
-        /// The machine refused, or couldn't be asked.
-        case refused(String)
+        /// The machine, which ran `version`, refused or couldn't be asked.
+        case refused(String, version: String?)
         /// It started on a version that can't report progress (v0.19), which was `version`.
         case unreported(version: String?)
         case known(UpdateState)
@@ -147,16 +155,22 @@ final class MachineUpdates {
     func shown(_ member: String, name: String, version: String? = nil, now: Date = Date()) -> MachineUpdatePage.Shown? {
         typealias Words = MachineUpdatePage.Words
         func named(_ words: String) -> String { words.replacingOccurrences(of: "<name>", with: name) }
+        /// It got to another version since: a failure is no longer news.
+        func movedOn(from before: String?) -> Bool {
+            if let version, let before { return version != before }
+            return false
+        }
         switch stages[member] {
         case nil: return nil
         case .asking: return .init(text: Words.starting, running: true)
-        case .refused(let reason): return MachineUpdatePage.failed(reason)
+        case .refused(let reason, let before): return movedOn(from: before) ? nil : MachineUpdatePage.failed(reason)
         case .unreported(let before):
-            if let version, let before, version != before {
+            if let version, movedOn(from: before) {
                 return .init(text: MachineUpdatePage.updated(to: version), tone: .ok)
             }
             return .init(text: named(Words.started))
         case .known(let update):
+            if update.phase == .failed, movedOn(from: update.fromVersion) { return nil }
             return MachineUpdatePage.shown(update, now: Int64(now.timeIntervalSince1970))
         case .silent: return .init(text: named(Words.silent), again: true)
         }
@@ -171,15 +185,15 @@ final class MachineUpdates {
             switch try await send(.update, member) {
             case .updateStatus(_, let update?): apply(update, to: member)
             case .updateStatus(_, nil), .ok: stages[member] = .unreported(version: version)
-            case .error(_, let message, _): stages[member] = .refused(message)
-            default: stages[member] = .refused(MachinesPage.Words.answerUnread)
+            case .error(_, let message, _): stages[member] = .refused(message, version: version)
+            default: stages[member] = .refused(MachinesPage.Words.answerUnread, version: version)
             }
         } catch {
             // The answer was lost, and the update may have started all the same.
             if case .updateStatus(_, let update?)? = try? await send(.status, member), !update.phase.isOver {
                 apply(update, to: member)
             } else {
-                stages[member] = .refused(error.localizedDescription)
+                stages[member] = .refused(error.localizedDescription, version: version)
             }
         }
     }

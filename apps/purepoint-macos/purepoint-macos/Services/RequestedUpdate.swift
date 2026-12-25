@@ -87,7 +87,8 @@ final class RequestedUpdate {
     static let limit: Duration = .seconds(600)
     static let quitAgain: Duration = .seconds(15)
     static let quitLimit: Duration = .seconds(60)
-    static let heartbeat: Duration = .seconds(10)
+    /// C14: how often a download that moves is reported again.
+    static let heartbeat: Duration = .seconds(20)
 
     private let environment: Environment
     /// The running update; nil when none is.

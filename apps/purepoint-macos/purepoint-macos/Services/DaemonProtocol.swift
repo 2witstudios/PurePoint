@@ -140,6 +140,8 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     /// The same two from an iPad, on its own session with the machine.
     case daemonUpdate
     case daemonUpdateStatus
+    /// What the machine runs (C13), for the question before an update.
+    case machineStats
     /// The app that installs this computer's updates, on a connection it keeps open. Answers `ok`,
     /// then `appUpdateRequested` for each update it is to install.
     case registerApp(path: String, version: String, canUpdate: Bool)
@@ -428,6 +430,8 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode("daemon_update", forKey: .key("type"))
         case .daemonUpdateStatus:
             try container.encode("daemon_update_status", forKey: .key("type"))
+        case .machineStats:
+            try container.encode("machine_stats", forKey: .key("type"))
         case .registerApp(let path, let version, let canUpdate):
             try container.encode("register_app", forKey: .key("type"))
             try container.encode(path, forKey: .key("path"))
@@ -971,6 +975,18 @@ nonisolated struct UpdateState: Codable, Equatable, Sendable {
     }
 }
 
+/// What a restart does to a machine's running agents (`machine_stats`), Home's included. Both are nil
+/// from a daemon too old to say.
+nonisolated struct MachineStats: Decodable, Equatable, Sendable {
+    let agentsResumable: Int?
+    let agentsEnding: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case agentsResumable = "agents_resumable"
+        case agentsEnding = "agents_ending"
+    }
+}
+
 nonisolated private struct UpdateStatusPayload: Decodable {
     let member: String?
     let update: UpdateState?
@@ -998,6 +1014,7 @@ nonisolated enum DaemonResponse: Decodable {
     /// A machine's last update. `update` is nil when it was never asked for one, and in answer to
     /// `meshUpdate` when it started one but is too old to report progress.
     case updateStatus(member: String?, update: UpdateState?)
+    case machineStats(MachineStats)
     /// To the registered app: install the newest release now, and report as `id`.
     case appUpdateRequested(id: String)
     /// The hub-side project settings (MESH-PROJ.6), read or changed.
@@ -1125,6 +1142,7 @@ nonisolated enum DaemonResponse: Decodable {
         case "update_status":
             let p = try UpdateStatusPayload(from: decoder)
             self = .updateStatus(member: p.member, update: p.update)
+        case "machine_stats": self = .machineStats(try MachineStats(from: decoder))
         case "app_update_requested":
             self = .appUpdateRequested(id: try AppUpdateRequestedPayload(from: decoder).id)
         case "project_settings_result":

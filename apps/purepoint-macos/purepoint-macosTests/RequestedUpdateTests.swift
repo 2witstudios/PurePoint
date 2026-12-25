@@ -274,10 +274,10 @@ struct AppUpdateRegistrationTests {
 
     private final class Seen { var begun: [String] = []; var restarts = 0 }
 
-    private func registration(_ daemon: Daemon, _ seen: Seen, arguments: [String] = []) -> AppUpdateRegistration {
+    private func registration(_ daemon: Daemon, _ seen: Seen, arguments: [String] = [], owns: Bool = true) -> AppUpdateRegistration {
         AppUpdateRegistration(
             client: DaemonClient(transport: daemon.transport), version: "0.21.0", canUpdate: true, arguments: arguments,
-            ensureDaemon: {}, restartDaemon: { seen.restarts += 1 },
+            ensureDaemon: {}, ownsDaemon: { owns }, restartDaemon: { seen.restarts += 1 },
             sleep: { try await Task.sleep(for: min($0, .milliseconds(10))) }, begin: { seen.begun.append($0) })
     }
 
@@ -297,6 +297,19 @@ struct AppUpdateRegistrationTests {
         #expect(first["version"] as? String == "0.21.0")
         #expect(first["can_update"] as? Bool == true)
         #expect(seen.restarts == 0)
+    }
+
+    @Test func givenADaemonThisAppDoesntInstallShouldNotOfferToUpdateIt() async throws {
+        let daemon = Daemon()
+        registration(daemon, Seen(), owns: false).start()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(daemon.requests.isEmpty)
+        let bundled = "/Applications/PurePoint.app/Contents/MacOS/pu-engine"
+        func installed(_ path: String) -> Bool {
+            DaemonCompatibility.isInstalledEngine(path, bundled: bundled, home: "/Users/pat")
+        }
+        #expect(installed(bundled) && installed("/Users/pat/.pu/bin/pu-engine"))
+        #expect(!installed("/Users/pat/.cargo/bin/pu-engine"))
     }
 
     private func updating(to version: String) -> String {

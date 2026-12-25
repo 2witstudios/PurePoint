@@ -10,6 +10,8 @@ final class AppUpdateRegistration {
     private let version: String
     private let canUpdate: Bool
     private let ensureDaemon: () async throws -> Void
+    /// Whether the running daemon is one this app keeps up to date (C15).
+    private let ownsDaemon: () async -> Bool
     private let restartDaemon: () async throws -> Void
     private let sleep: (Duration) async throws -> Void
     private let begin: (String) async -> Void
@@ -25,6 +27,7 @@ final class AppUpdateRegistration {
         client: DaemonClient = DaemonEndpoint.local.makeClient(), version: String,
         canUpdate: Bool, arguments: [String] = ProcessInfo.processInfo.arguments,
         ensureDaemon: @escaping () async throws -> Void = { try await DaemonLifecycle.ensureDaemon() },
+        ownsDaemon: @escaping () async -> Bool = { await DaemonLifecycle.runsInstalledEngine() },
         restartDaemon: @escaping () async throws -> Void = { try await DaemonLifecycle.restartForUpdate() },
         sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         begin: @escaping (String) async -> Void
@@ -33,6 +36,7 @@ final class AppUpdateRegistration {
         self.version = version
         self.canUpdate = canUpdate
         self.ensureDaemon = ensureDaemon
+        self.ownsDaemon = ownsDaemon
         self.restartDaemon = restartDaemon
         self.sleep = sleep
         self.begin = begin
@@ -114,7 +118,7 @@ final class AppUpdateRegistration {
         var backoff = Self.initialBackoff
         while !Task.isCancelled {
             do {
-                try await register { backoff = Self.initialBackoff }
+                if await ownsDaemon() { try await register { backoff = Self.initialBackoff } }
             } catch {
                 DaemonLog.background(error, context: "register the app for updates")
             }
