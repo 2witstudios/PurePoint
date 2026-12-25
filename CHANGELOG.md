@@ -96,6 +96,7 @@ relaunch. If recovery already ran, you're done.
 - **A worktree removed on another machine no longer stays in the sidebar.** The Mac, iPad and Windows apps stopped following a project for good if a machine was out of reach at the wrong moment, or answered with an error. They now keep trying, less often while it keeps failing, and also check each project on your other machines every 30 seconds.
 - **Removing a worktree that is already gone takes its row away**, on every app, instead of saying it wasn't found and leaving the row there.
 - **On Linux, terminals and agents start again after the last one ends.** Where PurePoint keeps each agent in a cgroup of its own, ending the only one running made every later start fail with `SPAWN_FAILED: could not create the run's cgroup`, until the daemon restarted.
+- **Cleaning up leftover worktrees keeps files Git doesn't track** when `status.showUntrackedFiles=no` is set. They were missed, and deleted with the worktree.
 
 ## [0.19.0] — 2026-12-24
 
