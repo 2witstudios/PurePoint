@@ -324,6 +324,12 @@ struct Seen {
     closed: String,
 }
 
+/// Writes `line` in one go. `writeln!` writes a `Value` in many pieces, and those of a
+/// pane's input and of its acknowledgements, from two threads, would mix.
+fn write_line(to: &mut UnixStream, line: &Value) -> std::io::Result<()> {
+    to.write_all(format!("{line}\n").as_bytes())
+}
+
 /// What an app's pane does: shows the newest frame, says so, and sends input.
 struct Pane {
     to: UnixStream,
@@ -348,7 +354,7 @@ impl Pane {
                     Some("sim_frame") => {
                         let op = json!({"action": "frame_ack", "seq": said["seq"]});
                         let ack = json!({"type": "sim", "project_root": root, "op": op});
-                        let _ = writeln!(acks, "{ack}");
+                        let _ = write_line(&mut acks, &ack);
                         seen.frames += 1;
                         seen.bytes += said["data"].as_str().unwrap().len() * 3 / 4;
                         if said["data"] != seen.last["data"] {
@@ -370,7 +376,7 @@ impl Pane {
 
     fn op(&mut self, op: Value) {
         let request = json!({"type": "sim", "project_root": self.project, "op": op});
-        writeln!(self.to, "{request}").unwrap();
+        write_line(&mut self.to, &request).unwrap();
     }
 
     fn input(&mut self, event: Value) {
