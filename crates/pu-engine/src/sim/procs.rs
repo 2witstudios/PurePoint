@@ -14,6 +14,7 @@ use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use pu_core::canon::CanonicalPath;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -237,7 +238,7 @@ struct Process {
 /// `path` as given and with its links resolved, which is how the system names a program.
 fn both(path: &Path) -> Vec<PathBuf> {
     let mut paths = vec![path.to_path_buf()];
-    paths.extend(path.canonicalize().ok().filter(|real| real != path));
+    paths.extend(path.canonical().ok().filter(|real| real != path));
     paths
 }
 
@@ -264,7 +265,9 @@ impl Engines {
             let name = process.program.file_name().unwrap_or_default();
             let node = name == super::kit::node_name() && within(&process.program, &kits);
             let tool = TOOLS.iter().any(|tool| name == *tool);
-            (node || tool) && process.args.iter().any(names_run)
+            // `agent-device` builds one that the simulator runs, not its daemon.
+            within(&process.program, &run)
+                || (node || tool) && process.args.iter().any(names_run)
                 || node
                     && self.daemon == Some(process.pid)
                     && process.args.iter().any(runs_agent_device)
@@ -382,7 +385,7 @@ mod tests {
     #[test]
     fn given_engines_and_what_they_started_should_find_them_all() {
         let xcodebuild = "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild";
-        let table: [(u32, u32, &str, &[&str]); 6] = [
+        let table: [(u32, u32, &str, &[&str]); 7] = [
             (
                 10,
                 1,
@@ -408,9 +411,16 @@ mod tests {
                 &["/h/.pu/sim/v1/node_modules/agent-device/dist/daemon.js"],
             ),
             (31, 30, xcodebuild, &["test"]),
+            // Its parent is the simulator.
+            (
+                40,
+                2,
+                "/h/.pu/state/d.sock/sim/1/control/snapshot-bridge",
+                &["serve"],
+            ),
         ];
-        assert_eq!(found(None, &table), [10, 11, 12, 20]);
-        assert_eq!(found(Some(30), &table), [10, 11, 12, 20, 30, 31]);
+        assert_eq!(found(None, &table), [10, 11, 12, 20, 40]);
+        assert_eq!(found(Some(30), &table), [10, 11, 12, 20, 30, 31, 40]);
     }
 
     #[test]

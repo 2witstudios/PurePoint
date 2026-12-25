@@ -658,11 +658,15 @@ impl Screen for EmulatorScreen {
     fn outline(&self) -> Fut<'_, Vec<Node>> {
         Box::pin(async move {
             const LOOK: &str = "f=/data/local/tmp/pu-window.xml; rm -f $f; \
-                uiautomator dump $f >/dev/null 2>&1; cat $f";
+                uiautomator dump $f >/dev/null 2>&1; cat $f 2>/dev/null || \
+                dumpsys power | grep -q mWakefulness=Awake || echo asleep";
             for _ in 0..LOOKS {
-                let said = self.adb.try_shell(&self.serial, LOOK).await?;
-                if let Some(nodes) = nodes(&said.text(), self.scale) {
+                let said = self.adb.try_shell(&self.serial, LOOK).await?.text();
+                if let Some(nodes) = nodes(&said, self.scale) {
                     return Ok(nodes);
+                }
+                if said.trim() == "asleep" {
+                    return Err(failed("it is off; the lock button turns it on"));
                 }
             }
             Err(failed(

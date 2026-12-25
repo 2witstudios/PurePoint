@@ -815,8 +815,16 @@ impl SimManager {
         if let Some(sim) = self.get(sim_id) {
             return Ok(sim);
         }
-        self.refresh().await;
-        self.get(sim_id).ok_or_else(not_found)
+        let support = self.refresh().await;
+        if let Some(sim) = self.get(sim_id) {
+            return Ok(sim);
+        }
+        // One that could not be looked for is not one that is gone.
+        let unseen = support
+            .into_iter()
+            .find(|s| sim_id.starts_with(&self::sim_id(s.platform, "")))
+            .and_then(|s| s.reason);
+        Err(unseen.map_or_else(not_found, |why| SimError::new("SIM_UNAVAILABLE", why)))
     }
 
     /// What a pane of the asker's project would see of `sim_id`, if it may show it.

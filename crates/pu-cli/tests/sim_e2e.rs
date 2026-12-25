@@ -277,6 +277,42 @@ impl Pane {
         when.unwrap() - start
     }
 
+    /// Waits until the picture has stood still, so the next change answers the next touch.
+    fn settles(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.seen.lock().unwrap().changed = None;
+            std::thread::sleep(Duration::from_millis(400));
+            let still = self.seen.lock().unwrap().changed.is_none();
+            if still || Instant::now() > deadline {
+                return;
+            }
+        }
+    }
+
+    /// How long `places`, tapped in turn, take to show: the middle one, the slowest but
+    /// for one in twenty, and each slow one with what came in meanwhile.
+    fn times_taps(&mut self, count: usize, places: &[(f64, f64)]) {
+        let mut times = Vec::new();
+        for n in 0..count {
+            self.settles();
+            let before = self.seen.lock().unwrap().frames;
+            let (x, y) = places[n % places.len()];
+            let took = self.until_it_changes(|pane| pane.tap(x, y));
+            if took > Duration::from_millis(300) {
+                let frames = self.seen.lock().unwrap().frames - before;
+                println!("slow tap {n} at {x},{y}: {took:?}, {frames} frames by then");
+            }
+            times.push(took);
+        }
+        times.sort();
+        let (middle, p95) = (times[count / 2], times[(count * 95).div_ceil(100) - 1]);
+        println!(
+            "{count} taps to a changed frame: median {middle:?}, p95 {p95:?}, longest {:?}",
+            times[count - 1]
+        );
+    }
+
     /// The first frame is a JPEG of the size asked for.
     #[track_caller]
     fn shows(&mut self) {
@@ -459,7 +495,9 @@ fn android_simulator_through_pu_sim() {
     assert_eq!(world.refusal(&["open-url", "nosuch:thing"]), "SIM_BAD_URL");
     world.pu(&["button", "lock"]);
     std::thread::sleep(Duration::from_secs(2));
-    world.see_no("Greet");
+    // A phone that is off shows nothing to read, and says so.
+    let dark = world.try_pu(&["snapshot"]).unwrap_err();
+    assert!(dark.contains("the lock button turns it on"), "{dark}");
     world.pu(&["button", "lock"]);
     world.see("Greet");
 
@@ -557,6 +595,8 @@ fn ios_simulator_through_pu_sim() {
     times.sort();
     println!("touch to a changed frame, after a drag began: {times:?}");
     assert_eq!(world.refusal(&["tap", "General"]), "SIM_HUMAN_DRIVING");
+    // A row of Settings, then the button back from its page.
+    pane.times_taps(50, &[(0.5, 0.6), (0.08, 0.09)]);
     pane.input(json!({"kind": "button", "button": "home"}));
     world.see_no("General");
     pane.report();

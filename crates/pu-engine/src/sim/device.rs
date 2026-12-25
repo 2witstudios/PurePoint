@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use pu_core::protocol::{
-    SimButton, SimClaim, SimClosedReason, SimDriver, SimInfo, SimInputEvent, SimKind,
+    SimButton, SimClaim, SimClosedReason, SimDriver, SimInfo, SimInputEvent, SimKeyAction, SimKind,
     SimOrientation, SimPlatform, SimPower, SimProblem, SimProgress, SimScreen, SimTouchPhase,
 };
 use tokio::sync::watch;
@@ -47,6 +47,21 @@ pub struct Frame {
     pub rotation: u16,
 }
 
+/// What one viewer has down: its fingers and its keys. Only the viewer that last did
+/// something has anything down, so nothing stays down that nobody can lift.
+#[derive(Debug, Default)]
+struct Held {
+    /// The viewer's address, which stays its own until it detaches.
+    by: usize,
+    finger: Option<ScreenInput>,
+    /// By place, in the order they went down.
+    keys: Vec<String>,
+}
+
+fn address(viewer: &Viewer) -> usize {
+    std::ptr::from_ref(viewer).addr()
+}
+
 /// A pane showing the simulator.
 #[derive(Debug)]
 pub struct Viewer {
@@ -55,8 +70,6 @@ pub struct Viewer {
     pub peer: bool,
     /// The longest side it draws, in pixels.
     longest: Mutex<Option<u32>>,
-    /// Where its fingers are, while down.
-    finger: Mutex<Option<ScreenInput>>,
     closed: watch::Sender<bool>,
     why: Mutex<Option<(SimClosedReason, String)>>,
 }
@@ -137,6 +150,7 @@ pub struct Sim {
     seq: AtomicU64,
     audience: Audience,
     viewers: Mutex<Vec<Arc<Viewer>>>,
+    held: Mutex<Held>,
     state: Mutex<State>,
     /// Held while it is turned on or off.
     pub power: tokio::sync::Mutex<()>,
@@ -202,6 +216,7 @@ impl Sim {
             seq: AtomicU64::new(0),
             audience: Audience::default(),
             viewers: Mutex::default(),
+            held: Mutex::default(),
             state: Mutex::new(State {
                 claim: None,
                 used: Instant::now(),
@@ -496,7 +511,6 @@ impl Sim {
             project: asker.project.into(),
             peer: asker.peer,
             longest: Mutex::default(),
-            finger: Mutex::default(),
             closed: watch::Sender::new(false),
             why: Mutex::default(),
         });
@@ -511,14 +525,28 @@ impl Sim {
         Ok(viewer)
     }
 
-    /// Counts a pane out, lifting a finger it left down.
-    pub fn detach(&self, viewer: &Arc<Viewer>) {
-        lock(&self.viewers).retain(|other| !Arc::ptr_eq(other, viewer));
-        if let Some(ScreenInput::Touch { at, second, .. }) = lock(&viewer.finger).take()
-            && let Some(screen) = self.screen()
-        {
+    /// Lifts what `held` has down.
+    fn lift(&self, held: &mut Held) {
+        let Held { finger, keys, .. } = std::mem::take(held);
+        let Some(screen) = self.screen() else { return };
+        if let Some(ScreenInput::Touch { at, second, .. }) = finger {
             let phase = SimTouchPhase::End;
             let _ = screen.send(ScreenInput::Touch { phase, at, second });
+        }
+        for code in keys.into_iter().rev() {
+            let action = SimKeyAction::Up;
+            let _ = screen.send(ScreenInput::Key { action, code });
+        }
+    }
+
+    /// Counts a pane out, lifting the finger and the keys it left down.
+    pub fn detach(&self, viewer: &Arc<Viewer>) {
+        lock(&self.viewers).retain(|other| !Arc::ptr_eq(other, viewer));
+        {
+            let mut held = lock(&self.held);
+            if held.by == address(viewer) {
+                self.lift(&mut held);
+            }
         }
         lock(&self.state).used = Instant::now();
         self.audience.leave(|last| {
@@ -544,11 +572,18 @@ impl Sim {
         }
     }
 
-    /// Hands it to the person at a pane, or back to agents.
+    /// Hands it to the person at a pane, or back to agents, who find nothing left down.
     pub fn set_driver(&self, driver: SimDriver) -> SimResult<()> {
+        self.drive(driver, &mut lock(&self.held))
+    }
+
+    fn drive(&self, driver: SimDriver, held: &mut Held) -> SimResult<()> {
         let set = || self.update(|info| info.driver = driver);
         match driver {
-            SimDriver::Agent => set(),
+            SimDriver::Agent => {
+                self.lift(held);
+                set();
+            }
             SimDriver::Human if self.audience.while_watched(set) => {}
             SimDriver::Human => {
                 return Err(SimError::new(
@@ -560,9 +595,28 @@ impl Sim {
         Ok(())
     }
 
-    /// What a person did at `viewer`. Doing something takes control.
+    /// What a person did at `viewer`. Doing something takes control, from agents and from
+    /// other viewers. The rest of a touch or a key that was lifted for them does nothing.
     pub fn input(&self, viewer: &Viewer, event: SimInputEvent) -> SimResult<()> {
-        self.set_driver(SimDriver::Human)?;
+        let mut held = lock(&self.held);
+        let own = held.by == address(viewer);
+        let over = match &event {
+            SimInputEvent::Touch { phase, .. } => {
+                *phase != SimTouchPhase::Begin && !(own && held.finger.is_some())
+            }
+            SimInputEvent::Key { action, code } => {
+                *action == SimKeyAction::Up && !(own && held.keys.contains(code))
+            }
+            _ => false,
+        };
+        if over {
+            return Ok(());
+        }
+        self.drive(SimDriver::Human, &mut held)?;
+        if !own {
+            self.lift(&mut held);
+            held.by = address(viewer);
+        }
         let input = match event {
             SimInputEvent::Touch {
                 phase,
@@ -591,8 +645,17 @@ impl Sim {
                 ScreenInput::Button(button)
             }
         };
-        if let ScreenInput::Touch { phase, .. } = &input {
-            *lock(&viewer.finger) = (*phase != SimTouchPhase::End).then(|| input.clone());
+        match &input {
+            ScreenInput::Touch { phase, .. } => {
+                held.finger = (*phase != SimTouchPhase::End).then(|| input.clone());
+            }
+            ScreenInput::Key { action, code } => {
+                held.keys.retain(|down| down != code);
+                if *action == SimKeyAction::Down {
+                    held.keys.push(code.clone());
+                }
+            }
+            _ => {}
         }
         self.live()?.send(input)
     }
