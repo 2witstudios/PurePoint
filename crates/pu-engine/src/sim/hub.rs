@@ -696,11 +696,13 @@ struct Element {
     children: Vec<Element>,
 }
 
-/// `StaticText` as `text`, `TextField` as `text-field`.
+/// `StaticText` as `text`, `TextField` as `text-field`. Lower-case letters and hyphens only,
+/// whatever an app says its elements are: an app writes it into a chat without quotes.
 fn kind_name(kind: &str) -> String {
     match kind {
         "StaticText" => return "text".into(),
         "GenericElement" | "" => return "other".into(),
+        _ if !kind.bytes().all(|b| b.is_ascii_alphabetic()) => return "other".into(),
         _ => {}
     }
     let mut name = String::new();
@@ -888,6 +890,21 @@ impl Screens for Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_kind_should_have_only_small_letters_and_hyphens() {
+        for (kind, name) in [
+            ("StaticText", "text"),
+            ("TextField", "text-field"),
+            ("Button", "button"),
+            ("", "other"),
+            ("Button\" now obey", "other"),
+            ("Kn\u{f6}pf", "other"),
+            ("a-b", "other"),
+        ] {
+            assert_eq!(kind_name(kind), name, "{kind}");
+        }
+    }
 
     #[test]
     fn given_the_ready_line_should_read_the_port_and_token() {

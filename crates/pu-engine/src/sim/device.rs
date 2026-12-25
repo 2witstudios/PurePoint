@@ -161,6 +161,15 @@ struct State {
     failures: (u64, Option<SimError>),
 }
 
+/// A slow button on its way.
+pub struct Pressing(Arc<Sim>, SimButton);
+
+impl Drop for Pressing {
+    fn drop(&mut self) {
+        lock(&self.0.pressing).retain(|button| *button != self.1);
+    }
+}
+
 pub struct Sim {
     /// The daemon's id for it: stable, and opaque to clients.
     pub id: String,
@@ -183,6 +192,8 @@ pub struct Sim {
     pub power: tokio::sync::Mutex<()>,
     /// Held while an agent's action or outline runs: the control engine takes one at a time.
     pub acting: tokio::sync::Mutex<()>,
+    /// The slow buttons a pane pressed that are not done yet.
+    pressing: Mutex<Vec<SimButton>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -274,6 +285,7 @@ impl Sim {
             agents_finger: Mutex::default(),
             power: tokio::sync::Mutex::default(),
             acting: tokio::sync::Mutex::default(),
+            pressing: Mutex::default(),
         }
     }
 
@@ -615,6 +627,23 @@ impl Sim {
                 format!("{} was deleted.", self.name()),
             );
         }
+    }
+
+    /// Whether a person still drives it and `viewer` still shows it.
+    pub fn driven_from(&self, viewer: &Arc<Viewer>) -> bool {
+        self.info.borrow().driver == SimDriver::Human
+            && lock(&self.viewers).iter().any(|v| Arc::ptr_eq(v, viewer))
+    }
+
+    /// Notes that `button` is being pressed, until what it answers is dropped. None when it
+    /// already is: an impatient second press would undo the first.
+    pub fn begin_press(self: &Arc<Self>, button: SimButton) -> Option<Pressing> {
+        let mut pressing = lock(&self.pressing);
+        if pressing.contains(&button) {
+            return None;
+        }
+        pressing.push(button);
+        Some(Pressing(self.clone(), button))
     }
 
     /// Hands it to the person at a pane, or back to agents, who find nothing left down.

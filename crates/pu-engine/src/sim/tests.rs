@@ -1206,6 +1206,38 @@ async fn given_a_slow_button_that_fails_should_tell_only_the_pane_that_pressed_i
 }
 
 #[tokio::test(start_paused = true)]
+async fn given_a_slow_button_that_waits_should_press_it_once_and_only_while_that_pane_drives() {
+    let w = world(&[]);
+    let sim = w.open(A, &agent("ag-1"), OPEN).await;
+    let press = r#"{"action":"input","event":{"kind":"button","button":"lock"}}"#;
+    let press = press.replacen('{', &format!(r#"{{"sim_id":"{}","#, sim.sim_id), 1);
+    let (_, other) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    for (gone, back, presses) in [(false, false, 1), (true, false, 0), (false, true, 0)] {
+        let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+        w.fake.done.lock().unwrap().clear();
+        let held = device.acting.lock().await;
+        for _ in 0..3 {
+            let caller = Caller::Viewer(viewer.clone());
+            assert_eq!(w.code(A, &caller, &press).await, "ok");
+        }
+        if gone {
+            device.detach(&viewer);
+        }
+        if back {
+            device.set_driver(SimDriver::Agent).unwrap();
+        }
+        drop(held);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let done = w.fake.done.lock().unwrap().clone();
+        assert_eq!(done, vec!["lock"; presses], "gone: {gone}, back: {back}");
+        // The next one counts again.
+        w.code(A, &Caller::Viewer(other.clone()), &press).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(w.fake.done.lock().unwrap().len(), presses + 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn given_an_agents_text_that_does_not_arrive_should_not_answer_ok() {
     let w = world(&[]);
     let ag = agent("ag-1");

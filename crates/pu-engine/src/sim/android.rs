@@ -697,24 +697,21 @@ impl Android {
         if !dump.contains(&format!("Package [{app}]")) {
             return Err(no_app(app));
         }
-        let names = asked_for(&dump, permissions(permission));
+        let version = self
+            .adb
+            .shell(&serial, "getprop ro.build.version.sdk")
+            .await?;
+        let version = version.trim().parse().unwrap_or(u32::MAX);
+        let names = asked_for(&dump, &permissions(permission, version));
         if names.is_empty() {
-            let version = self
-                .adb
-                .shell(&serial, "getprop ro.build.version.sdk")
-                .await?;
-            let old = version
-                .trim()
-                .parse()
-                .is_ok_and(|sdk: u32| sdk < ASKS_TO_TELL);
-            if old && permission == SimPermission::Notifications {
+            if version < ASKS_TO_TELL && permission == SimPermission::Notifications {
                 return Err(SimError::new(
                     "SIM_UNSUPPORTED",
                     "Android before 13 has no permission for notifications: apps may send them",
                 ));
             }
             return Err(failed(format!(
-                "{app} does not ask for that permission in its manifest"
+                "{app} does not ask for that permission in its manifest, as this Android names it"
             )));
         }
         let script = settle(app, &names, decision);
@@ -780,22 +777,25 @@ impl Android {
     }
 }
 
-/// Android's names for a permission, some of which only some versions have.
-fn permissions(permission: SimPermission) -> &'static [&'static str] {
-    match permission {
-        SimPermission::Camera => &["CAMERA"],
-        SimPermission::Microphone => &["RECORD_AUDIO"],
+/// The names a permission has in Android `version`, by SDK. An app's manifest may have newer
+/// ones too, which `pm` refuses.
+fn permissions(permission: SimPermission, version: u32) -> Vec<&'static str> {
+    let names: &[(&str, u32)] = match permission {
+        SimPermission::Camera => &[("CAMERA", 0)],
+        SimPermission::Microphone => &[("RECORD_AUDIO", 0)],
         SimPermission::Photos => &[
-            "READ_MEDIA_IMAGES",
-            "READ_MEDIA_VIDEO",
-            "READ_MEDIA_VISUAL_USER_SELECTED",
-            "READ_EXTERNAL_STORAGE",
+            ("READ_MEDIA_IMAGES", 33),
+            ("READ_MEDIA_VIDEO", 33),
+            ("READ_MEDIA_VISUAL_USER_SELECTED", 34),
+            ("READ_EXTERNAL_STORAGE", 0),
         ],
-        SimPermission::Contacts => &["READ_CONTACTS", "WRITE_CONTACTS"],
-        SimPermission::Calendar => &["READ_CALENDAR", "WRITE_CALENDAR"],
-        SimPermission::Location => &["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"],
-        SimPermission::Notifications => &["POST_NOTIFICATIONS"],
-    }
+        SimPermission::Contacts => &[("READ_CONTACTS", 0), ("WRITE_CONTACTS", 0)],
+        SimPermission::Calendar => &[("READ_CALENDAR", 0), ("WRITE_CALENDAR", 0)],
+        SimPermission::Location => &[("ACCESS_FINE_LOCATION", 0), ("ACCESS_COARSE_LOCATION", 0)],
+        SimPermission::Notifications => &[("POST_NOTIFICATIONS", ASKS_TO_TELL)],
+    };
+    let known = names.iter().filter(|(_, since)| *since <= version);
+    known.map(|(name, _)| *name).collect()
 }
 
 /// Those of `names` that `dumpsys package` says the app asks for.
@@ -1354,13 +1354,23 @@ esac
     }
 
     #[test]
+    fn given_an_older_android_should_leave_out_the_names_it_does_not_know() {
+        let photos = |version| permissions(SimPermission::Photos, version);
+        assert_eq!(photos(32), ["READ_EXTERNAL_STORAGE"]);
+        assert_eq!(photos(33).len(), 3);
+        assert!(!photos(33).contains(&"READ_MEDIA_VISUAL_USER_SELECTED"));
+        assert_eq!(photos(34).len(), 4);
+        assert!(permissions(SimPermission::Notifications, 32).is_empty());
+    }
+
+    #[test]
     fn given_a_permission_should_settle_only_what_the_app_asks_for() {
         let dump = "  Package [com.a] (1):\n    declared permissions:\n      android.permission.CAMERA: prot=normal\n    \
             requested permissions:\n      android.permission.INTERNET\n      \
             android.permission.READ_CONTACTS\n      \
             android.permission.READ_EXTERNAL_STORAGE: restricted=true\n    \
             install permissions:\n      android.permission.RECORD_AUDIO: granted=true\n";
-        let asked = |permission| asked_for(dump, permissions(permission));
+        let asked = |permission| asked_for(dump, &permissions(permission, 34));
         assert_eq!(asked(SimPermission::Contacts), ["READ_CONTACTS"]);
         assert_eq!(asked(SimPermission::Photos), ["READ_EXTERNAL_STORAGE"]);
         assert!(asked(SimPermission::Camera).is_empty());

@@ -77,12 +77,8 @@ fn answer(stdout: &[u8], complaint: &str) -> SimResult<Value> {
     let (code, message) = answer
         .error
         .map_or_else(Default::default, |error| (error.code, error.message));
-    tracing::debug!(code, message, "agent-device refused");
-    // "Batch failed at step 1 (type): ..." is about our own steps file.
-    let message = match message.strip_prefix("Batch failed at step 1 ") {
-        Some(rest) => rest.split_once("): ").map_or(rest, |(_, why)| why),
-        None => &message,
-    };
+    // Not its message, which may quote what it was to type.
+    tracing::debug!(code, "agent-device refused");
     Err(SimError::new(
         "SIM_FAILED",
         format!("the simulator could not do that: {message}"),
@@ -242,8 +238,15 @@ impl Control for AgentDevice {
             self.follow(id, front).await?;
             let typed = self.step(id, "type", json!({ "text": text })).await;
             // Its session may have ended with the app: the next one starts over.
-            typed.map(|_| ()).inspect_err(|_| {
+            typed.map(|_| ()).map_err(|error| {
                 lock(&self.open).remove(id);
+                match error.code {
+                    // What it says may quote the text, which may be a password.
+                    "SIM_FAILED" => {
+                        SimError::new("SIM_FAILED", "the simulator did not take the text")
+                    }
+                    _ => error,
+                }
             })
         })
     }
@@ -385,11 +388,33 @@ mod tests {
         assert!(opened.contains("--surface springboard"), "{opened}");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_text_it_refuses_should_not_repeat_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        // One that says what it was to type, in its answer or in place of one.
+        for refusal in [
+            r#"{"success":false,"error":{"message":"cannot type s3cr\u00e9t"}}"#,
+            "cannot type s3cr\u{e9}t",
+        ] {
+            let script = format!(
+                "case \"$*\" in *' batch '*) echo '{refusal}'; echo '{refusal}' >&2;;
+                *) echo '{{\"success\":true}}';; esac"
+            );
+            let kits = Arc::new(Kits::with_node(&dir.path().join("kits"), &script));
+            let control = AgentDevice::new(kits, dir.path().join("run"), Owner::default());
+            let error = control.type_text("ID", "com.x", "s3cr\u{e9}t").await;
+            let error = error.unwrap_err();
+            assert_eq!(error.code, "SIM_FAILED");
+            assert!(!error.message.contains("s3cr"), "{}", error.message);
+        }
+    }
+
     #[test]
     fn given_an_answer_should_take_its_data_or_say_why_not() {
         let said = b"notice\n{\"success\":true,\"data\":{\"state\":\"locked\"}}";
         assert_eq!(answer(said, "").unwrap()["state"], "locked");
-        let no = br#"{"success":false,"error":{"code":"X","message":"Batch failed at step 1 (type): no such field"}}"#;
+        let no = br#"{"success":false,"error":{"code":"X","message":"no such field"}}"#;
         let refused = answer(no, "").unwrap_err().message;
         assert!(refused.ends_with(": no such field"), "{refused}");
         assert!(answer(b"", "boom").unwrap_err().message.contains("boom"));
