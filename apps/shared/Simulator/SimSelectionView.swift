@@ -61,7 +61,8 @@ struct SimSelectionView: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title(element)).fontWeight(.medium).lineLimit(2)
-                Text(kind(element)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(Self.details(element)).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
             }
             HStack(spacing: 8) {
                 cancel
@@ -74,10 +75,15 @@ struct SimSelectionView: View {
         [element.label, element.value, element.identifier].lazy.compactMap(SimPicked.said).first ?? element.kind.replacingOccurrences(of: "-", with: " ").capitalized
     }
 
-    private func kind(_ element: SimElement) -> String {
+    /// Its kind, and its identifier where the title does not say it: the chat gets that too.
+    nonisolated static func details(_ element: SimElement) -> String {
         let words = element.kind.replacingOccurrences(of: "-", with: " ")
         let kind = words.prefix(1).uppercased() + words.dropFirst()
-        return element.enabled ? kind : "\(kind), disabled"
+        let state = element.enabled ? kind : "\(kind), disabled"
+        guard SimPicked.said(element.label) != nil || SimPicked.said(element.value) != nil,
+            let identifier = SimPicked.said(element.identifier)
+        else { return state }
+        return "\(state) \u{00B7} \(identifier)"
     }
 
     private func card(at edge: Alignment, @ViewBuilder _ content: () -> some View) -> some View {

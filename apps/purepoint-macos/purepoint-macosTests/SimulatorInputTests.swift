@@ -120,6 +120,16 @@ struct SimulatorInputTests {
         }
     }
 
+    @Test func theCardShowsTheIdentifierUnlessItIsTheTitle() throws {
+        func details(_ texts: String) throws -> String {
+            let element = #"{"kind":"text-field","enabled":false,"x":0,"y":0,"width":1,"height":1\#(texts)}"#
+            return SimSelectionView.details(try JSONDecoder().decode(SimElement.self, from: Data(element.utf8)))
+        }
+        #expect(try details(#","label":"Email","identifier":"login\nemail""#) == "Text field, disabled \u{00B7} login email")
+        #expect(try details(#","identifier":"login""#) == "Text field, disabled")
+        #expect(try details(#","label":"Email""#) == "Text field, disabled")
+    }
+
     @Test func addingToADraftLosesNothingTypedThere() {
         #expect(SimPicked.draft("", adding: "it") == "it\n")
         #expect(SimPicked.draft("Look at", adding: "it") == "Look at\nit\n")

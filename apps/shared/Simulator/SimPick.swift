@@ -32,7 +32,7 @@ nonisolated extension SimPicked {
         var line = "On \(simulator): \(element.kind)"
         if let label = Self.said(element.label) { line += " \"\(label)\"" }
         var details: [String] = []
-        if let identifier = Self.said(element.identifier) { details.append("id \(identifier)") }
+        if let identifier = Self.said(element.identifier) { details.append("id \"\(identifier)\"") }
         if let value = Self.said(element.value) { details.append("value \"\(value)\"") }
         if !details.isEmpty { line += " (\(details.joined(separator: ", ")))" }
         line += "."
