@@ -103,6 +103,8 @@ actor DaemonWorkspaceSubscription {
             throw WorkspaceSubscriptionError.unexpectedResponse
         }
 
+        /// Whether this daemon can read a simulator tab; asked when there is one to name.
+        var knowsSimulators: Bool?
         while !stopped {
             let line = try await reader.readLine()
             let response = DaemonClient.parse(line)
@@ -110,9 +112,13 @@ actor DaemonWorkspaceSubscription {
             switch response {
             case .workspaceEvent(let event):
                 let projectId = self.projectId
-                let answer = await MainActor.run {
+                var answer = await MainActor.run {
                     reg?.answer(event, projectId: projectId)
                         ?? WorkspaceAnswer(outcome: .notFound, message: "This project is not open in PurePoint.")
+                }
+                if answer.namesSimulator {
+                    if knowsSimulators == nil { knowsSimulators = try await daemonKnowsSimulators() }
+                    if knowsSimulators == false { answer = answer.withoutSimulators }
                 }
                 try await DaemonClient.write(
                     .answerWorkspace(projectRoot: projectRoot, requestId: event.requestId, answer: answer), to: conn)
@@ -130,6 +136,11 @@ actor DaemonWorkspaceSubscription {
                 break
             }
         }
+    }
+
+    private func daemonKnowsSimulators() async throws -> Bool {
+        guard case .healthReport(_, _, let version, _) = try await client.send(.health) else { return false }
+        return version >= WorkspaceAnswer.simulatorProtocol
     }
 
     /// The answer to a workspace command this app cannot decode.

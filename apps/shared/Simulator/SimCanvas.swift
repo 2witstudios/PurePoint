@@ -6,6 +6,8 @@ import SwiftUI
 /// keyboard into its input. Holding Option while dragging pinches, as in Apple's Simulator.
 struct SimCanvas: NSViewRepresentable {
     let session: SimSession
+    let image: CGImage?
+    let screen: CGSize?
     /// False for a person who may only watch.
     let drives: Bool
     /// The simulator is to type into; ignored here, where the keyboard is always at hand.
@@ -21,8 +23,8 @@ struct SimCanvas: NSViewRepresentable {
         view.onFocus = onFocus
         view.drives = drives
         view.platform = session.sim?.platform ?? .ios
-        view.image = session.frame
-        view.screen = session.screenSize
+        view.image = image
+        view.screen = screen
         view.setAccessibilityLabel(session.name)
     }
 }
@@ -46,6 +48,11 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
     var screen: CGSize? {
         didSet { if screen != oldValue { reportSize() } }
     }
+
+    /// What an accent or an input method has composed so far; sent once it is final.
+    private var composing = ""
+    /// The key being typed, while the text system looks at it.
+    private var typing: SimKeyPress?
 
     private enum Pointer { case up, finger, pinch }
     private var pointer = Pointer.up
@@ -153,8 +160,29 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard drives else { return super.keyDown(with: event) }
-        Self.press(event).events(on: platform).forEach { onInput?($0) }
+        let press = Self.press(event)
+        guard drives, !press.isAppShortcut else { return super.keyDown(with: event) }
+        guard composes(press) else { return send(press) }
+        typing = press
+        defer { typing = nil }
+        inputContext?.handleEvent(event)
+    }
+
+    private func send(_ press: SimKeyPress) { press.events(on: platform).forEach { onInput?($0) } }
+
+    /// Whether the text system must see the key first. Others go straight to the simulator, so a
+    /// held letter repeats there instead of offering accents here.
+    private func composes(_ press: SimKeyPress) -> Bool {
+        guard !press.command, !press.control else { return false }
+        if hasMarkedText() || press.isDead { return true }
+        let source = inputContext?.selectedKeyboardInputSource ?? ""
+        return !source.isEmpty && !source.hasPrefix("com.apple.keylayout.")
+    }
+
+    override func resignFirstResponder() -> Bool {
+        composing = ""
+        inputContext?.discardMarkedText()
+        return super.resignFirstResponder()
     }
 
     private static func press(_ event: NSEvent) -> SimKeyPress {
@@ -163,6 +191,50 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
             code: SimKeyPress.code(macKey: event.keyCode), characters: event.characters ?? "",
             shift: flags.contains(.shift), control: flags.contains(.control), option: flags.contains(.option),
             command: flags.contains(.command))
+    }
+}
+
+/// Accents (a dead key, then a letter) and input methods: only finished text is sent.
+extension SimCanvasNSView: NSTextInputClient {
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        composing = ""
+        let text = Self.plain(string)
+        guard drives, !text.isEmpty else { return }
+        // A key that typed just itself goes as that key.
+        if let typing, typing.characters == text { send(typing) } else { onInput?(.text(text)) }
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        composing = Self.plain(string)
+    }
+
+    func unmarkText() {
+        guard !composing.isEmpty else { return }
+        insertText(composing, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    /// The text system has no use for the key (an arrow, Return): the simulator may.
+    override func doCommand(by selector: Selector) {
+        if drives, let typing { send(typing) }
+    }
+
+    func hasMarkedText() -> Bool { !composing.isEmpty }
+    func markedRange() -> NSRange {
+        NSRange(location: composing.isEmpty ? NSNotFound : 0, length: composing.utf16.count)
+    }
+    func selectedRange() -> NSRange { NSRange(location: composing.utf16.count, length: 0) }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
+
+    /// Where an input method puts its choices: under the picture, since the field is not known.
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        let under = CGRect(x: bounds.midX, y: bounds.maxY - 1, width: 1, height: 1)
+        return window?.convertToScreen(convert(under, to: nil)) ?? .zero
+    }
+
+    private static func plain(_ string: Any) -> String {
+        (string as? NSAttributedString)?.string ?? string as? String ?? ""
     }
 }
 #endif

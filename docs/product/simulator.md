@@ -63,7 +63,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 
 - CLI: [`pu sim`](cli.md). Wire: [IPC reference, Simulator](../reference/ipc-api.md#simulator). Protocol 27.
 - Files on the daemon's machine: `~/.pu/sim/screenshots/`, `~/.pu/sim/recordings/`, `~/.pu/sim/<version set>/`, and `sim/` in each daemon's own state folder.
-- Workspace: a tab of kind `simulator`, opened with `show_sim`.
+- Workspace: a tab of kind `simulator`, opened with `show_sim`. Showing one whose pane's stream has ended connects it again. To a daemon older than protocol 27, the Mac and iPad describe such a tab as a page: it can't read the word, and would end the project's workspace stream.
 
 ## Limits
 

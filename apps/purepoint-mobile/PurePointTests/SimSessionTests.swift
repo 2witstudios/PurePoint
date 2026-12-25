@@ -134,6 +134,47 @@ import XCTest
         XCTAssertNil(session.cover)
     }
 
+    func testGivenAFrameWhileItStartsTheNextStartingStateShouldKeepIt() async {
+        await attach(power: "booting")
+        machine.push("sim_attach", #"{"type":"sim_frame","sim_id":"S1","seq":1,"data":"\#(Self.picture)","width":2,"height":1,"rotation":0}"#)
+        await until("acknowledged") { !self.sent("frame_ack").isEmpty }
+        machine.push("sim_attach", state(power: "booting", extra: #","appearance":"dark""#))
+        await until("dark") { self.session.sim?.appearance == .dark }
+        XCTAssertEqual(session.cover?.isWorking, true, "still starting")
+        machine.push("sim_attach", state())
+        await until("on") { self.session.isOn }
+        XCTAssertNil(session.cover, "a still screen sends no second picture")
+        machine.push("sim_attach", state(power: "shutting_down"))
+        await until("turning off") { self.session.sim?.power == .shuttingDown }
+        XCTAssertNil(session.frame)
+    }
+
+    func testGivenAClosedStreamItShouldHaveEndedUntilTriedAgain() async {
+        await attach()
+        XCTAssertFalse(session.hasEnded)
+        machine.push("sim_attach", #"{"type":"sim_closed","sim_id":"S1","reason":"in_use","message":"Another project has it."}"#)
+        await until("ended") { self.session.hasEnded }
+        machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim())}"#)
+        session.tryAgain()
+        await until("live again") { self.session.phase == .live }
+        XCTAssertFalse(session.hasEnded)
+    }
+
+    func testGivenAKeyHeldItShouldRepeatUntilLetGoAndOnlyTheLastOne() async {
+        let held = SimKeyRepeat(wait: .milliseconds(20), rate: .milliseconds(5))
+        var typed: [String] = []
+        held.hold(1) { typed.append("a") }
+        XCTAssertEqual(typed, [], "the press itself is sent by the canvas")
+        await until("repeats") { typed.count >= 3 }
+        held.hold(2) { typed.append("b") }
+        held.release(1)
+        await until("the last key repeats") { typed.last == "b" }
+        held.release(2)
+        let count = typed.count
+        try? await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(typed.count, count)
+    }
+
     func testGivenTheSimulatorIsClosedItShouldSayWhyAndNotReconnect() async {
         await attach()
         machine.push("sim_attach", #"{"type":"sim_closed","sim_id":"S1","reason":"in_use","message":"Another project has it."}"#)
@@ -167,6 +208,23 @@ import XCTest
         session.tryAgain()
         await until("unavailable") { self.session.phase == .failed("Simulators need Xcode.") }
         XCTAssertEqual(session.cover?.offersOthers, false)
+    }
+
+    func testGivenARefusalRightAfterAttachingItShouldSayWhyAndOfferToTryAgain() async {
+        await attach()
+        machine.push("sim_attach", #"{"type":"error","code":"SIM_UNAVAILABLE","message":"Simulators can\u2019t be listed right now."}"#)
+        await until("failed") { self.session.phase == .failed("Simulators can\u{2019}t be listed right now.") }
+        XCTAssertEqual(session.cover?.action, .tryAgain)
+        await until("ended") { self.session.hasEnded }
+        machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim())}"#)
+        session.tryAgain()
+        await until("live again") { self.session.phase == .live }
+        // Once it has begun, an error is about something the person did, and the stream goes on.
+        machine.push("sim_attach", state(driver: "human"))
+        await until("begun") { self.session.isHumanDriving }
+        machine.push("sim_attach", #"{"type":"error","code":"SIM_FAILED","message":"It would not turn."}"#)
+        await until("told") { self.session.notice == .text("It would not turn.") }
+        XCTAssertEqual(session.phase, .live)
     }
 
     func testGivenNoSimulatorOneShouldBeChosenTurnedOnAndShown() async {
@@ -205,5 +263,78 @@ import XCTest
         await until("typed") { !self.sent("input").isEmpty }
         XCTAssertEqual((sent("input").first?["event"] as? [String: Any])?["text"] as? String, "hello")
         XCTAssertEqual(sent("input").count, 1)
+    }
+}
+
+/// The simulator and browser canvases are told what to do from inside a SwiftUI update. Showing,
+/// changing or dropping the keyboard there lays the window out again within that update, which
+/// left SwiftUI going round in circles: hiding the simulator's keyboard hung the app for good.
+/// So each has to wait until the update is over.
+@MainActor final class ViewerKeyboardTests: XCTestCase {
+    private final class CountingCanvas: SimCanvasUIView {
+        var reloads = 0
+        override func reloadInputViews() {
+            reloads += 1
+            super.reloadInputViews()
+        }
+    }
+
+    private var window: UIWindow!
+
+    override func tearDown() async throws {
+        window?.isHidden = true
+        window = nil
+    }
+
+    private func show(_ view: UIView) throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        view.frame = CGRect(x: 0, y: 0, width: 200, height: 400)
+        window.rootViewController?.view.addSubview(view)
+    }
+
+    private func until(_ what: String, line: UInt = #line, _ met: () -> Bool) async {
+        for _ in 0..<400 {
+            if met() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("never \(what)", line: line)
+    }
+
+    func testGivenTheSimulatorKeyboardIsShownOrHiddenItShouldChangeAfterTheUpdate() async throws {
+        let canvas = CountingCanvas()
+        try show(canvas)
+
+        canvas.showsKeyboard = true
+        XCTAssertFalse(canvas.isFirstResponder, "taken within the update")
+        await until("took the keyboard") { canvas.isFirstResponder && canvas.reloads > 0 }
+
+        let shown = canvas.reloads
+        canvas.showsKeyboard = false
+        XCTAssertEqual(canvas.reloads, shown, "hidden within the update")
+        await until("hid the keyboard") { canvas.reloads > shown }
+        XCTAssertNotNil(canvas.inputView, "a hardware keyboard still types, with no keyboard on screen")
+    }
+
+    func testGivenDrivingEndsOnASimulatorTheKeyboardShouldGoAfterTheUpdate() async throws {
+        let canvas = SimCanvasUIView()
+        try show(canvas)
+        XCTAssertTrue(canvas.becomeFirstResponder())
+
+        canvas.drives = false
+        XCTAssertTrue(canvas.isFirstResponder, "dropped within the update")
+        await until("dropped the keyboard") { !canvas.isFirstResponder }
+    }
+
+    func testGivenDrivingEndsOnABrowserPageTheKeyboardShouldGoAfterTheUpdate() async throws {
+        let canvas = BrowserCanvasUIView()
+        try show(canvas)
+        XCTAssertTrue(canvas.becomeFirstResponder())
+
+        canvas.drives = false
+        XCTAssertTrue(canvas.isFirstResponder, "dropped within the update")
+        await until("dropped the keyboard") { !canvas.isFirstResponder }
     }
 }
