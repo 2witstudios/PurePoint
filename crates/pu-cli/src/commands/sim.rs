@@ -5,7 +5,7 @@ use std::path::Path;
 use clap::{Subcommand, ValueEnum};
 use pu_core::protocol::{
     Request, Response, SimAppearance, SimButton, SimDirection, SimDriver, SimOp, SimOrientation,
-    SimPlatform, SimPoint, SimTarget, WorkspaceCommand,
+    SimPlatform, SimPoint, SimTarget, WorkspaceCommand, WorkspaceOutcome,
 };
 
 use crate::client;
@@ -331,8 +331,15 @@ pub async fn run(
             sim_id: sim.sim_id.clone(),
         };
         // Opening works without an app to show it in.
-        if let Err(error) = workspace::send(socket, project_root.clone(), None, command).await {
-            eprintln!("Not shown in your workspace: {error}");
+        let not_shown = match workspace::send(socket, project_root.clone(), None, command).await {
+            Ok(answer) => match answer.outcome {
+                WorkspaceOutcome::Applied | WorkspaceOutcome::Unchanged => None,
+                WorkspaceOutcome::Refused | WorkspaceOutcome::NotFound => Some(answer.message),
+            },
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(why) = not_shown {
+            eprintln!("Not shown in your workspace: {why}");
         }
         op = SimOp::Open {
             sim: Some(sim.sim_id),

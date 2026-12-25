@@ -702,7 +702,7 @@ Errors:
 | `SIM_AMBIGUOUS` | Several simulators, or several things on the screen, are called that |
 | `SIM_NOT_OPEN` | The caller has no simulator, and named none |
 | `SIM_NOT_READY` | It is off, starting or reconnecting |
-| `SIM_IN_USE` | Another agent has it |
+| `SIM_IN_USE` | Another agent has it; another machine's member is not told which agent or project |
 | `SIM_HUMAN_DRIVING` | A person drives; wait, or read only |
 | `SIM_NOT_YOURS` | An agent may not turn off what the person turned on |
 | `SIM_NOT_YOUR_AGENT` | Another machine's member named an agent outside its project |

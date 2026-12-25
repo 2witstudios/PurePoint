@@ -13,6 +13,52 @@
 //! Every position a viewer sends is a fraction (0–1) of the screen *as the person sees
 //! it*: upright, whatever way the simulator is turned. Agents' positions, and the
 //! rectangles in an outline, are in points of that same upright screen (`SimScreen`).
+//!
+//! # Error codes
+//!
+//! Every `SIM_*` code there is. `Response::Error.message` says what happened in words to
+//! show as they are; clients branch on the code only.
+//!
+//! Finding and claiming one:
+//! - `SIM_NOT_FOUND`: no such simulator, for `sim_attach` and every op that names one.
+//!   Another machine's member gets the same answer, word for word, for one it may not know
+//!   of. Also: nothing on the screen has that label.
+//! - `SIM_AMBIGUOUS`: several simulators, or several things on the screen, are called that.
+//! - `SIM_NOT_OPEN`: the caller has no simulator, and named none.
+//! - `SIM_IN_USE`: another agent has it. Another machine's member is not told which agent or
+//!   project, and gets this only for PurePoint's own simulators, which it can see anyway.
+//! - `SIM_NOT_YOURS`: an agent may not turn off what the person turned on.
+//! - `SIM_NOT_YOUR_AGENT`: another machine's member named an agent outside its project.
+//!
+//! Its state:
+//! - `SIM_UNAVAILABLE`: this machine cannot run that kind; the message says what is missing.
+//! - `SIM_INSTALL_FAILED`: the iOS engines could not be downloaded or checked.
+//! - `SIM_NOT_READY`: it is off, starting or reconnecting.
+//! - `SIM_TURNED_OFF`: it was turned off elsewhere. Only ever in `SimInfo.problem`.
+//!
+//! Who drives:
+//! - `SIM_HUMAN_DRIVING`: a person drives; wait, or only read.
+//! - `SIM_NO_VIEWER`: `control` to `human` while no pane shows it.
+//!
+//! The screen and its buttons:
+//! - `SIM_STALE_REF`: the ref is from an older snapshot, or its element is gone.
+//! - `SIM_OFF_SCREEN`: that position is outside the screen; scroll first.
+//! - `SIM_NO_BUTTON`, `SIM_NO_KEY`: it has no such button; no key is called that.
+//!
+//! Apps, addresses and files:
+//! - `SIM_NO_APP`, `SIM_BAD_APP`: the app is not installed; the file or name is not an app's.
+//! - `SIM_BAD_URL`: not an address, or nothing on the phone opens it.
+//! - `SIM_BAD_PATH`, `SIM_FILE_EXISTS`: the path may not be used; a file is there already.
+//! - `SIM_RECORDING`, `SIM_NOT_RECORDING`: it is recording already; it is not.
+//!
+//! Anything else:
+//! - `SIM_TIMEOUT`: it took too long, or the text did not appear.
+//! - `SIM_FAILED`: a tool failed; the message says how.
+//! - `SIM_OTHER`: on an attach stream, the op names another simulator.
+//! - `SIM_BUSY`: on an attach stream, too many ops are waiting.
+//!
+//! `input`, `resize` and `frame_ack` sent anywhere but on an attach stream answer
+//! `ATTACH_REQUIRED`, whatever simulator they name.
 
 use serde::{Deserialize, Serialize};
 

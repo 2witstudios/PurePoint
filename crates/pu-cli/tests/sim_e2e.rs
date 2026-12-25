@@ -174,6 +174,7 @@ struct Seen {
     frames: u64,
     bytes: usize,
     last: Value,
+    /// The first frame that differed since this was cleared.
     changed: Option<Instant>,
     sim: Value,
 }
@@ -206,7 +207,7 @@ impl Pane {
                         seen.frames += 1;
                         seen.bytes += said["data"].as_str().unwrap().len() * 3 / 4;
                         if said["data"] != seen.last["data"] {
-                            seen.changed = Some(Instant::now());
+                            seen.changed.get_or_insert_with(Instant::now);
                         }
                         seen.last = said;
                     }
@@ -255,12 +256,13 @@ impl Pane {
     /// From `act` to the first frame that differs.
     #[track_caller]
     fn until_it_changes(&mut self, act: impl FnOnce(&mut Self)) -> Duration {
+        let seen = self.seen.clone();
+        seen.lock().unwrap().changed = None;
         let start = Instant::now();
         act(self);
-        let seen = self.seen.clone();
         let mut when = None;
         eventually("a changed frame", Duration::from_secs(20), || {
-            when = seen.lock().unwrap().changed.filter(|at| *at > start);
+            when = seen.lock().unwrap().changed;
             when.is_some()
         });
         when.unwrap() - start
