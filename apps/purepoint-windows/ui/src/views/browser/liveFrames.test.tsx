@@ -34,6 +34,7 @@ describe('useLiveFrames', () => {
     const onDrawn = vi.fn();
     const draw = vi.fn(() => true);
     const frame = (seq: number): LiveFrame => ({ stream: 1, seq, data: 'x' });
+    const start: { current: LiveFrame | null } = { current: frame(1) };
     const { rerender } = renderHook(
       ({ current }: { current: LiveFrame | null }) => {
         useLiveFrames({
@@ -45,7 +46,7 @@ describe('useLiveFrames', () => {
           onDrawn,
         });
       },
-      { initialProps: { current: frame(1) } },
+      { initialProps: start },
     );
     rerender({ current: frame(2) });
     // Turned off, then on again in the same pane, while both still decode.

@@ -91,6 +91,8 @@ export interface WorkspaceCommandResult {
   readonly removed: readonly number[];
   /** An agent now shown in a new tab: it must leave any other tab still claiming it. */
   readonly bind: { readonly agentId: string; readonly surfaceId: number } | null;
+  /** The simulator tab an agent asked to show: its pane attaches again if its stream ended. */
+  readonly shownSim?: number | null;
 }
 
 // MARK: - Geometry
@@ -630,8 +632,8 @@ export function runWorkspaceCommand(
         done,
       );
 
-    case 'show_sim':
-      return showBeside(
+    case 'show_sim': {
+      const result = showBeside(
         workspace,
         name,
         resolved.callerPane,
@@ -640,6 +642,13 @@ export function runWorkspaceCommand(
         env,
         done,
       );
+      const after = result.next ?? workspace;
+      const shownSim = workspaceSurfaces(after).find(
+        ({ surface }) =>
+          surface.content.kind === 'simulator' && surface.content.simId === command.sim_id,
+      );
+      return { ...result, shownSim: shownSim?.surface.id ?? null };
+    }
   }
 }
 

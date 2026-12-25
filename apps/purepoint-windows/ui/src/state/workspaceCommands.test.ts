@@ -206,6 +206,24 @@ describe('show_sim placement', () => {
     expect(second.message).toBe('Opened the simulator as t2 in p1, beside your other simulators.');
   });
 
+  it('tells the pane a simulator was shown again, so an ended stream attaches again', () => {
+    const registry = makeRegistry();
+    const shown: [string, number][] = [];
+    const stop = registry.onSimShown((workspaceId, surfaceId) => {
+      shown.push([workspaceId, surfaceId]);
+    });
+    run(registry, showSim('S1'));
+    const again = run(registry, showSim('S1'));
+    expect(again.message).toBe('Already open as t1 in p1.');
+    expect(shown).toEqual([
+      ['ws-ag-a', 1],
+      ['ws-ag-a', 1],
+    ]);
+    stop();
+    run(registry, showSim('S1'));
+    expect(shown).toHaveLength(2);
+  });
+
   it('lists a simulator tab in the workspace an agent reads', () => {
     const registry = makeRegistry();
     run(registry, showSim('S1'));

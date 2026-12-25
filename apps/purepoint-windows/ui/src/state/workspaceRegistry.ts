@@ -1073,6 +1073,19 @@ export class WorkspaceRegistry {
     this.viewport = width > 0 && height > 0 ? { width, height } : null;
   }
 
+  private readonly simShownListeners = new Set<(workspaceId: string, surfaceId: number) => void>();
+
+  /**
+   * Calls `listener` when an agent shows a simulator tab (`show_sim`), even one already open:
+   * its pane attaches again if the stream ended. Returns the unsubscribe.
+   */
+  onSimShown(listener: (workspaceId: string, surfaceId: number) => void): () => void {
+    this.simShownListeners.add(listener);
+    return () => {
+      this.simShownListeners.delete(listener);
+    };
+  }
+
   /** An agent of `projectRoot` by name, when this app knows it (a simulator's driver). */
   agentName(projectRoot: string, agentId: string): string | null {
     return this.agentNames.get(projectRoot)?.get(agentId) ?? null;
@@ -1123,6 +1136,10 @@ export class WorkspaceRegistry {
       } else {
         this.commitCommand(projectRoot, workspaceId, next, result.bind);
       }
+    }
+    const shownSim = result.shownSim ?? null;
+    if (workspaceId !== null && shownSim !== null) {
+      for (const listener of [...this.simShownListeners]) listener(workspaceId, shownSim);
     }
     const env = this.commandEnv(projectRoot);
     const after = workspaceId === null ? null : this.workspace(workspaceId);
