@@ -101,9 +101,15 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.20.1] — 2026-12-25
+
+This release makes a Mac report the version it really runs, so your other machines can tell whether it is up to date.
+
+It works together with v0.20.0: the daemon protocol is still version 27, and iPhones and iPads need no new build to connect.
+
 ### Changed
 
-- **Settings › Machines & devices says when this machine isn't allowed to update another one.** Where that machine runs an older version, its page on the Mac, Windows and iPad now says so, instead of only leaving out **Update…**.
+- **Settings › Machines & devices says when this machine isn't allowed to update another one.** Where that machine runs an older version, its page on the Mac, Windows and iPad now says so, instead of only leaving out **Update…**. On an iPad this needs a new build of the app.
 
 ### Fixed
 
