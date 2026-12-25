@@ -411,6 +411,15 @@ impl Host for Simctl {
                 set(typing, "KeyboardAutocapitalization", "false"),
                 set(typing, "KeyboardPeriodShortcut", "false"),
             )?;
+            // Written is not told: a home screen that had read them before, as on a slow
+            // first boot, would never have an outline.
+            let told =
+                ["cache.app.ax", "cache.ax"].map(|what| format!("com.apple.accessibility.{what}"));
+            simctl(
+                &["spawn", id, "notifyutil", "-p", &told[0], "-p", &told[1]],
+                QUICK,
+            )
+            .await?;
             Ok(())
         })
     }
