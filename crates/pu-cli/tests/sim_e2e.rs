@@ -492,9 +492,13 @@ fn android_simulator_through_pu_sim() {
         world.see("Tapped Row 2");
         world.pu(&["swipe", &at(0.5, 0.85), &at(0.5, 0.35)]);
         world.see_no("\"Row 1\"");
-        world.pu(&["scroll", "up", "0.8"]);
-        world.pu(&["scroll", "up", "0.8"]);
-        world.see("Row 1");
+        // The swipe may fling, so any number of rows. Half the screen, because a longer one
+        // begins above the list.
+        let back = (0..10).any(|_| {
+            world.pu(&["scroll", "up", "0.5"]);
+            world.pu(&["snapshot"]).contains("\"Row 1\"")
+        });
+        assert!(back, "no Row 1:\n{}", world.pu(&["snapshot"]));
         assert_eq!(world.refusal(&["tap", "5000,5000"]), "SIM_OFF_SCREEN");
     });
     parts.run("a pane", || {
@@ -517,6 +521,8 @@ fn android_simulator_through_pu_sim() {
         times.sort();
         println!("touch to a changed frame, after a drag began: {times:?}");
         assert_eq!(world.refusal(&["tap", "Greet"]), "SIM_HUMAN_DRIVING");
+        // A tap on a list that still moves only stops it.
+        pane.settles();
         pane.tap(0.5, 0.6);
         world.see("Tapped Row");
         pane.input(json!({"kind": "scroll", "x": 0.5, "y": 0.6, "dx": 0.0, "dy": 0.4}));

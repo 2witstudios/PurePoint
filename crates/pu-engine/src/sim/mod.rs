@@ -48,8 +48,11 @@ pub const UPKEEP_EVERY: Duration = Duration::from_secs(5);
 const DRAG_STEP: Duration = Duration::from_millis(16);
 const DEFAULT_DRAG: Duration = Duration::from_millis(300);
 /// A finger that stops this long before lifting scrolls without a fling, so what the next
-/// snapshot shows stays where it was.
-const DRAG_REST: Duration = Duration::from_millis(80);
+/// snapshot shows stays where it was. Android wants 40 ms between the last move and the lift
+/// (`VelocityTracker`), by the clock of a phone that may itself be late to see either.
+const DRAG_REST: Duration = Duration::from_millis(250);
+/// How long the engine may take to hand a touch over.
+const TOUCH_PATIENCE: Duration = Duration::from_secs(10);
 const TAP: Duration = Duration::from_millis(40);
 /// How long a tapped field gets to take the keys.
 const FOCUS: Duration = Duration::from_millis(600);
@@ -1398,7 +1401,7 @@ impl SimManager {
         touch(SimTouchPhase::Begin, from)?;
         let mut at = from;
         let mut still = Ok(());
-        while start.elapsed() < over + rest || at != to {
+        while start.elapsed() < over || at != to {
             tokio::time::sleep(DRAG_STEP).await;
             if at == to {
                 still = right.check(true);
@@ -1416,8 +1419,37 @@ impl SimManager {
                 break;
             }
         }
+        if still.is_ok() {
+            still = self.hold(right, rest).await;
+        }
         touch(SimTouchPhase::End, at)?;
         still
+    }
+
+    /// Keeps the finger where it is for `rest`, counted from when the engine has handed over
+    /// where that is: behind a slow one, the last move and the lift would land together.
+    async fn hold(&self, right: &Right<'_>, rest: Duration) -> SimResult<()> {
+        if rest.is_zero() {
+            return Ok(());
+        }
+        let waiting = Arc::new(());
+        right.sim.live()?.send(ScreenInput::Mark(waiting.clone()))?;
+        let sent = Instant::now();
+        let mut since = sent;
+        while since.elapsed() < rest {
+            tokio::time::sleep(DRAG_STEP).await;
+            right.check(true)?;
+            if Arc::strong_count(&waiting) > 1 {
+                if sent.elapsed() > TOUCH_PATIENCE {
+                    return Err(SimError::new(
+                        "SIM_FAILED",
+                        "it does not take the touch; take a snapshot to see what it did",
+                    ));
+                }
+                since = Instant::now();
+            }
+        }
+        Ok(())
     }
 
     fn press(&self, right: &Right<'_>, key: &str) -> SimResult<()> {

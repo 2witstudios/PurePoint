@@ -608,6 +608,7 @@ impl Hands {
             ScreenInput::Scroll { at, by } => self.scroll(at, by).await,
             ScreenInput::Key { action, code } => self.key(&code, action).await,
             ScreenInput::Text(text) => self.text(&text).await,
+            ScreenInput::Mark(_) => Ok(()),
             ScreenInput::Button(which) => {
                 let name = match which {
                     SimButton::Home => "GoHome",

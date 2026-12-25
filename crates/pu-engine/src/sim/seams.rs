@@ -109,6 +109,8 @@ pub enum ScreenInput {
     },
     /// The engine lets go of the text only once it is typed, so whoever sent it can tell.
     Text(Arc<str>),
+    /// Does nothing. The engine lets go of it once it has handed over all that came before.
+    Mark(Arc<()>),
     Button(SimButton),
     Turn(SimOrientation),
 }
