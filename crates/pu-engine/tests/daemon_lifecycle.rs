@@ -87,7 +87,13 @@ async fn given_a_killed_daemons_lock_still_held_the_next_should_wait_and_start()
     wait_healthy(&socket, &mut first).await;
     first.kill().await.unwrap();
     let lock = std::fs::File::open(home.path().join(".pu/daemon.sock.lock")).unwrap();
-    lock.try_lock().unwrap();
+    // A program the daemon was starting as it was killed can hold it a moment longer.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(error) = lock.try_lock() {
+        let held = matches!(error, std::fs::TryLockError::WouldBlock);
+        assert!(held && Instant::now() < deadline, "{error}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     let mut next = engine(home.path(), &socket).spawn().unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
