@@ -78,7 +78,12 @@ pub enum SimAction {
     /// Press one of the phone's buttons, or shake it ("back" and the volume are Android only)
     Button { button: Button },
     /// Turn it (without an orientation, a quarter turn clockwise)
-    Rotate { orientation: Option<Orientation> },
+    Rotate {
+        orientation: Option<Orientation>,
+        /// A quarter turn the other way
+        #[arg(long, conflicts_with = "orientation")]
+        left: bool,
+    },
     /// Switch between light and dark
     Appearance { appearance: Appearance },
     /// Choose how large text is, for apps that follow the phone's setting
@@ -309,9 +314,10 @@ pub fn op_for(
             sim_id,
             button: button.into(),
         },
-        SimAction::Rotate { orientation } => SimOp::Rotate {
+        SimAction::Rotate { orientation, left } => SimOp::Rotate {
             sim_id,
             orientation: orientation.map(Into::into),
+            left,
         },
         SimAction::Appearance { appearance } => SimOp::Appearance {
             sim_id,
@@ -561,6 +567,23 @@ mod tests {
             let read = read_input(action, &b"from a pipe"[..]).unwrap();
             assert!(matches!(read, SimAction::Push { payload, .. } if payload == wanted));
         }
+    }
+
+    #[test]
+    fn given_left_should_turn_the_other_way_but_not_beside_an_orientation() {
+        #[derive(clap::Parser, Debug)]
+        struct Sim {
+            #[command(subcommand)]
+            action: SimAction,
+        }
+        let rotate = |args: &[&str]| {
+            <Sim as clap::Parser>::try_parse_from([&["sim", "rotate"], args].concat())
+        };
+        for (args, wanted) in [(&["--left"][..], true), (&[][..], false)] {
+            let op = op_for(rotate(args).unwrap().action, None, None).unwrap();
+            assert!(matches!(op, SimOp::Rotate { orientation: None, left, .. } if left == wanted));
+        }
+        assert!(rotate(&["portrait", "--left"]).is_err());
     }
 
     #[test]

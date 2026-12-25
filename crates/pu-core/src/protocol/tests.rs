@@ -3296,6 +3296,7 @@ fn given_every_sim_op_should_round_trip_and_default_its_simulator() {
         r#"{"action":"press","key":"Enter"}"#,
         r#"{"action":"button","button":"back"}"#,
         r#"{"action":"rotate","orientation":"landscape_left"}"#,
+        r#"{"action":"rotate","left":true}"#,
         r#"{"action":"appearance","appearance":"dark"}"#,
         r#"{"action":"screenshot"}"#,
         r#"{"action":"record","on":true,"path":"/tmp/a.mp4"}"#,
@@ -3343,6 +3344,17 @@ fn given_every_sim_op_should_round_trip_and_default_its_simulator() {
         op.default_sim("S2");
         assert_ne!(op.sim_id(), Some("S2"), "{json}");
     }
+}
+
+#[test]
+fn given_a_rotate_should_say_left_only_when_it_is() {
+    let rotate = |json| serde_json::from_str::<SimOp>(json).unwrap();
+    let left = |op: &SimOp| serde_json::to_value(op).unwrap().get("left").cloned();
+    let right = rotate(r#"{"action":"rotate"}"#);
+    assert!(matches!(right, SimOp::Rotate { left: false, .. }));
+    assert_eq!(left(&right), None);
+    let turned = rotate(r#"{"action":"rotate","left":true}"#);
+    assert_eq!(left(&turned), Some(true.into()));
 }
 
 #[test]

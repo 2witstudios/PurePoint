@@ -340,6 +340,7 @@ export const requestInputs: Request[] = [
   },
   { type: 'sim', project_root: '/test', op: { action: 'button', button: 'app_switcher' } },
   { type: 'sim', project_root: '/test', op: { action: 'rotate' } },
+  { type: 'sim', project_root: '/test', op: { action: 'rotate', left: true } },
   { type: 'sim', project_root: '/test', op: { action: 'pick', x: 0.5, y: 0.25 } },
   { type: 'sim', project_root: '/test', op: { action: 'button', button: 'volume_up' } },
   { type: 'sim', project_root: '/test', op: { action: 'button', button: 'shake' } },
@@ -890,6 +891,11 @@ export const requestOutputs: Request[] = [
     op: { action: 'button', sim_id: null, button: 'app_switcher' },
   },
   { type: 'sim', project_root: '/test', op: { action: 'rotate', sim_id: null, orientation: null } },
+  {
+    type: 'sim',
+    project_root: '/test',
+    op: { action: 'rotate', sim_id: null, orientation: null, left: true },
+  },
   { type: 'sim', project_root: '/test', op: { action: 'pick', sim_id: null, x: 0.5, y: 0.25 } },
   {
     type: 'sim',

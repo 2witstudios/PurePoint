@@ -1132,50 +1132,35 @@ async fn given_an_answer_older_than_the_last_change_should_not_believe_it() {
 #[tokio::test(start_paused = true)]
 async fn given_a_screen_that_is_never_upside_down_should_still_turn_all_the_way_round() {
     use SimOrientation::{LandscapeLeft, LandscapeRight, Portrait};
-    const TURN: &str = r#"{"action":"rotate"}"#;
+    const RIGHT: &str = r#"{"action":"rotate"}"#;
+    const LEFT: &str = r#"{"action":"rotate","left":true}"#;
+    let (l, r, p) = (LandscapeLeft, LandscapeRight, Portrait);
     // An iPhone is not asked; anything else is, and goes on from there the next time.
-    for (iphone, shown) in [
-        (
-            true,
-            [
-                LandscapeLeft,
-                LandscapeRight,
-                Portrait,
-                LandscapeLeft,
-                LandscapeRight,
-            ],
-        ),
-        (
-            false,
-            [
-                LandscapeLeft,
-                LandscapeLeft,
-                LandscapeRight,
-                Portrait,
-                LandscapeLeft,
-            ],
-        ),
+    for (iphone, turn, shown) in [
+        (true, RIGHT, [l, r, p, l, r]),
+        (true, LEFT, [r, l, p, r, l]),
+        (false, RIGHT, [l, l, r, p, l]),
+        (false, LEFT, [r, r, l, p, r]),
     ] {
         let w = world(&[("Mine", true)]);
         w.fake.machines.lock().unwrap()[0].iphone = iphone;
         w.fake.never_upside_down.store(true, Ordering::SeqCst);
         let ag = agent("ag-1");
         w.open(A, &ag, r#"{"action":"open","sim":"Mine"}"#).await;
+        let shows = async |json: &str| w.open(A, &ag, json).await.screen.unwrap().orientation;
         for shown in shown {
-            let turned = w.open(A, &ag, TURN).await;
-            assert_eq!(
-                turned.screen.unwrap().orientation,
-                shown,
-                "iPhone: {iphone}"
-            );
+            assert_eq!(shows(turn).await, shown, "iPhone: {iphone}, {turn}");
         }
         // By name it is asked for as it is, and what is shown is told.
         w.fake.inputs.lock().unwrap().clear();
-        let named = r#"{"action":"rotate","orientation":"portrait_upside_down"}"#;
-        let turned = w.open(A, &ag, named).await;
-        assert_eq!(turned.screen.unwrap().orientation, shown[4]);
+        let named = r#"{"action":"rotate","orientation":"portrait_upside_down","left":true}"#;
+        assert_eq!(shows(named).await, shown[4]);
         let asked = ScreenInput::Turn(SimOrientation::PortraitUpsideDown);
         assert_eq!(*w.fake.inputs.lock().unwrap(), [asked]);
+        // Back the other way from the one it did not take.
+        let back = if turn == LEFT { RIGHT } else { LEFT };
+        let other = if turn == LEFT { r } else { l };
+        assert_eq!(shows(back).await, other, "iPhone: {iphone}, {back}");
     }
 }
 
