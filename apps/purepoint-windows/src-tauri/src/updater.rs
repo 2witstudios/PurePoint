@@ -178,9 +178,9 @@ fn is_interrupted(error: &UpdateError) -> bool {
 
 type Listener = Box<dyn Fn(&UpdaterStatus) + Send + Sync>;
 
-#[derive(Default)]
-struct Pending {
-    update: Option<Update>,
+/// The release found, with its own verified download once there is one: never another's.
+struct Release {
+    update: Update,
     bytes: Option<Vec<u8>>,
 }
 
@@ -188,7 +188,8 @@ struct Inner {
     configured: bool,
     current_version: String,
     status: Mutex<UpdaterStatus>,
-    pending: Mutex<Pending>,
+    /// Taken and replaced only by the step that `status` says is running.
+    pending: Mutex<Option<Release>>,
     listeners: Mutex<Vec<Listener>>,
     /// Raised with every status, for [`UpdaterService::changes`].
     changes: tokio::sync::watch::Sender<()>,
@@ -220,7 +221,7 @@ impl UpdaterService {
                 configured,
                 current_version: current_version.into(),
                 status: Mutex::new(status),
-                pending: Mutex::new(Pending::default()),
+                pending: Mutex::new(None),
                 listeners: Mutex::new(Vec::new()),
                 changes: tokio::sync::watch::Sender::new(()),
             }),
@@ -273,17 +274,21 @@ impl UpdaterService {
         }
     }
 
-    /// Claim the next step: false (and nothing changes) while another one runs.
-    fn begin(&self, next: UpdaterStatus, allowed: impl Fn(&UpdaterStatus) -> bool) -> bool {
-        {
+    /// Claim the next step, with what it needs of the release found. `next` says what that step
+    /// is, or `None` (and nothing changes) when it can't start now. Both are read and changed
+    /// together, so no other step comes between.
+    fn begin<T>(
+        &self,
+        next: impl FnOnce(&UpdaterStatus, &mut Option<Release>) -> Option<(UpdaterStatus, T)>,
+    ) -> Option<T> {
+        let (status, claimed) = {
             let mut current = lock(&self.inner.status);
-            if !allowed(&current) {
-                return false;
-            }
-            *current = next.clone();
-        }
-        self.announce(&next);
-        true
+            let (status, claimed) = next(&current, &mut lock(&self.inner.pending))?;
+            *current = status.clone();
+            (status, claimed)
+        };
+        self.announce(&status);
+        Some(claimed)
     }
 
     /// Check the feed. `updater` builds the plugin's updater; it is not called when updates are
@@ -297,22 +302,25 @@ impl UpdaterService {
             self.set_status(UpdaterStatus::NotConfigured);
             return self.status();
         }
-        if !self.begin(UpdaterStatus::Checking, UpdaterStatus::can_check) {
+        let Some(earlier) = self.begin(|status, pending| {
+            status
+                .can_check()
+                .then(|| (UpdaterStatus::Checking, pending.take()))
+        }) else {
             return self.status();
-        }
-        let earlier = std::mem::take(&mut *lock(&self.inner.pending));
+        };
+        let downloaded = earlier.filter(|had| had.bytes.is_some());
         let result = match updater() {
             Ok(updater) => updater.check().await,
             Err(error) => Err(error),
         };
         let status = match result {
             Ok(Some(update))
-                if earlier.bytes.is_some()
-                    && earlier.update.as_ref().is_some_and(|had| {
-                        had.version == update.version && had.signature == update.signature
-                    }) =>
+                if downloaded.as_ref().is_some_and(|had| {
+                    had.update.version == update.version && had.update.signature == update.signature
+                }) =>
             {
-                *lock(&self.inner.pending) = earlier;
+                *lock(&self.inner.pending) = downloaded;
                 UpdaterStatus::ReadyToRestart {
                     version: update.version,
                 }
@@ -327,7 +335,10 @@ impl UpdaterService {
                             .ok()
                     }),
                 };
-                lock(&self.inner.pending).update = Some(update);
+                *lock(&self.inner.pending) = Some(Release {
+                    update,
+                    bytes: None,
+                });
                 status
             }
             Ok(None) => UpdaterStatus::UpToDate {
@@ -343,18 +354,21 @@ impl UpdaterService {
 
     /// Download the available update and verify its signature (Sparkle's Install Update).
     pub async fn download(&self) -> UpdaterStatus {
-        let Some(update) = lock(&self.inner.pending).update.clone() else {
+        let Some(update) = self.begin(|status, pending| {
+            if !matches!(status, UpdaterStatus::Available { .. }) {
+                return None;
+            }
+            let update = pending.as_ref()?.update.clone();
+            let start = UpdaterStatus::Downloading {
+                version: update.version.clone(),
+                downloaded: 0,
+                total: None,
+            };
+            Some((start, update))
+        }) else {
             return self.status();
         };
         let version = update.version.clone();
-        let start = UpdaterStatus::Downloading {
-            version: version.clone(),
-            downloaded: 0,
-            total: None,
-        };
-        if !self.begin(start, |s| matches!(s, UpdaterStatus::Available { .. })) {
-            return self.status();
-        }
         let mut retries = 0;
         let result = loop {
             match self.download_once(&update).await {
@@ -371,11 +385,14 @@ impl UpdaterService {
         };
         let status = match result {
             Ok(bytes) => {
-                lock(&self.inner.pending).bytes = Some(bytes);
+                *lock(&self.inner.pending) = Some(Release {
+                    update,
+                    bytes: Some(bytes),
+                });
                 UpdaterStatus::ReadyToRestart { version }
             }
             Err(error) => {
-                *lock(&self.inner.pending) = Pending::default();
+                *lock(&self.inner.pending) = None;
                 UpdaterStatus::failed(&error, "The download kept stopping before it was complete.")
             }
         };
@@ -412,27 +429,19 @@ impl UpdaterService {
 
     /// Take the verified download for installing; `None` unless one is ready.
     pub fn take_for_install(&self) -> Option<(Update, Vec<u8>)> {
-        let version = match self.status() {
-            UpdaterStatus::ReadyToRestart { version } => version,
-            _ => return None,
-        };
-        let mut pending = lock(&self.inner.pending);
-        let (Some(update), Some(bytes)) = (pending.update.clone(), pending.bytes.take()) else {
-            return None;
-        };
-        drop(pending);
-        if !self.begin(UpdaterStatus::Installing { version }, |s| {
-            matches!(s, UpdaterStatus::ReadyToRestart { .. })
-        }) {
-            lock(&self.inner.pending).bytes = Some(bytes);
-            return None;
-        }
-        Some((update, bytes))
+        self.begin(|status, pending| {
+            if !matches!(status, UpdaterStatus::ReadyToRestart { .. }) {
+                return None;
+            }
+            let Release { update, bytes } = pending.take()?;
+            let version = update.version.clone();
+            Some((UpdaterStatus::Installing { version }, (update, bytes?)))
+        })
     }
 
     /// The installer could not be started.
     pub fn fail(&self, message: String, reason: &str) {
-        *lock(&self.inner.pending) = Pending::default();
+        *lock(&self.inner.pending) = None;
         self.set_status(UpdaterStatus::Error {
             message,
             reason: reason.into(),

@@ -341,6 +341,36 @@ async fn given_a_verified_download_should_keep_it_when_the_feed_is_checked_again
     assert_eq!(bytes, PAYLOAD);
 }
 
+#[tokio::test]
+async fn given_a_newer_release_should_never_offer_the_earlier_ones_download_as_it() {
+    let server = FeedServer::start("0.2.0", GOOD_SIG);
+    let app_now = app(&server.feed_url(), DEV_PUBKEY);
+    let service = service_for(&app_now);
+    service.check(|| app_updater(app_now.handle())).await;
+    service.download().await;
+
+    let newer = FeedServer::start("0.3.0", GOOD_SIG);
+    let app_newer = app(&newer.feed_url(), DEV_PUBKEY);
+    // Install is asked for while the check that finds the newer release runs.
+    let during = service.clone();
+    let taken = Arc::new(AtomicUsize::new(0));
+    let count = taken.clone();
+    service.on_change(move |status| {
+        if *status == UpdaterStatus::Checking && during.take_for_install().is_some() {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    for _ in 0..2 {
+        let found = service.check(|| app_updater(app_newer.handle())).await;
+        assert!(
+            matches!(&found, UpdaterStatus::Available { version, .. } if version == "0.3.0"),
+            "{found:?}"
+        );
+        assert!(service.take_for_install().is_none());
+    }
+    assert_eq!(taken.load(Ordering::SeqCst), 0);
+}
+
 /// The app's side of an update another machine asked for: the reports it sends, and an
 /// installer that does not start.
 struct Asked {
