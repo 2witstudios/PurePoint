@@ -14,6 +14,7 @@ pub mod git;
 pub mod installer;
 pub mod navigation;
 mod point_guard_cleanup;
+pub mod sim;
 pub mod subscriptions;
 pub mod taskbar;
 pub mod updater;
@@ -74,6 +75,9 @@ fn reset_for_page_load<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(browser) = app.try_state::<browser::BrowserState>() {
         browser.clear();
     }
+    if let Some(sims) = app.try_state::<sim::SimState>() {
+        sims.clear();
+    }
     if let Some(watchers) = app.try_state::<watchers::commands::WatcherState>() {
         watchers.reset();
     }
@@ -105,6 +109,7 @@ pub fn run() {
         .manage(git::commands::GitState::default())
         .manage(attach::AttachState::default())
         .manage(browser::BrowserState::default())
+        .manage(sim::SimState::default())
         // Each machine's daemon client (WIN-8.14).
         .manage(daemon::machine::MachineClients::default())
         .invoke_handler(tauri::generate_handler![
@@ -166,6 +171,9 @@ pub fn run() {
             browser::browser_open,
             browser::browser_send,
             browser::browser_close,
+            sim::sim_open,
+            sim::sim_send,
+            sim::sim_close,
             watchers::commands::watch_manifest,
             watchers::commands::watch_worktree,
             watchers::commands::watch_file_tree,

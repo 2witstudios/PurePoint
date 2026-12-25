@@ -6,6 +6,8 @@
 //!   that fails (the page reloaded or its renderer crashed) removes the session, which closes
 //!   its stream.
 
+#[cfg(test)]
+pub mod fake_daemon;
 pub mod stream;
 
 use std::collections::HashMap;

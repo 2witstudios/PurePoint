@@ -33,8 +33,6 @@ use pu_core::protocol::{BrowserOp, BrowserTabInfo, Request, Response};
 use serde::Serialize;
 
 use crate::daemon::client::DaemonClient;
-#[cfg(test)]
-use crate::viewer::stream::TaskGuard;
 pub use crate::viewer::stream::{FAST_RETRIES, STABLE_AFTER, WRITE_TIMEOUT, retry_delay};
 use crate::viewer::stream::{Step, Stream, Timing, Viewer};
 #[cfg(test)]
