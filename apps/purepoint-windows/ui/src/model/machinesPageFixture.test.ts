@@ -3,8 +3,11 @@
 
 import { describe, expect, it } from 'vitest';
 import fixtureText from '../../../../../docs/reference/fixtures/machines-page/page.json?raw';
-import type { Request } from '../protocol';
+import type { MeshAdmin, Request } from '../protocol';
+import { rosterReply } from '../test/meshDaemon.ts';
+import { adminChoices, adminsForKey, choiceText, droppedUnasked } from './meshAdmins.ts';
 import type { MeshComputerRow } from './meshDeviceCatalog.ts';
+import { meshRosterFrom } from './meshMachines.ts';
 import { MESH_PRESETS, type MeshPolicyGrant, type MeshPreset } from './meshGrants.ts';
 import {
   PAGE_WORDS,
@@ -17,6 +20,7 @@ import {
   machineLine,
   machineStatus,
   reachableAddresses,
+  pageWords,
   setAccessRequests,
 } from './machinesPage.ts';
 
@@ -34,6 +38,8 @@ const fixture = JSON.parse(fixtureText) as {
   machines: {
     name: string;
     row: Pick<MeshComputerRow, 'state' | 'route' | 'rttMs' | 'lastSeen'>;
+    /** With `needsUpdate`: the daemon's `added_admins`. */
+    addedAdmins?: boolean;
     disconnected: boolean;
     expect: { line: string; tone: string };
   }[];
@@ -55,6 +61,14 @@ const fixture = JSON.parse(fixtureText) as {
   versions: { version: string | null; mine: string; older: boolean }[];
   networks: { address: string; network: string }[];
   joinCodes: { pasted: string; code: string }[];
+  stays: {
+    name: string;
+    here: string;
+    members: Record<string, string>;
+    admins: MeshAdmin[];
+    rivals: MeshAdmin[];
+    expect: { id: string; name: string; ticked: boolean; note: string; warning: string | null }[];
+  }[];
   words: Record<string, string>;
 };
 
@@ -64,29 +78,33 @@ const policyGrant = ({ preset, ops = [], ...grant }: FixtureGrant): MeshPolicyGr
 });
 
 describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
-  it.each(fixture.machines)('a machine: $name', ({ row: fields, disconnected, expect: want }) => {
-    const row: MeshComputerRow = {
-      id: 'm-b',
-      memberId: 'm-b',
-      name: 'studio',
-      source: 'mesh',
-      admin: false,
-      certNotAfter: null,
-      checking: fields.state === null,
-      address: null,
-      since: null,
-      daemonVersion: null,
-      policyVersion: null,
-      tried: [],
-      error: null,
-      offline: !['ok', 'self', 'not_listed', 'not_granted', 'error', null].includes(fields.state),
-      ...fields,
-    };
-    expect(machineLine(row, disconnected, fixture.now)).toBe(
-      want.line.replace('<this>', 'This PC'),
-    );
-    expect(machineStatus(row, disconnected).tone).toBe(want.tone);
-  });
+  it.each(fixture.machines)(
+    'a machine: $name',
+    ({ row: fields, addedAdmins, disconnected, expect: want }) => {
+      const row: MeshComputerRow = {
+        id: 'm-b',
+        memberId: 'm-b',
+        name: 'studio',
+        source: 'mesh',
+        admin: false,
+        certNotAfter: null,
+        checking: fields.state === null,
+        address: null,
+        since: null,
+        daemonVersion: null,
+        policyVersion: null,
+        tried: [],
+        error: null,
+        offline: !['ok', 'self', 'not_listed', 'not_granted', 'error', null].includes(fields.state),
+        ...fields,
+        ...(addedAdmins === true ? { missesChanges: true as const } : {}),
+      };
+      expect(machineLine(row, disconnected, fixture.now)).toBe(
+        want.line.replace('<this>', 'This PC'),
+      );
+      expect(machineStatus(row, disconnected).tone).toBe(want.tone);
+    },
+  );
 
   it.each(fixture.devices)(
     'a phone: $name',
@@ -122,6 +140,40 @@ describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
     ];
     expect(setAccessRequests(held, 'd-phone', ops, targets)).toEqual(expected);
   });
+
+  it.each(fixture.stays)(
+    'who stays an admin: $name',
+    ({ here, members, admins, rivals, expect: want }) => {
+      const roster = meshRosterFrom(
+        rosterReply({
+          admins,
+          members: Object.entries(members).map(([id, name]) => ({ id, name, kind: 'computer' })),
+          status: {
+            policy_conflict: {
+              signer: 'm-x',
+              version: 5,
+              recovery: true,
+              message: '',
+              admins: rivals,
+            },
+          },
+        }),
+      );
+      expect(roster?.thisMember).toBe(here);
+      const choices = adminChoices(adminsForKey(roster), roster, null);
+      const dropped = droppedUnasked(choices);
+      expect(
+        choices.map((choice) => ({
+          id: choice.id,
+          name: choice.name,
+          ticked: !dropped.includes(choice.id),
+          ...choiceText(choice, false),
+        })),
+      ).toEqual(
+        want.map((row) => ({ ...row, name: pageWords(row.name), note: pageWords(row.note) })),
+      );
+    },
+  );
 
   it("the page's words", () => {
     expect(PAGE_WORDS).toEqual(fixture.words);

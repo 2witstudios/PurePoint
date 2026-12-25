@@ -87,6 +87,7 @@ struct MachinesListRow: View {
     /// Nil for a device not in use now: it has no status to show.
     var tone: MachinesPage.Tone?
     var isYou = false
+    var isAdmin = false
     let selected: Bool
     let select: () -> Void
 
@@ -99,11 +100,8 @@ struct MachinesListRow: View {
                     Text(line).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if isYou {
-                    Text("You").font(.system(size: 10)).foregroundStyle(.secondary)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .outline(Color.primary.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
-                }
+                if isAdmin { badge(MachinesPage.Words.adminBadge) }
+                if isYou { badge("You") }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(
@@ -115,6 +113,12 @@ struct MachinesListRow: View {
         .help(name)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private func badge(_ text: String) -> some View {
+        Text(text).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .outline(Color.primary.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
     }
 }
 
@@ -207,6 +211,7 @@ struct MachineConnectionMenuItems: View {
 
 /// How a machine is reached, or why it isn't and what to do; every address tried is folded away.
 struct MachineConnectionCard: View {
+    private typealias Words = MachinesPage.Words
     let item: MachineItem
 
     var body: some View {
@@ -217,6 +222,14 @@ struct MachineConnectionCard: View {
                     tone: item.status.tone == .warn ? .warn : .error)
                     .padding(.horizontal, 14).padding(.bottom, 14)
             } else {
+                if item.row?.needsUpdate == true {
+                    if item.row?.missesChanges == true {
+                        SettingsNotice(title: Words.text(Words.machineNeedsUpdate, name: item.name), tone: .warn)
+                            .padding(.horizontal, 14).padding(.bottom, 14)
+                    } else {
+                        SettingsCardSection { Text(Words.machineNeedsUpdateFirst).foregroundStyle(.secondary) }
+                    }
+                }
                 route
             }
             if let error = item.machine?.actionError {
@@ -241,13 +254,13 @@ struct MachineConnectionCard: View {
     }
 
     @ViewBuilder private var route: some View {
-        if item.status.tone == .ok, let row = item.row, let route = row.route {
+        if item.status.tone != .off, let row = item.row, row.state == .ok, let route = row.route {
             let time = row.rttMs.map { ", \($0) ms" } ?? ""
             SettingsCardRow(
                 name: "Route", value: (route == .hub ? "Through the hub" : "Direct") + time,
                 detail: row.address.map { "\($0) (\(MachinesPage.network(of: $0)))" })
         } else {
-            SettingsCardRow(name: "Status", value: item.status.label)
+            SettingsCardRow(name: "Status", value: item.pageStatus.label)
         }
     }
 

@@ -2,6 +2,8 @@
 // Rev 2.8.1): what a client shows when the mesh refuses it. One table for every client,
 // docs/reference/fixtures/mesh-errors/errors.json.
 
+import { adminsFrom, idsFrom, nameList } from './meshAdminList.ts';
+
 /** The serde-optional `Error.detail` on a mesh refusal (C43). Older daemons send none. */
 export interface MeshErrorDetail {
   readonly op?: string | null;
@@ -16,6 +18,12 @@ export interface MeshErrorDetail {
    * an admin is offered (#561 gate ruling). Absent or true keeps today's behaviour.
    */
   readonly grantable?: boolean | null;
+  /** Machines too old to read added admins, as member IDs. */
+  readonly needs_update?: unknown;
+  /** Machines that gave no answer, as member IDs. */
+  readonly unreachable?: unknown;
+  /** Admins, as `mesh_status` lists them. */
+  readonly admins?: unknown;
 }
 
 /** How a refused computer is tried again. */
@@ -46,6 +54,8 @@ export interface MeshErrorRow {
   readonly removesMeshRows?: boolean;
   /** `CERT_EXPIRED`: the message by detail.whose; any other or none keeps `message`. */
   readonly messageWhose?: { readonly self: string; readonly peer: string };
+  /** Stands in for `<admins>`, `<needs_update>` or `<unreachable>` when the detail names none. */
+  readonly unnamed?: string;
   /** Shown only in Devices. */
   readonly devicesOnly?: boolean;
 }
@@ -191,6 +201,85 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     retry: 'none',
     action: null,
   },
+  {
+    code: 'RECOVERY_KEY_NEEDED',
+    title: 'That takes the recovery key',
+    message: '<name> became an admin with it, so only the key can end that.',
+    offline: false,
+    retry: 'none',
+    action: null,
+  },
+  {
+    code: 'FOUNDING_ADMIN_NEEDED',
+    title: "This machine can't make an admin",
+    message: 'Only <admins> can. Open the page of the new admin there.',
+    offline: false,
+    retry: 'none',
+    action: null,
+    unnamed: 'the machine that made the mesh',
+  },
+  {
+    code: 'MACHINES_NEED_UPDATE',
+    title: 'Some machines run an older PurePoint',
+    message: 'Update PurePoint on <needs_update> first.',
+    offline: false,
+    retry: 'none',
+    action: null,
+    unnamed: 'every machine',
+  },
+  {
+    code: 'MACHINES_UNREACHABLE',
+    title: "Can't reach <unreachable>",
+    message:
+      'If PurePoint there is out of date, it will miss later changes, including removals, until you update it.',
+    offline: false,
+    retry: 'none',
+    action: null,
+    unnamed: 'every machine',
+  },
+  {
+    code: 'JOINER_NEEDS_UPDATE',
+    title: 'It runs an older PurePoint',
+    message: 'Update PurePoint on it, then use a new code.',
+    offline: false,
+    retry: 'none',
+    action: null,
+  },
+  {
+    code: 'NO_ROOT_KEY',
+    title: "This machine can't approve joins yet",
+    message: 'It is waiting for a key from another admin. Until it has it, approve on <admins>.',
+    offline: false,
+    retry: 'none',
+    action: null,
+    unnamed: 'another admin machine',
+  },
+  {
+    code: 'ADMIN_LIMIT',
+    title: "The mesh can't take another admin now",
+    message:
+      "Machines were made admins 64 times since the recovery key was last used. To make room, remove one of them from the mesh; ending its admin role isn't enough. Using the recovery key also starts the count again.",
+    offline: false,
+    retry: 'none',
+    action: null,
+  },
+  {
+    code: 'POLICY_TOO_LARGE',
+    title: "This machine can't sign that change",
+    message: 'The mesh has too many entries for it. Make the change on <admins>.',
+    offline: false,
+    retry: 'none',
+    action: null,
+    unnamed: 'the machine that made the mesh',
+  },
+  {
+    code: 'CONFIRM_ADMINS',
+    title: 'The admins have changed',
+    message: 'Check who stays an admin, then try again.',
+    offline: false,
+    retry: 'none',
+    action: null,
+  },
 ];
 
 const BY_CODE = new Map(MESH_ERRORS.map((row) => [row.code, row]));
@@ -220,12 +309,24 @@ export function presentMeshError(
   code: string,
   computerName: string | null | undefined,
   detail: MeshErrorDetail | null | undefined,
+  nameOf: (id: string) => string = (id) => id,
 ): MeshErrorPresentation | null {
   const row = meshErrorRow(code);
   if (row === undefined) return null;
   const name = present(computerName) ?? present(detail?.member_id) ?? 'the other machine';
   const op = present(detail?.op) ?? 'This action';
-  const fill = (text: string) => text.replaceAll('<name>', name).replaceAll('<op>', op);
+  const named = (ids: readonly string[], word: 'and' | 'or') =>
+    nameList(ids.map(nameOf), word) || (row.unnamed ?? '');
+  const admins = adminsFrom(detail?.admins).map(({ memberId }) => memberId);
+  const fills: readonly (readonly [string, string])[] = [
+    ['<name>', name],
+    ['<op>', op],
+    ['<admins>', named(admins, 'or')],
+    ['<needs_update>', named(idsFrom(detail?.needs_update), 'and')],
+    ['<unreachable>', named(idsFrom(detail?.unreachable), 'and')],
+  ];
+  const fill = (text: string) =>
+    fills.reduce((filled, [key, value]) => filled.replaceAll(key, () => value), text);
   let action = row.action;
   let message = row.message;
   if (row.grantable === true && detail?.grantable === false) {
@@ -276,9 +377,10 @@ export function meshErrorLine(
   code: string,
   computerName: string | null | undefined,
   detail: MeshErrorDetail | null | undefined,
+  nameOf?: (id: string) => string,
 ): string | null {
   if (meshErrorRow(code)?.devicesOnly === true) return null;
-  const shown = presentMeshError(code, computerName, detail);
+  const shown = presentMeshError(code, computerName, detail, nameOf);
   if (shown === null) return null;
   const action = shown.action;
   const next =

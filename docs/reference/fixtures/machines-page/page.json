@@ -1,5 +1,5 @@
 {
-  "about": "What Settings › Machines & devices says (V5), the same in the Apple apps (MachinesPageFixtureTests, `Models/MachinesPage.swift`) and on Windows (`ui/src/model/machinesPage.ts`). `now` is Unix seconds. `machines`: a machine's SubscribeMesh row, the line under its name and the tone of its dot (`<this>` is \"This Mac\", \"This iPad\" or \"This PC\"). `devices`: the phone d-phone's access level, targets and line, read from the policy's `grants` (`member` when it is another member's: a machine has every machine's grants, a phone every device's), all of them together: what they really allow, by ../mesh-grants/grants.json's `operations` and `implied` (`keeps`: ops that Customize… must still list); a grant's `preset` stands for that preset's ops (../mesh-grants/grants.json). `capabilities`: what each preset allows, in order. `changes`: the grants signed (`add`, by target, each with the preset's ops), then the grants removed exactly (`remove`, by index in `grants`) to leave the phone with `preset` on `targets`. `versions`: whether `version` is an older release than `mine`. `networks`: the network an address is on. `joinCodes`: the code in what was pasted. `words`: the page's other words. There `<this>` starts a sentence (\"This Mac\") and `<here>` is inside one (\"this Mac\"); `<hub>` is the hub it replaces, `<name>` the machine or device that asks. `hubMakeReplaces` follows `hubMakeText` after a space, when there is a hub; `leaveHub` and `leaveOnlyAdmin` follow `leaveText` as paragraphs, when they are true. When changing a device's access fails, `accessKept` comes first, then why, after a space (`accessMaybeKept` when the policy couldn't be read afterwards, `accessGone` when it has none). There `<access>` is `Full access`, `accessLevel` with View or Control, or `accessCustom` with the texts of `capabilities` it is allowed, in lower case, joined by `; ` (without ` (<can>)` when it is allowed none of them); `<where>` is `accessEverywhere` or the machines' names joined by `, `. `joinSheetAccess` follows `joinSheetText` as a paragraph; `waitingText` and `waitingKeeps` (`<time>`: when the request ends) go under `waitingTitle` with the fingerprint; under `joinRefusedTitle` or `joinExpiredTitle` goes the daemon's own message, or `joinEndedText` when there is none; ../mesh-device-join/join.json's `usedAt` and `via` follow `pendingShows`; `reachableHub` follows `reachableNone` after a space, when another machine is the hub; `daemonWaiting` is for the first load and a dropped stream. `adminsHere` replaces `adminsText` on a machine that is no admin and has Full access everywhere.",
+  "about": "What Settings › Machines & devices says (V5), the same in the Apple apps (MachinesPageFixtureTests, `Models/MachinesPage.swift`) and on Windows (`ui/src/model/machinesPage.ts`). `now` is Unix seconds. `machines`: a machine's SubscribeMesh row, the line under its name and the tone of its dot (`<this>` is \"This Mac\", \"This iPad\" or \"This PC\"). `needsUpdate` is the daemon's `needs_update`; `addedAdmins` is the daemon's `added_admins` (the policy names an added admin, or one whose role ended), where such a machine misses every change: only then does the list warn, and its page says `machineNeedsUpdate`; else its page says `machineNeedsUpdateFirst`. The page says it only once: beside that, its status is the one without the warning, and no update is offered next to its version. `devices`: the phone d-phone's access level, targets and line, read from the policy's `grants` (`member` when it is another member's: a machine has every machine's grants, a phone every device's), all of them together: what they really allow, by ../mesh-grants/grants.json's `operations` and `implied` (`keeps`: ops that Customize… must still list); a grant's `preset` stands for that preset's ops (../mesh-grants/grants.json). `capabilities`: what each preset allows, in order. `changes`: the grants signed (`add`, by target, each with the preset's ops), then the grants removed exactly (`remove`, by index in `grants`) to leave the phone with `preset` on `targets`. `versions`: whether `version` is an older release than `mine`. `networks`: the network an address is on. `joinCodes`: the code in what was pasted. `stays`: the rows under `keepTitle` as a recovery key dialog opens, from the roster's names (`members`), `mesh_status`'s `admins` and `policy_conflict.admins` (`rivals`), without this machine's own (`here`) unless the other side removed it: whether each is ticked, the `note` beside it and the `warning` under that. `words`: the page's other words. There `<this>` starts a sentence (\"This Mac\") and `<here>` is inside one (\"this Mac\"); `<hub>` is the hub it replaces, `<name>` the machine or device that asks. `hubMakeReplaces` follows `hubMakeText` after a space, when there is a hub; `leaveHub` and `leaveOnlyAdmin` follow `leaveText` as paragraphs, when they are true. When changing a device's access fails, `accessKept` comes first, then why, after a space (`accessMaybeKept` when the policy couldn't be read afterwards, `accessGone` when it has none). There `<access>` is `Full access`, `accessLevel` with View or Control, or `accessCustom` with the texts of `capabilities` it is allowed, in lower case, joined by `; ` (without ` (<can>)` when it is allowed none of them); `<where>` is `accessEverywhere` or the machines' names joined by `, `. `joinSheetAccess` follows `joinSheetText` as a paragraph; `waitingText` and `waitingKeeps` (`<time>`: when the request ends) go under `waitingTitle` with the fingerprint; under `joinRefusedTitle` or `joinExpiredTitle` goes the daemon's own message, or `joinEndedText` when there is none; ../mesh-device-join/join.json's `usedAt` and `via` follow `pendingShows`; `reachableHub` follows `reachableNone` after a space, when another machine is the hub; `daemonWaiting` is for the first load and a dropped stream. `adminsHere` replaces `adminsText` on a machine that is no admin and has Full access everywhere. Admins: `<admins>` lists machines joined by `, ` and ` or `, `<names>` by `, ` and ` and `; this machine is `<here>` there (`<admins>` are those that can make admins; in `adminWaiting`, every other admin). Beside `role`, `adminMake` or `adminRemove` (with `adminRemoveTitle` and `adminRemoveConfirm`) is the button on another machine's page, and `adminStop` (with `adminStopTitle` and `adminStopConfirm`) the one on this machine's own; `adminStopText` and `adminStopDone` serve both. `adminWaiting` is the note under this machine's `role`, `adminWaitingShort` stands in for Approve… where a join waits. `recoveryKeyNote` goes under `recoveryKeyText`; `recoverOpen` is the button beside it. It opens `recoverTitle`, or `recoverTitleAdded` (with `adminTextAdded`, `adminConfirmAdded` and `adminDoneAdded`) on a machine that is an admin another one added. \"an admin machine\" stands in where no `<admins>` are known. `settleMakesAdmin` follows `settleText` after a space on a machine that is no admin. `settleStays` follows `settleDone`, for each member of which the conflict's `message` said it in the same words. `maybeDone` follows `daemonSilent` when a change was sent and no answer came, and `answerUnread` when one came that can't be read. `joinApproveHere` is the last step of adding a machine, or `joinApproveElsewhere` where this one can't approve joins. `adminNeedsUpdate` and `adminUnreachable` name what `mesh_admin_check` or a refusal found: the first turns the change off, the second changes the button to `adminAnyway` (`adminApproveAnyway` on the approval sheet). `<reason>` in `adminApproveFailed` is a whole sentence with its full stop, without a \"Try again.\" at its end. In the recovery key dialogs `keepNew` follows a machine's line after ` · ` when `CONFIRM_ADMINS` added it. `keepOther` follows it, before `keepNew`, for an admin that only the other side of a conflict has and this machine's roster lacks. `keepRemovedThere` is the `warning` of an admin with `removed_there`, instead of `keepOther`: its box starts unticked, also when only `CONFIRM_ADMINS` says so. `keepRemovedHere` is that `warning` for this machine itself: it can only be kept, so the dialog's button stays off until its box is ticked.",
   "now": 100000,
   "machines": [
     {
@@ -38,6 +38,38 @@
         "rttMs": 10,
         "lastSeen": null
       },
+      "disconnected": false,
+      "expect": {
+        "line": "Connected · 10 ms",
+        "tone": "ok"
+      }
+    },
+    {
+      "name": "too old to read added admins",
+      "row": {
+        "state": "ok",
+        "route": "direct",
+        "rttMs": 10,
+        "lastSeen": null,
+        "needsUpdate": true
+      },
+      "addedAdmins": true,
+      "disconnected": false,
+      "expect": {
+        "line": "Needs an update · 10 ms",
+        "tone": "warn"
+      }
+    },
+    {
+      "name": "too old to read added admins, where there are none",
+      "row": {
+        "state": "ok",
+        "route": "direct",
+        "rttMs": 10,
+        "lastSeen": null,
+        "needsUpdate": true
+      },
+      "addedAdmins": false,
       "disconnected": false,
       "expect": {
         "line": "Connected · 10 ms",
@@ -1506,6 +1538,180 @@
       "code": ""
     }
   ],
+  "stays": [
+    {
+      "name": "removed on the other side, still an admin here: listed once, not ticked",
+      "here": "m-this",
+      "members": {
+        "m-attic": "attic",
+        "m-studio": "studio"
+      },
+      "admins": [
+        {
+          "member_id": "m-attic",
+          "founding": true
+        },
+        {
+          "member_id": "m-studio",
+          "founding": false,
+          "added_by": "m-attic"
+        }
+      ],
+      "rivals": [
+        {
+          "member_id": "m-studio",
+          "founding": false,
+          "added_by": "m-attic",
+          "removed_there": true
+        }
+      ],
+      "expect": [
+        {
+          "id": "m-attic",
+          "name": "attic",
+          "ticked": true,
+          "note": "Can only be removed with the recovery key",
+          "warning": null
+        },
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "ticked": false,
+          "note": "Added by attic",
+          "warning": "studio was removed on the other side. If you don't keep it, it leaves the mesh."
+        }
+      ]
+    },
+    {
+      "name": "a founding admin here that the other side removed",
+      "here": "m-this",
+      "members": {
+        "m-attic": "attic"
+      },
+      "admins": [
+        {
+          "member_id": "m-attic",
+          "founding": true
+        }
+      ],
+      "rivals": [
+        {
+          "member_id": "m-attic",
+          "founding": true,
+          "removed_there": true
+        }
+      ],
+      "expect": [
+        {
+          "id": "m-attic",
+          "name": "attic",
+          "ticked": false,
+          "note": "Can only be removed with the recovery key",
+          "warning": "attic was removed on the other side. If you don't keep it, it leaves the mesh."
+        }
+      ]
+    },
+    {
+      "name": "only the other side has them: ticked, and only one this machine lacks leaves the mesh",
+      "here": "m-this",
+      "members": {
+        "m-attic": "attic"
+      },
+      "admins": [],
+      "rivals": [
+        {
+          "member_id": "m-attic",
+          "founding": true,
+          "rival_name": "attic"
+        },
+        {
+          "member_id": "m-far",
+          "founding": false,
+          "added_by": "m-attic",
+          "rival_name": "far"
+        }
+      ],
+      "expect": [
+        {
+          "id": "m-attic",
+          "name": "attic",
+          "ticked": true,
+          "note": "Can only be removed with the recovery key",
+          "warning": null
+        },
+        {
+          "id": "m-far",
+          "name": "far",
+          "ticked": true,
+          "note": "Added by attic · <here> doesn't know it: if you untick it, it leaves the mesh",
+          "warning": null
+        }
+      ]
+    },
+    {
+      "name": "an admin only another side has, removed by a third; a member here",
+      "here": "m-this",
+      "members": {
+        "m-studio": "studio",
+        "m-attic": "attic"
+      },
+      "admins": [],
+      "rivals": [
+        {
+          "member_id": "m-studio",
+          "founding": false,
+          "added_by": "m-attic",
+          "rival_name": "studio",
+          "removed_there": true
+        }
+      ],
+      "expect": [
+        {
+          "id": "m-studio",
+          "name": "studio",
+          "ticked": false,
+          "note": "Added by attic",
+          "warning": "studio was removed on the other side. If you don't keep it, it leaves the mesh."
+        }
+      ]
+    },
+    {
+      "name": "the other side removed this machine: its own row comes first, to be ticked",
+      "here": "m-this",
+      "members": {
+        "m-attic": "attic"
+      },
+      "admins": [
+        {
+          "member_id": "m-attic",
+          "founding": true
+        }
+      ],
+      "rivals": [
+        {
+          "member_id": "m-this",
+          "founding": true,
+          "removed_there": true
+        }
+      ],
+      "expect": [
+        {
+          "id": "m-this",
+          "name": "<this>",
+          "ticked": false,
+          "note": "You enter the key here",
+          "warning": "This machine was removed on the other side. Keep it, or use the recovery key on another admin."
+        },
+        {
+          "id": "m-attic",
+          "name": "attic",
+          "ticked": true,
+          "note": "Can only be removed with the recovery key",
+          "warning": null
+        }
+      ]
+    }
+  ],
   "words": {
     "hubMakeOpen": "Make It the Hub…",
     "hubMakeTitle": "Make <here> the hub?",
@@ -1516,19 +1722,79 @@
     "hubStopTitle": "Stop using <here> as the hub?",
     "hubStopText": "The other machines and your phones lose it. Those that can't reach each other directly lose touch until another machine is the hub.",
     "hubStopConfirm": "Stop Being the Hub",
-    "adminOpen": "Make <here> an admin…",
     "adminConfirm": "Make Admin",
-    "adminText": "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. <this> can then add, rename and remove machines and devices, and change access.",
+    "adminText": "You need this only when you can't use <admins>. <this> can then do everything an admin can, and make other machines admins. The key was shown once, on the machine where the mesh was made.",
     "adminDone": "<this> is now an admin. Machines that are off find out when they are back on.",
+    "adminConfirmAdded": "Use the Key",
+    "adminTextAdded": "<this> is already an admin. With the mesh's recovery key it can also make other machines admins, and only the key can remove it. The key was shown once, on the machine where the mesh was made.",
+    "adminDoneAdded": "<this> can now make other machines admins. Machines that are off find out when they are back on.",
+    "role": "Role",
+    "roleAdded": "Admin, added by <admin>",
+    "roleFounding": "Admin, can only be removed with the recovery key",
+    "roleNone": "Not an admin",
+    "adminBadge": "Admin",
+    "adminListAdded": "<name> (added by <admin>)",
+    "adminMake": "Make Admin…",
+    "adminMakeTitle": "Make <name> an admin?",
+    "adminMakeText": "<name> can then approve, change and remove machines and devices, but not make another admin. Another admin can undo this later.",
+    "adminMakeDevices": "Update PurePoint on your phones and tablets too, or they'll miss later changes.",
+    "adminChecking": "Checking your other machines…",
+    "adminNeedsUpdate": "Update PurePoint on <names> first.",
+    "adminNotThere": "<names> can't be reached. It has to be on and connected to become an admin.",
+    "adminUnreachable": "<names> can't be reached. If PurePoint there is out of date, it will miss later changes, including removals, until you update it.",
+    "adminCheckAgain": "Check Again",
+    "adminAnyway": "Make Admin Anyway",
+    "adminWorking": "Making It an Admin…",
+    "adminMakeDone": "<name> is now an admin. Machines that are off find out when they are back on.",
+    "adminOnly": "Only <admins> can make another machine an admin. Open this page there.",
+    "adminHow": "To make <here> an admin, open its page on <admins> and choose Make Admin.",
+    "adminStop": "Stop Being an Admin…",
+    "adminStopTitle": "Stop <here> being an admin?",
+    "adminStopText": "It stays in the mesh and keeps its access, but can no longer approve, change or remove machines and devices. It can be made an admin again on <admins>.",
+    "adminStopConfirm": "Stop Being an Admin",
+    "adminRemove": "Remove as Admin…",
+    "adminRemoveTitle": "Remove <name> as an admin?",
+    "adminRemoveConfirm": "Remove as Admin",
+    "adminStopDone": "<name> is no longer an admin. It is still in the mesh.",
+    "adminApprove": "Also make <name> an admin",
+    "adminApproveText": "It can then approve, change and remove machines and devices.",
+    "adminApproveElsewhere": "To make it an admin too, open its page on <admins> once it has joined.",
+    "adminApproveUpdate": "To make it an admin, first update PurePoint on it, then use a new code.",
+    "adminApproveAnyway": "Approve and Make Admin Anyway",
+    "adminApproveFailed": "<name> joined, but isn't an admin yet: <reason> Try again from its page.",
+    "approveWorking": "Approving…",
+    "joinNeedsUpdate": "It runs an older PurePoint. Update PurePoint on it, then use a new code.",
+    "adminWaiting": "<this> can't approve joins yet. It is waiting for a key from <admins>, and gets it by itself.",
+    "adminWaitingShort": "Approve it on <admins>. <this> is still waiting for its key.",
+    "machineNeedsUpdate": "<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it.",
+    "machineNeedsUpdateFirst": "Needs an update before you can add an admin.",
     "settleTitle": "Settle with the recovery key",
-    "settleText": "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now, admins included.",
+    "settleText": "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now.",
+    "settleMakesAdmin": "<this> becomes an admin.",
     "settleConfirm": "Settle",
-    "settleDone": "The mesh keeps what <here> has. Machines that are off find out when they are back on.",
+    "settleDone": "The conflict is settled. Machines that are off find out when they are back on.",
+    "settleStays": "<name> was removed on the other side but stays here. Remove it again if it shouldn't be in the mesh.",
     "recoveryWorking": "Checking…",
+    "recoverOpen": "Use the recovery key…",
+    "recoverTitle": "Make <here> an admin with the recovery key",
+    "recoverTitleAdded": "Use the recovery key on <here>",
+    "keepTitle": "Who stays an admin",
+    "keepText": "Untick a machine to stop it being an admin. It stays in the mesh.",
+    "keepHere": "You enter the key here",
+    "keepFounding": "Can only be removed with the recovery key",
+    "keepAdded": "Added by <admin>",
+    "keepNew": "wasn't in the list before",
+    "keepOther": "<here> doesn't know it: if you untick it, it leaves the mesh",
+    "keepRemovedThere": "<name> was removed on the other side. If you don't keep it, it leaves the mesh.",
+    "keepRemovedHere": "This machine was removed on the other side. Keep it, or use the recovery key on another admin.",
+    "recoveryKeyTitle": "Save your recovery key",
+    "recoveryKeyWhy": "You need this key to remove <here> from the mesh if it is lost or stolen, or to manage the mesh when no admin machine is left. PurePoint shows it once and doesn't keep it. Write it down, or put it in a password manager.",
     "waitingTitle": "Waiting for an admin to approve <here>",
     "waitingCancel": "Cancel Request",
     "joinWorking": "Contacting the other machine…",
     "joinArrived": "<name> wants to join. Compare the characters it shows, then approve it.",
+    "joinApproveHere": "Approve it here when it asks to join.",
+    "joinApproveElsewhere": "Approve it on <admins> when it asks to join.",
     "deviceAccessTitle": "What this device can do",
     "memberId": "Member ID",
     "devicesEmpty": "Add your phone to watch and steer agents when you're away.",
@@ -1586,12 +1852,14 @@
     "hubNotLinked": "<this> isn't connected to it",
     "adminsText": "Admins approve what joins, and change or remove it.",
     "adminsHere": "<this> already has full access. An admin can also add and remove devices, and change access.",
-    "recoveryKeyText": "Shown once, on the machine where the mesh was made",
-    "recoveryKeyNote": "It makes any machine in the mesh an admin, and removing an admin takes it. PurePoint doesn't keep it, so it can't be shown again.",
+    "recoveryKeyText": "Only needed if a machine that can make admins is lost or stolen.",
+    "recoveryKeyNote": "If you lose the key and all of those machines, nobody can make a new admin.",
     "leaveNote": "<this> and the others stop reaching each other.",
     "daemonWaiting": "Waiting for PurePoint's daemon on <here>…",
     "policyNewer": "Version <version> · newer than <here>'s",
     "daemonSilent": "This machine's PurePoint daemon didn't answer.",
+    "answerUnread": "PurePoint couldn't read the daemon's answer.",
+    "maybeDone": "It may have gone through all the same. Check before you try again.",
     "helpView": "See agents, terminals, chats and files.",
     "helpControl": "Also type, send prompts, and start and stop agents.",
     "helpManage": "Also open a terminal anywhere on the machine, change files, projects and worktrees, and get notifications."

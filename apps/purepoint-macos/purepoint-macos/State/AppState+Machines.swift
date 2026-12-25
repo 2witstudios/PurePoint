@@ -18,6 +18,13 @@ struct MachineItem: Identifiable {
     var row: MeshDeviceCatalog.ComputerRow?
     /// Its connection from this app; nil for this machine.
     var machine: MachineState?
+
+    /// Its status on its own page, where a notice already says that it misses changes.
+    var pageStatus: MachinesPage.Status {
+        guard var row, row.missesChanges, status.tone != .off else { return status }
+        row.missesChanges = false
+        return MachinesPage.status(row, disconnected: false)
+    }
 }
 
 /// One phone or tablet on the page.

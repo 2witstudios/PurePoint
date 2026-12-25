@@ -106,17 +106,18 @@ struct MeshDeviceJoinStateTests {
         #expect(loader.outcome == .invite(newer))
     }
 
-    @Test func givenApproveShouldSendThePresetAndTargetThenReadTheRosterAgain() async {
+    @Test func givenApproveShouldSendThePresetAndTargetThenReadTheRosterAgain() async throws {
         let app = app()
         app.applyMeshFrame(.pending([Self.ipad]))
         var sent: [DaemonRequest] = []
         app.meshAdminSendForTesting = { request in
             sent.append(request)
-            return Self.okLine
+            return Data(#"{"type":"mesh_policy_result"}"#.utf8)
         }
-        #expect(await app.meshApproveDevice("d-abcdefgh23456712", preset: .control, target: "m-studio") == nil)
+        let row = try #require(app.pendingJoins.first)
+        #expect(await app.meshApprove(row, preset: .control, target: "m-studio") == .joined(withoutAdmin: nil))
         #expect(sent.count == 1)
-        guard case .meshApprove(let member, let preset, let to)? = sent.first else {
+        guard case .meshApprove(let member, let preset, let to, false, false)? = sent.first else {
             Issue.record("sent \(sent)")
             return
         }
@@ -131,8 +132,8 @@ struct MeshDeviceJoinStateTests {
             sent.append(request)
             return Data(#"{"type":"error","code":"OP_CONFLICT","message":"another admin is deciding"}"#.utf8)
         }
-        #expect(await app.meshApproveDevice("d-abcdefgh23456712", preset: .view, target: "*computers")
-            == "another admin is deciding")
+        #expect(await app.meshApprove(row, preset: .view, target: "*computers")
+            == .refused(.line("another admin is deciding")))
         #expect(sent.count == 1)
         #expect(app.meshAdminRefreshesForTesting == 1)
     }

@@ -17,7 +17,7 @@ const {
   storedLocation,
 } = await import('./projectSettings.ts');
 const { MeshFollower } = await import('../services/meshStream.ts');
-type Request = import('../protocol').Request;
+type MeshAdminRequest = import('../services/meshStream.ts').MeshAdminRequest;
 type Response = import('../protocol').Response;
 
 const DOCUMENT = {
@@ -28,7 +28,7 @@ const DOCUMENT = {
 };
 
 function follower(answer: Response = { type: 'ok' }) {
-  const sent: Request[] = [];
+  const sent: MeshAdminRequest[] = [];
   const mesh = new MeshFollower({
     status: () => Promise.resolve({ type: 'error', code: 'NOT_IN_MESH', message: 'x' }),
     request: (request) => {

@@ -136,22 +136,23 @@ struct MeshGrantsMenuTests {
         var sent: [DaemonRequest] = []
         app.meshAdminSendForTesting = { request in
             sent.append(request)
-            if case .meshRevoke(_, nil) = request {
+            if case .meshRevoke(_, nil, _) = request {
                 return Data(#"{"type":"error","code":"RECOVERY_KEY_NEEDED","message":"Revoking an admin takes the recovery key."}"#.utf8)
             }
-            return Data(#"{"type":"mesh_result","mesh":null}"#.utf8)
+            return Data(#"{"type":"mesh_policy_result"}"#.utf8)
         }
         #expect(await app.meshRemoveMember("m-admin") == .needsRecoveryKey)
-        #expect(await app.meshRemoveMember("m-admin", recoveryKey: "paper") == .removed)
-        guard sent.count == 2, case .meshRevoke("m-admin", "paper") = sent[1] else {
+        #expect(await app.meshRemoveAdmin("m-admin", name: "attic", recoveryKey: "paper", others: .init()) == nil)
+        guard sent.count == 2, case .meshRevoke("m-admin", "paper", MeshKeepAndDrop()) = sent[1] else {
             Issue.record("sent \(sent)")
             return
         }
         // A wrong key is a failure to show, not another prompt.
         app.meshAdminSendForTesting = { _ in
-            Data(#"{"type":"error","code":"RECOVERY_KEY_NEEDED","message":"That isn't this mesh's recovery key."}"#.utf8)
+            Data(#"{"type":"error","code":"RECOVERY_KEY_INVALID","message":"m"}"#.utf8)
         }
-        #expect(await app.meshRemoveMember("m-admin", recoveryKey: "wrong") == .failed("That isn't this mesh's recovery key."))
+        #expect(await app.meshRemoveAdmin("m-admin", name: "attic", recoveryKey: "wrong", others: .init())
+            == .init(line: "That isn't a recovery key. Check it for a typo."))
     }
 
     @Test func givenTheDialogClearedTheDraftAsItClosedConfirmingShouldStillSignIt() async throws {

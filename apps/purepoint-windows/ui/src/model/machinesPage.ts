@@ -36,7 +36,9 @@ export function machineStatus(row: MeshComputerRow, disconnected: boolean): Mach
     case 'self':
       return { label: 'This PC', tone: 'ok' };
     case 'ok':
-      return { label: 'Connected', tone: 'ok' };
+      return row.missesChanges === true
+        ? { label: 'Needs an update', tone: 'warn' }
+        : { label: 'Connected', tone: 'ok' };
     case 'unreachable':
     case 'timeout':
       return { label: "Can't reach", tone: 'error' };
@@ -344,22 +346,93 @@ export const PAGE_WORDS = {
   hubStopText:
     "The other machines and your phones lose it. Those that can't reach each other directly lose touch until another machine is the hub.",
   hubStopConfirm: 'Stop Being the Hub',
-  adminOpen: 'Make <here> an admin…',
   adminConfirm: 'Make Admin',
   adminText:
-    "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. <this> can then add, rename and remove machines and devices, and change access.",
+    "You need this only when you can't use <admins>. <this> can then do everything an admin can, and make other machines admins. The key was shown once, on the machine where the mesh was made.",
   adminDone: '<this> is now an admin. Machines that are off find out when they are back on.',
+  role: 'Role',
+  roleAdded: 'Admin, added by <admin>',
+  roleFounding: 'Admin, can only be removed with the recovery key',
+  roleNone: 'Not an admin',
+  adminBadge: 'Admin',
+  adminListAdded: '<name> (added by <admin>)',
+  adminMake: 'Make Admin…',
+  adminMakeTitle: 'Make <name> an admin?',
+  adminMakeText:
+    '<name> can then approve, change and remove machines and devices, but not make another admin. Another admin can undo this later.',
+  adminMakeDevices:
+    "Update PurePoint on your phones and tablets too, or they'll miss later changes.",
+  adminChecking: 'Checking your other machines…',
+  adminNeedsUpdate: 'Update PurePoint on <names> first.',
+  adminNotThere: "<names> can't be reached. It has to be on and connected to become an admin.",
+  adminUnreachable:
+    "<names> can't be reached. If PurePoint there is out of date, it will miss later changes, including removals, until you update it.",
+  adminCheckAgain: 'Check Again',
+  adminAnyway: 'Make Admin Anyway',
+  adminWorking: 'Making It an Admin…',
+  adminMakeDone: '<name> is now an admin. Machines that are off find out when they are back on.',
+  adminOnly: 'Only <admins> can make another machine an admin. Open this page there.',
+  adminHow: 'To make <here> an admin, open its page on <admins> and choose Make Admin.',
+  adminStop: 'Stop Being an Admin…',
+  adminStopTitle: 'Stop <here> being an admin?',
+  adminStopText:
+    'It stays in the mesh and keeps its access, but can no longer approve, change or remove machines and devices. It can be made an admin again on <admins>.',
+  adminStopConfirm: 'Stop Being an Admin',
+  adminRemove: 'Remove as Admin…',
+  adminRemoveTitle: 'Remove <name> as an admin?',
+  adminRemoveConfirm: 'Remove as Admin',
+  adminStopDone: '<name> is no longer an admin. It is still in the mesh.',
+  adminApprove: 'Also make <name> an admin',
+  adminApproveText: 'It can then approve, change and remove machines and devices.',
+  adminApproveElsewhere: 'To make it an admin too, open its page on <admins> once it has joined.',
+  adminApproveUpdate: 'To make it an admin, first update PurePoint on it, then use a new code.',
+  adminApproveAnyway: 'Approve and Make Admin Anyway',
+  adminApproveFailed: "<name> joined, but isn't an admin yet: <reason> Try again from its page.",
+  approveWorking: 'Approving…',
+  joinNeedsUpdate: 'It runs an older PurePoint. Update PurePoint on it, then use a new code.',
+  adminWaiting:
+    "<this> can't approve joins yet. It is waiting for a key from <admins>, and gets it by itself.",
+  adminWaitingShort: 'Approve it on <admins>. <this> is still waiting for its key.',
+  machineNeedsUpdate:
+    '<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it.',
+  machineNeedsUpdateFirst: 'Needs an update before you can add an admin.',
   settleTitle: 'Settle with the recovery key',
   settleText:
-    "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now, admins included.",
+    "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now.",
+  settleMakesAdmin: '<this> becomes an admin.',
   settleConfirm: 'Settle',
-  settleDone:
-    'The mesh keeps what <here> has. Machines that are off find out when they are back on.',
+  settleDone: 'The conflict is settled. Machines that are off find out when they are back on.',
+  settleStays:
+    "<name> was removed on the other side but stays here. Remove it again if it shouldn't be in the mesh.",
   recoveryWorking: 'Checking…',
+  recoverOpen: 'Use the recovery key…',
+  recoverTitle: 'Make <here> an admin with the recovery key',
+  recoverTitleAdded: 'Use the recovery key on <here>',
+  adminTextAdded:
+    "<this> is already an admin. With the mesh's recovery key it can also make other machines admins, and only the key can remove it. The key was shown once, on the machine where the mesh was made.",
+  adminConfirmAdded: 'Use the Key',
+  adminDoneAdded:
+    '<this> can now make other machines admins. Machines that are off find out when they are back on.',
+  keepTitle: 'Who stays an admin',
+  keepText: 'Untick a machine to stop it being an admin. It stays in the mesh.',
+  keepHere: 'You enter the key here',
+  keepFounding: 'Can only be removed with the recovery key',
+  keepAdded: 'Added by <admin>',
+  keepNew: "wasn't in the list before",
+  keepOther: "<here> doesn't know it: if you untick it, it leaves the mesh",
+  keepRemovedThere:
+    "<name> was removed on the other side. If you don't keep it, it leaves the mesh.",
+  keepRemovedHere:
+    'This machine was removed on the other side. Keep it, or use the recovery key on another admin.',
+  recoveryKeyTitle: 'Save your recovery key',
+  recoveryKeyWhy:
+    "You need this key to remove <here> from the mesh if it is lost or stolen, or to manage the mesh when no admin machine is left. PurePoint shows it once and doesn't keep it. Write it down, or put it in a password manager.",
   waitingTitle: 'Waiting for an admin to approve <here>',
   waitingCancel: 'Cancel Request',
   joinWorking: 'Contacting the other machine…',
   joinArrived: '<name> wants to join. Compare the characters it shows, then approve it.',
+  joinApproveHere: 'Approve it here when it asks to join.',
+  joinApproveElsewhere: 'Approve it on <admins> when it asks to join.',
   deviceAccessTitle: 'What this device can do',
   memberId: 'Member ID',
   devicesEmpty: "Add your phone to watch and steer agents when you're away.",
@@ -438,13 +511,14 @@ export const PAGE_WORDS = {
   adminsText: 'Admins approve what joins, and change or remove it.',
   adminsHere:
     '<this> already has full access. An admin can also add and remove devices, and change access.',
-  recoveryKeyText: 'Shown once, on the machine where the mesh was made',
-  recoveryKeyNote:
-    "It makes any machine in the mesh an admin, and removing an admin takes it. PurePoint doesn't keep it, so it can't be shown again.",
+  recoveryKeyText: 'Only needed if a machine that can make admins is lost or stolen.',
+  recoveryKeyNote: 'If you lose the key and all of those machines, nobody can make a new admin.',
   leaveNote: '<this> and the others stop reaching each other.',
   daemonWaiting: "Waiting for PurePoint's daemon on <here>…",
   policyNewer: "Version <version> · newer than <here>'s",
   daemonSilent: "This machine's PurePoint daemon didn't answer.",
+  answerUnread: "PurePoint couldn't read the daemon's answer.",
+  maybeDone: 'It may have gone through all the same. Check before you try again.',
   helpView: 'See agents, terminals, chats and files.',
   helpControl: 'Also type, send prompts, and start and stop agents.',
   helpManage:
@@ -474,7 +548,7 @@ export function leaveMessage(isHub: boolean, isOnlyAdmin: boolean, isAlone: bool
   ].join('\n\n');
 }
 
-/** What an admin is for, beside Make this PC an admin… where this PC isn't one (`access`: its own). */
+/** What an admin is for, and what this PC has already where it isn't one (`access`: its own). */
 export function adminsNote(admin: boolean, access: DeviceAccess): string {
   const full = access.level === 'manage' && access.targets.includes(EVERY_MACHINE);
   return !admin && full ? pageWords(PAGE_WORDS.adminsHere) : PAGE_WORDS.adminsText;

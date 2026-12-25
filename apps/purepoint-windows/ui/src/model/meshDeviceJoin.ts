@@ -103,6 +103,8 @@ export interface PendingRow {
   readonly expiresAt: number;
   /** A machine that left as an admin: approving makes it one again (V8). */
   readonly returningAdmin: boolean;
+  /** Too old for a mesh with added admins, and to become one. */
+  readonly needsUpdate: boolean;
 }
 
 export function pendingRows(
@@ -123,6 +125,7 @@ export function pendingRows(
     at: device.at,
     expiresAt: device.expires_at,
     returningAdmin: device.returning === 'admin',
+    needsUpdate: device.needs_update === true,
   }));
 }
 
@@ -131,12 +134,30 @@ export function isMachineJoin(memberId: string): boolean {
   return memberId.startsWith('m-');
 }
 
+/** Whether an approval makes the machine an admin too. */
+export interface ApproveAdmin {
+  readonly admin?: boolean;
+  readonly anyway?: boolean;
+}
+
 /**
  * Approve… : a phone or tablet in, with `preset` on `to` (`*computers` or one computer; ruling
- * 17). A machine goes in as a full member, so neither is sent for it (V5.1).
+ * 17). A machine goes in as a full member, so neither is sent for it (V5.1); it may be made an
+ * admin at once (`anyway`: past machines that can't be reached).
  */
-export function approveRequest(member: string, preset: MeshPreset, to: string): Request {
-  if (isMachineJoin(member)) return { type: 'mesh_approve', member };
+export function approveRequest(
+  member: string,
+  preset: MeshPreset,
+  to: string,
+  { admin = false, anyway = false }: ApproveAdmin = {},
+): Request {
+  if (isMachineJoin(member)) {
+    return {
+      type: 'mesh_approve',
+      member,
+      ...(admin ? { admin, ...(anyway ? { anyway } : {}) } : {}),
+    };
+  }
   return { type: 'mesh_approve', member, preset, to };
 }
 

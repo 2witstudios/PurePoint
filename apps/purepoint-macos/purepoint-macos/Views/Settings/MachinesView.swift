@@ -98,7 +98,7 @@ struct MachinesView: View {
     private func list(machines: [MachineItem], devices: [DeviceItem]) -> some View {
         let selected = selection(machines: machines, devices: devices)
         if let conflict = appState.meshRoster.conflict { conflictNotice(conflict) }
-        ForEach(appState.pendingJoins) { PendingJoinBanner(row: $0, isAdmin: appState.meshRoster.isAdmin, page: page) }
+        ForEach(appState.pendingJoins) { PendingJoinBanner(row: $0, roster: appState.meshRoster, page: page) }
         if !appState.meshStreamLive {
             Text(MachinesPage.Words.text(MachinesPage.Words.daemonWaiting)).font(.system(size: 11)).foregroundStyle(.secondary)
                 .padding(.horizontal, 20).padding(.top, 6)
@@ -107,7 +107,7 @@ struct MachinesView: View {
         ForEach(machines) { item in
             MachinesListRow(
                 name: item.name, line: item.line, symbol: "desktopcomputer", color: appState.machineColor(item.name),
-                tone: item.status.tone, isYou: item.isThis, selected: item.id == selected
+                tone: item.status.tone, isYou: item.isThis, isAdmin: item.row?.admin == true, selected: item.id == selected
             ) { page.select(item.id) }
                 .accessibilityIdentifier("machines-row-\(item.id)")
         }
@@ -138,7 +138,7 @@ struct MachinesView: View {
     private func conflictNotice(_ conflict: MeshRoster.PolicyConflict) -> some View {
         SettingsNotice(title: "Two admins made different changes", text: conflict.message, tone: .warn) {
             if conflict.recovery {
-                Button("Use the recovery key…") { page.sheet = .becomeAdmin(settle: appState.meshRoster.isAdmin) }.buttonStyle(SettingsButtonStyle())
+                Button(MachinesPage.Words.recoverOpen) { page.sheet = .becomeAdmin(.settle(becomesAdmin: !appState.meshRoster.isAdmin)) }.buttonStyle(SettingsButtonStyle())
             } else if appState.meshRoster.isAdmin {
                 Text("Signing again keeps what this Mac has now. Make any missing change afterwards.")
                     .foregroundStyle(.secondary)
@@ -260,13 +260,15 @@ enum MachinesSheet: Identifiable {
     case saveRecoveryKey
     case join
     case approve(MeshDeviceJoin.Row)
+    /// Named as the page was: the machine may leave while the dialog is open.
+    case makeAdmin(member: String, name: String)
     case rename(member: String)
     case customize(DeviceItem)
     case chooseMachines(DeviceItem)
-    /// Removing an admin takes the recovery key.
-    case removeAdmin(member: String)
-    /// The recovery key: to make this Mac an admin, or (`settle`) on one, to end a conflict.
-    case becomeAdmin(settle: Bool)
+    /// Removing an admin the recovery key made takes that key.
+    case removeAdmin(member: String, name: String)
+    /// The recovery key, used on this Mac.
+    case becomeAdmin(RecoveryKeyUse)
     case connectionLog(MachineState)
 
     var id: String {
@@ -275,10 +277,11 @@ enum MachinesSheet: Identifiable {
         case .saveRecoveryKey: "save-key"
         case .join: "join"
         case .approve(let row): "approve-\(row.memberId)"
+        case .makeAdmin(let member, _): "make-admin-\(member)"
         case .rename(let member): "rename-\(member)"
         case .customize(let device): "customize-\(device.id)"
         case .chooseMachines(let device): "machines-\(device.id)"
-        case .removeAdmin(let member): "remove-\(member)"
+        case .removeAdmin(let member, _): "remove-\(member)"
         case .becomeAdmin: "become-admin"
         case .connectionLog(let machine): "log-\(machine.id)"
         }
@@ -290,7 +293,7 @@ enum MachinesSheet: Identifiable {
 /// A machine, phone or tablet waiting for an admin, over the list.
 private struct PendingJoinBanner: View {
     let row: MeshDeviceJoin.Row
-    let isAdmin: Bool
+    let roster: MeshRoster
     let page: MachinesPageModel
     @Environment(AppState.self) private var appState
 
@@ -300,10 +303,14 @@ private struct PendingJoinBanner: View {
                 .font(.system(size: 12.5, weight: .semibold))
             Text(MachinesPage.Words.text(MachinesPage.Words.pendingShows, fingerprint: row.fingerprint) + " · " + details).font(.system(size: 11)).foregroundStyle(.secondary)
                 .textSelection(.enabled)
-            if isAdmin {
+            if roster.isAdmin {
+                let blocked = roster.approvalBlocked(row)
+                if let blocked { Text(blocked).font(.system(size: 11)).foregroundStyle(MachinesPage.Tone.warn.color) }
                 HStack(spacing: 6) {
-                    Button(MeshDeviceJoin.Text.approve) { page.sheet = .approve(row) }
-                        .buttonStyle(SettingsButtonStyle(kind: .primary))
+                    if blocked == nil {
+                        Button(MeshDeviceJoin.Text.approve) { page.sheet = .approve(row) }
+                            .buttonStyle(SettingsButtonStyle(kind: .primary))
+                    }
                     Button(MeshDeviceJoin.Text.refuse) { page.confirming = refusal }.buttonStyle(SettingsButtonStyle())
                 }
                 .disabled(page.working)

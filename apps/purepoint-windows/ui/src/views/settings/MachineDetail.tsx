@@ -12,6 +12,13 @@ import {
   sessionLines,
 } from '../../model/meshDeviceJoin.ts';
 import { MESH_ADMIN_TEXTS, type MeshPreset } from '../../model/meshGrants.ts';
+import {
+  adminEntry,
+  adminLine,
+  foundingNames,
+  otherAdminNames,
+  roleLine,
+} from '../../model/meshAdmins.ts';
 import { type MeshRoster, rosterName } from '../../model/meshMachines.ts';
 import {
   type DeviceAccess,
@@ -202,7 +209,45 @@ export interface MachineActions {
   readonly update?: (() => void) | undefined;
   readonly wake?: (() => void) | undefined;
   readonly remove?: (() => void) | undefined;
+  readonly makeAdmin?: (() => void) | undefined;
+  readonly stopAdmin?: (() => void) | undefined;
   readonly showLog: (machine: MachineState) => void;
+}
+
+/** Whether the machine is an admin and who made it one, with the one change that applies. */
+function RoleFact({
+  roster,
+  member,
+  note,
+  onMake,
+  onStop,
+}: {
+  roster: MeshRoster;
+  member: string;
+  note?: string | undefined;
+  onMake?: (() => void) | undefined;
+  onStop?: (() => void) | undefined;
+}) {
+  const run = onMake ?? onStop;
+  return (
+    <Fact
+      label={PAGE_WORDS.role}
+      note={note}
+      action={
+        run === undefined ? undefined : (
+          <button type="button" className="settings-button" onClick={run}>
+            {onMake !== undefined
+              ? PAGE_WORDS.adminMake
+              : member === roster.thisMember
+                ? PAGE_WORDS.adminStop
+                : PAGE_WORDS.adminRemove}
+          </button>
+        )
+      }
+    >
+      {roleLine(roster, member)}
+    </Fact>
+  );
 }
 
 function present(items: readonly (DetailAction | false | undefined)[]): readonly DetailAction[] {
@@ -236,12 +281,15 @@ export function MachineDetail({
 }) {
   const connection = machine?.snapshot();
   const disconnected = connection?.state.kind === 'disconnected';
-  const status = machineStatus(row, disconnected);
+  // That it needs an update is said once here, by the notice.
+  const { missesChanges, ...unmarked } = row;
+  const status = machineStatus(unmarked, disconnected);
   const help = machineHelp(row);
   const addresses = dialledAddresses(row);
   // Only a machine that doesn't answer may be asleep; one that refuses is awake.
   const unreachable = row.state === 'unreachable' || row.state === 'timeout';
-  const older = isOlderVersion(row.daemonVersion, version);
+  const older = isOlderVersion(row.daemonVersion, version) || row.needsUpdate === true;
+  const makers = foundingNames(roster);
   const hidden = connection?.hiddenProjectCount ?? 0;
   const connect =
     machine === undefined
@@ -253,7 +301,7 @@ export function MachineDetail({
   const hubName = rosterName(roster, roster.hub?.memberId) ?? 'the hub';
   const description = [
     row.daemonVersion === null ? null : `PurePoint ${row.daemonVersion}`,
-    older ? 'update available' : null,
+    older && row.needsUpdate !== true ? 'update available' : null,
     row.admin ? 'admin' : null,
     row.offline && row.lastSeen !== null ? `last seen ${meshAgo(row.lastSeen, nowSeconds)}` : null,
   ]
@@ -330,6 +378,17 @@ export function MachineDetail({
               )}
             </div>
           )}
+          {row.needsUpdate === true && (
+            <div
+              className="machines-help"
+              data-tone={missesChanges === true ? 'warn' : undefined}
+              data-testid="machines-needs-update"
+            >
+              {missesChanges === true
+                ? pageWords(PAGE_WORDS.machineNeedsUpdate, { name: row.name })
+                : PAGE_WORDS.machineNeedsUpdateFirst}
+            </div>
+          )}
           {!disconnected && row.state === 'ok' && (
             <Fact label="Route" note={row.address ?? undefined}>
               {[
@@ -366,6 +425,17 @@ export function MachineDetail({
         </Card>
         <Card title="What this machine can do" testId="machines-member">
           <p className="machines-text">{pageWords(PAGE_WORDS.machineCanDo, { name: row.name })}</p>
+          <RoleFact
+            roster={roster}
+            member={row.id}
+            note={
+              row.admin || actions.makeAdmin !== undefined || makers === ''
+                ? undefined
+                : pageWords(PAGE_WORDS.adminOnly, { admins: makers })
+            }
+            onMake={actions.makeAdmin}
+            onStop={actions.stopAdmin}
+          />
         </Card>
         <Card title="About">
           <MemberFacts
@@ -539,7 +609,8 @@ export function ThisPcDetail({
   admin,
   onRename,
   onHub,
-  onBecomeAdmin,
+  onRecover,
+  onStopAdmin,
   onLeave,
 }: {
   row: MeshComputerRow;
@@ -550,7 +621,10 @@ export function ThisPcDetail({
   onRename: () => void;
   /** Make this PC the hub, or turn the hub off. */
   onHub: (on: boolean) => void;
-  onBecomeAdmin: () => void;
+  /** Use the recovery key, which makes this PC an admin that can make others. */
+  onRecover: () => void;
+  /** Give up being an admin another one added. */
+  onStopAdmin: () => void;
   onLeave: () => void;
 }) {
   const { hub } = roster;
@@ -565,9 +639,8 @@ export function ThisPcDetail({
       : hub.isHub
         ? 'the hub: other machines and phones meet here'
         : `hub: ${hubName}${hub.linked ? '' : ' (not connected)'}`;
-  const adminNames = roster.members
-    .filter((member) => member.admin && !roster.revoked.has(member.id))
-    .map((member) => (member.id === roster.thisMember ? 'This PC' : member.name));
+  const makers = foundingNames(roster);
+  const added = adminEntry(roster, roster.thisMember)?.founding === false;
   const rename: DetailAction = { title: MESH_ADMIN_TEXTS.rename, run: onRename };
   return (
     <div data-testid="machines-this-pc">
@@ -634,17 +707,34 @@ export function ThisPcDetail({
           <Fact
             label="Admins"
             note={adminsNote(admin, deviceAccess(roster.grants, roster.thisMember, nowSeconds))}
+          >
+            {roster.admins.length === 0 ? 'None' : adminLine(roster)}
+          </Fact>
+          <RoleFact
+            roster={roster}
+            member={roster.thisMember}
+            note={
+              admin
+                ? roster.rootKey
+                  ? undefined
+                  : pageWords(PAGE_WORDS.adminWaiting, { admins: otherAdminNames(roster) })
+                : makers === ''
+                  ? undefined
+                  : pageWords(PAGE_WORDS.adminHow, { admins: makers })
+            }
+            onStop={added ? onStopAdmin : undefined}
+          />
+          <Fact
+            label="Recovery key"
+            note={PAGE_WORDS.recoveryKeyNote}
             action={
-              admin ? undefined : (
-                <button type="button" className="settings-button" onClick={onBecomeAdmin}>
-                  {pageWords(PAGE_WORDS.adminOpen)}
+              roster.founding ? undefined : (
+                <button type="button" className="settings-button" onClick={onRecover}>
+                  {PAGE_WORDS.recoverOpen}
                 </button>
               )
             }
           >
-            {adminNames.length === 0 ? 'None' : adminNames.join(', ')}
-          </Fact>
-          <Fact label="Recovery key" note={PAGE_WORDS.recoveryKeyNote}>
             {PAGE_WORDS.recoveryKeyText}
           </Fact>
           <Fact

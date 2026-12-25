@@ -312,7 +312,7 @@ nonisolated enum MeshGrants {
         static let removeConfirm = "Remove"
         static let recoveryTitle = "Enter the recovery key to remove <name>"
         static let recoveryMessage =
-            "<name> is an admin. Removing an admin takes the mesh's recovery key, shown once when the mesh was created. PurePoint doesn't keep it."
+            "<name> can only be removed with the mesh's recovery key, shown once when the mesh was made. PurePoint doesn't keep it."
         static let recoveryField = "Recovery key"
         static let recoveryConfirm = "Remove"
         static let restart = "Restart PurePoint\u{2026}"

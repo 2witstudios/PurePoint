@@ -13,10 +13,13 @@ struct MachinesPageFixtureTests {
                 let route: String?
                 let rttMs: Int?
                 let lastSeen: Int64?
+                let needsUpdate: Bool?
             }
             struct Expect: Decodable { let line: String; let tone: String }
             let name: String
             let row: Row
+            /// The daemon's `added_admins`.
+            let addedAdmins: Bool?
             let disconnected: Bool
             let expect: Expect
         }
@@ -71,11 +74,12 @@ struct MachinesPageFixtureTests {
         let words: [String: String]
     }
 
+    private static let url = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("docs/reference/fixtures/machines-page/page.json")
+
     private func fixture() throws -> Fixture {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("docs/reference/fixtures/machines-page/page.json")
-        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: Self.url))
     }
 
     @Test func givenAMachineShouldSayHowItIsInAFewWordsLikeWindows() throws {
@@ -87,13 +91,31 @@ struct MachinesPageFixtureTests {
             let row = MeshDeviceCatalog.ComputerRow(
                 id: "m-b", memberId: "m-b", name: "studio", source: .mesh, admin: false, certNotAfter: nil, state: state,
                 route: test.row.route.flatMap(MeshDeviceCatalog.Route.init), rttMs: test.row.rttMs,
-                lastSeen: test.row.lastSeen)
+                lastSeen: test.row.lastSeen, needsUpdate: test.row.needsUpdate == true,
+                missesChanges: test.row.needsUpdate == true && test.addedAdmins == true)
             let line = MachinesPage.line(
                 row, disconnected: test.disconnected, now: Date(timeIntervalSince1970: fixture.now))
             #expect(line == test.expect.line.replacingOccurrences(of: "<this>", with: MachinesPage.thisMachine), "\(test.name)")
             #expect(
                 MachinesPage.status(row, disconnected: test.disconnected).tone.rawValue == test.expect.tone,
                 "\(test.name)")
+        }
+    }
+
+    /// Its page has a notice for the changes it misses; whatever else is wrong with it stays its status.
+    @Test func givenAMachineThatMissesChangesShouldHaveTheStatusOnItsPageItHasWithoutThem() {
+        for state in ["ok", "not_listed", "not_granted", "version", "unreachable", "revoked"] {
+            for disconnected in [false, true] {
+                var row = MeshDeviceCatalog.ComputerRow(
+                    id: "m-b", memberId: "m-b", name: "studio", source: .mesh, admin: false, certNotAfter: nil,
+                    state: MeshDeviceCatalog.State(rawValue: state), needsUpdate: true, missesChanges: true)
+                let item = MachineItem(
+                    id: row.id, name: row.name, isThis: false, status: MachinesPage.status(row, disconnected: disconnected),
+                    line: "", row: row)
+                row.missesChanges = false
+                #expect(row.state != nil)
+                #expect(item.pageStatus == MachinesPage.status(row, disconnected: disconnected), "\(state) \(disconnected)")
+            }
         }
     }
 
@@ -171,19 +193,79 @@ struct MachinesPageFixtureTests {
             "hubStopTitle": Words.hubStopTitle,
             "hubStopText": Words.hubStopText,
             "hubStopConfirm": Words.hubStopConfirm,
-            "adminOpen": Words.adminOpen,
             "adminConfirm": Words.adminConfirm,
             "adminText": Words.adminText,
             "adminDone": Words.adminDone,
+            "adminConfirmAdded": Words.adminConfirmAdded,
+            "adminTextAdded": Words.adminTextAdded,
+            "adminDoneAdded": Words.adminDoneAdded,
+            "role": Words.role,
+            "roleAdded": Words.roleAdded,
+            "roleFounding": Words.roleFounding,
+            "roleNone": Words.roleNone,
+            "adminBadge": Words.adminBadge,
+            "adminListAdded": Words.adminListAdded,
+            "adminMake": Words.adminMake,
+            "adminMakeTitle": Words.adminMakeTitle,
+            "adminMakeText": Words.adminMakeText,
+            "adminMakeDevices": Words.adminMakeDevices,
+            "adminChecking": Words.adminChecking,
+            "adminNeedsUpdate": Words.adminNeedsUpdate,
+            "adminNotThere": Words.adminNotThere,
+            "adminUnreachable": Words.adminUnreachable,
+            "adminCheckAgain": Words.adminCheckAgain,
+            "adminAnyway": Words.adminAnyway,
+            "adminWorking": Words.adminWorking,
+            "adminMakeDone": Words.adminMakeDone,
+            "adminOnly": Words.adminOnly,
+            "adminHow": Words.adminHow,
+            "adminStop": Words.adminStop,
+            "adminStopTitle": Words.adminStopTitle,
+            "adminStopText": Words.adminStopText,
+            "adminStopConfirm": Words.adminStopConfirm,
+            "adminRemove": Words.adminRemove,
+            "adminRemoveTitle": Words.adminRemoveTitle,
+            "adminRemoveConfirm": Words.adminRemoveConfirm,
+            "adminStopDone": Words.adminStopDone,
+            "adminApprove": Words.adminApprove,
+            "adminApproveText": Words.adminApproveText,
+            "adminApproveElsewhere": Words.adminApproveElsewhere,
+            "adminApproveUpdate": Words.adminApproveUpdate,
+            "adminApproveAnyway": Words.adminApproveAnyway,
+            "adminApproveFailed": Words.adminApproveFailed,
+            "approveWorking": Words.approveWorking,
+            "joinNeedsUpdate": Words.joinNeedsUpdate,
+            "adminWaiting": Words.adminWaiting,
+            "adminWaitingShort": Words.adminWaitingShort,
+            "machineNeedsUpdate": Words.machineNeedsUpdate,
+            "machineNeedsUpdateFirst": Words.machineNeedsUpdateFirst,
             "settleTitle": Words.settleTitle,
             "settleText": Words.settleText,
+            "settleMakesAdmin": Words.settleMakesAdmin,
             "settleConfirm": Words.settleConfirm,
             "settleDone": Words.settleDone,
+            "settleStays": Words.settleStays,
             "recoveryWorking": Words.recoveryWorking,
+            "recoverOpen": Words.recoverOpen,
+            "recoverTitle": Words.recoverTitle,
+            "recoverTitleAdded": Words.recoverTitleAdded,
+            "keepTitle": Words.keepTitle,
+            "keepText": Words.keepText,
+            "keepHere": Words.keepHere,
+            "keepFounding": Words.keepFounding,
+            "keepAdded": Words.keepAdded,
+            "keepNew": Words.keepNew,
+            "keepOther": Words.keepOther,
+            "keepRemovedThere": Words.keepRemovedThere,
+            "keepRemovedHere": Words.keepRemovedHere,
+            "recoveryKeyTitle": Words.recoveryKeyTitle,
+            "recoveryKeyWhy": Words.recoveryKeyWhy,
             "waitingTitle": Words.waitingTitle,
             "waitingCancel": Words.waitingCancel,
             "joinWorking": Words.joinWorking,
             "joinArrived": Words.joinArrived,
+            "joinApproveHere": Words.joinApproveHere,
+            "joinApproveElsewhere": Words.joinApproveElsewhere,
             "deviceAccessTitle": Words.deviceAccessTitle,
             "memberId": Words.memberID,
             "devicesEmpty": Words.devicesEmpty,
@@ -247,11 +329,43 @@ struct MachinesPageFixtureTests {
             "daemonWaiting": Words.daemonWaiting,
             "policyNewer": Words.policyNewer,
             "daemonSilent": Words.daemonSilent,
+            "answerUnread": Words.answerUnread,
+            "maybeDone": Words.maybeDone,
             "helpView": Words.helpView,
             "helpControl": Words.helpControl,
             "helpManage": Words.helpManage,
         ]
         #expect(mine == (try fixture().words))
+    }
+
+    @Test func givenTheRecoveryKeyShouldListWhoStaysAnAdminLikeWindows() throws {
+        let page = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: Self.url)) as? [String: Any])
+        let cases = try #require(page["stays"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for item in cases {
+            let members = try #require(item["members"] as? [String: String])
+            let reply: [String: Any] = [
+                "type": "mesh_result", "mesh": ["member_id": item["here"] ?? "", "policy_version": 1],
+                "admins": item["admins"] ?? [],
+                "policy": ["members": members.map { ["id": $0.key, "name": $0.value, "kind": "computer"] }],
+                "policy_conflict": ["message": "", "recovery": true, "admins": item["rivals"] ?? []],
+            ]
+            let roster = try #require(MeshRoster.decode(JSONSerialization.data(withJSONObject: reply)))
+            let staying = StayingAdmins(admins: roster.adminChoices(removing: nil))
+            let rows: [NSDictionary] = staying.admins.map {
+                [
+                    "id": $0.id, "name": $0.name, "ticked": !staying.dropped.contains($0.id),
+                    "note": $0.note(isNew: false), "warning": $0.warning ?? NSNull(),
+                ] as NSDictionary
+            }
+            let expect = try #require(item["expect"] as? [[String: Any]])
+            let expected: [NSDictionary] = expect.map { row in
+                var row = row
+                for key in ["name", "note"] { row[key] = MachinesPage.Words.text(row[key] as? String ?? "") }
+                return row as NSDictionary
+            }
+            #expect(rows == expected, "\(item["name"] ?? "")")
+        }
     }
 
     @Test func givenAFailedChangeShouldSayWhatItStillHasLikeWindows() {

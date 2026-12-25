@@ -37,6 +37,8 @@ nonisolated enum MeshDeviceJoin {
         let via: String
         /// Set when the mesh lists it already: a machine that left comes back as what it was (V8).
         var returning: Returning? = nil
+        /// Too old for a mesh with added admins, and to become one.
+        var needsUpdate: Bool? = nil
 
         enum Returning: String, Sendable, Decodable { case member, admin }
 
@@ -44,6 +46,7 @@ nonisolated enum MeshDeviceJoin {
 
         private enum CodingKeys: String, CodingKey {
             case name, at, via, fingerprint, returning
+            case needsUpdate = "needs_update"
             case memberId = "member_id"
             case expiresAt = "expires_at"
         }
@@ -55,7 +58,7 @@ nonisolated enum MeshDeviceJoin {
         switch frame {
         case .snapshot(_, let pending, _, _, _): pending
         case .pending(let pending): pending
-        case .event, .deviceSessions, .projectSettings, .joining: current
+        case .event, .deviceSessions, .projectSettings, .joining, .admins: current
         }
     }
 
@@ -88,7 +91,7 @@ nonisolated enum MeshDeviceJoin {
         switch frame {
         case .snapshot(_, _, _, _, let joining): joining
         case .joining(let joining): joining
-        case .event, .pending, .deviceSessions, .projectSettings: current
+        case .event, .pending, .deviceSessions, .projectSettings, .admins: current
         }
     }
 
@@ -136,7 +139,7 @@ nonisolated enum MeshDeviceJoin {
         switch frame {
         case .snapshot(_, _, let sessions, _, _): sessions
         case .deviceSessions(let sessions): sessions
-        case .event, .pending, .projectSettings, .joining: current
+        case .event, .pending, .projectSettings, .joining, .admins: current
         }
     }
 
@@ -210,6 +213,8 @@ nonisolated enum MeshDeviceJoin {
         let at: Int64
         /// A machine that left as an admin: approving makes it one again (V8).
         let returningAdmin: Bool
+        /// Too old for a mesh with added admins, and to become one.
+        var needsUpdate = false
 
         var id: String { memberId }
         var isMachine: Bool { MeshDeviceJoin.isMachine(memberId) }
@@ -227,7 +232,7 @@ nonisolated enum MeshDeviceJoin {
         pending.map {
             Row(memberId: $0.memberId, name: $0.name, fingerprint: $0.fingerprint ?? fingerprint($0.memberId),
                 via: $0.via == thisMember ? nil : names[$0.via] ?? $0.via, at: $0.at,
-                returningAdmin: $0.returning == .admin)
+                returningAdmin: $0.returning == .admin, needsUpdate: $0.needsUpdate == true)
         }
     }
 
@@ -292,9 +297,13 @@ nonisolated enum MeshDeviceJoin {
 // Here, not in DaemonProtocol.swift: the iPhone app compiles that file without this one.
 nonisolated extension DaemonRequest {
     /// Approve… : a phone or tablet with `preset` on `to`; a machine is a full member, so neither
-    /// is sent for it (V5.1).
-    static func meshApproval(member: String, preset: MeshGrants.Preset, to: String) -> DaemonRequest {
+    /// is sent for it (V5.1), but it may be made an admin at once (`anyway`: past machines that can't
+    /// be reached).
+    static func meshApproval(
+        member: String, preset: MeshGrants.Preset, to: String, admin: Bool = false, anyway: Bool = false
+    ) -> DaemonRequest {
         MeshDeviceJoin.isMachine(member)
-            ? .meshApprove(member: member) : .meshApprove(member: member, preset: preset, to: to)
+            ? .meshApprove(member: member, admin: admin, anyway: admin && anyway)
+            : .meshApprove(member: member, preset: preset, to: to)
     }
 }

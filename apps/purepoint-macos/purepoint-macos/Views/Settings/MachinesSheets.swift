@@ -29,32 +29,29 @@ struct MachinesSheetView: View {
         case .join:
             JoinMeshSheet()
         case .approve(let row):
-            ApproveSheet(row: row)
+            ApproveSheet(row: row, page: page) { await appState.meshAdminCheck() }
+        case .makeAdmin(let member, let name):
+            MakeAdminSheet(member: member, name: name, page: page) { await appState.meshAdminCheck(for: member) }
         case .rename(let member):
             RenameSheet(member: member)
         case .customize(let device):
             CustomizeSheet(device: device)
         case .chooseMachines(let device):
             ChooseMachinesSheet(device: device)
-        case .removeAdmin(let member):
-            let name = appState.meshRoster.name(of: member)
+        case .removeAdmin(let member, let name):
             RecoveryKeySheet(
                 title: MeshGrants.Text.named(MeshGrants.Text.recoveryTitle, name),
                 message: MeshGrants.Text.named(MeshGrants.Text.recoveryMessage, name),
-                confirm: MeshGrants.Text.recoveryConfirm, isDestructive: true
-            ) { key in
-                switch await appState.meshRemoveMember(member, recoveryKey: key) {
-                case .removed: nil
-                case .needsRecoveryKey: "That isn't this mesh's recovery key."
-                case .failed(let message): message
-                }
-            }
-        case .becomeAdmin(let settle):
+                confirm: MeshGrants.Text.recoveryConfirm, isDestructive: true,
+                admins: appState.meshRoster.adminChoices(removing: member)
+            ) { await page.removeAdmin(member, name: name, recoveryKey: $0, others: $1, appState: appState) }
+        case .becomeAdmin(let use):
+            let makers = appState.meshRoster.foundingNames
             RecoveryKeySheet(
-                title: settle ? Words.settleTitle : Words.text(Words.adminOpen).replacingOccurrences(of: "…", with: ""),
-                message: Words.text(settle ? Words.settleText : Words.adminText),
-                confirm: settle ? Words.settleConfirm : Words.adminConfirm
-            ) { await page.becomeAdmin(recoveryKey: $0, settle: settle, appState: appState) }
+                title: Words.text(use.title),
+                message: Words.text(use.text, admins: makers.isEmpty ? "an admin machine" : makers),
+                confirm: use.confirm, admins: appState.meshRoster.adminChoices(removing: nil)
+            ) { await page.becomeAdmin(recoveryKey: $0, others: $1, use: use, appState: appState) }
         case .connectionLog(let machine):
             MachineConnectionLogView(machine: machine) { dismiss() }
         }
@@ -72,6 +69,7 @@ private struct SheetFailure: View {
             Text(message).foregroundStyle(Color(nsColor: Theme.sidebarErrorText)).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("machines-sheet-failure")
+                .onChange(of: message, initial: true) { announce(message) }
         }
     }
 }
@@ -96,6 +94,17 @@ private extension Text {
     func sheetText() -> some View {
         foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
+}
+
+/// Says `message`, which appeared away from the focus, to VoiceOver.
+@MainActor private func announce(_ message: String) {
+    AccessibilityNotification.Announcement(message).post()
+}
+
+/// Runs `action`, except for a key held down: it would confirm again whatever its first press led to.
+@MainActor private func unlessHeld(_ action: () -> Void) {
+    if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+    action()
 }
 
 private extension Set {
@@ -184,10 +193,9 @@ private struct SaveRecoveryKeySheet: View {
     @State private var saved = false
 
     var body: some View {
-        SettingsSheet(title: "Save your recovery key") {
+        SettingsSheet(title: MachinesPage.Words.recoveryKeyTitle) {
             if again { SettingsNotice(title: MachinesPage.Words.recoveryKeyAgain, tone: .warn) }
-            Text("If you lose this Mac, this key is the only way to manage your machines and devices again. PurePoint doesn't keep it after you continue. Write it down, or put it in a password manager.")
-                .sheetText()
+            Text(MachinesPage.Words.text(MachinesPage.Words.recoveryKeyWhy)).sheetText()
             SheetCode(code: recoveryKey, identifier: "machines-recovery-key")
             SettingsCopyButton(label: "Copy Key", text: recoveryKey)
             Toggle("I've saved the recovery key", isOn: $saved)
@@ -238,12 +246,19 @@ private struct InviteSheet: View {
         MeshDeviceJoin.arrived(appState.pendingJoins, machine: kind == .computer, earlier: earlier)
     }
 
+    /// Why the join that arrived has no Approve… here.
+    private var blocked: String? {
+        let roster = appState.meshRoster
+        return roster.isAdmin ? arrived.flatMap(roster.approvalBlocked) : MeshDeviceJoin.Text.pendingNotAdmin
+    }
+
     var body: some View {
         SettingsSheet(title: kind == .device ? MeshDeviceJoin.Text.inviteTitle : "Add a machine", width: 460) {
             if let arrived {
                 SettingsNotice(
                     title: MachinesPage.Words.text(MachinesPage.Words.joinArrived, name: arrived.name),
                     text: arrived.fingerprint, tone: .ok)
+                if let blocked { Text(blocked).foregroundStyle(MachinesPage.Tone.warn.color).fixedSize(horizontal: false, vertical: true) }
             }
             if kind == .device {
                 Text(MeshDeviceJoin.Text.inviteHelp).sheetText()
@@ -259,7 +274,7 @@ private struct InviteSheet: View {
             }
             .disabled(loader.outcome == nil)
             Button(MeshDeviceJoin.Text.inviteDone) { dismiss() }.keyboardShortcut(.cancelAction)
-            if let arrived, appState.meshRoster.isAdmin {
+            if let arrived, blocked == nil {
                 Button(MeshDeviceJoin.Text.approve) { page.sheet = .approve(arrived) }
                     .keyboardShortcut(.defaultAction).buttonStyle(SettingsButtonStyle(kind: .primary))
             }
@@ -272,7 +287,7 @@ private struct InviteSheet: View {
             Text("1. Install PurePoint on the other machine.").sheetText()
             Text("2. There, open Settings › Machines & devices, choose Join a mesh and paste this code. On a server, run the command instead.")
                 .sheetText()
-            Text("3. Approve it here when it asks to join.").sheetText()
+            Text("3. " + appState.meshRoster.approveStep).sheetText()
         }
     }
 
@@ -357,16 +372,32 @@ private struct JoinMeshSheet: View {
     }
 }
 
-/// Approve…: compare the characters, then, for a phone or tablet, what it may do and where. A machine
-/// is a full member, so there is nothing to choose (V5.1).
+/// Approve…: compare the characters, then, for a phone or tablet, what it may do and where, or for a
+/// machine, which is a full member (V5.1), whether it becomes an admin too. It stays open until the
+/// daemon answers: a refusal means nobody joined, so it can be tried again.
 private struct ApproveSheet: View {
+    private typealias Words = MachinesPage.Words
     let row: MeshDeviceJoin.Row
+    let page: MachinesPageModel
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @State private var preset = MeshGrants.Preset.manage
     @State private var target = MachinesPage.everyMachine
+    @State private var wantsAdmin = false
+    @State private var check: MeshAdminCheck
     @State private var sending = false
     @State private var failure: String?
+
+    init(row: MeshDeviceJoin.Row, page: MachinesPageModel, ask: @escaping () async -> MeshRoster.InTheWay) {
+        self.row = row
+        self.page = page
+        _check = State(initialValue: MeshAdminCheck(ask))
+    }
+
+    private var approval: JoinApproval {
+        JoinApproval(row: row, founding: appState.meshRoster.founding, wantsAdmin: wantsAdmin, found: check.found)
+    }
+    private var canSend: Bool { approval.canSend(busy: sending || check.pause.isOn) }
 
     var body: some View {
         SettingsSheet(title: MeshDeviceJoin.Text.fill(MeshDeviceJoin.Text.approveTitle, name: row.name)) {
@@ -380,6 +411,8 @@ private struct ApproveSheet: View {
                 Text(MeshDeviceJoin.Text.approveMachineAccess).sheetText()
                 if row.returningAdmin {
                     SettingsNotice(title: MeshDeviceJoin.Text.approveReturningAdmin, tone: .warn)
+                } else {
+                    adminChoice
                 }
             } else {
                 PresetChoices(selection: $preset)
@@ -392,18 +425,168 @@ private struct ApproveSheet: View {
             }
             SheetFailure(message: failure)
         } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(MeshDeviceJoin.Text.approveConfirm, action: approve).keyboardShortcut(.defaultAction)
-                .buttonStyle(SettingsButtonStyle(kind: .primary)).disabled(sending)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
+            Button(confirm) { unlessHeld(approve) }.keyboardShortcut(.defaultAction)
+                .buttonStyle(SettingsButtonStyle(kind: .primary))
+                .disabled(!canSend)
+        }
+        .interactiveDismissDisabled(sending)
+        // This Mac may become one that can make admins while the dialog is open.
+        .task(id: approval.canChoose) { if approval.canChoose { await check.run() } }
+    }
+
+    private var confirm: String {
+        if sending { return Words.approveWorking }
+        return approval.anyway ? Words.adminApproveAnyway : MeshDeviceJoin.Text.approveConfirm
+    }
+
+    @ViewBuilder private var adminChoice: some View {
+        let makers = appState.meshRoster.foundingNames
+        if approval.canChoose {
+            Toggle(isOn: Binding(get: { approval.admin }, set: { wantsAdmin = $0 })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Words.text(Words.adminApprove, name: row.name))
+                    Text(Words.adminApproveText).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .disabled(sending || check.isBlocked)
+            .accessibilityIdentifier("machines-approve-admin")
+            if approval.admin || check.isBlocked { AdminCheckNotes(check: check, busy: sending) }
+        } else if row.needsUpdate {
+            Text(Words.adminApproveUpdate).sheetText()
+        } else if !makers.isEmpty {
+            Text(Words.text(Words.adminApproveElsewhere, admins: makers)).sheetText()
         }
     }
 
     private func approve() {
+        guard canSend else { return }
+        let approval = approval
         sending = true
+        failure = nil
         Task {
-            failure = await appState.meshApproveDevice(row.memberId, preset: preset, target: target)
+            let refusal = await page.approve(
+                row, preset: preset, target: target, admin: approval.admin, anyway: approval.anyway, appState: appState)
             sending = false
-            if failure == nil { dismiss() }
+            switch refusal {
+            case nil: dismiss()
+            case .machines(let machines)?: check.show(machines)
+            case .line(let line)?:
+                failure = line
+                // The machines may have changed, and going ahead anyway was meant for those listed.
+                if self.approval.canChoose { await check.run() }
+            }
+        }
+    }
+}
+
+// MARK: - Making an admin
+
+/// What a check for machines that would miss a new admin found, with Check Again; nothing once every
+/// machine answered well.
+private struct AdminCheckNotes: View {
+    private typealias Words = MachinesPage.Words
+    let check: MeshAdminCheck
+    let busy: Bool
+
+    var body: some View {
+        Group { notes }
+            .onChange(of: check.found, initial: true) {
+                let said = check.found.map(sentences) ?? []
+                if !said.isEmpty { announce(said.map(\.words).joined(separator: " ")) }
+            }
+    }
+
+    /// What was found, a sentence each.
+    private func sentences(_ found: MeshRoster.InTheWay) -> [(words: String, tone: MachinesPage.Tone)] {
+        func words(_ words: String, _ names: [String]) -> String {
+            Words.text(words, names: MeshNameList.joined(names, .and))
+        }
+        return (found.needsUpdate.isEmpty ? [] : [(words(Words.adminNeedsUpdate, found.needsUpdate), .error)])
+            + (found.newAdmin.map { [(words(Words.adminNotThere, [$0]), .error)] } ?? [])
+            + (found.unreachable.isEmpty ? [] : [(words(Words.adminUnreachable, found.unreachable), .warn)])
+    }
+
+    @ViewBuilder private var notes: some View {
+        if let found = check.found {
+            if !found.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(sentences(found), id: \.words) { SettingsNotice(title: $0.words, tone: $0.tone) }
+                    Button(Words.adminCheckAgain) { Task { await check.run() } }
+                        .buttonStyle(SettingsButtonStyle()).disabled(busy)
+                        .accessibilityIdentifier("machines-check-again")
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(Words.adminChecking).sheetText()
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// Make Admin… on a machine's page. It stays open until the daemon made it one, or says why not.
+private struct MakeAdminSheet: View {
+    private typealias Words = MachinesPage.Words
+    let member: String
+    let name: String
+    let page: MachinesPageModel
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+    @State private var check: MeshAdminCheck
+    @State private var sending = false
+    @State private var failure: String?
+
+    init(member: String, name: String, page: MachinesPageModel, ask: @escaping () async -> MeshRoster.InTheWay) {
+        self.member = member
+        self.name = name
+        self.page = page
+        _check = State(initialValue: MeshAdminCheck(ask))
+    }
+
+    private var confirm: String {
+        if sending { return Words.adminWorking }
+        return check.needsAnyway ? Words.adminAnyway : Words.adminConfirm
+    }
+
+    var body: some View {
+        SettingsSheet(title: Words.text(Words.adminMakeTitle, name: name)) {
+            Text(Words.text(Words.adminMakeText, name: name)).sheetText()
+            // Their version isn't known here.
+            if appState.meshRoster.current.contains(where: { $0.kind == "device" }) {
+                Text(Words.adminMakeDevices).sheetText()
+            }
+            AdminCheckNotes(check: check, busy: sending)
+            SheetFailure(message: failure)
+        } buttons: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
+            Button(confirm) { unlessHeld(make) }.keyboardShortcut(.defaultAction)
+                .buttonStyle(SettingsButtonStyle(kind: .primary))
+                .disabled(sending || !check.canMake)
+        }
+        .interactiveDismissDisabled(sending)
+        .task { await check.run() }
+    }
+
+    private func make() {
+        guard !sending, check.canMake else { return }
+        let anyway = check.needsAnyway
+        sending = true
+        failure = nil
+        Task {
+            let refusal = await page.makeAdmin(member, name: name, anyway: anyway, appState: appState)
+            sending = false
+            switch refusal {
+            case nil: dismiss()
+            case .machines(let machines)?: check.show(machines)
+            case .line(let line)?:
+                failure = line
+                // The machines may have changed, and going ahead anyway was meant for those listed.
+                await check.run()
+            }
         }
     }
 }
@@ -610,42 +793,121 @@ private struct ChooseMachinesSheet: View {
     }
 }
 
-/// Asks for the mesh's recovery key and says why one was refused.
+/// Asks for the mesh's recovery key and says why one was refused. It lists every machine that stays an
+/// admin, and the person can untick any but this Mac. When the admins changed meanwhile the key wasn't
+/// used: it lists them again, with the key still typed in.
 private struct RecoveryKeySheet: View {
     let title: String
     let message: String
     let confirm: String
     var isDestructive = false
-    let submit: (String) async -> String?
+    let submit: (String, MeshKeepAndDrop) async -> MeshRoster.RecoveryRefusal?
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
+    /// The other admins as the person sees them, which is what is sent.
+    @State private var staying: StayingAdmins
+    /// The list just changed.
+    @State private var pause = ConfirmPause()
     @State private var sending = false
     @State private var failure: String?
 
-    private var trimmed: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+    init(
+        title: String, message: String, confirm: String, isDestructive: Bool = false,
+        admins: [MeshRoster.AdminChoice],
+        submit: @escaping (String, MeshKeepAndDrop) async -> MeshRoster.RecoveryRefusal?
+    ) {
+        self.title = title
+        self.message = message
+        self.confirm = confirm
+        self.isDestructive = isDestructive
+        self.submit = submit
+        _staying = State(initialValue: StayingAdmins(admins: admins))
+    }
+
+    private var canSend: Bool { staying.canSend(key: key, busy: sending || pause.isOn) }
 
     var body: some View {
         SettingsSheet(title: title) {
             Text(message).sheetText()
-            SecureField(MeshGrants.Text.recoveryField, text: $key).textFieldStyle(.roundedBorder).disabled(sending)
+            SecureField(MeshGrants.Text.recoveryField, text: $key).textFieldStyle(.roundedBorder)
+                // Never off, which would take the focus: what is typed while it is sent isn't sent.
                 .onChange(of: key) { failure = nil }
                 .accessibilityIdentifier("machines-recovery-field")
+            if !staying.admins.isEmpty { StayingAdminsList(staying: $staying).disabled(sending) }
             SheetFailure(message: failure)
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
-            Button(sending ? MachinesPage.Words.recoveryWorking : confirm, action: send).keyboardShortcut(.defaultAction)
+            Button(sending ? MachinesPage.Words.recoveryWorking : confirm) { unlessHeld(send) }
+                .keyboardShortcut(.defaultAction)
                 .buttonStyle(SettingsButtonStyle(kind: isDestructive ? .destructive : .primary))
-                .disabled(sending || trimmed.isEmpty)
+                .disabled(!canSend)
         }
         .interactiveDismissDisabled(sending)
     }
 
     private func send() {
+        guard canSend else { return }
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         sending = true
+        failure = nil
         Task {
-            failure = await submit(trimmed)
-            sending = false
-            if failure == nil { dismiss() }
+            let refusal = await submit(key, staying.others)
+            defer { sending = false }
+            guard let refusal else { return dismiss() }
+            failure = refusal.line
+            if let now = refusal.admins {
+                pause.start()
+                staying.relist(now)
+            }
+        }
+    }
+}
+
+/// Every machine that is still an admin once the recovery key is used, this Mac first.
+private struct StayingAdminsList: View {
+    private typealias Words = MachinesPage.Words
+    @Binding var staying: StayingAdmins
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Words.keepTitle).font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text(Words.keepText).font(.system(size: 11)).sheetText()
+            }
+            // The buttons stay on a small screen however many there are.
+            if staying.admins.count > 5 {
+                ScrollView { rows }.frame(height: 240)
+            } else {
+                rows
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("machines-staying-admins")
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !staying.asksAboutHere {
+                row(MachinesPage.thisMachine, Words.keepHere, isOn: .constant(true)).disabled(true)
+            }
+            ForEach(staying.admins) { admin in
+                row(
+                    admin.name, admin.note(isNew: staying.added.contains(admin.id)), warning: admin.warning,
+                    isOn: Binding(
+                        get: { !staying.dropped.contains(admin.id) }, set: { staying.dropped.set(admin.id, !$0) }))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func row(_ name: String, _ note: String, warning: String? = nil, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
+                if let warning { Text(warning).font(.system(size: 11)) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

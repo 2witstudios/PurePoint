@@ -277,16 +277,21 @@ final class MeshMembershipTests: XCTestCase {
             .adopting(policy: policy(8, added: true), now: now).get()
             .adopting(policy: policy(9, added: true, by: addedID), now: now).get()
         XCTAssertEqual(held.policy.version, 9, "the added admin's own policy")
+        let studio = MeshAdmin(memberId: F.computer, founding: true)
+        XCTAssertEqual(held.admins, [studio, MeshAdmin(memberId: addedID, addedBy: F.computer)])
+        XCTAssertEqual(Fixture.membership().admins, [], "a policy without its admin set names none")
 
         let stopped = try held.adopting(policy: policy(10, added: false, stopped: true), now: now).get()
         XCTAssertThrowsError(try stopped.adopting(policy: policy(11, added: true, by: addedID), now: now).get(), "its own policy")
         XCTAssertNoThrow(try stopped.adopting(policy: policy(11, added: false, stopped: true), now: now).get())
+        XCTAssertEqual(stopped.admins, [studio])
 
         // A founding admin that hasn't heard signs on; what this device knows stays in force beside it.
         for listed in [false, true] {
             let unaware = try stopped.adopting(policy: policy(11, added: listed), now: now).get()
             XCTAssertThrowsError(try unaware.adopting(policy: policy(12, added: true, by: addedID), now: now).get(),
                                  "listed again: \(listed)")
+            XCTAssertEqual(unaware.admins, [studio], "whatever the policy marks: \(listed)")
         }
     }
 

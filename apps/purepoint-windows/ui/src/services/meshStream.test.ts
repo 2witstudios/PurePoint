@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Response } from '../protocol';
 import type { MeshStreamMessage } from '../model/meshDeviceCatalog';
+import { PAGE_WORDS } from '../model/machinesPage.ts';
 import { type MeshAdminRequest, type MeshBackend, MeshFollower } from './meshStream';
 import type { SubscriptionStateEvent } from './subscriptions';
 import { meshSnapshot } from '../test/meshSnapshot.ts';
@@ -364,6 +365,28 @@ describe('MeshFollower admin requests (Devices, rulings 16–17)', () => {
       message: 'daemon gone',
     });
   });
+
+  it.each([
+    ['timeout', 'Timed out waiting for the daemon', PAGE_WORDS.daemonSilent],
+    ['eof', 'Connection to daemon closed', PAGE_WORDS.daemonSilent],
+    ['malformed', 'Unreadable reply from the daemon: x', PAGE_WORDS.answerUnread],
+    ['not_running', 'Daemon is not running', null],
+  ])(
+    'given %s, should say what became of a change, and that one sent may have gone through',
+    async (kind, message, said) => {
+      const { subject } = withRequests(() =>
+        Promise.reject(Object.assign(new Error(message), { kind })),
+      );
+      const line =
+        said !== null
+          ? `${said} It may have gone through all the same. Check before you try again.`
+          : message;
+      expect(await subject.adminRequests([grant('m-studio')])).toEqual({ code: '', message: line });
+      expect((await subject.approve('m-den', 'manage', '*computers')).refusal?.message).toBe(line);
+      // An invite changes nothing in the mesh.
+      expect(await subject.invite('device')).toMatchObject({ message });
+    },
+  );
 });
 
 describe('MeshFollower device joins (C46, ruling 31)', () => {
@@ -561,7 +584,10 @@ describe('MeshFollower device joins (C46, ruling 31)', () => {
 
   it('given Approve, should send the preset on its target and read the roster again', async () => {
     const { subject, request, status } = withJoins();
-    expect(await subject.approve('d-aaaaaaaa', 'control', 'm-studio')).toBeNull();
+    expect(await subject.approve('d-aaaaaaaa', 'control', 'm-studio')).toEqual({
+      refusal: null,
+      adminRefusal: null,
+    });
     expect(request.mock.calls.map(([sent]) => sent)).toEqual([
       { type: 'mesh_approve', member: 'd-aaaaaaaa', preset: 'control', to: 'm-studio' },
     ]);

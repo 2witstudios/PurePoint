@@ -55,7 +55,9 @@ import {
   meshStreamChangesRoster,
 } from '../model/meshMachines';
 import { type MeshEffectiveGrants, meshEffectiveGrantsFrom } from '../model/meshGrants';
+import { type MachinesInTheWay, machinesInTheWay } from '../model/meshAdmins';
 import {
+  type ApproveAdmin,
   type DeviceSession,
   type MeshDeviceInvite,
   approveRequest,
@@ -67,7 +69,7 @@ import {
 } from '../model/meshDeviceJoin';
 import { MESH_GRANT_NOT_FOUND, type MeshPreset } from '../model/meshGrants';
 import { PAGE_WORDS, setAccessRequests } from '../model/machinesPage';
-import { daemonRequest } from './daemon';
+import { type DaemonErrorKind, daemonRequest, isDaemonError } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
 /** What the page's admin actions send. */
@@ -187,6 +189,21 @@ const DAEMON_SILENT: DaemonRefusal = {
   code: '',
   message: PAGE_WORDS.daemonSilent,
 };
+
+/** Failures after the request was sent: the daemon may have done it, or still be at it. */
+const NO_ANSWER: ReadonlySet<DaemonErrorKind> = new Set(['timeout', 'eof', 'malformed', 'io']);
+
+/** A refusal here, or a request that got no answer. */
+interface SendRefusal extends DaemonRefusal {
+  readonly unanswered?: 'silent' | 'unread';
+}
+
+/** What to say of a change that failed: without an answer it may have gone through. */
+function changeRefusal({ unanswered, ...refusal }: SendRefusal): DaemonRefusal {
+  if (unanswered === undefined) return refusal;
+  const said = unanswered === 'unread' ? PAGE_WORDS.answerUnread : PAGE_WORDS.daemonSilent;
+  return { ...refusal, message: `${said} ${PAGE_WORDS.maybeDone}` };
+}
 
 export class MeshFollower {
   readonly store: StoreApi<MeshFollowState>;
@@ -311,9 +328,32 @@ export class MeshFollower {
     return null;
   }
 
-  /** Approve… : sign the member in, a device with `preset` on `to`; the stream then drops it from the list. */
-  approve(member: string, preset: MeshPreset, to: string): Promise<DaemonRefusal | null> {
-    return this.adminRequests([approveRequest(member, preset, to)]);
+  /**
+   * Approve… : sign the member in, a device with `preset` on `to`, a machine as an admin too if
+   * asked; the stream then drops it from the list. A machine can join and still not become an
+   * admin (`adminRefusal`).
+   */
+  async approve(
+    member: string,
+    preset: MeshPreset,
+    to: string,
+    admin: ApproveAdmin = {},
+  ): Promise<{ refusal: DaemonRefusal | null; adminRefusal: DaemonRefusal | null }> {
+    const { response, refusal } = await this.send(approveRequest(member, preset, to, admin));
+    await this.rereadRoster();
+    const adminRefusal =
+      response?.type === 'mesh_policy_result' ? (response.admin_error ?? null) : null;
+    return { refusal: refusal && changeRefusal(refusal), adminRefusal };
+  }
+
+  /**
+   * The machines that stand in the way of a new admin (up to 10 seconds): `newAdmin`, or null for
+   * one that is still joining. A check that fails names none: making the admin checks again, and
+   * says why it can't.
+   */
+  async adminCheck(newAdmin: string | null): Promise<MachinesInTheWay> {
+    const { response } = await this.send({ type: 'mesh_admin_check' });
+    return machinesInTheWay(response, this.roster, newAdmin);
   }
 
   /** Refuse… : the member is told; the stream then drops it from the list. */
@@ -324,8 +364,8 @@ export class MeshFollower {
   /** One request to the local daemon: its reply, or a refusal (a failed send has no code). */
   private async send(
     request: MeshAdminRequest,
-  ): Promise<{ response: Response; refusal: null } | { response: null; refusal: DaemonRefusal }> {
-    const refused = (refusal: DaemonRefusal) => ({ response: null, refusal });
+  ): Promise<{ response: Response; refusal: null } | { response: null; refusal: SendRefusal }> {
+    const refused = (refusal: SendRefusal) => ({ response: null, refusal });
     const send = this.backend.request?.bind(this.backend);
     if (send === undefined) {
       return refused({ code: '', message: 'This machine cannot change the mesh.' });
@@ -339,7 +379,19 @@ export class MeshFollower {
         ...(response.detail == null ? {} : { detail: response.detail }),
       });
     } catch (error) {
-      return refused({ code: '', message: error instanceof Error ? error.message : String(error) });
+      if (!isDaemonError(error)) {
+        return refused({
+          code: '',
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      const { kind, message } = error;
+      if (!NO_ANSWER.has(kind)) return refused({ code: '', message });
+      return refused({
+        code: '',
+        message,
+        unanswered: kind === 'malformed' ? 'unread' : 'silent',
+      });
     }
   }
 
@@ -378,14 +430,15 @@ export class MeshFollower {
    * the roster again. Returns that refusal (a failed send reads as one with no code), or null.
    */
   async adminRequests(requests: readonly MeshAdminRequest[]): Promise<DaemonRefusal | null> {
-    return (await this.sendAll(requests)).refusal;
+    const { refusal } = await this.sendAll(requests);
+    return refusal && changeRefusal(refusal);
   }
 
   /** `adminRequests`, and whether the roster could be read afterwards. */
   private async sendAll(
     requests: readonly MeshAdminRequest[],
-  ): Promise<{ refusal: DaemonRefusal | null; read: boolean }> {
-    let refusal: DaemonRefusal | null = null;
+  ): Promise<{ refusal: SendRefusal | null; read: boolean }> {
+    let refusal: SendRefusal | null = null;
     for (const request of requests) {
       ({ refusal } = await this.send(request));
       if (refusal !== null) break;
@@ -552,6 +605,8 @@ export class MeshFollower {
       this.daemonProjectSettings = settings;
       this.store.setState({ projectSettings: settings });
     }
+    // The admins changed: `mesh_status` lists them, with what this computer may do.
+    if (message.type === 'admins') void this.rereadRoster();
     // Only a snapshot or an event names computers: any other frame (pending joins, device
     // sessions, project settings, or a type this client doesn't know) changes no entry or roster.
     if (message.type !== 'snapshot' && message.type !== 'event') {

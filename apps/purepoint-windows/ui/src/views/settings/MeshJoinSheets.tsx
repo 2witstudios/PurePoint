@@ -7,6 +7,7 @@
 // The device words are the shared fixture's (`docs/reference/fixtures/mesh-device-join`).
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  type ApproveAdmin,
   MESH_DEVICE_JOIN_TEXTS as TEXTS,
   type MeshDeviceInvite,
   type PendingRow,
@@ -15,6 +16,7 @@ import {
   localTime,
 } from '../../model/meshDeviceJoin.ts';
 import type { MeshPreset } from '../../model/meshGrants.ts';
+import type { AdminRefusal, MachinesInTheWay } from '../../model/meshAdmins.ts';
 import type { DaemonRefusal } from '../../model/meshMachines.ts';
 import {
   EVERY_MACHINE,
@@ -28,9 +30,10 @@ import {
 import type { MemberKind } from '../../protocol';
 import { onCloseHeld, quitWindow } from '../../services/windowChrome.ts';
 import { ModalSheet } from '../shell/ModalSheet.tsx';
+import { AdminCheckNotes, passedOver, useAdminCheck } from './AdminDialogs.tsx';
 import { InviteQrCode } from './InviteQrCode.tsx';
 import type { MachineTarget } from './MeshDialogs.tsx';
-import { CopyButton, Dialog, DialogButtons } from './settingsParts.tsx';
+import { CopyButton, Dialog, DialogButtons, useSettled } from './settingsParts.tsx';
 
 /** Unix seconds now. */
 const wallClock = () => Date.now() / 1000;
@@ -42,6 +45,7 @@ const wallClock = () => Date.now() / 1000;
 export function MeshInviteSheet({
   kind,
   invite,
+  approveStep,
   waiting,
   onDone,
   now = wallClock,
@@ -50,6 +54,8 @@ export function MeshInviteSheet({
   kind: MemberKind;
   /** Ask this computer's daemon for a new invite. */
   invite: (kind: MemberKind) => Promise<MeshDeviceInvite | DaemonRefusal>;
+  /** A machine's last step: where to approve it. */
+  approveStep: string;
   /** The joins waiting for an answer, above the code, which stays for the next one. */
   waiting?: ReactNode;
   onDone: () => void;
@@ -118,7 +124,7 @@ export function MeshInviteSheet({
               There, open Settings › Machines &amp; devices, choose <b>Join a mesh</b> and paste
               this code. On a server, run the command instead.
             </li>
-            <li>Approve it here when it asks to join.</li>
+            <li>{approveStep}</li>
           </ol>
         )}
         {failure !== null && (
@@ -169,33 +175,70 @@ export function MeshInviteSheet({
   );
 }
 
-/** Approve… : compare the characters, then, for a phone or tablet, choose what it may do and where. */
+/**
+ * Approve… : compare the characters, then, for a phone or tablet, choose what it may do and where,
+ * or for a machine, whether it becomes an admin too. It stays open until the daemon answers: a
+ * refusal means nobody joined, so it can be tried again.
+ */
 export function MeshApproveSheet({
   row,
   targets,
+  askAdmin,
+  adminElsewhere,
   onApprove,
   onCancel,
 }: {
   row: PendingRow;
   targets: readonly MachineTarget[];
-  onApprove: (preset: MeshPreset, target: string) => void;
+  /** Which machines stand in the way of a new admin; null where this PC can't make one. */
+  askAdmin: (() => Promise<MachinesInTheWay>) | null;
+  /** The machines that can make an admin, where this PC can't. */
+  adminElsewhere: string;
+  /** Approves it: why not, or null once it joined and this can close. */
+  onApprove: (
+    preset: MeshPreset,
+    target: string,
+    admin: ApproveAdmin,
+  ) => Promise<AdminRefusal | null>;
   onCancel: () => void;
 }) {
   const [preset, setPreset] = useState<MeshPreset>('manage');
   const [target, setTarget] = useState(EVERY_MACHINE);
+  const [wanted, setWanted] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const machine = isMachineJoin(row.memberId);
+  // One that was an admin comes back as one: there is nothing to choose.
+  const choice = machine && !row.returningAdmin;
+  const check = useAdminCheck(choice && !row.needsUpdate ? askAdmin : null);
+  // This PC may stop being one that can make admins while the box is ticked.
+  const admin = wanted && askAdmin !== null && !row.needsUpdate && !check.blocked;
+  const anyway = admin && check.anyway;
+  const settled = useSettled(!wanted ? '' : admin ? passedOver(check) : 'not an admin');
+  const approve = () => {
+    setSending(true);
+    setRefusal(null);
+    void onApprove(preset, target, { admin, anyway }).then((refused) => {
+      setSending(false);
+      if (refused === null) return;
+      if (refused.machines !== undefined) {
+        check.show(refused.machines);
+        return;
+      }
+      setRefusal(refused.line);
+      if (admin) check.again();
+    });
+  };
   return (
     <Dialog
       title={deviceJoinText(TEXTS.approveTitle, { name: row.name })}
+      description={deviceJoinText(machine ? TEXTS.approveCompareMachine : TEXTS.approveCompare, {
+        fingerprint: row.fingerprint,
+        time: localTime(row.at),
+      })}
       testId="machines-approve"
-      onCancel={onCancel}
+      onCancel={sending ? null : onCancel}
     >
-      <p className="sidebar-confirm-message">
-        {deviceJoinText(machine ? TEXTS.approveCompareMachine : TEXTS.approveCompare, {
-          fingerprint: row.fingerprint,
-          time: localTime(row.at),
-        })}
-      </p>
       {machine ? (
         <>
           <p className="sidebar-confirm-message">{TEXTS.approveMachineAccess}</p>
@@ -204,6 +247,36 @@ export function MeshApproveSheet({
               {TEXTS.approveReturningAdmin}
             </p>
           )}
+          {choice &&
+            (row.needsUpdate ? (
+              <p className="sidebar-confirm-message">{PAGE_WORDS.adminApproveUpdate}</p>
+            ) : askAdmin === null ? (
+              adminElsewhere !== '' && (
+                <p className="sidebar-confirm-message">
+                  {pageWords(PAGE_WORDS.adminApproveElsewhere, { admins: adminElsewhere })}
+                </p>
+              )
+            ) : (
+              <>
+                <div className="machines-choices">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={admin}
+                      disabled={check.blocked || sending}
+                      onChange={(event) => {
+                        setWanted(event.target.checked);
+                      }}
+                    />
+                    <span>
+                      {pageWords(PAGE_WORDS.adminApprove, { name: row.name })}
+                      <small>{PAGE_WORDS.adminApproveText}</small>
+                    </span>
+                  </label>
+                </div>
+                {(admin || check.blocked) && <AdminCheckNotes check={check} busy={sending} />}
+              </>
+            ))}
         </>
       ) : (
         <>
@@ -249,12 +322,23 @@ export function MeshApproveSheet({
           </label>
         </>
       )}
+      {refusal !== null && (
+        <p className="settings-error" role="alert">
+          {refusal}
+        </p>
+      )}
       <DialogButtons
-        confirm={TEXTS.approveConfirm}
-        onConfirm={() => {
-          onApprove(preset, target);
-        }}
-        onCancel={onCancel}
+        confirm={
+          sending
+            ? PAGE_WORDS.approveWorking
+            : anyway
+              ? PAGE_WORDS.adminApproveAnyway
+              : TEXTS.approveConfirm
+        }
+        busy={sending}
+        disabled={(admin && check.found === null) || !settled}
+        onConfirm={approve}
+        onCancel={sending ? null : onCancel}
       />
     </Dialog>
   );
@@ -319,12 +403,13 @@ export function RecoveryKeySheet({
     );
   }
   return (
-    <Dialog key="save" title="Save your recovery key" testId="machines-recovery" onCancel={null}>
-      <p className="sidebar-confirm-message">
-        If you lose this PC, this key is the only way to manage your machines and devices again.
-        PurePoint shows it once and doesn&apos;t keep it. Write it down, or put it in a password
-        manager.
-      </p>
+    <Dialog
+      key="save"
+      title={PAGE_WORDS.recoveryKeyTitle}
+      description={pageWords(PAGE_WORDS.recoveryKeyWhy)}
+      testId="machines-recovery"
+      onCancel={null}
+    >
       {again && (
         <p className="sidebar-confirm-message settings-warning" role="alert">
           {PAGE_WORDS.recoveryKeyAgain}

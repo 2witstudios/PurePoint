@@ -35,6 +35,11 @@ function roster(admin: boolean): MeshRoster {
     listening: [],
     hub: null,
     conflict: null,
+    rivalAdmins: [],
+    addedAdmins: false,
+    admins: [],
+    founding: false,
+    rootKey: false,
     grants: [],
   };
 }

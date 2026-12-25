@@ -146,6 +146,8 @@ struct MeshMembershipSections: View {
     /// How a machine is now, in words, and the colour of its dot.
     let state: (MeshComputer) -> (text: String, tone: Color)
     @State private var confirmLeave = false
+    /// Read from the policy when it changes: that checks the admins' signatures.
+    @State private var admins: [MeshAdmin] = []
 
     var body: some View {
         Section {
@@ -158,6 +160,11 @@ struct MeshMembershipSections: View {
                         Text(state.text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
+                    if admins.contains(where: { $0.memberId == computer.id }) {
+                        Text("Admin").font(.caption2).foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .outline(.secondary.opacity(0.4), in: Capsule())
+                    }
                     Circle().fill(state.tone).frame(width: 8, height: 8).accessibilityHidden(true)
                 }
                 .frame(minHeight: 44)
@@ -169,7 +176,13 @@ struct MeshMembershipSections: View {
             }
         } header: {
             Text(membership.meshName.map { "Mesh · \($0)" } ?? "Mesh")
+        } footer: {
+            let makers = admins.filter(\.founding).map { MeshNames.name(memberId: $0.memberId) ?? $0.memberId }
+            if !makers.isEmpty {
+                Text("To make a machine an admin, open Settings › Machines & devices on \(MeshNameList.joined(makers, .or)).")
+            }
         }
+        .onChange(of: membership.policyEnvelope, initial: true) { admins = membership.admins }
         Section {
             LabeledContent("Fingerprint", value: membership.fingerprint).font(.system(.body, design: .monospaced))
             LabeledContent("Policy", value: membership.policy.description)

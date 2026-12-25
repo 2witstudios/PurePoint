@@ -4,7 +4,7 @@ import { act } from '@testing-library/react';
 import { vi } from 'vitest';
 import type { MeshStreamMessage } from '../model/meshDeviceCatalog.ts';
 import type { MeshPolicyGrant } from '../model/meshGrants.ts';
-import type { Response } from '../protocol';
+import type { MeshAdmin, Response } from '../protocol';
 import { type MeshAdminRequest, type MeshBackend, MeshFollower } from '../services/meshStream.ts';
 import type { SubscriptionStateEvent } from '../services/subscriptions.ts';
 
@@ -58,6 +58,14 @@ export interface RosterOptions {
   readonly grants?: readonly MeshPolicyGrant[];
   readonly status?: object;
   readonly members?: readonly object[];
+  /** The other admins, as `mesh_status` lists them. */
+  readonly admins?: readonly MeshAdmin[];
+  /** Who added this PC; without it, an admin here is a founding one. */
+  readonly addedBy?: string;
+  /** What the daemon says of the policy; without it, whether anyone here was added. */
+  readonly addedAdmins?: boolean;
+  /** Whether this PC can approve joins. */
+  readonly rootKey?: boolean;
 }
 
 export const MEMBERS = [
@@ -72,6 +80,10 @@ export function rosterReply({
   grants = [],
   status = {},
   members = MEMBERS,
+  admins = [],
+  addedBy,
+  addedAdmins = addedBy !== undefined || admins.some(({ added_by }) => added_by !== undefined),
+  rootKey = admin,
 }: RosterOptions = {}): Response {
   return {
     type: 'mesh_result',
@@ -83,10 +95,22 @@ export function rosterReply({
       policy_version: 4,
       cert_expires_at: 1,
       root_fingerprint: 'aa',
-      founding: true,
-      root_key: true,
-      added_admins: false,
+      founding: admin && addedBy === undefined,
+      root_key: rootKey,
+      added_admins: addedAdmins,
     },
+    admins: [
+      ...(admin
+        ? [
+            {
+              member_id: 'm-this',
+              founding: addedBy === undefined,
+              ...(addedBy === undefined ? {} : { added_by: addedBy }),
+            },
+          ]
+        : []),
+      ...admins,
+    ],
     policy: {
       mesh_id: 'x',
       name: 'Home',

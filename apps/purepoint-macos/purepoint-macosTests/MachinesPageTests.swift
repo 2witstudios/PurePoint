@@ -388,10 +388,10 @@ struct MachinesPageTests {
 
     @Test func givenTheMeshAdministrationShouldSendWhatTheDaemonReads() async {
         let app = app()
-        let sent = record(app)
+        let sent = record(app, reply: #"{"type":"mesh_result","mesh":null}"#)
         #expect(await app.meshSetHub(true) == nil)
         #expect(await app.meshSetHub(false) == nil)
-        #expect(await app.meshBecomeAdmin(recoveryKey: "PAPER") == nil)
+        #expect(await app.meshBecomeAdmin(recoveryKey: "PAPER", others: .init()) == nil)
         // Signing again is this Mac renamed to the name it has.
         #expect(await app.meshSignAgain() == nil)
         #expect(sent() == [
@@ -409,12 +409,12 @@ struct MachinesPageTests {
         app.meshAdminSendForTesting = { _ in
             Data(#"{"type":"error","code":"RECOVERY_KEY_OTHER_MESH","message":"no"}"#.utf8)
         }
-        let refusal = await page.becomeAdmin(recoveryKey: "PAPER", settle: false, appState: app)
-        #expect(refusal?.hasPrefix("That is another mesh's recovery key.") == true)
+        let refusal = await page.becomeAdmin(recoveryKey: "PAPER", others: .init(), use: .become, appState: app)
+        #expect(refusal?.line.hasPrefix("That is another mesh's recovery key.") == true)
         #expect(page.notice == nil && page.failure == nil)
 
         app.meshAdminSendForTesting = { _ in Data(#"{"type":"mesh_result","mesh":null}"#.utf8) }
-        #expect(await page.becomeAdmin(recoveryKey: "PAPER", settle: false, appState: app) == nil)
+        #expect(await page.becomeAdmin(recoveryKey: "PAPER", others: .init(), use: .become, appState: app) == nil)
         #expect(page.notice?.hasPrefix(MachinesPage.thisMachine + " is now an admin.") == true)
         page.select("m-studio")
         #expect(page.notice == nil)
