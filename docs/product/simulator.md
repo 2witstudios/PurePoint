@@ -66,6 +66,8 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - Given Select Element in a pane and a click on the screen, should outline the smallest element there and show a card with its label, and with Add to Chat and Cancel (SIM-31). Nothing is sent to the simulator, no control is taken, and it works while an agent drives. Escape cancels. A pane that may only watch does not offer it. When the screen turns or the simulator goes off, the outline goes.
 - Given Add to Chat, should put the element in the message box of the workspace's chat, after what is typed there, and send nothing. With several chats it is the one used last. With none, the pane says so and keeps the selection.
 - Given what an element says (its label, value and identifier), should treat it as untrusted: one line, no invisible characters, double quotes made single, 200 characters at most each.
+- Given Open Link in a pane's menu, should open the web page or deep link on the simulator (SIM-32). An address without a scheme is a web page: `http` for localhost and numeric addresses, `https` for others.
+- Given a pane's More menu, should set or clear the simulator's location and set its text size, and press volume up, volume down and shake, showing only the buttons the simulator lists (SIM-33, SIM-34). What a simulator cannot do, it says in the pane (`SIM_UNSUPPORTED`).
 - Given a simulator that is deleted, should end its claim and close its panes (`removed`) within seconds. A list that fails is not a deletion.
 - Given a daemon that stops, starts again or dies, should leave none of the engines' processes behind.
 
@@ -84,7 +86,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - **Android app names** are package names: its shell does not tell what an icon is called.
 - **An emulator the person started without its control port** has to be turned off and opened from PurePoint.
 - **A daemon that is a systemd service** (Linux) takes the emulators it started with it when the service stops: systemd ends everything the service started.
-- Real phones, audio, camera, location and biometrics are not there.
+- Real phones, audio, camera and biometrics are not there.
 
 ## How it is tested
 

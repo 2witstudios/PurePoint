@@ -178,6 +178,25 @@ struct SimulatorInputTests {
     }
     #endif
 
+    // MARK: - What a person types
+
+    @Test func aLinkWithoutASchemeIsAWebPage() {
+        let links = [
+            "example.com/a": "https://example.com/a", "https://a.b": "https://a.b", "myapp://open?x=1": "myapp://open?x=1",
+            " myapp:item/3 ": "myapp:item/3", "tel:5551234": "tel:5551234", "mailto:a@b.c": "mailto:a@b.c",
+            "localhost:3000/x": "http://localhost:3000/x", "127.0.0.1:8080": "http://127.0.0.1:8080",
+            "example.com:8443": "https://example.com:8443",
+        ]
+        for (typed, link) in links { #expect(SimEntry.link(typed) == link) }
+        #expect(SimEntry.link("  ") == nil)
+    }
+
+    @Test func aLocationIsLatitudeThenLongitude() {
+        let place = SimPlace(latitude: 51.5, longitude: -0.12)
+        #expect(SimEntry.location("51.5, -0.12") == place && SimEntry.location(" 51.5 -0.12 ") == place)
+        for wrong in ["", "51.5", "91, 0", "0, 181", "a, b", "1, 2, 3", "nan, 0"] { #expect(SimEntry.location(wrong) == nil) }
+    }
+
     @Test func waitingOpsJoinOnlyWhereNothingIsLost() {
         func at(_ x: Double) -> CGPoint { CGPoint(x: x, y: 0.5) }
         let move = SimOp.input(.touch(.move, at(0.2)))

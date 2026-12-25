@@ -253,6 +253,23 @@ final class SimSession: ViewerStreamOwner {
 
     func has(_ button: SimButton) -> Bool { sim?.buttons.contains(button) == true }
 
+    /// Opens what a person typed: a web page or an app's deep link.
+    func openLink(_ typed: String) {
+        guard let link = SimEntry.link(typed) else { return }
+        send(.openURL(link))
+    }
+
+    func setLocation(_ typed: String) {
+        guard let location = SimEntry.location(typed) else {
+            say("Type a location as latitude, longitude: 51.5074, -0.1278")
+            return
+        }
+        send(.location(location))
+    }
+
+    func clearLocation() { send(.location(nil)) }
+    func setTextSize(_ size: SimTextSize) { send(.textSize(size)) }
+
     // MARK: - Selecting
 
     func startSelecting() {

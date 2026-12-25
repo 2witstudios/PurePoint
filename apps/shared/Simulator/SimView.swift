@@ -21,6 +21,9 @@ struct SimView: View {
     var chat: () -> SimChat? = { nil }
     var onFocus: () -> Void = {}
     @State private var showsPicker = false
+    @State private var asksLink = false
+    @State private var asksLocation = false
+    @State private var typed = ""
     @State private var showsKeyboard = false
 
     private var drives: Bool { mayDrive && !session.isRefused }
@@ -44,6 +47,17 @@ struct SimView: View {
         .onChange(of: session.isDrivingHere) { _, driving in if !driving { showsKeyboard = false } }
         .onChange(of: isOn) { _, on in if !on { showsKeyboard = false } }
         .onChange(of: drives) { _, drives in if !drives { session.stopSelecting() } }
+        .alert("Open Link", isPresented: $asksLink) {
+            TextField("Web address or app link", text: $typed).autocorrectionDisabled()
+            Button("Open") { session.openLink(typed) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Set Location", isPresented: $asksLocation) {
+            TextField("Latitude, longitude", text: $typed).autocorrectionDisabled()
+            Button("Set") { session.setLocation(typed) }
+            Button("Clear Location") { session.clearLocation() }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     // MARK: - Header
@@ -68,7 +82,8 @@ struct SimView: View {
             if isOn, drives {
                 buttons
                 select
-                if wide { tools } else { more }
+                if wide { tools }
+                more(wide: wide)
                 #if os(iOS)
                 typing
                 #endif
@@ -89,7 +104,7 @@ struct SimView: View {
                 HStack(spacing: 20) {
                     buttons
                     select
-                    more
+                    more(wide: false)
                     Spacer(minLength: 4)
                     #if os(iOS)
                     typing
@@ -162,19 +177,28 @@ struct SimView: View {
         if has(.lock) { icon("Lock", "lock") { session.input(.button(.lock)) } }
     }
 
-    @ViewBuilder private var more: some View {
+    /// The rest, and what is beside it only where there is room.
+    @ViewBuilder private func more(wide: Bool) -> some View {
         // A recording under way must be easy to end.
-        if session.sim?.recording == true { recordButton }
+        if !wide, session.sim?.recording == true { recordButton }
         Menu {
-            Button("Rotate", systemImage: "rotate.right", action: session.rotate)
-            if session.sim?.appearance != nil {
-                Button(appearanceTitle, systemImage: "circle.lefthalf.filled", action: session.toggleAppearance)
+            if !wide { hiddenTools }
+            Section {
+                Button("Open Link\u{2026}", systemImage: "link") { ask($asksLink) }
+                Button("Set Location\u{2026}", systemImage: "location") { ask($asksLocation) }
+                Menu("Text Size", systemImage: "textformat.size") {
+                    ForEach(SimTextSize.allCases, id: \.self) { size in
+                        Button(size.title) { session.setTextSize(size) }
+                    }
+                }
             }
-            Button("Take Screenshot", systemImage: "camera", action: session.screenshot)
-            Button(recordTitle, systemImage: "record.circle") {
-                session.setRecording(session.sim?.recording != true)
+            Section {
+                if has(.volumeUp) { Button("Volume Up", systemImage: "speaker.plus") { session.input(.button(.volumeUp)) } }
+                if has(.volumeDown) { Button("Volume Down", systemImage: "speaker.minus") { session.input(.button(.volumeDown)) } }
+                if has(.shake) {
+                    Button("Shake", systemImage: "iphone.radiowaves.left.and.right") { session.input(.button(.shake)) }
+                }
             }
-            if has(.lock) { Button("Lock", systemImage: "lock") { session.input(.button(.lock)) } }
         } label: {
             Image(systemName: "ellipsis.circle")
         }
@@ -184,6 +208,25 @@ struct SimView: View {
         #endif
         .fixedSize()
         .accessibilityLabel("More")
+    }
+
+    private func ask(_ question: Binding<Bool>) {
+        typed = ""
+        question.wrappedValue = true
+    }
+
+    private var hiddenTools: some View {
+        Section {
+            Button("Rotate", systemImage: "rotate.right", action: session.rotate)
+            if session.sim?.appearance != nil {
+                Button(appearanceTitle, systemImage: "circle.lefthalf.filled", action: session.toggleAppearance)
+            }
+            Button("Take Screenshot", systemImage: "camera", action: session.screenshot)
+            Button(recordTitle, systemImage: "record.circle") {
+                session.setRecording(session.sim?.recording != true)
+            }
+            if has(.lock) { Button("Lock", systemImage: "lock") { session.input(.button(.lock)) } }
+        }
     }
 
     private var appearanceTitle: String {

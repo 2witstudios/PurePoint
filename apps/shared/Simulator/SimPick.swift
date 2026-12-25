@@ -84,3 +84,39 @@ nonisolated extension SimPicked {
         chats.filter { usedAt($0) != nil }.max { usedAt($0)! < usedAt($1)! } ?? chats.first(where: isShown) ?? chats.first
     }
 }
+
+/// What a person types for the simulator, as the daemon takes it.
+nonisolated enum SimEntry {
+    /// An address or deep link. Without a scheme it is a web page, on this machine's own ports
+    /// and addresses without encryption.
+    static func link(_ typed: String) -> String? {
+        let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return nil }
+        if let colon = typed.firstIndex(of: ":") {
+            let scheme = typed[..<colon], rest = typed[typed.index(after: colon)...]
+            let isScheme = scheme.first?.isASCIILetter == true
+                && scheme.allSatisfy { $0.isASCIILetter || $0.isASCIIDigit || "+-.".contains($0) }
+            // "localhost:3000" has a port, not a scheme.
+            let port = rest.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+            let isPort = !port.isEmpty && port.allSatisfy(\.isASCIIDigit) && !["tel", "sms"].contains(scheme.lowercased())
+            if isScheme, !isPort { return typed }
+        }
+        let host = typed.prefix { !":/?#".contains($0) }
+        let isLocal = host.lowercased() == "localhost" || host.allSatisfy { $0.isASCIIDigit || $0 == "." }
+        return (isLocal ? "http://" : "https://") + typed
+    }
+
+    /// "37.33, -122.03", as maps copy it.
+    static func location(_ typed: String) -> SimPlace? {
+        let parts = typed.split { $0 == "," || $0.isWhitespace }.map { Double($0) }
+        guard parts.count == 2, let latitude = parts[0], let longitude = parts[1],
+            (-90...90).contains(latitude), (-180...180).contains(longitude)
+        else { return nil }
+        return SimPlace(latitude: latitude, longitude: longitude)
+    }
+}
+
+private nonisolated extension Character {
+    var isASCIILetter: Bool { isASCII && isLetter }
+    var isASCIIDigit: Bool { isASCII && isNumber }
+}
