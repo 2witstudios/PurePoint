@@ -158,6 +158,8 @@ static NSString *settled(NSInteger status) {
 - (void)recolour:(UIControl *)pad {
     UIColor *blue = UIColor.blueColor;
     pad.backgroundColor = [pad.backgroundColor isEqual:blue] ? UIColor.greenColor : blue;
+    // How many touches reached it, for when one does not show.
+    pad.accessibilityValue = @(pad.accessibilityValue.integerValue + 1).stringValue;
 }
 
 - (void)greet {
