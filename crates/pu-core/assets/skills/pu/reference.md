@@ -269,7 +269,8 @@ pu sim launch com.example.app --relaunch
 pu sim logs com.example.app -n 100     # default: the app in front
 pu sim screenshot                      # PNG path on this machine; read it to see the screen
 pu sim record start | record stop      # an MP4
-pu sim rotate | appearance dark | open-url <address>
+pu sim rotate [--left]                 # a quarter turn; or name one: landscape-left
+pu sim appearance dark | open-url <address>
 pu sim close                           # let go of it; it turns off by itself once idle
 ```
 Take a new `snapshot` after the screen changes. `SIM_HUMAN_DRIVING` means the person took over; wait and retry. `SIM_IN_USE` means another agent has it. Name one of the person's own simulators only when they ask for it.

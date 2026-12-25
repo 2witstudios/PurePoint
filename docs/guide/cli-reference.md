@@ -597,7 +597,7 @@ pu sim install <.app|.ipa|.apk>
 pu sim apps | launch <app> [--relaunch] | terminate <app>
 pu sim open-url <address>
 pu sim logs [<app>] [-n <lines>]
-pu sim rotate [portrait|portrait-upside-down|landscape-left|landscape-right]
+pu sim rotate [--left | portrait|portrait-upside-down|landscape-left|landscape-right]
 pu sim appearance light|dark
 pu sim control human|agent
 pu sim close | shutdown
