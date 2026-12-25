@@ -44,7 +44,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 
 ! [SIM-D10] **Files stay where they may.** A path from another machine's member must lie inside its project after links and `..` are resolved (`SIM_BAD_PATH`). No screenshot or recording ever replaces a file, whoever asks (`SIM_FILE_EXISTS`).
 
-! [SIM-D11] **Opening changes a few of the simulator's settings, the person's own included.** iOS: accessibility is on, or apps have no outline; smart punctuation, autocorrection, automatic capitals and the double-space period are off, or `--` arrives as a dash. Android: the screen stays awake.
+! [SIM-D11] **Opening changes a few of the simulator's settings, the person's own included.** iOS: accessibility is on, or apps have no outline; smart punctuation, autocorrection, automatic capitals and the double-space period are off, or `--` arrives as a dash. Android: the screen stays awake, and the on-screen keyboard stays closed, or it covers where a swipe begins.
 
 ## Requirements
 

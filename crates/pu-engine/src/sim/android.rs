@@ -713,7 +713,9 @@ impl Host for Android {
         Box::pin(async move {
             let serial = self.adb.serial(id).await?;
             // Awake while it runs: nobody watches a phone that sleeps after a minute.
-            let script = "svc power stayon true; input keyevent WAKEUP; wm dismiss-keyguard";
+            // The keyboard on the screen would cover where a swipe or a scroll begins.
+            let script = "svc power stayon true; input keyevent WAKEUP; wm dismiss-keyguard; \
+                          settings put secure show_ime_with_hard_keyboard 0";
             self.adb.try_shell(&serial, script).await.map(|_| ())
         })
     }
