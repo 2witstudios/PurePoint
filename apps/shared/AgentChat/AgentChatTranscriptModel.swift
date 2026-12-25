@@ -1719,8 +1719,13 @@ nonisolated enum AgentChatPlanCard {
 nonisolated enum AgentChatMessageActionsCopy {
     static let title = "Message actions"
 
-    /// VoiceOver on iPhone: "Your message: Fix the parser. Actions available".
-    static func userBubbleLabel(_ text: String) -> String { "Your message: \(text). Actions available" }
+    /// VoiceOver on iPhone: "Your message: Fix the parser. Actions available". A message that
+    /// already ends its sentence gets no second full stop.
+    static func userBubbleLabel(_ text: String) -> String {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ended = message.last.map { ".!?…".contains($0) } ?? false
+        return "Your message: \(message)\(ended ? "" : ".") Actions available"
+    }
 }
 
 /// A message's context menu (long-press on iPhone and iPad, right-click on the Mac): Copy (under
