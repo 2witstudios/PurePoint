@@ -221,6 +221,74 @@ describe('SimPaneView', () => {
     expect(screen.queryByRole('button', { name: 'Start' })).not.toBeInTheDocument();
   });
 
+  it.each([
+    { mayDrive: false, sizes: 0 },
+    { mayDrive: true, sizes: 1 },
+  ])('sends a size when measured only if it may drive ($mayDrive)', async ({ mayDrive, sizes }) => {
+    // jsdom has no ResizeObserver; give the canvas one that reports at once.
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly report: () => void) {}
+      observe() {
+        this.report();
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    const box = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ width: 400, height: 800, left: 0, top: 0 } as DOMRect);
+    try {
+      const { send, sent } = setup({ mayDrive });
+      await send({
+        type: 'sim',
+        sim: sim({ screen: { width: 400, height: 800, orientation: 'portrait' } }),
+      });
+      await send({ type: 'live' });
+      await flush();
+      expect(sent.filter((op) => op.action === 'resize')).toHaveLength(sizes);
+      expect(sent.filter((op) => op.action !== 'frame_ack' && op.action !== 'resize')).toEqual([]);
+    } finally {
+      box.mockRestore();
+      globalThis.ResizeObserver = original;
+    }
+  });
+
+  it('never leaves a key down: each press goes whole on key-down, and blur or key-up sends nothing', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const canvas = screen.getByTestId('sim-canvas');
+    fireEvent.keyDown(canvas, { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+    fireEvent.keyDown(canvas, { key: 'A', code: 'KeyA', shiftKey: true });
+    fireEvent.keyDown(canvas, { key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 'c', code: 'KeyC', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 'v', code: 'KeyV', ctrlKey: true });
+    // Focus leaves with Shift and Control still held: nothing is down on the simulator.
+    fireEvent.blur(canvas);
+    fireEvent.keyUp(canvas, { key: 'Shift', code: 'ShiftLeft' });
+    await flush();
+    const keys = sent.flatMap((op) =>
+      op.action === 'input' && op.event.kind === 'key' ? [op.event] : [],
+    );
+    const held = new Map<string, number>();
+    for (const key of keys) {
+      held.set(key.code, (held.get(key.code) ?? 0) + (key.action === 'down' ? 1 : -1));
+      expect(held.get(key.code)).toBeGreaterThanOrEqual(0);
+    }
+    expect([...held.values()].every((count) => count === 0)).toBe(true);
+    expect(keys.map((key) => `${key.action} ${key.code}`)).toEqual([
+      'down ShiftLeft',
+      'down KeyA',
+      'up KeyA',
+      'up ShiftLeft',
+      'down ControlLeft',
+      'down KeyC',
+      'up KeyC',
+      'up ControlLeft',
+    ]);
+  });
+
   it('offers Copy Path for a screenshot saved on another machine', async () => {
     const { send, clipboard } = setup({ machineId: 'm-mac' });
     await send({ type: 'sim', sim: sim() });
