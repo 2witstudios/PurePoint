@@ -104,6 +104,10 @@ relaunch. If recovery already ran, you're done.
 
 - **A machine that just joined your mesh can be reached a few seconds sooner.** If it was called before the other machine had heard of it, calls kept answering that it wasn't known for up to 5 seconds, even after the other machine had connected to it.
 
+### Fixed
+
+- **No more black corners above the iPhone keyboard.** With the keyboard open, black showed beside its rounded top corners in chats, terminals and the browser. The color above the keyboard now continues behind it.
+
 ## [0.19.1] — 2026-12-24
 
 ### Fixed
