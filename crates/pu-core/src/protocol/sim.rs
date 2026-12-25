@@ -504,12 +504,17 @@ pub enum SimOp {
         sim_id: Option<String>,
         button: SimButton,
     },
-    /// *Acts.* Without `orientation`, a quarter turn clockwise. → `Sim`
+    /// *Acts.* Without `orientation`, a quarter turn clockwise, or with `left` the other
+    /// way. The daemon picks where that is. → `Sim`
     Rotate {
         #[serde(default)]
         sim_id: Option<String>,
+        /// `left` means nothing beside it.
         #[serde(default)]
         orientation: Option<SimOrientation>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        left: bool,
     },
     /// *Acts.* → `Sim`
     Appearance {

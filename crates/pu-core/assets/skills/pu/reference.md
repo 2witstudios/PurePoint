@@ -270,7 +270,7 @@ pu sim launch com.example.app --relaunch
 pu sim logs com.example.app -n 100     # default: the app in front
 pu sim screenshot                      # PNG path on this machine; read it to see the screen
 pu sim record start | record stop      # an MP4
-pu sim rotate | appearance dark | open-url <address>
+pu sim rotate [--left] | appearance dark | open-url <address>
 pu sim text-size accessibility         # small, default, large, extra-large, accessibility
 pu sim location -33.861,151.209        # or clear
 pu sim permission grant camera com.example.app   # or revoke, reset; microphone, photos, contacts, calendar, location, notifications

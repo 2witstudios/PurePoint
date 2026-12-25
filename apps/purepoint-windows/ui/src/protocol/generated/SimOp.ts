@@ -52,7 +52,15 @@ export type SimOp =
   | { action: 'scroll'; sim_id?: string | null; direction: SimDirection; amount?: number | null }
   | { action: 'press'; sim_id?: string | null; key: string }
   | { action: 'button'; sim_id?: string | null; button: SimButton }
-  | { action: 'rotate'; sim_id?: string | null; orientation?: SimOrientation | null }
+  | {
+      action: 'rotate';
+      sim_id?: string | null;
+      /**
+       * `left` means nothing beside it.
+       */
+      orientation?: SimOrientation | null;
+      left?: boolean;
+    }
   | { action: 'appearance'; sim_id?: string | null; appearance: SimAppearance }
   | { action: 'screenshot'; sim_id?: string | null; path?: string | null }
   | { action: 'pick'; sim_id?: string | null; x: number; y: number }

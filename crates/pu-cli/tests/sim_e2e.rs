@@ -1043,6 +1043,10 @@ fn ios_simulator_through_pu_sim() {
         let shown = sim(&world)["screen"]["orientation"].clone();
         assert_eq!(shown, wanted.replace(' ', "_"), "press {press}");
     }
+    for wanted in ["portrait", "landscape_right", "landscape_left"] {
+        world.pu(&["rotate", "--left"]);
+        assert_eq!(sim(&world)["screen"]["orientation"], wanted);
+    }
     world.pu(&["rotate", "portrait"]);
     world.see("Greeted");
     world.picks_red(&sim_id);
