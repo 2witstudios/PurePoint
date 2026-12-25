@@ -437,6 +437,62 @@ struct WorkspaceRegistryTests {
         #expect(!registry.hasPendingSave(projectRoot: project))
     }
 
+    @Test func twoCheckoutsWithOneWorkspaceIdStayApart() throws {
+        let (here, there) = (root + "-here", root + "-there")
+        defer { for project in [here, there] { try? FileManager.default.removeItem(atPath: project) } }
+        let shared = Workspace.adopting(agentId: "ag-a", container: .projectRoot, id: "ws-x")
+        for project in [here, there] { try writeLayoutFromAnotherMac([shared], projectRoot: project) }
+        let registry = WorkspaceRegistry()
+        for project in [here, there] { registry.reconcile(projectRoot: project, rootAgents: [agent("ag-a")], worktrees: []) }
+        let second = try #require(registry.workspaces(forProject: there).first).id
+        #expect(registry.workspaces(forProject: here).map(\.id) == ["ws-x"])
+        #expect(second != "ws-x")
+        #expect(registry.projectRoot(forWorkspace: "ws-x") == here)
+        #expect(registry.projectRoot(forWorkspace: second) == there)
+
+        // A change reaches only the one it is for, whose layout keeps the saved ID.
+        registry.newTab(workspaceId: second, leafId: 0)
+        registry.saveAll()
+        #expect(registry.workspace(id: "ws-x")?.tabCount == 1)
+        #expect(registry.workspace(id: second)?.tabCount == 2)
+        let saved = try WorkspacePersistence.loadForRegistry(projectRoot: there)
+        #expect(saved.map(\.id) == ["ws-x"])
+        #expect(saved.map(\.tabCount) == [2])
+        #expect(try WorkspacePersistence.loadForRegistry(projectRoot: here).map(\.tabCount) == [1])
+
+        // Commands and other apps use the saved ID; the app's own stays the same through both.
+        let answer = registry.answer(
+            WorkspaceEvent(
+                projectRoot: there, requestId: "r", caller: nil, workspace: "ws-x", command: .snapshot(all: true)),
+            projectId: there)
+        #expect(answer.snapshot?.id == "ws-x")
+        #expect(answer.snapshot?.panes.first?.tabs.count == 2)
+        try writeLayoutFromAnotherMac(
+            [shared, .adopting(agentId: "ag-b", container: .projectRoot, id: "ws-y")], projectRoot: there)
+        registry.reconcile(projectRoot: there, rootAgents: [agent("ag-a"), agent("ag-b")], worktrees: [])
+        #expect(registry.workspaces(forProject: there).map(\.id) == [second, "ws-y"])
+    }
+
+    @Test func aSpawnRecordedUnderTheSavedIdLandsInItsTab() throws {
+        let (here, there) = (root + "-placed-here", root + "-placed-there")
+        defer { for project in [here, there] { try? FileManager.default.removeItem(atPath: project) } }
+        let shared = Workspace.adopting(agentId: "ag-a", container: .projectRoot, id: "ws-x")
+        for project in [here, there] { try writeLayoutFromAnotherMac([shared], projectRoot: project) }
+        let registry = WorkspaceRegistry()
+        for project in [here, there] { registry.reconcile(projectRoot: project, rootAgents: [agent("ag-a")], worktrees: []) }
+        let second = try #require(registry.workspaces(forProject: there).first).id
+        let tab = try #require(registry.newTab(workspaceId: second, leafId: 0))
+        registry.reserveSurface(projectRoot: there, workspaceId: second, surfaceId: tab)
+
+        var spawned = agent("ag-new")
+        spawned.placement = SpawnPlacement(workspace: "ws-x", surface: tab)
+        registry.reconcile(projectRoot: there, rootAgents: [agent("ag-a"), spawned], worktrees: [])
+
+        #expect(registry.workspace(id: second)?.surface(id: tab)?.content == .agent("ag-new"))
+        #expect(registry.workspaces(forProject: there).map(\.id) == [second])
+        #expect(registry.workspaces(forProject: here).flatMap(\.agentIds) == ["ag-a"])
+    }
+
     @Test func givenOwnSavesShouldNotBeMistakenForAnotherMacs() throws {
         let project = root + "-own"
         defer { try? FileManager.default.removeItem(atPath: project) }

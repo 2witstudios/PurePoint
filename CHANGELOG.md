@@ -95,6 +95,11 @@ relaunch. If recovery already ran, you're done.
 
 - **Messages that had to wait reach a chat together.** When a chat becomes free, the first plain message starts a turn and the ones right behind it join it, instead of each taking a turn. An agent that takes no input while it works still gets them one turn at a time. Messages sent with **Queue for next turn** or `--queue`, commands and triggers keep a turn of their own, and the order never changes.
 
+### Fixed
+
+- **An agent no longer starts on a different machine from the one you chose.** On the Mac, iPad and Windows, if that machine was still connecting or stopped answering, the command palette quietly moved to another one, often this computer. It now stays where it was, says why nothing can start there, and waits for you to choose another.
+- **A new tab starts its agent on the machine it is on**, even when a workspace on another machine has the same ID, as when `.pu/workspaces.json` was copied or committed. The agent could start on the other machine.
+
 ## [0.19.1] — 2026-12-24
 
 ### Fixed

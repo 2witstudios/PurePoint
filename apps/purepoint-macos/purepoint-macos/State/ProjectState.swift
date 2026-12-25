@@ -756,7 +756,7 @@ final class ProjectState: Identifiable {
         let request = DaemonRequest.spawn(
             projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
             root: spawnWorktree == nil, worktree: spawnWorktree, command: command,
-            placement: placement,
+            placement: registry.storedPlacement(placement, inProject: root),
             mode: AgentChatPreference.spawnMode()
         )
         sendReservedSpawn(spawnRequest(request), placement: placement)
@@ -1107,7 +1107,9 @@ final class ProjectState: Identifiable {
         // Spawns the snapshot lists and kills it has dropped are done.
         let live = WorkspaceReconciler.liveAgents(rootAgents: incoming, worktrees: incomingWorktrees)
         var next = optimistic
-        let settled = next.reconcile(live: live)
+        let settled = next.reconcile(live: live) { [registry, projectId] token in
+            registry?.storedPlacement(token, inProject: projectId) ?? token
+        }
         if next != optimistic { optimistic = next }
 
         publish(worktreesConfirmed: confirmed && reportsLiveInventory())

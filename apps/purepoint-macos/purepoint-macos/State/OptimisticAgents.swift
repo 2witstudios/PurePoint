@@ -151,14 +151,16 @@ nonisolated struct OptimisticAgents: Equatable, Sendable {
     // MARK: - Reconcile
 
     /// Settle against an authoritative snapshot. A spawn whose agent it lists (by ID or by the
-    /// spawn's placement) and a kill whose agent it no longer lists are done. Returns the spawns
-    /// that settled.
+    /// spawn's placement, which `stored` gives as the daemon records it) and a kill whose agent it
+    /// no longer lists are done. Returns the spawns that settled.
     @discardableResult
-    mutating func reconcile(live: [LiveAgent]) -> [PendingSpawn] {
+    mutating func reconcile(
+        live: [LiveAgent], stored: (SpawnPlacement) -> SpawnPlacement = { $0 }
+    ) -> [PendingSpawn] {
         let ids = Set(live.map(\.id))
         let placements = Set(live.compactMap(\.placement))
         let settled = spawns.filter { spawn in
-            spawn.agentId.map(ids.contains) == true || placements.contains(spawn.token)
+            spawn.agentId.map(ids.contains) == true || placements.contains(stored(spawn.token))
         }
         spawns.removeAll { settled.contains($0) }
         kills.formIntersection(ids)

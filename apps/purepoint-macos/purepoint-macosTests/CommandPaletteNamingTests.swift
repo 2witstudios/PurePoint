@@ -48,6 +48,27 @@ struct CommandPaletteNamingTests {
         }
     }
 
+    /// Enter starts nothing while the Location's computer can't be used, and the palette stays open.
+    @Test func aBlockedLocationStartsNothingUntilAnotherIsChosen() throws {
+        let place = { (id: String, reason: String?) in
+            SpawnLocation(id: id, machineId: nil, name: id, checkoutId: id, unavailableReason: reason)
+        }
+        let location = SpawnLocationChoice(
+            projectId: "p", options: [place("local", nil), place("studio", "studio is offline")], selectedId: "studio")
+        let vc = CommandPaletteViewController()
+        vc.location = location
+        let (name, _) = try controls(vc)
+        var results: [CommandPaletteResult] = []
+        vc.onSelect = { results.append($0) }
+        vc.selectItem(.builtIn(try #require(AgentVariant.variantsWithWorktree.first { $0.kind == .worktree })))
+        enterName(vc, name)
+        #expect(results.isEmpty)
+        #expect(location.selectedId == "studio")
+        location.select("local")
+        enterName(vc, name)
+        #expect(results.count == 1)
+    }
+
     @Test func inlinePromptLaunchesAtOnce() throws {
         let vc = CommandPaletteViewController()
         _ = try controls(vc)
