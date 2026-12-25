@@ -414,7 +414,9 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     .foregroundStyle(AgentChatTheme.textSecondary)
             }
             if canAct, let triggers = actions.triggers, let pullRequest = triggers.offer {
-                PullRequestOfferBar(triggers: triggers, pullRequest: pullRequest, touch: phoneLayout || isCompact)
+                PullRequestOfferBar(
+                    triggers: triggers, pullRequest: pullRequest, touch: phoneLayout || isCompact,
+                    onLeaveFocused: { [controller] in controller.focus() })
             }
             if let snapshot, snapshot.queueCount > 0 {
                 AgentChatQueue(

@@ -120,6 +120,7 @@ relaunch. If recovery already ran, you're done.
 - **No more black corners above the iPhone keyboard.** With the keyboard open, black showed beside its rounded top corners in chats, terminals and the browser. The color above the keyboard now continues behind it.
 - **VoiceOver on the iPhone no longer reads two full stops** after a message of yours that ends with one.
 - **A change on another machine whose answer is lost says so**: "<machine> may have done this: the connection ended before it answered. Check before trying again." The connection used to just close, or the machine was called unreachable although it may have made the change. It is never sent again by itself.
+- **Answering a chat's pull request offer from the keyboard on the Mac and iPad moves the focus to the message field**, as on Windows. It could land on the queued messages instead, or nowhere. It stays put if you are typing elsewhere.
 - **Retry on a trigger's failed message gets the trigger going again.** When the new turn completes, the triggers below it go on. If it fails, the trigger stays paused. It used to stay paused either way, and resuming it sent the message a second time.
 - **Turning off, removing or changing a trigger while the agent works on its message no longer runs the ones below right after.** They wait for the next finished turn, as they do when you let go of a paused one.
 - **Resuming one paused trigger no longer makes a trigger below it lose its turn**, which could happen when several had paused together.
