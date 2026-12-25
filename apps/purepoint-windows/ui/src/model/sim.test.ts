@@ -638,14 +638,26 @@ describe('Select Element’s chat and card (SIM-31)', () => {
     expect(pickedCard({ kind: 'button', label: 'Sign in', enabled: true, ...at })).toEqual({
       title: 'Sign in',
       kind: 'Button',
+      identifier: null,
     });
     expect(pickedCard({ kind: 'image', label: ' ', enabled: false, ...at })).toEqual({
       title: 'Image',
       kind: 'Image, disabled',
+      identifier: null,
     });
     expect(pickedCard({ kind: 'text-field', label: '', enabled: true, ...at })).toEqual({
       title: 'Text Field',
       kind: 'Text field',
+      identifier: null,
+    });
+    // The identifier goes on its own line, unless it is the title already.
+    expect(
+      pickedCard({ kind: 'button', label: 'Sign in', identifier: 'login', enabled: true, ...at }),
+    ).toEqual({ title: 'Sign in', kind: 'Button', identifier: 'login' });
+    expect(pickedCard({ kind: 'button', identifier: 'login', enabled: true, ...at })).toEqual({
+      title: 'login',
+      kind: 'Button',
+      identifier: null,
     });
   });
 });

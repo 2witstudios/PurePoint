@@ -68,6 +68,9 @@ export type SimNotice =
 /** How long a saved file's notice stays (it has a button). */
 export const SIM_SAVED_NOTICE_MS = 8000;
 
+/** The errors that refuse an install itself: an app it cannot read, a path it cannot use. */
+const INSTALL_REFUSALS: readonly string[] = ['SIM_BAD_APP', 'SIM_BAD_PATH'];
+
 /** Select Element, step by step (Swift `SimSelection`). The simulator is only read. */
 export type SimSelection =
   | { readonly kind: 'off' }
@@ -193,6 +196,8 @@ export class SimSession {
   private installing: { name: string; copies: string[]; unanswered: number } | null = null;
   /** The newest pick; an older one's answer is dropped. */
   private picks = 0;
+  /** Between start() and stop(): a drop saved after the pane closed is only deleted. */
+  private running = false;
 
   constructor(options: SimSessionOptions) {
     this.projectRoot = options.projectRoot;
@@ -260,11 +265,13 @@ export class SimSession {
   }
 
   start(): void {
+    this.running = true;
     if (!this.connection.start()) return;
     this.store.setState({ phase: { kind: 'connecting' } });
   }
 
   stop(): void {
+    this.running = false;
     this.connection.stop();
     this.notices.clear();
     this.interrupted();
@@ -337,6 +344,11 @@ export class SimSession {
    * ends an install (C6 v3). On the pane's stream, as everything the person does there.
    */
   installAndLaunch(path: string, name: string): void {
+    // The pane closed while the drop was being saved: nobody is there to install it for.
+    if (!this.running) {
+      this.forget(path);
+      return;
+    }
     if (!this.isOn || !this.begun) {
       this.forget(path);
       this.say('Start the simulator first, then drop the app again.');
@@ -358,6 +370,18 @@ export class SimSession {
 
   /** An install answered with the apps it installed, none when it could not tell (C6 v3). */
   private installed(apps: readonly SimApp[]): void {
+    const installing = this.answered();
+    const only = apps.length === 1 ? apps[0] : undefined;
+    // Named as the Mac names it: the first app it says, else the file.
+    this.say(`Installed ${apps[0]?.name ?? installing?.name ?? 'the app'}.`);
+    if (only !== undefined) this.send({ action: 'launch', app_id: only.app_id });
+  }
+
+  /**
+   * One install has answered, with apps or refused: one fewer to wait for, and with none left
+   * every copy goes. Returns what was being installed.
+   */
+  private answered(): { name: string } | null {
     const installing = this.installing;
     if (installing !== null && installing.unanswered > 1) {
       this.installing = { ...installing, unanswered: installing.unanswered - 1 };
@@ -365,10 +389,7 @@ export class SimSession {
       this.installing = null;
       for (const copy of installing?.copies ?? []) this.forget(copy);
     }
-    const only = apps.length === 1 ? apps[0] : undefined;
-    // Named as the Mac names it: the first app it says, else the file.
-    this.say(`Installed ${apps[0]?.name ?? installing?.name ?? 'the app'}.`);
-    if (only !== undefined) this.send({ action: 'launch', app_id: only.app_id });
+    return installing;
   }
 
   /** The stream ended: an install's answer is lost with it, so its notice goes too. */
@@ -594,6 +615,9 @@ export class SimSession {
         return;
       case 'notice':
         this.tookControl = false;
+        // Only an install is refused for its app or its path on this stream (launch goes with
+        // an id the daemon named): one fewer to wait for. Any other error may be another op's.
+        if (this.installing !== null && INSTALL_REFUSALS.includes(event.code)) this.answered();
         if (event.code === 'not_granted') this.store.setState({ refused: true });
         if (event.code !== 'not_granted' || this.acted) this.say(event.message);
         return;

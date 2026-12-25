@@ -344,3 +344,13 @@
   font-size: 11px;
   opacity: 0.7;
 }
+
+/* The element's identifier, on one line: an app's long one is cut, whole in the tooltip. */
+.sim-select-id {
+  overflow: hidden;
+  font-family: var(--pp-font-mono);
+  font-size: 11px;
+  opacity: 0.7;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

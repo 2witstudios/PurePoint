@@ -830,20 +830,32 @@ export function draftAdding(draft: string, text: string): string {
   return `${draft}${gap}${text}\n`;
 }
 
-/** A picked element's card: its first text, else its kind; then its kind, and if disabled. */
-export function pickedCard(element: SimElement): { readonly title: string; readonly kind: string } {
+/**
+ * A picked element's card: its first text, else its kind; then its kind, and if disabled; then
+ * its identifier (C5 v5's `id "…"`), unless that is the title already.
+ */
+export function pickedCard(element: SimElement): {
+  readonly title: string;
+  readonly kind: string;
+  readonly identifier: string | null;
+} {
   // A kind is named in words, as the Mac's SimSelectionView does: text-field is "Text field"
   // on the card's kind line, and "Text Field" (Swift's `capitalized`) as a title.
   const words = element.kind.replaceAll('-', ' ');
   const kind = words.charAt(0).toUpperCase() + words.slice(1);
+  const identifier = pickedText(element.identifier);
+  const said = pickedText(element.label) ?? pickedText(element.value);
   const title =
-    pickedText(element.label) ??
-    pickedText(element.value) ??
-    pickedText(element.identifier) ??
+    said ??
+    identifier ??
     words
       .toLowerCase()
       .replace(/(^|\s)(\S)/g, (_, space: string, letter: string) => space + letter.toUpperCase());
-  return { title, kind: element.enabled ? kind : `${kind}, disabled` };
+  return {
+    title,
+    kind: element.enabled ? kind : `${kind}, disabled`,
+    identifier: said === null ? null : identifier,
+  };
 }
 
 // MARK: - Fingers

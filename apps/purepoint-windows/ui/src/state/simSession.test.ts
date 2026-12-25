@@ -449,20 +449,47 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     ]);
   });
 
-  it('shows an error during an install, keeps the copy, and still launches on a later sim_apps', async () => {
+  it('counts a refused install as answered: alone, its copy goes at once and nothing launches', async () => {
     const { s, stream, forgotten } = await live();
     s.installAndLaunch('/d/a.apk', 'a.apk');
     stream?.emit({ type: 'notice', code: 'SIM_BAD_APP', message: 'that .apk holds no app' });
     expect(s.state.notice).toEqual({ kind: 'text', text: 'that .apk holds no app' });
+    expect(forgotten).toEqual(['/d/a.apk']);
+    expect(stream?.sent).toEqual([{ action: 'install', path: '/d/a.apk' }]);
+    // The next drop starts its own count.
     s.installAndLaunch('/d/b.apk', 'b.apk');
-    expect(stream?.sent.at(-1)).toEqual({ action: 'install', path: '/d/b.apk' });
+    stream?.emit({ type: 'notice', code: 'SIM_BAD_PATH', message: 'no such file' });
+    expect(forgotten).toEqual(['/d/a.apk', '/d/b.apk']);
+  });
+
+  it('with two installs out, a refusal waits for the other, which still launches', async () => {
+    const { s, stream, forgotten } = await live();
+    s.installAndLaunch('/d/a.apk', 'a.apk');
+    s.installAndLaunch('/d/b.apk', 'b.apk');
+    stream?.emit({ type: 'notice', code: 'SIM_BAD_APP', message: 'that .apk holds no app' });
+    // The other may still read its copy.
+    expect(forgotten).toEqual([]);
     stream?.emit({ type: 'apps', apps: [{ app_id: 'com.b', name: 'B' }] });
     expect(stream?.sent.at(-1)).toEqual({ action: 'launch', app_id: 'com.b' });
-    // The failed install answers nothing more, so which copy is free cannot be told.
-    expect(forgotten).toEqual([]);
-    // stop() lets the copies go.
-    s.stop();
     expect(forgotten).toEqual(['/d/a.apk', '/d/b.apk']);
+  });
+
+  it("keeps the copy on an error that may be another op's, until stop()", async () => {
+    const { s, stream, forgotten } = await live();
+    s.installAndLaunch('/d/a.apk', 'a.apk');
+    stream?.emit({ type: 'notice', code: 'SIM_BUSY', message: 'Too many at once' });
+    expect(forgotten).toEqual([]);
+    s.stop();
+    expect(forgotten).toEqual(['/d/a.apk']);
+  });
+
+  it('only deletes a drop saved after the pane closed', async () => {
+    const { s, stream, forgotten } = await live();
+    s.stop();
+    s.installAndLaunch('/d/late.apk', 'late.apk');
+    expect(forgotten).toEqual(['/d/late.apk']);
+    expect(stream?.sent).toEqual([]);
+    expect(s.state.notice).toBeNull();
   });
 
   it('sets and clears a location, and says how to type one it cannot read', async () => {
