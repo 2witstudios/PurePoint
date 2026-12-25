@@ -1024,6 +1024,7 @@ impl SimManager {
             SimOp::Screenshot { path, .. } => {
                 let file = self.new_file(asker, path, "screenshots", &sim, "png")?;
                 host.screenshot(native, file.writing()).await?;
+                right.check(false)?;
                 Ok(Response::SimScreenshot {
                     sim_id: sim.id.clone(),
                     path: file.keep()?.to_string_lossy().into_owned(),
@@ -1064,10 +1065,14 @@ impl SimManager {
                     None => Response::Ok,
                 })
             }
-            SimOp::Apps { .. } => Ok(Response::SimApps {
-                sim_id: sim.id.clone(),
-                apps: host.apps(native).await?,
-            }),
+            SimOp::Apps { .. } => {
+                let apps = host.apps(native).await?;
+                right.check(false)?;
+                Ok(Response::SimApps {
+                    sim_id: sim.id.clone(),
+                    apps,
+                })
+            }
             SimOp::Launch {
                 app_id, relaunch, ..
             } => {
@@ -1098,9 +1103,11 @@ impl SimManager {
                 };
                 let lines = lines.map_or(DEFAULT_LOG_LINES, |n| n as usize);
                 let lines = lines.clamp(1, MOST_LOG_LINES);
+                let lines = host.logs(native, app.as_deref(), lines).await?;
+                right.check(false)?;
                 Ok(Response::SimLogs {
                     sim_id: sim.id.clone(),
-                    lines: host.logs(native, app.as_deref(), lines).await?,
+                    lines,
                     app_id: app,
                 })
             }
@@ -1113,7 +1120,9 @@ impl SimManager {
                     let nodes = {
                         let _turn = sim.acting.lock().await;
                         right.check(false)?;
-                        self.look(&sim).await
+                        let nodes = self.look(&sim).await;
+                        right.check(false)?;
+                        nodes
                     };
                     let late = Instant::now() >= deadline;
                     match nodes {

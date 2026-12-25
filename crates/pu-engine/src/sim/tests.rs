@@ -680,6 +680,47 @@ async fn given_the_persons_simulator_should_hide_it_from_a_peer_unless_its_proje
 }
 
 #[tokio::test(start_paused = true)]
+async fn given_a_right_lost_during_a_read_should_answer_nothing_of_it() {
+    let reads = [
+        SNAPSHOT,
+        r#"{"action":"screenshot","path":"PATH"}"#,
+        r#"{"action":"apps"}"#,
+        r#"{"action":"logs"}"#,
+        r#"{"action":"wait","text":"Email"}"#,
+    ];
+    let half = Duration::from_millis(150);
+    for json in reads {
+        let w = world(&[]);
+        let shot = w.dir.path().join("shot.png");
+        let json = json.replace("PATH", &shot.to_string_lossy());
+        let ag = agent("ag-1");
+        let sim = w.open(A, &ag, OPEN).await;
+        w.fake.show(&[("Email", 100.0)]);
+        w.fake.look_ms.store(300, Ordering::SeqCst);
+        // An agent whose claim ends meanwhile.
+        let (read, ()) = tokio::join!(w.code(A, &ag, &json), async {
+            tokio::time::sleep(half).await;
+            w.sims.get(&sim.sim_id).unwrap().release(|_, _| true);
+        });
+        assert_eq!(read, "SIM_NOT_OPEN", "{json}");
+        assert!(!shot.exists());
+        // Another machine's person, when another project claims it meanwhile.
+        let project = w.dir.path().to_string_lossy().into_owned();
+        let peer = Asker {
+            project: &project,
+            peer: true,
+        };
+        let named = json.replacen('{', &format!(r#"{{"sim_id":"{}","#, sim.sim_id), 1);
+        let (read, ()) = tokio::join!(w.code(peer, &Caller::Person, &named), async {
+            tokio::time::sleep(half).await;
+            w.open(A, &ag, r#"{"action":"open","wait":false}"#).await;
+        });
+        assert_eq!(read, "SIM_IN_USE", "{json}");
+        assert!(!shot.exists());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn given_a_person_taking_over_while_an_agent_looks_should_touch_and_type_nothing() {
     let into = r#"{"action":"type","target":{"by":"label","label":"Email"},"text":"hi"}"#;
     let tap = r#"{"action":"tap","target":{"by":"label","label":"Email"}}"#;

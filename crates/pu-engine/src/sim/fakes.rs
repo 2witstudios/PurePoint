@@ -43,7 +43,7 @@ pub struct State {
     pub finished: AtomicUsize,
     pub locks: AtomicUsize,
     pub cannot_ready: AtomicBool,
-    /// How long reading the screen takes.
+    /// How long reading the screen, its apps or its logs takes.
     pub look_ms: AtomicU64,
     /// How many of the next looks fail.
     pub blind: AtomicUsize,
@@ -52,6 +52,15 @@ pub struct State {
 }
 
 impl Fake {
+    /// Answers after as long as reading the screen takes.
+    fn slowly<'a, T: Send + 'a>(&self, answer: T) -> Fut<'a, T> {
+        let ms = self.look_ms.load(Ordering::SeqCst);
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            Ok(answer)
+        })
+    }
+
     pub fn with(names: &[(&str, bool)]) -> Self {
         let fake = Self::default();
         *fake.machines.lock().unwrap() =
@@ -200,7 +209,7 @@ impl Host for Fake {
 
     fn screenshot<'a>(&'a self, _: &'a str, to: &'a Path) -> Fut<'a, ()> {
         std::fs::write(to, b"png").unwrap();
-        ok(())
+        self.slowly(())
     }
 
     fn record<'a>(&'a self, _: &'a str, to: &'a Path) -> Fut<'a, Box<dyn Recording>> {
@@ -221,7 +230,7 @@ impl Host for Fake {
     }
 
     fn apps<'a>(&'a self, _: &'a str) -> Fut<'a, Vec<SimApp>> {
-        ok(Vec::new())
+        self.slowly(Vec::new())
     }
 
     fn launch<'a>(&'a self, _: &'a str, _: &'a str, _: bool) -> Fut<'a, ()> {
@@ -237,7 +246,7 @@ impl Host for Fake {
     }
 
     fn logs<'a>(&'a self, _: &'a str, app: Option<&'a str>, lines: usize) -> Fut<'a, Vec<String>> {
-        ok(vec![format!("{app:?} {lines}")])
+        self.slowly(vec![format!("{app:?} {lines}")])
     }
 }
 
