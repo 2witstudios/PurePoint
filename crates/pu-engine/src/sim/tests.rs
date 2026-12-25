@@ -83,6 +83,42 @@ fn touch(phase: SimTouchPhase) -> SimInputEvent {
     }
 }
 
+/// Not a test: what `given_no_ca_certificates…` runs this program for.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_gets_its_simulators() {
+    if std::env::var_os("PU_TEST_NO_ROOTS").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = SimDirs {
+        shared: dir.path().join("shared"),
+        run: dir.path().join("run"),
+    };
+    let _ = SimManager::real(dirs, Owner::default());
+    println!("it has them");
+}
+
+/// Linux reads the certificates from files, so there a test can take them away.
+#[cfg(target_os = "linux")]
+#[test]
+fn given_no_ca_certificates_should_start_all_the_same() {
+    let mut daemon = pu_core::process::command(std::env::current_exe().unwrap());
+    let output = daemon
+        .args(["--exact", "sim::tests::a_daemon_gets_its_simulators"])
+        .arg("--nocapture")
+        .env("PU_TEST_NO_ROOTS", "1")
+        .env("SSL_CERT_FILE", "/nonexistent/roots.pem")
+        .env("SSL_CERT_DIR", "/nonexistent")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && said.contains("it has them"),
+        "{said}"
+    );
+}
+
 #[tokio::test]
 async fn given_a_list_should_boot_and_install_nothing() {
     let w = world(&[("Old", false), ("Used", true)]);

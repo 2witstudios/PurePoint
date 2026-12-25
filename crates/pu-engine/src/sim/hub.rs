@@ -81,7 +81,6 @@ pub struct Hub {
     kits: Arc<Kits>,
     run: PathBuf,
     owner: Owner,
-    http: reqwest::Client,
     running: tokio::sync::Mutex<Option<Running>>,
 }
 
@@ -96,22 +95,26 @@ fn printed(line: &str) -> Option<Address> {
     })
 }
 
+/// Made for each screen, not with the daemon: it fails on a machine without CA
+/// certificates, even though it only talks to this one.
+fn client() -> SimResult<reqwest::Client> {
+    #[allow(deprecated)] // As in `opencode_sidecar`: reqwest has no provider of its own.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|error| failed(&error.to_string()))
+}
+
 impl Hub {
     /// `run` is this engine's own folder.
     pub fn new(kits: Arc<Kits>, run: PathBuf, owner: Owner) -> Self {
-        #[allow(deprecated)] // As in `opencode_sidecar`: reqwest has no provider of its own.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(2))
-            .build()
-            .expect("a client without TLS roots");
         Self {
             kits,
             run,
             owner,
-            http,
             running: tokio::sync::Mutex::default(),
         }
     }
@@ -185,6 +188,7 @@ impl Hub {
             Some(running) => running.at.clone(),
             None => return Err(failed("its server is not running")),
         };
+        let http = client()?;
         let deadline = tokio::time::Instant::now() + CONNECT;
         // The server knows a simulator only a moment after it is on.
         let socket = loop {
@@ -203,7 +207,6 @@ impl Hub {
         let (inputs, queue) = mpsc::unbounded_channel();
         let (size, sizes) = watch::channel(None);
         let base = format!("http://{}", at.helper(id));
-        let http = self.http.clone();
         let token = at.token.clone();
         let video = Video {
             http: http.clone(),
