@@ -27,6 +27,7 @@ function setup(
     mayDrive?: boolean;
     machineId?: string | null;
     reply?: (request: Request) => Response;
+    revive?: number;
   } = {},
 ) {
   const sent: SimOp[] = [];
@@ -51,8 +52,9 @@ function setup(
     readText: vi.fn(() => Promise.resolve('hello')),
     writeText: vi.fn(() => Promise.resolve()),
   };
-  render(
+  const pane = (revive: number) => (
     <SimPaneView
+      revive={revive}
       projectRoot="/p"
       machineId={props.machineId ?? null}
       machineName="Studio"
@@ -70,15 +72,19 @@ function setup(
       }}
       open={open}
       clipboard={clipboard}
-    />,
+    />
   );
+  const { rerender } = render(pane(0));
   const send = async (event: SimStreamEvent) => {
     await act(async () => {
       await Promise.resolve();
       emit(event);
     });
   };
-  return { sent, requests, send, onChoose, opens, clipboard };
+  const revive = (n: number) => {
+    rerender(pane(n));
+  };
+  return { sent, requests, send, onChoose, opens, clipboard, revive };
 }
 
 async function flush(): Promise<void> {
@@ -200,6 +206,33 @@ describe('SimPaneView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose Another…' }));
     await flush();
     expect(screen.getByRole('dialog', { name: 'Simulators' })).toBeInTheDocument();
+  });
+
+  it('attaches again when the same simulator is chosen after its stream ended', async () => {
+    const { send, opens, onChoose } = setup({
+      reply: () => ({ type: 'sim_list', sims: [sim()], support: [] }),
+    });
+    await send({ type: 'closed', reason: 'removed', message: 'It is gone.' });
+    fireEvent.click(screen.getByRole('button', { name: 'Choose Another…' }));
+    await flush();
+    const picker = screen.getByRole('dialog', { name: 'Simulators' });
+    fireEvent.click(within(picker).getByRole('button', { name: /^Pixel 9/ }));
+    await flush();
+    expect(opens).toEqual(['S1', 'S1']);
+    expect(onChoose).toHaveBeenLastCalledWith(sim());
+  });
+
+  it('attaches again when an agent shows it again after its stream ended, and not while live', async () => {
+    const { send, opens, revive } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    revive(1);
+    await flush();
+    expect(opens).toHaveLength(1);
+    await send({ type: 'failed', code: 'SIM_NOT_FOUND', message: 'Gone' });
+    revive(2);
+    await flush();
+    expect(opens).toHaveLength(2);
   });
 
   it('says SIM_UNAVAILABLE’s reason without offering another simulator', async () => {

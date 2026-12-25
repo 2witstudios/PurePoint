@@ -225,6 +225,12 @@ export class SimSession {
     this.start();
   }
 
+  /** Attaches again if the stream has ended (an agent showed it again); a live one stays. */
+  revive(): void {
+    const phase = this.state.phase.kind;
+    if (phase === 'closed' || phase === 'failed') this.tryAgain();
+  }
+
   // MARK: - Actions
 
   /** Boots it (it is off, or stopped with a problem); a stream that ended attaches again. */

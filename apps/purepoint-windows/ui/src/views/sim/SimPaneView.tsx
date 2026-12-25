@@ -91,6 +91,8 @@ export interface SimPaneViewProps {
   agentName: (agentId: string) => string | null;
   /** Sends one request to the project's daemon. */
   request: SimRequest;
+  /** Bumped when an agent shows this simulator again: a stream that ended attaches again. */
+  revive?: number;
   /** Tests stream from a fake; the app from the backend. */
   open?: OpenSimStream;
   clipboard?: Pick<Clipboard, 'readText' | 'writeText'>;
@@ -134,6 +136,7 @@ function SimViewer({
   onChoose,
   agentName,
   request,
+  revive = 0,
   open,
   clipboard,
 }: SimPaneViewProps & { simId: string }) {
@@ -161,6 +164,9 @@ function SimViewer({
       session.stop();
     };
   }, [session]);
+  useEffect(() => {
+    if (revive > 0) session.revive();
+  }, [revive, session]);
 
   const phase = useStore(session.store, (s) => s.phase);
   const sim = useStore(session.store, (s) => s.sim);
@@ -257,6 +263,8 @@ function SimViewer({
                   agentName={agentName}
                   onChoose={(chosen) => {
                     setShowsPicker(false);
+                    // The same one again: the layout does not change, so attach again here.
+                    if (chosen.sim_id === simId) session.tryAgain();
                     onChoose(chosen);
                   }}
                 />
