@@ -695,6 +695,10 @@ impl SimManager {
         let Ok(_power) = sim.power.try_lock() else {
             return;
         };
+        // Before it goes off, which would cut the recording short.
+        if let Some(taping) = sim.take_recording() {
+            save(taping).await;
+        }
         let ours = sim.is_on() && self.still_ours(sim).await;
         // Someone may have come meanwhile.
         if !sim.rests() {
@@ -746,8 +750,9 @@ impl SimManager {
                 save_later(sim.release(|_, _| true));
             }
             let resting = sim.rests();
-            // One started without a claim ends here, whoever turned the simulator on.
-            if resting || sim.recording_over() {
+            // One started without a claim ends here or in `rest`, whoever turned the
+            // simulator on.
+            if !resting && sim.recording_over() {
                 save_later(sim.take_recording());
             }
             if !resting {
@@ -1366,15 +1371,17 @@ impl SimManager {
 /// Saves a recording whose owner is not waiting for it.
 fn save_later(taping: Option<Taping>) {
     if let Some(taping) = taping {
-        tokio::spawn(async move {
-            if let Err(error) = taping.save().await {
-                tracing::warn!(
-                    code = error.code,
-                    "a recording was not saved: {}",
-                    error.message
-                );
-            }
-        });
+        tokio::spawn(save(taping));
+    }
+}
+
+async fn save(taping: Taping) {
+    if let Err(error) = taping.save().await {
+        tracing::warn!(
+            code = error.code,
+            "a recording was not saved: {}",
+            error.message
+        );
     }
 }
 

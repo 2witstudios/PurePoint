@@ -959,6 +959,24 @@ async fn given_a_forgotten_recording_should_end_when_idle_or_too_long() {
     assert!(!w.sims.get("ios:Mine").unwrap().info().recording);
 }
 
+#[tokio::test(start_paused = true)]
+async fn given_a_persons_recording_should_be_saved_before_the_idle_simulator_goes_off() {
+    let w = world(&[]);
+    let sim = w.open(A, &Caller::Person, OPEN).await;
+    let movie = w.dir.path().join("movie.mp4");
+    let record = serde_json::json!({
+        "action": "record", "on": true, "sim_id": sim.sim_id, "path": movie,
+    });
+    assert_eq!(w.code(A, &Caller::Person, &record.to_string()).await, "ok");
+    w.fake.finish_ms.store(5000, Ordering::SeqCst);
+    tokio::time::advance(REST_AFTER).await;
+    let ((), ()) = tokio::join!(w.sims.upkeep(|_| true), async {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(w.fake.is_on("made-0"));
+    });
+    assert!(movie.exists() && !w.fake.is_on("made-0"));
+}
+
 #[tokio::test]
 async fn given_another_projects_claim_should_end_a_recording_begun_before_it() {
     let w = world(&[]);
