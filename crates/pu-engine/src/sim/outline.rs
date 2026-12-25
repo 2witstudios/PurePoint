@@ -49,9 +49,10 @@ fn worth(nodes: &[Node]) -> Vec<&Node> {
                 .any(|inner| inner.label == node.label && inner.kind != "text")
         };
         let said = |outer: &&Node| {
-            outer.label.contains(&node.label)
-                || outer.value.contains(&node.label)
-                || (node.kind == "image" && outer.kind == "button")
+            let says = |text: &str| outer.label.contains(text) || outer.value.contains(text);
+            let same = says(&node.label) || (node.kind == "image" && outer.kind == "button");
+            // A value alone, or one the outer node does not have, is news.
+            same && (node.value.is_empty() || !node.label.is_empty() && says(&node.value))
         };
         let idle = match node.kind.as_str() {
             "other" | "application" => {
@@ -252,6 +253,31 @@ mod tests {
         };
         let found = find(&general, &[], &nodes).unwrap().unwrap();
         assert_eq!(found.kind, "button");
+    }
+
+    #[test]
+    fn given_a_text_with_a_value_its_button_does_not_say_should_keep_it() {
+        let valued = |label: &str, value: &str| {
+            let mut text = node("text", label, 2, 0.0);
+            text.value = value.into();
+            text
+        };
+        let mut button = node("button", "Alarm", 1, 0.0);
+        button.value = "On".into();
+        let nodes = [
+            button,
+            valued("", "5:30"),
+            valued("Alarm", "Weekdays"),
+            valued("Alarm", "On"),
+            valued("Alarm", ""),
+        ];
+        let (tree, _) = render(&nodes, 1);
+        assert_eq!(
+            tree,
+            "- button \"Alarm\" value=\"On\" [ref=e1]\n\
+             \x20 - text value=\"5:30\" [ref=e2]\n\
+             \x20 - text \"Alarm\" value=\"Weekdays\" [ref=e3]\n"
+        );
     }
 
     fn by_ref(name: &str) -> SimTarget {
