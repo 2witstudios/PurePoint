@@ -1574,6 +1574,9 @@ final class AgentChatReviewTests: XCTestCase {
     func testTheIPhoneBubbleSaysItHasActions() {
         XCTAssertEqual(
             AgentChatMessageActionsCopy.userBubbleLabel("Fix the parser"), "Your message: Fix the parser. Actions available")
+        for text in ["Fix it.", "Fix it!", "Fix it?", "Fix it…"] {
+            XCTAssertEqual(AgentChatMessageActionsCopy.userBubbleLabel(text + "\n"), "Your message: \(text) Actions available")
+        }
         XCTAssertEqual(AgentChatMessageActionsCopy.title, "Message actions")
     }
 

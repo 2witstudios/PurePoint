@@ -9,18 +9,15 @@ final class ManagedChatHeaderTests: XCTestCase {
     private var add: XCUIElement { app.buttons["managed-chat-new-tab"] }
     /// The context line is a button that opens Usage, read as "Project …, branch …, machine …".
     private var context: XCUIElement { app.buttons["managed-chat-context"] }
+    /// The fixture's user message, read with its VoiceOver label.
+    private var fixtureMessage: XCUIElement {
+        app.staticTexts["Your message: Read the fixture and check the saved tabs. Actions available"]
+    }
     private var meter: XCUIElement { app.descendants(matching: .any)["managed-chat-context-meter"].firstMatch }
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        // Quarantined in CI: these header UI tests fail unrelated PRs at random
-        // (lines 57, 93, 151 and 189 so far), even after #417 and #422. A flaky
-        // header-UI test must not gate the repo. They still run locally. Follow-up:
-        // make them deterministic (wait on app state, not on simulator timing),
-        // then remove this skip. macos.yml sets CI through `TEST_RUNNER_CI`.
-        try XCTSkipIf(
-            ProcessInfo.processInfo.environment["CI"] == "true",
-            "Quarantined in CI until ManagedChatHeaderTests are deterministic.")
+        try skipIfQuarantined("MESH-ISSUE.117: these header UI tests failed unrelated PRs at random on CI runners")
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires the iPhone managed chat header.")
         continueAfterFailure = false
     }
@@ -49,7 +46,7 @@ final class ManagedChatHeaderTests: XCTestCase {
         XCTAssertLessThan(first.frame.midX, second.frame.midX)
         XCTAssertGreaterThanOrEqual(add.frame.minX - back.frame.maxX, 180)
         XCTAssertEqual(add.frame.maxX - back.frame.minX, 320, accuracy: 2)
-        XCTAssertTrue(app.staticTexts["Read the fixture and check the saved tabs."].waitForExistence(timeout: 10))
+        XCTAssertTrue(fixtureMessage.waitForExistence(timeout: 10))
         capture("iPhone managed chat · active workspace at 320 points")
 
         let strip = app.scrollViews["managed-chat-tabs"]
@@ -131,7 +128,7 @@ final class ManagedChatHeaderTests: XCTestCase {
         more.tap()
         XCTAssertTrue(app.buttons["Split Below"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Usage"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["PurePoint · pu/chat · Mac Studio"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["PurePoint · pu/chat · Mac Studio"].waitForExistence(timeout: 5))
         capture("iPhone managed chat · More open")
         app.buttons["Stop agent…"].tap()
         let stop = app.buttons["Stop agent"]
@@ -149,7 +146,7 @@ final class ManagedChatHeaderTests: XCTestCase {
         launch("view")
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         XCTAssertTrue(add.wait(for: \.isEnabled, toEqual: false, timeout: 10), "A view grant cannot add tabs.")
-        XCTAssertTrue(app.staticTexts["Read the fixture and check the saved tabs."].waitForExistence(timeout: 5))
+        XCTAssertTrue(fixtureMessage.waitForExistence(timeout: 5))
         XCTAssertTrue(meter.waitForExistence(timeout: 5))
         more.tap()
         if !app.buttons["Workspace tabs"].waitForExistence(timeout: 2) {
@@ -226,9 +223,18 @@ final class ManagedChatHeaderTests: XCTestCase {
         tapMenuItem(app.buttons["Refresh"])
         XCTAssertTrue(notes.wait(for: \.label, toEqual: "Notes", timeout: 15))
         notes.tap()
-        XCTAssertTrue(app.staticTexts["Read the fixture and check the saved tabs."].waitForExistence(timeout: 10))
+        XCTAssertTrue(fixtureMessage.waitForExistence(timeout: 10))
         XCTAssertTrue(notes.wait(for: \.isSelected, toEqual: true, timeout: 10))
         XCTAssertTrue(meter.waitForNonExistence(timeout: 10))
+    }
+
+    /// Test quarantine (AOPS-3): skips a known-flaky test, named by its issue code, unless the
+    /// run sets PU_RUN_QUARANTINED=1 (the nightly Build & Test passes it as
+    /// TEST_RUNNER_PU_RUN_QUARANTINED).
+    private func skipIfQuarantined(_ reason: String) throws {
+        if ProcessInfo.processInfo.environment["PU_RUN_QUARANTINED"] != "1" {
+            throw XCTSkip(reason)
+        }
     }
 
     private func launch(_ mode: String, narrow: Bool = false) {

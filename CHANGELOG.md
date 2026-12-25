@@ -109,6 +109,7 @@ relaunch. If recovery already ran, you're done.
 - **A new tab starts its agent on the machine it is on**, even when a workspace on another machine has the same ID, as when `.pu/workspaces.json` was copied or committed. The agent could start on the other machine.
 - **New on a project's row starts on this computer even while its daemon is stopped**, instead of moving to another machine. The palette says why nothing can start there until you choose another.
 - **No more black corners above the iPhone keyboard.** With the keyboard open, black showed beside its rounded top corners in chats, terminals and the browser. The color above the keyboard now continues behind it.
+- **VoiceOver on the iPhone no longer reads two full stops** after a message of yours that ends with one.
 - **A change on another machine whose answer is lost says so**: "<machine> may have done this: the connection ended before it answered. Check before trying again." The connection used to just close, or the machine was called unreachable although it may have made the change. It is never sent again by itself.
 - **Retry on a trigger's failed message gets the trigger going again.** When the new turn completes, the triggers below it go on. If it fails, the trigger stays paused. It used to stay paused either way, and resuming it sent the message a second time.
 - **Turning off, removing or changing a trigger while the agent works on its message no longer runs the ones below right after.** They wait for the next finished turn, as they do when you let go of a paused one.
