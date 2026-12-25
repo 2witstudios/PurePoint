@@ -260,6 +260,15 @@ async fn simctl(args: &[&str], patience: Duration) -> SimResult<Output> {
     }
 }
 
+/// Whether the screen of `id` is off, which an always-on one is not yet while it dims.
+pub async fn screen_is_off(id: &str) -> SimResult<bool> {
+    let name = "com.apple.springboard.hasBlankedScreen";
+    let args = ["spawn", id, "notifyutil", "-g", name];
+    let output = simctl(&args, Duration::from_secs(10)).await?;
+    let said = String::from_utf8_lossy(&output.stdout);
+    Ok(said.split_whitespace().last() == Some("1"))
+}
+
 /// `plist` (a file) as JSON.
 async fn as_json(plist: &Path) -> SimResult<Vec<u8>> {
     let mut command = tool("/usr/bin/plutil");

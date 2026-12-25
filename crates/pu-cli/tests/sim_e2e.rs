@@ -975,6 +975,16 @@ fn ios_simulator_through_pu_sim() {
         eventually(text, Duration::from_secs(10), || {
             world.pu(&["snapshot"]).contains(&value)
         });
+        // Also after a lock and an unlock, with nothing between them.
+        world.pu(&["button", "lock"]);
+        world.pu(&["button", "lock"]);
+        let again = format!("{text} again");
+        let outline = world.pu(&["snapshot"]);
+        world.pu(&["type", &element(&outline, "text-field"), &again]);
+        let value = format!("value={}", serde_json::to_string(&again).unwrap());
+        eventually(&again, Duration::from_secs(10), || {
+            world.pu(&["snapshot"]).contains(&value)
+        });
         world.pu(&["launch", SETTINGS, "--relaunch"]);
     }
     world.types_unseen("focused", || {

@@ -91,7 +91,8 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - **Empty fields on Android 14**: a field shows its hint as its text while it is empty, and that Android does not say which it is. The outline then adds `(maybe its hint)` to the field's value, typed or not. An Android that names the hint reads an empty field as empty. `type` with a ref or a label replaces the text either way.
 - **Android app names** are package names: its shell does not tell what an icon is called.
 - **An emulator the person started without its control port** has to be turned off and opened from PurePoint.
-- **Volume on iOS**: Apple offers no way to press an iPhone simulator's volume buttons, and what `expo-device-hub` sends for them has no effect (tried on iOS 18.5 and 26.3 with Xcode 27.2). `sim.buttons` leaves them out.
+- **Volume on iOS**: what `expo-device-hub` sends for an iPhone simulator's volume buttons has no effect (tried on iOS 18.5 and 26.3 with Xcode 27.2), so `sim.buttons` leaves them out. Xcode 27.2's `devicectl` can set a simulator's volume to a level, which PurePoint does not use yet.
+- **Lock on an always-on iPhone** (an iPhone 17) takes about two seconds longer: it is done once the screen is off. Unlocked before that, iOS leaves the screen dimmed and keys do not reach the app.
 - **Push on Android**: only Google's servers deliver one, to an app that registered with them, so it is `SIM_UNSUPPORTED`.
 - **Permissions**: iOS ends an app whose permission changes, and Android one that loses a permission. An Android app can be given only what its manifest asks for. Android before 13 has no permission for notifications.
 - **Clearing the location** leaves an iOS simulator without one. An Android emulator always says it is somewhere, so it goes back to where a new one starts (37.422, -122.084).
