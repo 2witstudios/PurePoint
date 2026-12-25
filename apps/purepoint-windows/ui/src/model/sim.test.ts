@@ -1,11 +1,26 @@
 // The simulator pane's pure half; cases mirror purepoint-macosTests/SimulatorInputTests.swift and
 // SimulatorPaneTests.swift where the rules are shared.
 import { describe, expect, it } from 'vitest';
-import type { SimInfo, SimInputEvent, SimOp } from '../protocol';
+import type { SimElement, SimInfo, SimInputEvent, SimOp } from '../protocol';
+import pickCases from '../../../../../docs/reference/fixtures/sim-pick-text.json';
 import {
   SimTouchTracker,
   asRotation,
   canDriveSims,
+  canDoShortcut,
+  droppedApp,
+  TEXT_SIZES,
+  chooseChat,
+  draftAdding,
+  locationFrom,
+  moreButtons,
+  pickedCard,
+  pickChatText,
+  pickedText,
+  controlShortcut,
+  linkToOpen,
+  quarterTurnLeft,
+  simShortcut,
   controlIcon,
   controlLabel,
   drawPlan,
@@ -492,5 +507,195 @@ describe('canDriveSims', () => {
     expect(canDriveSims(one, 'p-b')).toBe(false);
     expect(canDriveSims(one, null)).toBe(false);
     expect(canDriveSims({ all: false, ops: [{ op: 'sim' }] }, null)).toBe(true);
+  });
+});
+
+describe('Simulator-app shortcuts (SIM-36)', () => {
+  const ctrl = { ...keys, ctrlKey: true };
+  it('takes Apple Simulator’s shortcuts with Ctrl for Command, by the letter typed', () => {
+    expect(simShortcut({ ...ctrl, shiftKey: true, key: 'H', code: 'KeyH' })).toEqual({
+      kind: 'button',
+      button: 'home',
+    });
+    expect(simShortcut({ ...ctrl, key: 'l', code: 'KeyL' })).toEqual({
+      kind: 'button',
+      button: 'lock',
+    });
+    expect(simShortcut({ ...ctrl, key: 'ArrowLeft', code: 'ArrowLeft' })).toEqual({
+      kind: 'rotate',
+      clockwise: false,
+    });
+    expect(simShortcut({ ...ctrl, key: 'ArrowRight', code: 'ArrowRight' })).toEqual({
+      kind: 'rotate',
+      clockwise: true,
+    });
+    expect(simShortcut({ ...ctrl, key: 's', code: 'KeyS' })).toEqual({ kind: 'screenshot' });
+    // Matched by the letter typed, wherever this layout puts it.
+    expect(simShortcut({ ...ctrl, key: 'r', code: 'KeyR' })).toEqual({ kind: 'record' });
+    expect(simShortcut({ ...ctrl, key: 's', code: 'KeyD' })).toEqual({ kind: 'screenshot' });
+  });
+
+  it('leaves everything else alone: no Ctrl, Ctrl+Alt (AltGr), other letters', () => {
+    expect(simShortcut({ ...keys, key: 's', code: 'KeyS' })).toBeNull();
+    expect(simShortcut({ ...ctrl, altKey: true, key: 's', code: 'KeyS' })).toBeNull();
+    expect(simShortcut({ ...ctrl, key: 'h', code: 'KeyH' })).toBeNull();
+    expect(simShortcut({ ...ctrl, shiftKey: true, key: 'S', code: 'KeyS' })).toBeNull();
+    expect(simShortcut({ ...ctrl, key: 'a', code: 'KeyA' })).toBeNull();
+  });
+
+  it('does Home and Lock only on a simulator that has them, and turns either way', () => {
+    const lock = { kind: 'button', button: 'lock' } as const;
+    expect(canDoShortcut(lock, sim({ buttons: ['home'] }))).toBe(false);
+    expect(canDoShortcut(lock, sim({ buttons: ['home', 'lock'] }))).toBe(true);
+    expect(canDoShortcut({ kind: 'screenshot' }, sim({ buttons: [] }))).toBe(true);
+    expect(quarterTurnLeft('portrait')).toBe('landscape_right');
+    expect(quarterTurnLeft('landscape_left')).toBe('portrait');
+    expect(controlShortcut({ kind: 'rotate' })).toBe('Ctrl+Right');
+    expect(controlShortcut({ kind: 'appearance', next: 'dark' })).toBeNull();
+  });
+});
+
+describe('linkToOpen (SIM-32), as Swift SimEntry.link', () => {
+  it('opens a link with a scheme as typed, and a bare host as a web page', () => {
+    expect(linkToOpen(' https://example.com/a?b=1 ')).toBe('https://example.com/a?b=1');
+    expect(linkToOpen('myapp://orders/42')).toBe('myapp://orders/42');
+    expect(linkToOpen('tel:5551234')).toBe('tel:5551234');
+    expect(linkToOpen('sms:5551234')).toBe('sms:5551234');
+    expect(linkToOpen('example.com')).toBe('https://example.com');
+    // This machine's own names and addresses, unencrypted; a port is no scheme.
+    expect(linkToOpen('localhost:3000/x')).toBe('http://localhost:3000/x');
+    expect(linkToOpen('192.168.1.5:8080')).toBe('http://192.168.1.5:8080');
+    expect(linkToOpen('10.0.2.2/api')).toBe('http://10.0.2.2/api');
+    expect(linkToOpen('localhost')).toBe('http://localhost');
+    expect(linkToOpen('  ')).toBeNull();
+  });
+});
+
+describe('the More menu (SIM-33, SIM-34)', () => {
+  it('reads a location as latitude, longitude, as maps copy it', () => {
+    expect(locationFrom('37.33, -122.03')).toEqual({ latitude: 37.33, longitude: -122.03 });
+    expect(locationFrom('51.5074 -0.1278')).toEqual({ latitude: 51.5074, longitude: -0.1278 });
+    expect(locationFrom('91, 0')).toBeNull();
+    expect(locationFrom('London')).toBeNull();
+    expect(locationFrom('1, 2, 3')).toBeNull();
+  });
+
+  it('offers volume and shake only where the simulator lists them (C1)', () => {
+    expect(moreButtons(sim({ buttons: ['home', 'volume_up', 'shake'] }))).toEqual([
+      { button: 'volume_up', title: 'Volume Up' },
+      { button: 'shake', title: 'Shake' },
+    ]);
+    expect(moreButtons(sim({ buttons: ['home'] }))).toEqual([]);
+    expect(TEXT_SIZES.map((t) => t.title)).toEqual([
+      'Small',
+      'Default',
+      'Large',
+      'Extra Large',
+      'Largest (Accessibility)',
+    ]);
+  });
+
+  it('turns an iPhone left without ever turning it upside down', () => {
+    expect(quarterTurnLeft('landscape_right', true)).toBe('landscape_left');
+    expect(quarterTurnLeft('landscape_right', false)).toBe('portrait_upside_down');
+  });
+});
+
+describe('Select Element’s chat and card (SIM-31)', () => {
+  it('goes to the chat used last, else the first on screen, else the first', () => {
+    const used: Record<string, number> = { b: 5, c: 9 };
+    const shown = new Set(['b']);
+    expect(
+      chooseChat(
+        ['a', 'b', 'c'],
+        (c) => used[c] ?? null,
+        (c) => shown.has(c),
+      ),
+    ).toBe('c');
+    expect(
+      chooseChat(
+        ['a', 'b'],
+        () => null,
+        (c) => shown.has(c),
+      ),
+    ).toBe('b');
+    expect(
+      chooseChat(
+        ['a', 'd'],
+        () => null,
+        () => false,
+      ),
+    ).toBe('a');
+    expect(
+      chooseChat(
+        [],
+        () => null,
+        () => false,
+      ),
+    ).toBeNull();
+  });
+
+  it('adds to a draft on a line of its own, keeping what is typed', () => {
+    expect(draftAdding('', 'On X: button.')).toBe('On X: button.\n');
+    expect(draftAdding('Look at', 'On X: button.')).toBe('Look at\nOn X: button.\n');
+    expect(draftAdding('Look at\n', 'On X: button.')).toBe('Look at\nOn X: button.\n');
+  });
+
+  it('titles the card by its first text, else its kind, and says when it is disabled', () => {
+    const at = { x: 0, y: 0, width: 1, height: 1 };
+    expect(pickedCard({ kind: 'button', label: 'Sign in', enabled: true, ...at })).toEqual({
+      title: 'Sign in',
+      kind: 'Button',
+    });
+    expect(pickedCard({ kind: 'image', label: ' ', enabled: false, ...at })).toEqual({
+      title: 'Image',
+      kind: 'Image, disabled',
+    });
+  });
+});
+
+describe('droppedApp (SIM-35, C6)', () => {
+  it('takes an app file on a simulator on this computer; the daemon refuses the other platform’s', () => {
+    expect(droppedApp('Example.APK', true, null)).toEqual({ ok: true });
+    expect(droppedApp('Example.ipa', true, null)).toEqual({ ok: true });
+    expect(droppedApp('Example.app', true, null)).toEqual({ ok: true });
+  });
+
+  it('says why not, as the Mac does', () => {
+    expect(droppedApp('notes.txt', true, null)).toEqual({
+      ok: false,
+      message: 'Drop an app here: a .app, .ipa or .apk file.',
+    });
+    expect(droppedApp('Example.apk', false, 'Studio')).toEqual({
+      ok: false,
+      message: 'This simulator is on Studio. Only one on this computer can take a dropped app.',
+    });
+  });
+});
+
+describe('pickChatText (SIM-31, C5): the shared cases', () => {
+  const cases = pickCases.cases as {
+    name: string;
+    simulator: string;
+    element: SimElement;
+    path: string | null;
+    text: string;
+  }[];
+  it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    expect(pickChatText(c.simulator, c.element, c.path)).toBe(c.text);
+  });
+});
+
+describe('pickedText (C5 v4)', () => {
+  it('removes exactly v4’s invisible characters, keeping the joiners and emoji selectors', () => {
+    // A tag character past the assigned ones, and an unassigned code point of that plane.
+    expect(pickedText('a\u{E0200}b\u{E0FFF}c')).toBe('abc');
+    // Variation selectors 1 to 14 go; 15 and 16 (text and emoji style) stay.
+    expect(pickedText('x\uFE00y\uFE0Dz')).toBe('xyz');
+    expect(pickedText('\u2764\uFE0F \u263A\uFE0E')).toBe('\u2764\uFE0F \u263A\uFE0E');
+    expect(pickedText('\u{1F468}\u200D\u{1F469}')).toBe('\u{1F468}\u200D\u{1F469}');
+    expect(pickedText('   ')).toBeNull();
+    expect(pickedText('\u200B\u2028')).toBeNull();
+    expect(pickedText(null)).toBeNull();
   });
 });

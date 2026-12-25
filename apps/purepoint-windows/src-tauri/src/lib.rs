@@ -174,6 +174,8 @@ pub fn run() {
             sim::sim_open,
             sim::sim_send,
             sim::sim_close,
+            sim::drops::sim_save_drop,
+            sim::drops::sim_forget_drop,
             watchers::commands::watch_manifest,
             watchers::commands::watch_worktree,
             watchers::commands::watch_file_tree,
@@ -200,6 +202,8 @@ pub fn run() {
                 files::roots::global().set_skills_folder(&skills.agents);
             }
             create_main_window(app)?;
+            // Apps dropped on a simulator pane that a crash left in the temp folder.
+            std::thread::spawn(|| sim::drops::clear(&sim::drops::drops_root()));
             {
                 // A remote stream that failed asks the machine's supervisor to probe now.
                 let handle = app.handle().clone();

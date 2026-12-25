@@ -1,5 +1,5 @@
 {
-  "about": "The text a simulator pane's Add to Chat inserts for a picked element (SIM-31, C5). One table for every app: `simulator` is the simulator's name, `element` a SimElement as `sim_picked` sends it, `path` its picture (null when the chat runs on another machine than the simulator), and `text` what is inserted. Rules: the label, the value and the identifier come from whatever app is on the phone, so they are untrusted. In each, first every invisible character is removed (Unicode category Cf: direction overrides, zero-width space, tag characters and so on) but U+200C and U+200D; then every control character (Unicode category Cc) and U+2028 and U+2029 becomes one space, so a CR LF becomes two; every U+0022 becomes an apostrophe; then one longer than 200 Unicode code points is cut after 200 and gets an ellipsis (U+2026). What is empty is left out, and so is what has nothing but U+0020 left after cleaning. The simulator's name, the kind and the path are inserted as they are.",
+  "about": "The text a simulator pane's Add to Chat inserts for a picked element (SIM-31, C5). One table for every app: `simulator` is the simulator's name, `element` a SimElement as `sim_picked` sends it, `path` its picture (null when the chat runs on another machine than the simulator), and `text` what is inserted. Rules: the label, the value and the identifier come from whatever app is on the phone, so they are untrusted. In each, first every invisible character is removed (Unicode category Cf but U+200C and U+200D, all of U+E0000 to U+E0FFF whether assigned or not, and U+FE00 to U+FE0D: direction overrides, zero-width space, tag characters, variation selectors and so on; U+FE0E and U+FE0F stay, emoji use them); then every control character (Unicode category Cc) and U+2028 and U+2029 becomes one space, so a CR LF becomes two; every U+0022 becomes an apostrophe; then one longer than 200 Unicode code points is cut after 200 and gets an ellipsis (U+2026). What is empty is left out, and so is what has nothing but U+0020 left after cleaning. The simulator's name, the kind and the path are inserted as they are.",
   "cases": [
     {
       "name": "everything it can say",
@@ -422,6 +422,54 @@
       },
       "path": "/Users/me/.pu/sim/screenshots/iPhone 17.png",
       "text": "On iPhone 17: button \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\" (value \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff…\"). Picture: /Users/me/.pu/sim/screenshots/iPhone 17.png"
+    },
+    {
+      "name": "unassigned characters from U+E0000 to U+E0FFF are removed",
+      "simulator": "iPhone 17",
+      "element": {
+        "kind": "button",
+        "label": "Sign\udb40\udc00 \udb40\udc02in\udb43\udfff",
+        "enabled": true,
+        "x": 0.1,
+        "y": 0.5,
+        "width": 0.8,
+        "height": 0.05
+      },
+      "path": "/Users/me/.pu/sim/screenshots/iPhone 17.png",
+      "text": "On iPhone 17: button \"Sign in\". Picture: /Users/me/.pu/sim/screenshots/iPhone 17.png"
+    },
+    {
+      "name": "variation selectors are removed",
+      "simulator": "iPhone 17",
+      "element": {
+        "kind": "button",
+        "label": "Sign\ufe00 in\ufe0d",
+        "identifier": "log\udb40\udd00in\udb40\uddef",
+        "value": "\ufe01\udb40\udd01",
+        "enabled": true,
+        "x": 0.1,
+        "y": 0.5,
+        "width": 0.8,
+        "height": 0.05
+      },
+      "path": "/Users/me/.pu/sim/screenshots/iPhone 17.png",
+      "text": "On iPhone 17: button \"Sign in\" (id login). Picture: /Users/me/.pu/sim/screenshots/iPhone 17.png"
+    },
+    {
+      "name": "U+FE0E and U+FE0F stay: emoji use them",
+      "simulator": "iPhone 17",
+      "element": {
+        "kind": "button",
+        "label": "❤\ufe0f Like",
+        "value": "❤\ufe0e",
+        "enabled": true,
+        "x": 0.1,
+        "y": 0.5,
+        "width": 0.8,
+        "height": 0.05
+      },
+      "path": "/Users/me/.pu/sim/screenshots/iPhone 17.png",
+      "text": "On iPhone 17: button \"❤\ufe0f Like\" (value \"❤\ufe0e\"). Picture: /Users/me/.pu/sim/screenshots/iPhone 17.png"
     }
   ]
 }

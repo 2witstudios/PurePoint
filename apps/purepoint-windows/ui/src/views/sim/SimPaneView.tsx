@@ -47,23 +47,42 @@ import {
   simControls,
   simCover,
   simKeyPress,
+  simShortcut,
+  canDoShortcut,
+  controlShortcut,
+  droppedApp,
+  TEXT_SIZES,
+  moreButtons,
+  pickedCard,
+  type SimShortcut,
   simSubtitle,
   streamSize,
   touchInput,
   uprightSize,
   viewOnlyReason,
 } from '../../model/sim.ts';
-import type { SimInfo, SimInputEvent, SimPlatform, SimScreen } from '../../protocol';
+import type {
+  SimButton,
+  SimInfo,
+  SimInputEvent,
+  SimPlatform,
+  SimScreen,
+  SimTextSize,
+} from '../../protocol';
 import { revealInExplorer } from '../../services/opener.ts';
-import type { OpenSimStream } from '../../services/sim.ts';
+import { type OpenSimStream, saveDrop as saveDropFile } from '../../services/sim.ts';
 import {
+  type SimChat,
+  type SimSelection,
   SimSession,
   type SimFrame,
   type SimNotice,
   type SimRequest,
 } from '../../state/simSession.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { errorText } from '../../state/liveSession.ts';
 import { useLiveFrames } from '../browser/liveFrames.ts';
+import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { SimPicker } from './SimPicker.tsx';
 import '../browser/browser.css';
 import './sim.css';
@@ -99,6 +118,10 @@ export interface SimPaneViewProps {
   onEnded?: (ended: boolean) => void;
   /** Tests stream from a fake; the app from the backend. */
   open?: OpenSimStream;
+  /** Copies a dropped app file to this computer and returns its path (tests: a fake). */
+  saveDrop?: (file: File) => Promise<string>;
+  /** The chat of this pane's workspace a picked element goes to, or null when it has none. */
+  chat?: () => SimChat | null;
   clipboard?: Pick<Clipboard, 'readText' | 'writeText'>;
 }
 
@@ -144,6 +167,8 @@ function SimViewer({
   onDriven,
   onEnded,
   open,
+  saveDrop = saveDropFile,
+  chat = () => null,
   clipboard,
 }: SimPaneViewProps & { simId: string }) {
   const clip = clipboard ?? systemClipboard();
@@ -183,6 +208,11 @@ function SimViewer({
   const refused = useStore(session.store, (s) => s.refused);
   const asking = useStore(session.store, (s) => s.asking);
   const [showsPicker, setShowsPicker] = useState(false);
+  /** A file is being dragged over the screen (SIM-35). */
+  const [dropping, setDropping] = useState(false);
+  const selection = useStore(session.store, (s) => s.selection);
+  /** Where the upright screen is drawn in the pane, for the selection's outline. */
+  const [picture, setPicture] = useState<Rect | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const driven = phase.kind === 'live' && sim?.driver === 'human';
   useEffect(() => {
@@ -221,11 +251,34 @@ function SimViewer({
   }, [clip, session]);
 
   const drives = mayDrive && !refused;
+  // Select Element is a driver's (C2 v2): watching only, it goes.
+  useEffect(() => {
+    if (!drives) session.stopSelecting();
+  }, [drives, session]);
   const isOn = phase.kind === 'live' && sim?.power === 'on';
   const name = sim?.name ?? simName ?? 'Simulator';
   const cover = simCover(phase, sim, frame !== null, name);
   const driver = isOn ? driverText(sim, drivingHere, agentName) : '';
   const reason = viewOnlyReason(machineName);
+  /** Does a Simulator-app shortcut (SIM-36); false when this simulator has no such thing. */
+  const shortcut = (pressed: SimShortcut): boolean => {
+    if (sim === null || !isOn || !drives || !canDoShortcut(pressed, sim)) return false;
+    switch (pressed.kind) {
+      case 'button':
+        session.input({ kind: 'button', button: pressed.button });
+        return true;
+      case 'rotate':
+        if (pressed.clockwise) session.rotate();
+        else session.rotateLeft();
+        return true;
+      case 'screenshot':
+        session.screenshot();
+        return true;
+      case 'record':
+        session.setRecording(sim.recording !== true);
+        return true;
+    }
+  };
   const control = (item: SimControl) => {
     switch (item.kind) {
       case 'button':
@@ -299,6 +352,22 @@ function SimViewer({
           )}
         </div>
         <span className="sim-toolbar-spacer" />
+        {isOn && drives && (
+          <button
+            type="button"
+            className="browser-toolbar-button"
+            aria-label="Select Element"
+            aria-pressed={selection.kind !== 'off'}
+            data-on={selection.kind !== 'off'}
+            title="Select an element on the screen to add it to the chat"
+            onClick={() => {
+              if (selection.kind === 'off') session.startSelecting();
+              else session.stopSelecting();
+            }}
+          >
+            <Icon name="viewfinder" size={14} />
+          </button>
+        )}
         {isOn &&
           drives &&
           simControls(sim).map((item) => (
@@ -307,7 +376,11 @@ function SimViewer({
               type="button"
               className="browser-toolbar-button"
               aria-label={controlLabel(item)}
-              title={controlLabel(item)}
+              title={
+                controlShortcut(item) === null
+                  ? controlLabel(item)
+                  : `${controlLabel(item)} (${String(controlShortcut(item))})`
+              }
               data-recording={item.kind === 'record' && !item.on}
               onClick={() => {
                 control(item);
@@ -316,6 +389,26 @@ function SimViewer({
               <Icon name={controlIcon(item, sim.platform)} size={14} />
             </button>
           ))}
+        {isOn && drives && (
+          <MoreMenu
+            buttons={moreButtons(sim)}
+            onButton={(button) => {
+              session.input({ kind: 'button', button });
+            }}
+            onOpenLink={(typed) => {
+              session.openLink(typed);
+            }}
+            onSetLocation={(typed) => {
+              session.setLocation(typed);
+            }}
+            onClearLocation={() => {
+              session.clearLocation();
+            }}
+            onTextSize={(size) => {
+              session.setTextSize(size);
+            }}
+          />
+        )}
         {phase.kind === 'live' && sim !== null && (
           // The same room whoever drives, and with no agent there: a touch takes control,
           // and the picture must not move under the finger.
@@ -330,7 +423,43 @@ function SimViewer({
           />
         )}
       </div>
-      <div className="browser-body sim-body">
+      <div
+        className="browser-body sim-body"
+        onDragOver={(event) => {
+          // Files only: a pane tab dragged over the pane is the grid's.
+          if (!event.dataTransfer.types.includes('Files')) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+          setDropping(true);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false);
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer.types.includes('Files')) return;
+          event.preventDefault();
+          setDropping(false);
+          const file = event.dataTransfer.files[0];
+          if (file === undefined || sim === null) return;
+          const check = droppedApp(file.name, machineId === null, machineName);
+          if (!check.ok) {
+            session.tell(check.message);
+            return;
+          }
+          if (!drives) {
+            session.tell(reason);
+            return;
+          }
+          saveDrop(file).then(
+            (path) => {
+              session.installAndLaunch(path, file.name);
+            },
+            (error: unknown) => {
+              session.tell(`Could not read ${file.name}: ${errorText(error)}`);
+            },
+          );
+        }}
+      >
         <SimCanvas
           ref={canvasRef}
           frame={frame}
@@ -349,8 +478,29 @@ function SimViewer({
             session.frameDrawn(seq);
           }}
           onPaste={paste}
+          onShortcut={shortcut}
+          selecting={selection.kind !== 'off'}
+          onPick={(point) => {
+            void session.select(point);
+          }}
+          onStopSelecting={() => {
+            session.stopSelecting();
+          }}
+          onPicture={setPicture}
           onFocus={onFocus}
         />
+        {selection.kind !== 'off' && (
+          <SelectionView
+            selection={selection}
+            picture={picture}
+            onCancel={() => {
+              session.stopSelecting();
+            }}
+            onAdd={() => {
+              session.addSelection(chat());
+            }}
+          />
+        )}
         {cover !== null && (
           <SimCoverView
             cover={cover}
@@ -367,6 +517,12 @@ function SimViewer({
               setShowsPicker(true);
             }}
           />
+        )}
+        {dropping && (
+          <div className="browser-overlay sim-drop" data-testid="sim-drop">
+            <Icon name="arrow.down" size={28} className="browser-message-icon" />
+            <span className="browser-overlay-text">Drop to install and open</span>
+          </div>
         )}
         {notice !== null && (
           <NoticeView
@@ -386,6 +542,247 @@ function SimViewer({
       </div>
     </div>
   );
+}
+
+/**
+ * The header's More menu (Swift `SimView.more`): Open Link, Set Location, Text Size, and the
+ * buttons the simulator lists beyond the header's (Volume Up, Volume Down, Shake). Open Link
+ * and Set Location open a small form, which Enter sends and Escape closes.
+ */
+function MoreMenu({
+  buttons,
+  onButton,
+  onOpenLink,
+  onSetLocation,
+  onClearLocation,
+  onTextSize,
+}: {
+  buttons: readonly { readonly button: SimButton; readonly title: string }[];
+  onButton: (button: SimButton) => void;
+  onOpenLink: (typed: string) => void;
+  onSetLocation: (typed: string) => void;
+  onClearLocation: () => void;
+  onTextSize: (size: SimTextSize) => void;
+}) {
+  const [open, setOpen] = useState<'menu' | 'sizes' | 'link' | 'location' | null>(null);
+  const [typed, setTyped] = useState('');
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open === null) return;
+    const outside = (event: MouseEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(null);
+    };
+    document.addEventListener('mousedown', outside);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+    };
+  }, [open]);
+  const ask = (form: 'link' | 'location') => {
+    setTyped('');
+    setOpen(form);
+  };
+  const item = (label: string, act: () => void) => (
+    <button
+      key={label}
+      type="button"
+      role="menuitem"
+      className="sim-menu-item"
+      onClick={() => {
+        act();
+      }}
+    >
+      {label}
+    </button>
+  );
+  const form = (
+    label: string,
+    placeholder: string,
+    submit: string,
+    onSubmit: (text: string) => void,
+    extra?: { readonly label: string; readonly act: () => void },
+  ) => (
+    <form
+      className="sim-menu-list sim-more-list sim-link-form"
+      aria-label={label}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (typed.trim() === '') return;
+        onSubmit(typed);
+        setOpen(null);
+      }}
+    >
+      <input
+        autoFocus
+        className="browser-address"
+        aria-label={placeholder}
+        placeholder={placeholder}
+        spellCheck={false}
+        autoComplete="off"
+        value={typed}
+        onChange={(event) => {
+          setTyped(event.target.value);
+        }}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === 'Escape') setOpen(null);
+        }}
+      />
+      <button type="submit" className="browser-message-button" disabled={typed.trim() === ''}>
+        {submit}
+      </button>
+      {extra !== undefined && (
+        <button
+          type="button"
+          className="browser-message-button"
+          onClick={() => {
+            extra.act();
+            setOpen(null);
+          }}
+        >
+          {extra.label}
+        </button>
+      )}
+    </form>
+  );
+  return (
+    <div className="sim-menu" ref={box}>
+      <button
+        type="button"
+        className="browser-toolbar-button"
+        aria-label="More"
+        title="More"
+        aria-haspopup="menu"
+        aria-expanded={open !== null}
+        onClick={() => {
+          setOpen(open === null ? 'menu' : null);
+        }}
+      >
+        <Icon name="ellipsis.circle" size={14} />
+      </button>
+      {open === 'menu' && (
+        <div className="sim-menu-list sim-more-list" role="menu">
+          {item('Open Link\u2026', () => {
+            ask('link');
+          })}
+          {item('Set Location\u2026', () => {
+            ask('location');
+          })}
+          {item('Text Size', () => {
+            setOpen('sizes');
+          })}
+          {buttons.length > 0 && <div className="sim-menu-separator" role="separator" />}
+          {buttons.map(({ button, title }) =>
+            item(title, () => {
+              onButton(button);
+              setOpen(null);
+            }),
+          )}
+        </div>
+      )}
+      {open === 'sizes' && (
+        <div className="sim-menu-list sim-more-list" role="menu" aria-label="Text Size">
+          {TEXT_SIZES.map(({ size, title }) =>
+            item(title, () => {
+              onTextSize(size);
+              setOpen(null);
+            }),
+          )}
+        </div>
+      )}
+      {open === 'link' && form('Open Link', 'Web address or app link', 'Open', onOpenLink)}
+      {open === 'location' &&
+        form('Set Location', 'Latitude, longitude', 'Set', onSetLocation, {
+          label: 'Clear Location',
+          act: onClearLocation,
+        })}
+    </div>
+  );
+}
+
+/**
+ * Over the screen while an element is being selected (Swift `SimSelectionView`): what to do,
+ * then the element outlined and a card to add it to the chat, where it covers it least.
+ */
+function SelectionView({
+  selection,
+  picture,
+  onCancel,
+  onAdd,
+}: {
+  selection: SimSelection;
+  picture: Rect | null;
+  onCancel: () => void;
+  onAdd: () => void;
+}) {
+  const cancel = (
+    <button type="button" className="browser-message-button" onClick={onCancel}>
+      Cancel
+    </button>
+  );
+  if (selection.kind === 'aiming' || selection.kind === 'asking') {
+    return (
+      <div className="sim-select-card" data-edge="bottom" data-testid="sim-select-card">
+        {selection.kind === 'asking' && <span className="browser-spinner" aria-hidden="true" />}
+        <span>{selection.kind === 'aiming' ? 'Click an element' : 'Looking\u2026'}</span>
+        {cancel}
+      </div>
+    );
+  }
+  if (selection.kind !== 'picked') return null;
+  const { element } = selection;
+  const outline =
+    picture === null
+      ? null
+      : selectionOutline(
+          { x: element.x, y: element.y, width: element.width, height: element.height },
+          picture,
+        );
+  const card = pickedCard(element);
+  const middle = outline === null ? 0 : outline.y + outline.height / 2;
+  const below = picture !== null && middle > picture.y + picture.height / 2;
+  return (
+    <>
+      {outline !== null && (
+        <div
+          className="sim-select-outline"
+          data-testid="sim-select-outline"
+          aria-hidden="true"
+          style={{
+            left: outline.x,
+            top: outline.y,
+            width: outline.width,
+            height: outline.height,
+          }}
+        />
+      )}
+      <div
+        className="sim-select-card"
+        data-edge={below ? 'top' : 'bottom'}
+        data-testid="sim-select-card"
+      >
+        <div className="sim-select-about">
+          <span className="sim-select-title">{card.title}</span>
+          <span className="sim-select-kind">{card.kind}</span>
+        </div>
+        {cancel}
+        <button type="button" className="browser-message-button sim-select-add" onClick={onAdd}>
+          Add to Chat
+        </button>
+      </div>
+    </>
+  );
+}
+
+/** Where to draw a picked element's outline in the pane: just around it, on the picture. */
+function selectionOutline(element: Rect, picture: Rect): Rect | null {
+  const x = picture.x + element.x * picture.width - 2;
+  const y = picture.y + element.y * picture.height - 2;
+  const right = Math.min(picture.x + picture.width, x + element.width * picture.width + 4);
+  const bottom = Math.min(picture.y + picture.height, y + element.height * picture.height + 4);
+  const left = Math.max(picture.x, x);
+  const top = Math.max(picture.y, y);
+  if (right <= left || bottom <= top) return null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
 /** View Only, Hand Back or Take Control (Swift `SimView.driverControl`). */
@@ -590,6 +987,14 @@ interface SimCanvasProps {
   onResize: (width: number, height: number) => void;
   onDrawn: (seq: number) => void;
   onPaste: () => void;
+  /** A Simulator-app shortcut was pressed: true when the pane did it. */
+  onShortcut: (shortcut: SimShortcut) => boolean;
+  /** Select Element is on: a click picks what is under it, and sends no touch. */
+  selecting: boolean;
+  onPick: (point: { x: number; y: number }) => void;
+  onStopSelecting: () => void;
+  /** Where the upright screen is drawn in the pane, as it changes. */
+  onPicture: (rect: Rect | null) => void;
   onFocus: () => void;
 }
 
@@ -606,6 +1011,11 @@ function SimCanvas({
   onResize,
   onDrawn,
   onPaste,
+  onShortcut,
+  selecting,
+  onPick,
+  onStopSelecting,
+  onPicture,
   onFocus,
 }: SimCanvasProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -617,14 +1027,36 @@ function SimCanvas({
   /** Where the upright screen is drawn, in CSS pixels of the pane: input maps through it. */
   const drawnRect = useRef<Rect | null>(null);
   /** The mouse or pen drag in progress (a pinch when it began with Alt held). */
-  const drag = useRef<{ pointerId: number; pinch: boolean } | null>(null);
+  const drag = useRef<{
+    pointerId: number;
+    pinch: boolean;
+    at: { x: number; y: number };
+  } | null>(null);
+  /** Keys pressed while selecting: their release must not reach the simulator either. */
+  const heldWhileSelecting = useRef(new Set<string>());
   /** Fingers on a touchscreen, and the wait for a second one. */
   const fingers = useRef(new SimTouchTracker());
   const fingerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const live = useRef({ onResize, screen, onInput });
+  const live = useRef({ onResize, screen, onInput, onPicture });
   useLayoutEffect(() => {
-    live.current = { onResize, screen, onInput };
+    live.current = { onResize, screen, onInput, onPicture };
   });
+  /** The picture's place last told, so it is told only when it moves. */
+  const toldPicture = useRef<Rect | null>(null);
+  const tellPicture = (rect: Rect | null) => {
+    const told = toldPicture.current;
+    const same =
+      told === rect ||
+      (told !== null &&
+        rect !== null &&
+        told.x === rect.x &&
+        told.y === rect.y &&
+        told.width === rect.width &&
+        told.height === rect.height);
+    if (same) return;
+    toldPicture.current = rect;
+    live.current.onPicture(rect);
+  };
 
   const setBox = useCallback(
     (element: HTMLDivElement | null) => {
@@ -667,6 +1099,10 @@ function SimCanvas({
     context?.clearRect(0, 0, width, height);
     if (current === null) {
       drawnRect.current = null;
+      // Before a picture is drawn, it will be where the reported screen fits, which is where
+      // input maps too.
+      const reported = live.current.screen;
+      tellPicture(reported === null ? null : fitScreen(view, reported));
       return true;
     }
     const rotation = asRotation(current.frame.rotation);
@@ -676,6 +1112,7 @@ function SimCanvas({
     );
     const rect = fitScreen(view, upright);
     drawnRect.current = rect;
+    tellPicture(rect);
     if (context !== null) {
       const plan = drawPlan(
         {
@@ -719,8 +1156,9 @@ function SimCanvas({
   // The screen's reported shape changes when it turns: ask for the new size.
   const screenKey = screen === null ? '' : `${String(screen.width)}x${String(screen.height)}`;
   useEffect(() => {
+    paint();
     report();
-  }, [screenKey, report]);
+  }, [screenKey, paint, report]);
 
   useLiveFrames({
     frame,
@@ -751,6 +1189,22 @@ function SimCanvas({
     drag.current = null;
     fingers.current.cancelled();
   }, [interactive]);
+  // Selecting starts: a finger already down is lifted, so nothing stays pressed while a click
+  // only picks (SimCanvas lifts it too).
+  useEffect(() => {
+    if (!selecting || !interactive) return;
+    if (fingerTimer.current !== null) {
+      clearTimeout(fingerTimer.current);
+      fingerTimer.current = null;
+    }
+    const events = fingers.current.cancelled();
+    const current = drag.current;
+    drag.current = null;
+    if (current !== null) events.push(touchInput('end', current.at, current.pinch));
+    for (const event of events) live.current.onInput(event);
+    // Only on the change: `interactive` turning off lifts on its own, sending nothing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selecting]);
   useEffect(
     () => () => {
       if (fingerTimer.current !== null) clearTimeout(fingerTimer.current);
@@ -821,6 +1275,13 @@ function SimCanvas({
         (keys.current ?? event.currentTarget).focus({ preventScroll: true });
         onFocus();
         if (!interactive) return;
+        if (selecting) {
+          // Select Element reads what is there: no touch, and whoever drives goes on.
+          const point = fraction(event, false);
+          if (point !== null && (event.pointerType === 'touch' || event.button === 0))
+            onPick(point);
+          return;
+        }
         if (event.pointerType === 'touch') {
           fingerDown(event);
           return;
@@ -830,7 +1291,7 @@ function SimCanvas({
         if (point === null) return;
         // Captured, so a drag that leaves the pane keeps reaching the simulator until release.
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { pointerId: event.pointerId, pinch: event.altKey };
+        drag.current = { pointerId: event.pointerId, pinch: event.altKey, at: point };
         onInput(touchInput('begin', point, event.altKey));
       }}
       onPointerMove={(event) => {
@@ -843,7 +1304,9 @@ function SimCanvas({
         const current = drag.current;
         if (current?.pointerId !== event.pointerId) return;
         const point = fraction(event, true);
-        if (point !== null) onInput(touchInput('move', point, current.pinch));
+        if (point === null) return;
+        current.at = point;
+        onInput(touchInput('move', point, current.pinch));
       }}
       onPointerUp={endDrag}
       onPointerCancel={(event) => {
@@ -857,7 +1320,8 @@ function SimCanvas({
         event.preventDefault();
       }}
       onWheel={(event) => {
-        if (!interactive) return;
+        // While selecting, a scroll would take control from whoever drives.
+        if (!interactive || selecting) return;
         const element = box.current;
         if (element === null) return;
         const rect = inputRect();
@@ -884,7 +1348,8 @@ function SimCanvas({
       }}
       onCompositionEnd={(event) => {
         // What an input method composed: typed as committed text.
-        if (interactive && event.data !== '') onInput({ kind: 'text', text: event.data });
+        if (interactive && !selecting && event.data !== '')
+          onInput({ kind: 'text', text: event.data });
         if (keys.current !== null) keys.current.value = '';
       }}
     >
@@ -908,6 +1373,38 @@ function SimCanvas({
 
   function handleKey(event: ReactKeyboardEvent<HTMLDivElement>, down: boolean) {
     if (!interactive) return;
+    if (selecting && down && event.key === 'Escape') {
+      event.preventDefault();
+      heldWhileSelecting.current.add(event.code);
+      onStopSelecting();
+      return;
+    }
+    if (down && !event.nativeEvent.isComposing) {
+      const pressed = simShortcut(event);
+      // A chord the person bound to one of the app's own actions stays the app's.
+      const appChord = useKeyBindingStore.getState().actionFor(event, false) !== null;
+      if (pressed !== null && !appChord) {
+        // A held shortcut repeats: it acts once (Ctrl+R must not start and stop recordings
+        // over and over), and its repeats are still the pane's.
+        if (event.repeat) {
+          event.preventDefault();
+          return;
+        }
+        if (onShortcut(pressed)) {
+          event.preventDefault();
+          return;
+        }
+      }
+    }
+    // While selecting only Escape and the shortcuts work: a key, a paste or typed text would
+    // take control from whoever drives (SimCanvas: guard !selects). A key held across the
+    // change keeps its release to itself too.
+    if (selecting) {
+      if (down) heldWhileSelecting.current.add(event.code);
+      else heldWhileSelecting.current.delete(event.code);
+      return;
+    }
+    if (!down && heldWhileSelecting.current.delete(event.code)) return;
     const action = simKeyPress(
       {
         key: event.key,
