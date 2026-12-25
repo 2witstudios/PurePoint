@@ -1,4 +1,5 @@
-//! What `pu sim open` asks for, and in which order, against a scripted daemon.
+//! What `pu sim open` asks for, and in which order, and what `pu sim install` says, against
+//! a scripted daemon.
 #![cfg(unix)]
 
 use std::sync::{Arc, Mutex};
@@ -7,7 +8,7 @@ use pu_engine::test_isolation;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// What a run of `pu sim open <args>` sent, one word for each request, and its result.
+/// What a run of `pu sim <args>` sent, one word for each request, and its result.
 struct Run {
     asked: Vec<String>,
     ok: bool,
@@ -23,6 +24,9 @@ fn reply(request: &Value, shown: &Value) -> Value {
             "made_by_purepoint": true,
         }})
     };
+    if matches!(request["op"]["action"].as_str(), Some("install" | "apps")) {
+        return shown.clone();
+    }
     match (request["type"].as_str(), request["op"]["wait"].as_bool()) {
         (Some("health"), _) => json!({
             "type": "health_report", "pid": 1, "uptime_seconds": 1,
@@ -37,6 +41,11 @@ fn reply(request: &Value, shown: &Value) -> Value {
 }
 
 async fn open(args: &[&str], agent: Option<&str>, shown: Value) -> Run {
+    sim(&[&["open"], args].concat(), agent, shown).await
+}
+
+/// `shown` is what the daemon answers to the one request that is not about opening.
+async fn sim(args: &[&str], agent: Option<&str>, shown: Value) -> Run {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("d.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -79,7 +88,7 @@ async fn open(args: &[&str], agent: Option<&str>, shown: Value) -> Run {
         .arg(&socket)
         .arg("--project")
         .arg(dir.path())
-        .args(["sim", "open"])
+        .arg("sim")
         .args(args)
         .kill_on_drop(true);
     if let Some(agent) = agent {
@@ -129,6 +138,27 @@ async fn given_nothing_shows_it_should_open_all_the_same_with_a_note() {
         let sim: Value = serde_json::from_str(&run.stdout).unwrap();
         assert!(sim.to_string().contains("ios:1"));
     }
+}
+
+#[tokio::test]
+async fn given_an_install_should_name_the_app_or_say_it_cannot() {
+    let apps = |apps: Value| json!({"type": "sim_apps", "sim_id": "ios:1", "apps": apps});
+    let named = apps(json!([{"app_id": "com.x", "name": "X"}]));
+    let install = ["install", "/b/App.app"];
+    let run = sim(&install, None, named).await;
+    assert_eq!((run.ok, run.stdout.as_str()), (true, "com.x  X\n"));
+    let run = sim(&install, None, apps(json!([]))).await;
+    assert!(
+        run.ok && run.stdout.starts_with("Installed. "),
+        "{}",
+        run.stdout
+    );
+    // A script still gets the answer itself, and no apps at all is no install.
+    let run = sim(&["install", "/b/App.app", "--json"], None, apps(json!([]))).await;
+    let answer: Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(answer["apps"], json!([]));
+    let run = sim(&["apps"], None, apps(json!([]))).await;
+    assert_eq!((run.ok, run.stdout.as_str()), (true, ""));
 }
 
 #[tokio::test]

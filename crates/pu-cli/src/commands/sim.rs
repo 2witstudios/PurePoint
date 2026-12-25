@@ -467,7 +467,12 @@ pub async fn run(
             wait: true,
         };
     }
+    let installs = matches!(op, SimOp::Install { .. });
     let resp = ask(op).await?;
+    if !json && installs && matches!(&resp, Response::SimApps { apps, .. } if apps.is_empty()) {
+        println!("Installed. It did not say which app it is; `pu sim apps` lists them.");
+        return Ok(());
+    }
     if !json && matches!(resp, Response::Ok) {
         return Ok(());
     }
