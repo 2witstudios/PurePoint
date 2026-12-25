@@ -38,7 +38,7 @@ use crate::engine_state::codes::{REVOKED, UPDATE_OVER, UPDATE_UNSUPPORTED};
 use crate::principal::Principal;
 
 /// The most a reason shown to a person holds.
-const MAX_MESSAGE: usize = 200;
+const MAX_MESSAGE: usize = 400;
 /// Tells the installer which version runs here: with no version named, it
 /// stops when the latest is the same.
 const RUNNING_VERSION: &str = "PU_RUNNING_VERSION";

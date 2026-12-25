@@ -42,6 +42,8 @@ tauri-plugin-opener = "~2.5"
 tauri-plugin-dialog = "~2.7"
 # Agent signal toasts (WIN-7.7, REQ-WINAPP-078); 2.4 builds on Tauri 2.11 and Rust 1.89.
 tauri-plugin-notification = "~2.4"
+# A second launch, by the person or by the daemon for an update, reaches the running app.
+tauri-plugin-single-instance = "~2.4"
 # In-place updates (WIN-10.3, REQ-WINAPP-076). 2.12 is the last release on Tauri 2.11 / Rust 1.89
 # (2.13 needs Tauri 2.12 and Rust 1.90). NSIS updates need neither `zip` nor rustls: the
 # installer is downloaded as-is and Windows TLS (schannel) fetches the feed.

@@ -363,6 +363,33 @@ async fn given_a_daemon_that_restarts_during_a_download_should_fail_it_and_start
     }
 }
 
+/// The Windows app stops the daemon, its installer can't start, and it starts
+/// the old daemon again: the app's reason is the one that is kept.
+#[tokio::test]
+async fn given_an_app_whose_installer_cannot_start_should_keep_its_reason_after_the_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(FakeApp::default());
+    let first = engine(dir.path(), &app, "exit 9", limits());
+    let connection = register(&first, true).await;
+    let id = started(update(&first, None).await).id;
+    started(first.report_app_update(report(&id, UpdatePhase::Restarting, Some("9.9.9"))));
+    drop((connection, first));
+
+    let back = engine(dir.path(), &app, "exit 9", limits());
+    let state = started(back.report_app_update(Request::ReportAppUpdate {
+        id: id.clone(),
+        phase: UpdatePhase::Failed,
+        to_version: None,
+        message: Some("The installer couldn't start.".into()),
+    }));
+    assert_eq!((&state.id, state.phase), (&id, UpdatePhase::Failed));
+    let kept = Some("The installer couldn't start.");
+    assert_eq!(state.message.as_deref(), kept);
+    drop(back);
+    let later = engine(dir.path(), &app, "exit 9", limits());
+    assert_eq!(later.updates.state().unwrap().message.as_deref(), kept);
+}
+
 /// Who asked is still checked by the old daemon that came back.
 #[tokio::test]
 async fn given_a_caller_revoked_while_the_old_daemon_was_away_should_stop_the_app() {
@@ -520,7 +547,7 @@ fn given_an_error_line_should_make_a_short_sentence_of_it() {
     for (line, expected) in cases {
         assert_eq!(sentence(line), expected);
     }
-    let long = sentence(&"é".repeat(500));
+    let long = sentence(&"é".repeat(MAX_MESSAGE + 100));
     assert_eq!(long.chars().count(), MAX_MESSAGE + 1);
     assert!(long.ends_with('…'));
 }
