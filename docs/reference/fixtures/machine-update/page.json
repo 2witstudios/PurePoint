@@ -1,0 +1,47 @@
+{
+  "about": "What a machine's page says about updating it (C8), the same on Mac, iPad and Windows. `words`: `<name>` is the machine, `<version>` the release it came back on, `<reason>` the update's `message`, `<count>` a number; the `unsaved…` ones are the `message` of an app that won't install over unsaved work (C12), and `<name>` the machine it runs on. `unsaved`: that message by what is unsaved. `confirm`: the question's text, from the machine's `machine_stats` (C13): `agents` is `agents_resumable`, `terminals` is `agents_ending`, and `running` is null when it sends neither. `shows`: what the page says of an `update_status`' `update`, read at `now` (Unix seconds); `null` is nothing, for one that ended more than a day ago; `running` shows progress and offers no Update; `again` offers Try Again. Loaded by the Swift tests (MachineUpdateTests) and the Windows vitest.",
+  "now": 1766700000,
+  "words": {
+    "downloading": "Downloading…",
+    "installing": "Installing…",
+    "restarting": "Restarting…",
+    "done": "Updated to <version>",
+    "current": "Already up to date",
+    "failed": "Couldn't update. <reason>",
+    "again": "Try Again",
+    "starting": "Starting the update…",
+    "started": "Update started. The version on <name> can't report progress.",
+    "silent": "<name> hasn't answered since the update began. Check it, or try again.",
+    "installs": "<name> installs the latest release, then restarts PurePoint.",
+    "agentOne": "1 agent will stop. You can resume it afterwards.",
+    "agentMany": "<count> agents will stop. You can resume them afterwards.",
+    "terminalOne": "1 terminal will close.",
+    "terminalMany": "<count> terminals will close.",
+    "unknownRuns": "Agents and terminals running there will stop.",
+    "unsavedFileOne": "A file open in PurePoint on <name> has unsaved changes. Save it there, then try again.",
+    "unsavedFileMany": "<count> files open in PurePoint on <name> have unsaved changes. Save them there, then try again.",
+    "unsavedKey": "PurePoint on <name> shows a recovery key that hasn't been saved. Save it there, then try again."
+  },
+  "unsaved": [
+    { "files": 0, "key": false, "text": null },
+    { "files": 1, "key": false, "text": "A file open in PurePoint on studio has unsaved changes. Save it there, then try again." },
+    { "files": 2, "key": true, "text": "PurePoint on studio shows a recovery key that hasn't been saved. Save it there, then try again. 2 files open in PurePoint on studio have unsaved changes. Save them there, then try again." }
+  ],
+  "confirm": [
+    { "running": { "agents": 0, "terminals": 0 }, "text": "studio installs the latest release, then restarts PurePoint." },
+    { "running": { "agents": 1, "terminals": 0 }, "text": "studio installs the latest release, then restarts PurePoint. 1 agent will stop. You can resume it afterwards." },
+    { "running": { "agents": 0, "terminals": 1 }, "text": "studio installs the latest release, then restarts PurePoint. 1 terminal will close." },
+    { "running": { "agents": 3, "terminals": 2 }, "text": "studio installs the latest release, then restarts PurePoint. 3 agents will stop. You can resume them afterwards. 2 terminals will close." },
+    { "running": null, "text": "studio installs the latest release, then restarts PurePoint. Agents and terminals running there will stop." }
+  ],
+  "shows": [
+    { "name": "downloading", "phase": "downloading", "from": "0.20.0", "to": null, "message": null, "updated_at": 1766699990, "expect": { "text": "Downloading…", "running": true, "again": false } },
+    { "name": "installing", "phase": "installing", "from": "0.20.0", "to": "0.21.0", "message": null, "updated_at": 1766699990, "expect": { "text": "Installing…", "running": true, "again": false } },
+    { "name": "restarting", "phase": "restarting", "from": "0.20.0", "to": "0.21.0", "message": null, "updated_at": 1766699990, "expect": { "text": "Restarting…", "running": true, "again": false } },
+    { "name": "done", "phase": "done", "from": "0.20.0", "to": "0.21.0", "message": null, "updated_at": 1766699990, "expect": { "text": "Updated to 0.21.0", "running": false, "again": false } },
+    { "name": "already up to date", "phase": "done", "from": "0.21.0", "to": "0.21.0", "message": null, "updated_at": 1766699990, "expect": { "text": "Already up to date", "running": false, "again": false } },
+    { "name": "failed", "phase": "failed", "from": "0.20.0", "to": null, "message": "The download from GitHub stopped.", "updated_at": 1766699990, "expect": { "text": "Couldn't update. The download from GitHub stopped.", "running": false, "again": true } },
+    { "name": "done two days ago", "phase": "done", "from": "0.20.0", "to": "0.21.0", "message": null, "updated_at": 1766527200, "expect": null },
+    { "name": "failed two days ago", "phase": "failed", "from": "0.20.0", "to": null, "message": "The download from GitHub stopped.", "updated_at": 1766527200, "expect": null }
+  ]
+}

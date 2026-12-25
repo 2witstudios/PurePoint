@@ -354,8 +354,9 @@ describe('a machine', () => {
     const studio = machine('m-studio', 'studio');
     const send = vi.fn(() =>
       Promise.resolve({
-        type: 'inventory',
-        summary: { running_ai_agents: 2, running_terminals: 1 },
+        type: 'machine_stats',
+        agents_resumable: 2,
+        agents_ending: 1,
       } as Response),
     );
     renderPage({
@@ -370,8 +371,10 @@ describe('a machine', () => {
       fireEvent.click(within(detail).getByRole('button', { name: 'Update…' }));
       await act(() => vi.advanceTimersByTimeAsync(0));
       const asked = screen.getByRole('alertdialog', { name: 'Update PurePoint on studio?' });
-      expect(asked).toHaveTextContent('2 agents stop, and can be resumed afterwards.');
-      expect(asked).toHaveTextContent('1 terminal ends, with whatever runs in it.');
+      expect(send).toHaveBeenCalledWith({ type: 'machine_stats' });
+      expect(asked).toHaveTextContent(
+        '2 agents will stop. You can resume them afterwards. 1 terminal will close.',
+      );
       expect(mesh.request).not.toHaveBeenCalled();
       fireEvent.click(within(asked).getByRole('button', { name: 'Update' }));
       await act(() => vi.advanceTimersByTimeAsync(0));
@@ -413,7 +416,7 @@ describe('a machine', () => {
     choose(detail, 'Update…');
     // This PC has no connection to ask what runs there.
     const asked = await screen.findByRole('alertdialog');
-    expect(asked).toHaveTextContent('Its agents stop, and can be resumed afterwards.');
+    expect(asked).toHaveTextContent('Agents and terminals running there will stop.');
     fireEvent.click(within(asked).getByRole('button', { name: 'Update' }));
     const line = await within(detail).findByRole('alert');
     expect(line).toHaveTextContent("Couldn't update. Open PurePoint on studio and try again.");

@@ -931,8 +931,12 @@ async function runningOn(machine: MachineState | undefined): Promise<RunningTher
       resolve(null);
     }, RUNNING_WAIT_MS);
   });
-  const asked = machine.client.send({ type: 'inventory', kind: 'summary' }).then(
-    (response) => (response.type === 'inventory' ? response.summary : null),
+  const asked = machine.client.send({ type: 'machine_stats' }).then(
+    (response) => {
+      if (response.type !== 'machine_stats') return null;
+      const { agents_resumable: agents, agents_ending: terminals } = response;
+      return agents === undefined || terminals === undefined ? null : { agents, terminals };
+    },
     () => null,
   );
   const running = await Promise.race([asked, late]);
