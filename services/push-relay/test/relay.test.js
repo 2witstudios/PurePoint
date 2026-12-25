@@ -71,11 +71,6 @@ test("given registrations, should issue tickets only for allowed topics, environ
   assert.equal(register({ apnsToken: TOKEN, topic: "only.this", environment: "production" }, configFrom({ ...env, APNS_TOPICS: "only.this" })).status, 200);
 });
 
-test("given a debug build's sandbox environment, should issue a development ticket", () => {
-  const ticket = ticketFor("dev.purepoint.ios", "sandbox");
-  assert.equal(openTicket(ticket, [SECRET])?.environment, "development");
-});
-
 test("given a valid ticket, should push to the ticket's device and environment with the given headers", async () => {
   const calls = [];
   const deps = { token: () => "jwt", request: async (r) => (calls.push(r), { status: 200 }) };

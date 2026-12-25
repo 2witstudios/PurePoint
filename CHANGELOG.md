@@ -93,7 +93,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
-- **Debug builds of the iPhone and iPad apps can register for notifications.** The push relay refused the `sandbox` environment they send.
+- **Debug builds of the iPhone and iPad apps can register for notifications.** They called Apple's test environment `sandbox`, a name the push relay refuses; they now say `development`. If you set `PPPushEnvironment` to `sandbox` in your own build, change it to `development`.
 
 ## [0.19.0] — 2026-12-24
 

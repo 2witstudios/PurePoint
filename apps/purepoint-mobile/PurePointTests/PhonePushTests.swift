@@ -108,7 +108,7 @@ final class PhonePushTests: XCTestCase {
         let service = DeviceMachines(sessionMachine: "studio", roster: MachineRoster([.init(id: "studio", name: "Studio"), .init(id: "laptop", name: "Laptop")])) {
             ($0 == "laptop" ? laptop : studio).daemon.client($0)
         }
-        let push = PhonePush(defaults: defaults, config: PushConfig(relay: URL(string: "https://relay.test")!, topic: "t", environment: "sandbox", keychainGroup: nil), replyLimit: 0.3)
+        let push = PhonePush(defaults: defaults, config: PushConfig(relay: URL(string: "https://relay.test")!, topic: "t", environment: "development", keychainGroup: nil), replyLimit: 0.3)
         self.push = push
         push.mesh = mesh
         push.connected(DeviceSessionLink(host: "mesh:\(F.meshId)", service: service))
