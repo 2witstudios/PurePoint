@@ -678,6 +678,12 @@ impl Engine {
             .cloned()
     }
 
+    /// The chats that are running.
+    pub(super) fn live_chat_ids(&self) -> Vec<String> {
+        let chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        chats.keys().cloned().collect()
+    }
+
     /// `session` as the agent it names, without a launch.
     #[cfg(test)]
     pub(crate) fn add_chat(&self, session: Arc<ChatSession>) {

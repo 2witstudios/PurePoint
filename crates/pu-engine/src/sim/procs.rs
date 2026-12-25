@@ -29,7 +29,7 @@ const MOST_OUTPUT: u64 = 16 * 1024 * 1024;
 pub struct Owner(Arc<OnceLock<EngineState>>);
 
 /// A recorded process. [`Owner::forget`] it once it has stopped.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Recorded(Option<String>);
 
 impl Owner {
@@ -59,6 +59,15 @@ impl Owner {
         {
             tracing::warn!(%error, "could not forget a simulator engine's record");
         }
+    }
+}
+
+/// Ends its task when dropped.
+pub struct AbortOnDrop(pub tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -177,10 +186,16 @@ pub struct Recognised {
 }
 
 fn sweep_now(folder: &Path, also: &[Recognised]) -> usize {
-    let folder = folder.to_string_lossy();
-    if folder.is_empty() {
+    if folder.as_os_str().is_empty() {
         return 0;
     }
+    // A path of its own, or an option's value. Not one merely mentioned: an agent's prompt
+    // is on its command line too.
+    let within = |arg: &OsStr| {
+        let arg = arg.to_string_lossy();
+        let value = arg.split_once('=').map_or("", |(_, value)| value);
+        Path::new(&*arg).starts_with(folder) || Path::new(value).starts_with(folder)
+    };
     let system = processes();
     let us = Pid::from_u32(std::process::id());
     let says = |pid: Pid, what: &str| {
@@ -196,7 +211,9 @@ fn sweep_now(folder: &Path, also: &[Recognised]) -> usize {
         .keys()
         .copied()
         .filter(|pid| {
-            says(*pid, &folder)
+            system
+                .process(*pid)
+                .is_some_and(|p| p.cmd().iter().any(|arg| within(arg)))
                 || also.iter().any(|known| {
                     known.pid.is_none_or(|id| Pid::from_u32(id) == *pid) && says(*pid, &known.names)
                 })
@@ -277,6 +294,9 @@ mod tests {
         // The child names nothing; it is found through its parent.
         let mut ours = sleeper("sleep 61.5 & echo $!; wait", &mine);
         let mut other = sleeper("sleep 61.5 & echo $!; wait", &theirs);
+        // An agent told about the folder is no engine.
+        let prompt = format!("look into {}", mine.display());
+        let mut told = sleeper("sleep 61.5 & wait", Path::new(&prompt));
         let mut line = String::new();
         let mut out = tokio::io::BufReader::new(ours.stdout.take().unwrap());
         tokio::io::AsyncBufReadExt::read_line(&mut out, &mut line)
@@ -295,6 +315,9 @@ mod tests {
         }
         assert!(gone());
         assert!(other.try_wait().unwrap().is_none());
+        assert!(told.try_wait().unwrap().is_none());
+        assert_eq!(sweep(PathBuf::from(prompt), Vec::new()).await, 2);
+        let _ = told.wait().await;
         assert_eq!(sweep(theirs, Vec::new()).await, 2);
         let _ = other.wait().await;
     }

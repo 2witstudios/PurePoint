@@ -5,13 +5,16 @@
 //! rules (who has it, who drives); [`seams`] is what either needs from outside, one set
 //! per platform. Nothing is downloaded, started or booted until something is opened.
 
+mod agent_device;
 pub mod device;
 mod files;
+mod hub;
 mod keys;
 mod kit;
 mod outline;
 mod procs;
 pub mod seams;
+mod simctl;
 
 #[cfg(test)]
 pub(crate) mod fakes;
@@ -32,6 +35,8 @@ use tokio::time::Instant;
 
 use device::{Sim, Taping, Viewer, sim_id};
 use files::NewFile;
+use kit::Kits;
+pub use procs::Owner;
 use seams::{Machine, Node, Platform, ScreenEvent, ScreenInput, SimDirs};
 
 /// A simulator nobody uses is let go of after this long, and turned off if the daemon
@@ -187,6 +192,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A machine without simulators, until the daemon gives it its own ([`SimManager::real`]).
+impl Default for SimManager {
+    fn default() -> Self {
+        Self::new(
+            Vec::new(),
+            SimDirs {
+                shared: PathBuf::new(),
+                run: PathBuf::new(),
+            },
+        )
+    }
+}
+
 impl SimManager {
     pub fn new(platforms: Vec<Platform>, dirs: SimDirs) -> Self {
         let ours = std::fs::read(dirs.run.join("ours.json"))
@@ -200,6 +218,33 @@ impl SimManager {
             ours: Mutex::new(ours),
             making: tokio::sync::Mutex::default(),
         }))
+    }
+
+    /// The real ones, with this daemon's own files in `run`. `owner` records what it
+    /// starts.
+    pub fn real(dirs: SimDirs, owner: Owner) -> Self {
+        let kits = Arc::new(Kits::new(dirs.shared.clone()));
+        let ios = Platform {
+            host: simctl::host(owner.clone()),
+            screens: Arc::new(hub::Hub::new(kits.clone(), dirs.run.join("screens"), owner)),
+            control: Arc::new(agent_device::AgentDevice::new(
+                kits,
+                dirs.run.join("control"),
+            )),
+        };
+        Self::new(vec![ios], dirs)
+    }
+
+    /// Takes over from an earlier daemon: ends engines it left behind, and finds the
+    /// simulators it had turned on, so they too turn off once idle.
+    pub async fn resume(&self) {
+        let run = self.0.dirs.run.clone();
+        if run.is_dir() {
+            procs::sweep(run, Vec::new()).await;
+        }
+        if !lock(&self.0.ours).started.is_empty() {
+            self.refresh().await;
+        }
     }
 
     fn platform(&self, platform: SimPlatform) -> SimResult<&Platform> {
