@@ -1,5 +1,5 @@
 {
-  "about": "Updating another machine (MESH-ADMIN, C51). `requests` are what a client writes: the two mesh requests any app sends, and the two only the machine's own desktop app sends to its own daemon. `responses` are what the daemon writes: `update_status` in each phase (`message` is one plain sentence, set only when `failed`; `to_version` equal to `from_version` when `done` means it was already up to date), `update_status` with a null `update` (never asked for one; or, answering `mesh_update`, started on a version too old to report progress), and `app_update_requested`, which comes on the `register_app` connection after its `ok`. Times are Unix seconds. Loaded by pu-core's protocol tests, the Swift tests and the Windows vitest.",
+  "about": "Updating another machine (MESH-ADMIN, C51). `requests` are what a client writes: the two mesh requests any app sends, and the two only the machine's own desktop app sends to its own daemon. `responses` are what the daemon writes: `update_status` in each phase (`message` is one plain sentence, set only when `failed`; `to_version` equal to `from_version` when `done` means it was already up to date), `update_status` with a null `update` (never asked for one; or, answering `mesh_update`, started on a version too old to report progress), and `app_update_requested`, which comes on the `register_app` connection after its `ok`. `device_grants` has `update`, true only when `daemon_update` was granted by name: a phone or tablet offers updating only then (v0.19 leaves it out: false). `machine_stats` splits `agents_running` into `agents_resumable` (can be resumed after the restart) and `agents_ending` (end for good); v0.19 sends neither. Times are Unix seconds. Loaded by pu-core's protocol tests, the Swift tests and the Windows vitest.",
   "requests": [
     {
       "name": "update a machine",
@@ -217,6 +217,78 @@
       "message": {
         "type": "app_update_requested",
         "id": "up-1a2b3c4d"
+      }
+    },
+    {
+      "name": "a device with every preset, which may not update the machine",
+      "message": {
+        "type": "device_grants",
+        "terminals": "control",
+        "machine_terminals": "control",
+        "conversations": "act",
+        "workspace_management": true,
+        "machine_home": true,
+        "push": true,
+        "update": false
+      }
+    },
+    {
+      "name": "a device granted daemon_update by name",
+      "message": {
+        "type": "device_grants",
+        "terminals": "control",
+        "machine_terminals": "control",
+        "conversations": "act",
+        "workspace_management": true,
+        "machine_home": true,
+        "push": true,
+        "update": true
+      }
+    },
+    {
+      "name": "what an update stops",
+      "message": {
+        "type": "machine_stats",
+        "cpu_count": 10,
+        "load_1m": 2.5,
+        "mem_total_bytes": 34359738368,
+        "mem_used_bytes": 20961034240,
+        "disk_free_bytes": 212000000000,
+        "disk_total_bytes": 994662584320,
+        "agents_running": 3,
+        "agents_resumable": 2,
+        "agents_ending": 1,
+        "heavy_builds_running": 0,
+        "agent_clis": [
+          {
+            "name": "claude",
+            "installed": true
+          }
+        ],
+        "os": "macos",
+        "sampled_at": "2026-12-21T12:00:00Z"
+      }
+    },
+    {
+      "name": "what an update stops, from v0.19: unknown",
+      "message": {
+        "type": "machine_stats",
+        "cpu_count": 10,
+        "load_1m": 2.5,
+        "mem_total_bytes": 34359738368,
+        "mem_used_bytes": 20961034240,
+        "disk_free_bytes": 212000000000,
+        "disk_total_bytes": 994662584320,
+        "agents_running": 3,
+        "heavy_builds_running": 0,
+        "agent_clis": [
+          {
+            "name": "claude",
+            "installed": true
+          }
+        ],
+        "os": "macos",
+        "sampled_at": "2026-12-21T12:00:00Z"
       }
     }
   ]
