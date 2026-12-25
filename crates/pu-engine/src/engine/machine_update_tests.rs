@@ -296,6 +296,73 @@ async fn given_the_old_daemon_back_during_an_app_install_should_go_on_with_the_u
     assert_ne!(started(update(&back, None).await).id, id, "a new one");
 }
 
+/// The app takes the update, then hangs or quits partway: it ends with a
+/// reason, whichever phase it was in, and the next one can start.
+#[tokio::test]
+async fn given_an_app_that_goes_silent_partway_should_fail_and_let_the_next_update_start() {
+    let app = Arc::new(FakeApp::default());
+    let short = Limits {
+        quiet: Duration::from_millis(700),
+        install: Duration::from_millis(700),
+        ..limits()
+    };
+    for (phase, why) in [
+        (
+            UpdatePhase::Downloading,
+            "The download stopped before it was finished.",
+        ),
+        (UpdatePhase::Installing, "Installing took too long."),
+        (
+            UpdatePhase::Restarting,
+            "PurePoint on that machine didn't restart.",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path(), &app, "exit 9", short);
+        let mut connection = register(&engine, true).await;
+        let id = started(update(&engine, None).await).id;
+        assert_eq!(connection.next().await, Some(id.clone()));
+        started(engine.report_app_update(report(&id, phase, None)));
+        drop(connection);
+
+        let state = record(&engine, |state| state.phase.is_over()).await;
+        assert_eq!(state.phase, UpdatePhase::Failed);
+        assert_eq!(state.message.as_deref(), Some(why));
+        let next = started(update(&engine, None).await);
+        assert_ne!(next.id, id);
+        assert_eq!(next.phase, UpdatePhase::Downloading);
+    }
+}
+
+/// The daemon stops while the app or the installer downloads: the next one
+/// says so, and its own next update starts.
+#[tokio::test]
+async fn given_a_daemon_that_restarts_during_a_download_should_fail_it_and_start_the_next() {
+    let app = Arc::new(FakeApp::default());
+    // The fake installer is a shell script.
+    let by: &[bool] = if cfg!(unix) { &[true, false] } else { &[true] };
+    for &by_app in by {
+        let dir = tempfile::tempdir().unwrap();
+        let first = engine(dir.path(), &app, "sleep 5", limits());
+        if by_app {
+            drop(register(&first, true).await);
+        }
+        let id = started(update(&first, None).await).id;
+        drop(first);
+
+        let next = engine(dir.path(), &app, "sleep 5", limits());
+        let state = next.updates.state().unwrap();
+        assert_eq!((&state.id, state.phase), (&id, UpdatePhase::Failed));
+        assert!(state.message.unwrap().contains("stopped there before"));
+        // The app may still be at it: it is told to stop.
+        let late = next.report_app_update(report(&id, UpdatePhase::Installing, None));
+        assert_eq!(refused(late).0, UPDATE_OVER);
+        let again = started(update(&next, None).await);
+        assert_ne!(again.id, id);
+        assert_eq!(again.phase, UpdatePhase::Downloading);
+    }
+}
+
 /// Who asked is still checked by the old daemon that came back.
 #[tokio::test]
 async fn given_a_caller_revoked_while_the_old_daemon_was_away_should_stop_the_app() {
