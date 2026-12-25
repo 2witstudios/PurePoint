@@ -19,7 +19,8 @@ mod holds;
 mod tracked;
 
 /// Answers any number of prompts. `HOLD` waits for the file `release`, `BOOM`
-/// fails, `ASK` asks for permission first. Every prompt is counted in `prompts`.
+/// fails until there is a file `mended`, `ASK` asks for permission first. Every
+/// prompt is counted in `prompts`.
 const AGENT: &str = r#"
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -32,6 +33,7 @@ while IFS= read -r line; do
       echo prompt >> prompts
       echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"on it"}}}}'
       case "$line" in *HOLD*) while [ ! -f release ]; do sleep 0.02; done; rm release ;; esac
+      case "$line" in *BOOM*) [ ! -f mended ] || line= ;; esac
       case "$line" in
         *BOOM*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"boom\"}}" ;;
         *ASK*)
@@ -847,7 +849,13 @@ async fn given_edits_while_a_loop_sends_should_never_call_a_message_lost() {
             send("other", "every")
         ]))
         .await;
-    let looping = async { chat.paused(&ids[0], PauseReason::Limit).await };
+    // Every edit makes a step start over, so each round has its own time.
+    let looping = async {
+        for round in 1..=8 {
+            chat.reaches(&ids[0], |t| t.round >= round).await;
+        }
+        chat.paused(&ids[0], PauseReason::Limit).await
+    };
     tokio::pin!(looping);
     let paused = loop {
         tokio::select! {
@@ -1360,13 +1368,14 @@ async fn given_a_cloned_project_with_triggers_on_should_switch_them_off_and_run_
 #[tokio::test]
 async fn given_a_registered_project_should_keep_its_triggers_on_when_it_is_opened_again() {
     let mut chat = Chat::new().await;
-    chat.add(json!([
-        send("tidy", "every"),
-        limited(send("work", "until_done"), 1)
-    ]))
-    .await;
+    let ids = chat
+        .add(json!([
+            send("tidy", "every"),
+            limited(send("work", "until_done"), 1)
+        ]))
+        .await;
     chat.heard(&["work"]).await;
-    chat.settle().await;
+    chat.paused(&ids[1], PauseReason::Limit).await;
     let before = chat.list().await;
     chat.restart().await;
     assert_eq!(chat.list().await, before);

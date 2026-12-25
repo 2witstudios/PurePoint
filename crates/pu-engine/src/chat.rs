@@ -2538,6 +2538,21 @@ impl ChatSession {
     /// stopped (CONV-032).
     pub async fn retry(self: &Arc<Self>) -> Result<String, ChatError> {
         let mut inner = self.inner.lock().await;
+        let mut message = Self::to_retry(&inner)?;
+        let prepared = self.prepare_attachments(&mut message)?;
+        let mut entry = QueuedEntry::new(Work::Message(message));
+        entry.prepared = Some(prepared);
+        let turn_id = entry.ids.turn_id.clone();
+        self.enqueue(&mut inner, entry).await?;
+        Ok(turn_id)
+    }
+
+    /// The message [`retry`](Self::retry) would send again.
+    pub(crate) async fn message_to_retry(&self) -> Result<UserMessage, ChatError> {
+        Self::to_retry(&*self.inner.lock().await)
+    }
+
+    fn to_retry(inner: &Inner) -> Result<UserMessage, ChatError> {
         let snapshot = inner.conversation.snapshot();
         let Some(turn) = snapshot.turn.as_ref() else {
             return Err(ChatError::InvalidState("there is no turn to retry".into()));
@@ -2569,7 +2584,7 @@ impl ChatSession {
                 _ => None,
             })
         });
-        let Some(mut message) = message else {
+        let Some(message) = message else {
             return Err(ChatError::InvalidState(
                 "the last turn has no message to send again".into(),
             ));
@@ -2577,12 +2592,7 @@ impl ChatSession {
         if !message.attachments.is_empty() && !snapshot.capabilities.attachments {
             return Err(ChatError::Unsupported("attachments"));
         }
-        let prepared = self.prepare_attachments(&mut message)?;
-        let mut entry = QueuedEntry::new(Work::Message(message));
-        entry.prepared = Some(prepared);
-        let turn_id = entry.ids.turn_id.clone();
-        self.enqueue(&mut inner, entry).await?;
-        Ok(turn_id)
+        Ok(message)
     }
 
     /// Send what was waiting: behind a turn, after its forced interrupt, or

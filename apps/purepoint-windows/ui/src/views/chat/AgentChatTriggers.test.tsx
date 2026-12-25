@@ -641,6 +641,34 @@ describe('the pull request offer', () => {
     });
   });
 
+  it('given a status that withdraws the offer before the answer, should keep the focus', async () => {
+    const fake = triggerDaemon([]);
+    Object.assign(fake.state, { pullRequest: 702, offered: true });
+    let answer: () => void = () => undefined;
+    const client: typeof fake.client = {
+      ...fake.client,
+      send: async (request) => {
+        if (request.type === 'agent_pr_subscribe') {
+          await new Promise<void>((resolve) => {
+            answer = resolve;
+          });
+        }
+        return fake.client.send(request);
+      },
+    };
+    const { rerender } = render(view(client, { projectRoot: '/repo', triggers: offered }));
+    const subscribe = within(await bar()).getByRole('button', { name: 'Subscribe to PR events' });
+    subscribe.focus();
+    fireEvent.click(subscribe);
+    rerender(view(client, { projectRoot: '/repo', triggers: summary(3, 0, 2) }));
+    expect(subscribe).toHaveFocus();
+    answer();
+    await gone();
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: 'Message Claude' })).toHaveFocus();
+    });
+  });
+
   it('should dismiss without adding anything', async () => {
     const { fake, offer } = await renderOffer();
     fireEvent.click(offer.getByRole('button', { name: 'Dismiss' }));

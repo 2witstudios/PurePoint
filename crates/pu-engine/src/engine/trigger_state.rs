@@ -5,7 +5,8 @@
 use pu_core::protocol::TriggerSwitch;
 use pu_core::types::{
     AgentEntry, MAX_WAITING, PauseReason, StoredTrigger, Trigger, TriggerAction, TriggerEvent,
-    TriggerOccurrence, TriggerOutcome, TriggerPause, TriggerRepeat, TriggerResult, TriggerSpec,
+    TriggerOccurrence, TriggerOutcome, TriggerPause, TriggerRepeat, TriggerResult, TriggerSend,
+    TriggerSpec,
 };
 
 /// Keys a trigger remembers, so an occurrence reaches it once.
@@ -119,6 +120,18 @@ pub(super) fn switch(stored: &mut StoredTrigger, state: TriggerSwitch) {
     }
 }
 
+/// The person switches the trigger at `at`. Only Off lets go of its step.
+pub(super) fn set(agent: &mut AgentEntry, at: usize, state: TriggerSwitch) {
+    if state == TriggerSwitch::Off {
+        edit(agent, at, |stored| {
+            switch(stored, state);
+            true
+        });
+    } else {
+        switch(&mut agent.triggers[at], state);
+    }
+}
+
 /// The person edits the trigger at `at`: `change` answers whether it stays in
 /// the list. Let go before it finished its step, it takes the pass with it, as
 /// Stop does: the ones below act after the next finished turn, not now.
@@ -128,7 +141,11 @@ pub(super) fn edit(
     change: impl FnOnce(&mut StoredTrigger) -> bool,
 ) {
     let unfinished = |stored: &StoredTrigger| {
-        on_turn(stored) && (stored.trigger.holds() || (stored.trigger.is_on() && stored.due))
+        // A message ends its step only when its turn is over. A loop is due
+        // until it ends, and one that is done has let go already.
+        let in_its_turn = stored.sent.is_some() && !is_loop(stored);
+        let due = stored.trigger.is_on() && stored.due;
+        on_turn(stored) && (stored.trigger.holds() || due || in_its_turn)
     };
     let stored = &mut agent.triggers[at];
     let was_unfinished = unfinished(stored);
@@ -221,6 +238,10 @@ pub(super) fn stopped(agent: &mut AgentEntry, at_ms: i64) -> bool {
     let mut any = false;
     for stored in &mut agent.triggers {
         if stored.trigger.holds() {
+            // If it was being retried, it stays paused however that ends.
+            if lost_its_turn(stored) {
+                stored.sending = None;
+            }
             continue;
         }
         if is_running_loop(stored) {
@@ -303,8 +324,47 @@ pub(super) fn out_of_rounds(stored: &StoredTrigger) -> bool {
     limit.is_some_and(|limit| stored.trigger.round >= limit)
 }
 
+/// Whether what became of its message's turn is why it is paused.
+fn lost_its_turn(stored: &StoredTrigger) -> bool {
+    stored.trigger.paused.as_ref().is_some_and(|pause| {
+        matches!(
+            pause.reason,
+            PauseReason::TurnFailed | PauseReason::CutShort | PauseReason::DeliveryUncertain
+        )
+    })
+}
+
+/// The person retries the last turn, which a message of the trigger `id`
+/// started, as `request_id`. If that turn is why it is paused, the new one is
+/// its own again, as it is for those told in the same message, which paused
+/// with it. They stay paused until the chat has the message. False when the
+/// retry is no trigger's.
+pub(super) fn retried(agent: &mut AgentEntry, id: &str, request_id: &str) -> bool {
+    let first = agent.triggers.iter().find(|it| it.trigger.id == id);
+    let Some(pause) = first
+        .filter(|stored| lost_its_turn(stored))
+        .and_then(|stored| stored.trigger.paused.clone())
+    else {
+        return false;
+    };
+    for stored in &mut agent.triggers {
+        if stored.trigger.paused.as_ref() == Some(&pause) {
+            stored.sending = Some(TriggerSend {
+                request_id: request_id.to_owned(),
+                outcome: match stored.trigger.spec.action {
+                    TriggerAction::Send { .. } => TriggerOutcome::Sent,
+                    TriggerAction::Run { .. } => TriggerOutcome::Failed,
+                },
+                events: 0,
+                left_out: 0,
+            });
+        }
+    }
+    true
+}
+
 /// The chat has the message sent as `request_id`, or never got it: then the
-/// step is undone, to be tried again.
+/// step is undone, to be tried again; one the person retried stays paused.
 pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool, at_ms: i64) {
     for stored in &mut agent.triggers {
         let Some(send) = stored.sending.take_if(|send| send.request_id == request_id) else {
@@ -312,6 +372,11 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
         };
         if !has_it {
             continue;
+        }
+        // Retried, its step is under way again, in the round it was in.
+        let retried = lost_its_turn(stored);
+        if retried {
+            stored.trigger.paused = None;
         }
         // One the person has stopped since doesn't wait for how its turn ends.
         if stored.due || is_loop(stored) || !on_turn(stored) {
@@ -324,7 +389,7 @@ pub(super) fn handed_over(agent: &mut AgentEntry, request_id: &str, has_it: bool
         // The message said how many were left out; any dropped since are
         // still to be said.
         stored.left_out -= send.left_out.min(stored.left_out);
-        if is_loop(stored) {
+        if is_loop(stored) && !retried {
             stored.trigger.round += 1;
         }
         // The agent may already have reported its loop done.
@@ -615,6 +680,24 @@ mod tests {
                 settled(&mut agent, "trigger:1", Some(cut), 1);
                 assert_eq!(!agent.triggers[0].trigger.is_on(), pauses, "{event}");
             }
+        }
+    }
+
+    #[test]
+    fn given_a_retry_the_chat_never_got_or_the_person_stopped_should_stay_paused() {
+        for stop in [false, true] {
+            let mut agent = held();
+            let first = &mut agent.triggers[0];
+            first.trigger.paused.as_mut().unwrap().reason = PauseReason::TurnFailed;
+            first.due = true;
+            let id = first.trigger.id.clone();
+            let before = agent.triggers.clone();
+            assert!(retried(&mut agent, &id, "trigger:2"));
+            if stop {
+                stopped(&mut agent, 1);
+            }
+            handed_over(&mut agent, "trigger:2", stop, 1);
+            assert_eq!(agent.triggers, before, "{stop}");
         }
     }
 
