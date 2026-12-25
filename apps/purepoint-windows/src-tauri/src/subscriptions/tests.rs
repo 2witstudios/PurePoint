@@ -106,6 +106,7 @@ fn fast(policy: RetryPolicy) -> RetryPolicy {
 fn fast_policies() -> Policies {
     Policies {
         status: fast(RetryPolicy::STATUS),
+        status_refused: fast(RetryPolicy::STATUS_REFUSED),
         workspace: fast(RetryPolicy::WORKSPACE),
         projects: fast(RetryPolicy::PROJECTS),
     }
@@ -184,6 +185,7 @@ async fn given_status_stream_should_emit_subscribed_then_status_events() {
         DaemonClient::local(&socket).unwrap(),
         "C:\\p".into(),
         fast(RetryPolicy::STATUS),
+        fast(RetryPolicy::STATUS_REFUSED),
         emit,
     ));
 
@@ -235,6 +237,7 @@ async fn given_busy_daemon_status_should_retry_and_subscribe() {
         DaemonClient::local(&socket).unwrap(),
         "C:\\p".into(),
         fast(RetryPolicy::STATUS),
+        fast(RetryPolicy::STATUS_REFUSED),
         emit,
     ));
     match next_state(&mut events).await {
@@ -272,6 +275,7 @@ async fn given_established_status_stream_dropping_should_report_daemon_lost_once
         DaemonClient::local(&socket).unwrap(),
         "C:\\p".into(),
         fast(RetryPolicy::STATUS),
+        fast(RetryPolicy::STATUS_REFUSED),
         emit,
     ));
     assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
@@ -297,6 +301,7 @@ async fn given_no_daemon_status_should_report_daemon_lost_after_four_attempts() 
         DaemonClient::local(&tmp.path().join("none.sock")).unwrap(),
         "C:\\p".into(),
         fast(RetryPolicy::STATUS),
+        fast(RetryPolicy::STATUS_REFUSED),
         emit,
     ));
     for attempt in 1..=3 {
@@ -306,26 +311,38 @@ async fn given_no_daemon_status_should_report_daemon_lost_after_four_attempts() 
     task.await.unwrap();
 }
 
+/// A relay answers an error while it can't reach the machine, and a daemon one when a status is
+/// too large to send, leaving the connection open. Neither may end the stream for good.
 #[tokio::test]
-async fn given_status_subscribe_refused_should_fail_without_retrying() {
+async fn given_a_refused_status_stream_should_open_it_again_until_it_delivers() {
+    let no_route = r#"{"type":"error","code":"PEER_UNREACHABLE","message":"no route"}"#;
+    let too_large = r#"{"type":"error","code":"REPLY_TOO_LARGE","message":"too large"}"#;
     let tmp = tempfile::TempDir::new().unwrap();
     let socket = tmp.path().join("d.sock");
-    let refused = r#"{"type":"error","code":"project_root_not_allowed","message":"nope"}"#;
-    let (server, _requests) = fake_daemon(&socket, vec![close(&[refused])]);
+    // More refusals than the failures that mean a lost daemon.
+    let mut scripts = vec![hold(&[no_route]); 5];
+    scripts.push(hold(&[STATUS_SUBSCRIBED, too_large]));
+    scripts.push(hold(&[STATUS_SUBSCRIBED, EMPTY_STATUS]));
+    let (server, _requests) = fake_daemon(&socket, scripts);
     let (emit, mut events) = collector();
-    status::run(
+    let task = tokio::spawn(status::run(
         DaemonClient::local(&socket).unwrap(),
         "C:\\p".into(),
         fast(RetryPolicy::STATUS),
+        fast(RetryPolicy::STATUS_REFUSED),
         emit,
-    )
-    .await;
-    assert_eq!(
-        next_state(&mut events).await,
-        SubscriptionState::Failed {
-            message: "Status subscribe failed: nope".into()
-        }
-    );
+    ));
+    for attempt in 1..=5 {
+        assert_eq!(retrying(&next_state(&mut events).await), Some(attempt));
+    }
+    assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
+    assert_eq!(retrying(&next_state(&mut events).await), Some(6));
+    assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
+    assert!(matches!(
+        next(&mut events).await,
+        SubscriptionEvent::Status { .. }
+    ));
+    task.abort();
     server.abort();
 }
 
@@ -620,7 +637,7 @@ fn given_swift_timings_should_match_the_policies() {
         (
             Duration::from_millis(500),
             Duration::from_secs(5),
-            Some(20),
+            None,
             Some(4)
         )
     );
@@ -990,6 +1007,7 @@ mod gated {
             client,
             "/srv/app".into(),
             fast(RetryPolicy::STATUS),
+            fast(RetryPolicy::STATUS_REFUSED),
             emit,
         ));
         tokio::time::sleep(Duration::from_millis(300)).await;

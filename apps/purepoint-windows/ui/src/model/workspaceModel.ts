@@ -109,14 +109,14 @@ export type AgentEntryInput = Omit<AgentEntry, 'prompt' | 'suspended'> & {
   readonly suspended?: boolean;
 };
 
-/** Swift's `AgentModel.init(from: AgentEntry)`. */
+/** Swift's `AgentModel.init(from: AgentEntry)`; without its prompt, as `rootAgentModels`. */
 export function agentModelFromEntry(entry: AgentEntryInput): AgentModel {
   return makeAgentModel({
     id: entry.id,
     name: entry.name,
     agentType: entry.agentType,
     status: entry.status,
-    prompt: entry.prompt ?? '',
+    prompt: '',
     startedAt: entry.startedAt,
     sessionId: entry.sessionId ?? null,
     suspended: entry.suspended ?? false,

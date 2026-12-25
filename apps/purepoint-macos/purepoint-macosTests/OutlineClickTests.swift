@@ -31,7 +31,10 @@ struct OutlineClickTests {
         window.contentView = NSHostingView(rootView: card(AnyView(row)).frame(width: 300, height: 120))
         window.orderFrontRegardless()
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(300))
+        // Conditions, not fixed sleeps: a starved runner can take seconds to lay the row out or to
+        // deliver the click. A click the outline takes is never heard, and the wait runs out.
+        try await waitUntil { !button.isEmpty }
+        try #require(!button.isEmpty, "the button was never laid out")
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             let event = try #require(NSEvent.mouseEvent(
                 with: type, location: CGPoint(x: button.midX, y: 120 - button.midY), modifierFlags: [],
@@ -40,8 +43,15 @@ struct OutlineClickTests {
             window.sendEvent(event)
             try await Task.sleep(for: .milliseconds(50))
         }
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntil { count > 0 }
         return count
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 }
 #endif

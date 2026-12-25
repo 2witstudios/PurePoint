@@ -5,7 +5,8 @@
 //!
 //! - [`status`]: `subscribe_status` per project root, raising `status-event`. A dropped
 //!   established stream, or [`RetryPolicy::STATUS`]'s fourth failed attempt, raises
-//!   `subscription-state` `daemon_lost` and ends the loop (the Swift `onDaemonLost`).
+//!   `subscription-state` `daemon_lost` and ends the loop (the Swift `onDaemonLost`). A refused
+//!   one is opened again for as long as the project is followed.
 //! - [`workspace`]: `subscribe_workspace` per project root, raising `workspace-event`; the
 //!   app's answers are written on the same connection ([`Subscriptions::answer_workspace`]).
 //! - [`projects`]: `subscribe_projects` for the app and for each connected machine, raising
@@ -74,12 +75,19 @@ pub struct RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// `DaemonStatusSubscription`: 0.5 s doubling to 5 s, 20 retries, lost after 4 (~3.5 s).
+    /// `DaemonStatusSubscription`: 0.5 s doubling to 5 s, lost after 4 (~3.5 s).
     pub const STATUS: Self = Self {
         initial: Duration::from_millis(500),
         max: Duration::from_secs(5),
-        max_retries: Some(20),
+        max_retries: None,
         daemon_lost_after: Some(4),
+    };
+    /// A status stream the daemon refuses: 0.5 s doubling to 30 s, forever.
+    pub const STATUS_REFUSED: Self = Self {
+        initial: Duration::from_millis(500),
+        max: Duration::from_secs(30),
+        max_retries: None,
+        daemon_lost_after: None,
     };
     /// The workspace stream: 0.5 s doubling to 5 s, 20 retries.
     pub const WORKSPACE: Self = Self {
@@ -101,6 +109,7 @@ impl RetryPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policies {
     pub status: RetryPolicy,
+    pub status_refused: RetryPolicy,
     pub workspace: RetryPolicy,
     pub projects: RetryPolicy,
 }
@@ -109,6 +118,7 @@ impl Default for Policies {
     fn default() -> Self {
         Self {
             status: RetryPolicy::STATUS,
+            status_refused: RetryPolicy::STATUS_REFUSED,
             workspace: RetryPolicy::WORKSPACE,
             projects: RetryPolicy::PROJECTS,
         }
@@ -265,7 +275,7 @@ fn emit_state(
 enum Failure {
     /// Reconnect after the backoff (the Swift catch-all).
     Retry(DaemonError),
-    /// Give up (`DaemonStatusError`: the daemon refused the subscription).
+    /// The daemon refused the subscription.
     Fatal(String),
 }
 
@@ -307,7 +317,7 @@ impl Retries {
         self.policy.daemon_lost_after == Some(self.count)
     }
 
-    fn retrying(&self, error: &DaemonError) -> SubscriptionState {
+    fn retrying(&self, error: &impl std::fmt::Display) -> SubscriptionState {
         SubscriptionState::Retrying {
             attempt: self.count,
             delay_ms: u64::try_from(self.backoff.as_millis()).unwrap_or(u64::MAX),
@@ -447,6 +457,7 @@ impl Subscriptions {
             client.clone(),
             project_root.to_owned(),
             self.policies.status,
+            self.policies.status_refused,
             emit.clone(),
         ));
         let workspace = tokio::spawn(workspace::run(

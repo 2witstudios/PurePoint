@@ -147,7 +147,7 @@ pub fn kill_runs(
         deadline.saturating_duration_since(std::time::Instant::now()),
     );
     for dir in trees.iter().filter_map(|tree| tree.cgroup.as_deref()) {
-        cgroup::remove_if_empty(dir);
+        cgroup::remove_leaf(dir);
     }
     left
 }
