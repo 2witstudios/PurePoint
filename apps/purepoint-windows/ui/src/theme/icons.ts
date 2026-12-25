@@ -3,6 +3,7 @@
 // missing here, maps to a different Lucide name, or names an icon lucide-react does not export.
 // Names are lucide-react 1.x canonical names (not deprecated aliases such as circle-alert).
 import {
+  ALargeSmall,
   Activity,
   ALargeSmall,
   ArrowDown,

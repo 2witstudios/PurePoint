@@ -22,7 +22,6 @@ export type SimStreamEvent =
   | { type: 'saved'; what: 'screenshot' | 'recording'; path: string }
   /** The apps an `install` on the stream answered. */
   | { type: 'apps'; apps: SimApp[] }
-  /** An op on the stream was done, with nothing more to tell. */
   /** A transient problem to show over the screen (a refused op). */
   | { type: 'notice'; code: string; message: string }
   /** The connection failed; the session tries again after `delayMs`. */

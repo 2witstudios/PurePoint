@@ -367,6 +367,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/Simulator/SimPicker.swift` | 144 | `ui/src/views/sim/SimPicker.tsx` | WIN-7.4 | ported | — |
 | `apps/shared/Simulator/SimSelectionView.swift` | 93 | `ui/src/views/sim/SimPaneView.tsx`, `ui/src/views/sim/sim.css` | WIN-7.4 | ported | — |
 | `apps/shared/Simulator/SimSession.swift` | 388 | `ui/src/state/simSession.ts`, `src-tauri/src/sim/session.rs` | WIN-7.4 | ported | — |
+| `apps/shared/Simulator/SimSelectionView.swift` | 93 | `ui/src/views/sim/SimPaneView.tsx`, `ui/src/views/sim/sim.css` | WIN-7.4 | ported | — |
 | `apps/shared/Simulator/SimTypes.swift` | 274 | `ui/src/model/sim.ts` | WIN-7.4 | ported | Wire types come from `ui/src/protocol/generated`. |
 | `apps/shared/Simulator/SimView.swift` | 326 | `ui/src/views/sim/SimPaneView.tsx`, `ui/src/views/sim/sim.css` | WIN-7.4 | ported | — |
 | `apps/shared/Viewer/ViewerFrame.swift` | 54 | `ui/src/views/browser/liveFrames.ts` | WIN-7.4 | ported | — |
