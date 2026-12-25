@@ -375,6 +375,7 @@ async fn update(
     };
     let mut shown = None;
     let mut heard = tokio::time::Instant::now();
+    let mut started: Option<String> = None;
     loop {
         let Response::UpdateStatus { update, .. } = &reply else {
             return unexpected(reply);
@@ -388,6 +389,12 @@ async fn update(
             );
             return Ok(());
         };
+        // A machine keeps only its last update.
+        if *started.get_or_insert_with(|| state.id.clone()) != state.id {
+            return Err(CliError::Other(format!(
+                "Another update of {member} was started meanwhile, so how this one ended isn't known."
+            )));
+        }
         if !json && shown != Some(state.phase) {
             println!("{}", update_line(state));
             shown = Some(state.phase);
@@ -1629,6 +1636,19 @@ mod tests {
         assert_eq!(asked[0]["member"], "desk");
         assert_eq!(asked[1]["type"], "mesh_update_status");
         assert_eq!(asked[1]["member"], "m-desk");
+    }
+
+    /// Another update's end is not this one's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_another_update_meanwhile_should_say_this_ones_end_is_not_known() {
+        let mut other = status("done", None);
+        other["update"]["id"] = "up-2".into();
+        let ended = update_with(vec![status("downloading", None), other]).await;
+        let Err(CliError::Other(why)) = &ended else {
+            panic!("{ended:?}");
+        };
+        assert!(why.contains("isn't known"), "{why}");
     }
 
     /// C9: it waits through the restart, and its exit says how it went.
