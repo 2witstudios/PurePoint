@@ -1,0 +1,165 @@
+/* Simulator panes: the browser pane's toolbar, overlays and notices (browser.css), plus the
+   header's menu and driver text, the letterboxed screen and the picker. */
+.sim-toolbar {
+  gap: 4px;
+}
+
+.sim-toolbar-spacer {
+  flex: 1;
+}
+
+.sim-driver-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--pp-secondary-text, inherit);
+}
+
+.sim-menu {
+  position: relative;
+  flex: none;
+}
+
+.sim-menu-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sim-menu-list {
+  position: absolute;
+  top: 28px;
+  left: 0;
+  z-index: 20;
+  min-width: 220px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--pane-separator);
+  border-radius: 6px;
+  background: var(--pp-card-background);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+
+.sim-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+.sim-menu-item:hover:not(:disabled) {
+  background: rgba(127, 127, 127, 0.15);
+}
+
+.sim-menu-item[aria-checked='true'] {
+  font-weight: 600;
+}
+
+.sim-menu-note {
+  opacity: 0.65;
+}
+
+.sim-menu-separator {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--pane-separator);
+}
+
+.browser-toolbar-button[data-recording='true'] {
+  color: var(--pp-red, #e5484d);
+}
+
+/* The bars around a letterboxed screen. */
+.sim-canvas {
+  background: #111;
+}
+
+.sim-canvas[data-interactive='true'] {
+  cursor: pointer;
+}
+
+.sim-progress {
+  width: 180px;
+}
+
+.sim-message-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.sim-picker {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px;
+}
+
+.sim-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.sim-picker-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sim-picker-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sim-picker-row {
+  display: grid;
+  grid-template-columns: 20px 1fr auto auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.sim-picker-row:hover:not(:disabled) {
+  background: rgba(127, 127, 127, 0.15);
+}
+
+.sim-picker-detail,
+.sim-picker-power,
+.sim-picker-note,
+.sim-picker-empty {
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.sim-picker-power[data-power='on'] {
+  color: var(--pp-green, #30a46c);
+  opacity: 1;
+}
+
+.sim-picker-problem {
+  font-size: 12px;
+  color: var(--pp-red, #e5484d);
+}

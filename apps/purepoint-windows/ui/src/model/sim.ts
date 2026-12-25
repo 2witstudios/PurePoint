@@ -21,9 +21,18 @@ import type {
   SimSupport,
 } from '../protocol';
 import type { SfSymbolName } from '../theme/icons';
+import type { MeshEffectiveGrants } from './meshGrants';
 import { type KeyInput, type Size, WHEEL_LINE_PX } from './browser';
 
 // MARK: - Names
+
+/**
+ * A simulator pane shows the simulators of the project's machine, so any connected project can
+ * open one (the pane says when that machine has none).
+ */
+export function canOpenProjectSimulator(project: { readonly isRemote: boolean } | null): boolean {
+  return project !== null;
+}
 
 /** A pane tab's title: the simulator's name, or "Simulator" while the pane is choosing one. */
 export function simTabTitle(name: string | null): string {
@@ -77,6 +86,24 @@ export function driverText(
   if (agentId !== null) return `${agentName(agentId) ?? agentId} is driving`;
   if (sim.claim != null) return 'An agent of another project is driving';
   return 'No agent is using it';
+}
+
+/**
+ * Whether this computer may drive simulators on a mesh machine whose grants are `grants`, in
+ * project `projectId` (its `p-…` ID): touching one, its buttons and starting it are `sim`;
+ * watching is `sim_attach`. Unknown grants allow (the machine itself decides, and a refusal
+ * shows its message). A hint, never a decision.
+ */
+export function canDriveSims(
+  grants: MeshEffectiveGrants | null,
+  projectId: string | null,
+): boolean {
+  if (grants === null || grants.all) return true;
+  return grants.ops.some((entry) => {
+    if (entry.op !== 'sim') return false;
+    const projects = entry.projects ?? null;
+    return projects === null || (projectId !== null && projects.includes(projectId));
+  });
 }
 
 /** What covers the screen when there is no live picture to show, and what it offers. */

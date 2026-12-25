@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SimInfo } from '../protocol';
 import {
   asRotation,
+  canDriveSims,
   controlLabel,
   drawPlan,
   driverText,
@@ -250,5 +251,17 @@ describe('picking', () => {
       sim({ sim_id: 'd', name: 'Z on', power: 'on' }),
     ];
     expect(sortSims(sims).map((s) => s.sim_id)).toEqual(['d', 'c', 'b', 'a']);
+  });
+});
+
+describe('canDriveSims', () => {
+  it('lets a View grant watch but not drive, and a Control grant drive in its projects', () => {
+    expect(canDriveSims(null, 'p-1')).toBe(true);
+    expect(canDriveSims({ all: true, ops: [] }, 'p-1')).toBe(true);
+    expect(canDriveSims({ all: false, ops: [{ op: 'sim_attach' }] }, 'p-1')).toBe(false);
+    expect(canDriveSims({ all: false, ops: [{ op: 'sim', projects: ['p-1'] }] }, 'p-1')).toBe(true);
+    expect(canDriveSims({ all: false, ops: [{ op: 'sim', projects: ['p-2'] }] }, 'p-1')).toBe(
+      false,
+    );
   });
 });

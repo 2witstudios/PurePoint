@@ -1105,6 +1105,7 @@ export class ProjectState {
       case 'openFilePane':
       case 'addProject':
       case 'openBrowserPane':
+      case 'openSimulatorPane':
         return; // Only offered by pane-targeted palettes, which handle it themselves.
     }
   }

@@ -1028,6 +1028,11 @@ export class WorkspaceRegistry {
     this.viewport = width > 0 && height > 0 ? { width, height } : null;
   }
 
+  /** An agent of `projectRoot` by name, when this app knows it (a simulator's driver). */
+  agentName(projectRoot: string, agentId: string): string | null {
+    return this.agentNames.get(projectRoot)?.get(agentId) ?? null;
+  }
+
   private commandEnv(projectRoot: string): WorkspaceCommandEnv {
     const names = this.agentNames.get(projectRoot);
     const known = new Set((this.liveByProject.get(projectRoot) ?? []).map((agent) => agent.id));
