@@ -19,7 +19,6 @@ import {
   pickedText,
   controlShortcut,
   linkToOpen,
-  quarterTurnLeft,
   simShortcut,
   controlIcon,
   controlLabel,
@@ -543,13 +542,11 @@ describe('Simulator-app shortcuts (SIM-36)', () => {
     expect(simShortcut({ ...ctrl, key: 'a', code: 'KeyA' })).toBeNull();
   });
 
-  it('does Home and Lock only on a simulator that has them, and turns either way', () => {
+  it('does Home and Lock only on a simulator that has them', () => {
     const lock = { kind: 'button', button: 'lock' } as const;
     expect(canDoShortcut(lock, sim({ buttons: ['home'] }))).toBe(false);
     expect(canDoShortcut(lock, sim({ buttons: ['home', 'lock'] }))).toBe(true);
     expect(canDoShortcut({ kind: 'screenshot' }, sim({ buttons: [] }))).toBe(true);
-    expect(quarterTurnLeft('portrait')).toBe('landscape_right');
-    expect(quarterTurnLeft('landscape_left')).toBe('portrait');
     expect(controlShortcut({ kind: 'rotate' })).toBe('Ctrl+Right');
     expect(controlShortcut({ kind: 'appearance', next: 'dark' })).toBeNull();
   });
@@ -593,11 +590,6 @@ describe('the More menu (SIM-33, SIM-34)', () => {
       'Extra Large',
       'Largest (Accessibility)',
     ]);
-  });
-
-  it('turns an iPhone left without ever turning it upside down', () => {
-    expect(quarterTurnLeft('landscape_right', true)).toBe('landscape_left');
-    expect(quarterTurnLeft('landscape_right', false)).toBe('portrait_upside_down');
   });
 });
 

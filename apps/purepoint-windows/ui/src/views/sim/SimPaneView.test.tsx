@@ -206,7 +206,8 @@ describe('SimPaneView', () => {
     fireEvent.keyDown(canvas, { key: 'l', code: 'KeyL', ctrlKey: true });
     expect(sent).toEqual([
       { action: 'input', event: { kind: 'button', button: 'home' } },
-      { action: 'rotate', orientation: 'landscape_right' },
+      // Left: the daemon picks the orientation (C7).
+      { action: 'rotate', left: true },
       { action: 'rotate' },
       { action: 'screenshot' },
       { action: 'record', on: true },

@@ -35,11 +35,9 @@ import {
   SIM_NOTICE_MS,
   SIM_PASTE_MAX_BYTES,
   type SimPhase,
-  isTablet,
   linkToOpen,
   locationFrom,
   pickChatText,
-  quarterTurnLeft,
 } from '../model/sim';
 import {
   type OpenSimStream,
@@ -195,8 +193,6 @@ export class SimSession {
   private installing: { name: string; copies: string[]; unanswered: number } | null = null;
   /** The newest pick; an older one's answer is dropped. */
   private picks = 0;
-  /** Turned to, before the state that says so. */
-  private turningTo: SimOrientation | null = null;
 
   constructor(options: SimSessionOptions) {
     this.projectRoot = options.projectRoot;
@@ -377,7 +373,6 @@ export class SimSession {
 
   /** The stream ended: an install's answer is lost with it, so its notice goes too. */
   private interrupted(): void {
-    this.turningTo = null;
     const installing = this.installing;
     this.installing = null;
     if (installing === null) return;
@@ -395,14 +390,9 @@ export class SimSession {
     return this.state.phase.kind === 'live' && this.state.sim !== null;
   }
 
-  /** A quarter turn against the clock (Ctrl+Left); an iPhone skips upside down. */
+  /** A quarter turn against the clock (Ctrl+Left): the daemon picks the orientation (C7). */
   rotateLeft(): void {
-    const sim = this.state.sim;
-    const shown = this.turningTo ?? sim?.screen?.orientation ?? null;
-    if (sim === null || shown === null) return;
-    const next = quarterTurnLeft(shown, sim.platform === 'ios' && !isTablet(sim));
-    this.turningTo = next;
-    this.rotate(next);
+    this.send({ action: 'rotate', left: true });
   }
 
   /** Opens what a person typed: a web page or an app's deep link (Open Link, SIM-32). */
@@ -664,7 +654,6 @@ export class SimSession {
     const stale = sim.power === 'off' || sim.power === 'shutting_down';
     const frame = stale ? null : this.state.frame;
     const turned = sim.screen?.orientation !== this.state.sim?.screen?.orientation;
-    this.turningTo = null;
     this.store.setState({ sim, frame, drivingHere });
     if (sim.power !== 'on') this.stopSelecting();
     else if (turned && this.state.selection.kind !== 'off') {

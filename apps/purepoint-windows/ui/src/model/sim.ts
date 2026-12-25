@@ -23,7 +23,6 @@ import type {
   SimInfo,
   SimInputEvent,
   SimOp,
-  SimOrientation,
   SimPlace,
   SimPlatform,
   SimSupport,
@@ -626,24 +625,6 @@ export function simShortcut(input: KeyInput): SimShortcut | null {
 /** Whether `sim`, which is on, can do `shortcut`: Home and Lock only where it has them. */
 export function canDoShortcut(shortcut: SimShortcut, sim: SimInfo): boolean {
   return shortcut.kind !== 'button' || sim.buttons.includes(shortcut.button);
-}
-
-/**
- * A quarter turn against the clock: the engine's own turn without an orientation is clockwise.
- * `isPhone`: an iPhone, which skips upside down.
- */
-export function quarterTurnLeft(from: SimOrientation, isPhone = false): SimOrientation {
-  switch (from) {
-    case 'portrait':
-      return 'landscape_right';
-    case 'landscape_right':
-      // An iPhone is never upside down (Swift `turnedLeft(isPhone:)`).
-      return isPhone ? 'landscape_left' : 'portrait_upside_down';
-    case 'portrait_upside_down':
-      return 'landscape_left';
-    case 'landscape_left':
-      return 'portrait';
-  }
 }
 
 /** The shortcut a header control has, for its tooltip, or null. */
