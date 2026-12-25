@@ -459,7 +459,9 @@ fn android_simulator_through_pu_sim() {
     assert_eq!(world.refusal(&["open-url", "nosuch:thing"]), "SIM_BAD_URL");
     world.pu(&["button", "lock"]);
     std::thread::sleep(Duration::from_secs(2));
-    world.see_no("Greet");
+    // A phone that is off shows nothing to read, and says so.
+    let dark = world.try_pu(&["snapshot"]).unwrap_err();
+    assert!(dark.contains("the lock button turns it on"), "{dark}");
     world.pu(&["button", "lock"]);
     world.see("Greet");
 

@@ -690,7 +690,7 @@ impl Screen for HubScreen {
     fn outline(&self) -> Fut<'_, Vec<Node>> {
         Box::pin(async move {
             let elements: Vec<Element> = self.ask("ax").await.map_err(|error| {
-                tracing::debug!(%error, "a simulator's outline could not be read");
+                tracing::warn!(%error, "a simulator's outline could not be read");
                 failed("its outline could not be read; try again, or take a screenshot")
             })?;
             let mut nodes = Vec::new();
@@ -718,14 +718,24 @@ impl Screen for HubScreen {
 }
 
 impl HubScreen {
-    async fn ask<T: serde::de::DeserializeOwned>(&self, what: &str) -> reqwest::Result<T> {
+    /// Or why not, in the server's own words where it has any.
+    async fn ask<T: serde::de::DeserializeOwned>(&self, what: &str) -> Result<T, String> {
         let request = self
             .http
             .get(format!("{}/{what}", self.base))
             .bearer_auth(&self.token);
-        // Its errors would name the address, which has no token in it.
-        let answer = request.timeout(ANSWER).send().await?;
-        answer.error_for_status()?.json().await
+        let why = |error: reqwest::Error| error.without_url().to_string();
+        let answer = request.timeout(ANSWER).send().await.map_err(why)?;
+        let status = answer.status();
+        if status.is_success() {
+            return answer.json().await.map_err(why);
+        }
+        let said = answer.text().await.unwrap_or_default();
+        let said: String = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        Err(format!(
+            "{status} {}",
+            said.chars().take(200).collect::<String>()
+        ))
     }
 }
 
