@@ -54,6 +54,7 @@ import { type ChatMenuItem, ChatIcon, ChatMenuButton } from './agentChatParts.ts
 import { AttachmentChip } from './AttachmentChip.tsx';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { attachQuietScroll } from '../scrollbar/quietScrollbar.ts';
+import { paneMayTakeFocus } from '../panegrid/paneFocus.ts';
 
 export interface ComposerChip {
   readonly label: string;
@@ -300,7 +301,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   }, [modeCue]);
 
   useEffect(() => {
-    if (props.autoFocus) field.current?.focus();
+    if (props.autoFocus && paneMayTakeFocus()) field.current?.focus();
   }, [props.autoFocus]);
   const focusRequest = props.focusRequest ?? 0;
   useEffect(() => {
