@@ -13,8 +13,9 @@
 //! app relaunched by the installer, which gets the same arguments again.
 //!
 //! Nothing is installed over unsaved work: the window says what it holds
-//! (`ui/src/services/unsavedWork.ts`) before the download and again just before the installer
-//! starts, and an update it stands in the way of fails with that sentence.
+//! (`ui/src/services/unsavedWork.ts`) before the download, before the daemon stops, and once
+//! more after that, just before the installer starts. An update it stands in the way of fails with
+//! that sentence.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -101,8 +102,10 @@ pub trait Host: Send + Sync {
     fn report(&self, report: Report) -> impl Future<Output = bool> + Send;
     /// Why installing now would lose work, in one sentence; `None` when it would not.
     fn unsaved(&self) -> impl Future<Output = Option<String>> + Send;
-    /// Install the verified download. Returns only when the installer did not start.
-    fn install(&self) -> impl Future<Output = ()> + Send;
+    /// Install the verified download, unless [`Host::unsaved`] still says something once the
+    /// daemon has stopped: then the daemon runs again and that is returned. Otherwise returns
+    /// only when the installer did not start.
+    fn install(&self) -> impl Future<Output = Option<String>> + Send;
 }
 
 /// Check, download and install, asking nothing and reporting every phase.
@@ -128,21 +131,28 @@ pub async fn update(service: &UpdaterService, host: &impl Host) {
                 follow(service, host, service.download()).await
             }
             UpdaterStatus::ReadyToRestart { version } if checked => {
-                // Installing stops the daemon, so the restart is reported first.
-                let wanted = host
+                if !host
                     .report(Report::new(UpdatePhase::Installing, Some(&version)))
                     .await
-                    && host
+                {
+                    return;
+                }
+                let mut unsaved = host.unsaved().await;
+                if unsaved.is_none() {
+                    // Last, and before the daemon stops: whoever asked may be gone from the mesh.
+                    if !host
                         .report(Report::new(UpdatePhase::Restarting, Some(&version)))
-                        .await;
-                if wanted {
-                    if let Some(reason) = host.unsaved().await {
-                        host.report(Report::failed(&reason)).await;
+                        .await
+                    {
                         return;
                     }
-                    host.install().await;
+                    unsaved = host.install().await;
                 }
-                wanted
+                if let Some(reason) = unsaved {
+                    host.report(Report::failed(&reason)).await;
+                    return;
+                }
+                true
             }
             UpdaterStatus::UpToDate { current_version } if checked => {
                 host.report(Report::new(UpdatePhase::Done, Some(&current_version)))
@@ -370,8 +380,8 @@ impl Host for AppHost {
             .await
     }
 
-    async fn install(&self) {
-        updater::install(&self.app).await;
+    async fn install(&self) -> Option<String> {
+        updater::install(&self.app, self.unsaved()).await
     }
 }
 

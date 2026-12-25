@@ -402,6 +402,34 @@ describe('a machine', () => {
     }
   });
 
+  it.each([
+    ['another dialog opened', 'Rename'],
+    ['another machine was selected', null],
+  ])('given %s while the machine is asked what stops, should not ask', async (_, dialog) => {
+    let answer: (stats: Response) => void = () => undefined;
+    const send = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const mesh = meshFollower(rosterReply(), () => Promise.resolve(updateReply({})));
+    const studio = Object.assign(machine('m-studio', 'studio'), { client: { send } });
+    renderPage({ mesh: mesh.follower, machines: [studio] });
+    const detail = await openDetail('m-studio');
+    mesh.send(meshSnapshot({ members: [ONLINE] }));
+    choose(detail, 'Update…');
+    if (dialog === null) await openDetail('m-attic');
+    else choose(detail, `${dialog}…`);
+    await act(async () => {
+      answer({ type: 'machine_stats', agents_resumable: 1, agents_ending: 0 } as Response);
+      await Promise.resolve();
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('alertdialog', { name: /^Update PurePoint/ })).toBeNull();
+    if (dialog !== null) expect(screen.getByRole('dialog')).toHaveTextContent(dialog);
+  });
+
   it('given a refused update, should say why on its page and offer Try Again', async () => {
     const mesh = meshFollower(rosterReply(), () =>
       Promise.resolve({

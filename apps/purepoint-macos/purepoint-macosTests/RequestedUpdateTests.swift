@@ -114,6 +114,16 @@ struct RequestedUpdateTests {
         #expect(!sparkle.update.owns)
     }
 
+    @Test func givenWorkLeftUnsavedDuringTheCheckShouldNotDownload() async {
+        let sparkle = await checking()
+        sparkle.unsaved = "A file has unsaved changes."
+        #expect(sparkle.step(.found(version: "0.21.0")).all == [.cancel])
+        sparkle.end()
+        await settle()
+        #expect(sparkle.reports == ["up-1 downloading", "up-1 failed 0.21.0 A file has unsaved changes."])
+        #expect(!sparkle.update.owns)
+    }
+
     @Test func givenWorkLeftUnsavedDuringTheDownloadShouldNotQuit() async {
         let sparkle = await checking()
         sparkle.step(.extracting)
@@ -139,6 +149,21 @@ struct RequestedUpdateTests {
         #expect(ready.all == [.cancel])
         #expect(late.update.id == nil)
         #expect(late.reports.last == "up-1 restarting")
+    }
+
+    @Test func givenAnInstallationTakenOverThatIsRefusedShouldStopAskingToQuit() async {
+        let sparkle = FakeSparkle()
+        sparkle.answers = [.restarting: false]
+        let pending = sparkle.step(.installing)
+        await sparkle.update.begin("up-1")
+        await settle()
+        #expect(sparkle.reports == ["up-1 downloading", "up-1 restarting"])
+        #expect(sparkle.update.id == nil)
+        sparkle.pass(16)
+        sparkle.pass(60)
+        await settle()
+        #expect(pending.all.isEmpty)
+        #expect(sparkle.reports.count == 2)
     }
 
     @Test func givenADownloadThatStallsShouldTryTwiceMoreThenSaySo() async {

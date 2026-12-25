@@ -394,7 +394,8 @@ pub struct MachineStats {
     /// What restarting the daemon does to those agents: this many can be
     /// resumed afterwards (chats, and terminal agents with a session to go
     /// back to), and [`Self::agents_ending`] end for good. The two add up to
-    /// `agents_running`. Absent from a daemon too old to say.
+    /// `agents_running`. Absent from a daemon too old to say, and while a
+    /// project there can't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub agents_resumable: Option<u32>,

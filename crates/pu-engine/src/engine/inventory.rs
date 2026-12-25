@@ -102,13 +102,14 @@ enum StoredRegistry {
     Legacy(Vec<String>),
 }
 
-/// Running agents, by what restarting the daemon does to them.
+/// The running agents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RunningAgents {
-    /// Chats, and terminal agents with a session to go back to.
-    pub resumable: usize,
-    /// Plain terminals, and every other agent.
-    pub ending: usize,
+    pub count: usize,
+    /// Those a restart of the daemon leaves resumable: chats, and terminal
+    /// agents with a session to go back to. The rest end for good. `None`
+    /// when a project couldn't be read: its agents can't be told apart.
+    pub resumable: Option<usize>,
 }
 
 impl Engine {
@@ -934,8 +935,8 @@ impl Engine {
             .scan_inventory(project_root, InventoryKind::Summary, None, false)
             .await;
         RunningAgents {
-            resumable,
-            ending: report.summary.running.saturating_sub(resumable),
+            count: report.summary.running,
+            resumable: report.complete.then_some(resumable),
         }
     }
 

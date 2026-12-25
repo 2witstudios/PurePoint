@@ -120,8 +120,9 @@ final class MachineUpdates {
     /// Where an update stands, as far as this app knows.
     private enum Stage: Equatable {
         case asking
-        /// The machine, which ran `version`, refused or couldn't be asked.
-        case refused(String, version: String?)
+        /// The machine, which ran `version`, refused or couldn't be asked. `lost` when its answer never
+        /// came, so the update may have run all the same.
+        case refused(String, version: String?, lost: Attempt?)
         /// It started on a version that can't report progress (v0.19), which was `version`.
         case unreported(version: String?)
         case known(UpdateState)
@@ -129,7 +130,24 @@ final class MachineUpdates {
         case silent
     }
 
+    /// One asking, to tell the record it started from an earlier one.
+    private struct Attempt: Equatable {
+        /// The last record known of the machine before.
+        let previous: String?
+        /// Unix seconds here.
+        let asked: Int64
+
+        /// The clocks of two machines may differ a little.
+        func started(_ update: UpdateState) -> Bool {
+            update.id != previous && update.startedAt >= asked - 60
+        }
+    }
+
     private var stages: [String: Stage] = [:]
+    /// The last record heard of each machine.
+    @ObservationIgnored private var records: [String: String] = [:]
+    /// Counts what was asked of each machine: an answer to anything but the last is old.
+    @ObservationIgnored private var asked: [String: Int] = [:]
     @ObservationIgnored private var following: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let send: (Ask, String) async throws -> DaemonResponse
     @ObservationIgnored private let now: () -> ContinuousClock.Instant
@@ -140,6 +158,8 @@ final class MachineUpdates {
     static let interval: Duration = .seconds(2)
     static let silentInterval: Duration = .seconds(15)
     static let silentAfter: Duration = .seconds(180)
+    /// This Mac's daemon asked the machine, and doesn't know what became of it. Any other error is a no.
+    private static let lostAnswer: Set = ["ANSWER_LOST", "TIMEOUT"]
 
     init(
         send: @escaping (Ask, String) async throws -> DaemonResponse,
@@ -163,7 +183,7 @@ final class MachineUpdates {
         switch stages[member] {
         case nil: return nil
         case .asking: return .init(text: Words.starting, running: true)
-        case .refused(let reason, let before): return movedOn(from: before) ? nil : MachineUpdatePage.failed(reason)
+        case .refused(let reason, let before, _): return movedOn(from: before) ? nil : MachineUpdatePage.failed(reason)
         case .unreported(let before):
             if let version, movedOn(from: before) {
                 return .init(text: MachineUpdatePage.updated(to: version), tone: .ok)
@@ -180,21 +200,33 @@ final class MachineUpdates {
     func start(_ member: String, version: String? = nil) async {
         if stages[member] == .asking { return }
         following.removeValue(forKey: member)?.cancel()
+        asked[member, default: 0] += 1
         stages[member] = .asking
+        let attempt = Attempt(previous: records[member], asked: Int64(Date().timeIntervalSince1970))
         do {
             switch try await send(.update, member) {
             case .updateStatus(_, let update?): apply(update, to: member)
             case .updateStatus(_, nil), .ok: stages[member] = .unreported(version: version)
-            case .error(_, let message, _): stages[member] = .refused(message, version: version)
-            default: stages[member] = .refused(MachinesPage.Words.answerUnread, version: version)
+            case .error(let code, let message, _):
+                if Self.lostAnswer.contains(code) {
+                    await recover(attempt, of: member, version: version, reason: message)
+                } else {
+                    stages[member] = .refused(message, version: version, lost: nil)
+                }
+            default: await recover(attempt, of: member, version: version, reason: MachinesPage.Words.answerUnread)
             }
         } catch {
-            // The answer was lost, and the update may have started all the same.
-            if case .updateStatus(_, let update?)? = try? await send(.status, member), !update.phase.isOver {
-                apply(update, to: member)
-            } else {
-                stages[member] = .refused(error.localizedDescription, version: version)
-            }
+            await recover(attempt, of: member, version: version, reason: error.localizedDescription)
+        }
+    }
+
+    /// The answer was lost, for `reason`, and the update may have started all the same, or be over by now.
+    private func recover(_ attempt: Attempt, of member: String, version: String?, reason: String) async {
+        if case .updateStatus(_, let update?)? = try? await send(.status, member),
+            !update.phase.isOver || attempt.started(update) {
+            apply(update, to: member)
+        } else {
+            stages[member] = .refused(reason, version: version, lost: attempt)
         }
     }
 
@@ -202,15 +234,22 @@ final class MachineUpdates {
     /// it said before.
     func check(_ member: String) async {
         guard stages[member] != .asking, following[member] == nil else { return }
+        asked[member, default: 0] += 1
+        let mine = asked[member]
         guard case .updateStatus(_, let update?)? = try? await send(.status, member) else { return }
-        // Asked for one meanwhile, or refused one since: that is the newer word.
-        guard stages[member] != .asking, following[member] == nil else { return }
-        if case .refused = stages[member], update.phase.isOver { return }
+        // Asked for one, or read again, meanwhile: that is the newer word, even if it is over by now.
+        guard asked[member] == mine else { return }
+        // So is a refusal, unless this is how the update went whose answer was lost.
+        if case .refused(_, _, let lost) = stages[member], update.phase.isOver, lost?.started(update) != true {
+            records[member] = update.id
+            return
+        }
         apply(update, to: member)
     }
 
     private func apply(_ update: UpdateState, to member: String) {
         stages[member] = .known(update)
+        records[member] = update.id
         guard !update.phase.isOver, following[member] == nil else { return }
         following[member] = Task { [weak self] in await self?.follow(member) }
     }
@@ -227,6 +266,7 @@ final class MachineUpdates {
                 answered = now()
                 silent = false
                 stages[member] = .known(update)
+                records[member] = update.id
                 guard !update.phase.isOver else { break }
             } else if !silent, now() - answered > Self.silentAfter {
                 silent = true
