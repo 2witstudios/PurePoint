@@ -146,6 +146,17 @@ pub(super) enum Probe {
     Unreachable,
 }
 
+/// How often a daemon that isn't this app's is replaced before it is kept, and the wait between.
+const ENSURE_TRIES: u32 = 4;
+const ENSURE_AGAIN: Duration = Duration::from_millis(250);
+
+/// How one try at having this app's daemon run went.
+struct Ensured {
+    /// False when the daemon answering may be another version's.
+    settled: bool,
+    restarted: bool,
+}
+
 type Listener = Box<dyn Fn(&ConnectionState) + Send + Sync>;
 
 /// Starts and tracks the local daemon for the app.
@@ -286,7 +297,37 @@ impl DaemonLifecycle {
             .await
     }
 
+    /// Have this app's daemon running; true when it replaced one that was. Another program can
+    /// start an older daemon at the same moment (a service, a `pu` command, just after an
+    /// update), and that one can win the daemon lock: it is looked at again, and replaced too.
     async fn ensure_now(&self) -> Result<bool, DaemonError> {
+        let mut restarted = false;
+        for _ in 1..ENSURE_TRIES {
+            match self.ensure_once().await {
+                Ok(ensured) => {
+                    restarted |= ensured.restarted;
+                    if ensured.settled {
+                        return Ok(restarted);
+                    }
+                }
+                Err(DaemonError::Incompatible { daemon, app }) if daemon < app => {}
+                Err(error) => return Err(error),
+            }
+            tokio::time::sleep(ENSURE_AGAIN).await;
+        }
+        let ensured = self.ensure_once().await?;
+        Ok(restarted || ensured.restarted)
+    }
+
+    /// The daemon this app launched is the one that answered.
+    fn launched(&self, restarted: bool) -> Ensured {
+        Ensured {
+            settled: self.launched_pid().is_some(),
+            restarted,
+        }
+    }
+
+    async fn ensure_once(&self) -> Result<Ensured, DaemonError> {
         let probe = self.probe_with_retries().await;
         let locator = self.locator.clone();
         let healthy_pid = match probe {
@@ -306,20 +347,26 @@ impl DaemonLifecycle {
         .await
         .map_err(|e| DaemonError::Io(format!("Checking the daemon executable failed: {e}")))?;
         match compatibility::decide(probe.clone(), binary.is_ok(), matching_image) {
-            Decision::Attach => self.adopt(probe, false).map(|()| false),
+            Decision::Attach => self.adopt(probe, false).map(|()| Ensured {
+                settled: true,
+                restarted: false,
+            }),
             Decision::Launch => {
                 let binary = binary.map_err(DaemonError::BinaryNotFound)?;
                 self.stop_existing().await;
-                self.launch(Ok(binary)).await.map(|()| false)
+                self.launch(Ok(binary)).await.map(|()| self.launched(false))
             }
             Decision::Restart => {
                 if let Some((pid, engine)) = verified
                     && Self::pid_from_file(&self.pid_path()) == Some(pid)
                     && self.stop_engine(pid, engine).await
                 {
-                    return self.launch(binary).await.map(|()| true);
+                    return self.launch(binary).await.map(|()| self.launched(true));
                 }
-                self.adopt(probe, false).map(|()| false)
+                self.adopt(probe, false).map(|()| Ensured {
+                    settled: false,
+                    restarted: false,
+                })
             }
         }
     }
@@ -937,6 +984,58 @@ mod tests {
                 .unwrap(),
             "daemon did not exit after Shutdown"
         );
+    }
+
+    /// After an update, a service or a `pu` command may start the old daemon just as the new app
+    /// starts its own.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_an_old_daemon_starting_at_the_same_moment_should_end_with_this_apps() {
+        let Some(engine) = built_engine() else {
+            eprintln!("skipped: build pu-engine first");
+            return;
+        };
+        for head_start in [0, 50, 400] {
+            let home = tempfile::TempDir::new().unwrap();
+            let socket = home.path().join(".pu").join("daemon.sock");
+            let old_dir = home.path().join("old");
+            std::fs::create_dir_all(&old_dir).unwrap();
+            // Bytes after the image change what it is, not how it runs.
+            let old = old_dir.join(pu_core::engine_binary::ENGINE_EXE);
+            let mut image = std::fs::read(&engine).unwrap();
+            image.extend_from_slice(b"older");
+            std::fs::write(&old, image).unwrap();
+            let env: Vec<(OsString, OsString)> = vec![
+                ("HOME".into(), home.path().into()),
+                ("USERPROFILE".into(), home.path().into()),
+            ];
+            let locator = BinaryLocator {
+                dirs: vec![engine.parent().unwrap().to_path_buf()],
+                home: None,
+                explicit: None,
+            };
+            let lifecycle = DaemonLifecycle::new(&socket, locator)
+                .unwrap()
+                .with_spawn_env(env.clone());
+            spawn_daemon(&old, &socket, std::process::id(), &env).unwrap();
+            tokio::time::sleep(Duration::from_millis(head_start)).await;
+            lifecycle.ensure_daemon().await.unwrap();
+
+            let Probe::Healthy { pid, .. } = lifecycle.probe().await else {
+                panic!("no daemon answers");
+            };
+            let running = process::Engine::open(pid).unwrap();
+            assert_eq!(running.matches_image(&engine), Some(true));
+            drop(running);
+            lifecycle
+                .client()
+                .request(&Request::Shutdown)
+                .await
+                .unwrap();
+            tokio::task::spawn_blocking(move || process::wait_exit(pid, Duration::from_secs(10)))
+                .await
+                .unwrap();
+        }
     }
 
     #[cfg(windows)]

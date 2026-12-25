@@ -88,7 +88,7 @@ describe('what only the asking PC knows', () => {
   it('given a machine silent for longer than a restart takes, should say so', () => {
     expect(shown(record('restarting', UPDATE_SILENT_SECONDS - 1), null)?.running).toBe(true);
     expect(shown(record('restarting', UPDATE_SILENT_SECONDS), null)).toEqual({
-      text: "studio hasn't answered since the update began. Check it, or try again.",
+      text: "studio hasn't answered for 3 minutes, so whether it updated isn't known.",
       running: false,
       again: true,
     });
