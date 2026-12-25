@@ -467,8 +467,9 @@ fn android_simulator_through_pu_sim() {
     world.pu(&["launch", APP]);
     let outline = world.see("Ready");
     assert!(outline.contains("button \"Greet\""), "{outline}");
-    // An empty field shows its hint, on this Android as its text.
-    assert!(outline.contains("text-field value=\"Name\""), "{outline}");
+    // An empty field shows its hint. This Android gives it as text, without saying which it is.
+    let empty = "text-field value=\"Name\" (maybe its hint)";
+    assert!(outline.contains(empty), "{outline}");
 
     let mut parts = Parts::of(&world);
     let size = &info["screen"];
