@@ -444,8 +444,13 @@ async fn given_a_scroll_should_rest_where_it_ends_once_the_phone_has_it_there() 
         assert_eq!(touches[0], (SimTouchPhase::Begin, (0.5, 0.25)));
         assert!(touches.windows(2).all(|two| {
             let step = two[1].1.1 - two[0].1.1;
-            (0.0..0.05).contains(&step)
+            (-0.001..0.05).contains(&step)
         }));
+        // Never quite still, or an iPhone takes the lift for a flick.
+        let there = touches.iter().rev().take_while(|t| t.1.1 > 0.749);
+        let there: Vec<_> = there.map(|t| t.1).collect();
+        assert!(there.len() > 10, "{there:?}");
+        assert!(there[1..].windows(2).all(|two| two[0] != two[1]));
         let lifts = touches.iter().filter(|t| t.0 == SimTouchPhase::End);
         assert_eq!(lifts.count(), 1);
         assert_eq!(touches.last(), Some(&(SimTouchPhase::End, (0.5, 0.75))));

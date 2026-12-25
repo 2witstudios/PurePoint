@@ -654,6 +654,20 @@ fn ios_simulator_through_pu_sim() {
 
     world.pu(&["launch", SETTINGS]);
     world.see("General");
+    // A scroll goes as far as it says and no further: a fling would end where the long one does,
+    // with Accessibility gone. The same one back shows the top again.
+    for (amount, stays) in [("0.5", true), ("0.8", false)] {
+        world.pu(&["scroll", "down", amount]);
+        let outline = world.pu(&["snapshot"]);
+        assert!(!outline.contains("\"Apple Account"), "{amount}: {outline}");
+        assert_eq!(
+            outline.contains("\"Accessibility\""),
+            stays,
+            "{amount}: {outline}"
+        );
+        world.pu(&["scroll", "up", amount]);
+        world.see("Apple Account");
+    }
     world.pu(&["tap", "General"]);
     world.see("About");
     world.pu(&["tap", "Keyboard"]);

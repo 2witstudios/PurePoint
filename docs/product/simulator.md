@@ -58,7 +58,7 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - Given text from a pane that does not arrive, should tell that pane why (`SIM_FAILED`).
 - Given a label, should act on the one thing with that label, and refuse when there are several (`SIM_AMBIGUOUS`). A row and what is inside it count as one. An empty field with no label is found by its placeholder.
 - Given text for a field, should replace what is in it, and type any language and emoji as written. When the field still reads as before, the phone refuses the text or its connection ends on the way, should answer `SIM_FAILED`, never `ok`, and not submit.
-- Given a scroll up or down longer than half the screen, should make it of two drags, so that none begins above or below the list.
+- Given a scroll, should move the list as far as it says and stop there, without a fling past rows nobody saw. One up or down longer than half the screen is made of two drags, so that none begins above or below the list.
 - Given a recording, should save it when it is stopped, when its claim ends or after 30 minutes. Android before 14 stops by itself after three.
 - Given a turned simulator, should take positions on the upright screen as it looks now, from agents and panes alike.
 - Given a simulator that goes off, on or both, here or outside PurePoint, should take touches in its new boot. A pane says it was turned off, and shows it again by itself once it is back on.
