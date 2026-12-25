@@ -71,8 +71,8 @@ private struct MachinesPageView: View {
             presenting: updating
         ) { update in
             Button(MeshGrants.Text.updateConfirm) {
-                let member = update.machine.id
-                Task { await appState.machineUpdates.start(member) }
+                let member = update.machine.id, version = update.machine.row?.daemonVersion
+                Task { await appState.machineUpdates.start(member, version: version) }
             }
             .accessibilityIdentifier("machines-update-confirm")
         } message: { update in

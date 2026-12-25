@@ -160,12 +160,14 @@ struct MachineUpdatesTests {
         }
     }
 
-    private func status(_ phase: UpdateState.Phase, to: String? = "0.21.0", message: String? = nil) -> DaemonResponse {
-        let now = Int64(Date().timeIntervalSince1970)
+    private func status(
+        _ phase: UpdateState.Phase, to: String? = "0.21.0", message: String? = nil, id: String = "up-1", ago: Int64 = 0
+    ) -> DaemonResponse {
+        let now = Int64(Date().timeIntervalSince1970) - ago
         return .updateStatus(
             member: "m-studio",
             update: UpdateState(
-                id: "up-1", phase: phase, fromVersion: "0.20.0", toVersion: to, message: message, startedAt: now,
+                id: id, phase: phase, fromVersion: "0.20.0", toVersion: to, message: message, startedAt: now,
                 updatedAt: now))
     }
 
@@ -210,6 +212,72 @@ struct MachineUpdatesTests {
         let never = Machine([nil]).updates()
         await never.start("m-studio")
         #expect(never.shown("m-studio", name: "studio")?.text == "Couldn't update. The machine didn't answer in time.")
+    }
+
+    @Test(arguments: ["ANSWER_LOST", "TIMEOUT"])
+    func givenTheDaemonLostTheAnswerShouldAskWhetherItStarted(code: String) async {
+        let machine = Machine([.error(code: code, message: "Lost."), status(.downloading), status(.done)])
+        let updates = machine.updates()
+        await updates.start("m-studio")
+        #expect(machine.asks == [.update, .status])
+        #expect(updates.shown("m-studio", name: "studio")?.text == "Downloading…")
+        // A clear no needs no second question.
+        let refusing = Machine([.error(code: "not_granted", message: "No."), status(.downloading)])
+        let refused = refusing.updates()
+        await refused.start("m-studio")
+        #expect(refusing.asks == [.update])
+        #expect(refused.shown("m-studio", name: "studio")?.text == "Couldn't update. No.")
+    }
+
+    @Test func givenItFailedBeforeItsAnswerWasMissedShouldSayWhyItFailed() async {
+        let unsaved = "A file open in PurePoint on studio has unsaved changes."
+        let failed = status(.failed, to: nil, message: unsaved, id: "up-2")
+        let updates = Machine([.error(code: "ANSWER_LOST", message: "Lost."), failed]).updates()
+        await updates.start("m-studio")
+        #expect(updates.shown("m-studio", name: "studio")?.text == "Couldn't update. \(unsaved)")
+
+        // It couldn't be asked at first: opening the page says it.
+        let later = Machine([nil, nil, failed]).updates()
+        await later.start("m-studio")
+        #expect(later.shown("m-studio", name: "studio")?.text == "Couldn't update. The machine didn't answer in time.")
+        await later.check("m-studio")
+        #expect(later.shown("m-studio", name: "studio")?.text == "Couldn't update. \(unsaved)")
+    }
+
+    @Test func givenAnEarlierUpdatesResultShouldNotPassForThisOnes() async {
+        let lost = "Couldn't update. The machine didn't answer in time."
+        // Known from the page before; and one nobody here has seen.
+        let known = status(.failed, to: nil, message: "The disk is full."), seen = Machine([known, nil, known]).updates()
+        await seen.check("m-studio")
+        await seen.start("m-studio")
+        #expect(seen.shown("m-studio", name: "studio")?.text == lost)
+        let old = status(.failed, to: nil, message: "The disk is full.", ago: 3_600), unseen = Machine([nil, old]).updates()
+        await unseen.start("m-studio")
+        await unseen.check("m-studio")
+        #expect(unseen.shown("m-studio", name: "studio")?.text == lost)
+        // Nor for the reason of a clear refusal.
+        let refused = Machine([.error(code: "X", message: "No."), known]).updates()
+        await refused.start("m-studio")
+        await refused.check("m-studio")
+        #expect(refused.shown("m-studio", name: "studio")?.text == "Couldn't update. No.")
+    }
+
+    @Test func givenALateAnswerFromBeforeShouldKeepTheNewerResult() async {
+        var late: CheckedContinuation<DaemonResponse, Never>?
+        var isFirst = true
+        let done = status(.done, id: "up-2")
+        let updates = MachineUpdates { ask, _ in
+            guard ask == .status, isFirst else { return done }
+            isFirst = false
+            return await withCheckedContinuation { late = $0 }
+        }
+        let opening = Task { await updates.check("m-studio") }
+        await until("the page asked") { late != nil }
+        await updates.start("m-studio")
+        #expect(updates.shown("m-studio", name: "studio")?.text == "Updated to 0.21.0")
+        late?.resume(returning: status(.failed, to: nil, message: "The disk is full."))
+        await opening.value
+        #expect(updates.shown("m-studio", name: "studio")?.text == "Updated to 0.21.0")
     }
 
     @Test func givenAVersionTooOldToReportShouldSayItStartedThenWhatItRuns() async {
