@@ -250,6 +250,23 @@ describe('simKeyPress', () => {
     });
   });
 
+  it('sends nothing for a dead or composing key, and the character it composes as text', () => {
+    expect(simKeyPress({ ...keys, key: 'Dead', code: 'BracketLeft' }, true, 'ios')).toEqual({
+      kind: 'ignore',
+    });
+    expect(simKeyPress({ ...keys, key: 'Process', code: 'KeyN' }, true, 'ios')).toEqual({
+      kind: 'ignore',
+    });
+    expect(
+      simKeyPress({ ...keys, key: 'n', code: 'KeyN', isComposing: true }, true, 'android'),
+    ).toEqual({ kind: 'ignore' });
+    // The press after a dead key types the composed character.
+    expect(simKeyPress({ ...keys, key: 'é', code: 'KeyE' }, true, 'ios')).toEqual({
+      kind: 'send',
+      events: [{ kind: 'text', text: 'é' }],
+    });
+  });
+
   it('edits text with Ctrl+A/C/X/Z as Command on iOS and Control on Android; Ctrl+V pastes', () => {
     const copy = { ...keys, ctrlKey: true, key: 'c', code: 'KeyC' };
     expect(simKeyPress(copy, true, 'ios')).toEqual({
@@ -373,7 +390,9 @@ describe('simCover', () => {
       text: 'iPhone 17 is off.',
       action: 'start',
     });
-    const stopped = sim({ problem: { code: 'SIM_STOPPED', message: 'The simulator quit.' } });
+    const stopped = sim({
+      problem: { code: 'SIM_TURNED_OFF', message: 'It was turned off elsewhere.' },
+    });
     expect(simCover({ kind: 'live' }, stopped, true, 'x')).toMatchObject({
       text: 'The simulator quit.',
       action: 'start',
@@ -397,7 +416,7 @@ describe('simCover', () => {
 
   it('offers Try Again, and another simulator unless the machine cannot run any', () => {
     expect(
-      simCover({ kind: 'failed', code: 'SIM_NOT_FOUND', message: 'Gone' }, null, false, 'x'),
+      simCover({ kind: 'failed', code: 'SIM_NOT_READY', message: 'Gone' }, null, false, 'x'),
     ).toMatchObject({ text: 'Gone', action: 'retry', offersOthers: true });
     expect(
       simCover({ kind: 'failed', code: 'SIM_UNAVAILABLE', message: 'No Xcode' }, null, false, 'x'),

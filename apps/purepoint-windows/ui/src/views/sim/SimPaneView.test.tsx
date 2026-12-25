@@ -27,6 +27,7 @@ function setup(
     mayDrive?: boolean;
     machineId?: string | null;
     reply?: (request: Request) => Response;
+    revive?: number;
   } = {},
 ) {
   const sent: SimOp[] = [];
@@ -51,8 +52,13 @@ function setup(
     readText: vi.fn(() => Promise.resolve('hello')),
     writeText: vi.fn(() => Promise.resolve()),
   };
-  render(
+  const onDriven = vi.fn();
+  const onEnded = vi.fn();
+  const pane = (revive: number) => (
     <SimPaneView
+      revive={revive}
+      onDriven={onDriven}
+      onEnded={onEnded}
       projectRoot="/p"
       machineId={props.machineId ?? null}
       machineName="Studio"
@@ -70,15 +76,19 @@ function setup(
       }}
       open={open}
       clipboard={clipboard}
-    />,
+    />
   );
+  const { rerender } = render(pane(0));
   const send = async (event: SimStreamEvent) => {
     await act(async () => {
       await Promise.resolve();
       emit(event);
     });
   };
-  return { sent, requests, send, onChoose, opens, clipboard };
+  const revive = (n: number) => {
+    rerender(pane(n));
+  };
+  return { sent, requests, send, onChoose, opens, clipboard, revive, onDriven, onEnded };
 }
 
 async function flush(): Promise<void> {
@@ -127,6 +137,23 @@ describe('SimPaneView', () => {
     ]);
   });
 
+  it('reports when a person drives it, so pages an agent shows stay behind it', async () => {
+    const { send, onDriven } = setup();
+    await send({ type: 'sim', sim: sim({ driver: 'human' }) });
+    await send({ type: 'live' });
+    expect(onDriven).toHaveBeenLastCalledWith(true);
+    await send({ type: 'sim', sim: sim() });
+    expect(onDriven).toHaveBeenLastCalledWith(false);
+  });
+
+  it('reports when its stream ended, so an agent showing it again reconnects it', async () => {
+    const { send, onEnded } = setup();
+    await send({ type: 'live' });
+    expect(onEnded).toHaveBeenLastCalledWith(false);
+    await send({ type: 'closed', reason: 'removed', message: 'Gone' });
+    expect(onEnded).toHaveBeenLastCalledWith(true);
+  });
+
   it('offers Take Control only while an agent holds it', async () => {
     const { send } = setup();
     await send({ type: 'sim', sim: sim({ claim: null }) });
@@ -150,6 +177,17 @@ describe('SimPaneView', () => {
       { action: 'input', event: { kind: 'key', action: 'up', code: 'KeyA' } },
       { action: 'input', event: { kind: 'text', text: 'hello' } },
     ]);
+  });
+
+  it('types what an input method composed, and nothing for its keys', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const field = screen.getByTestId('sim-keys');
+    fireEvent.keyDown(field, { key: 'Process', code: 'KeyN' });
+    fireEvent.compositionStart(field);
+    fireEvent.compositionEnd(field, { data: 'にほん' });
+    expect(sent).toEqual([{ action: 'input', event: { kind: 'text', text: 'にほん' } }]);
   });
 
   it('shows the first-use download while it starts, and Start when it is off', async () => {
@@ -180,15 +218,50 @@ describe('SimPaneView', () => {
     const { send, opens } = setup({
       reply: () => ({ type: 'sim_list', sims: [sim()], support: [] }),
     });
-    await send({ type: 'failed', code: 'SIM_NOT_FOUND', message: 'No simulator S1 here.' });
+    await send({ type: 'closed', reason: 'removed', message: 'No simulator S1 here.' });
     expect(screen.getByTestId('sim-cover')).toHaveTextContent('No simulator S1 here.');
     fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
     await flush();
     expect(opens).toHaveLength(2);
-    await send({ type: 'failed', code: 'SIM_NOT_FOUND', message: 'No simulator S1 here.' });
+    await send({ type: 'closed', reason: 'removed', message: 'No simulator S1 here.' });
     fireEvent.click(screen.getByRole('button', { name: 'Choose Another…' }));
     await flush();
     expect(screen.getByRole('dialog', { name: 'Simulators' })).toBeInTheDocument();
+  });
+
+  it('attaches again when the same simulator is chosen after its stream ended', async () => {
+    const { send, opens, onChoose } = setup({
+      reply: () => ({ type: 'sim_list', sims: [sim()], support: [] }),
+    });
+    await send({ type: 'closed', reason: 'removed', message: 'It is gone.' });
+    fireEvent.click(screen.getByRole('button', { name: 'Choose Another…' }));
+    await flush();
+    const picker = screen.getByRole('dialog', { name: 'Simulators' });
+    fireEvent.click(within(picker).getByRole('button', { name: /^Pixel 9/ }));
+    await flush();
+    expect(opens).toEqual(['S1', 'S1']);
+    expect(onChoose).toHaveBeenLastCalledWith(sim());
+  });
+
+  it('attaches again when an agent shows it again after its stream ended, and not while live', async () => {
+    const { send, opens, revive } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    revive(1);
+    await flush();
+    expect(opens).toHaveLength(1);
+    await send({ type: 'closed', reason: 'removed', message: 'Gone' });
+    revive(2);
+    await flush();
+    expect(opens).toHaveLength(2);
+  });
+
+  it('shows any other refused attach as an error with Try Again, not as a removed simulator', async () => {
+    const { send } = setup();
+    await send({ type: 'failed', code: 'SIM_NOT_READY', message: 'It is reconnecting.' });
+    expect(screen.getByTestId('sim-cover')).toHaveTextContent('It is reconnecting.');
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
+    expect(screen.getByTestId('sim-cover')).not.toHaveTextContent(/removed|no longer/i);
   });
 
   it('says SIM_UNAVAILABLE’s reason without offering another simulator', async () => {
@@ -219,6 +292,74 @@ describe('SimPaneView', () => {
     expect(sent).toEqual([]);
     await send({ type: 'sim', sim: sim({ power: 'off' }) });
     expect(screen.queryByRole('button', { name: 'Start' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { mayDrive: false, sizes: 0 },
+    { mayDrive: true, sizes: 1 },
+  ])('sends a size when measured only if it may drive ($mayDrive)', async ({ mayDrive, sizes }) => {
+    // jsdom has no ResizeObserver; give the canvas one that reports at once.
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly report: () => void) {}
+      observe() {
+        this.report();
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    const box = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ width: 400, height: 800, left: 0, top: 0 } as DOMRect);
+    try {
+      const { send, sent } = setup({ mayDrive });
+      await send({
+        type: 'sim',
+        sim: sim({ screen: { width: 400, height: 800, orientation: 'portrait' } }),
+      });
+      await send({ type: 'live' });
+      await flush();
+      expect(sent.filter((op) => op.action === 'resize')).toHaveLength(sizes);
+      expect(sent.filter((op) => op.action !== 'frame_ack' && op.action !== 'resize')).toEqual([]);
+    } finally {
+      box.mockRestore();
+      globalThis.ResizeObserver = original;
+    }
+  });
+
+  it('never leaves a key down: each press goes whole on key-down, and blur or key-up sends nothing', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const canvas = screen.getByTestId('sim-canvas');
+    fireEvent.keyDown(canvas, { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+    fireEvent.keyDown(canvas, { key: 'A', code: 'KeyA', shiftKey: true });
+    fireEvent.keyDown(canvas, { key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 'c', code: 'KeyC', ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: 'v', code: 'KeyV', ctrlKey: true });
+    // Focus leaves with Shift and Control still held: nothing is down on the simulator.
+    fireEvent.blur(canvas);
+    fireEvent.keyUp(canvas, { key: 'Shift', code: 'ShiftLeft' });
+    await flush();
+    const keys = sent.flatMap((op) =>
+      op.action === 'input' && op.event.kind === 'key' ? [op.event] : [],
+    );
+    const held = new Map<string, number>();
+    for (const key of keys) {
+      held.set(key.code, (held.get(key.code) ?? 0) + (key.action === 'down' ? 1 : -1));
+      expect(held.get(key.code)).toBeGreaterThanOrEqual(0);
+    }
+    expect([...held.values()].every((count) => count === 0)).toBe(true);
+    expect(keys.map((key) => `${key.action} ${key.code}`)).toEqual([
+      'down ShiftLeft',
+      'down KeyA',
+      'up KeyA',
+      'up ShiftLeft',
+      'down ControlLeft',
+      'down KeyC',
+      'up KeyC',
+      'up ControlLeft',
+    ]);
   });
 
   it('offers Copy Path for a screenshot saved on another machine', async () => {

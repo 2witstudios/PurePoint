@@ -108,6 +108,7 @@ fn machines(json: &[u8]) -> SimResult<Vec<Machine>> {
                 name: device.name,
                 os_version: version.replace('-', "."),
                 on: device.state == "Booted",
+                starting: device.state == "Booting",
                 boot: None,
             });
         }

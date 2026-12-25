@@ -37,7 +37,9 @@ struct CommandPaletteOrderTests {
             builtInVariants: AgentVariant.allVariants, agents: [], swarms: [], includeFiles: true,
             preferredOrder: ["builtin:claude:worktree", "builtin:opencode:agent", "builtin:codex:agent"]
         )
-        #expect(palette.map(\.displayName) == ["OpenCode", "Codex", "Claude", "Terminal", "Files", "Browser"])
+        #expect(
+            palette.map(\.displayName)
+                == ["OpenCode", "Codex", "Claude", "Terminal", "Files", "Browser", "Simulator"])
     }
 
     /// The project palette with a worktree selected; without one there is no child to offer.

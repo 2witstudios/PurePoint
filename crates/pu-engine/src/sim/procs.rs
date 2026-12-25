@@ -30,9 +30,26 @@ const MOST_OUTPUT: u64 = 16 * 1024 * 1024;
 #[derive(Clone, Default)]
 pub struct Owner(Arc<OnceLock<EngineState>>);
 
-/// A recorded process. [`Owner::forget`] it once it has stopped.
-#[derive(Debug, Default)]
-pub struct Recorded(Option<String>);
+/// A recorded process. [`Owner::forget`] it once it has stopped; dropped, it is forgotten a
+/// little later.
+#[derive(Default)]
+pub struct Recorded(Option<(EngineState, String)>);
+
+impl Drop for Recorded {
+    fn drop(&mut self) {
+        if let Some((state, key)) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(forget(state, key));
+        }
+    }
+}
+
+async fn forget(state: EngineState, key: String) {
+    if let Err(error) = state.forget_owned_process(&key).await {
+        tracing::warn!(%error, "could not forget a simulator engine's record");
+    }
+}
 
 impl Owner {
     pub fn record_in(&self, state: EngineState) {
@@ -47,7 +64,7 @@ impl Owner {
             return Recorded(None);
         };
         match state.record_owned_process("simulator", &identity).await {
-            Ok(key) => Recorded(Some(key)),
+            Ok(key) => Recorded(Some((state.clone(), key))),
             Err(error) => {
                 tracing::warn!(%error, "a simulator engine is not recorded as the daemon's");
                 Recorded(None)
@@ -55,11 +72,9 @@ impl Owner {
         }
     }
 
-    pub async fn forget(&self, recorded: Recorded) {
-        if let (Some(state), Some(key)) = (self.0.get(), recorded.0)
-            && let Err(error) = state.forget_owned_process(&key).await
-        {
-            tracing::warn!(%error, "could not forget a simulator engine's record");
+    pub async fn forget(&self, mut recorded: Recorded) {
+        if let Some((state, key)) = recorded.0.take() {
+            forget(state, key).await;
         }
     }
 }
@@ -97,7 +112,27 @@ impl Output {
 }
 
 /// Runs `command` to its end, or kills it after `patience`.
-pub async fn run(mut command: Command, patience: Duration) -> SimResult<Output> {
+pub async fn run(command: Command, patience: Duration) -> SimResult<Output> {
+    run_to_end(command, patience, None).await
+}
+
+/// The same for one that takes long or starts others: it dies with the daemon, however that
+/// ends.
+pub async fn run_owned(
+    mut command: Command,
+    patience: Duration,
+    owner: &Owner,
+) -> SimResult<Output> {
+    #[cfg(unix)]
+    command.process_group(0);
+    run_to_end(command, patience, Some(owner)).await
+}
+
+async fn run_to_end(
+    mut command: Command,
+    patience: Duration,
+    owner: Option<&Owner>,
+) -> SimResult<Output> {
     let program = Path::new(command.as_std().get_program())
         .file_name()
         .unwrap_or(OsStr::new("it"))
@@ -114,6 +149,10 @@ pub async fn run(mut command: Command, patience: Duration) -> SimResult<Output> 
     #[cfg(windows)]
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let mut child = command.spawn().map_err(failed)?;
+    let _recorded = match (owner, child.id()) {
+        (Some(owner), Some(pid)) => owner.record(pid).await,
+        _ => Recorded::default(),
+    };
     let mut out = child.stdout.take().expect("piped").take(MOST_OUTPUT);
     let mut err = child.stderr.take().expect("piped").take(MOST_OUTPUT);
     let ran = async {

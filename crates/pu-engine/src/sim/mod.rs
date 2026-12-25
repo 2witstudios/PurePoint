@@ -42,9 +42,6 @@ use kit::Kits;
 pub use procs::Owner;
 use seams::{Machine, Node, Platform, ScreenEvent, ScreenInput, SimDirs};
 
-/// A simulator nobody uses is let go of after this long, and turned off if the daemon
-/// turned it on.
-const REST_AFTER: Duration = Duration::from_secs(15 * 60);
 /// How often claims and idle simulators are looked at.
 pub const UPKEEP_EVERY: Duration = Duration::from_secs(5);
 /// Steps of a drag are this far apart.
@@ -56,6 +53,10 @@ const DRAG_REST: Duration = Duration::from_millis(80);
 const TAP: Duration = Duration::from_millis(40);
 /// How long a tapped field gets to take the keys.
 const FOCUS: Duration = Duration::from_millis(600);
+/// An agent types this many characters at a time: a person who takes over waits for no more.
+const TYPED_AT_ONCE: usize = 16;
+/// How long that may take.
+const TYPING_PATIENCE: Duration = Duration::from_secs(20);
 /// And an app to show what was typed, before the next look at it.
 const SHOWN: Duration = Duration::from_millis(200);
 /// The longest an agent may hold a finger down.
@@ -180,6 +181,28 @@ struct Ours {
     /// The boot it started, by id: any other boot is the person's.
     #[serde(default)]
     started: HashMap<String, String>,
+    /// Those it is starting, whose boot is not known yet.
+    #[serde(default)]
+    starting: HashSet<String>,
+}
+
+impl Ours {
+    /// Settles whether `machine`, called `id`, came on as this daemon wanted. Says whether
+    /// that changed anything.
+    fn settle(&mut self, id: &str, machine: &Machine) -> bool {
+        if !self.starting.contains(id) || machine.starting {
+            return false;
+        }
+        match &machine.boot {
+            Some(boot) if machine.on => {
+                self.started.insert(id.into(), boot.clone());
+            }
+            _ if machine.on => return false,
+            // It never came on: the next boot is someone else's.
+            _ => {}
+        }
+        self.starting.remove(id)
+    }
 }
 
 struct Shared {
@@ -233,16 +256,21 @@ impl SimManager {
     /// The real ones, with this daemon's own files in `run`. `owner` records what it
     /// starts.
     pub fn real(dirs: SimDirs, owner: Owner) -> Self {
-        let kits = Arc::new(Kits::new(dirs.shared.clone()));
+        let kits = Arc::new(Kits::new(dirs.shared.clone()).owned_by(owner.clone()));
         let ios = Platform {
             host: simctl::host(owner.clone()),
-            screens: Arc::new(hub::Hub::new(kits.clone(), dirs.run.join("screens"), owner)),
+            screens: Arc::new(hub::Hub::new(
+                kits.clone(),
+                dirs.run.join("screens"),
+                owner.clone(),
+            )),
             control: Arc::new(agent_device::AgentDevice::new(
                 kits,
                 dirs.run.join("control"),
+                owner.clone(),
             )),
         };
-        Self::new(vec![ios, android::platform(&dirs.run)], dirs)
+        Self::new(vec![ios, android::platform(&dirs.run, owner)], dirs)
     }
 
     /// Ends the engines an earlier daemon left behind, once and before this one starts its
@@ -271,8 +299,27 @@ impl SimManager {
     /// simulators it had turned on, so they too turn off once idle.
     pub async fn resume(&self) {
         self.clear().await;
-        if !lock(&self.0.ours).started.is_empty() {
+        let any = {
+            let ours = lock(&self.0.ours);
+            !(ours.started.is_empty() && ours.starting.is_empty())
+        };
+        if any {
             self.refresh().await;
+        }
+    }
+
+    /// Looks again at those whose start was given up on, or begun by an earlier daemon.
+    async fn settle(&self) {
+        let starting = lock(&self.0.ours).starting.clone();
+        for platform in &self.0.platforms {
+            let all = sim_id(platform.host.platform(), "");
+            let waits = starting.iter().filter(|id| id.starts_with(&all)).any(|id| {
+                let sim = self.get(id);
+                sim.is_none_or(|sim| sim.power.try_lock().is_ok())
+            });
+            if waits && let Ok(machines) = platform.host.list().await {
+                self.found(platform, &machines);
+            }
         }
     }
 
@@ -302,11 +349,10 @@ impl SimManager {
     }
 
     fn remember(&self, change: impl FnOnce(&mut Ours)) {
-        let bytes = {
-            let mut ours = lock(&self.0.ours);
-            change(&mut ours);
-            serde_json::to_vec(&*ours).unwrap_or_default()
-        };
+        // Held while it is written, so an older list never replaces a newer one.
+        let mut ours = lock(&self.0.ours);
+        change(&mut ours);
+        let bytes = serde_json::to_vec(&*ours).unwrap_or_default();
         let run = &self.0.dirs.run;
         let write = || {
             std::fs::create_dir_all(run)?;
@@ -347,6 +393,7 @@ impl SimManager {
         let kind = platform.host.platform();
         let mut gone = Vec::new();
         let mut off = Vec::new();
+        let mut settled = false;
         {
             let mut sims = lock(&self.0.sims);
             let here: HashSet<String> = machines.iter().map(|m| sim_id(kind, &m.id)).collect();
@@ -357,7 +404,10 @@ impl SimManager {
                 }
                 stays
             });
-            let ours = lock(&self.0.ours);
+            let mut ours = lock(&self.0.ours);
+            let all = sim_id(kind, "");
+            ours.starting
+                .retain(|id| !id.starts_with(&all) || here.contains(id));
             for machine in machines {
                 let id = sim_id(kind, &machine.id);
                 let sim = sims.entry(id.clone()).or_insert_with(|| {
@@ -372,6 +422,7 @@ impl SimManager {
                 let Ok(_still) = sim.power.try_lock() else {
                     continue;
                 };
+                settled |= ours.settle(&id, machine);
                 let ours = ours
                     .started
                     .get(&id)
@@ -390,6 +441,9 @@ impl SimManager {
                     };
                 });
             }
+        }
+        if settled {
+            self.remember(|_| {});
         }
         for sim in off {
             sim.set_screen(None);
@@ -499,8 +553,11 @@ impl SimManager {
             Some(name) => self.named(asker, name).await?,
             None => self.own(platform).await?,
         };
-        let new_claim = match caller {
-            Caller::Agent { id, live } => sim.claim(id, asker, *live)?,
+        let before = sim.failures();
+        let opener = match caller {
+            Caller::Agent { id, live } => sim
+                .claim(id, asker, *live)?
+                .then(|| (id.clone(), asker.project.to_string())),
             Caller::Person | Caller::Viewer(_) => {
                 let right = Right {
                     sim: &sim,
@@ -508,27 +565,19 @@ impl SimManager {
                     caller,
                 };
                 right.check(false)?;
-                false
+                None
             }
         };
         let manager = self.clone();
         let bringing_up = {
             let sim = sim.clone();
             // Goes on without the asker, whose pane shows how far it is.
-            tokio::spawn(async move { manager.bring_up(&sim).await })
+            tokio::spawn(async move { manager.bring_up(&sim, before, opener).await })
         };
         if wait {
-            let result = bringing_up
+            bringing_up
                 .await
-                .unwrap_or_else(|_| Err(SimError::new("SIM_FAILED", "starting it failed")));
-            if let Err(error) = result {
-                if let Caller::Agent { id, .. } = caller
-                    && new_claim
-                {
-                    save_later(sim.release(|a, p| (a, p) == (id, asker.project)));
-                }
-                return Err(error);
-            }
+                .unwrap_or_else(|_| Err(SimError::new("SIM_FAILED", "starting it failed")))?;
         }
         Ok(Response::Sim {
             sim: asker.sees(sim.info()),
@@ -536,18 +585,42 @@ impl SimManager {
     }
 
     /// Turns `sim` on if it is off and connects its screen. Later callers wait for the
-    /// first, then find it done.
+    /// first, then find it done, or failed if it had failed only `before` times when they
+    /// asked. `opener` is the agent and project whose claim this opening made: failing ends
+    /// it.
     /// Boxed: a screen that is lost comes back here.
-    fn bring_up<'a>(&'a self, sim: &'a Arc<Sim>) -> seams::Fut<'a, ()> {
-        Box::pin(self.bring_up_now(sim))
+    fn bring_up<'a>(
+        &'a self,
+        sim: &'a Arc<Sim>,
+        before: u64,
+        opener: Option<(String, String)>,
+    ) -> seams::Fut<'a, ()> {
+        Box::pin(async move {
+            let _power = sim.power.lock().await;
+            if sim.is_on() && sim.screen().is_some() {
+                return Ok(());
+            }
+            let failed = sim.failed_since(before);
+            let again = failed.is_some();
+            let result = match failed {
+                Some(error) => Err(error),
+                None => self.bring_up_now(sim).await,
+            };
+            if let Err(error) = &result {
+                if let Some((agent, project)) = opener {
+                    save_later(sim.release(|a, p| (a, p) == (&agent, &project)));
+                }
+                // After the claim ended: whoever still finds it finds this failure too.
+                if !again {
+                    sim.failed(error);
+                }
+            }
+            result
+        })
     }
 
     async fn bring_up_now(&self, sim: &Arc<Sim>) -> SimResult<()> {
         let platform = self.of(sim)?;
-        let _power = sim.power.lock().await;
-        if sim.is_on() && sim.screen().is_some() {
-            return Ok(());
-        }
         let was_on = sim.is_on();
         sim.update(|info| {
             info.problem = None;
@@ -593,8 +666,11 @@ impl SimManager {
             if was_on {
                 return Ok(());
             }
+            // Noted first: it may come on after this daemon died or gave up on it.
+            self.remember(|ours| {
+                ours.starting.insert(sim.id.clone());
+            });
             platform.host.boot(&sim.native).await?;
-            // Whose it is, noted at once: a daemon that dies here still turns it off later.
             let boot = self
                 .machine(platform, sim)
                 .await
@@ -602,6 +678,7 @@ impl SimManager {
             if let Some(boot) = &boot {
                 self.remember(|ours| {
                     ours.started.insert(sim.id.clone(), boot.clone());
+                    ours.starting.remove(&sim.id);
                 });
             }
             sim.set_started(boot);
@@ -656,14 +733,45 @@ impl SimManager {
         let used = sim.info().viewers > 0 || sim.claim_used().is_some();
         if used {
             // One try: a second failure is shown, with the button that tries again.
-            let _ = self.bring_up(sim).await;
+            let _ = self.bring_up(sim, sim.failures(), None).await;
         }
     }
 
     async fn shutdown_sim(&self, sim: &Arc<Sim>) -> SimResult<()> {
         let platform = self.of(sim)?;
         let _power = sim.power.lock().await;
-        self.finish_recording(sim).await;
+        if let Some(taping) = sim.take_recording() {
+            save(taping).await;
+        }
+        self.turn_off(platform, sim).await
+    }
+
+    /// Lets go of one nobody has used for long, and turns it off if this daemon turned it on.
+    async fn rest(&self, sim: &Arc<Sim>) {
+        let Ok(platform) = self.of(sim) else { return };
+        // Being turned on or off right now: not idle.
+        let Ok(_power) = sim.power.try_lock() else {
+            return;
+        };
+        // Before it goes off, which would cut the recording short.
+        if let Some(taping) = sim.take_recording() {
+            save(taping).await;
+        }
+        let ours = sim.is_on() && self.still_ours(sim).await;
+        // Someone may have come meanwhile.
+        if !sim.rests() {
+            return;
+        }
+        if ours {
+            let _ = self.turn_off(platform, sim).await;
+        } else if sim.screen().is_some() {
+            sim.set_screen(None);
+            let _ = platform.control.release(&sim.native).await;
+        }
+    }
+
+    /// The caller holds `sim.power`.
+    async fn turn_off(&self, platform: &Platform, sim: &Arc<Sim>) -> SimResult<()> {
         sim.update(|info| {
             info.power = SimPower::ShuttingDown;
             info.progress = None;
@@ -681,6 +789,7 @@ impl SimManager {
             sim.set_started(None);
             self.remember(|ours| {
                 ours.started.remove(&sim.id);
+                ours.starting.remove(&sim.id);
             });
             return Ok(());
         }
@@ -694,32 +803,31 @@ impl SimManager {
     /// Ends claims that are over and lets idle simulators go. `alive` says whether an
     /// agent of this daemon still runs.
     pub async fn upkeep(&self, alive: impl Fn(&str) -> bool) {
-        let mut in_use = false;
+        self.settle().await;
         for sim in self.all() {
             if sim.claim_over(&alive) {
                 save_later(sim.release(|_, _| true));
             }
-            let resting = sim.unused_for().is_some_and(|idle| idle >= REST_AFTER);
-            // One started without a claim ends here, whoever turned the simulator on.
-            if resting || sim.recording_over() {
+            let resting = sim.rests();
+            // One started without a claim ends here or in `rest`, whoever turned the
+            // simulator on.
+            if !resting && sim.recording_over() {
                 save_later(sim.take_recording());
             }
-            if !resting {
-                in_use |= sim.screen().is_some() || sim.claim_used().is_some();
-                continue;
-            }
-            if sim.is_on() && self.still_ours(&sim).await {
-                let _ = self.shutdown_sim(&sim).await;
-            } else if sim.screen().is_some() {
-                sim.set_screen(None);
-                if let Ok(platform) = self.of(&sim) {
-                    let _ = platform.control.release(&sim.native).await;
-                }
+            if resting {
+                self.rest(&sim).await;
             }
         }
-        let starting = self.all().iter().any(|sim| sim.power.try_lock().is_err());
-        if !in_use && !starting {
-            self.stop_engines().await;
+        for platform in &self.0.platforms {
+            // Asked now: letting others go took a while.
+            let in_use = self.all().iter().any(|sim| {
+                let starting = sim.power.try_lock().is_err();
+                starting || sim.screen().is_some() || sim.claim_used().is_some()
+            });
+            if in_use {
+                return;
+            }
+            stop(platform).await;
         }
     }
 
@@ -738,21 +846,23 @@ impl SimManager {
         }
     }
 
-    async fn stop_engines(&self) {
-        for platform in &self.0.platforms {
-            let _ = platform.screens.stop().await;
-            let _ = platform.control.stop().await;
-        }
-    }
-
     /// Ends everything the engines started. Simulators stay on: the next daemon finds them,
-    /// and turns off the ones this one started once they are idle.
-    pub async fn shutdown(&self) {
-        for sim in self.all() {
-            self.finish_recording(&sim).await;
+    /// and turns off the ones this one started once they are idle. Recordings get half of
+    /// `budget` to be saved, so the engines end within it too.
+    pub async fn shutdown(&self, budget: Duration) {
+        let sims = self.all();
+        let saving = sims.iter().filter_map(|sim| sim.take_recording());
+        let saving = saving.map(save);
+        let saved = futures_util::future::join_all(saving);
+        if tokio::time::timeout(budget / 2, saved).await.is_err() {
+            tracing::warn!("a recording was not saved before the daemon stopped");
+        }
+        for sim in sims {
             sim.set_screen(None);
         }
-        self.stop_engines().await;
+        for platform in &self.0.platforms {
+            stop(platform).await;
+        }
     }
 
     // --- Panes ---
@@ -791,7 +901,8 @@ impl SimManager {
         // Already on, but let go of: a pane that only attaches still gets its picture.
         if sim.is_on() && sim.screen().is_none() {
             let (manager, sim) = (self.clone(), sim.clone());
-            tokio::spawn(async move { manager.bring_up(&sim).await });
+            let before = sim.failures();
+            tokio::spawn(async move { manager.bring_up(&sim, before, None).await });
         }
         Ok((sim, viewer))
     }
@@ -878,7 +989,7 @@ impl SimManager {
             SimOp::List | SimOp::Open { .. } => unreachable!("answered above"),
             SimOp::Close { .. } => {
                 if let Some(taping) = sim.release(|_, _| true) {
-                    let _ = taping.save().await;
+                    save(taping).await;
                 }
                 return Ok(Response::Ok);
             }
@@ -1101,6 +1212,13 @@ impl SimManager {
                 if !named || url.chars().any(char::is_control) {
                     return Err(SimError::new("SIM_BAD_URL", "that is not an address"));
                 }
+                // An iOS simulator's apps read this machine's own files.
+                if asker.peer && scheme.eq_ignore_ascii_case("file") {
+                    return Err(SimError::new(
+                        "SIM_BAD_URL",
+                        "file: addresses are only for this simulator's own machine",
+                    ));
+                }
                 host.open_url(native, &url).await?;
                 Ok(Response::Ok)
             }
@@ -1197,9 +1315,18 @@ impl SimManager {
         right.check(true)?;
         let screen = sim.live()?;
         if screen.can_type(text) {
-            screen.send(ScreenInput::Text(text.into()))?;
-            let typing = keys::PACE * u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-            tokio::time::sleep(typing + SHOWN).await;
+            // What is pasted goes in one piece.
+            let most = if keys::can_type(text) {
+                TYPED_AT_ONCE
+            } else {
+                usize::MAX
+            };
+            let text: Vec<char> = text.chars().collect();
+            for part in text.chunks(most) {
+                right.check(true)?;
+                typed(&*screen, part.iter().collect::<String>().into()).await?;
+            }
+            tokio::time::sleep(SHOWN).await;
             return Ok(());
         }
         let front = screen.front().await?.ok_or_else(|| {
@@ -1238,26 +1365,16 @@ impl SimManager {
         over: Duration,
         rest: Duration,
     ) -> SimResult<()> {
-        let screen = right.sim.live()?;
-        let touch = |phase, at| {
-            screen.send(ScreenInput::Touch {
-                phase,
-                at,
-                second: None,
-            })
-        };
+        let touch = |phase, at| right.sim.agent_touch(phase, at, || right.check(true));
         let start = Instant::now();
-        right.check(true)?;
         touch(SimTouchPhase::Begin, from)?;
         let mut at = from;
         let mut still = Ok(());
         while start.elapsed() < over + rest || at != to {
             tokio::time::sleep(DRAG_STEP).await;
-            still = right.check(true);
-            if still.is_err() {
-                break;
-            }
-            if at != to {
+            if at == to {
+                still = right.check(true);
+            } else {
                 let part = if over.is_zero() {
                     1.0
                 } else {
@@ -1265,7 +1382,10 @@ impl SimManager {
                 };
                 let along = |a: f64, b: f64| if part < 1.0 { a + (b - a) * part } else { b };
                 at = (along(from.0, to.0), along(from.1, to.1));
-                touch(SimTouchPhase::Move, at)?;
+                still = touch(SimTouchPhase::Move, at);
+            }
+            if still.is_err() {
+                break;
             }
         }
         touch(SimTouchPhase::End, at)?;
@@ -1325,18 +1445,42 @@ impl SimManager {
     }
 }
 
+/// Ends the platform's engines.
+async fn stop(platform: &Platform) {
+    let _ = platform.screens.stop().await;
+    let _ = platform.control.stop().await;
+}
+
+/// Types `text` and returns once that is done.
+async fn typed(screen: &dyn seams::Screen, text: Arc<str>) -> SimResult<()> {
+    screen.send(ScreenInput::Text(text.clone()))?;
+    let deadline = Instant::now() + TYPING_PATIENCE;
+    while Arc::strong_count(&text) > 1 {
+        if Instant::now() >= deadline {
+            return Err(SimError::new(
+                "SIM_FAILED",
+                "it does not take the text; take a snapshot to see how much it has",
+            ));
+        }
+        tokio::time::sleep(keys::PACE).await;
+    }
+    Ok(())
+}
+
 /// Saves a recording whose owner is not waiting for it.
 fn save_later(taping: Option<Taping>) {
     if let Some(taping) = taping {
-        tokio::spawn(async move {
-            if let Err(error) = taping.save().await {
-                tracing::warn!(
-                    code = error.code,
-                    "a recording was not saved: {}",
-                    error.message
-                );
-            }
-        });
+        tokio::spawn(save(taping));
+    }
+}
+
+async fn save(taping: Taping) {
+    if let Err(error) = taping.save().await {
+        tracing::warn!(
+            code = error.code,
+            "a recording was not saved: {}",
+            error.message
+        );
     }
 }
 

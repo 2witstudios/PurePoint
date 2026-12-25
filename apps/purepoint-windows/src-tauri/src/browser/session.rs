@@ -34,7 +34,7 @@ use serde::Serialize;
 
 use crate::daemon::client::DaemonClient;
 pub use crate::viewer::stream::{FAST_RETRIES, STABLE_AFTER, WRITE_TIMEOUT, retry_delay};
-use crate::viewer::stream::{Step, Stream, Timing, Viewer};
+use crate::viewer::stream::{Step, Stream, Timing, Viewer, passes};
 #[cfg(test)]
 use tokio::sync::mpsc;
 
@@ -245,6 +245,7 @@ impl Viewer for BrowserViewer {
                 self.tab_id = None;
                 Step::Retry("Reopening the tab".into())
             }
+            Response::Error { message, code, .. } if passes(&code) => Step::Retry(message),
             Response::Error { code, message, .. } => Step::End(failed(code, message)),
             _ => Step::Retry("Unexpected reply from the daemon".into()),
         }

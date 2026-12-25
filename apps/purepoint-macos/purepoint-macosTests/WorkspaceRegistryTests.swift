@@ -595,6 +595,72 @@ struct WorkspaceRegistryTests {
         #expect(workspace.focusedLeafId == 0)
     }
 
+    private final class ShownSimulator: SimOnScreen {
+        var hasEnded = false
+        var holdsControl = false
+        var tries = 0
+        func tryAgain() { (hasEnded, tries) = (false, tries + 1) }
+    }
+
+    @Test func showSimShouldConnectAgainToOneWhoseStreamEnded() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        let show = event(.showSim(simId: "S1"), caller: "ag-a")
+        _ = registry.answer(show, projectId: root)
+        let shown = ShownSimulator()
+        registry.simulatorAppeared(shown, workspaceId: "ws-ag-a", surfaceId: 1)
+        #expect(registry.answer(show, projectId: root).outcome == .unchanged)
+        #expect(shown.tries == 0)
+
+        shown.hasEnded = true
+        let again = registry.answer(show, projectId: root)
+        #expect(again.outcome == .applied)
+        #expect(again.message == "Already open as t1 in p1; connected to it again.")
+        #expect(shown.tries == 1)
+        #expect(registry.workspace(id: "ws-ag-a")?.tabCount == 2)
+    }
+
+    @Test func aShownPageShouldNotCoverASimulatorThePersonDrives() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        _ = registry.answer(event(.showSim(simId: "S1"), caller: "ag-a"), projectId: root)
+        let shown = ShownSimulator()
+        shown.holdsControl = true
+        registry.simulatorAppeared(shown, workspaceId: "ws-ag-a", surfaceId: 1)
+        let show = event(.showPage(browserTab: "T1"), caller: "ag-a")
+        func inFront() -> Int? { registry.workspace(id: "ws-ag-a")?.panes[1]?.activeTabId }
+
+        let opened = registry.answer(show, projectId: root)
+        #expect(opened.outcome == .applied)
+        #expect(
+            opened.message
+                == "Opened the page as t2 in p1, behind the simulator the person is driving. Ask them to look at it.")
+        #expect(inFront() == 1)
+        let again = registry.answer(show, projectId: root)
+        #expect(again.outcome == .unchanged)
+        #expect(
+            again.message
+                == "Already open as t2 in p1, behind the simulator the person is driving. Ask them to look at it.")
+        #expect(inFront() == 1)
+
+        // Handed back: a page comes forward as before.
+        shown.holdsControl = false
+        #expect(registry.answer(show, projectId: root).message == "Already open as t2 in p1; brought it forward.")
+        #expect(inFront() == 2)
+    }
+
+    @Test func aSimulatorsTabMovedToAnotherPaneShouldStayKnown() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        let show = event(.showSim(simId: "S1"), caller: "ag-a")
+        _ = registry.answer(show, projectId: root)
+        let (before, after) = (ShownSimulator(), ShownSimulator())
+        after.hasEnded = true
+        registry.simulatorAppeared(before, workspaceId: "ws-ag-a", surfaceId: 1)
+        registry.simulatorAppeared(after, workspaceId: "ws-ag-a", surfaceId: 1)
+        registry.simulatorDisappeared(before, workspaceId: "ws-ag-a", surfaceId: 1)
+        _ = registry.answer(show, projectId: root)
+        #expect(after.tries == 1)
+        #expect(before.tries == 0)
+    }
+
     @Test func aSimulatorsAnswerShouldNotReplaceWhatTheTabShowsNow() {
         let registry = makeRegistry(root: root, agents: ["ag-a"])
         registry.newTab(workspaceId: "ws-ag-a", leafId: 0, content: .file(path: "/a"))

@@ -95,10 +95,12 @@ export function useLiveFrames<F extends LiveFrame>(options: LiveFramesOptions<F>
       .catch(() => undefined)
       .finally(() => {
         // Ack frames this stream sent once handled: drawn, superseded by a newer drawn
-        // frame, or undecodable (unacked, it would pin one of only two flow-control slots
-        // and stall the pane). A frame of an old stream is never acked on the new one, and
-        // nothing is acked once the canvas is gone.
-        if (unmounted.current || !drawable || startedIn !== epoch.current) return;
+        // frame, dropped because the picture was cleared meanwhile, or undecodable. Unacked,
+        // it would pin one of only two flow-control slots and stall the pane, so the epoch
+        // (which only decides drawing) does not matter here: a frame is acked whenever its
+        // stream is still the live one. A frame of an old stream is never acked on the new
+        // one, and nothing is acked once the canvas is gone.
+        if (unmounted.current || !drawable) return;
         if (frame.stream !== handlers.current.liveStream()) return;
         handlers.current.onDrawn(seq);
       });

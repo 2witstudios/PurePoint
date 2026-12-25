@@ -78,6 +78,10 @@ export interface WorkspaceCommandEnv {
   /** The size of the area workspaces are shown in, in points; null when unknown. */
   readonly viewport: { readonly width: number; readonly height: number } | null;
   readonly now: number;
+  /** A person drives this simulator now: nothing an agent shows may cover it. */
+  readonly simDriven?: (simId: string) => boolean;
+  /** This simulator's pane lost its stream; showing it again connects to it again. */
+  readonly simEnded?: (simId: string) => boolean;
 }
 
 export interface WorkspaceCommandResult {
@@ -91,6 +95,8 @@ export interface WorkspaceCommandResult {
   readonly removed: readonly number[];
   /** An agent now shown in a new tab: it must leave any other tab still claiming it. */
   readonly bind: { readonly agentId: string; readonly surfaceId: number } | null;
+  /** The simulator tab an agent asked to show: its pane attaches again if its stream ended. */
+  readonly shownSim?: number | null;
 }
 
 // MARK: - Geometry
@@ -630,8 +636,8 @@ export function runWorkspaceCommand(
         done,
       );
 
-    case 'show_sim':
-      return showBeside(
+    case 'show_sim': {
+      const result = showBeside(
         workspace,
         name,
         resolved.callerPane,
@@ -640,6 +646,13 @@ export function runWorkspaceCommand(
         env,
         done,
       );
+      const after = result.next ?? workspace;
+      const shownSim = workspaceSurfaces(after).find(
+        ({ surface }) =>
+          surface.content.kind === 'simulator' && surface.content.simId === command.sim_id,
+      );
+      return { ...result, shownSim: shownSim?.surface.id ?? null };
+    }
   }
 }
 
@@ -656,22 +669,30 @@ interface Shown {
   readonly content: SurfaceContent;
   /** A tab already showing it. */
   readonly isIt: (content: SurfaceContent) => boolean;
-  /** A tab of the same kind, whose pane takes it as another tab. */
+  /** A tab whose pane takes it as another tab: pages and simulators share one (APP-009). */
   readonly isKind: (content: SurfaceContent) => boolean;
+  /** The simulator shown, whose ended stream showing it again restarts; null for a page. */
+  readonly simId: string | null;
 }
+
+/** Pages and simulators an agent shows share one pane, as on the Mac (APP-009). */
+const shownBeside = (content: SurfaceContent): boolean =>
+  content.kind === 'browser' || content.kind === 'simulator';
 
 const PAGE = (browserTab: string): Shown => ({
   noun: 'page',
   content: browserContent(browserTab, null),
   isIt: (content) => content.kind === 'browser' && content.tabId === browserTab,
-  isKind: (content) => content.kind === 'browser',
+  isKind: shownBeside,
+  simId: null,
 });
 
 const SIMULATOR = (simId: string): Shown => ({
   noun: 'simulator',
   content: simulatorContent(simId, null),
   isIt: (content) => content.kind === 'simulator' && content.simId === simId,
-  isKind: (content) => content.kind === 'simulator',
+  isKind: shownBeside,
+  simId,
 });
 
 /** The placement rule for a page or simulator an agent shows the person. */
@@ -689,16 +710,33 @@ function showBeside(
     (a, b) => order.indexOf(a.leafId) - order.indexOf(b.leafId),
   );
 
+  // Nothing an agent shows covers a simulator a person is driving: its tab goes in unselected.
+  const covers = (leafId: number): boolean => {
+    const showing = workspace.panes[leafId];
+    const active = showing === undefined ? null : paneActiveTab(showing)?.content;
+    return (
+      active?.kind === 'simulator' &&
+      active.simId !== null &&
+      env.simDriven?.(active.simId) === true
+    );
+  };
+  const behind = ', behind the simulator the person is driving. Ask them to look at it.';
+  const reconnects = shown.simId !== null && env.simEnded?.(shown.simId) === true;
+
   // 1. Already open: bring it forward.
   const open = surfaces.find(({ surface }) => shown.isIt(surface.content));
   if (open !== undefined) {
     const shown = workspace.panes[open.leafId];
+    const where = `Already open as ${tab(open.surface.id)} in ${pane(open.leafId)}`;
     if (shown !== undefined && paneActiveTab(shown)?.id === open.surface.id) {
-      return done('unchanged', `Already open as ${tab(open.surface.id)} in ${pane(open.leafId)}.`);
+      // Its pane attaches again (`shownSim`): the stream had ended.
+      if (reconnects) return done('applied', `${where}; connected to it again.`);
+      return done('unchanged', `${where}.`);
     }
+    if (covers(open.leafId)) return done('unchanged', `${where}${behind}`);
     return done(
       'applied',
-      `Already open as ${tab(open.surface.id)} in ${pane(open.leafId)}; brought it forward.`,
+      `${where}; brought it forward${reconnects ? ' and connected to it again' : ''}.`,
       shownInPane(workspace, open.surface.id),
     );
   }
@@ -715,11 +753,13 @@ function showBeside(
       (caller === null || surface.openedBy === caller),
   );
   if (pages !== undefined) {
-    const result = addedTab(workspace, pages.leafId, page, true);
+    const hidden = covers(pages.leafId);
+    const result = addedTab(workspace, pages.leafId, page, !hidden);
     if (result.surfaceId !== null) {
+      const opened = `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(pages.leafId)}`;
       return done(
         'applied',
-        `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(pages.leafId)}, beside your other ${noun}s.`,
+        hidden ? `${opened}${behind}` : `${opened}, beside your other ${noun}s.`,
         stamped(result.workspace, result.surfaceId, caller, env.now),
       );
     }
@@ -742,10 +782,13 @@ function showBeside(
 
   // 4. No room: a tab beside the chat, left unselected so the chat's pane keeps what it shows.
   const besideChat = callerPane !== null;
-  const result = addedTab(workspace, anchor, page, !besideChat);
+  const hidden = !besideChat && covers(anchor);
+  const result = addedTab(workspace, anchor, page, !besideChat && !hidden);
   if (result.surfaceId === null) return done('not_found', `No pane ${pane(anchor)} in ${name}.`);
-  const message = !besideChat
-    ? `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}.`
-    : `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}, beside your chat; there is no room for another pane. Ask the person to look at it, or select it with \`pu tab select ${tab(result.surfaceId)}\`.`;
+  const message = hidden
+    ? `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}${behind}`
+    : !besideChat
+      ? `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}.`
+      : `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}, beside your chat; there is no room for another pane. Ask the person to look at it, or select it with \`pu tab select ${tab(result.surfaceId)}\`.`;
   return done('applied', message, stamped(result.workspace, result.surfaceId, caller, env.now));
 }

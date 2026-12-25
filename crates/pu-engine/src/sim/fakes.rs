@@ -41,8 +41,19 @@ pub struct State {
     pub readied: AtomicUsize,
     pub stopped: AtomicUsize,
     pub finished: AtomicUsize,
+    /// How long stopping a recording takes.
+    pub finish_ms: AtomicU64,
     pub locks: AtomicUsize,
+    /// How long listing the machine's simulators takes.
+    pub list_ms: AtomicU64,
+    /// How long typing a character takes.
+    pub type_ms: AtomicU64,
+    /// How much longer than a moment starting one takes.
+    pub boot_ms: AtomicU64,
+    pub cannot_finish: AtomicBool,
     pub cannot_ready: AtomicBool,
+    /// How long getting ready takes.
+    pub ready_ms: AtomicU64,
     pub cannot_list: AtomicBool,
     /// How long reading the screen, its apps or its logs takes.
     pub look_ms: AtomicU64,
@@ -53,6 +64,13 @@ pub struct State {
 }
 
 impl Fake {
+    async fn slow(&self, ms: &AtomicU64) {
+        let ms = ms.load(Ordering::SeqCst);
+        if ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+    }
+
     /// Answers after as long as reading the screen takes.
     fn slowly<'a, T: Send + 'a>(&self, answer: T) -> Fut<'a, T> {
         let ms = self.look_ms.load(Ordering::SeqCst);
@@ -75,6 +93,7 @@ impl Fake {
         let mut machines = self.machines.lock().unwrap();
         let machine = machines.iter_mut().find(|m| m.id == id).unwrap();
         machine.on = on;
+        machine.starting = false;
         machine.boot = on.then(|| format!("boot-{boot}"));
     }
 
@@ -147,6 +166,7 @@ pub fn machine(id: &str, on: bool) -> Machine {
         name: id.into(),
         os_version: "26.3".into(),
         on,
+        starting: false,
         boot: on.then(|| "the person's".into()),
     }
 }
@@ -165,10 +185,13 @@ impl Host for Fake {
     }
 
     fn list(&self) -> Fut<'_, Vec<Machine>> {
-        if self.cannot_list.load(Ordering::SeqCst) {
-            return Box::pin(async { Err(SimError::new("SIM_TIMEOUT", "simctl took too long")) });
-        }
-        ok(self.machines.lock().unwrap().clone())
+        Box::pin(async move {
+            self.slow(&self.list_ms).await;
+            if self.cannot_list.load(Ordering::SeqCst) {
+                return Err(SimError::new("SIM_TIMEOUT", "simctl took too long"));
+            }
+            Ok(self.machines.lock().unwrap().clone())
+        })
     }
 
     fn create(&self) -> Fut<'_, String> {
@@ -183,7 +206,11 @@ impl Host for Fake {
 
     fn boot<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
         Box::pin(async move {
+            for machine in self.machines.lock().unwrap().iter_mut() {
+                machine.starting |= machine.id == id;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            self.slow(&self.boot_ms).await;
             self.person_turns(id, true);
             Ok(())
         })
@@ -222,8 +249,14 @@ impl Host for Fake {
         struct Running(Fake);
         impl Recording for Running {
             fn finish(self: Box<Self>) -> Fut<'static, ()> {
-                self.0.finished.fetch_add(1, Ordering::SeqCst);
-                ok(())
+                Box::pin(async move {
+                    self.0.slow(&self.0.finish_ms).await;
+                    self.0.finished.fetch_add(1, Ordering::SeqCst);
+                    if self.0.cannot_finish.load(Ordering::SeqCst) {
+                        return Err(SimError::new("SIM_FAILED", "it did not finish"));
+                    }
+                    Ok(())
+                })
             }
         }
         ok(Box::new(Running(self.clone())) as Box<dyn Recording>)
@@ -261,7 +294,19 @@ impl Screen for FakeScreen {
         if let ScreenInput::Turn(to) = input {
             self.0.emit(ScreenEvent::Turned(to));
         }
-        self.0.inputs.lock().unwrap().push(input);
+        let mut kept = input.clone();
+        if let ScreenInput::Text(text) = &mut kept {
+            // What is kept here is no text still being typed.
+            *text = Arc::from(&**text);
+            let ms = self.0.type_ms.load(Ordering::SeqCst) * text.chars().count() as u64;
+            if ms > 0 {
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    drop(input);
+                });
+            }
+        }
+        self.0.inputs.lock().unwrap().push(kept);
         Ok(())
     }
 
@@ -296,6 +341,7 @@ impl Screens for Fake {
         Box::pin(async move {
             progress("Downloading", Some(10));
             self.readied.fetch_add(1, Ordering::SeqCst);
+            self.slow(&self.ready_ms).await;
             if self.cannot_ready.load(Ordering::SeqCst) {
                 return Err(SimError::new("SIM_INSTALL_FAILED", "no network"));
             }

@@ -532,6 +532,47 @@ struct DaemonStreamTransportTests {
         #expect(answer["outcome"] as? String == "not_found")
     }
 
+    /// A daemon from before simulators ends the workspace stream at a word it can't read.
+    @Test(arguments: [(26, "page"), (27, "simulator")])
+    func anAnswerShouldNameASimulatorTabOnlyToADaemonThatKnowsIt(version: Int, content: String) async throws {
+        let answers = LineBox()
+        let client = DaemonClient(
+            transport: InMemoryTransport { server in
+                let reader = DaemonLineReader(stream: server)
+                let request = String(decoding: try await reader.readLine(), as: UTF8.self)
+                if request.contains(#""health""#) {
+                    let report =
+                        #"{"type":"health_report","pid":1,"uptime_seconds":1,"protocol_version":\#(version),"agent_count":0}"#
+                    try await server.send(Data(report.utf8) + [0x0A])
+                    return
+                }
+                try await server.send(Data(#"{"type":"workspace_subscribed"}"#.utf8) + [0x0A])
+                let event =
+                    #"{"type":"workspace_event","project_root":"/p","request_id":"w8","caller":"ag-a","#
+                    + #""command":{"action":"show_sim","sim_id":"S1"}}"#
+                try await server.send(Data(event.utf8) + [0x0A])
+                answers.set(try await reader.readLine())
+                server.close()
+            })
+        let registry = await WorkspaceRegistry(loadWorkspaces: { _ in [] })
+        await registry.reconcile(
+            projectRoot: "/p", rootAgents: [], worktrees: [], pending: [LiveAgent(id: "ag-a", container: .projectRoot)])
+        let subscription = DaemonWorkspaceSubscription(projectRoot: "/p", registry: registry, client: client)
+        let task = Task { await subscription.start() }
+        await waitUntil { answers.value != nil }
+        await subscription.stop()
+        task.cancel()
+
+        let line = try #require(answers.value)
+        let object = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
+        let answer = try #require(object["answer"] as? [String: Any])
+        let panes = try #require((answer["snapshot"] as? [String: Any])?["panes"] as? [[String: Any]])
+        let tab = try #require((panes.last?["tabs"] as? [[String: Any]])?.last)
+        #expect(tab["content"] as? String == content)
+        #expect(tab["title"] as? String == "Simulator")
+        #expect((tab["sim_id"] != nil) == (version >= 27))
+    }
+
     @Test func workspaceSubscriptionReconnectsOverTransportAfterStreamCloses() async throws {
         let opens = OpenCounter()
         let client = DaemonClient(transport: confirmThenClose(#"{"type":"workspace_subscribed"}"#, opens: opens))
