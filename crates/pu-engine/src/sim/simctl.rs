@@ -393,7 +393,7 @@ impl Host for Simctl {
         })
     }
 
-    fn prepare<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
+    fn prepare<'a>(&'a self, id: &'a str, _: bool) -> Fut<'a, ()> {
         Box::pin(async move {
             // Without the first two an app started later has an empty outline; Xcode's own
             // tests turn them on too. The rest would change what is typed: straight quotes

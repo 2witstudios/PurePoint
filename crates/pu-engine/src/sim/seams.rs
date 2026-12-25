@@ -59,8 +59,9 @@ pub trait Host: Send + Sync {
     /// Returns once it can be used.
     fn boot<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
     fn shutdown<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
-    /// Sets up one that is on, so its apps say what is on the screen.
-    fn prepare<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
+    /// Sets up one that is on, so its apps say what is on the screen. `ours`: PurePoint
+    /// made it, so it may be set up in ways the person would not want on theirs.
+    fn prepare<'a>(&'a self, id: &'a str, ours: bool) -> Fut<'a, ()>;
     /// The portrait screen's width and height in points.
     fn size<'a>(&'a self, id: &'a str) -> Fut<'a, (f64, f64)>;
     fn appearance<'a>(&'a self, id: &'a str) -> Fut<'a, SimAppearance>;

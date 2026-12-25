@@ -229,7 +229,7 @@ impl Host for Fake {
         ok(())
     }
 
-    fn prepare<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
+    fn prepare<'a>(&'a self, _: &'a str, _: bool) -> Fut<'a, ()> {
         self.prepared.fetch_add(1, Ordering::SeqCst);
         ok(())
     }

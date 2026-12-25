@@ -738,7 +738,10 @@ impl SimManager {
         ready?;
         self.renew(platform, sim, boot.as_deref(), progress).await?;
         sim.progress(&format!("Connecting to {}", sim.name()), None);
-        platform.host.prepare(&sim.native).await?;
+        platform
+            .host
+            .prepare(&sim.native, sim.info().made_by_purepoint)
+            .await?;
         sim.set_portrait(platform.host.size(&sim.native).await?);
         let events: seams::ScreenEvents = {
             let (sim, manager) = (Arc::downgrade(sim), self.clone());

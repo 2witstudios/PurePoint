@@ -732,14 +732,17 @@ impl Host for Android {
         })
     }
 
-    fn prepare<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
+    fn prepare<'a>(&'a self, id: &'a str, ours: bool) -> Fut<'a, ()> {
         Box::pin(async move {
             let serial = self.adb.serial(id).await?;
             // Awake while it runs: nobody watches a phone that sleeps after a minute.
+            let awake = if ours { "svc power stayon true; " } else { "" };
             // The keyboard on the screen would cover where a swipe or a scroll begins.
-            let script = "svc power stayon true; input keyevent WAKEUP; wm dismiss-keyguard; \
-                          settings put secure show_ime_with_hard_keyboard 0";
-            self.adb.try_shell(&serial, script).await.map(|_| ())
+            let script = format!(
+                "{awake}input keyevent WAKEUP; wm dismiss-keyguard; \
+                 settings put secure show_ime_with_hard_keyboard 0"
+            );
+            self.adb.try_shell(&serial, &script).await.map(|_| ())
         })
     }
 
@@ -911,6 +914,11 @@ esac
         let owner = Owner::default();
         owner.record_in(state.clone());
         let host = platform(&dir.join("run"), owner).host;
+        // The person's own sleeps when they set it to.
+        host.prepare("Phone", false).await.unwrap();
+        assert!(said().contains("WAKEUP") && !said().contains("stayon"));
+        host.prepare("Phone", true).await.unwrap();
+        assert!(said().contains("stayon true"));
         let to = dir.join("new.mp4");
         let recording = host.record("Phone", &to).await.unwrap();
         // Neither the daemon's death nor its own leaves it running for good.
