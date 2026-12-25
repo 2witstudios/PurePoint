@@ -481,6 +481,23 @@ fn sim_closed(sim_id: &str, (reason, message): (SimClosedReason, String)) -> Res
     }
 }
 
+/// What ends a stream that could not start after all. Only one that is gone counts as
+/// removed: any other refusal may pass, so a pane shows it as an error and tries again.
+fn refused_attach(sim_id: &str, refused: sim::SimError) -> Response {
+    let reason = match refused.code {
+        "SIM_IN_USE" => SimClosedReason::InUse,
+        "SIM_NOT_FOUND" => SimClosedReason::Removed,
+        code => {
+            return Response::Error {
+                code: code.into(),
+                message: refused.message,
+                detail: None,
+            };
+        }
+    };
+    sim_closed(sim_id, (reason, refused.message))
+}
+
 impl Viewed for SimPane {
     const BUSY: &'static str = "SIM_BUSY";
     type Op = SimOp;
@@ -599,12 +616,8 @@ pub(super) async fn handle_sim_stream(
     let (sim, viewer) = match sims.attach(asker, sim_id).await {
         Ok(attached) => attached,
         Err(refused) => {
-            let reason = match refused.code {
-                "SIM_IN_USE" => SimClosedReason::InUse,
-                _ => SimClosedReason::Removed,
-            };
-            let closed = sim_closed(sim_id, (reason, refused.message));
-            return write_bounded(writer, &closed).await.is_ok();
+            let over = refused_attach(sim_id, refused);
+            return write_bounded(writer, &over).await.is_ok();
         }
     };
     // Also when the connection's task is dropped: a pane that is gone must not keep it.
@@ -637,6 +650,26 @@ impl Drop for Leaves {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_refused_attach_should_call_it_removed_only_when_it_is_gone() {
+        let answer = |code| refused_attach("ios:1", sim::SimError::new(code, "why"));
+        for (code, expected) in [
+            ("SIM_NOT_FOUND", SimClosedReason::Removed),
+            ("SIM_IN_USE", SimClosedReason::InUse),
+        ] {
+            let Response::SimClosed { reason, .. } = answer(code) else {
+                panic!("{code}")
+            };
+            assert_eq!(reason, expected);
+        }
+        for passing in ["SIM_UNAVAILABLE", "SIM_TIMEOUT", "SIM_FAILED"] {
+            let Response::Error { code, .. } = answer(passing) else {
+                panic!("{passing}")
+            };
+            assert_eq!(code, passing);
+        }
+    }
 
     /// A stream checks each op that drives as its own request, so the right to attach
     /// alone (View) only watches: an acknowledged frame is all it sends unchecked.

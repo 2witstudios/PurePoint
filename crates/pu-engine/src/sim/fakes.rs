@@ -43,6 +43,7 @@ pub struct State {
     pub finished: AtomicUsize,
     pub locks: AtomicUsize,
     pub cannot_ready: AtomicBool,
+    pub cannot_list: AtomicBool,
     /// How long reading the screen, its apps or its logs takes.
     pub look_ms: AtomicU64,
     /// How many of the next looks fail.
@@ -164,6 +165,9 @@ impl Host for Fake {
     }
 
     fn list(&self) -> Fut<'_, Vec<Machine>> {
+        if self.cannot_list.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(SimError::new("SIM_TIMEOUT", "simctl took too long")) });
+        }
         ok(self.machines.lock().unwrap().clone())
     }
 

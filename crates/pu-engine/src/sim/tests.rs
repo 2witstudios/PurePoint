@@ -1081,3 +1081,23 @@ fn given_every_code_the_engine_answers_should_be_listed_with_the_wire_types_and_
         assert_eq!(codes(&listed, '`'), answered, "{list}");
     }
 }
+
+#[tokio::test]
+async fn given_simulators_that_cannot_be_listed_should_not_call_one_deleted() {
+    let w = world(&[("Mine", true)]);
+    w.fake.cannot_list.store(true, Ordering::SeqCst);
+    // A daemon that just started knows none yet.
+    let refused = w.sims.attach(B, "ios:Mine").await.err().unwrap();
+    assert_eq!(refused.code, "SIM_UNAVAILABLE");
+    assert!(refused.message.contains("took too long"));
+    assert!(w.sims.peek(B, "ios:Mine").await.is_err());
+    assert_eq!(
+        w.sims.peek(B, "S1").await.unwrap_err().code,
+        "SIM_NOT_FOUND"
+    );
+    w.fake.cannot_list.store(false, Ordering::SeqCst);
+    assert!(w.sims.attach(B, "ios:Mine").await.is_ok());
+    // One it knows stays known.
+    w.fake.cannot_list.store(true, Ordering::SeqCst);
+    assert!(w.sims.attach(B, "ios:Mine").await.is_ok());
+}

@@ -31,7 +31,8 @@
 //! - `SIM_NOT_YOUR_AGENT`: another machine's member named an agent outside its project.
 //!
 //! Its state:
-//! - `SIM_UNAVAILABLE`: this machine cannot run that kind; the message says what is missing.
+//! - `SIM_UNAVAILABLE`: this machine cannot run that kind, or cannot list them right now;
+//!   the message says why. It says nothing about whether the one named exists.
 //! - `SIM_INSTALL_FAILED`: the iOS engines could not be downloaded or checked.
 //! - `SIM_NOT_READY`: it is off, starting or reconnecting.
 //! - `SIM_TURNED_OFF`: it was turned off elsewhere. Only ever in `SimInfo.problem`.

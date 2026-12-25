@@ -696,7 +696,7 @@ Errors:
 
 | Code | Meaning |
 |------|---------|
-| `SIM_UNAVAILABLE` | This machine cannot run that kind of simulator; the message says what is missing |
+| `SIM_UNAVAILABLE` | This machine cannot run that kind of simulator, or cannot list them right now; the message says why. Not a sign that the one named is gone |
 | `SIM_INSTALL_FAILED` | The iOS engines could not be downloaded or checked |
 | `SIM_NOT_FOUND` | No such simulator, or none this asker may know of; also: nothing on the screen has that label |
 | `SIM_AMBIGUOUS` | Several simulators, or several things on the screen, are called that |
