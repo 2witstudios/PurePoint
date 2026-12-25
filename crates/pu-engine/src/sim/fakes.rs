@@ -50,6 +50,8 @@ pub struct State {
     /// How much longer than a moment starting one takes.
     pub boot_ms: AtomicU64,
     pub cannot_finish: AtomicBool,
+    /// As iPhone apps are.
+    pub never_upside_down: AtomicBool,
     pub cannot_ready: AtomicBool,
     /// How long getting ready takes.
     pub ready_ms: AtomicU64,
@@ -83,6 +85,7 @@ impl Fake {
         let fake = Self::default();
         *fake.machines.lock().unwrap() =
             names.iter().map(|(name, on)| machine(name, *on)).collect();
+        fake.show(&[("Home", 600.0)]);
         fake
     }
 
@@ -290,7 +293,10 @@ struct FakeScreen(Fake);
 
 impl Screen for FakeScreen {
     fn send(&self, input: ScreenInput) -> SimResult<()> {
-        if let ScreenInput::Turn(to) = input {
+        if let ScreenInput::Turn(to) = input
+            && !(to == SimOrientation::PortraitUpsideDown
+                && self.0.never_upside_down.load(Ordering::SeqCst))
+        {
             self.0.emit(ScreenEvent::Turned(to));
         }
         let mut kept = input.clone();

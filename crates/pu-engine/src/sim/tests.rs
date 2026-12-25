@@ -604,6 +604,32 @@ async fn given_a_wait_should_return_when_the_text_shows_or_time_is_up() {
     assert_eq!(w.code(A, &ag, brief).await, "SIM_FAILED");
 }
 
+/// An iPhone app answers with an application that holds nothing just after it comes up.
+#[tokio::test(start_paused = true)]
+async fn given_an_outline_with_nothing_in_it_should_look_again_and_never_call_the_screen_empty() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let bare = || {
+        *w.fake.nodes.lock().unwrap() = vec![Node {
+            kind: "application".into(),
+            label: "Settings".into(),
+            ..Node::default()
+        }];
+    };
+    let tap = r#"{"action":"tap","target":{"by":"label","label":"Go"}}"#;
+    for json in [r#"{"action":"snapshot"}"#, tap] {
+        bare();
+        let (code, ()) = tokio::join!(w.code(A, &ag, json), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            w.fake.show(&[("Go", 10.0)]);
+        });
+        assert_eq!(code, "ok", "{json}");
+        bare();
+        assert_eq!(w.code(A, &ag, json).await, "SIM_FAILED", "{json}");
+    }
+}
+
 #[tokio::test]
 async fn given_a_start_during_the_takeover_should_clear_leftovers_once_and_first() {
     let w = world(&[]);
@@ -718,6 +744,26 @@ async fn given_a_deleted_simulator_should_end_its_panes() {
     assert!(*viewer.closed().borrow());
     assert_eq!(viewer.why().0, SimClosedReason::Removed);
     assert!(w.sims.attach(A, "ios:Mine").await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_an_app_that_is_never_upside_down_should_turn_past_it() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    w.fake.never_upside_down.store(true, Ordering::SeqCst);
+    for shown in [
+        SimOrientation::LandscapeLeft,
+        SimOrientation::LandscapeRight,
+        SimOrientation::Portrait,
+    ] {
+        let turned = w.open(A, &ag, r#"{"action":"rotate"}"#).await;
+        assert_eq!(turned.screen.unwrap().orientation, shown);
+    }
+    // Asked for by name, it stays as it is and says so.
+    let named = r#"{"action":"rotate","orientation":"portrait_upside_down"}"#;
+    let turned = w.open(A, &ag, named).await;
+    assert_eq!(turned.screen.unwrap().orientation, SimOrientation::Portrait);
 }
 
 #[tokio::test]
