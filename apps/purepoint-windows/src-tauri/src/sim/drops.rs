@@ -38,21 +38,39 @@ pub fn save(root: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, DaemonErro
     Ok(path)
 }
 
-/// Deletes a drop's copy and its folder. Only a file in a drop's own folder under `root`.
+/// Whether `name` is a drop's own folder name: a UUID's 32 hex digits, as [`save`] makes.
+fn drop_folder_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Deletes a drop's copy and its folder: only a folder directly under `root` named as [`save`]
+/// names one, so `<root>/../x` (whose folder's parent is `root` too) deletes nothing.
 pub fn forget(root: &Path, path: &Path) -> bool {
     let Some(folder) = path.parent() else {
         return false;
     };
-    if folder.parent() != Some(root) {
-        return false;
+    let ours = folder.parent() == Some(root) && folder.file_name().is_some_and(drop_folder_name);
+    ours && std::fs::remove_dir_all(folder).is_ok()
+}
+
+/// Deletes every drop under `root`: the app does at start, for what a crash left behind.
+pub fn clear(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if drop_folder_name(&entry.file_name()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
-    std::fs::remove_dir_all(folder).is_ok()
 }
 
 /// Save a dropped file: the body is its bytes, the `x-file-name` header its name (URI
-/// encoded). Returns the path of the copy on this computer.
-#[tauri::command]
-pub fn sim_save_drop(request: Request<'_>) -> Result<String, DaemonError> {
+/// encoded). Returns the path of the copy on this computer. Written off the window's thread,
+/// since an app can be large.
+#[tauri::command(async)]
+pub async fn sim_save_drop(request: Request<'_>) -> Result<String, DaemonError> {
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err(DaemonError::InvalidRequest(
             "expected the file's bytes".into(),
@@ -64,7 +82,11 @@ pub fn sim_save_drop(request: Request<'_>) -> Result<String, DaemonError> {
         .and_then(|value| value.to_str().ok())
         .map(percent_decoded)
         .unwrap_or_default();
-    save(&drops_root(), &name, bytes).map(|path| path.to_string_lossy().into_owned())
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || save(&drops_root(), &name, &bytes))
+        .await
+        .map_err(|error| DaemonError::Io(error.to_string()))?
+        .map(|path| path.to_string_lossy().into_owned())
 }
 
 /// Delete a dropped file's copy once it was installed (or refused).
@@ -128,6 +150,27 @@ mod tests {
         std::fs::write(&outside, "x").unwrap();
         assert!(!forget(&root, &outside));
         assert!(outside.exists());
+        // `<root>/../x`: its folder's parent is `root` as well, but it is no drop's folder.
+        assert!(!forget(&root, &root.join("..").join("keep.txt")));
+        assert!(outside.exists() && root.exists());
+        // Nor is a folder under `root` that `save` did not make.
+        let other = root.join("not-a-drop");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(!forget(&root, &other.join("x")));
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn given_drops_a_crash_left_should_clear_them_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drops");
+        let left = save(&root, "Left.apk", b"x").unwrap();
+        let other = root.join("not-a-drop");
+        std::fs::create_dir_all(&other).unwrap();
+        clear(&root);
+        assert!(!left.exists() && !left.parent().unwrap().exists());
+        assert!(other.exists());
+        clear(&dir.path().join("none"));
     }
 
     #[test]
