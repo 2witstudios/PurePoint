@@ -1265,6 +1265,51 @@ pub(super) async fn handle_mesh_stream(
     }
 }
 
+/// `RegisterApp` (C51): the desktop app stays connected here, and each
+/// update it is to install goes out as an `AppUpdateRequested`. Any line or
+/// a hang-up ends it.
+pub(super) async fn handle_app_stream(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Arc<Engine>,
+    path: String,
+    version: String,
+    can_update: bool,
+) -> bool {
+    let mut app = match engine.register_app(path, version, can_update).await {
+        Ok(app) => app,
+        Err(refusal) => return write_response(writer, &refusal).await.is_ok(),
+    };
+    if write_response(writer, &Response::Ok).await.is_err() {
+        return false;
+    }
+    loop {
+        tokio::select! {
+            id = app.next() => {
+                // Another connection of the app took this one's place.
+                let Some(id) = id else { return false };
+                let frame = Response::AppUpdateRequested { id };
+                let written =
+                    tokio::time::timeout(MESH_WRITE_TIMEOUT, write_response(writer, &frame)).await;
+                if !matches!(written, Ok(Ok(()))) {
+                    return false;
+                }
+            }
+            frame = read_frame(reader, partial) => {
+                return match frame {
+                    Ok(Frame::Line(_)) => true,
+                    Ok(Frame::Eof) | Err(_) => false,
+                    Ok(Frame::TooLarge) => {
+                        reject_frame_too_large(writer).await;
+                        false
+                    }
+                };
+            }
+        }
+    }
+}
+
 /// `SubscribeMachineStats` (MESH-LOAD.3): a `MachineStats` now and every
 /// [`crate::machine_stats::STREAM_EVERY`] after, each from the shared 2 s
 /// cache. The subscription is a guard held by this loop, so when the last

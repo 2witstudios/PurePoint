@@ -66,13 +66,16 @@ From an admin, look after any machine in the mesh without logging into it:
 
 ```sh
 pu mesh restart studio          # restart its daemon
-pu mesh update studio           # install the latest release, then restart
+pu mesh update studio           # install the latest release, restart, and say how it went
 pu mesh wake studio             # wake it from sleep with Wake-on-LAN
 ```
 
 Settings › Machines & devices has the same actions in each machine's ⋯ menu: Restart PurePoint… and Update… while it's online, Wake while it's offline. A restart stops the machine's agents; resume them once its daemon is back, a few seconds later.
 
-- **Update** works on a machine installed from a release (`pu` and `pu-engine` in `~/.pu/bin`). Give `--version 0.9.2` for a particular release. A Mac running the app updates from the app.
+- **Update** works on a machine installed from a release (`pu` and `pu-engine` in `~/.pu/bin`), and on a Mac or PC with the PurePoint app. `pu mesh update` shows each step, waits, and says which version is running or why it couldn't update.
+  - Where the app is installed, the app does the update, and opens by itself if it is closed. Someone has to be signed in on that machine. It installs only the latest version.
+  - Elsewhere, give `--version 0.9.2` for a particular release.
+  - A machine still on v0.19 can't say how its update goes, and one with the app has to be updated from the app there once.
 - **Wake** needs Wake-on-LAN turned on for the sleeping machine's network adapter, and another machine in the mesh on the same network, online: the hub, or any other. The sleeping machine must have been online once since joining, so the mesh knows its adapter's address. Give `--via <machine>` to choose which machine sends the packet.
 
 There is no remote reboot.

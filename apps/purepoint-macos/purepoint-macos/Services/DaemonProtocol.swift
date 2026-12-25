@@ -1047,6 +1047,8 @@ nonisolated enum DaemonResponse: Decodable {
     case simFrame(SimFramePayload)
     case simScreenshot(path: String)
     case simRecording(path: String)
+    case simPicked(SimPicked)
+    case simApps([SimApp])
     case simClosed(SimClosedPayload)
     case statusSubscribed
     case statusEvent(worktrees: [WorktreeEntry], agents: [AgentStatusReport])
@@ -1224,6 +1226,10 @@ nonisolated enum DaemonResponse: Decodable {
             self = .simScreenshot(path: try SimFilePayload(from: decoder).path)
         case "sim_recording":
             self = .simRecording(path: try SimFilePayload(from: decoder).path)
+        case "sim_picked":
+            self = .simPicked(try SimPicked(from: decoder))
+        case "sim_apps":
+            self = .simApps(try SimAppsPayload(from: decoder).apps)
         case "sim_closed":
             self = .simClosed(try SimClosedPayload(from: decoder))
         case "create_worktree_result":

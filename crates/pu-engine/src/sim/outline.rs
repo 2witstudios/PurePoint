@@ -2,9 +2,9 @@
 
 use std::fmt::Write as _;
 
-use pu_core::protocol::SimTarget;
+use pu_core::protocol::{SimElement, SimTarget};
 
-use super::seams::Node;
+use super::seams::{Node, Rect};
 use super::{SimError, SimResult};
 
 /// An element an agent was shown, under the ref it was given.
@@ -188,10 +188,7 @@ pub fn find<'a>(
                 ));
             }
             // A row and what is in it often share a label: they are one, and the row is it.
-            let holds = |outer: &Node, inner: &Node| {
-                let ((x, y), r) = (inner.rect.centre(), outer.rect);
-                (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
-            };
+            let holds = |outer: &Node, inner: &Node| outer.rect.holds(inner.rect.centre());
             let one = named
                 .iter()
                 .find(|outer| named.iter().all(|inner| holds(outer, inner)));
@@ -205,6 +202,47 @@ pub fn find<'a>(
                 )
             })
         }
+    }
+}
+
+/// The smallest element that shows `at`, a point of a screen of this size, with the part of
+/// it on the screen. The application is everywhere and so is no answer, and neither is a
+/// container that says nothing.
+pub fn at(nodes: &[Node], at: (f64, f64), screen: (f64, f64)) -> Option<(&Node, Rect)> {
+    let says = |node: &Node| {
+        !(node.label.is_empty() && node.value.is_empty() && node.identifier.is_empty())
+    };
+    // Of things in the same place, the one that says best what it is.
+    let vague = |node: &Node| match &*node.kind {
+        "other" => 2,
+        "text" | "image" => 1,
+        _ => 0,
+    };
+    let size = |rect: &Rect| rect.width * rect.height;
+    nodes
+        .iter()
+        .filter(|node| node.kind != "application" && (node.kind != "other" || says(node)))
+        .map(|node| (node, node.rect.within(screen)))
+        .filter(|(_, rect)| size(rect) > 0.0 && rect.holds(at))
+        .min_by(|(a, one), (b, other)| {
+            let sizes = size(one).total_cmp(&size(other));
+            sizes.then_with(|| vague(a).cmp(&vague(b)))
+        })
+}
+
+/// `node`, whose visible part is `rect`, as clients see it.
+pub fn element(node: &Node, rect: Rect, (width, height): (f64, f64)) -> SimElement {
+    let text = |text: &str| Some(one_line(text)).filter(|text| !text.is_empty());
+    SimElement {
+        kind: node.kind.clone(),
+        label: text(&node.label),
+        value: text(&node.value),
+        identifier: text(&node.identifier),
+        enabled: node.enabled,
+        x: rect.x / width,
+        y: rect.y / height,
+        width: rect.width / width,
+        height: rect.height / height,
     }
 }
 
@@ -222,7 +260,6 @@ pub fn has_text(nodes: &[Node], text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::seams::Rect;
     use super::*;
 
     fn node(kind: &str, label: &str, depth: usize, y: f64) -> Node {
@@ -298,6 +335,37 @@ mod tests {
              \x20 - text value=\"5:30\" [ref=e2]\n\
              \x20 - text \"Alarm\" value=\"Weekdays\" [ref=e3]\n"
         );
+    }
+
+    #[test]
+    fn given_a_point_should_find_the_smallest_element_that_says_something() {
+        const SCREEN: (f64, f64) = (400.0, 800.0);
+        let sized = |kind: &str, label: &str, (x, y, width, height)| {
+            let mut node = node(kind, label, 0, 0.0);
+            node.rect = Rect {
+                x,
+                y,
+                width,
+                height,
+            };
+            node
+        };
+        let nodes = [
+            sized("application", "App", (0.0, 0.0, 400.0, 800.0)),
+            sized("other", "", (0.0, 0.0, 400.0, 800.0)),
+            sized("other", "Row", (0.0, 700.0, 400.0, 200.0)),
+            sized("cell", "Row", (0.0, 700.0, 400.0, 200.0)),
+            sized("image", "", (10.0, 720.0, 40.0, 40.0)),
+            sized("text", "", (20.0, 730.0, 0.0, 0.0)),
+        ];
+        let kind = |x, y| at(&nodes, (x, y), SCREEN).map(|(node, _)| &*node.kind);
+        assert_eq!(kind(20.0, 730.0), Some("image"));
+        assert_eq!(kind(200.0, 750.0), Some("cell"));
+        assert_eq!(kind(200.0, 100.0), None);
+        let (cell, rect) = at(&nodes, (200.0, 750.0), SCREEN).unwrap();
+        let cell = element(cell, rect, SCREEN);
+        assert_eq!((cell.y, cell.height), (0.875, 0.125));
+        assert_eq!((cell.label.as_deref(), cell.value), (Some("Row"), None));
     }
 
     fn by_ref(name: &str) -> SimTarget {

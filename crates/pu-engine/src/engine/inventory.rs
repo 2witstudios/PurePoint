@@ -102,6 +102,15 @@ enum StoredRegistry {
     Legacy(Vec<String>),
 }
 
+/// Running agents, by what restarting the daemon does to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RunningAgents {
+    /// Chats, and terminal agents with a session to go back to.
+    pub resumable: usize,
+    /// Plain terminals, and every other agent.
+    pub ending: usize,
+}
+
 impl Engine {
     /// Production daemons persist inventory beside their socket. `new()` remains
     /// an isolated, in-memory engine for embedded use and tests.
@@ -914,26 +923,32 @@ impl Engine {
         kind: InventoryKind,
         filter: Option<AgentQueryState>,
     ) -> InventoryReport {
-        self.scan_inventory(project_root, kind, filter, true).await
+        self.scan_inventory(project_root, kind, filter, true)
+            .await
+            .0
     }
 
-    /// How many agents are running in one project, or on the whole machine.
-    pub(super) async fn count_running(&self, project_root: Option<String>) -> usize {
-        self.scan_inventory(project_root, InventoryKind::Summary, None, false)
-            .await
-            .summary
-            .running
+    /// The agents running in one project, or on the whole machine.
+    pub(super) async fn count_running(&self, project_root: Option<String>) -> RunningAgents {
+        let (report, resumable) = self
+            .scan_inventory(project_root, InventoryKind::Summary, None, false)
+            .await;
+        RunningAgents {
+            resumable,
+            ending: report.summary.running.saturating_sub(resumable),
+        }
     }
 
     /// The inventory, with each screen-aware agent's input `phase` only when
-    /// `with_phase`: reading it scans the agent's whole terminal screen.
+    /// `with_phase`: reading it scans the agent's whole terminal screen. With
+    /// it, how many of the running agents a restart leaves resumable.
     async fn scan_inventory(
         &self,
         project_root: Option<String>,
         kind: InventoryKind,
         filter: Option<AgentQueryState>,
         with_phase: bool,
-    ) -> InventoryReport {
+    ) -> (InventoryReport, usize) {
         let project_root = match project_root {
             Some(root) => {
                 let path = PathBuf::from(&root);
@@ -1009,6 +1024,7 @@ impl Engine {
         .collect();
         let sessions = self.sessions.lock().await;
         let mut observed_sessions = HashSet::new();
+        let mut resumable = 0;
         // Screens whose phase is read once the session lock is released, by
         // index into `report.agents`.
         let mut phase_screens = Vec::new();
@@ -1073,6 +1089,11 @@ impl Engine {
                 match state {
                     AgentQueryState::Running => {
                         project.counts.running += 1;
+                        // A session with no manifest entry (below) has
+                        // nothing to be resumed from.
+                        if agent.mode.is_chat() || super::helpers::is_resumable(agent) {
+                            resumable += 1;
+                        }
                         if agent.agent_type == "terminal" {
                             project.counts.running_terminals += 1;
                         } else {
@@ -1228,7 +1249,7 @@ impl Engine {
         report
             .worktrees
             .sort_by(|a, b| (&a.project_root, &a.id).cmp(&(&b.project_root, &b.id)));
-        report
+        (report, resumable)
     }
 
     pub(super) async fn handle_standalone_request(&self, request: &Request) -> Option<Response> {
@@ -1370,7 +1391,7 @@ impl Engine {
         } else {
             project_root
         };
-        let report = self
+        let (report, _) = self
             .scan_inventory(project_root, InventoryKind::Agents, None, false)
             .await;
         let matches: Vec<_> = report.agents.iter().filter(|a| a.id == id).collect();

@@ -101,6 +101,33 @@ nonisolated struct SimTouchTracker {
     }
 }
 
+/// What Apple's Simulator does from the keyboard, with the same shortcuts.
+nonisolated enum SimShortcut: CaseIterable, Sendable {
+    case home, lock, rotateLeft, rotateRight, screenshot, record
+
+    fileprivate var letter: String? {
+        switch self {
+        case .home: "KeyH"
+        case .lock: "KeyL"
+        case .screenshot: "KeyS"
+        case .record: "KeyR"
+        case .rotateLeft, .rotateRight: nil
+        }
+    }
+
+    /// As menus write it.
+    var keys: String {
+        switch self {
+        case .home: "\u{21E7}\u{2318}H"
+        case .lock: "\u{2318}L"
+        case .rotateLeft: "\u{2318}\u{2190}"
+        case .rotateRight: "\u{2318}\u{2192}"
+        case .screenshot: "\u{2318}S"
+        case .record: "\u{2318}R"
+        }
+    }
+}
+
 /// A key pressed on this Mac's or iPad's keyboard, as the simulator's own.
 ///
 /// Every press is sent whole (modifiers and key down, then up), and a held key as the repeats
@@ -131,6 +158,14 @@ nonisolated struct SimKeyPress: Equatable, Sendable {
     }
 
     var isPaste: Bool { shortcut == "KeyV" }
+
+    /// Apple's Simulator's own shortcut for something its buttons do.
+    var simShortcut: SimShortcut? {
+        guard command, !control, !option else { return nil }
+        if !shift, code == "ArrowLeft" { return .rotateLeft }
+        if !shift, code == "ArrowRight" { return .rotateRight }
+        return SimShortcut.allCases.first { shift == ($0 == .home) && shortcut != nil && shortcut == $0.letter }
+    }
 
     /// A shortcut this app (or the system) may have; the simulator gets only the editing ones.
     var isAppShortcut: Bool { command && !(shortcut.map(Self.editing.contains) ?? false) }

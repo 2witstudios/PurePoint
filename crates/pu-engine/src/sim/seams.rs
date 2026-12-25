@@ -13,7 +13,8 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
 use pu_core::protocol::{
-    SimApp, SimAppearance, SimButton, SimKeyAction, SimOrientation, SimPlatform, SimTouchPhase,
+    SimApp, SimAppearance, SimButton, SimDecision, SimKeyAction, SimOrientation, SimPermission,
+    SimPlace, SimPlatform, SimTextSize, SimTouchPhase,
 };
 
 use super::SimResult;
@@ -70,11 +71,25 @@ pub trait Host: Send + Sync {
     fn set_appearance<'a>(&'a self, id: &'a str, appearance: SimAppearance) -> Fut<'a, ()>;
     fn screenshot<'a>(&'a self, id: &'a str, to: &'a Path) -> Fut<'a, ()>;
     fn record<'a>(&'a self, id: &'a str, to: &'a Path) -> Fut<'a, Box<dyn Recording>>;
+    /// The app, unless it is installed and only cannot be named.
     fn install<'a>(&'a self, id: &'a str, app: &'a Path) -> Fut<'a, Option<SimApp>>;
     fn apps<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<SimApp>>;
     fn launch<'a>(&'a self, id: &'a str, app: &'a str, relaunch: bool) -> Fut<'a, ()>;
     fn terminate<'a>(&'a self, id: &'a str, app: &'a str) -> Fut<'a, ()>;
     fn open_url<'a>(&'a self, id: &'a str, url: &'a str) -> Fut<'a, ()>;
+    /// Where it says it is, or without a place, what it said before anyone asked.
+    fn set_location<'a>(&'a self, id: &'a str, at: Option<SimPlace>) -> Fut<'a, ()>;
+    fn set_text_size<'a>(&'a self, id: &'a str, size: SimTextSize) -> Fut<'a, ()>;
+    fn set_permission<'a>(
+        &'a self,
+        id: &'a str,
+        app: &'a str,
+        permission: SimPermission,
+        decision: SimDecision,
+    ) -> Fut<'a, ()>;
+    /// Delivers a notification; `payload` is JSON text.
+    fn push<'a>(&'a self, id: &'a str, app: &'a str, payload: &'a str) -> Fut<'a, ()>;
+    fn shake<'a>(&'a self, id: &'a str) -> Fut<'a, ()>;
     /// The last `lines` log lines, oldest first.
     fn logs<'a>(&'a self, id: &'a str, app: Option<&'a str>, lines: usize) -> Fut<'a, Vec<String>>;
 }
@@ -227,7 +242,16 @@ pub struct Node {
     pub identifier: String,
     pub depth: usize,
     pub rect: Rect,
+    /// Where it takes a tap, when that is not all of it.
+    pub pressable: Option<Rect>,
     pub enabled: bool,
+}
+
+impl Node {
+    /// Where to tap it.
+    pub fn spot(&self) -> (f64, f64) {
+        self.pressable.unwrap_or(self.rect).centre()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Deserialize)]
@@ -241,6 +265,31 @@ pub struct Rect {
 impl Rect {
     pub fn centre(&self) -> (f64, f64) {
         (self.x + self.width / 2.0, self.y + self.height / 2.0)
+    }
+
+    pub fn holds(&self, (x, y): (f64, f64)) -> bool {
+        (self.x..=self.x + self.width).contains(&x) && (self.y..=self.y + self.height).contains(&y)
+    }
+
+    /// The part of it on a screen of this size.
+    pub fn within(&self, (width, height): (f64, f64)) -> Self {
+        let (x, y) = (self.x.clamp(0.0, width), self.y.clamp(0.0, height));
+        Self {
+            x,
+            y,
+            width: (self.x + self.width).clamp(x, width) - x,
+            height: (self.y + self.height).clamp(y, height) - y,
+        }
+    }
+
+    /// With `more` around it.
+    pub fn grown(&self, more: f64) -> Self {
+        Self {
+            x: self.x - more,
+            y: self.y - more,
+            width: self.width + 2.0 * more,
+            height: self.height + 2.0 * more,
+        }
     }
 }
 

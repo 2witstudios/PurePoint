@@ -216,7 +216,8 @@ impl Kits {
                 .map_err(failed("its folder"))?;
             make(source, making.path(), progress, &self.owner).await?;
             let _ = std::fs::remove_dir_all(&root);
-            std::fs::rename(making.path(), &root).map_err(failed("moving it into place"))?;
+            pu_core::fs_retry::rename(making.path(), &root)
+                .map_err(failed("moving it into place"))?;
         }
         let in_use = std::fs::File::create(root.join("in-use")).map_err(failed("its folder"))?;
         FileExt::lock_shared(&in_use).map_err(failed("its folder"))?;
@@ -328,7 +329,7 @@ async fn make(source: &Source, to: &Path, progress: &Progress, owner: &Owner) ->
         return Err(refused(output.complaint()));
     }
     // Only Node itself is needed from here on: npm and its headers are most of it.
-    std::fs::rename(unpacked.join(node), to.join(node_name())).map_err(failed("Node"))?;
+    pu_core::fs_retry::rename(unpacked.join(node), to.join(node_name())).map_err(failed("Node"))?;
     for left in ["node-dist", "npm-cache"] {
         let _ = std::fs::remove_dir_all(to.join(left));
     }

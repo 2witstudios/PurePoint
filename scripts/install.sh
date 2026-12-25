@@ -11,6 +11,11 @@
 #   PU_INSTALL_SKIP_VERIFY=1
 #                   install a download even if its authenticity can't be
 #                   verified (prints a warning)
+#   PU_RUNNING_VERSION
+#                   the version already running: when it is the latest and no
+#                   PU_VERSION is given, nothing is installed (the daemon sets it)
+#
+# A download that receives nothing for 30 s is tried again, twice at most.
 #
 # Downloads are verified before anything is installed. The release key below
 # must have signed the archive (checked with minisign, or with OpenSSL 3 when
@@ -49,19 +54,47 @@ detect_target() {
     esac
 }
 
-fetch() {
+# One try. Prints nothing; 22 means the server answered that it has no such file.
+fetch_once() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --proto '=https' "$1" -o "$2"
+        curl -fsL --proto '=https' --connect-timeout 30 --speed-limit 1 --speed-time 30 "$1" -o "$2"
     elif command -v wget >/dev/null 2>&1; then
-        wget -q "$1" -O "$2"
+        # GNU wget would retry 20 times by itself; busybox has no such option.
+        tries=
+        case "$(wget --version 2>/dev/null)" in *GNU*) tries=--tries=1 ;; esac
+        code=0
+        # shellcheck disable=SC2086
+        wget -q $tries -T 30 "$1" -O "$2" || code=$?
+        [ "$code" != 8 ] || code=22
+        return "$code"
     else
         die "need curl or wget"
     fi
 }
 
+# fetch <url> <file>. On failure, $why says why in words for a person.
+fetch() {
+    try=1
+    while :; do
+        code=0
+        fetch_once "$1" "$2" || code=$?
+        case "$code" in
+            0) return 0 ;;
+            6) why="GitHub can't be found; check the internet connection" ;;
+            7) why="can't connect to GitHub; check the internet connection" ;;
+            22) why="GitHub has no such file"; return 1 ;;
+            28) why="GitHub sent nothing for 30 seconds" ;;
+            *) why="the connection to GitHub broke off" ;;
+        esac
+        [ "$try" -lt 3 ] || return 1
+        try=$((try + 1))
+        sleep 1
+    done
+}
+
 latest_version() {
     url="https://api.github.com/repos/$REPO/releases/latest"
-    fetch "$url" "$tmp/latest.json" || die "could not query $url"
+    fetch "$url" "$tmp/latest.json" || die "could not look up the latest release: $why"
     sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' "$tmp/latest.json" | head -n 1
 }
 
@@ -214,12 +247,18 @@ else
     name="purepoint-$version-$target"
     base="https://github.com/$REPO/releases/download/v$version"
     archive="$tmp/$name.tar.gz"
+    if [ -z "${PU_VERSION:-}" ] && [ "$version" = "${PU_RUNNING_VERSION:-}" ]; then
+        say "already up to date ($version)"
+        exit 0
+    fi
+    # The daemon reads this line and "installing purepoint" for its progress.
     say "downloading $name"
-    fetch "$base/$name.tar.gz" "$archive" || die "download failed: $base/$name.tar.gz"
-    fetch "$base/$name.tar.gz.sha256" "$tmp/sum" || die "checksum download failed"
+    fetch "$base/$name.tar.gz" "$archive" || die "could not download PurePoint $version: $why"
+    fetch "$base/$name.tar.gz.sha256" "$tmp/sum" || die "could not download the checksum of PurePoint $version: $why"
     expected=$(cut -d ' ' -f 1 "$tmp/sum")
     actual=$(sha256_of "$archive")
     [ "$expected" = "$actual" ] || die "checksum mismatch for $name.tar.gz"
+    say "installing purepoint $version"
     verify_download "$archive" "$base/$name.tar.gz.minisig"
 fi
 

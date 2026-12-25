@@ -63,7 +63,7 @@ fn address(viewer: &Viewer) -> usize {
 }
 
 /// Holds why text did not arrive, for whoever sent it.
-type NotTyped = watch::Sender<Option<SimError>>;
+type Failed = watch::Sender<Option<SimError>>;
 
 /// A pane showing the simulator.
 #[derive(Debug)]
@@ -74,8 +74,8 @@ pub struct Viewer {
     /// The longest side it draws, in pixels.
     longest: Mutex<Option<u32>>,
     closed: watch::Sender<bool>,
-    /// The last text it sent that did not arrive.
-    not_typed: NotTyped,
+    /// Why the last thing it sent that was answered at once did not work after all.
+    failed: Failed,
     why: Mutex<Option<(SimClosedReason, String)>>,
 }
 
@@ -84,8 +84,13 @@ impl Viewer {
         self.closed.subscribe()
     }
 
-    pub fn not_typed(&self) -> watch::Receiver<Option<SimError>> {
-        self.not_typed.subscribe()
+    pub fn failed(&self) -> watch::Receiver<Option<SimError>> {
+        self.failed.subscribe()
+    }
+
+    /// Tells it so.
+    pub fn fail(&self, error: SimError) {
+        self.failed.send_replace(Some(error));
     }
 
     /// Why its stream is over.
@@ -156,6 +161,15 @@ struct State {
     failures: (u64, Option<SimError>),
 }
 
+/// A slow button on its way.
+pub struct Pressing(Arc<Sim>, SimButton);
+
+impl Drop for Pressing {
+    fn drop(&mut self) {
+        lock(&self.0.pressing).retain(|button| *button != self.1);
+    }
+}
+
 pub struct Sim {
     /// The daemon's id for it: stable, and opaque to clients.
     pub id: String,
@@ -170,7 +184,7 @@ pub struct Sim {
     viewers: Mutex<Vec<Arc<Viewer>>>,
     held: Mutex<Held>,
     /// Told when the text sent last does not arrive.
-    typed_by: Mutex<Option<NotTyped>>,
+    typed_by: Mutex<Option<Failed>>,
     state: Mutex<State>,
     /// Where an agent's finger is, while down.
     agents_finger: Mutex<Option<(f64, f64)>>,
@@ -178,6 +192,8 @@ pub struct Sim {
     pub power: tokio::sync::Mutex<()>,
     /// Held while an agent's action or outline runs: the control engine takes one at a time.
     pub acting: tokio::sync::Mutex<()>,
+    /// The slow buttons a pane pressed that are not done yet.
+    pressing: Mutex<Vec<SimButton>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -199,13 +215,14 @@ fn unit(value: f64) -> f64 {
     }
 }
 
-/// A quarter turn clockwise.
-fn quarter_turn(from: SimOrientation) -> SimOrientation {
-    match from {
-        SimOrientation::Portrait => SimOrientation::LandscapeLeft,
-        SimOrientation::LandscapeLeft => SimOrientation::PortraitUpsideDown,
-        SimOrientation::PortraitUpsideDown => SimOrientation::LandscapeRight,
-        SimOrientation::LandscapeRight => SimOrientation::Portrait,
+/// A quarter turn clockwise, or with `left` the other way.
+fn quarter_turn(from: SimOrientation, left: bool) -> SimOrientation {
+    use SimOrientation::{LandscapeLeft, LandscapeRight, Portrait, PortraitUpsideDown};
+    match (from, left) {
+        (Portrait, false) | (PortraitUpsideDown, true) => LandscapeLeft,
+        (LandscapeLeft, false) | (LandscapeRight, true) => PortraitUpsideDown,
+        (PortraitUpsideDown, false) | (Portrait, true) => LandscapeRight,
+        (LandscapeRight, false) | (LandscapeLeft, true) => Portrait,
     }
 }
 
@@ -268,6 +285,7 @@ impl Sim {
             agents_finger: Mutex::default(),
             power: tokio::sync::Mutex::default(),
             acting: tokio::sync::Mutex::default(),
+            pressing: Mutex::default(),
         }
     }
 
@@ -550,7 +568,7 @@ impl Sim {
             peer: asker.peer,
             longest: Mutex::default(),
             closed: watch::Sender::new(false),
-            not_typed: watch::Sender::new(None),
+            failed: watch::Sender::new(None),
             why: Mutex::default(),
         });
         // Listed before it is checked, so a claim made or ended meanwhile closes it.
@@ -609,6 +627,23 @@ impl Sim {
                 format!("{} was deleted.", self.name()),
             );
         }
+    }
+
+    /// Whether a person still drives it and `viewer` still shows it.
+    pub fn driven_from(&self, viewer: &Arc<Viewer>) -> bool {
+        self.info.borrow().driver == SimDriver::Human
+            && lock(&self.viewers).iter().any(|v| Arc::ptr_eq(v, viewer))
+    }
+
+    /// Notes that `button` is being pressed, until what it answers is dropped. None when it
+    /// already is: an impatient second press would undo the first.
+    pub fn begin_press(self: &Arc<Self>, button: SimButton) -> Option<Pressing> {
+        let mut pressing = lock(&self.pressing);
+        if pressing.contains(&button) {
+            return None;
+        }
+        pressing.push(button);
+        Some(Pressing(self.clone(), button))
     }
 
     /// Hands it to the person at a pane, or back to agents, who find nothing left down.
@@ -720,7 +755,7 @@ impl Sim {
             }
             SimInputEvent::Key { action, code } => ScreenInput::Key { action, code },
             SimInputEvent::Text { text } => {
-                *lock(&self.typed_by) = Some(viewer.not_typed.clone());
+                *lock(&self.typed_by) = Some(viewer.failed.clone());
                 ScreenInput::Text(text.as_str().into())
             }
             SimInputEvent::Button { button } => {
@@ -859,17 +894,17 @@ impl Sim {
         *lock(&self.typed_by) = None;
     }
 
-    /// What a turn without an orientation asks for: a quarter clockwise from what is shown,
-    /// or from what was asked for last if the screen did not follow.
-    pub fn next_turn(&self) -> SimOrientation {
+    /// What a turn without an orientation asks for: a quarter clockwise, or with
+    /// `left` the other way, from what is shown, or from what was asked for last if the screen did not follow.
+    pub fn next_turn(&self, left: bool) -> SimOrientation {
         let shown = self.orientation();
         let from = match lock(&self.state).untaken {
             Some((asked, instead)) if instead == shown => asked,
             _ => shown,
         };
-        match quarter_turn(from) {
+        match quarter_turn(from, left) {
             SimOrientation::PortraitUpsideDown if self.iphone => {
-                quarter_turn(SimOrientation::PortraitUpsideDown)
+                quarter_turn(SimOrientation::PortraitUpsideDown, left)
             }
             to => to,
         }

@@ -9,6 +9,8 @@ struct PhoneSimulatorView: View {
     /// The simulator the layout names; nil while the tab is still choosing one.
     let simId: String?
     let name: String?
+    /// Agents of the simulator's workspace, in layout order.
+    var agents: [String] = []
     @State private var session: SimSession?
     @State private var visible = false
     @Environment(\.scenePhase) private var scenePhase
@@ -20,7 +22,8 @@ struct PhoneSimulatorView: View {
             if let session {
                 SimView(
                     session: session, mayDrive: model.permission(on: machine) == .control, machineName: found?.name,
-                    agentName: { id in found?.agents.first { $0.id == id }?.displayName })
+                    agentName: { id in found?.agents.first { $0.id == id }?.displayName },
+                    chat: { model.simulatorChat(on: machine, among: agents) })
             } else {
                 Text("Not connected to that machine.").font(.subheadline).foregroundStyle(Theme.muted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

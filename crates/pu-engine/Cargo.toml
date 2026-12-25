@@ -55,7 +55,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 h2 = "0.4"
 http = "1"
 bytes = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 
@@ -81,6 +81,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Pipes",
     "Win32_System_Power",
     "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
     "Win32_UI_WindowsAndMessaging",

@@ -33,6 +33,17 @@ export type MachineStats = {
    */
   agents_running: number;
   /**
+   * What restarting the daemon does to those agents: this many can be
+   * resumed afterwards (chats, and terminal agents with a session to go
+   * back to), and [`Self::agents_ending`] end for good. The two add up to
+   * `agents_running`. Absent from a daemon too old to say.
+   */
+  agents_resumable?: number;
+  /**
+   * Plain terminals, and agents with no session to go back to.
+   */
+  agents_ending?: number;
+  /**
    * Heavy builds holding this machine's lock (`scripts/heavy-build.sh`,
    * `~/.pu/heavy-build.lock`): 0 or 1, since one runs per host.
    */

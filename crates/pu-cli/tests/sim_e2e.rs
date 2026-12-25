@@ -25,6 +25,9 @@ use tempfile::TempDir;
 
 const AGENT: &str = "ag-simtest";
 const APP: &str = "com.purepoint.simtest";
+const PUSH: &str = r#"{"aps":{"alert":{"title":"Test","body":"Hello from afar"}}}"#;
+/// Half of it no key types, so it goes every way text can.
+const SECRET: &str = "s3cret-påss-Zoë-9";
 
 /// A daemon of the test's own, with one project.
 struct World {
@@ -84,8 +87,13 @@ impl World {
     }
 
     fn try_pu_as(&self, agent: &str, args: &[&str]) -> Result<String, String> {
+        self.try_pu_fed(agent, args, "")
+    }
+
+    /// With `input` on its standard input.
+    fn try_pu_fed(&self, agent: &str, args: &[&str], input: &str) -> Result<String, String> {
         let start = Instant::now();
-        let output = test_isolation::program(env!("CARGO_BIN_EXE_pu"), &self.home)
+        let mut child = test_isolation::program(env!("CARGO_BIN_EXE_pu"), &self.home)
             .arg("--socket")
             .arg(&self.socket)
             .arg("sim")
@@ -93,8 +101,14 @@ impl World {
             .env("PU_AGENT_ID", agent)
             .env("PU_PROJECT_ROOT", &self.project)
             .current_dir(&self.project)
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        // Most commands do not read it.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = child.wait_with_output().unwrap();
         let took = start.elapsed().as_secs_f64();
         println!("[{took:6.2}s] pu sim {}", args.join(" "));
         let said = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -110,6 +124,107 @@ impl World {
             let screen = self.try_pu(&["snapshot"]);
             panic!("pu sim {args:?}: {error}\non the screen: {screen:?}")
         })
+    }
+
+    /// What the daemon answers a pane that asks for `op`.
+    fn ask(&self, op: Value) -> Value {
+        let mut stream = UnixStream::connect(&self.socket).unwrap();
+        let project = self.project.to_string_lossy();
+        let request = json!({"type": "sim", "project_root": project, "op": op});
+        writeln!(stream, "{request}").unwrap();
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer).unwrap();
+        serde_json::from_str(&answer).unwrap()
+    }
+
+    /// Picks the test app's red square, which is in the bottom right corner, and checks that
+    /// it is cut out along its edges.
+    #[track_caller]
+    fn picks_red(&self, sim_id: &str) -> Value {
+        self.see("Red square");
+        let screen = &sim(self)["screen"];
+        let side = |name: &str| screen[name].as_f64().unwrap();
+        let (width, height) = (side("width"), side("height"));
+        // How far from the corner depends on the phone's bars and notch.
+        let spots = [(60.0, 70.0), (120.0, 50.0), (60.0, 45.0), (100.0, 90.0)];
+        let picked = spots.iter().map(|(x, y)| {
+            let (x, y) = (1.0 - x / width, 1.0 - y / height);
+            self.ask(json!({"action": "pick", "sim_id": sim_id, "x": x, "y": y}))
+        });
+        let mut seen = Vec::new();
+        let picked = picked.into_iter().find(|answer| {
+            seen.push(answer.to_string());
+            answer["element"]["label"] == "Red square"
+        });
+        let picked = picked.unwrap_or_else(|| panic!("no red square: {seen:#?}"));
+        let element = &picked["element"];
+        let near = |name: &str, whole: f64, wanted: f64| {
+            let points = element[name].as_f64().unwrap() * whole;
+            assert!((points - wanted).abs() < 1.5, "{name}: {points}");
+        };
+        near("width", width, 80.0);
+        near("height", height, 40.0);
+        let picture = image::open(picked["path"].as_str().unwrap()).unwrap();
+        let picture = picture.to_rgb8();
+        let scale = f64::from(picture.width()) / 112.0;
+        assert!((f64::from(picture.height()) / scale - 72.0).abs() < 1.5);
+        let red = |x: f64, y: f64| {
+            let [r, g, b] = picture.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+            r > 200 && g < 90 && b < 90
+        };
+        // Inside each corner, and outside.
+        for (x, y) in [(18.0, 18.0), (94.0, 18.0), (18.0, 54.0), (94.0, 54.0)] {
+            assert!(red(x, y), "not red at {x},{y}: {picked}");
+        }
+        for (x, y) in [(14.0, 36.0), (98.0, 36.0), (56.0, 14.0), (56.0, 58.0)] {
+            assert!(!red(x, y), "red at {x},{y}: {picked}");
+        }
+        picked
+    }
+
+    /// Types [`SECRET`] from standard input, and looks for it where others could read it: in
+    /// the commands that run meanwhile, what `pu` prints and every file of the daemon's. (Not
+    /// in the phone: an emulator's disk is in this home too.)
+    #[track_caller]
+    fn types_unseen(&self, target: &str, first: impl FnOnce()) {
+        first();
+        let (typing, watched) = (Arc::new(Mutex::new(true)), Arc::new(Mutex::new(false)));
+        let watcher = std::thread::spawn({
+            let (typing, watched) = (typing.clone(), watched.clone());
+            move || {
+                while *typing.lock().unwrap() {
+                    let run = std::process::Command::new("ps")
+                        .args(["-axww", "-o", "args"])
+                        .output();
+                    let run = String::from_utf8_lossy(&run.unwrap().stdout).into_owned();
+                    *watched.lock().unwrap() |= run.contains("s3cret");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        let said = self.try_pu_fed(AGENT, &["type", target, "-"], &format!("{SECRET}\n"));
+        *typing.lock().unwrap() = false;
+        watcher.join().unwrap();
+        assert!(!said.unwrap().contains("s3cret"));
+        assert!(!*watched.lock().unwrap(), "it was on a command line");
+        eventually("the text", Duration::from_secs(20), || {
+            self.pu(&["snapshot"]).contains(&format!("\"{SECRET}\""))
+        });
+        let log = std::fs::read_to_string(self.home.join("daemon.log")).unwrap();
+        assert!(!log.contains("s3cret"), "the daemon's log has it");
+        let mut folders = vec![self.home.join(".pu")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                let (path, kind) = (entry.path(), entry.file_type().unwrap());
+                if kind.is_dir() {
+                    folders.push(path);
+                } else if kind.is_file() {
+                    let bytes = std::fs::read(&path).unwrap_or_default();
+                    let there = bytes.windows(6).any(|part| part == b"s3cret");
+                    assert!(!there, "{} has it", path.display());
+                }
+            }
+        }
     }
 
     /// The code `pu sim` refuses with.
@@ -130,6 +245,16 @@ impl World {
     fn see(&self, text: &str) -> String {
         self.pu(&["wait", text, "--timeout", "30000"]);
         self.pu(&["snapshot"])
+    }
+
+    /// Locked, an iPhone shows its lock screen; the same button opens it again, with the
+    /// app that shows `text` still in front.
+    #[track_caller]
+    fn locks_and_unlocks(&self, text: &str) {
+        self.pu(&["button", "lock"]);
+        self.see("Swipe up to unlock");
+        self.pu(&["button", "lock"]);
+        self.see(text);
     }
 
     /// Waits until `text` is gone.
@@ -199,6 +324,12 @@ struct Seen {
     closed: String,
 }
 
+/// Writes `line` in one go. `writeln!` writes a `Value` in many pieces, and those of a
+/// pane's input and of its acknowledgements, from two threads, would mix.
+fn write_line(to: &mut UnixStream, line: &Value) -> std::io::Result<()> {
+    to.write_all(format!("{line}\n").as_bytes())
+}
+
 /// What an app's pane does: shows the newest frame, says so, and sends input.
 struct Pane {
     to: UnixStream,
@@ -223,7 +354,7 @@ impl Pane {
                     Some("sim_frame") => {
                         let op = json!({"action": "frame_ack", "seq": said["seq"]});
                         let ack = json!({"type": "sim", "project_root": root, "op": op});
-                        let _ = writeln!(acks, "{ack}");
+                        let _ = write_line(&mut acks, &ack);
                         seen.frames += 1;
                         seen.bytes += said["data"].as_str().unwrap().len() * 3 / 4;
                         if said["data"] != seen.last["data"] {
@@ -245,7 +376,7 @@ impl Pane {
 
     fn op(&mut self, op: Value) {
         let request = json!({"type": "sim", "project_root": self.project, "op": op});
-        writeln!(self.to, "{request}").unwrap();
+        write_line(&mut self.to, &request).unwrap();
     }
 
     fn input(&mut self, event: Value) {
@@ -279,16 +410,21 @@ impl Pane {
     /// From `act` to the first frame that differs.
     #[track_caller]
     fn until_it_changes(&mut self, act: impl FnOnce(&mut Self)) -> Duration {
+        self.change_after(act).expect("no changed frame in 20 s")
+    }
+
+    fn change_after(&mut self, act: impl FnOnce(&mut Self)) -> Option<Duration> {
         let seen = self.seen.clone();
         seen.lock().unwrap().changed = None;
         let start = Instant::now();
         act(self);
-        let mut when = None;
-        eventually("a changed frame", Duration::from_secs(20), || {
-            when = seen.lock().unwrap().changed;
-            when.is_some()
-        });
-        when.unwrap() - start
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Some(when) = seen.lock().unwrap().changed {
+                return Some(when - start);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
     }
 
     /// Waits until the picture has stood still, so the next change answers the next touch.
@@ -304,27 +440,33 @@ impl Pane {
         }
     }
 
-    /// How long `places`, tapped in turn, take to show: the middle one, the slowest but
-    /// for one in twenty, and each slow one with what came in meanwhile.
-    fn times_taps(&mut self, count: usize, places: &[(f64, f64)]) {
+    /// How long a finger down at `(x, y)`, on something that then changes at once and is still
+    /// otherwise, takes to show: the middle time of 50, which has a limit, and the slowest
+    /// but for one in twenty. `count` tells how many touches got there: when one does not
+    /// show, whether the touch was lost or the picture.
+    #[track_caller]
+    fn times_taps(&mut self, (x, y): (f64, f64), count: impl Fn() -> String) {
+        const TAPS: usize = 50;
         let mut times = Vec::new();
-        for n in 0..count {
+        for tap in 1..=TAPS {
             self.settles();
             let before = self.seen.lock().unwrap().frames;
-            let (x, y) = places[n % places.len()];
-            let took = self.until_it_changes(|pane| pane.tap(x, y));
-            if took > Duration::from_millis(300) {
+            let Some(took) = self.change_after(|pane| pane.tap(x, y)) else {
                 let frames = self.seen.lock().unwrap().frames - before;
-                println!("slow tap {n} at {x},{y}: {took:?}, {frames} frames by then");
-            }
+                panic!(
+                    "tap {tap} did not show: {} got there, {frames} frames came",
+                    count()
+                );
+            };
             times.push(took);
         }
         times.sort();
-        let (middle, p95) = (times[count / 2], times[(count * 95).div_ceil(100) - 1]);
+        let (median, p95) = (times[TAPS / 2], times[(TAPS * 95).div_ceil(100) - 1]);
         println!(
-            "{count} taps to a changed frame: median {middle:?}, p95 {p95:?}, longest {:?}",
-            times[count - 1]
+            "{TAPS} taps to a changed frame: median {median:?}, p95 {p95:?}, longest {:?}",
+            times[TAPS - 1]
         );
+        assert!(median < Duration::from_millis(120), "a touch shows late");
     }
 
     /// The first frame is a JPEG of the size asked for.
@@ -576,6 +718,87 @@ fn android_simulator_through_pu_sim() {
         world.see("Opened pusimtest://hello");
         assert_eq!(world.refusal(&["open-url", "nosuch:thing"]), "SIM_BAD_URL");
     });
+    parts.run("volume and shake", || {
+        world.see("Greet");
+        world.pu(&["button", "volume-up"]);
+        world.see("Louder");
+        world.pu(&["button", "volume-down"]);
+        world.see("Quieter");
+        world.pu(&["button", "shake"]);
+        world.see("Shaken");
+        world.pu(&["tap", "Greet"]);
+        world.pu(&["wait", "Shaken", "--gone"]);
+    });
+    parts.run("picking", || {
+        world.see("Greet");
+        world.picks_red(&sim_id);
+        world.pu(&["rotate", "landscape-left"]);
+        world.picks_red(&sim_id);
+        world.pu(&["rotate", "portrait"]);
+        world.see("Greet");
+        let nowhere = json!({"action": "pick", "sim_id": sim_id, "x": 1.5, "y": 0.5});
+        assert_eq!(world.ask(nowhere)["code"], "SIM_OFF_SCREEN");
+    });
+    parts.run("permissions", || {
+        let names = [
+            "camera",
+            "microphone",
+            "photos",
+            "contacts",
+            "calendar",
+            "location",
+            "notifications",
+        ];
+        // What Android notes of each, for how it asks again.
+        let flags = || {
+            let adb = Path::new(&std::env::var("ANDROID_HOME").unwrap()).join("platform-tools/adb");
+            let said = test_isolation::program(adb, &world.home)
+                .args(["shell", "dumpsys", "package", APP])
+                .output();
+            let said = String::from_utf8(said.unwrap().stdout).unwrap();
+            let mut lines = said.lines();
+            let camera = lines.find(|line| line.contains("permission.CAMERA: granted="));
+            camera.unwrap().to_string()
+        };
+        for (decision, may) in [("grant", "yes"), ("revoke", "no"), ("reset", "no")] {
+            for name in names {
+                world.pu(&["permission", decision, name, APP]);
+            }
+            // Android ends an app that loses one.
+            world.pu(&["launch", APP, "--relaunch"]);
+            let all: Vec<_> = names.iter().map(|name| format!("{name} {may}")).collect();
+            world.see(&all.join(" "));
+            let fixed = flags().contains("USER_FIXED");
+            assert_eq!(fixed, decision == "revoke", "{}", flags());
+        }
+        let missing = ["permission", "grant", "camera", "com.example.none"];
+        assert_eq!(world.refusal(&missing), "SIM_NO_APP");
+    });
+    parts.run("location", || {
+        world.pu(&["permission", "grant", "location", APP]);
+        world.pu(&["launch", APP, "--relaunch"]);
+        world.see("Greet");
+        world.pu(&["location", "-33.861,151.209"]);
+        world.see("At -33.861 151.209");
+        world.pu(&["location", "clear"]);
+        world.see("At 37.422 -122.084");
+    });
+    parts.run("text size", || {
+        world.pu(&["text-size", "accessibility"]);
+        world.see("Text 2.0");
+        world.pu(&["text-size", "default"]);
+        world.see("Text 1.0");
+    });
+    parts.run("what Android cannot do", || {
+        std::fs::write(world.project.join("push.json"), PUSH).unwrap();
+        let said = world.try_pu(&["push", APP, "push.json"]).unwrap_err();
+        assert!(said.contains("SIM_UNSUPPORTED"), "{said}");
+    });
+    parts.run("text from standard input", || {
+        world.types_unseen("focused", || {
+            world.pu(&["tap", &element(&world.pu(&["snapshot"]), "text-field")]);
+        });
+    });
     parts.run("a phone that is off", || {
         world.pu(&["button", "lock"]);
         std::thread::sleep(Duration::from_secs(2));
@@ -637,6 +860,67 @@ impl Drop for Delete {
     }
 }
 
+/// Everything an app can be told but by touch.
+fn ios_settings(world: &World) {
+    assert_eq!(world.refusal(&["button", "volume-up"]), "SIM_NO_BUTTON");
+    world.pu(&["button", "shake"]);
+    world.see("Shaken");
+
+    let names = [
+        "camera",
+        "microphone",
+        "photos",
+        "contacts",
+        "calendar",
+        "location",
+    ];
+    for (decision, may) in [("grant", "yes"), ("revoke", "no"), ("reset", "asks")] {
+        for name in names.iter().chain(&["notifications"]) {
+            world.pu(&["permission", decision, name, APP]);
+        }
+        // iOS ends an app whose permissions change.
+        world.pu(&["launch", APP, "--relaunch"]);
+        let all: Vec<_> = names.iter().map(|name| format!("{name} {may}")).collect();
+        world.see(&all.join(" "));
+        world.see(&format!("Tell: {may}"));
+    }
+    let missing = ["permission", "grant", "camera", "com.example.none"];
+    assert_eq!(world.refusal(&missing), "SIM_NO_APP");
+
+    for name in ["location", "notifications"] {
+        world.pu(&["permission", "grant", name, APP]);
+    }
+    world.pu(&["launch", APP, "--relaunch"]);
+    world.see("Ready");
+    world.pu(&["location", "-33.861,151.209"]);
+    world.see("At -33.861 151.209");
+    world.pu(&["location", "clear"]);
+    world.pu(&["launch", APP, "--relaunch"]);
+    world.see("Nowhere");
+
+    world.pu(&["text-size", "accessibility"]);
+    world.see("Text UICTContentSizeCategoryAccessibilityL");
+    world.pu(&["text-size", "default"]);
+    world.pu(&["wait", "CategoryAccessibilityL", "--gone"]);
+    world.see("Text UICTContentSizeCategoryL");
+
+    std::fs::write(world.project.join("push.json"), PUSH).unwrap();
+    world.pu(&["push", APP, "push.json"]);
+    world.see("Told Hello from afar");
+    world.pu(&["tap", "Greet"]);
+    let again = PUSH.replace("afar", "a pipe");
+    world
+        .try_pu_fed(AGENT, &["push", APP, "-"], &again)
+        .unwrap();
+    world.see("Told Hello from a pipe");
+    assert_eq!(
+        world.refusal(&["push", "com.example.none", "push.json"]),
+        "SIM_NO_APP"
+    );
+    world.pu(&["tap", "Greet"]);
+    world.see("Greeted");
+}
+
 #[test]
 #[ignore = "needs a Mac with Xcode and an iOS simulator runtime"]
 fn ios_simulator_through_pu_sim() {
@@ -654,6 +938,8 @@ fn ios_simulator_through_pu_sim() {
 
     world.pu(&["launch", SETTINGS]);
     world.see("General");
+    // Before anything was typed, too.
+    world.locks_and_unlocks("General");
     // A scroll goes as far as it says and no further: a fling would end where the long one does,
     // with Accessibility gone. The same one back shows the top again.
     for (amount, stays) in [("0.5", true), ("0.8", false)] {
@@ -689,8 +975,23 @@ fn ios_simulator_through_pu_sim() {
         eventually(text, Duration::from_secs(10), || {
             world.pu(&["snapshot"]).contains(&value)
         });
+        // Also after a lock and an unlock, with nothing between them.
+        world.pu(&["button", "lock"]);
+        world.pu(&["button", "lock"]);
+        let again = format!("{text} again");
+        let outline = world.pu(&["snapshot"]);
+        world.pu(&["type", &element(&outline, "text-field"), &again]);
+        let value = format!("value={}", serde_json::to_string(&again).unwrap());
+        eventually(&again, Duration::from_secs(10), || {
+            world.pu(&["snapshot"]).contains(&value)
+        });
         world.pu(&["launch", SETTINGS, "--relaunch"]);
     }
+    world.types_unseen("focused", || {
+        let outline = world.see("General");
+        world.pu(&["tap", &element(&outline, "text-field")]);
+    });
+    world.pu(&["launch", SETTINGS, "--relaunch"]);
 
     // What a person pastes in a pane arrives too, once they allow it.
     let outline = world.see("General");
@@ -725,8 +1026,6 @@ fn ios_simulator_through_pu_sim() {
     times.sort();
     println!("touch to a changed frame, after a drag began: {times:?}");
     assert_eq!(world.refusal(&["tap", "General"]), "SIM_HUMAN_DRIVING");
-    // A row of Settings, then the button back from its page.
-    pane.times_taps(50, &[(0.5, 0.6), (0.08, 0.09)]);
     pane.input(json!({"kind": "button", "button": "home"}));
     world.see_no("General");
     pane.report();
@@ -758,9 +1057,23 @@ fn ios_simulator_through_pu_sim() {
     let bare = log.matches("has nothing in it yet").count();
     println!("looks that found nothing to read yet: {bare}");
 
-    // Turned: what is tapped is what is seen.
+    // How long a touch takes to show, on what changes at a touch and is still otherwise.
     world.pu(&["launch", APP]);
     world.see("Ready");
+    let info = sim(&world);
+    let side = |name: &str| info["screen"][name].as_f64().unwrap();
+    let (x, y) = (80.0 / side("width"), 1.0 - 80.0 / side("height"));
+    let pad = world.ask(json!({"action": "pick", "sim_id": sim_id, "x": x, "y": y}));
+    assert_eq!(pad["element"]["label"], "Pad", "{pad}");
+    let mut pane = Pane::attach(&world, &sim_id);
+    pane.shows();
+    pane.times_taps((x, y), || {
+        let pick = json!({"action": "pick", "sim_id": sim_id, "x": x, "y": y});
+        world.ask(pick)["element"]["value"].to_string()
+    });
+    drop(pane);
+
+    // Turned: what is tapped is what is seen.
     let turned = world.pu(&["rotate", "landscape-left"]);
     assert!(turned.contains("landscape"), "{turned}");
     world.see("Greet");
@@ -768,6 +1081,12 @@ fn ios_simulator_through_pu_sim() {
     assert!(width > height);
     world.pu(&["tap", "Greet"]);
     world.see("Greeted");
+    let red = world.picks_red(&sim_id);
+    assert_eq!(red["element"]["identifier"], "red");
+    assert_eq!(red["element"]["value"], "full");
+    world.pu(&["rotate", "landscape-right"]);
+    world.picks_red(&sim_id);
+    world.pu(&["rotate", "landscape-left"]);
     // Each press turns it on, past upside down, which no iPhone app follows.
     let turns = ["landscape right", "portrait", "landscape left"];
     for (press, wanted) in turns.iter().enumerate() {
@@ -775,14 +1094,16 @@ fn ios_simulator_through_pu_sim() {
         let shown = sim(&world)["screen"]["orientation"].clone();
         assert_eq!(shown, wanted.replace(' ', "_"), "press {press}");
     }
+    for wanted in ["portrait", "landscape_right", "landscape_left"] {
+        world.pu(&["rotate", "--left"]);
+        assert_eq!(sim(&world)["screen"]["orientation"], wanted);
+    }
     world.pu(&["rotate", "portrait"]);
     world.see("Greeted");
+    world.picks_red(&sim_id);
+    ios_settings(&world);
 
-    // Locked, it shows the lock screen; the same button opens it again.
-    world.pu(&["button", "lock"]);
-    world.see("Swipe up to unlock");
-    world.pu(&["button", "lock"]);
-    world.see("Greeted");
+    world.locks_and_unlocks("Greeted");
     world.pu(&["button", "home"]);
     world.see_no("Greeted");
     world.pu(&["launch", APP]);

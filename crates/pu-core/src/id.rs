@@ -25,6 +25,11 @@ pub fn trigger_id() -> String {
     random_id("tr-")
 }
 
+/// Names one update of this machine (C51).
+pub fn update_id() -> String {
+    random_id("up-")
+}
+
 pub fn session_id() -> String {
     Uuid::new_v4().to_string()
 }

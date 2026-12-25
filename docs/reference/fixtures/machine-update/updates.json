@@ -29,7 +29,7 @@
       "name": "register a Windows development build",
       "message": {
         "type": "register_app",
-        "path": "C:\\Program Files\\PurePoint\\PurePoint.exe",
+        "path": "C:\\Program Files\\PurePoint\\purepoint-windows.exe",
         "version": "0.20.0",
         "can_update": false
       }

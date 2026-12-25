@@ -17,7 +17,7 @@ async fn given_daemon_restart_should_answer_then_ask_the_server_to_restart() {
 }
 
 #[tokio::test]
-async fn given_a_daemon_not_from_a_release_should_refuse_to_update_it() {
+async fn given_a_daemon_nothing_installed_should_refuse_to_update_it() {
     let engine = Engine::new();
 
     let answer = engine
@@ -26,11 +26,12 @@ async fn given_a_daemon_not_from_a_release_should_refuse_to_update_it() {
 
     match answer {
         Response::Error { code, message, .. } => {
-            assert_eq!(code, UPDATE_UNSUPPORTED, "{message}");
-            assert!(
-                message.contains("not installed from a release"),
+            assert_eq!(
+                code,
+                crate::engine_state::codes::UPDATE_UNSUPPORTED,
                 "{message}"
             );
+            assert!(message.contains("Update it on that machine"), "{message}");
         }
         other => panic!("{other:?}"),
     }

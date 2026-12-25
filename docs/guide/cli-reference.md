@@ -206,6 +206,8 @@ is asked for its health, agents and load at the same time, within one deadline
 In `--json`, each of `machines` has its full `stats` (MESH-LOAD): `cpu_count`,
 `load_1m`, `mem_total_bytes`, `mem_used_bytes`, `disk_free_bytes`,
 `disk_total_bytes` (the volume holding worktrees), `agents_running`,
+`agents_resumable` and `agents_ending` (how many of those can be resumed after
+the machine restarts, and how many end for good; absent from v0.19 and earlier),
 `heavy_builds_running`, `on_battery` (absent without a battery),
 `agent_clis` (`[{name, installed}]`), `os` (`macos`, `linux` or `windows`) and
 `sampled_at`. A machine that didn't report has no `stats`. In a project, each
@@ -361,7 +363,7 @@ pu mesh rename <member> <name> [--json]   # on an admin: the name every machine 
 pu mesh recover [--keep <members>] [--drop <members>] [--json]
                                          # make this machine an admin; reads the recovery key, not echoed
 pu mesh restart <member> [--json]        # restart its daemon (an admin)
-pu mesh update <member> [--version <v>] [--json]
+pu mesh update <member> [--version <v>] [--json]   # update it and wait; exits 1 if it fails
 pu mesh wake <member> [--via <member>] [--json]
 ```
 
@@ -585,20 +587,24 @@ pu sim list
 pu sim open [<name>] [--platform ios|android] [--no-show]
 pu sim snapshot
 pu sim tap <ref|label|x,y> [--hold <ms>]
-pu sim type <ref|label|x,y|focused> <text> [--submit]
+pu sim type <ref|label|x,y|focused> <text|-> [--submit]
 pu sim swipe <x,y> <x,y> [--duration <ms>]
 pu sim scroll up|down|left|right [<0-1>]
 pu sim press <key>                          # Enter, Backspace, Tab, ArrowDown, a
-pu sim button home|back|app-switcher|lock   # back is Android only
-pu sim wait <text> [--timeout <ms>]
+pu sim button home|back|app-switcher|lock|volume-up|volume-down|shake   # back and volume are Android only
+pu sim wait <text> [--gone] [--timeout <ms>]
 pu sim screenshot [<path>]
 pu sim record start [<path>] | record stop
 pu sim install <.app|.ipa|.apk>
 pu sim apps | launch <app> [--relaunch] | terminate <app>
 pu sim open-url <address>
 pu sim logs [<app>] [-n <lines>]
-pu sim rotate [portrait|portrait-upside-down|landscape-left|landscape-right]
+pu sim rotate [--left | portrait|portrait-upside-down|landscape-left|landscape-right]
 pu sim appearance light|dark
+pu sim text-size small|default|large|extra-large|accessibility
+pu sim location <latitude,longitude>|clear
+pu sim permission grant|revoke|reset <permission> <app>
+pu sim push <app> <file|->                  # iOS only
 pu sim control human|agent
 pu sim close | shutdown
 ```
@@ -606,6 +612,10 @@ pu sim close | shutdown
 `open` without a name gives PurePoint's own simulator, made the first time. One agent has it until it closes it, exits or leaves it unused for ten minutes. Another command without `--sim` means the one this agent opened. The first open on a Mac downloads about 200 MB, and a first boot can take minutes; the pane shows how far it is.
 
 `snapshot` prints the screen as an outline. Act on the refs in it (`e5`), and take another after the screen changes. Where Android does not say whether a field's text is typed or its hint, the value is marked `(maybe its hint)`. Points are those of the upright screen.
+
+`type <target> -` reads the text from standard input, less the last line break, so it is in no process list or shell history. Nothing prints it. The screen's outline may still show it, as the app does. `wait --gone` returns once the text is no longer on the screen.
+
+A permission is `camera`, `microphone`, `photos`, `contacts`, `calendar`, `location` or `notifications`. `revoke` answers no for good, and `reset` makes the app ask again. The phone may end a running app whose permission changes. A notification is a JSON file such as `{"aps":{"alert":"Hello"}}`; what an app does with it depends on its permission for notifications.
 
 While a person drives, actions fail with `SIM_HUMAN_DRIVING`; `snapshot`, `screenshot` and `logs` still work. Files are saved on the daemon's machine and never replace one that is there.
 

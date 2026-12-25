@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use pu_core::protocol::{SimDriver, SimInputEvent, SimKind, SimPlatform, SimPower, SimTouchPhase};
+use pu_core::protocol::{
+    SimApp, SimDriver, SimInputEvent, SimKind, SimPlatform, SimPower, SimTouchPhase,
+};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -425,12 +427,61 @@ async fn given_an_error_once_the_stream_has_begun_should_be_a_notice_and_go_on()
         SimOp::Rotate {
             sim_id: None,
             orientation: None,
+            left: true,
         },
         1,
     );
     assert_request(
         conn.request().await,
         serde_json::json!({"type": "sim", "project_root": "/p",
-            "op": {"action": "rotate", "sim_id": null, "orientation": null}}),
+            "op": {"action": "rotate", "sim_id": null, "orientation": null, "left": true}}),
     );
+}
+
+#[tokio::test]
+async fn given_an_install_on_the_stream_should_report_the_app_it_answered() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let session = SimSession::start(daemon.client(), options(), sink);
+    let mut conn = daemon.accept().await;
+    conn.request().await;
+    conn.send(&Response::SimAttached {
+        sim: sim(SimPower::On),
+    })
+    .await;
+    next(&mut seen).await;
+    assert_eq!(next(&mut seen).await, SimEvent::Live);
+    session.send_on(
+        SimOp::Install {
+            sim_id: None,
+            path: "C:\\drops\\a\\app.apk".into(),
+        },
+        1,
+    );
+    conn.request().await;
+    conn.send(&Response::SimApps {
+        sim_id: "S1".into(),
+        apps: vec![SimApp {
+            app_id: "com.example.app".into(),
+            name: "Example".into(),
+        }],
+    })
+    .await;
+    assert_eq!(
+        next(&mut seen).await,
+        SimEvent::Apps {
+            apps: vec![SimApp {
+                app_id: "com.example.app".into(),
+                name: "Example".into()
+            }]
+        }
+    );
+    // A plain ok tells nothing: the next event is what follows it.
+    conn.send(&Response::Ok).await;
+    conn.send(&Response::SimApps {
+        sim_id: "S1".into(),
+        apps: vec![],
+    })
+    .await;
+    assert_eq!(next(&mut seen).await, SimEvent::Apps { apps: vec![] });
 }
