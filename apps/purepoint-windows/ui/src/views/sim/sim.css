@@ -273,3 +273,11 @@
   gap: 6px;
   min-width: 320px;
 }
+
+/* A file dragged over the screen: where it goes. */
+.sim-drop {
+  background: color-mix(in srgb, var(--pp-card-background) 85%, transparent);
+  outline: 2px dashed var(--pp-accent, currentColor);
+  outline-offset: -8px;
+  pointer-events: none;
+}

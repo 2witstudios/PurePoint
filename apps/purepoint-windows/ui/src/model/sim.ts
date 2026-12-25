@@ -659,6 +659,48 @@ export function controlShortcut(control: SimControl): string | null {
   }
 }
 
+// MARK: - Dropped apps
+
+/** The app files each platform installs (C6): iOS a `.app` or `.ipa`, Android an `.apk`. */
+const APP_FILES: Readonly<Record<SimPlatform, readonly string[]>> = {
+  ios: ['.app', '.ipa'],
+  android: ['.apk'],
+};
+
+/**
+ * Whether a file dropped on a pane can be installed (C6): an app file for its platform, and
+ * only on a simulator on this computer, whose daemon can read the file. Otherwise what the pane
+ * says.
+ */
+export function droppedApp(
+  name: string,
+  platform: SimPlatform,
+  local: boolean,
+  machineName: string | null,
+): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+  const lower = name.toLowerCase();
+  const any = [...APP_FILES.ios, ...APP_FILES.android];
+  if (!any.some((end) => lower.endsWith(end))) {
+    return { ok: false, message: 'Drop an app: an .app or .ipa for iOS, or an .apk for Android.' };
+  }
+  if (!local) {
+    return {
+      ok: false,
+      message: `This simulator is on ${machineName ?? 'another machine'}: drop the app on a pane there, or install it with \`pu sim install\`.`,
+    };
+  }
+  if (!APP_FILES[platform].some((end) => lower.endsWith(end))) {
+    return {
+      ok: false,
+      message:
+        platform === 'android'
+          ? 'This is an Android simulator: it installs an .apk.'
+          : 'This is an iOS simulator: it installs an .app built for the simulator, or an .ipa.',
+    };
+  }
+  return { ok: true };
+}
+
 // MARK: - Links
 
 /**

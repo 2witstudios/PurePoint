@@ -15,6 +15,7 @@
 //! stream, where it acts as the person, and `sim_close` ends the session. One-shot ops (list,
 //! open, shut down) go through `daemon_request` / `machine_request` like any other request.
 
+pub mod drops;
 pub mod session;
 
 use std::sync::Arc;

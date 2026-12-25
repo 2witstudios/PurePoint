@@ -52,6 +52,7 @@ import {
   quarterTurnLeft,
   controlShortcut,
   linkToOpen,
+  droppedApp,
   type SimShortcut,
   simSubtitle,
   streamSize,
@@ -61,7 +62,7 @@ import {
 } from '../../model/sim.ts';
 import type { SimInfo, SimInputEvent, SimPlatform, SimScreen } from '../../protocol';
 import { revealInExplorer } from '../../services/opener.ts';
-import type { OpenSimStream } from '../../services/sim.ts';
+import { type OpenSimStream, saveDrop as saveDropFile } from '../../services/sim.ts';
 import {
   SimSession,
   type SimFrame,
@@ -69,6 +70,7 @@ import {
   type SimRequest,
 } from '../../state/simSession.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { errorText } from '../../state/liveSession.ts';
 import { useLiveFrames } from '../browser/liveFrames.ts';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
 import { SimPicker } from './SimPicker.tsx';
@@ -106,6 +108,8 @@ export interface SimPaneViewProps {
   onEnded?: (ended: boolean) => void;
   /** Tests stream from a fake; the app from the backend. */
   open?: OpenSimStream;
+  /** Copies a dropped app file to this computer and returns its path (tests: a fake). */
+  saveDrop?: (file: File) => Promise<string>;
   clipboard?: Pick<Clipboard, 'readText' | 'writeText'>;
 }
 
@@ -151,6 +155,7 @@ function SimViewer({
   onDriven,
   onEnded,
   open,
+  saveDrop = saveDropFile,
   clipboard,
 }: SimPaneViewProps & { simId: string }) {
   const clip = clipboard ?? systemClipboard();
@@ -190,6 +195,8 @@ function SimViewer({
   const refused = useStore(session.store, (s) => s.refused);
   const asking = useStore(session.store, (s) => s.asking);
   const [showsPicker, setShowsPicker] = useState(false);
+  /** A file is being dragged over the screen (SIM-35). */
+  const [dropping, setDropping] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
   const driven = phase.kind === 'live' && sim?.driver === 'human';
   useEffect(() => {
@@ -367,7 +374,43 @@ function SimViewer({
           />
         )}
       </div>
-      <div className="browser-body sim-body">
+      <div
+        className="browser-body sim-body"
+        onDragOver={(event) => {
+          // Files only: a pane tab dragged over the pane is the grid's.
+          if (!event.dataTransfer.types.includes('Files')) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+          setDropping(true);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false);
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer.types.includes('Files')) return;
+          event.preventDefault();
+          setDropping(false);
+          const file = event.dataTransfer.files[0];
+          if (file === undefined || sim === null) return;
+          const check = droppedApp(file.name, sim.platform, machineId === null, machineName);
+          if (!check.ok) {
+            session.tell(check.message);
+            return;
+          }
+          if (!drives) {
+            session.tell(reason);
+            return;
+          }
+          saveDrop(file).then(
+            (path) => {
+              session.installAndLaunch(path, file.name);
+            },
+            (error: unknown) => {
+              session.tell(`Could not read ${file.name}: ${errorText(error)}`);
+            },
+          );
+        }}
+      >
         <SimCanvas
           ref={canvasRef}
           frame={frame}
@@ -405,6 +448,12 @@ function SimViewer({
               setShowsPicker(true);
             }}
           />
+        )}
+        {dropping && (
+          <div className="browser-overlay sim-drop" data-testid="sim-drop">
+            <Icon name="arrow.down" size={28} className="browser-message-icon" />
+            <span className="browser-overlay-text">Drop to install and open</span>
+          </div>
         )}
         {notice !== null && (
           <NoticeView

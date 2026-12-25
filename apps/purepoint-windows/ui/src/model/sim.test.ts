@@ -7,6 +7,7 @@ import {
   asRotation,
   canDriveSims,
   canDoShortcut,
+  droppedApp,
   controlShortcut,
   linkToOpen,
   quarterTurnLeft,
@@ -554,5 +555,29 @@ describe('linkToOpen (SIM-32)', () => {
     expect(linkToOpen('localhost:3000/x')).toBe('https://localhost:3000/x');
     expect(linkToOpen('')).toBeNull();
     expect(linkToOpen('two words')).toBeNull();
+  });
+});
+
+describe('droppedApp (SIM-35, C6)', () => {
+  it('takes an app file for the platform, on a simulator on this computer', () => {
+    expect(droppedApp('Example.APK', 'android', true, null)).toEqual({ ok: true });
+    expect(droppedApp('Example.ipa', 'ios', true, null)).toEqual({ ok: true });
+    expect(droppedApp('Example.app', 'ios', true, null)).toEqual({ ok: true });
+  });
+
+  it('says why not: no app file, another machine, or the other platform’s app', () => {
+    expect(droppedApp('notes.txt', 'android', true, null)).toEqual({
+      ok: false,
+      message: 'Drop an app: an .app or .ipa for iOS, or an .apk for Android.',
+    });
+    expect(droppedApp('Example.apk', 'android', false, 'Studio')).toEqual({
+      ok: false,
+      message:
+        'This simulator is on Studio: drop the app on a pane there, or install it with `pu sim install`.',
+    });
+    expect(droppedApp('Example.ipa', 'android', true, null)).toEqual({
+      ok: false,
+      message: 'This is an Android simulator: it installs an .apk.',
+    });
   });
 });

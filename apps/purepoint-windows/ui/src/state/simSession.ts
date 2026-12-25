@@ -27,7 +27,12 @@ import type {
   SimSupport,
 } from '../protocol';
 import { SIM_FAILED_AFTER, SIM_NOTICE_MS, SIM_PASTE_MAX_BYTES, type SimPhase } from '../model/sim';
-import { type OpenSimStream, type SimStreamEvent, openSimStream } from '../services/sim';
+import {
+  type OpenSimStream,
+  type SimStreamEvent,
+  forgetDrop,
+  openSimStream,
+} from '../services/sim';
 import { daemonRequest } from '../services/daemon';
 import { LiveConnection, TimedNotice, errorText } from './liveSession';
 
@@ -47,6 +52,17 @@ export type SimNotice =
   | { readonly kind: 'text'; readonly text: string }
   /** A screenshot or recording saved on the simulator's machine. */
   | { readonly kind: 'saved'; readonly path: string; readonly recording: boolean };
+
+/** The codes an `install` can be refused with. */
+const INSTALL_REFUSALS: ReadonlySet<string> = new Set([
+  'SIM_BAD_APP',
+  'SIM_BAD_PATH',
+  'SIM_FAILED',
+  'SIM_TIMEOUT',
+  'SIM_NOT_READY',
+  'SIM_BUSY',
+  'SIM_UNSUPPORTED',
+]);
 
 /** How long a saved file's notice stays (it has a button). */
 export const SIM_SAVED_NOTICE_MS = 8000;
@@ -80,6 +96,8 @@ export interface SimSessionOptions {
   readonly mayDrive?: boolean;
   readonly open?: OpenSimStream;
   readonly request?: SimRequest;
+  /** Deletes a dropped app's copy once it was installed or refused. */
+  readonly forgetDrop?: (path: string) => unknown;
   readonly setTimer?: (run: () => void, ms: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
 }
@@ -146,6 +164,9 @@ export class SimSession {
   private tookControl = false;
   private knownName: string | null = null;
   private drawnSize: { width: number; height: number } | null = null;
+  /** A dropped app being installed (SIM-35): its copy and its name. */
+  private installing: { readonly path: string; readonly name: string } | null = null;
+  private readonly forget: (path: string) => unknown;
 
   constructor(options: SimSessionOptions) {
     this.projectRoot = options.projectRoot;
@@ -153,6 +174,7 @@ export class SimSession {
     this.onSim = options.onSim ?? (() => undefined);
     this.mayDrive = options.mayDrive ?? true;
     this.request = options.request ?? daemonRequest;
+    this.forget = options.forgetDrop ?? forgetDrop;
     const open = options.open ?? openSimStream;
     this.store = createStore<SimSessionFields>()(() => ({
       phase: { kind: 'connecting' },
@@ -218,6 +240,7 @@ export class SimSession {
   stop(): void {
     this.connection.stop();
     this.notices.clear();
+    this.installed();
   }
 
   /** Attaches again after the stream ended or failed. */
@@ -278,6 +301,38 @@ export class SimSession {
   /** A quarter turn clockwise, or to `orientation`. */
   rotate(orientation?: SimOrientation): void {
     this.send(orientation === undefined ? { action: 'rotate' } : { action: 'rotate', orientation });
+  }
+
+  /**
+   * Installs a dropped app from `path` on this computer, then opens it with the app id the
+   * install answers (SIM-35, C6). On the pane's stream, as everything the person does there.
+   */
+  installAndLaunch(path: string, name: string): void {
+    if (!this.isOn || this.watching) {
+      this.forget(path);
+      if (!this.isOn) this.say('Start the simulator first, then drop the app again.');
+      return;
+    }
+    if (this.installing !== null) {
+      this.forget(path);
+      this.say(`${this.installing.name} is still being installed.`);
+      return;
+    }
+    this.installing = { path, name };
+    this.notices.show({ kind: 'text', text: `Installing ${name}\u2026` }, 5 * 60 * 1000);
+    this.send({ action: 'install', path });
+  }
+
+  /** Says `text` over the screen for a moment. */
+  tell(text: string): void {
+    this.say(text);
+  }
+
+  private installed(): { readonly path: string; readonly name: string } | null {
+    const installing = this.installing;
+    this.installing = null;
+    if (installing !== null) this.forget(installing.path);
+    return installing;
   }
 
   /** Opens a web address or an app's deep link on it (Open Link, SIM-32). */
@@ -390,8 +445,31 @@ export class SimSession {
           SIM_SAVED_NOTICE_MS,
         );
         return;
+      case 'apps': {
+        const installing = this.installed();
+        if (installing === null) return;
+        const app = event.apps[0];
+        if (app === undefined) {
+          this.say(`Installed ${installing.name}. Open it from the home screen.`);
+          return;
+        }
+        this.say(`Installed ${app.name}; opening it.`);
+        this.send({ action: 'launch', app_id: app.app_id });
+        return;
+      }
+      case 'done': {
+        // An install whose app could not be told answers this; anything else needs no word.
+        const installing = this.installed();
+        if (installing !== null) {
+          this.say(`Installed ${installing.name}. Open it from the home screen.`);
+        }
+        return;
+      }
       case 'notice':
         this.tookControl = false;
+        // A refused install: its copy is no longer needed, and the refusal says why. Other
+        // refusals (a button it lacks) leave an install under way alone.
+        if (INSTALL_REFUSALS.has(event.code)) this.installed();
         if (event.code === 'not_granted') this.store.setState({ refused: true });
         if (event.code !== 'not_granted' || this.acted) this.say(event.message);
         return;

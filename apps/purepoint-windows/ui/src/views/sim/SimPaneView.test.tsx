@@ -54,12 +54,14 @@ function setup(
     readText: vi.fn(() => Promise.resolve('hello')),
     writeText: vi.fn(() => Promise.resolve()),
   };
+  const saveDrop = vi.fn((file: File) => Promise.resolve(`C:\\drops\\1\\${file.name}`));
   const onDriven = vi.fn();
   const onEnded = vi.fn();
   const pane = (revive: number) => (
     <SimPaneView
       revive={revive}
       onDriven={onDriven}
+      saveDrop={saveDrop}
       onEnded={onEnded}
       projectRoot="/p"
       machineId={props.machineId ?? null}
@@ -90,7 +92,7 @@ function setup(
   const revive = (n: number) => {
     rerender(pane(n));
   };
-  return { sent, requests, send, onChoose, opens, clipboard, revive, onDriven, onEnded };
+  return { sent, requests, send, onChoose, opens, clipboard, revive, onDriven, onEnded, saveDrop };
 }
 
 async function flush(): Promise<void> {
@@ -242,6 +244,39 @@ describe('SimPaneView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open' }));
     expect(sent).toEqual([{ action: 'open_url', url: 'https://example.com/a' }]);
     expect(screen.queryByRole('form', { name: 'Open Link' })).not.toBeInTheDocument();
+  });
+
+  it('installs and opens an app dropped on a simulator on this computer', async () => {
+    const { send, sent, saveDrop } = setup();
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const body = screen.getByTestId('sim-canvas').parentElement as HTMLElement;
+    const file = new File(['PK'], 'Example.apk');
+    fireEvent.dragOver(body, { dataTransfer: { types: ['Files'], files: [file] } });
+    expect(screen.getByTestId('sim-drop')).toHaveTextContent('Drop to install and open');
+    fireEvent.drop(body, { dataTransfer: { types: ['Files'], files: [file] } });
+    await flush();
+    expect(saveDrop).toHaveBeenCalledWith(file);
+    expect(sent).toEqual([{ action: 'install', path: 'C:\\drops\\1\\Example.apk' }]);
+    expect(screen.queryByTestId('sim-drop')).not.toBeInTheDocument();
+  });
+
+  it('says why a dropped file is not installed on another machine’s simulator', async () => {
+    const { send, sent, saveDrop } = setup({ machineId: 'm-mac' });
+    await send({ type: 'sim', sim: sim() });
+    await send({ type: 'live' });
+    const body = screen.getByTestId('sim-canvas').parentElement as HTMLElement;
+    fireEvent.drop(body, {
+      dataTransfer: { types: ['Files'], files: [new File(['PK'], 'Example.apk')] },
+    });
+    await flush();
+    expect(saveDrop).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    expect(
+      screen.getByText(
+        'This simulator is on Studio: drop the app on a pane there, or install it with `pu sim install`.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('types what an input method composed, and nothing for its keys', async () => {

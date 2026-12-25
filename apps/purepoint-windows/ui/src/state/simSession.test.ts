@@ -63,6 +63,7 @@ async function settle(): Promise<void> {
 function session(overrides: Partial<SimSessionOptions> = {}) {
   const backend = fakeBackend();
   const requests: Request[] = [];
+  const forgotten: string[] = [];
   const reply = vi.fn<(request: Request) => Response>(() => ({ type: 'ok' }));
   const s = new SimSession({
     projectRoot: '/p',
@@ -75,9 +76,12 @@ function session(overrides: Partial<SimSessionOptions> = {}) {
     },
     setTimer: () => 0,
     clearTimer: () => undefined,
+    forgetDrop: (path: string) => {
+      forgotten.push(path);
+    },
     ...overrides,
   });
-  return { s, backend, requests, reply };
+  return { s, backend, requests, reply, forgotten };
 }
 
 describe('SimSession', () => {
@@ -360,6 +364,71 @@ describe('SimSession', () => {
     });
     s.paste('hello');
     expect(stream?.sent).toEqual([{ action: 'input', event: { kind: 'text', text: 'hello' } }]);
+  });
+});
+
+describe('SimSession dropped apps (SIM-35)', () => {
+  async function live() {
+    const made = session();
+    made.s.start();
+    await settle();
+    const stream = made.backend.streams[0];
+    stream?.emit({ type: 'sim', sim: sim() });
+    stream?.emit({ type: 'live' });
+    return { ...made, stream };
+  }
+
+  it('installs the dropped app on the stream, then opens the app it answers', async () => {
+    const { s, stream, forgotten } = await live();
+    s.installAndLaunch('C:\\drops\\a\\Example.apk', 'Example.apk');
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'Installing Example.apk\u2026' });
+    stream?.emit({ type: 'apps', apps: [{ app_id: 'com.example', name: 'Example' }] });
+    expect(stream?.sent).toEqual([
+      { action: 'install', path: 'C:\\drops\\a\\Example.apk' },
+      { action: 'launch', app_id: 'com.example' },
+    ]);
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'Installed Example; opening it.' });
+    expect(forgotten).toEqual(['C:\\drops\\a\\Example.apk']);
+  });
+
+  it('says to open it from the home screen when the install could not say which app', async () => {
+    const { s, stream } = await live();
+    s.installAndLaunch('/d/x.apk', 'x.apk');
+    stream?.emit({ type: 'done' });
+    expect(s.state.notice).toEqual({
+      kind: 'text',
+      text: 'Installed x.apk. Open it from the home screen.',
+    });
+    expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
+  });
+
+  it('drops the copy on a refused install, but not on an unrelated refusal', async () => {
+    const { s, stream, forgotten } = await live();
+    s.installAndLaunch('/d/x.apk', 'x.apk');
+    stream?.emit({ type: 'notice', code: 'SIM_NO_BUTTON', message: 'No such button' });
+    expect(forgotten).toEqual([]);
+    stream?.emit({ type: 'notice', code: 'SIM_BAD_APP', message: 'Not an app' });
+    expect(forgotten).toEqual(['/d/x.apk']);
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'Not an app' });
+    // Its late answer opens nothing.
+    stream?.emit({ type: 'apps', apps: [{ app_id: 'com.x', name: 'X' }] });
+    expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
+  });
+
+  it('refuses a drop while it is off, or while another install runs', async () => {
+    const { s, stream, forgotten } = await live();
+    s.installAndLaunch('/d/a.apk', 'a.apk');
+    s.installAndLaunch('/d/b.apk', 'b.apk');
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'a.apk is still being installed.' });
+    expect(forgotten).toEqual(['/d/b.apk']);
+    stream?.emit({ type: 'sim', sim: sim({ power: 'off' }) });
+    s.installAndLaunch('/d/c.apk', 'c.apk');
+    expect(s.state.notice).toEqual({
+      kind: 'text',
+      text: 'Start the simulator first, then drop the app again.',
+    });
+    s.stop();
+    expect(forgotten).toEqual(['/d/b.apk', '/d/c.apk', '/d/a.apk']);
   });
 });
 

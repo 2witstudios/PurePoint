@@ -174,6 +174,8 @@ pub fn run() {
             sim::sim_open,
             sim::sim_send,
             sim::sim_close,
+            sim::drops::sim_save_drop,
+            sim::drops::sim_forget_drop,
             watchers::commands::watch_manifest,
             watchers::commands::watch_worktree,
             watchers::commands::watch_file_tree,
