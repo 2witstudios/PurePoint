@@ -118,13 +118,7 @@ pub async fn run(command: Command, patience: Duration) -> SimResult<Output> {
 
 /// The same for one that takes long or starts others: it dies with the daemon, however that
 /// ends.
-pub async fn run_owned(
-    mut command: Command,
-    patience: Duration,
-    owner: &Owner,
-) -> SimResult<Output> {
-    #[cfg(unix)]
-    command.process_group(0);
+pub async fn run_owned(command: Command, patience: Duration, owner: &Owner) -> SimResult<Output> {
     run_to_end(command, patience, Some(owner)).await
 }
 
@@ -146,6 +140,11 @@ async fn run_to_end(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // The guardian ends a recorded process by its group.
+    #[cfg(unix)]
+    if owner.is_some() {
+        command.process_group(0);
+    }
     #[cfg(windows)]
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let mut child = command.spawn().map_err(failed)?;
