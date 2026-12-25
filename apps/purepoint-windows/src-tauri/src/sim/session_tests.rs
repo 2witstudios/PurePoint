@@ -475,6 +475,12 @@ async fn given_an_install_on_the_stream_should_report_the_app_it_answered() {
             }]
         }
     );
+    // A plain ok tells nothing: the next event is what follows it.
     conn.send(&Response::Ok).await;
-    assert_eq!(next(&mut seen).await, SimEvent::Done);
+    conn.send(&Response::SimApps {
+        sim_id: "S1".into(),
+        apps: vec![],
+    })
+    .await;
+    assert_eq!(next(&mut seen).await, SimEvent::Apps { apps: vec![] });
 }

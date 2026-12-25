@@ -280,7 +280,6 @@ describe('SimPaneView', () => {
     more();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Text Size' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Extra Large' }));
-    await send({ type: 'done' });
     more();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Set Location…' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Latitude, longitude' }), {

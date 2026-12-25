@@ -55,9 +55,6 @@ pub enum SimEvent {
     Saved { what: Saved, path: String },
     /// The apps an `install` (or `apps`) on the stream answered; `app_id` keeps snake case.
     Apps { apps: Vec<SimApp> },
-    /// An op on the stream was done, with nothing more to tell (`install` of an app whose id
-    /// could not be told answers this).
-    Done,
     /// A transient problem to show over the screen (a refused op).
     Notice { code: String, message: String },
     /// The connection failed; the session tries again after `delay_ms`.
@@ -214,7 +211,8 @@ impl Viewer for SimViewer {
                 path,
             },
             Response::SimApps { apps, .. } => SimEvent::Apps { apps },
-            Response::Ok => SimEvent::Done,
+            // A plain ok may answer any op sent meanwhile, and install always answers
+            // sim_apps (C6 v3): it ends nothing, so nothing is told.
             // Attached, then refused after all: the daemon sends nothing more.
             Response::Error { code, message, .. } if !self.begun && code.starts_with("SIM_") => {
                 let message = describe(&code, &message);

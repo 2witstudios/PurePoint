@@ -410,7 +410,7 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     }
   });
 
-  it('ends an install only on sim_apps: an ok or a refusal of something else does not (C6 v3)', async () => {
+  it("ends an install only on sim_apps, and launches even after an error that may be another op's (C6 v3)", async () => {
     const { s, stream, forgotten } = await live();
     s.installAndLaunch('/d/x.apk', 'x.apk');
     s.openLink('example.com');
@@ -421,7 +421,6 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
       { action: 'open_url', url: 'https://example.com' },
       { action: 'text_size', size: 'large' },
     ]);
-    stream?.emit({ type: 'done' });
     stream?.emit({ type: 'notice', code: 'SIM_FAILED', message: 'Nothing opens that' });
     // The copy is still being read.
     expect(forgotten).toEqual([]);

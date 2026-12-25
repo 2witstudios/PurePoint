@@ -593,9 +593,6 @@ export class SimSession {
       case 'apps':
         this.installed(event.apps);
         return;
-      case 'done':
-        // A plain ok may answer anything sent meanwhile: it ends nothing (C6 v3).
-        return;
       case 'notice':
         this.tookControl = false;
         if (event.code === 'not_granted') this.store.setState({ refused: true });
