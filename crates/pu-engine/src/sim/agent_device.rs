@@ -71,6 +71,11 @@ fn answer(stdout: &[u8], complaint: &str) -> SimResult<Value> {
         .error
         .map_or_else(Default::default, |error| (error.code, error.message));
     tracing::debug!(code, message, "agent-device refused");
+    // "Batch failed at step 1 (type): ..." is about our own steps file.
+    let message = match message.strip_prefix("Batch failed at step 1 ") {
+        Some(rest) => rest.split_once("): ").map_or(rest, |(_, why)| why),
+        None => &message,
+    };
     Err(SimError::new(
         "SIM_FAILED",
         format!("the simulator could not do that: {message}"),
