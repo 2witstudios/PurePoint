@@ -16,7 +16,7 @@ use super::super::peer::write_json;
 use super::super::sessions::{Caps, Direction};
 use super::super::unix_now;
 use super::{End, STRIKES, converse, run, run_with};
-use crate::engine_state::codes::{NOT_IN_ROSTER, PEER_BUSY};
+use crate::engine_state::codes::{NOT_IN_ROSTER, PEER_BUSY, REVOKED};
 use crate::test_helpers::{MeshComputer, v017_view};
 
 async fn until(what: &str, check: impl Fn() -> bool) {
@@ -500,6 +500,65 @@ async fn given_a_machine_not_yet_listed_should_refuse_it_and_say_why() {
         assert!(tokio::time::Instant::now() < deadline, "still {error}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// B, which hasn't heard of C, just told C so, and C holds that answer. Both
+/// listen, and know where the other does.
+async fn told_not_listed() -> (
+    MeshComputer,
+    MeshComputer,
+    MeshComputer,
+    [Listener; 2],
+    tokio::time::Instant,
+) {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "bravo");
+    let c = MeshComputer::join(&a, "c");
+    let (on_b, b_address) = listen(&b).await;
+    let (on_c, c_address) = listen(&c).await;
+    for (from, to, address) in [(&c, &b, b_address), (&b, &c, c_address)] {
+        from.store
+            .add_peer(&to.member_id, &address.to_string())
+            .unwrap();
+    }
+    let error = c.engine.mesh_route(&b.member_id).await.err().unwrap();
+    assert_eq!(error.code, NOT_IN_ROSTER, "{error}");
+    (a, b, c, [on_b, on_c], tokio::time::Instant::now())
+}
+
+/// MESH-ISSUE.114: a machine that opens a session here lists this one now,
+/// whatever it said a moment ago.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_machine_that_opens_a_session_should_forget_that_it_did_not_list_this_one() {
+    let (a, b, c, _listening, told) = told_not_listed().await;
+    b.learn(&a).await;
+    b.engine.mesh_route(&c.member_id).await.unwrap();
+    // Well within the 5 s the answer is held for.
+    while let Err(error) = c.engine.mesh_route(&b.member_id).await {
+        assert!(told.elapsed() < Duration::from_secs(3), "still {error}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A removed machine is refused before it could be heard, and gets no session
+/// from here either, whatever is held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_removed_machine_that_dials_should_still_refuse_it_both_ways() {
+    let (a, b, c, [on_b, _on_c], _) = told_not_listed().await;
+    b.learn(&a).await;
+    a.store
+        .revoke(&b.member_id, "lost", None, unix_now())
+        .unwrap();
+    c.learn(&a).await;
+    let refused = b.engine.mesh_route(&c.member_id).await.err().unwrap();
+    assert_eq!(refused.code, REVOKED, "{refused}");
+    assert!(c.engine.mesh_route(&b.member_id).await.is_err());
+    // Nor by an address it still knows.
+    let address = on_b.bound().await[0];
+    let limits = super::super::route::DialLimits::default();
+    let dialled = super::super::route::dial(&c.engine, &b.member_id, &[address], limits).await;
+    assert_eq!(dialled.err().unwrap().code, REVOKED);
+    assert!(c.engine.mesh_sessions().list().is_empty());
 }
 
 /// `admin` grants a phone View on itself, as v0.17 signed it.
