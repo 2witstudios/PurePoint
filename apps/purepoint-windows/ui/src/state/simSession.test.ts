@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response, SimInfo, SimOp } from '../protocol';
 import type { OpenSimStream, SimOpenOptions, SimStream, SimStreamEvent } from '../services/sim';
 import { SimSession, listSims, type SimSessionOptions } from './simSession';
+import { simCover } from '../model/sim';
 
 interface FakeStream {
   readonly projectRoot: string;
@@ -156,6 +157,40 @@ describe('SimSession', () => {
     expect(s.state.sim?.power).toBe('booting');
     // Still the same stream: frames resume on it.
     expect(backend.streams).toHaveLength(1);
+  });
+
+  it('keeps a frame that arrives just before the state saying it is on, and acks it once drawn', async () => {
+    const { s, backend } = session();
+    s.start();
+    await settle();
+    const stream = backend.streams[0];
+    stream?.emit({ type: 'sim', sim: sim({ power: 'booting' }) });
+    stream?.emit({ type: 'live' });
+    stream?.emit({ type: 'frame', seq: 1, data: 'x', width: 1, height: 2, rotation: 0 });
+    // Progress while it starts does not drop it.
+    stream?.emit({
+      type: 'sim',
+      sim: sim({ power: 'booting', progress: { message: 'Starting', percent: 90 } }),
+    });
+    expect(s.state.frame?.seq).toBe(1);
+    expect(simCover(s.state.phase, s.state.sim, s.state.frame !== null, 'x')?.working).toBe(true);
+    s.frameDrawn(1);
+    stream?.emit({ type: 'sim', sim: sim({ power: 'on' }) });
+    expect(s.state.frame?.seq).toBe(1);
+    expect(simCover(s.state.phase, s.state.sim, s.state.frame !== null, 'x')).toBeNull();
+    expect(stream?.sent).toEqual([{ action: 'frame_ack', seq: 1 }]);
+  });
+
+  it('drops the picture once it is turning off', async () => {
+    const { s, backend } = session();
+    s.start();
+    await settle();
+    const stream = backend.streams[0];
+    stream?.emit({ type: 'sim', sim: sim() });
+    stream?.emit({ type: 'live' });
+    stream?.emit({ type: 'frame', seq: 1, data: 'x', width: 1, height: 2, rotation: 0 });
+    stream?.emit({ type: 'sim', sim: sim({ power: 'shutting_down' }) });
+    expect(s.state.frame).toBeNull();
   });
 
   it('shows a gone simulator’s message, and attaches again when it is booted', async () => {
