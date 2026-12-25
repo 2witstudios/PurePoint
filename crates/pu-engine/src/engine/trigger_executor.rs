@@ -591,6 +591,10 @@ impl Engine {
         let Ok(_activity) = self.lock_chat(chat).await else {
             return Step::Wait;
         };
+        // It stays due until the person starts the changed program.
+        if chat.holds_for_changed_program().await {
+            return Step::Wait;
+        }
         let _sending = chat.trigger_send.lock().await;
         let send = TriggerSend {
             request_id: format!(
