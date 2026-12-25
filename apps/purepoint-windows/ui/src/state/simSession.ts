@@ -19,6 +19,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import type {
   Request,
   Response,
+  SimApp,
   SimElement,
   SimInfo,
   SimInputEvent,
@@ -84,14 +85,6 @@ export interface SimChat {
   readonly sharesFiles: boolean;
   /** Puts text in its message box, after what is typed there. Never sends. */
   readonly add: (text: string) => void;
-}
-
-/** An op answered only by `ok`, `sim_apps` or an error, and what to do with the answer. */
-interface Task {
-  readonly op: SimOp;
-  readonly done: (answer: SimStreamEvent) => void;
-  /** The stream ended before the answer. */
-  readonly cancel: () => void;
 }
 
 export interface SimSessionFields {
@@ -194,10 +187,11 @@ export class SimSession {
   private drawnSize: { width: number; height: number } | null = null;
   private readonly forget: (path: string) => unknown;
   /**
-   * Ops the daemon answers with only `ok` or an error (and `install` with `sim_apps`), the
-   * first of them sent. One goes at a time, since an answer does not say which op it is for.
+   * A dropped app being installed: its name, and the copies to delete once the install has
+   * answered. Only an install is answered with `sim_apps` (C6 v3); a plain `ok` may answer
+   * anything sent meanwhile, so it ends nothing.
    */
-  private tasks: Task[] = [];
+  private installing: { name: string; copies: string[] } | null = null;
   /** The newest pick; an older one's answer is dropped. */
   private picks = 0;
   /** Turned to, before the state that says so. */
@@ -276,7 +270,7 @@ export class SimSession {
   stop(): void {
     this.connection.stop();
     this.notices.clear();
-    this.dropTasks();
+    this.interrupted();
     this.stopSelecting();
   }
 
@@ -343,8 +337,7 @@ export class SimSession {
   /**
    * Installs a dropped app from `path` on this computer, then opens it when the install says
    * which app it was (SIM-35, C6 v2); one it cannot name is only installed. Only `sim_apps`
-   * ends an install that worked (C6 v3: it never answers `ok`). On the pane's stream, as
-   * everything the person does there.
+   * ends an install (C6 v3). On the pane's stream, as everything the person does there.
    */
   installAndLaunch(path: string, name: string): void {
     if (!this.isOn || !this.begun) {
@@ -356,29 +349,31 @@ export class SimSession {
       this.forget(path);
       return;
     }
+    const copies = [...(this.installing?.copies ?? []), path];
+    this.installing = { name, copies };
     this.notices.show({ kind: 'text', text: `Installing ${name}\u2026` }, 600_000);
-    this.run(
-      { action: 'install', path },
-      (answer) => {
-        this.forget(path);
-        const only =
-          answer.type === 'apps' && answer.apps.length === 1 ? answer.apps[0] : undefined;
-        if (only !== undefined) {
-          this.say(`Installed ${only.name}.`);
-          this.run({ action: 'launch', app_id: only.app_id });
-        } else if (answer.type === 'apps') {
-          this.say(`Installed ${name}.`);
-        } else if (answer.type === 'done') {
-          // Not an install that worked (C6 v3); nothing to say it did.
-          this.notices.hide();
-        }
-      },
-      // The stream dropped or closed before the answer: say so, rather than leave it waiting.
-      () => {
-        this.forget(path);
-        this.say(`The install of ${name} was interrupted. Drop the app again.`);
-      },
-    );
+    this.send({ action: 'install', path });
+  }
+
+  /** An install answered with the apps it installed, none when it could not tell (C6 v3). */
+  private installed(apps: readonly SimApp[]): void {
+    const installing = this.installing;
+    this.installing = null;
+    for (const copy of installing?.copies ?? []) this.forget(copy);
+    const only = apps.length === 1 ? apps[0] : undefined;
+    // Named as the Mac names it: the first app it says, else the file.
+    this.say(`Installed ${apps[0]?.name ?? installing?.name ?? 'the app'}.`);
+    if (only !== undefined) this.send({ action: 'launch', app_id: only.app_id });
+  }
+
+  /** The stream ended: an install's answer is lost with it. */
+  private interrupted(): void {
+    const installing = this.installing;
+    this.installing = null;
+    this.turningTo = null;
+    if (installing === null) return;
+    for (const copy of installing.copies) this.forget(copy);
+    this.say(`The install of ${installing.name} was interrupted. Drop the app again.`);
   }
 
   /** Says `text` over the screen for a moment. */
@@ -389,37 +384,6 @@ export class SimSession {
   /** Whether the stream has begun: live, with the simulator's state. */
   private get begun(): boolean {
     return this.state.phase.kind === 'live' && this.state.sim !== null;
-  }
-
-  /** Queues `op`, which the daemon answers with only `ok`, `sim_apps` or an error. */
-  private run(
-    op: SimOp,
-    done: (answer: SimStreamEvent) => void = () => undefined,
-    cancel: () => void = () => undefined,
-  ): void {
-    if (!this.begun || this.watching) {
-      cancel();
-      return;
-    }
-    this.tasks.push({ op, done, cancel });
-    if (this.tasks.length === 1) this.send(op);
-  }
-
-  private finishTask(answer: SimStreamEvent): void {
-    const task = this.tasks.shift();
-    if (task === undefined) return;
-    const next = this.tasks[0];
-    if (next !== undefined) this.send(next.op);
-    task.done(answer);
-  }
-
-  /** The stream ended: what was waiting gets no answer. */
-  private dropTasks(): void {
-    const tasks = this.tasks;
-    this.tasks = [];
-    this.turningTo = null;
-    if (tasks.length > 0) this.notices.hide();
-    for (const task of tasks) task.cancel();
   }
 
   /** A quarter turn against the clock (Ctrl+Left); an iPhone skips upside down. */
@@ -435,7 +399,7 @@ export class SimSession {
   /** Opens what a person typed: a web page or an app's deep link (Open Link, SIM-32). */
   openLink(typed: string): void {
     const link = linkToOpen(typed);
-    if (link !== null) this.run({ action: 'open_url', url: link });
+    if (link !== null) this.send({ action: 'open_url', url: link });
   }
 
   /** Sets the simulator's location from what a person typed (SIM-34). */
@@ -445,15 +409,15 @@ export class SimSession {
       this.say(LOCATION_HELP);
       return;
     }
-    this.run({ action: 'location', at });
+    this.send({ action: 'location', at });
   }
 
   clearLocation(): void {
-    this.run({ action: 'location', at: null });
+    this.send({ action: 'location', at: null });
   }
 
   setTextSize(size: SimTextSize): void {
-    this.run({ action: 'text_size', size });
+    this.send({ action: 'text_size', size });
   }
 
   // MARK: Selecting (SIM-31)
@@ -518,7 +482,7 @@ export class SimSession {
 
   /** Opens a web address or an app's deep link on it (Open Link, SIM-32). */
   openUrl(url: string): void {
-    this.run({ action: 'open_url', url });
+    this.send({ action: 'open_url', url });
   }
 
   toggleAppearance(): void {
@@ -627,20 +591,20 @@ export class SimSession {
         );
         return;
       case 'apps':
+        this.installed(event.apps);
+        return;
       case 'done':
-        this.finishTask(event);
+        // A plain ok may answer anything sent meanwhile: it ends nothing (C6 v3).
         return;
       case 'notice':
         this.tookControl = false;
-        // The refusal of what was waiting for an answer, which says why.
-        this.finishTask(event);
         if (event.code === 'not_granted') this.store.setState({ refused: true });
         if (event.code !== 'not_granted' || this.acted) this.say(event.message);
         return;
       case 'retrying':
         // Control is the stream's: the daemon gives it back when the connection drops.
         this.tookControl = false;
-        this.dropTasks();
+        this.interrupted();
         this.stopSelecting();
         this.store.setState({
           drivingHere: false,
@@ -653,7 +617,7 @@ export class SimSession {
       case 'closed':
         this.connection.stop();
         this.tookControl = false;
-        this.dropTasks();
+        this.interrupted();
         this.stopSelecting();
         this.store.setState({
           phase: { kind: 'closed', message: event.message },
@@ -665,7 +629,7 @@ export class SimSession {
       case 'failed':
         this.connection.stop();
         this.tookControl = false;
-        this.dropTasks();
+        this.interrupted();
         this.stopSelecting();
         this.store.setState({
           phase: { kind: 'failed', code: event.code, message: event.message },

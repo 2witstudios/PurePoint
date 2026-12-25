@@ -367,7 +367,7 @@ describe('SimSession', () => {
   });
 });
 
-describe('SimSession tasks: install, links, location, text size (SIM-32, 34, 35)', () => {
+describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () => {
   async function live() {
     const made = session();
     made.s.start();
@@ -392,68 +392,42 @@ describe('SimSession tasks: install, links, location, text size (SIM-32, 34, 35)
   });
 
   it('launches nothing when the install does not say which app it was (C6 v2)', async () => {
-    const answers: SimStreamEvent[] = [
-      { type: 'apps', apps: [] },
-      {
-        type: 'apps',
-        apps: [
-          { app_id: 'a', name: 'A' },
-          { app_id: 'b', name: 'B' },
-        ],
-      },
-    ];
-    for (const answer of answers) {
+    for (const apps of [
+      [],
+      [
+        { app_id: 'a', name: 'A' },
+        { app_id: 'b', name: 'B' },
+      ],
+    ]) {
       const { s, stream } = await live();
       s.installAndLaunch('/d/x.apk', 'x.apk');
-      stream?.emit(answer);
-      expect(s.state.notice).toEqual({ kind: 'text', text: 'Installed x.apk.' });
+      stream?.emit({ type: 'apps', apps });
+      expect(s.state.notice).toEqual({
+        kind: 'text',
+        text: apps.length === 0 ? 'Installed x.apk.' : 'Installed A.',
+      });
       expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
     }
   });
 
-  it('takes only sim_apps as an install that worked, never a plain ok (C6 v3)', async () => {
+  it('ends an install only on sim_apps: an ok or a refusal of something else does not (C6 v3)', async () => {
     const { s, stream, forgotten } = await live();
-    s.installAndLaunch('/d/x.apk', 'x.apk');
-    stream?.emit({ type: 'done' });
-    expect(s.state.notice).toBeNull();
-    expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
-    // Its copy is still let go of: the install has answered.
-    expect(forgotten).toEqual(['/d/x.apk']);
-  });
-
-  it('ends an install the stream closed or failed under, and says so', async () => {
-    for (const end of [
-      { type: 'closed', reason: 'removed', message: 'Gone' },
-      { type: 'failed', code: 'SIM_UNAVAILABLE', message: 'No' },
-    ] satisfies SimStreamEvent[]) {
-      const { s, stream, forgotten } = await live();
-      s.installAndLaunch('/d/a.apk', 'a.apk');
-      s.openLink('example.com');
-      stream?.emit(end);
-      expect(forgotten).toEqual(['/d/a.apk']);
-      expect(s.state.notice).toEqual({
-        kind: 'text',
-        text: 'The install of a.apk was interrupted. Drop the app again.',
-      });
-      // Nothing left waiting: what comes later is not taken for it.
-      expect(stream?.sent).toEqual([{ action: 'install', path: '/d/a.apk' }]);
-    }
-  });
-
-  it('sends one task at a time, so each answer is its own', async () => {
-    const { s, stream } = await live();
     s.installAndLaunch('/d/x.apk', 'x.apk');
     s.openLink('example.com');
     s.setTextSize('large');
-    expect(stream?.sent).toEqual([{ action: 'install', path: '/d/x.apk' }]);
-    // A refused install still answers, and the next goes.
-    stream?.emit({ type: 'notice', code: 'SIM_BAD_APP', message: 'Not an app' });
-    expect(s.state.notice).toEqual({ kind: 'text', text: 'Not an app' });
-    expect(stream?.sent.at(-1)).toEqual({ action: 'open_url', url: 'https://example.com' });
+    // Sent at once: only an install answers with apps, so nothing waits on another.
+    expect(stream?.sent).toEqual([
+      { action: 'install', path: '/d/x.apk' },
+      { action: 'open_url', url: 'https://example.com' },
+      { action: 'text_size', size: 'large' },
+    ]);
     stream?.emit({ type: 'done' });
-    expect(stream?.sent.at(-1)).toEqual({ action: 'text_size', size: 'large' });
-    stream?.emit({ type: 'done' });
-    expect(stream?.sent).toHaveLength(3);
+    stream?.emit({ type: 'notice', code: 'SIM_FAILED', message: 'Nothing opens that' });
+    // The copy is still being read.
+    expect(forgotten).toEqual([]);
+    stream?.emit({ type: 'apps', apps: [{ app_id: 'com.x', name: 'X' }] });
+    expect(forgotten).toEqual(['/d/x.apk']);
+    expect(stream?.sent.at(-1)).toEqual({ action: 'launch', app_id: 'com.x' });
   });
 
   it('sets and clears a location, and says how to type one it cannot read', async () => {
@@ -464,7 +438,6 @@ describe('SimSession tasks: install, links, location, text size (SIM-32, 34, 35)
       text: 'Type a location as latitude, longitude: 51.5074, -0.1278',
     });
     s.setLocation('51.5074, -0.1278');
-    stream?.emit({ type: 'done' });
     s.clearLocation();
     expect(stream?.sent).toEqual([
       { action: 'location', at: { latitude: 51.5074, longitude: -0.1278 } },
@@ -472,23 +445,34 @@ describe('SimSession tasks: install, links, location, text size (SIM-32, 34, 35)
     ]);
   });
 
-  it('forgets a dropped copy whose answer never comes, and refuses a drop while off', async () => {
+  it('says an install the stream ended under was interrupted, and lets its copy go', async () => {
+    const ends: SimStreamEvent[] = [
+      { type: 'retrying', attempt: 1, delayMs: 300, message: 'x' },
+      { type: 'closed', reason: 'removed', message: 'Gone' },
+      { type: 'failed', code: 'SIM_UNAVAILABLE', message: 'No' },
+    ];
+    for (const end of ends) {
+      const { s, stream, forgotten } = await live();
+      s.installAndLaunch('/d/a.apk', 'a.apk');
+      stream?.emit(end);
+      expect(forgotten).toEqual(['/d/a.apk']);
+      expect(s.state.notice).toEqual({
+        kind: 'text',
+        text: 'The install of a.apk was interrupted. Drop the app again.',
+      });
+    }
+  });
+
+  it('refuses a drop while it is off', async () => {
     const { s, stream, forgotten } = await live();
-    s.installAndLaunch('/d/a.apk', 'a.apk');
-    stream?.emit({ type: 'retrying', attempt: 1, delayMs: 300, message: 'x' });
-    expect(forgotten).toEqual(['/d/a.apk']);
-    expect(s.state.notice).toEqual({
-      kind: 'text',
-      text: 'The install of a.apk was interrupted. Drop the app again.',
-    });
-    stream?.emit({ type: 'live' });
     stream?.emit({ type: 'sim', sim: sim({ power: 'off' }) });
     s.installAndLaunch('/d/c.apk', 'c.apk');
     expect(s.state.notice).toEqual({
       kind: 'text',
       text: 'Start the simulator first, then drop the app again.',
     });
-    expect(forgotten).toEqual(['/d/a.apk', '/d/c.apk']);
+    expect(forgotten).toEqual(['/d/c.apk']);
+    expect(stream?.sent).toEqual([]);
   });
 });
 
