@@ -14,6 +14,7 @@ use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use pu_core::canon::CanonicalPath;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -198,7 +199,7 @@ struct Process {
 /// `path` as given and with its links resolved, which is how the system names a program.
 fn both(path: &Path) -> Vec<PathBuf> {
     let mut paths = vec![path.to_path_buf()];
-    paths.extend(path.canonicalize().ok().filter(|real| real != path));
+    paths.extend(path.canonical().ok().filter(|real| real != path));
     paths
 }
 
