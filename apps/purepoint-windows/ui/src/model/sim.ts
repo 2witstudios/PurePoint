@@ -543,8 +543,17 @@ function chord(modifiers: readonly string[], code: string): SimInputEvent[] {
  * Ctrl+A/C/X/Z edit text in the simulator (Command on iOS, Control on Android); Ctrl+V pastes
  * this computer's clipboard; other Ctrl chords are the app's.
  */
-export function simKeyPress(input: KeyInput, down: boolean, platform: SimPlatform): SimKeyAction {
+export function simKeyPress(
+  input: KeyInput & { readonly isComposing?: boolean },
+  down: boolean,
+  platform: SimPlatform,
+): SimKeyAction {
   if (!down) return { kind: 'ignore' };
+  // A dead key or an input method's key only starts a character: what it composes arrives
+  // as text (a dead key's next press, or `compositionend`), never by the key's position.
+  if (input.isComposing === true || input.key === 'Dead' || input.key === 'Process') {
+    return { kind: 'ignore' };
+  }
   const code = input.code === '' || input.code === 'Unidentified' ? null : input.code;
   if (code !== null && MODIFIER_CODES.has(code)) return { kind: 'ignore' };
   // AltGr arrives as Ctrl+Alt and types its character.

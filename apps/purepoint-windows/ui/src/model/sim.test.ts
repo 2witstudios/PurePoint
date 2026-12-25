@@ -250,6 +250,23 @@ describe('simKeyPress', () => {
     });
   });
 
+  it('sends nothing for a dead or composing key, and the character it composes as text', () => {
+    expect(simKeyPress({ ...keys, key: 'Dead', code: 'BracketLeft' }, true, 'ios')).toEqual({
+      kind: 'ignore',
+    });
+    expect(simKeyPress({ ...keys, key: 'Process', code: 'KeyN' }, true, 'ios')).toEqual({
+      kind: 'ignore',
+    });
+    expect(
+      simKeyPress({ ...keys, key: 'n', code: 'KeyN', isComposing: true }, true, 'android'),
+    ).toEqual({ kind: 'ignore' });
+    // The press after a dead key types the composed character.
+    expect(simKeyPress({ ...keys, key: 'é', code: 'KeyE' }, true, 'ios')).toEqual({
+      kind: 'send',
+      events: [{ kind: 'text', text: 'é' }],
+    });
+  });
+
   it('edits text with Ctrl+A/C/X/Z as Command on iOS and Control on Android; Ctrl+V pastes', () => {
     const copy = { ...keys, ctrlKey: true, key: 'c', code: 'KeyC' };
     expect(simKeyPress(copy, true, 'ios')).toEqual({

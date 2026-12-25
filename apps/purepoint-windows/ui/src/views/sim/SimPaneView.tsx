@@ -586,6 +586,8 @@ function SimCanvas({
 }: SimCanvasProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement | null>(null);
+  /** Takes the keyboard, so an input method composes into it; nothing stays typed there. */
+  const keys = useRef<HTMLTextAreaElement>(null);
   /** The picture on screen, redrawn when the pane changes size (a still screen sends none). */
   const shown = useRef<{ image: HTMLImageElement; frame: SimFrame } | null>(null);
   /** Where the upright screen is drawn, in CSS pixels of the pane: input maps through it. */
@@ -787,8 +789,12 @@ function SimCanvas({
       data-testid="sim-canvas"
       data-interactive={interactive}
       tabIndex={0}
+      onFocus={(event) => {
+        // The keyboard goes to the composing field inside.
+        if (event.target === event.currentTarget) keys.current?.focus({ preventScroll: true });
+      }}
       onPointerDown={(event) => {
-        event.currentTarget.focus({ preventScroll: true });
+        (keys.current ?? event.currentTarget).focus({ preventScroll: true });
         onFocus();
         if (!interactive) return;
         if (event.pointerType === 'touch') {
@@ -852,14 +858,45 @@ function SimCanvas({
       onKeyUp={(event) => {
         handleKey(event, false);
       }}
+      onCompositionEnd={(event) => {
+        // What an input method composed: typed as committed text.
+        if (interactive && event.data !== '') onInput({ kind: 'text', text: event.data });
+        if (keys.current !== null) keys.current.value = '';
+      }}
     >
       <canvas ref={canvas} className="browser-canvas-surface" />
+      <textarea
+        ref={keys}
+        className="sim-keys"
+        data-testid="sim-keys"
+        aria-label="Simulator keyboard"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        tabIndex={-1}
+        onInput={(event) => {
+          // Keys went to the simulator; outside a composition nothing stays here.
+          if (!event.nativeEvent.isComposing) event.currentTarget.value = '';
+        }}
+      />
     </div>
   );
 
   function handleKey(event: ReactKeyboardEvent<HTMLDivElement>, down: boolean) {
     if (!interactive) return;
-    const action = simKeyPress(event, down, platform);
+    const action = simKeyPress(
+      {
+        key: event.key,
+        code: event.code,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        isComposing: event.nativeEvent.isComposing,
+      },
+      down,
+      platform,
+    );
     switch (action.kind) {
       case 'paste':
         event.preventDefault();
