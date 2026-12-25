@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::input::{join, unturned, unturned_by};
 use super::kit::{Kit, Kits};
-use super::procs::{self, Owner, Recorded};
+use super::procs::{self, Engines, Owner, Recorded};
 use super::seams::*;
 use super::{SimError, SimResult, keys, simctl};
 
@@ -116,10 +116,19 @@ impl Hub {
         }
     }
 
+    async fn sweep(&self) {
+        procs::sweep(Engines {
+            kits: self.kits.folder().into(),
+            run: self.run.clone(),
+            daemon: None,
+        })
+        .await;
+    }
+
     async fn start(&self, kit: &Kit) -> SimResult<Running> {
         std::fs::create_dir_all(&self.run).map_err(super::files::unwritable)?;
         // What an earlier daemon left behind.
-        procs::sweep(self.run.clone(), Vec::new()).await;
+        self.sweep().await;
         let free = std::net::TcpListener::bind(("127.0.0.1", 0))
             .and_then(|socket| socket.local_addr())
             .map_err(|error| failed(&error.to_string()))?;
@@ -681,7 +690,7 @@ impl Screen for HubScreen {
     fn outline(&self) -> Fut<'_, Vec<Node>> {
         Box::pin(async move {
             let elements: Vec<Element> = self.ask("ax").await.map_err(|error| {
-                tracing::debug!(%error, "a simulator's outline could not be read");
+                tracing::warn!(%error, "a simulator's outline could not be read");
                 failed("its outline could not be read; try again, or take a screenshot")
             })?;
             let mut nodes = Vec::new();
@@ -709,14 +718,24 @@ impl Screen for HubScreen {
 }
 
 impl HubScreen {
-    async fn ask<T: serde::de::DeserializeOwned>(&self, what: &str) -> reqwest::Result<T> {
+    /// Or why not, in the server's own words where it has any.
+    async fn ask<T: serde::de::DeserializeOwned>(&self, what: &str) -> Result<T, String> {
         let request = self
             .http
             .get(format!("{}/{what}", self.base))
             .bearer_auth(&self.token);
-        // Its errors would name the address, which has no token in it.
-        let answer = request.timeout(ANSWER).send().await?;
-        answer.error_for_status()?.json().await
+        let why = |error: reqwest::Error| error.without_url().to_string();
+        let answer = request.timeout(ANSWER).send().await.map_err(why)?;
+        let status = answer.status();
+        if status.is_success() {
+            return answer.json().await.map_err(why);
+        }
+        let said = answer.text().await.unwrap_or_default();
+        let said: String = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        Err(format!(
+            "{status} {}",
+            said.chars().take(200).collect::<String>()
+        ))
     }
 }
 
@@ -748,7 +767,7 @@ impl Screens for Hub {
                 return Ok(());
             };
             let _ = hub.child.start_kill();
-            procs::sweep(self.run.clone(), Vec::new()).await;
+            self.sweep().await;
             let _ = hub.child.wait().await;
             self.owner.forget(hub.recorded).await;
             Ok(())

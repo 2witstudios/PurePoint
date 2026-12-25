@@ -3,16 +3,18 @@
 //!
 //! Killing the process the daemon started is not enough. `agent-device` puts its own
 //! daemon, `xcodebuild` and helpers in process groups of their own, and stopping it leaves
-//! some running. But each carries this daemon's run folder on its command line, or was
-//! started by one that does, so a sweep by that folder finds them and nobody else's.
+//! some running. A sweep finds those by what they are *and* whose they are: a kit's Node,
+//! or a tool it starts, that has this daemon's run folder among its arguments; and what
+//! those started. A shell, an editor or an agent given the same path is none of them.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use pu_core::canon::CanonicalPath;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -164,81 +166,120 @@ fn processes() -> System {
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always),
     );
     system
 }
 
-/// Kills every process that names `folder` on its command line, `also`, and everything
-/// those started. Returns how many.
-pub async fn sweep(folder: PathBuf, also: Vec<Recognised>) -> usize {
-    tokio::task::spawn_blocking(move || sweep_now(&folder, &also))
-        .await
-        .unwrap_or(0)
-}
+/// What `agent-device` starts that outlives it, given a path in the run folder.
+const TOOLS: [&str; 3] = ["xcodebuild", "xcrun", "simctl"];
 
-/// A process known by its id and by something its command line has to contain: the id
-/// alone may be another's by now.
+/// Whose processes a sweep ends.
 #[derive(Debug, Clone)]
-pub struct Recognised {
-    pub pid: Option<u32>,
-    pub names: String,
+pub struct Engines {
+    /// Every version set's folder, `~/.pu/sim`: a kit's Node runs from in there.
+    pub kits: PathBuf,
+    /// This daemon's own folder, or one engine's part of it.
+    pub run: PathBuf,
+    /// The one process that has no path in `run` among its arguments: `agent-device`'s own
+    /// daemon, by the id it noted. The id may be another's by now, so it has to be a kit's
+    /// Node running `agent-device` as well.
+    pub daemon: Option<u32>,
 }
 
-fn sweep_now(folder: &Path, also: &[Recognised]) -> usize {
-    if folder.as_os_str().is_empty() {
-        return 0;
-    }
-    // A path of its own, or an option's value. Not one merely mentioned: an agent's prompt
-    // is on its command line too.
-    let within = |arg: &OsStr| {
-        let arg = arg.to_string_lossy();
-        let value = arg.split_once('=').map_or("", |(_, value)| value);
-        Path::new(&*arg).starts_with(folder) || Path::new(value).starts_with(folder)
-    };
-    let system = processes();
-    let us = Pid::from_u32(std::process::id());
-    let says = |pid: Pid, what: &str| {
-        system.process(pid).is_some_and(|process| {
-            process
-                .cmd()
+struct Process {
+    pid: u32,
+    parent: Option<u32>,
+    program: PathBuf,
+    args: Vec<OsString>,
+}
+
+/// `path` as given and with its links resolved, which is how the system names a program.
+fn both(path: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![path.to_path_buf()];
+    paths.extend(path.canonical().ok().filter(|real| real != path));
+    paths
+}
+
+impl Engines {
+    /// The engines in `table`, and everything those started.
+    fn among(&self, table: &[Process]) -> HashSet<u32> {
+        if !self.kits.is_absolute() || !self.run.is_absolute() {
+            return HashSet::new();
+        }
+        let (kits, run) = (both(&self.kits), both(&self.run));
+        // By component, so `run/1` is not `run/10`.
+        let within = |path: &Path, folders: &[PathBuf]| folders.iter().any(|f| path.starts_with(f));
+        // A path of its own, or an option's value; not one that is only mentioned.
+        let names_run = |arg: &OsString| {
+            let arg = arg.to_string_lossy();
+            let value = arg.split_once('=').map_or("", |(_, value)| value);
+            within(Path::new(&*arg), &run) || within(Path::new(value), &run)
+        };
+        let runs_agent_device = |arg: &OsString| {
+            let path = Path::new(arg);
+            within(path, &kits) && path.iter().any(|part| part == "agent-device")
+        };
+        let is_engine = |process: &Process| {
+            let name = process.program.file_name().unwrap_or_default();
+            let node = name == super::kit::node_name() && within(&process.program, &kits);
+            let tool = TOOLS.iter().any(|tool| name == *tool);
+            // `agent-device` builds one that the simulator runs, not its daemon.
+            within(&process.program, &run)
+                || (node || tool) && process.args.iter().any(names_run)
+                || node
+                    && self.daemon == Some(process.pid)
+                    && process.args.iter().any(runs_agent_device)
+        };
+        let mut found: HashSet<u32> = table
+            .iter()
+            .filter(|process| is_engine(process))
+            .map(|process| process.pid)
+            .collect();
+        // And their children, however deep.
+        loop {
+            let children: Vec<u32> = table
                 .iter()
-                .any(|arg| arg.to_string_lossy().contains(what))
-        })
-    };
-    let mut doomed: HashSet<Pid> = system
-        .processes()
-        .keys()
-        .copied()
-        .filter(|pid| {
-            system
-                .process(*pid)
-                .is_some_and(|p| p.cmd().iter().any(|arg| within(arg)))
-                || also.iter().any(|known| {
-                    known.pid.is_none_or(|id| Pid::from_u32(id) == *pid) && says(*pid, &known.names)
-                })
-        })
-        .collect();
-    // And their children, however deep.
-    loop {
-        let children: Vec<Pid> = system
+                .filter(|process| !found.contains(&process.pid))
+                .filter(|process| process.parent.is_some_and(|parent| found.contains(&parent)))
+                .map(|process| process.pid)
+                .collect();
+            if children.is_empty() {
+                break;
+            }
+            found.extend(children);
+        }
+        found.remove(&std::process::id());
+        found
+    }
+}
+
+/// Kills `engines` and everything they started. Returns how many.
+pub async fn sweep(engines: Engines) -> usize {
+    let swept = tokio::task::spawn_blocking(move || {
+        let system = processes();
+        let table: Vec<Process> = system
             .processes()
             .iter()
-            .filter(|(pid, process)| {
-                !doomed.contains(pid) && process.parent().is_some_and(|p| doomed.contains(&p))
+            // A thread is no process of its own (Linux lists both).
+            .filter(|(_, process)| process.thread_kind().is_none())
+            .map(|(pid, process)| Process {
+                pid: pid.as_u32(),
+                parent: process.parent().map(Pid::as_u32),
+                program: process.exe().map(Path::to_path_buf).unwrap_or_default(),
+                args: process.cmd().to_vec(),
             })
-            .map(|(pid, _)| *pid)
             .collect();
-        if children.is_empty() {
-            break;
-        }
-        doomed.extend(children);
-    }
-    doomed.remove(&us);
-    doomed
-        .iter()
-        .filter(|pid| system.process(**pid).is_some_and(|process| process.kill()))
-        .count()
+        engines
+            .among(&table)
+            .into_iter()
+            .filter_map(|pid| system.process(Pid::from_u32(pid)))
+            .filter(|process| process.kill())
+            .count()
+    });
+    swept.await.unwrap_or(0)
 }
 
 /// What tells one boot of a simulator from another: its first process. `marks` are texts
@@ -275,51 +316,200 @@ pub async fn boots(marks: Vec<[String; 2]>) -> Vec<Option<String>> {
 mod tests {
     use super::*;
 
-    fn sleeper(script: &str, arg: &Path) -> tokio::process::Child {
-        Command::new("/bin/sh")
-            .arg("-c")
-            .arg(script)
-            .arg("sh")
-            .arg(arg)
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
+    const NODE: &str = "/h/.pu/sim/v1/node";
+    const RUN: &str = "/h/.pu/state/d.sock/sim/1";
+
+    /// Which of `table` (id, parent, program, arguments) a sweep would end.
+    fn found(daemon: Option<u32>, table: &[(u32, u32, &str, &[&str])]) -> Vec<u32> {
+        let engines = Engines {
+            kits: "/h/.pu/sim".into(),
+            run: RUN.into(),
+            daemon,
+        };
+        let table: Vec<_> = table
+            .iter()
+            .map(|(pid, parent, program, args)| Process {
+                pid: *pid,
+                parent: Some(*parent),
+                program: program.into(),
+                args: std::iter::once(program)
+                    .chain(*args)
+                    .map(OsString::from)
+                    .collect(),
+            })
+            .collect();
+        let mut found: Vec<_> = engines.among(&table).into_iter().collect();
+        found.sort_unstable();
+        found
+    }
+
+    #[test]
+    fn given_engines_and_what_they_started_should_find_them_all() {
+        let xcodebuild = "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild";
+        let table: [(u32, u32, &str, &[&str]); 7] = [
+            (
+                10,
+                1,
+                NODE,
+                &[
+                    "--report-directory=/h/.pu/state/d.sock/sim/1/screens",
+                    "cli.mjs",
+                ],
+            ),
+            (11, 10, "/usr/bin/helper", &[]),
+            (12, 11, "/bin/sh", &["-c", "sleep 9"]),
+            // Left behind: its parent is gone.
+            (
+                20,
+                1,
+                xcodebuild,
+                &["-derivedDataPath", "/h/.pu/state/d.sock/sim/1/control/dd"],
+            ),
+            (
+                30,
+                1,
+                NODE,
+                &["/h/.pu/sim/v1/node_modules/agent-device/dist/daemon.js"],
+            ),
+            (31, 30, xcodebuild, &["test"]),
+            // Its parent is the simulator.
+            (
+                40,
+                2,
+                "/h/.pu/state/d.sock/sim/1/control/snapshot-bridge",
+                &["serve"],
+            ),
+        ];
+        assert_eq!(found(None, &table), [10, 11, 12, 20, 40]);
+        assert_eq!(found(Some(30), &table), [10, 11, 12, 20, 30, 31, 40]);
+    }
+
+    #[test]
+    fn given_anyone_else_who_names_the_folder_should_leave_them_and_their_children() {
+        let log = "/h/.pu/state/d.sock/sim/1/log";
+        let sibling = "--report-directory=/h/.pu/state/d.sock/sim/10";
+        let table: [(u32, u32, &str, &[&str]); 12] = [
+            (10, 1, "/bin/zsh", &[RUN]),
+            (11, 10, "/usr/bin/tail", &["-f", log]),
+            (12, 10, "/usr/bin/grep", &["-r", "x", RUN]),
+            (13, 1, "/usr/bin/vim", &[log]),
+            (
+                14,
+                1,
+                "/h/.local/bin/claude",
+                &["look into /h/.pu/state/d.sock/sim/1", RUN],
+            ),
+            (15, 14, "/bin/bash", &["-c", "sleep 9"]),
+            // The person's own Node, and one that only borrows the name.
+            (16, 1, "/usr/local/bin/node", &[RUN]),
+            (17, 1, "/h/.pu/sim-notes/node", &[RUN]),
+            // Another daemon's engines, and tools at other work.
+            (18, 1, NODE, &[sibling]),
+            (
+                19,
+                1,
+                "/usr/bin/xcodebuild",
+                &["-derivedDataPath", "/h/.pu/state/d.sock/sim/10"],
+            ),
+            (20, 1, "/usr/bin/xcodebuild", &["-project", "App.xcodeproj"]),
+            (21, 1, "/h/.pu/sim/v1/other", &[RUN]),
+        ];
+        assert_eq!(found(None, &table), [0; 0]);
+        // An id noted long ago may be anyone's by now.
+        for noted in [14, 16, 18] {
+            assert_eq!(found(Some(noted), &table), [0; 0]);
+        }
+    }
+
+    /// Not a test: what `given_real_processes…` runs a copy of this program for.
+    #[test]
+    fn an_engine_idles() {
+        if std::env::var_os("PU_TEST_ENGINE").is_none() {
+            return;
+        }
+        #[allow(clippy::disallowed_methods, reason = "a test's own child")]
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("61.5")
             .spawn()
-            .unwrap()
+            .unwrap();
+        println!("child {}", child.id());
+        let _ = child.wait();
+    }
+
+    /// Its first line that starts with "child", as the id that follows.
+    async fn child_of(process: &mut tokio::process::Child) -> i32 {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
+        loop {
+            let line = lines.next_line().await.unwrap().expect("a child");
+            if let Some((_, id)) = line.split_once("child ") {
+                return id.trim().parse().unwrap();
+            }
+        }
     }
 
     #[tokio::test]
-    async fn given_processes_of_a_run_folder_should_kill_them_their_children_and_no_other() {
+    async fn given_real_processes_should_end_the_engine_and_its_child_and_no_shell() {
         let dir = tempfile::tempdir().unwrap();
-        let (mine, theirs) = (dir.path().join("mine"), dir.path().join("theirs"));
-        // The child names nothing; it is found through its parent.
-        let mut ours = sleeper("sleep 61.5 & echo $!; wait", &mine);
-        let mut other = sleeper("sleep 61.5 & echo $!; wait", &theirs);
-        // An agent told about the folder is no engine.
-        let prompt = format!("look into {}", mine.display());
-        let mut told = sleeper("sleep 61.5 & wait", Path::new(&prompt));
-        let mut line = String::new();
-        let mut out = tokio::io::BufReader::new(ours.stdout.take().unwrap());
-        tokio::io::AsyncBufReadExt::read_line(&mut out, &mut line)
-            .await
-            .unwrap();
-        let child: i32 = line.trim().parse().unwrap();
-        assert_eq!(sweep(mine, Vec::new()).await, 2);
+        let (kits, run) = (dir.path().join("sim"), dir.path().join("run/1"));
+        std::fs::create_dir_all(kits.join("v1")).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let node = kits.join("v1").join(super::super::kit::node_name());
+        std::fs::copy(std::env::current_exe().unwrap(), &node).unwrap();
+        let start = |mut command: Command| {
+            command
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        let engine = |run: &Path| {
+            let mut command = Command::new(&node);
+            command
+                .args([
+                    "--exact",
+                    "sim::procs::tests::an_engine_idles",
+                    "--nocapture",
+                ])
+                .arg(run)
+                .env("PU_TEST_ENGINE", "1");
+            start(command)
+        };
+        let mut shell = Command::new("/bin/sh");
+        shell
+            .args(["-c", "sleep 61.5 & echo child $!; wait", "sh"])
+            .arg(&run);
+        let (mut ours, mut shell) = (engine(&run), start(shell));
+        let mut sibling = engine(&dir.path().join("run/10"));
+        let child = child_of(&mut ours).await;
+        let others = [child_of(&mut shell).await, child_of(&mut sibling).await];
+
+        let engines = Engines {
+            kits,
+            run,
+            daemon: None,
+        };
+        assert_eq!(sweep(engines).await, 2);
         let ended = tokio::time::timeout(Duration::from_secs(5), ours.wait()).await;
         assert!(!ended.unwrap().unwrap().success());
-        let gone = || nix::sys::signal::kill(nix::unistd::Pid::from_raw(child), None).is_err();
+        let runs = |id| nix::sys::signal::kill(nix::unistd::Pid::from_raw(id), None).is_ok();
         for _ in 0..100 {
-            if gone() {
+            if !runs(child) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(gone());
-        assert!(other.try_wait().unwrap().is_none());
-        assert!(told.try_wait().unwrap().is_none());
-        assert_eq!(sweep(PathBuf::from(prompt), Vec::new()).await, 2);
-        let _ = told.wait().await;
-        assert_eq!(sweep(theirs, Vec::new()).await, 2);
-        let _ = other.wait().await;
+        assert!(!runs(child));
+        assert!(shell.try_wait().unwrap().is_none());
+        assert!(sibling.try_wait().unwrap().is_none());
+        assert!(others.into_iter().all(runs));
+        for id in others {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(id),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
     }
 
     #[tokio::test]
