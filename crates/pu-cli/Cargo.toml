@@ -39,6 +39,8 @@ path = "src/main.rs"
 base64 = { workspace = true }
 # test-support: integration tests that embed an Engine keep worktrees out of ~/.pu (#594).
 pu-engine = { path = "../pu-engine", features = ["test-support"] }
+# Reads the pictures the simulator tests take.
+image = { version = "0.25", default-features = false, features = ["png"] }
 # C49 step 3's test device: a `pu-enroll/1` client (already built for the engine).
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
