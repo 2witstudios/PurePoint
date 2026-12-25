@@ -51,6 +51,9 @@ const DEFAULT_DRAG: Duration = Duration::from_millis(300);
 /// snapshot shows stays where it was. Android wants 40 ms between the last move and the lift
 /// (`VelocityTracker`), by the clock of a phone that may itself be late to see either.
 const DRAG_REST: Duration = Duration::from_millis(250);
+/// How far a finger that rests on an iPhone moves, back and forth. One that does not move at
+/// all sends nothing there, and lifting it flings the list however long it rested.
+const HAIR: f64 = 0.0005;
 /// How long the engine may take to hand a touch over.
 const TOUCH_PATIENCE: Duration = Duration::from_secs(10);
 const TAP: Duration = Duration::from_millis(40);
@@ -1573,7 +1576,15 @@ impl SimManager {
             }
         }
         if still.is_ok() {
-            still = self.hold(right, rest).await;
+            let length = (to.0 - from.0).hypot(to.1 - from.1);
+            let stirs = right.sim.platform == SimPlatform::Ios && length > 0.0;
+            // Back along the way it came, which is on the screen.
+            let aside = stirs.then(|| {
+                let back = HAIR / length;
+                let along = |a: f64, b: f64| b + (a - b) * back;
+                [(along(from.0, to.0), along(from.1, to.1)), to]
+            });
+            still = self.hold(right, rest, aside).await;
         }
         touch(SimTouchPhase::End, at)?;
         still
@@ -1581,7 +1592,13 @@ impl SimManager {
 
     /// Keeps the finger where it is for `rest`, counted from when the engine has handed over
     /// where that is: behind a slow one, the last move and the lift would land together.
-    async fn hold(&self, right: &Right<'_>, rest: Duration) -> SimResult<()> {
+    /// Meanwhile it goes to and fro between the points of `aside`, if any.
+    async fn hold(
+        &self,
+        right: &Right<'_>,
+        rest: Duration,
+        aside: Option<[(f64, f64); 2]>,
+    ) -> SimResult<()> {
         if rest.is_zero() {
             return Ok(());
         }
@@ -1589,6 +1606,7 @@ impl SimManager {
         right.sim.live()?.send(ScreenInput::Mark(waiting.clone()))?;
         let sent = Instant::now();
         let mut since = sent;
+        let mut stirs = aside.iter().flatten().cycle();
         while since.elapsed() < rest {
             tokio::time::sleep(DRAG_STEP).await;
             right.check(true)?;
@@ -1600,6 +1618,8 @@ impl SimManager {
                     ));
                 }
                 since = Instant::now();
+            } else if let Some(at) = stirs.next() {
+                (right.sim).agent_touch(SimTouchPhase::Move, *at, || right.check(true))?;
             }
         }
         Ok(())
