@@ -12,6 +12,7 @@ pub(crate) struct WorkspaceContext {
     worktree: Option<String>,
     cwd: String,
     browser: bool,
+    simulator: bool,
     machine_home: bool,
 }
 
@@ -31,6 +32,7 @@ impl Engine {
             worktree: worktree.map(str::to_owned),
             cwd: cwd.into(),
             browser: !self.is_machine_home(project) && self.browsers.available(),
+            simulator: !self.is_machine_home(project) && self.sims.available(),
             machine_home: self.is_machine_home(project),
         }
     }
@@ -83,6 +85,9 @@ impl WorkspaceContext {
         if self.browser {
             note.push_str("- Browser (its sign-ins are shared by every project on this machine; your tabs are your project's): `pu browser open <url>`, `pu browser tabs`, then `pu browser --tab <tab-id> snapshot`. Use the snapshot refs with `click` or `type` and refresh the snapshot after the page changes. A login page is the person's to complete: show it to them and ask them to click Sign In… in its pane, on the machine this project runs on.\n");
             note.push_str("- To design an interface (a mock-up the person can look at), use the `pu-design` skill.\n");
+        }
+        if self.simulator {
+            note.push_str("- Phone simulator: `pu sim open` starts one and shows it to the person, then `pu sim snapshot` and `tap` or `type` by its refs. `pu sim --help` has the rest.\n");
         }
         note.push_str("- PurePoint's skills reach every agent, whatever its harness: the `pu` skill has the CLI reference.");
         if self.worktree.is_none() {
@@ -276,6 +281,7 @@ mod tests {
             worktree: Some("wt-feature".into()),
             cwd: work.display().to_string(),
             browser: true,
+            simulator: true,
             machine_home: false,
         };
         let second = WorkspaceContext {
@@ -284,6 +290,7 @@ mod tests {
             worktree: None,
             cwd: first.project.clone(),
             browser: false,
+            simulator: false,
             machine_home: false,
             ..first.clone()
         };
@@ -295,11 +302,13 @@ mod tests {
         assert!(note.contains("You are \"River\" (\"ag-first\")"));
         assert!(note.contains("worktree agent in \"wt-feature\""));
         assert!(note.contains("pu browser"));
+        assert!(note.contains("pu sim open"));
         assert!(!note.contains("`pu-orchestrate`"));
         assert!(guard.contains("You are \"Guard\" (\"ag-second\")"));
         assert!(guard.contains("project-root agent"));
         assert!(guard.contains("`pu-orchestrate` skill"));
         assert!(!guard.contains("pu browser"));
+        assert!(!guard.contains("pu sim"));
 
         let mut env = vec![
             ("PU_AGENT_ID".into(), second.id.clone()),
@@ -377,6 +386,7 @@ mod tests {
             worktree: None,
             cwd: temp.path().display().to_string(),
             browser: true,
+            simulator: true,
             machine_home: false,
         };
         let note = context.write().await.unwrap();

@@ -597,6 +597,7 @@ The command acts on `workspace` when given, else on the workspace holding `calle
 | `move_tab` | `tab`, `to_pane`?, `index`?, `new_pane`? | Move a tab to `to_pane` at 1-based `index` (default: last), or into a new pane beside its own |
 | `close_tab` | `tab` | Close a tab; the agent it shows keeps running |
 | `show_page` | `browser_tab` | Put a browser page on screen beside the caller (see below) |
+| `show_sim` | `sim_id` | Put a simulator on screen beside the caller, by the same rule |
 
 `?` marks optional fields. A missing `pane` means the pane showing the caller's chat, or the focused pane when there is no caller.
 
@@ -655,6 +656,81 @@ Watch and drive a tab, as a browser pane does.
 - `{"type": "browser_tab_closed", "tab_id"}`, after which the connection returns to request mode.
 
 The client sends `browser` requests on the same connection. They act as the person at the pane (never refused for `BROWSER_HUMAN_DRIVING`) and only on the attached tab: an op naming another tab is refused with `BROWSER_OTHER_TAB`, and `open` with `BROWSER_NOT_ON_STREAM`. `input`, `resize` and `frame_ack` are answered only on error, and only the newest waiting `resize` is applied; other ops run alongside the stream and their responses arrive between frames, at most 8 outstanding (running or waiting to be written) before further ones are refused with `BROWSER_BUSY`. Any line that is not a `browser` request ends the stream. Ops sent anywhere but an attach stream act as an agent.
+
+## Simulator
+
+A phone simulator on the daemon's machine (`docs/product/simulator.md`). It belongs to the machine; one agent at a time has it. Since protocol 27.
+
+**Request**: `{"type": "sim", "project_root": "/path", "caller": {...}?, "op": {"action": "...", ...}}`. `caller` is the agent asking; without it the person is. Every op but `list` and `open` takes an optional `sim_id`: without it an agent means the one it has. Ops marked * act, and are refused to agents while a person drives.
+
+| Action | Fields | Response |
+|--------|--------|----------|
+| `list` | | `sim_list` `{sims, support: [{platform, available, reason?}]}`. Starts nothing |
+| `open` | `sim`? (name or id), `platform`?, `wait`? (default true) | `sim` once it is on; with `wait: false` at once |
+| `close` | | `ok`: ends the claim, and the simulator stays on |
+| `shutdown` | | `sim`. An agent may turn off only a boot PurePoint started |
+| `snapshot` | | `sim_snapshot` `{sim, tree}`: an outline with `[ref=eN]` |
+| `tap` * | `target`, `hold_ms`? | `ok`. A target is `{by: "ref", ref}`, `{by: "label", label}` or `{by: "point", x, y}` |
+| `type` * | `target`?, `text`, `submit`? | `ok`. Replaces the target's text; without one, types into the focused field |
+| `swipe` * | `from`, `to`, `duration_ms`? | `ok` |
+| `scroll` * | `direction`, `amount`? (0–1, default 0.6) | `ok` |
+| `press` * | `key` (`Enter`, `Backspace`, `a`) | `ok` |
+| `button` * | `button`: `home`/`back`/`app_switcher`/`lock` | `ok` |
+| `rotate` * | `orientation`? | `sim` |
+| `appearance` * | `appearance`: `light`/`dark` | `sim` |
+| `screenshot` | `path`? | `sim_screenshot` `{sim_id, path}` |
+| `record` | `on`, `path`? | `sim` when it starts, `sim_recording` `{sim_id, path}` when it stops |
+| `install` * | `path` | `sim_apps` with the app, or `ok` |
+| `apps` | | `sim_apps` `{sim_id, apps: [{app_id, name}]}` |
+| `launch` * | `app_id`, `relaunch`? | `ok` |
+| `terminate` * | `app_id` | `ok` |
+| `open_url` * | `url` | `ok` |
+| `logs` | `app_id`?, `lines`? (default 200, at most 2000) | `sim_logs` `{sim_id, app_id?, lines}` |
+| `wait` | `text`, `timeout_ms`? | `ok`, or `SIM_TIMEOUT` |
+| `control` | `driver`: `agent`/`human` | `sim` |
+| `input`, `resize`, `frame_ack` | see below | attach streams only |
+
+Agents' positions are points of the upright screen (`sim.screen`); a pane's are fractions of it, 0 to 1.
+
+Errors:
+
+| Code | Meaning |
+|------|---------|
+| `SIM_UNAVAILABLE` | This machine cannot run that kind of simulator; the message says what is missing |
+| `SIM_INSTALL_FAILED` | The iOS engines could not be downloaded or checked |
+| `SIM_NOT_FOUND` | No such simulator, or none this asker may know of; also: nothing on the screen has that label |
+| `SIM_AMBIGUOUS` | Several simulators, or several things on the screen, are called that |
+| `SIM_NOT_OPEN` | The caller has no simulator, and named none |
+| `SIM_NOT_READY` | It is off, starting or reconnecting |
+| `SIM_IN_USE` | Another agent has it |
+| `SIM_HUMAN_DRIVING` | A person drives; wait, or read only |
+| `SIM_NOT_YOURS` | An agent may not turn off what the person turned on |
+| `SIM_NOT_YOUR_AGENT` | Another machine's member named an agent outside its project |
+| `SIM_NO_VIEWER` | `control` to `human` while no pane shows it |
+| `SIM_STALE_REF` | The ref is from an older snapshot, or its element is gone |
+| `SIM_OFF_SCREEN` | That position is outside the screen; scroll first |
+| `SIM_NO_BUTTON`, `SIM_NO_KEY` | It has no such button; no key is called that |
+| `SIM_NO_APP`, `SIM_BAD_APP` | The app is not installed; the file or name is not an app's |
+| `SIM_BAD_URL` | Not an address, or nothing on the phone opens it |
+| `SIM_BAD_PATH`, `SIM_FILE_EXISTS` | The path may not be used; a file is there already |
+| `SIM_RECORDING`, `SIM_NOT_RECORDING` | It is recording already; it is not |
+| `SIM_TIMEOUT` | It took too long, or the text did not appear |
+| `SIM_FAILED` | A tool failed; the message says how |
+| `SIM_TURNED_OFF` | Only in `sim.problem`: it was turned off elsewhere |
+| `SIM_OTHER`, `SIM_BUSY` | Attach streams: the op names another simulator; too many are waiting |
+
+### SimAttach
+
+Watch and drive a simulator, as a pane does.
+
+**Request**: `{"type": "sim_attach", "project_root": "/path", "sim_id": "…"}`
+
+**Response**: `{"type": "sim_attached", "sim": {...}}`, then the stream:
+- `{"type": "sim_frame", "sim_id", "seq", "data", "width", "height", "rotation"}`: a base64 JPEG. Turn it `rotation` degrees clockwise to show it upright. Ack each drawn frame with a `frame_ack` op; at most two are sent un-acknowledged, and newer frames replace undrawn ones.
+- `{"type": "sim_state", "sim": {...}}` whenever anything in it changes: power, progress, problem, driver, claim, orientation.
+- `{"type": "sim_closed", "sim_id", "reason", "message"}` when it was deleted (`removed`) or another project's agent took it (`in_use`). Turning it off does not end the stream.
+
+The client sends `sim` requests on the same connection, for this simulator only. `input` carries an `event`: `touch` `{phase, x, y, x2?, y2?}`, `scroll` `{x, y, dx, dy}`, `key` `{action, code}` (a DOM `KeyboardEvent.code`), `text` or `button`. It takes control from an agent. `resize` `{width, height}` is the size the pane draws at, in pixels.
 
 ## Worktree management
 

@@ -1,0 +1,79 @@
+# Simulator
+
+**Maturity: SPECIFIED** | ID Prefix: SIM | Dependencies: `architecture/ipc-api.md`, `architecture/daemon-engine.md`, `product/browser.md`, `product/machines.md`, `product/desktop-app.md`, `product/ipad-app.md`, `product/windows-app.md`, `product/cli.md`
+
+## Purpose
+
+Show a phone simulator live beside a chat, so the person can touch it and agents can drive it. It is an iOS simulator or an Android emulator on the machine where the project's agents run. A pane shows it on any device in the mesh, including devices that cannot run a simulator themselves. It follows the [browser](browser.md): the same panes, the same rule for who drives, the same frame flow.
+
+"Device" already means a paired phone or iPad in the mesh. Text for the person says "simulator" or "phone".
+
+## Conceptual Model
+
+- **Simulator** = an iOS simulator or Android emulator (AVD) on the daemon's machine. It belongs to the machine, not to a project.
+- **PurePoint's own** = one simulator per platform that PurePoint makes the first time an agent opens one without naming it ("PurePoint iPhone", "PurePoint Phone"). Any other is the person's, and is used only when named.
+- **Claim** = one agent of one project has the simulator. Other agents are refused until it ends.
+- **Driver** = who may act: agents, or the person at a pane. Reading (snapshot, screenshot, logs) always works.
+- **Pane** = a `sim_attach` stream: frames and state out, the person's input in.
+
+```
+agent ── pu sim tap e3 ───────────┐                    ┌─ iOS: simctl, expo-device-hub, agent-device
+                                  ├─► machine's daemon ┤
+pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb, the emulator's control port
+```
+
+## Decisions
+
+! [SIM-D1] **Only the daemon talks to the engines.** Their ports and tokens never reach a pane, a phone or a log.
+
+! [SIM-D2] **iOS uses two pinned npm packages**, `expo-device-hub` 0.30.0 (live screen, touches, keys, outline) and `agent-device` 0.22.13 (text no key types, and the lock), run by a private Node. The first open downloads them (about 200 MB on disk) to `~/.pu/sim/<version set>/`. Every file is checked against a hash built into the daemon, and no install script runs. The person's own Node is never used. Xcode's `simctl` does the rest.
+
+! [SIM-D3] **Android downloads nothing.** The daemon speaks to the emulator's own control port (gRPC on 127.0.0.1, with the emulator's token) for pictures, touches, keys and the clipboard, and uses the SDK's `adb` for the rest. `expo-device-hub` streams Android only as H.264, which the panes do not take. The SDK is found at `ANDROID_HOME`, `ANDROID_SDK_ROOT` or Android Studio's usual place, and must hold the emulator and one phone image. Phones on a cable are not listed.
+
+! [SIM-D4] **Frames follow the browser's rules**, in shared code: base64 JPEG, the newest frame wins, at most two unacknowledged, no larger than the largest pane needs (1200 pixels at most).
+
+! [SIM-D5] **A claim ends** when its agent closes it or exits, or after ten minutes without use. The minutes do not count while a person drives.
+
+! [SIM-D6] **The person wins.** Input from a pane takes control at once, and an agent's swipe already under way lifts its finger and stops. Agents' acts are then refused with `SIM_HUMAN_DRIVING`. Control returns to agents when someone hands it back or the last pane leaves.
+
+! [SIM-D7] **An idle simulator is let go of after 15 minutes.** It is turned off only when this boot is one PurePoint started. A boot the person started is never turned off. Simulators stay on when the daemon stops; the next daemon finds the ones PurePoint started.
+
+! [SIM-D8] **Watching is View, driving is Control** (`sim_attach` and `sim` in a grant). Every op on a pane's stream is checked as an op of its own.
+
+! [SIM-D9] **Another machine's member sees only what its projects have.** With a grant for project A it sees PurePoint's own simulators that are free, and those an agent of project A has. Anything else (another project's, or the person's own that nobody claimed) answers `SIM_NOT_FOUND`, the same as one that does not exist. It may name only agents of its project (`SIM_NOT_YOUR_AGENT`). An open pane closes as soon as another project's agent claims what it shows.
+
+! [SIM-D10] **Files stay where they may.** A path from another machine's member must lie inside its project after links and `..` are resolved (`SIM_BAD_PATH`). No screenshot or recording ever replaces a file, whoever asks (`SIM_FILE_EXISTS`).
+
+! [SIM-D11] **Opening changes a few of the simulator's settings, the person's own included.** iOS: accessibility is on, or apps have no outline; smart punctuation, autocorrection, automatic capitals and the double-space period are off, or `--` arrives as a dash. Android: the screen stays awake.
+
+## Requirements
+
+- Given an agent opens a simulator without naming one, should use PurePoint's own on iOS where the machine can run it, else Android, and make it once however many agents ask.
+- Given an agent opens one, should show it in the agent's workspace while it starts, with what it is waiting for (`--no-show` leaves it out). Should open it all the same when no app is there to show it.
+- Given an opening that fails, should say why in the pane, with a way to try again, and end the claim that opening made.
+- Given a snapshot, should print each thing once, with a ref (`e5`) on it. Refs hold until the next snapshot. A ref whose element moved is tapped where it is now; one that is gone is `SIM_STALE_REF`.
+- Given a label, should act on the one thing with that label, and refuse when there are several (`SIM_AMBIGUOUS`). A row and what is inside it count as one. An empty field with no label is found by its placeholder.
+- Given text for a field, should replace what is in it, and type any language and emoji as written.
+- Given a recording, should save it when it is stopped, when its claim ends or after 30 minutes. Android before 14 stops by itself after three.
+- Given a turned simulator, should take positions on the upright screen as it looks now, from agents and panes alike.
+- Given a daemon that stops, starts again or dies, should leave none of the engines' processes behind.
+
+## Interfaces
+
+- CLI: [`pu sim`](cli.md). Wire: [IPC reference, Simulator](../reference/ipc-api.md#simulator). Protocol 27.
+- Files on the daemon's machine: `~/.pu/sim/screenshots/`, `~/.pu/sim/recordings/`, `~/.pu/sim/<version set>/`, and `sim/` in each daemon's own state folder.
+- Workspace: a tab of kind `simulator`, opened with `show_sim`.
+
+## Limits
+
+- **iOS paste**: text a person pastes in a pane that no key types (é, emoji) makes iOS ask "Allow Paste". Agents' text does not. The first time an agent types such text, or uses the lock, a test runner starts on the simulator, which takes about half a minute.
+- **Android paste**: such text goes through the phone's clipboard, and replaces what was there.
+- **Android outlines** cannot be read while something on the screen keeps moving. Take a screenshot instead.
+- **Android app names** are package names: its shell does not tell what an icon is called.
+- **An emulator the person started without its control port** has to be turned off and opened from PurePoint.
+- Real phones, audio, camera, location and biometrics are not there.
+
+## How it is tested
+
+- Every rule above runs against fake engines (`crates/pu-engine/src/sim/tests.rs`), and the Android control port against a fake gRPC server.
+- `crates/pu-cli/tests/sim_e2e.rs` drives real ones through `pu sim` and a pane, with a daemon on a socket and in a home of its own. **Android** runs in CI (`simulator.yml`) whenever simulator code changes. **iOS** is run by hand on a Mac: `cargo test -p pu-cli --test sim_e2e ios -- --ignored --nocapture`.
