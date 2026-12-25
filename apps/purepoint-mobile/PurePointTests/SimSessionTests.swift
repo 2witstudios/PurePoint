@@ -29,11 +29,17 @@ import XCTest
         }
         session.start()
     }
-    private func attach(power: String = "on", extra: String = "") async {
+    /// Attached and, as from a daemon that lets it, told the state. A size asks for the first
+    /// thing the session sends, which says it read that.
+    private func attach(power: String = "on", extra: String = "", begins: Bool = true) async {
         machine.always("sim") { _ in nil }
         machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim(power: power, extra: extra))}"#)
         open()
+        if begins { session.resize(width: 1, height: 1) }
         await until("live") { self.session.phase == .live }
+        guard begins else { return }
+        machine.push("sim_attach", state(power: power, extra: extra))
+        await until("begun") { self.sent("resize").count == 1 }
     }
     private func until(_ what: String, line: UInt = #line, _ met: () -> Bool) async {
         for _ in 0..<400 {
@@ -191,10 +197,12 @@ import XCTest
         await attach()
         session.resize(width: 600, height: 1300)
         session.resize(width: 600, height: 1300)
-        await until("sized") { self.sent("resize").count == 1 }
+        await until("sized") { self.sent("resize").count == 2 }
         machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim())}"#)
         machine.streams("sim_attach").forEach { $0.close() }
-        await until("sized again") { self.sent("resize").count == 2 }
+        await until("attached again") { self.machine.requests("sim_attach").count == 2 && self.session.phase == .live }
+        machine.push("sim_attach", state())
+        await until("sized again") { self.sent("resize").count == 3 }
         XCTAssertEqual(machine.requests("sim_attach").count, 2)
         XCTAssertEqual(session.phase, .live)
     }
@@ -210,8 +218,22 @@ import XCTest
         XCTAssertEqual(session.cover?.offersOthers, false)
     }
 
+    func testGivenNoStateYetItShouldSendNothingAndThenItsSize() async {
+        await attach(begins: false)
+        session.resize(width: 600, height: 1300)
+        session.input(.button(.home))
+        session.rotate()
+        session.setHumanDriving(true)
+        XCTAssertFalse(session.holdsControl)
+        machine.push("sim_attach", state())
+        await until("sized") { !self.sent("resize").isEmpty }
+        XCTAssertEqual(ops().map { $0["action"] as? String }, ["resize"])
+        session.rotate()
+        await until("turned") { !self.sent("rotate").isEmpty }
+    }
+
     func testGivenARefusalRightAfterAttachingItShouldSayWhyAndOfferToTryAgain() async {
-        await attach()
+        await attach(begins: false)
         machine.push("sim_attach", #"{"type":"error","code":"SIM_UNAVAILABLE","message":"Simulators can\u2019t be listed right now."}"#)
         await until("failed") { self.session.phase == .failed("Simulators can\u{2019}t be listed right now.") }
         XCTAssertEqual(session.cover?.action, .tryAgain)
