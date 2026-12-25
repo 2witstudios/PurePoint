@@ -4,54 +4,68 @@ use std::sync::Arc;
 
 use owo_colors::OwoColorize;
 use pu_core::canon::canonicalize;
-use pu_core::protocol::{AgentInventoryEntry, InventoryKind, Request, Response};
+use pu_core::protocol::{
+    AgentInventoryEntry, InventoryKind, ProjectInventoryEntry, Request, Response,
+};
 
-use crate::{client, commands, error::CliError, output};
+use crate::client::{self, Daemon};
+use crate::commands::{self, machines};
+use crate::error::CliError;
 
-/// One registered project as the selected daemon reports it.
-#[derive(Clone)]
+/// One registered project as its daemon reports it.
+#[derive(Debug, Clone)]
 pub(crate) struct MachineProject {
     pub root: String,
     pub name: String,
     pub available: bool,
     pub error: Option<String>,
+    /// Its repository: what joins checkouts on several machines.
+    pub remote_key: Option<String>,
+    /// It has no agents and no worktrees.
+    pub empty: bool,
 }
 
-/// The projects the selected daemon serves, in registry order.
-pub(crate) async fn registered_projects(socket: &Path) -> Result<Vec<MachineProject>, CliError> {
-    let response = client::send_request(
-        socket,
-        &Request::Inventory {
-            project_root: None,
-            kind: InventoryKind::Projects,
-            state: None,
-        },
-    )
-    .await?;
-    let response = output::check_response(response, false)?;
-    let Response::Inventory(report) = response else {
-        return Err(CliError::Other(
-            "daemon returned no project inventory".into(),
-        ));
-    };
-    Ok(report
-        .projects
-        .into_iter()
-        .map(|p| MachineProject {
-            root: p.project_root,
-            name: p.name,
-            available: p.available,
-            error: p.error,
-        })
-        .collect())
+impl MachineProject {
+    /// A root its daemon was asked about without the registry.
+    pub fn unlisted(root: &str) -> Self {
+        Self {
+            root: root.into(),
+            name: Path::new(root)
+                .file_name()
+                .map_or(root.into(), |name| name.to_string_lossy().into_owned()),
+            available: true,
+            error: None,
+            remote_key: None,
+            empty: false,
+        }
+    }
 }
 
-/// Run one request per project, at most eight connections at a time. Every
+impl From<ProjectInventoryEntry> for MachineProject {
+    fn from(entry: ProjectInventoryEntry) -> Self {
+        Self {
+            root: entry.project_root,
+            name: entry.name,
+            available: entry.available,
+            error: entry.error,
+            remote_key: entry.identity.remote_key,
+            empty: entry.counts.agents == 0 && entry.counts.worktrees == 0,
+        }
+    }
+}
+
+/// The projects a daemon serves, in registry order.
+pub(crate) async fn registered_projects(daemon: &Daemon) -> Result<Vec<MachineProject>, CliError> {
+    let report = machines::inventory(daemon, None, InventoryKind::Projects, None).await?;
+    Ok(report.projects.into_iter().map(Into::into).collect())
+}
+
+/// Run one request per project, at most eight at a time. Every
 /// result keeps its project root, so callers can match replies to sections.
 /// The daemon resolves each request independently, exactly as separate
 /// invocations would, so a machine view needs no protocol change.
 pub(crate) async fn fan_out(
-    socket: &Path,
+    daemon: &Daemon,
     projects: &[MachineProject],
     request_for: impl Fn(&str) -> Request,
 ) -> Vec<(String, Result<Response, CliError>)> {
@@ -61,12 +75,12 @@ pub(crate) async fn fan_out(
         let Ok(permit) = semaphore.clone().acquire_owned().await else {
             break;
         };
-        let socket = socket.to_path_buf();
+        let daemon = daemon.clone();
         let request = request_for(&project.root);
         let root = project.root.clone();
         handles.push(tokio::spawn(async move {
             let _permit = permit;
-            let result = client::send_request(&socket, &request).await;
+            let result = daemon.ask(&request).await;
             (root, result)
         }));
     }
@@ -90,23 +104,10 @@ pub(crate) struct InventoryExtras {
     pub by_unavailable_root: std::collections::HashMap<String, Vec<AgentInventoryEntry>>,
 }
 
-pub(crate) async fn inventory_extras(
-    socket: &Path,
+pub(crate) fn inventory_extras(
     projects: &[MachineProject],
-) -> Result<InventoryExtras, CliError> {
-    let response = client::send_request(
-        socket,
-        &Request::Inventory {
-            project_root: None,
-            kind: InventoryKind::Agents,
-            state: None,
-        },
-    )
-    .await?;
-    let response = output::check_response(response, false)?;
-    let Response::Inventory(report) = response else {
-        return Err(CliError::Other("daemon returned no inventory".into()));
-    };
+    agents: Vec<AgentInventoryEntry>,
+) -> InventoryExtras {
     let available: HashSet<&str> = projects
         .iter()
         .filter(|p| p.available)
@@ -121,7 +122,7 @@ pub(crate) async fn inventory_extras(
         standalone: Vec::new(),
         by_unavailable_root: std::collections::HashMap::new(),
     };
-    for agent in report.agents {
+    for agent in agents {
         match agent.project_root.as_deref() {
             // Agents of available projects come from their per-project
             // reports; unavailable projects' live sessions are kept here so
@@ -137,7 +138,7 @@ pub(crate) async fn inventory_extras(
             _ => extras.standalone.push(agent),
         }
     }
-    Ok(extras)
+    extras
 }
 
 /// A valid project root for scope=global requests, whose handler ignores it:
@@ -145,7 +146,7 @@ pub(crate) async fn inventory_extras(
 /// project can serve (registry empty or every project unavailable). Lets
 /// `--scope global` definition commands run from anywhere.
 pub(crate) async fn global_scope_root(socket: &Path) -> Result<String, CliError> {
-    global_scope_root_for(&registered_projects(socket).await?)
+    global_scope_root_for(&registered_projects(&Daemon::selected(socket)).await?)
 }
 
 /// The pure core of [`global_scope_root`], over an already-fetched registry.
@@ -165,7 +166,10 @@ pub(crate) async fn execution_root(socket: &Path, scope: &str) -> Result<String,
     let resolved = commands::project_root_string()?;
     if scope == "global"
         && root_is_cwd_fallback()
-        && !is_served(&registered_projects(socket).await?, &resolved)
+        && !is_served(
+            &registered_projects(&Daemon::selected(socket)).await?,
+            &resolved,
+        )
     {
         return global_scope_root(socket).await;
     }
@@ -216,7 +220,7 @@ pub(crate) async fn print_machine_definitions(
     empty_note: &str,
     json: bool,
 ) -> Result<(), CliError> {
-    let projects = registered_projects(socket).await?;
+    let projects = registered_projects(&Daemon::selected(socket)).await?;
 
     // The global inventory comes from its own scoped request, so a local
     // definition shadowing a global name in one project cannot hide that
@@ -226,7 +230,7 @@ pub(crate) async fn print_machine_definitions(
     // The probe runs first so the request builder is free for the fan-out.
     let fetchable: Vec<MachineProject> = projects.iter().filter(|p| p.available).cloned().collect();
     let probed_globals = request_globals(socket, &request_for, extract, scope_key).await;
-    let results = fan_out(socket, &fetchable, request_for).await;
+    let results = fan_out(&Daemon::selected(socket), &fetchable, request_for).await;
     let replies: std::collections::HashMap<String, Result<Response, CliError>> =
         results.into_iter().collect();
     let mut global = match probed_globals {
@@ -385,7 +389,7 @@ pub(crate) fn is_served(projects: &[MachineProject], root: &str) -> bool {
 /// When that directory is not one the daemon serves, report the real options
 /// — the registered projects — instead of letting a manifest error surface.
 pub(crate) async fn ensure_registered_project(socket: &Path, root: &str) -> Result<(), CliError> {
-    let projects = registered_projects(socket).await?;
+    let projects = registered_projects(&Daemon::selected(socket)).await?;
     if projects.is_empty() {
         return Err(CliError::Other(format!(
             "{root} is not registered with this daemon — add it with `pu init` or `pu projects add`"
@@ -410,27 +414,18 @@ pub(crate) async fn ensure_registered_project(socket: &Path, root: &str) -> Resu
 /// they are fetched with a Home-scoped query instead. Home never shows as an
 /// error here: an uninitialized or refused Home simply means no section.
 pub(crate) async fn home_agents(
-    socket: &Path,
-) -> Result<Option<Vec<AgentInventoryEntry>>, CliError> {
-    let Response::HealthReport { home_scope, .. } =
-        client::send_request(socket, &Request::Health).await?
+    daemon: &Daemon,
+    health: &Response,
+) -> Result<Vec<AgentInventoryEntry>, CliError> {
+    let Response::HealthReport {
+        home_scope: Some(scope),
+        ..
+    } = health
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    let Some(scope) = home_scope else {
-        return Ok(None);
-    };
-    let response = client::send_request(
-        socket,
-        &Request::Inventory {
-            project_root: Some(scope),
-            kind: InventoryKind::Agents,
-            state: None,
-        },
-    )
-    .await?;
-    match response {
-        Response::Inventory(report) => {
+    match machines::inventory(daemon, Some(scope.clone()), InventoryKind::Agents, None).await {
+        Ok(report) => {
             // A failed Home manifest read must not read as an empty Home:
             // surface it so the board can mark the section unavailable.
             if let Some(project) = report.projects.first()
@@ -443,26 +438,17 @@ pub(crate) async fn home_agents(
                         .unwrap_or_else(|| "Home inventory failed".into()),
                 ));
             }
-            Ok(Some(report.agents))
+            Ok(report.agents)
         }
         // An uninitialized or refused Home (older daemon, HOME_SCOPE_REQUIRED)
         // is no section, not a failure of the board.
-        Response::Error {
-            code,
-            message: _,
-            detail: _,
-        } if code == "HOME_SCOPE_REQUIRED" || code == "NOT_INITIALIZED" => Ok(None),
+        Err(CliError::DaemonError { code, .. })
+            if code == "HOME_SCOPE_REQUIRED" || code == "NOT_INITIALIZED" =>
+        {
+            Ok(Vec::new())
+        }
         // Anything else (BUSY, IO, …) is a real failure to observe Home.
-        Response::Error {
-            code,
-            message,
-            detail,
-        } => Err(CliError::DaemonError {
-            code,
-            message,
-            detail,
-        }),
-        _ => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -503,18 +489,8 @@ mod tests {
     #[test]
     fn given_out_of_order_fan_out_results_should_sort_back_to_registry_order() {
         let projects = [
-            MachineProject {
-                root: "/a".into(),
-                name: "a".into(),
-                available: true,
-                error: None,
-            },
-            MachineProject {
-                root: "/b".into(),
-                name: "b".into(),
-                available: true,
-                error: None,
-            },
+            MachineProject::unlisted("/a"),
+            MachineProject::unlisted("/b"),
         ];
         let mut results = [
             ("/b".to_string(), Ok::<_, CliError>(Response::Resync)),
@@ -532,6 +508,7 @@ mod tests {
             name: "gone".into(),
             available: false,
             error: Some("missing".into()),
+            ..MachineProject::unlisted("/gone")
         }];
         let chosen = global_scope_root_for(&unavailable).unwrap();
         assert_eq!(chosen, commands::cwd_string().unwrap());
@@ -539,12 +516,7 @@ mod tests {
         let empty: [MachineProject; 0] = [];
         assert_eq!(global_scope_root_for(&empty).unwrap(), chosen);
 
-        let available = [MachineProject {
-            root: "/served".into(),
-            name: "served".into(),
-            available: true,
-            error: None,
-        }];
+        let available = [MachineProject::unlisted("/served")];
         assert_eq!(global_scope_root_for(&available).unwrap(), "/served");
     }
 

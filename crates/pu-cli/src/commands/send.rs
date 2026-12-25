@@ -81,13 +81,10 @@ pub async fn run(
                 match client::send_request(socket, &request).await? {
                     Response::ConversationSent { turn_id, .. } => {
                         if json {
-                            println!(
-                                "{}",
-                                serde_json::json!({
-                                    "status": "ok", "state": "untracked",
-                                    "agent_id": agent_id, "turn_id": turn_id,
-                                })
-                            );
+                            crate::output::print_json(serde_json::json!({
+                                "status": "ok", "state": "untracked",
+                                "agent_id": agent_id, "turn_id": turn_id,
+                            }));
                         } else {
                             println!(
                                 "Submitted to {agent_id} (untracked legacy chat delivery, turn {turn_id})"
@@ -145,10 +142,7 @@ pub async fn run(
     output::check_response(resp, json)?;
 
     if json {
-        println!(
-            "{}",
-            serde_json::json!({"status": "ok", "agent_id": agent_id})
-        );
+        crate::output::print_json(serde_json::json!({"status": "ok", "agent_id": agent_id}));
     } else {
         println!("Sent to {agent_id}");
     }
@@ -162,13 +156,12 @@ pub async fn run(
 fn reconciliation_error(agent_id: &str, request_id: &str, json: bool, error: &str) -> CliError {
     let agent = crate::address::label(agent_id);
     if json {
-        let mut unknown = serde_json::json!({
+        let unknown = serde_json::json!({
             "status": "unknown", "state": "uncertain",
             "agent_id": agent_id, "request_id": request_id,
             "error": error,
         });
-        crate::address::add_machine(&mut unknown);
-        println!("{unknown}");
+        crate::output::print_json(unknown);
     }
     CliError::Other(format!(
         "Delivery to {agent} unknown: {error}. Reconcile chat request {request_id} with `pu wait {agent} --request-id {request_id}`."
@@ -240,8 +233,7 @@ fn print_receipt(agent_id: &str, delivery: &Delivery, json: bool) -> Result<(), 
         let mut receipt = serde_json::to_value(delivery)?;
         receipt["status"] = serde_json::json!("ok");
         receipt["agent_id"] = serde_json::json!(agent_id);
-        crate::address::add_machine(&mut receipt);
-        println!("{receipt}");
+        crate::output::print_json(receipt);
     } else {
         println!(
             "{}",
@@ -254,9 +246,8 @@ fn print_receipt(agent_id: &str, delivery: &Delivery, json: bool) -> Result<(), 
 /// What `pu send` prints when a write without a receipt succeeds.
 fn print_sent(agent_id: &str, json: bool) {
     if json {
-        let mut sent = serde_json::json!({"status": "ok", "agent_id": agent_id});
-        crate::address::add_machine(&mut sent);
-        println!("{sent}");
+        let sent = serde_json::json!({"status": "ok", "agent_id": agent_id});
+        crate::output::print_json(sent);
     } else {
         println!("Sent to {}", crate::address::label(agent_id));
     }

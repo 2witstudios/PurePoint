@@ -35,12 +35,12 @@ Key behaviors:
 |---|---|---|
 | `pu init` | `--json` | Add the current project to the daemon (same as `pu projects add`) |
 | `pu spawn [prompt]` | `--agent`, `--name`, `--base`, `--root`, `--worktree`, `--template`, `--file`, `--command`, `--var KEY=VALUE`, `--no-auto`, `--agent-args`, `--plan`, `--trigger <preset>`, `--chat`, `--terminal`, `--json` | Spawn an agent (in worktree or root), as a terminal or a chat ([conversation.md](conversation.md)) |
-| `pu status` | `--project <root>`, `--agent <id>`, `--global` (deprecated alias), `--json` | Machine board by default: totals plus one section per registered project; `--project` narrows to one project, `--agent` shows one agent |
-| `pu projects list` | `--global`, `--json` | List daemon-known projects |
+| `pu status` | `--project <root>`, `--agent <id>`, `--timeout <s>`, `--json` | Every machine by default: the machines, totals, and one section per project; `--project` narrows to one project, `--agent` shows one agent |
+| `pu projects list` | `--timeout <s>`, `--json` | List every machine's projects |
 | `pu projects add [path]` | `--json` | Add a folder as a project, initializing it if needed; path defaults to `--project`, then cwd. Works with `--machine` given an absolute path |
 | `pu projects remove [path]` | `--suspend-agents`, `--json` | Remove a project for every client of its owning daemon. Keeps the checkout, Git data and `.pu/`. Refuses while agents run unless `--suspend-agents` |
-| `pu agents list` | `--global`, `--state running\|suspended\|broken\|unknown`, `--json` | List agent instances with ownership |
-| `pu worktrees list` | `--global`, `--json` | List worktrees with ownership |
+| `pu agents list` | `--timeout <s>`, `--state running\|suspended\|broken\|unknown`, `--json` | List agent instances with ownership |
+| `pu worktrees list` | `--timeout <s>`, `--json` | List worktrees with ownership |
 | `pu migrate-worktrees` | `--all`, `--apply`, `--parent CHILD=PARENT`, `--json` | Preview or apply the worktree manifest conversion on the owning host |
 | `pu bench [agent_id]` | `--all`, `--json` | Suspend (bench) agents |
 | `pu play <agent_id>` | `--json` | Resume a benched agent |
@@ -66,9 +66,9 @@ Key behaviors:
 | `pu logs <agent_id>` | `--tail <n>` (default 500), `--json` | Deprecated raw terminal diagnostic bytes |
 | `pu send <agent_id> [text]` | `--request-id <id>`, `--steer`, `--no-enter`, `--keys <key>`, `--json` | Report the current delivery state for chat text or send text and keys to a terminal. Claude terminal agents get screen-confirmed submission or a nonzero exit |
 | `pu health` | `--json` | Check daemon health |
-| `pu pulse` | `--project <root>`, `--json` | Machine pulse by default (per-project agent runtimes and git stats); `--project` narrows to one project |
-| `pu diff` | `--project <root>`, `--worktree <id>`, `--stat`, `--json` | Machine diff by default (labeled sections per project); `--project` narrows |
-| `pu watch` | `--project <root>`, `--interval <ms>` (default 800 project, 2000 machine) | Live TUI dashboard across every project by default; `--project` narrows |
+| `pu pulse` | `--project <root>`, `--timeout <s>`, `--json` | Every machine by default (per-project agent runtimes and git stats); `--project` narrows to one project |
+| `pu diff` | `--project <root>`, `--worktree <id>`, `--stat`, `--timeout <s>`, `--json` | Every machine by default (labeled sections per project); `--project` narrows |
+| `pu watch` | `--project <root>`, `--interval <ms>` (default 800 project, 2000 all), `--timeout <s>` | Live TUI dashboard across every project on every machine by default; `--project` narrows |
 | `pu clean` | `--worktree <id>`, `--all`, `--local-only`, `--json` | Remove worktrees, agents, and branches. Pass `--local-only` to keep remote branches. |
 | `pu prompt list` | `--project <root>`, `--json` | Machine list by default: globals once plus each project's locals, labeled; `--project` narrows |
 | `pu prompt show <name>` | `--project <root>`, `--json` | Show template details; resolves from anywhere via the global scope |
@@ -104,7 +104,7 @@ Key behaviors:
 | `pu push devices` | `--json` | List the devices this machine pushes to, with kinds, previews and last result (REQ-PUSH-017) |
 | `pu push test <device>` | `--json` | Send one test push now, without retries, and print the outcome |
 | `pu push remove <device>` | `--json` | Stop pushing to a device |
-| `pu --machine <name> <command>` | conflicts with `--socket` | Run a command against a machine's daemon (see below) |
+| `pu --machine <name> <command>` | conflicts with `--socket` | Narrow a command to one machine's daemon (see below) |
 
 ## Research Notes
 
@@ -114,19 +114,29 @@ Key behaviors:
 
 ## Global Inventory and Routing Contract
 
-**Feature maturity: SPECIFIED.** Scope is the selected daemon's registered projects plus its standalone sessions. Registration survives restarts, with project manifests retaining durable agent/worktree state. The CLI never enumerates manifests to answer global queries.
+**Feature maturity: SPECIFIED.** Each daemon answers for its registered projects plus its standalone sessions; the CLI puts the machines' answers together (see [Every machine as one](#every-machine-as-one)). Registration survives restarts, with project manifests retaining durable agent/worktree state. The CLI never enumerates manifests to answer global queries.
 
-- REQ-CLI-003: Given any cwd, global status should return totals and project summaries through one Inventory request, without git scans, logs or full prompts.
-- REQ-CLI-004: Given any cwd, projects/agents/worktrees list should default to global scope; --project should constrain the inventory and --state should filter agent records without changing scope totals.
-- REQ-CLI-005: Given a targeted agent ID without an explicit --project scope, status/kill/bench/play should resolve ownership in the daemon. Duplicate durable IDs should require project scope; a mismatched live owner should reject the operation.
+- REQ-CLI-003: Given any cwd, an inventory list should return totals and flat records through one Inventory request per machine, without git scans, logs or full prompts.
+- REQ-CLI-004: Given any cwd, projects/agents/worktrees list should cover every project on every machine; --project should constrain the inventory to one project and --state should filter agent records without changing scope totals.
+- REQ-CLI-005: Given a targeted agent ID without an explicit --project scope, a command should run on the machine that has it (REQ-CLI-011), where the daemon resolves ownership. Duplicate durable IDs should require project scope; a mismatched live owner should reject the operation.
 - REQ-CLI-006: Given --project ROOT, project commands should prefer it over PU_PROJECT_ROOT and cwd; global session commands should validate that scope before acting. Existing gate --project-root flags retain their explicit routing behavior.
 - REQ-CLI-007: Given unreadable projects or unowned persisted agents, inventory should report project errors and unknown states instead of inventing running agents or an exhaustive zero. Known live sessions remain visible, including standalone shells.
-- REQ-CLI-008: Given any cwd and no explicit scope, `pu status` should render a machine board — per-project sections with live working/idle/waiting signals, an unavailable marker for projects that fail, and a Home & standalone section listing sessions with no project — while `--project` renders the single-project view, `--agent` resolves ownership daemon-wide, and the board's JSON groups sections by project (`machine_status`). Given a folder-inherent command resolving its project from an unserved cwd, it should refuse listing the daemon's registered projects rather than reporting a manifest error.
-- REQ-CLI-009: Given any cwd and no explicit scope, `pulse`, `diff`, `watch` and every definition `list` should answer machine-wide through the same bounded fan-out, labeling each project's section and hoisting global-scope definitions once; `--project` narrows to one project. Given `--scope global` on a definition create or delete, the command should succeed without any project root; given a scope-less definition lookup (`show`, `enable`, `disable`) from an unserved cwd, it should resolve through the global scope. Machine views over `--machine` answer for that machine's registry, while project-bound commands (spawn, `--scope local` writes) still require `--project` there.
+- REQ-CLI-008: Given any cwd and no explicit scope, `pu status` should render a board of every machine — per-project sections with live working/idle/waiting signals, an unavailable marker for projects that fail, and a Home & standalone section listing sessions with no project — while `--project` renders the single-project view, `--agent` resolves ownership daemon-wide, and the board's JSON groups sections by project (`machine_status`). Given a folder-inherent command resolving its project from an unserved cwd, it should refuse listing the daemon's registered projects rather than reporting a manifest error.
+- REQ-CLI-009: Given any cwd and no explicit scope, `pulse`, `diff`, `watch` and every definition `list` should answer for every project through the same bounded fan-out, labeling each project's section and hoisting global-scope definitions once; `--project` narrows to one project. Given `--scope global` on a definition create or delete, the command should succeed without any project root; given a scope-less definition lookup (`show`, `enable`, `disable`) from an unserved cwd, it should resolve through the global scope. Machine views over `--machine` answer for that machine's registry, while project-bound commands (spawn, `--scope local` writes) still require `--project` there.
+
+### Every machine as one
+
+One module, `pu-cli/src/commands/machines.rs`, asks the machines for every command that covers them; `commands/locate.rs` finds an ID. Definition lists (`prompt`, `agent`, `swarm`, `trigger preset`) stay on one machine.
+
+- REQ-CLI-010: Given a mesh, `status`, `projects list`, `agents list`, `worktrees list`, `pulse`, `diff` and `watch` should cover every machine, this one first. Checkouts with one `remote_key` are one project; a checkout with none stays by itself. Every row names its machine. `--project` (a root on any machine) takes that repository on every machine, and `--machine` leaves one machine.
+- REQ-CLI-011: Given an agent or worktree ID with no machine, a command should ask this machine first and run here at once when it has the ID. Otherwise it asks the others for up to 3 s: a command that reads runs on the first that has it; one that changes something waits for all, runs on the only match (naming on stderr any machine that wasn't checked), and refuses two matches with `AMBIGUOUS_MACHINE`, listing both. With no match, a machine that didn't answer makes the error `MACHINES_UNANSWERED`, never `AGENT_NOT_FOUND`. The command is then sent to that one machine and never repeated on another, even when its answer is lost.
+- REQ-CLI-012: Given a machine that is offline, too old, refuses or doesn't answer in time (1 s for a view, `--timeout` 1–30), the command should name it with the reason and succeed with the rest. Nothing about it is kept on disk. `watch` keeps its last rows, marked as old, and asks again without holding up the others.
+- REQ-CLI-013: `clean --all`, `kill --all` and `bench --all` should act on this machine, or on the one `--machine` names, and afterwards say what the project still has on the others with the command that includes it. Asking never delays or fails the removal. `kill` and `bench` JSON have `left_elsewhere` and `unanswered`; `clean --json` keeps its array and says it on stderr.
+- REQ-CLI-014: Given no mesh, commands should ask nothing about one, print the text they always have, and give JSON of the same shape as in a mesh (`machine.member_id` null, `machine.local` true, `unanswered` empty).
 
 Interfaces: global `--project ROOT` and `--socket PATH` flags; `Inventory { project_root?: string, kind: summary|projects|agents|worktrees, state?: running|suspended|broken|unknown }`; `ResolveAgent { agent_id, project_root?: string }`. Inventory returns observation time, scope, completeness, whole-scope counts, project availability, and requested flat records in deterministic order. Running counts derive from live session exit receivers; AI and terminal subtotals are separate. Legacy targeted requests with an empty project_root request daemon ownership resolution. Standalone shells have null ownership and support status/logs/input/attach/kill; resumable project operations return UNSUPPORTED_AGENT_OPERATION for them.
 
-Global summary and list commands ignore PU_PROJECT_ROOT unless --project is supplied. Ordinary `pu status` answers for the whole machine from any cwd: a machine board assembled by the CLI with one per-project Status request per registered project (bounded concurrency, no new IPC), with `--project` narrowing to the single-project view and `--global` kept as a deprecated alias. Folder-inherent commands that fall back to the cwd refuse with the daemon's registered projects listed when the cwd is not served. Bulk operations retain project scope. `pu init` sends Init to the daemon so already-initialized projects also register. The CLI does not install global plugin files when connected to a custom socket.
+Global summary and list commands ignore PU_PROJECT_ROOT unless --project is supplied. `pu status` answers for every machine from any cwd: a board assembled by the CLI with one per-project Status request per registered project (bounded concurrency, no new IPC), with `--project` narrowing to one project. Folder-inherent commands that fall back to the cwd refuse with the daemon's registered projects listed when the cwd is not served. Bulk operations retain project scope. `pu init` sends Init to the daemon so already-initialized projects also register. The CLI does not install global plugin files when connected to a custom socket.
 
 Validation: `crates/pu-cli/tests/global_inventory.rs` exercises real CLI processes and IPC from an unrelated cwd across two projects, root/worktree agents, scoped rejection, send/logs, bench/kill, standalone shells and registry restart. Engine inventory tests cover aliases, corrupt stores, invalid registrations, duplicate IDs, partial inventories and exited handles before reaping.
 

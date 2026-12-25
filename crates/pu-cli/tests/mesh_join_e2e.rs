@@ -32,6 +32,9 @@ struct Daemon {
 }
 
 impl Daemon {
+    /// `port` 0 lets the daemon choose its own, as a [`free_port`] can be
+    /// taken before the daemon binds it: name one only to keep it over a
+    /// restart.
     async fn start(name: &str, port: u16, listens: bool) -> Self {
         let dir = TempDir::new().unwrap();
         let home = dir.path().to_path_buf();
@@ -132,6 +135,13 @@ impl Daemon {
         }
     }
 
+    /// Where it listens, once it does: after it made a code or let one in.
+    async fn address(&self) -> String {
+        let status = self.status().await;
+        let address = status["listening"][0].as_str();
+        address.unwrap_or_else(|| panic!("{status}")).to_string()
+    }
+
     async fn status(&self) -> Value {
         ask(&self.socket, json!({"type": "mesh_status"})).await
     }
@@ -229,20 +239,14 @@ fn printed_code(output: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_code_from_behind_the_hub_should_join_once_an_admin_approves() {
-    let port = free_port();
-    let h = Daemon::start("hotel", port, true).await;
+    let h = Daemon::start("hotel", 0, true).await;
     let a = Daemon::start("alpha", 0, false).await;
     ask(&h.socket, json!({"type": "mesh_create", "name": "home"})).await;
     let a_id = join(&h.socket, &a.socket).await;
-    h.pu(&[
-        "mesh",
-        "hub",
-        "on",
-        "--address",
-        &format!("127.0.0.1:{port}"),
-    ])
-    .await
-    .unwrap();
+    let hub = h.address().await;
+    h.pu(&["mesh", "hub", "on", "--address", &hub])
+        .await
+        .unwrap();
     // A hears of the hub from H itself (V9), then links to it.
     a.can_dial(&h).await;
     ask_until(&a.socket, json!({"type": "mesh_status"}), |status| {
@@ -255,7 +259,7 @@ async fn given_a_code_from_behind_the_hub_should_join_once_an_admin_approves() {
     let parsed = JoinCode::parse(&code, now()).unwrap();
     assert_eq!(parsed.computer, a_id);
     assert!(parsed.endpoints.is_empty(), "{parsed:?}");
-    assert_eq!(parsed.hub, vec![format!("127.0.0.1:{port}")]);
+    assert_eq!(parsed.hub, vec![hub]);
 
     // B pastes it, and waits.
     let mut b = Daemon::start("bravo", 0, true).await;
@@ -473,9 +477,9 @@ async fn given_a_machine_that_has_not_heard_of_the_new_one_should_say_so_until_i
     // C reaches B, but nothing has told B of C.
     c.can_dial(&b).await;
     let row = async || {
-        let shown = c.pu(&["status", "--mesh", "--json"]).await.unwrap();
+        let shown = c.pu(&["status", "--timeout", "5", "--json"]).await.unwrap();
         let shown: Value = serde_json::from_str(&shown).unwrap();
-        shown["computers"]
+        shown["machines"]
             .as_array()
             .unwrap()
             .iter()
@@ -518,7 +522,7 @@ fn sends_encrypted(sent: &[u8]) -> bool {
 /// A relay to `to` that cuts its first connection as the new machine's code
 /// arrives there: what the client sends goes through, and the answer to it
 /// doesn't. Every later connection is left alone. The port it listens on.
-async fn losing_the_first_answer(to: u16, held: std::sync::Arc<tokio::sync::Notify>) -> u16 {
+async fn losing_the_first_answer(to: String, held: std::sync::Arc<tokio::sync::Notify>) -> u16 {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -528,9 +532,7 @@ async fn losing_the_first_answer(to: u16, held: std::sync::Arc<tokio::sync::Noti
         let mut first = true;
         while let Ok((client, _)) = listener.accept().await {
             let mut client = client;
-            let mut server = tokio::net::TcpStream::connect(("127.0.0.1", to))
-                .await
-                .unwrap();
+            let mut server = tokio::net::TcpStream::connect(&to).await.unwrap();
             if !std::mem::take(&mut first) {
                 tokio::spawn(async move {
                     let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
@@ -578,13 +580,12 @@ async fn losing_the_first_answer(to: u16, held: std::sync::Arc<tokio::sync::Noti
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_lost_first_answer_should_still_join() {
     use std::os::unix::fs::PermissionsExt as _;
-    let port = free_port();
-    let a = Daemon::start("alpha", port, true).await;
+    let a = Daemon::start("alpha", 0, true).await;
     let b = Daemon::start("bravo", 0, true).await;
     ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
     let made = JoinCode::parse(&code(&a.socket).await, now()).unwrap();
     let held = std::sync::Arc::new(tokio::sync::Notify::new());
-    let relay = losing_the_first_answer(port, held.clone()).await;
+    let relay = losing_the_first_answer(a.address().await, held.clone()).await;
     let through_relay = JoinCode {
         endpoints: vec![format!("127.0.0.1:{relay}")],
         hub: Vec::new(),
@@ -703,10 +704,11 @@ fn lists(status: &Value, member: &str) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_a_machine_let_in_as_an_admin_should_run_the_mesh_until_it_is_removed() {
     let (mut a, b, c, d) = tokio::join!(
+        // It restarts, and B must still be refused at the address it knows.
         Daemon::start("alpha", free_port(), true),
-        Daemon::start("bravo", free_port(), true),
-        Daemon::start("charlie", free_port(), true),
-        Daemon::start("delta", free_port(), true),
+        Daemon::start("bravo", 0, true),
+        Daemon::start("charlie", 0, true),
+        Daemon::start("delta", 0, true),
     );
     ask(&a.socket, json!({"type": "mesh_create", "name": "home"})).await;
     let made = code(&a.socket).await;

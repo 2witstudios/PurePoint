@@ -438,7 +438,7 @@ async fn given_two_computers_should_meet_c32() {
     assert!(new[0].contains("agent=ag-sentinel"), "{new:?}");
     let _ = b_root;
 
-    // 5. status --mesh: A ok, B self, and a roster member with no known
+    // 5. status: A ok, B self, and a roster member with no known
     // address unreachable, in parallel.
     let c = Daemon::start("charlie").await;
     mesh_join::join(&a.socket, &c.socket).await;
@@ -448,11 +448,11 @@ async fn given_two_computers_should_meet_c32() {
         assert!(Instant::now() < deadline, "B never got {policy}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let mesh = b.pu(&["status", "--mesh", "--json"]).await;
+    let mesh = b.pu(&["status", "--timeout", "3", "--json"]).await;
     assert!(mesh.ok, "{mesh:?}");
     let mesh = mesh.json();
     let state = |name: &str| {
-        mesh["computers"]
+        mesh["machines"]
             .as_array()
             .unwrap()
             .iter()
@@ -460,11 +460,11 @@ async fn given_two_computers_should_meet_c32() {
             .map(|c| c["state"].as_str().unwrap().to_string())
             .unwrap_or_else(|| panic!("no {name} in {mesh}"))
     };
-    assert_eq!(mesh["computers"][0]["machine"]["name"], "bravo", "{mesh}");
+    assert_eq!(mesh["machines"][0]["machine"]["name"], "bravo", "{mesh}");
     assert_eq!(state("bravo"), "self");
     assert_eq!(state("alpha"), "ok");
     assert_eq!(state("charlie"), "unreachable");
-    let text = b.pu(&["status", "--mesh"]).await;
+    let text = b.pu(&["status", "--timeout", "3"]).await;
     assert!(text.ok, "{text:?}");
     assert!(
         text.stdout.contains(&format!("bravo:{b_agent}")) || text.stdout.contains(&b_agent),
@@ -473,10 +473,10 @@ async fn given_two_computers_should_meet_c32() {
 
     // 6. With B revoked on A, A is refused, never hanging.
     a.send(json!({"type": "mesh_revoke", "member": b_id})).await;
-    let mesh = b.pu(&["status", "--mesh", "--json"]).await;
+    let mesh = b.pu(&["status", "--timeout", "3", "--json"]).await;
     assert!(mesh.ok, "{mesh:?}");
     assert!(mesh.took <= Duration::from_secs(4), "{mesh:?}");
-    let alpha = mesh.json()["computers"]
+    let alpha = mesh.json()["machines"]
         .as_array()
         .unwrap()
         .iter()
@@ -491,9 +491,7 @@ async fn given_two_computers_should_meet_c32() {
     // 5 (cont). A stopped: its row is unreachable or timeout, within the
     // deadline plus a second.
     a.stop().await;
-    let mesh = b
-        .pu(&["status", "--mesh", "--timeout", "2", "--json"])
-        .await;
+    let mesh = b.pu(&["status", "--timeout", "2", "--json"]).await;
     assert!(mesh.ok, "{mesh:?}");
     assert!(mesh.took <= Duration::from_secs(3), "{mesh:?}");
     let _ = root;

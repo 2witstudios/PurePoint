@@ -3,7 +3,7 @@ import type { AgentCli } from './AgentCli';
 
 /**
  * One machine's snapshot of its own resources (MESH-LOAD.1): what an
- * agent reads to choose a machine for work (`pu status --mesh --json`,
+ * agent reads to choose a machine for work (`pu status --json`,
  * then `pu spawn --at`). Facts about the machine, never about a project:
  * no project roots. Answered by `Request::MachineStats`, and every 3 s on
  * `Request::SubscribeMachineStats`.

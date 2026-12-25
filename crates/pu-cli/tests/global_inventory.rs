@@ -229,7 +229,7 @@ async fn given_cli_outside_projects_should_query_and_control_agents_globally_wit
     let agents = json(
         &socket,
         &outside,
-        &["agents", "list", "--global", "--state", "running", "--json"],
+        &["agents", "list", "--state", "running", "--json"],
     )
     .await;
     assert_eq!(agents["agents"].as_array().unwrap().len(), 2);
