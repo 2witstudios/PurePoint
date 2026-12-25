@@ -191,7 +191,12 @@ export class SimSession {
    * answered. Only an install is answered with `sim_apps` (C6 v3); a plain `ok` may answer
    * anything sent meanwhile, so it ends nothing.
    */
-  private installing: { name: string; copies: string[] } | null = null;
+  /**
+   * Installs sent and not yet answered with apps. Answers cannot be matched to installs (ops
+   * run beside each other on the stream, and one that failed answers only an error), so the
+   * dropped copies are let go only once every install is answered, or the stream ends.
+   */
+  private installing: { name: string; copies: string[]; unanswered: number } | null = null;
   /** The newest pick; an older one's answer is dropped. */
   private picks = 0;
   /** Turned to, before the state that says so. */
@@ -349,8 +354,11 @@ export class SimSession {
       this.forget(path);
       return;
     }
-    const copies = [...(this.installing?.copies ?? []), path];
-    this.installing = { name, copies };
+    this.installing = {
+      name,
+      copies: [...(this.installing?.copies ?? []), path],
+      unanswered: (this.installing?.unanswered ?? 0) + 1,
+    };
     this.notices.show({ kind: 'text', text: `Installing ${name}\u2026` }, 600_000);
     this.send({ action: 'install', path });
   }
@@ -358,8 +366,13 @@ export class SimSession {
   /** An install answered with the apps it installed, none when it could not tell (C6 v3). */
   private installed(apps: readonly SimApp[]): void {
     const installing = this.installing;
-    this.installing = null;
-    for (const copy of installing?.copies ?? []) this.forget(copy);
+    if (installing !== null && installing.unanswered > 1) {
+      // Another install may still be reading its copy.
+      this.installing = { ...installing, unanswered: installing.unanswered - 1 };
+    } else {
+      this.installing = null;
+      for (const copy of installing?.copies ?? []) this.forget(copy);
+    }
     const only = apps.length === 1 ? apps[0] : undefined;
     // Named as the Mac names it: the first app it says, else the file.
     this.say(`Installed ${apps[0]?.name ?? installing?.name ?? 'the app'}.`);

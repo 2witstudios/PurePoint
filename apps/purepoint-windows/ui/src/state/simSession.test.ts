@@ -429,6 +429,41 @@ describe('SimSession install, links, location, text size (SIM-32, 34, 35)', () =
     expect(stream?.sent.at(-1)).toEqual({ action: 'launch', app_id: 'com.x' });
   });
 
+  it('keeps every dropped copy until each install is answered, and a second drop is never blocked', async () => {
+    const { s, stream, forgotten } = await live();
+    s.installAndLaunch('/d/a.apk', 'a.apk');
+    s.installAndLaunch('/d/b.apk', 'b.apk');
+    expect(stream?.sent).toEqual([
+      { action: 'install', path: '/d/a.apk' },
+      { action: 'install', path: '/d/b.apk' },
+    ]);
+    stream?.emit({ type: 'apps', apps: [{ app_id: 'com.a', name: 'A' }] });
+    // Either install may have answered: the other may still read its copy.
+    expect(forgotten).toEqual([]);
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'Installed A.' });
+    stream?.emit({ type: 'apps', apps: [{ app_id: 'com.b', name: 'B' }] });
+    expect(forgotten).toEqual(['/d/a.apk', '/d/b.apk']);
+    expect(stream?.sent.slice(2)).toEqual([
+      { action: 'launch', app_id: 'com.a' },
+      { action: 'launch', app_id: 'com.b' },
+    ]);
+  });
+
+  it('shows an install that failed, keeps its copy until the pane stops, and takes the next drop', async () => {
+    const { s, stream, forgotten } = await live();
+    s.installAndLaunch('/d/a.apk', 'a.apk');
+    stream?.emit({ type: 'notice', code: 'SIM_BAD_APP', message: 'that .apk holds no app' });
+    expect(s.state.notice).toEqual({ kind: 'text', text: 'that .apk holds no app' });
+    s.installAndLaunch('/d/b.apk', 'b.apk');
+    expect(stream?.sent.at(-1)).toEqual({ action: 'install', path: '/d/b.apk' });
+    stream?.emit({ type: 'apps', apps: [{ app_id: 'com.b', name: 'B' }] });
+    expect(stream?.sent.at(-1)).toEqual({ action: 'launch', app_id: 'com.b' });
+    // The failed install answers nothing more, so which copy is free cannot be told.
+    expect(forgotten).toEqual([]);
+    s.stop();
+    expect(forgotten).toEqual(['/d/a.apk', '/d/b.apk']);
+  });
+
   it('sets and clears a location, and says how to type one it cannot read', async () => {
     const { s, stream } = await live();
     s.setLocation('London');
