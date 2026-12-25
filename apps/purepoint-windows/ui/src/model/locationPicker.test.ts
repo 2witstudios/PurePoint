@@ -3,6 +3,7 @@
 // what a failed fetch says. Port of apps/purepoint-macos/purepoint-macosTests/LocationPickerTests.swift.
 import { describe, expect, it } from 'vitest';
 import {
+  blockedReason,
   cycleSpawnLocation,
   defaultSpawnLocation,
   fetchFailureMessage,
@@ -157,7 +158,27 @@ describe('the Location default', () => {
   it('should fall back to the stored computer, then the first that can be used', () => {
     expect(defaultSpawnLocation(options, null, 's1')).toBe('s1');
     expect(defaultSpawnLocation(options, null, 'a1')).toBe('local');
-    expect(defaultSpawnLocation(options, ATTIC.project.projectId, null)).toBe('local');
+  });
+
+  it('should stay on the computer it opened from while that computer cannot be used', () => {
+    expect(defaultSpawnLocation(options, ATTIC.project.projectId, 's1')).toBe('a1');
+    expect(blockedReason({ projectId: 'p', options, selectedId: 'a1' })).toBe(
+      'attic is offline: Connection refused',
+    );
+    expect(blockedReason({ projectId: 'p', options, selectedId: 's1' })).toBeNull();
+  });
+
+  it('should keep the clone it opened from, not another clone there, while it cannot be used', () => {
+    const DOWN = checkout('/srv/a', location('s1', 'studio', { kind: 'offline', detail: 'down' }));
+    const UP = checkout('/srv/b', location('s1', 'studio'));
+    for (const checkouts of [
+      [DOWN, UP],
+      [UP, DOWN],
+    ]) {
+      expect(
+        spawnLocations(group(checkouts), [], DOWN.project.projectId).map((o) => o.checkoutId),
+      ).toEqual([DOWN.project.projectId]);
+    }
   });
 
   it('should have no default when no computer can be used', () => {

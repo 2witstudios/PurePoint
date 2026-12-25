@@ -627,4 +627,64 @@ describe('browser tabs', () => {
     );
     expect(registry.openBrowserBesideAgent('ag-unknown', 'http://localhost/')).toBe(false);
   });
+
+  it('twoCheckoutsWithOneWorkspaceIdStayApart', () => {
+    const [here, there] = ['/tmp/here', '/tmp/there'];
+    const persistence = new MemoryWorkspacePersistence();
+    const shared = { ...adoptingWorkspace('ag-a', { kind: 'projectRoot' }), id: 'ws-x' };
+    for (const project of [here, there]) writeLayoutFromAnotherMac(persistence, [shared], project);
+    const registry = newRegistry(persistence);
+    for (const project of [here, there]) registry.reconcile(project, [agent('ag-a')], []);
+    const [first] = ids(registry, here);
+    const second = required(ids(registry, there)[0]);
+    expect(first).toBe('ws-x');
+    expect(second).not.toBe('ws-x');
+    expect(registry.projectRoot('ws-x')).toBe(here);
+    expect(registry.projectRoot(second)).toBe(there);
+
+    // A change reaches only the one it is for, whose layout keeps the saved ID.
+    registry.newTab(second, 0);
+    registry.activeWorkspaceId = second;
+    registry.saveAll();
+    const saved = (project: string) =>
+      JSON.parse(required(persistence.readFile(persistence.filePath(project)))) as MemoryDocument;
+    expect(tabCount(ws(registry, 'ws-x'))).toBe(1);
+    expect(tabCount(ws(registry, second))).toBe(2);
+    expect(saved(there).workspaces.map((w) => [w.id, tabCount(w)])).toEqual([['ws-x', 2]]);
+    expect(saved(there).activeWorkspaceId).toBe('ws-x');
+    expect(saved(here).workspaces.map((w) => [w.id, tabCount(w)])).toEqual([['ws-x', 1]]);
+
+    // Commands and other apps use the saved ID; the app's own stays the same through both.
+    const answer = registry.applyWorkspaceCommand(there, {
+      caller: null,
+      workspace: 'ws-x',
+      command: { action: 'snapshot', all: true },
+    });
+    expect(answer.snapshot?.id).toBe('ws-x');
+    expect(answer.snapshot?.on_screen).toBe(true);
+    expect(answer.snapshot?.panes[0]?.tabs.length).toBe(2);
+    writeLayoutFromAnotherMac(
+      persistence,
+      [shared, { ...adoptingWorkspace('ag-b', { kind: 'projectRoot' }), id: 'ws-y' }],
+      there,
+    );
+    registry.reconcile(there, [agent('ag-a'), agent('ag-b')], []);
+    expect(ids(registry, there)).toEqual([second, 'ws-y']);
+    expect(registry.activeWorkspaceId).toBe(second);
+  });
+
+  it('anAgentAdoptedBesideARenamedWorkspaceGetsAFreeId', () => {
+    const [here, there] = ['/tmp/here', '/tmp/there'];
+    const persistence = new MemoryWorkspacePersistence();
+    // `ws-ag-a` no longer holds the agent it is named after, on either checkout.
+    const shared = { ...adoptingWorkspace('ag-b', { kind: 'projectRoot' }), id: 'ws-ag-a' };
+    for (const project of [here, there]) writeLayoutFromAnotherMac(persistence, [shared], project);
+    const registry = newRegistry(persistence);
+    for (const project of [here, there]) {
+      registry.reconcile(project, [agent('ag-a'), agent('ag-b')], []);
+    }
+    const all = [...ids(registry, here), ...ids(registry, there)];
+    expect(all.length).toBe(4);
+    expect(new Set(all).size).toBe(4);
+  });
 });

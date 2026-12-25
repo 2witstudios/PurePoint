@@ -372,7 +372,6 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         locationPopUp.autoenablesItems = false
         locationPopUp.target = self
         locationPopUp.action = #selector(locationPopUpChanged)
-        locationPopUp.toolTip = "Where this starts. \u{2303}Tab to change"
         locationPopUp.setAccessibilityIdentifier("command-palette-location")
         locationPopUp.setContentHuggingPriority(.required, for: .horizontal)
         locationPopUp.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -403,6 +402,10 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             menuItem?.toolTip = option.warning
             menuItem?.representedObject = option.id
         }
+        // A computer that can't be used shows its reason, which may not fit beside the item's name.
+        locationPopUp.setContentCompressionResistancePriority(
+            location.selected == nil ? .defaultLow : .required, for: .horizontal)
+        locationPopUp.toolTip = location.blockedReason ?? "Where this starts. \u{2303}Tab to change"
         if let index = location.options.firstIndex(where: { $0.id == location.selectedId }) {
             locationPopUp.selectItem(at: index)
         }
@@ -412,15 +415,14 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
     @objc private func locationPopUpChanged() {
         guard let id = locationPopUp.selectedItem?.representedObject as? String else { return }
         location?.select(id)
+        if case .prompt(let item) = phase { showLocation(for: item) }
     }
 
     /// ⌃Tab: the next computer (`step` -1: the previous). False when no Location is showing.
     func cycleLocation(by step: Int) -> Bool {
         guard let location, !locationRow.isHidden else { return false }
         location.cycle(by: step)
-        if let index = location.options.firstIndex(where: { $0.id == location.selectedId }) {
-            locationPopUp.selectItem(at: index)
-        }
+        if case .prompt(let item) = phase { showLocation(for: item) }
         return true
     }
 
@@ -702,6 +704,12 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
 
     private func submitPrompt() {
         guard case .prompt(let item) = phase else { return }
+        if item.startsAtLocation, location?.blockedReason != nil {
+            // Stays open, with the reason in the Location, for the person to choose another.
+            showLocation(for: item)
+            NSSound.beep()
+            return
+        }
         let prompt = promptTextView.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let promptOrNil = prompt.isEmpty ? nil : prompt
 

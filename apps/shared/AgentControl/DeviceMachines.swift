@@ -305,6 +305,8 @@ nonisolated final class DeviceMachines: AgentService {
         do { reply = try await ask(request.machine, prepared.request, within: prepared.limit) } catch {
             if Self.alreadyRemoved(error, request) { return result("succeeded", nil) }
             if Self.neverRan(error, request) { return result("failed", error.localizedDescription) }
+            // Its own words say that already, and what to do.
+            if (error as? AgentControlFailure)?.code == Self.answerLost { return result("uncertain", error.localizedDescription) }
             return result("uncertain", "\(error.localizedDescription) The change may still have been made. Refresh the workspace before trying again.")
         }
         switch reply {
@@ -359,11 +361,14 @@ nonisolated final class DeviceMachines: AgentService {
     private static let refusals: Set<String> = [
         "not_granted", "NOT_IN_MESH", "PARSE_ERROR", "PEER_BUSY", "PEER_IDENTITY", "PEER_UNREACHABLE", "PEER_VERSION",
     ]
+    private static let answerLost = "ANSWER_LOST"
     private static func neverRan(_ error: Error, _ request: WorkspaceRequest) -> Bool {
         if let failure = error as? DaemonSendFailure { return !failure.mayHaveReachedDaemon }
         guard let code = (error as? AgentControlFailure)?.code else { return false }
         // It went through, and only its answer is missing.
         if code == "REPLY_DROPPED" { return false }
+        // It may have gone through.
+        if code == answerLost { return false }
         // A refused conversion changed nothing, and converting again is safe.
         if case .migrateWorktrees = request.action { return !MeshErrors.sessionCodes.contains(code) }
         return refusals.contains(code)
