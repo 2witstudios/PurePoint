@@ -363,7 +363,9 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/Simulator/SimCanvas+iOS.swift` | 222 | — | — | excluded | The iPad and iPhone touch canvas (UIKit). Windows draws and takes touch, pen and mouse in one pointer canvas (`ui/src/views/sim/SimPaneView.tsx`, ported from `SimCanvas.swift`), with the same finger tracker (`ui/src/model/sim.ts`). |
 | `apps/shared/Simulator/SimCanvas.swift` | 168 | `ui/src/views/sim/SimPaneView.tsx` | WIN-7.4 | ported | — |
 | `apps/shared/Simulator/SimInput.swift` | 193 | `ui/src/model/sim.ts` | WIN-7.4 | ported | — |
+| `apps/shared/Simulator/SimPick.swift` | 125 | `ui/src/model/sim.ts` | WIN-7.4 | ported | — |
 | `apps/shared/Simulator/SimPicker.swift` | 144 | `ui/src/views/sim/SimPicker.tsx` | WIN-7.4 | ported | — |
+| `apps/shared/Simulator/SimSelectionView.swift` | 93 | `ui/src/views/sim/SimPaneView.tsx`, `ui/src/views/sim/sim.css` | WIN-7.4 | ported | — |
 | `apps/shared/Simulator/SimSession.swift` | 388 | `ui/src/state/simSession.ts`, `src-tauri/src/sim/session.rs` | WIN-7.4 | ported | — |
 | `apps/shared/Simulator/SimTypes.swift` | 274 | `ui/src/model/sim.ts` | WIN-7.4 | ported | Wire types come from `ui/src/protocol/generated`. |
 | `apps/shared/Simulator/SimView.swift` | 326 | `ui/src/views/sim/SimPaneView.tsx`, `ui/src/views/sim/sim.css` | WIN-7.4 | ported | — |
@@ -594,6 +596,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `info.circle` | `info` | `Views/Settings/SettingsSection.swift` |
 | `ipad` | `tablet` | `Views/Settings/MachinesView+iOS.swift` |
 | `iphone` | `smartphone` | `Views/Settings/MachineDetail.swift`, `Views/Settings/MachinesView.swift` |
+| `iphone.radiowaves.left.and.right` | `vibrate` | `apps/shared/Simulator/SimView.swift` |
 | `iphone.slash` | `phone-off` | `apps/shared/Simulator/SimPicker.swift` |
 | `key` | `key` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
 | `keyboard` | `keyboard` | `Views/Settings/SettingsSection.swift` |
@@ -602,7 +605,9 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `laptopcomputer.and.iphone` | `monitor-smartphone` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/SidebarFooter.swift` |
 | `largecircle.fill.circle` | `circle-dot` | — |
 | `line.3.horizontal.decrease` | `list-filter` | — |
+| `link` | `link` | `apps/shared/Simulator/SimView.swift` |
 | `list.bullet.clipboard` | `clipboard-list` | `apps/shared/AgentChat/AgentChatComposerBox.swift` |
+| `location` | `map-pin` | `apps/shared/Simulator/SimView.swift` |
 | `lock` | `lock` | `apps/shared/Simulator/SimView.swift` |
 | `lock.fill` | `lock` | `Views/Editor/EditorNoticeBanners.swift` |
 | `lock.shield` | `shield-check` | — |
@@ -642,6 +647,8 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `shield.checkered` | `shield` | — |
 | `sidebar.left` | `panel-left` | `ContentView.swift`, `Views/Detail/DetailView.swift`, `Views/Detail/RootCheckoutDetailView.swift` (+3) |
 | `sidebar.right` | `panel-right` | `Views/Detail/DiffListView.swift`, `Views/Detail/WorkspaceFilesLayout.swift` |
+| `speaker.minus` | `volume-1` | `apps/shared/Simulator/SimView.swift` |
+| `speaker.plus` | `volume-2` | `apps/shared/Simulator/SimView.swift` |
 | `square` | `square` | `Views/Sidebar/SidebarOutlineModel.swift` |
 | `square.and.pencil` | `square-pen` | — |
 | `square.grid.2x2` | `layout-grid` | — |
@@ -654,9 +661,10 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `text.alignleft` | `text-align-start` | — |
 | `text.bubble` | `message-square-text` | — |
 | `text.cursor` | `text-cursor` | — |
+| `textformat.size` | `a-large-small` | `apps/shared/Simulator/SimView.swift` |
 | `tray` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
 | `tray.full` | `inbox` | `apps/shared/AgentControl/AgentControlView+iOS.swift` |
-| `viewfinder` | `scan` | — |
+| `viewfinder` | `scan` | `apps/shared/Simulator/SimView.swift` |
 | `waveform.path.ecg` | `activity` | — |
 | `wifi` | `wifi` | — |
 | `xmark` | `x` | `Views/Browser/BrowserPaneView.swift`, `Views/Library/LibraryColumn.swift`, `Views/Library/LibraryFields.swift` (+7) |
