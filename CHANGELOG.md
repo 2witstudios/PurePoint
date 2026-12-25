@@ -91,6 +91,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Stopping an agent also ends processes that ignore the request and outlive it**, such as a dev server. They kept running once the agent itself had exited; now they get the rest of the 5 seconds, then are ended.
+
 ## [0.19.0] — 2026-12-24
 
 This release lets a chat carry on by itself: until its tests pass, until it says it is done, or while its pull request needs work.
