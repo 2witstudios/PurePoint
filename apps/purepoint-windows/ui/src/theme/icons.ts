@@ -5,7 +5,6 @@
 import {
   ALargeSmall,
   Activity,
-  ALargeSmall,
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
