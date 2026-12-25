@@ -1265,3 +1265,106 @@ fn given_a_projects_push_should_read_only_its_identities() {
         None
     );
 }
+
+/// An answer naming a simulator tab, as `show_sim` gives one.
+fn simulator_answer() -> WorkspaceAnswer {
+    serde_json::from_value(serde_json::json!({
+        "outcome": "applied",
+        "message": "Opened the simulator as t1.",
+        "snapshot": {"id": "ws-ag-a", "name": "a", "on_screen": true, "panes": [
+            {"id": 0, "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0, "focused": true,
+             "tabs": [{"id": 1, "shown": true, "content": "simulator", "title": "Simulator",
+                       "sim_id": "S1"}]}]}
+    }))
+    .unwrap()
+}
+
+/// The next line the client wrote, failing rather than waiting for one that never comes.
+async fn line(requests: &mut mpsc::UnboundedReceiver<String>) -> String {
+    tokio::time::timeout(Duration::from_secs(10), requests.recv())
+        .await
+        .expect("the client wrote nothing more")
+        .expect("the fake daemon stopped")
+}
+
+/// A daemon from before simulators (protocol 27) ends the workspace stream at a word it can't
+/// read, so it is sent a simulator tab as a page; one that knows them gets it as it is. The
+/// daemon is asked once per connection, and only when an answer names a simulator.
+#[tokio::test]
+async fn given_a_simulator_tab_should_name_it_only_to_a_daemon_that_knows_it() {
+    for (version, content) in [(26, "page"), (27, "simulator")] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let health = format!(
+            r#"{{"type":"health_report","pid":1,"uptime_seconds":1,"protocol_version":{version},"projects":[],"agent_count":0}}"#
+        );
+        let (server, mut requests) = fake_daemon(
+            &socket,
+            vec![hold(&[WORKSPACE_SUBSCRIBED]), close(&[health.as_str()])],
+        );
+        let (emit, mut events) = collector();
+        let writer = workspace::AnswerWriter::default();
+        let task = tokio::spawn(workspace::run(
+            DaemonClient::local(&socket).unwrap(),
+            "C:\\p".into(),
+            fast(RetryPolicy::WORKSPACE),
+            emit,
+            writer.clone(),
+        ));
+        assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
+        assert!(
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .contains("subscribe_workspace")
+        );
+
+        // An answer without one asks nothing.
+        let plain = WorkspaceAnswer {
+            outcome: WorkspaceOutcome::Applied,
+            message: "Focused p0.".into(),
+            snapshot: None,
+            others: vec![],
+        };
+        assert!(writer.answer("C:\\p", "w1", plain).await);
+        assert!(
+            requests
+                .recv()
+                .await
+                .unwrap()
+                .contains(r#""request_id":"w1""#)
+        );
+
+        for request_id in ["w2", "w3"] {
+            assert!(writer.answer("C:\\p", request_id, simulator_answer()).await);
+        }
+        let lines: Vec<String> = [
+            line(&mut requests).await,
+            line(&mut requests).await,
+            line(&mut requests).await,
+        ]
+        .into();
+        // Asked once, for both answers.
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.contains(r#""type":"health""#))
+                .count(),
+            1
+        );
+        for line in lines.iter().filter(|l| l.contains("answer_workspace")) {
+            let sent: serde_json::Value = serde_json::from_str(line).unwrap();
+            let tab = &sent["answer"]["snapshot"]["panes"][0]["tabs"][0];
+            assert_eq!(tab["content"], content, "protocol {version}");
+            assert_eq!(tab["title"], "Simulator");
+            assert_eq!(
+                tab.get("sim_id").is_some(),
+                version >= 27,
+                "protocol {version}"
+            );
+        }
+        task.abort();
+        server.abort();
+    }
+}
