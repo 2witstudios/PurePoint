@@ -472,8 +472,8 @@ final class CommitChecksTests: XCTestCase {
 }
 
 #if os(macOS)
-/// The pull request offer answered from the keyboard (TRIG-ISSUE.8): the real bar above a
-/// button and two text views, in a window that counts as key without taking the screen.
+/// The pull request offer answered from the keyboard (TRIG-ISSUE.8): the chat's own
+/// screen above another text view, in a window that counts as key without taking the screen.
 @MainActor
 final class PullRequestOfferFocusTests: XCTestCase {
     private struct Refused: LocalizedError { var errorDescription: String? { "Not allowed here." } }
@@ -489,36 +489,31 @@ final class PullRequestOfferFocusTests: XCTestCase {
         func updateNSView(_ view: NSTextView, context: Context) {}
     }
 
+    /// The chat's own screen, with a message waiting: its button is between the offer and the
+    /// message field, and the system would move the focus there by itself.
     private struct Chat: View {
         let triggers: AgentChatTriggers
-        let message: NSTextView
+        let snapshot: ConversationSnapshot
         let other: NSTextView
-        let place: (CGRect) -> Void
 
         var body: some View {
             VStack {
-                if let pullRequest = triggers.offer {
-                    PullRequestOfferBar(
-                        triggers: triggers, pullRequest: pullRequest,
-                        onLeaveFocused: { [message] in message.window?.makeFirstResponder(message) })
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { place($0) }
-                }
-                // As the queued messages' button is: the system moves the focus here by itself.
-                Button("Queued") {}
-                Field(view: message).frame(height: 30)
+                AgentChatScreenContent(
+                    snapshot: snapshot, draftHandle: AgentChatDraftHandle(get: { "" }, set: { _ in }),
+                    actions: AgentChatActions(
+                        send: { _, _, _ in false }, interrupt: {}, respond: { _, _ in }, triggers: triggers),
+                    agentName: "Claude", showsHeader: false
+                ) { Text("Transcript") }
                 Field(view: other).frame(height: 30)
             }
-            .frame(width: 500, height: 200)
+            .frame(width: 700, height: 500)
         }
     }
 
-    private let message = NSTextView()
     private let other = NSTextView()
     private var window: NSWindow!
     private var triggers: AgentChatTriggers!
     private var asked: [AgentTriggersRequest] = []
-    /// Where the offer is, from the window's top left; nil until it is laid out.
-    private var offer: CGRect?
     private var reply: CheckedContinuation<AgentTriggers, Error>?
 
     private func list(_ revision: UInt64, offer: Bool) -> AgentTriggers {
@@ -543,11 +538,18 @@ final class PullRequestOfferFocusTests: XCTestCase {
                 presets: { [] }, commitChecks: { _ in throw Refused() }))
         triggers.show(TriggerSummary(on: 0, paused: 0, revision: 1, offerPrEvents: true))
         window = KeyWindow(
-            contentRect: CGRect(x: -3000, y: -3000, width: 500, height: 200), styleMask: .borderless,
+            contentRect: CGRect(x: -3000, y: -3000, width: 700, height: 500), styleMask: .borderless,
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(
-            rootView: Chat(triggers: triggers, message: message, other: other, place: { [unowned self] in offer = $0 }))
+        let snapshot = try decode(
+            ConversationSnapshot.self,
+            #"""
+            {"agent_id":"ag-1","revision":1,"thread":{"driver":"claude"},"capabilities":{},"turn":null,"requests":[],
+             "items":[{"id":"u1","status":"completed","type":"user_message","text":"Hi"}],
+             "session":{},"queued":[{"id":"q1","text":"Then this","state":"held"}]}
+            """#)
+        XCTAssertEqual(snapshot.queueCount, 1)
+        window.contentView = NSHostingView(rootView: Chat(triggers: triggers, snapshot: snapshot, other: other))
         window.orderFrontRegardless()
     }
 
@@ -561,25 +563,39 @@ final class PullRequestOfferFocusTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
-    private func isInOffer(_ responder: NSResponder?) -> Bool {
-        guard let offer, let view = responder as? NSView, !(view is NSTextView) else { return false }
-        let frame = view.convert(view.bounds, to: nil)
-        return offer.contains(CGPoint(x: frame.midX, y: window.frame.height - frame.midY))
+    /// The screen's own message field.
+    private var message: NSTextView? {
+        func search(_ view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView { return text === other ? nil : text }
+            return view.subviews.lazy.compactMap(search).first
+        }
+        return window.contentView.flatMap(search)
     }
 
-    /// Tabs into the offer and subscribes; returns with the change in flight. The change is started
+    /// What Tab stops at on the way from the other field to the message field.
+    private func tabStops() -> [NSResponder] {
+        var stops: [NSResponder] = []
+        window.makeFirstResponder(other)
+        while stops.count < 10 {
+            window.selectNextKeyView(nil)
+            guard let next = window.firstResponder, next !== message, next !== other else { break }
+            stops.append(next)
+        }
+        window.makeFirstResponder(other)
+        return stops
+    }
+
+    /// Tabs to Subscribe and subscribes; returns with the change in flight. The change is started
     /// here: SwiftUI hears no key press in a window that isn't really key.
     private func subscribeFromTheOffer() async throws -> NSResponder {
-        try await waitUntil { offer != nil }
-        // From the other field, as a person would: the window may open with the offer focused, and
-        // SwiftUI doesn't tell the bar about that.
-        window.makeFirstResponder(other)
+        // Subscribe, Dismiss and the queued messages.
+        try await waitUntil { message != nil && tabStops().count == 3 }
+        // From the other field, as a person would: SwiftUI doesn't tell the bar about a focus the
+        // window gave it by itself, on opening.
         try await Task.sleep(for: .milliseconds(100))
-        try await waitUntil {
-            if !isInOffer(window.firstResponder) { window.selectNextKeyView(nil) }
-            return isInOffer(window.firstResponder)
-        }
+        window.selectNextKeyView(nil)
         let button = try XCTUnwrap(window.firstResponder)
+        XCTAssertFalse(button is NSTextView)
         try await Task.sleep(for: .milliseconds(100))
         Task { await triggers.change(.subscribe) }
         try await waitUntil { reply != nil }
@@ -595,6 +611,7 @@ final class PullRequestOfferFocusTests: XCTestCase {
         try await waitUntil { window.firstResponder === message }
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(window.firstResponder === message)
+        XCTAssertEqual(tabStops().count, 1, "only the queued messages are left")
     }
 
     func testTheOfferLeavesTheFocusWithSomeoneTypingElsewhere() async throws {
