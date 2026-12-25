@@ -655,9 +655,10 @@ export class AppState implements ProjectStateOwner {
   /**
    * The palette's Location for work started from checkout `projectId`: every computer holding the
    * project, or able to clone it, starting on that checkout's own computer, else the last one
-   * chosen in the project. Null for a computer's own row, whose work runs there.
+   * chosen in the project. Null for a computer's own row, whose work runs there. `fillsTab`: the
+   * palette fills a tab of one of the checkout's workspaces.
    */
-  spawnLocationChoice(projectId: string): SpawnLocationChoice | null {
+  spawnLocationChoice(projectId: string, fillsTab = false): SpawnLocationChoice | null {
     const project = this.projectState(projectId);
     const group = this.groupContaining(projectId);
     if (project === null || project.isMachineHome || group === undefined) return null;
@@ -668,6 +669,8 @@ export class AppState implements ProjectStateOwner {
       projectId: group.id,
       options,
       selectedId: defaultSpawnLocation(options, projectId, pickerLocation(stored, this.thisMember)),
+      openedFromId: options.find((option) => option.checkoutId === projectId)?.id ?? null,
+      fillsTab,
     };
   }
 

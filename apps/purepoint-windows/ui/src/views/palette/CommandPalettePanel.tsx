@@ -20,11 +20,13 @@ import {
   itemId,
   itemStartsAtLocation,
   promptPlaceholder,
+  skipsPromptPhase,
 } from '../../model/commandPalette.ts';
 import {
   type SpawnLocationChoice,
   blockedReason,
   isSpawnLocationEnabled,
+  locationNote,
   spawnLocationTitle,
 } from '../../model/locationPicker.ts';
 import { CommandPaletteFlow, type CommandPalettePhase } from '../../model/commandPaletteFlow.ts';
@@ -93,11 +95,24 @@ export function CommandPalettePanel({
   const phase = view.phase;
   const phaseKey = phase.kind === 'selection' ? 'selection' : `${phase.kind}:${itemId(phase.item)}`;
 
-  /** Why Enter starts nothing: the Location's computer can't be used now. */
-  const blocked =
-    location !== null && phase.kind !== 'selection' && itemStartsAtLocation(phase.item)
-      ? blockedReason(location)
-      : null;
+  /** The picked item, or the highlighted one. */
+  const current = phase.kind === 'selection' ? (filtered[selectedIndex] ?? null) : phase.item;
+  /** The Location both steps show, unless what was picked doesn't start there (a Child Worktree). */
+  const shownLocation =
+    phase.kind === 'selection' || itemStartsAtLocation(phase.item) ? location : null;
+  const note =
+    shownLocation === null
+      ? null
+      : locationNote(
+          shownLocation,
+          current === null
+            ? null
+            : { name: displayName(current), startsAtLocation: itemStartsAtLocation(current) },
+        );
+  /** Whether `item` can't start now: the Location's computer can't be used. The note says why. */
+  const isBlocked = (item: CommandPaletteItem): boolean =>
+    location !== null && itemStartsAtLocation(item) && blockedReason(location) !== null;
+  const blocked = phase.kind !== 'selection' && isBlocked(phase.item);
 
   /** Runs a flow transition, then shows its result; back in selection the list starts over. */
   const run = (step: () => void) => {
@@ -132,10 +147,13 @@ export function CommandPalettePanel({
     },
     [previousFocus],
   );
-  useLayoutEffect(() => {
+  const focusField = () => {
     if (phase.kind === 'selection') searchRef.current?.focus();
     else if (view.nameVisible) nameRef.current?.focus();
     else promptRef.current?.focus();
+  };
+  useLayoutEffect(() => {
+    focusField();
     // Only a phase change moves focus.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phaseKey]);
@@ -149,7 +167,7 @@ export function CommandPalettePanel({
 
   const chooseRow = (index: number) => {
     const item = filtered[index];
-    if (item === undefined) return;
+    if (item === undefined || (skipsPromptPhase(item) && isBlocked(item))) return;
     run(() => {
       flow.selectItem(item);
     });
@@ -187,7 +205,7 @@ export function CommandPalettePanel({
         event.preventDefault();
         if (flow.phase.kind === 'prompt' && flow.isPromptFieldVisible) {
           promptRef.current?.focus();
-        } else if (blocked === null) {
+        } else if (!blocked) {
           run(() => {
             flow.enterName();
           });
@@ -231,7 +249,7 @@ export function CommandPalettePanel({
       setView(flowView(flow));
       return;
     }
-    if (blocked !== null) return;
+    if (blocked) return;
     run(() => {
       flow.submitPrompt();
     });
@@ -242,31 +260,6 @@ export function CommandPalettePanel({
       <div className="palette-item-header" data-testid="palette-item-header">
         <Icon name={paletteIcon(phase.item)} size={18} />
         <span className="palette-item-title">{displayName(phase.item)}</span>
-        {location !== null && itemStartsAtLocation(phase.item) && (
-          <span className="palette-location" title="Where this starts. Ctrl+Tab to change">
-            on{' '}
-            <select
-              aria-label="Location"
-              data-testid="palette-location"
-              value={location.selectedId ?? ''}
-              onChange={(event) => {
-                chooseLocation(event.target.value);
-              }}
-            >
-              {location.options.map((option) => (
-                <option
-                  key={option.id}
-                  value={option.id}
-                  disabled={!isSpawnLocationEnabled(option)}
-                  title={option.warning ?? undefined}
-                >
-                  {spawnLocationTitle(option)}
-                </option>
-              ))}
-            </select>
-            <span className="palette-location-key">Ctrl+Tab</span>
-          </span>
-        )}
       </div>
     );
 
@@ -292,14 +285,16 @@ export function CommandPalettePanel({
         data-phase={phase.kind}
         onKeyDownCapture={(event) => {
           // Ctrl+Tab and Ctrl+Shift+Tab step through the Location's computers from any field.
-          if (event.key !== 'Tab' || !event.ctrlKey || phase.kind === 'selection') return;
-          if (location === null || !itemStartsAtLocation(phase.item)) return;
+          if (event.key !== 'Tab' || !event.ctrlKey || shownLocation === null) return;
           event.preventDefault();
           event.stopPropagation();
           cycleLocation(event.shiftKey ? -1 : 1);
         }}
       >
         {scopeLabel !== undefined && <div className="palette-scope">{scopeLabel}</div>}
+        {shownLocation !== null && (
+          <LocationRow location={shownLocation} note={note} onChosen={focusField} />
+        )}
         {phase.kind === 'selection' ? (
           <>
             <input
@@ -353,11 +348,6 @@ export function CommandPalettePanel({
         ) : (
           <div className="palette-item-phase">
             {header}
-            {blocked !== null && (
-              <div className="palette-location-blocked" role="status">
-                {`${blocked}. Choose another location, or try again later.`}
-              </div>
-            )}
             {view.nameVisible && (
               <div className="palette-name">
                 <label className="palette-name-label" htmlFor={`${idPrefix}-name`}>
@@ -405,6 +395,65 @@ export function CommandPalettePanel({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * "Location <computer> Ctrl+Tab" across the top of both steps (MESH-FOUNDATION), over a line that
+ * says why nothing can start there or where the item goes instead.
+ */
+function LocationRow({
+  location,
+  note,
+  onChosen,
+}: {
+  location: SpawnLocationChoice;
+  note: string | null;
+  /** Chosen with the mouse: typing goes back to the palette's field. */
+  onChosen: () => void;
+}) {
+  const id = useId();
+  const byMouse = useRef(false);
+  const chosen = location.options.find((option) => option.id === location.selectedId);
+  return (
+    <div className="palette-location">
+      <div className="palette-location-row">
+        <label htmlFor={id}>Location</label>
+        <select
+          id={id}
+          data-testid="palette-location"
+          title={chosen?.warning ?? 'Where this starts. Ctrl+Tab to change'}
+          value={location.selectedId ?? ''}
+          onPointerDown={() => {
+            byMouse.current = true;
+          }}
+          onKeyDown={() => {
+            byMouse.current = false;
+          }}
+          onChange={(event) => {
+            chooseLocation(event.target.value);
+            if (byMouse.current) onChosen();
+          }}
+        >
+          {location.options.map((option) => (
+            <option
+              key={option.id}
+              value={option.id}
+              disabled={!isSpawnLocationEnabled(option)}
+              title={option.warning ?? undefined}
+            >
+              {spawnLocationTitle(option)}
+            </option>
+          ))}
+        </select>
+        <span className="palette-location-key">Ctrl+Tab</span>
+      </div>
+      {note !== null && (
+        <div className="palette-location-note" role="status">
+          {note}
+        </div>
+      )}
     </div>
   );
 }

@@ -602,6 +602,17 @@ final class WorkspaceRegistry {
         removeTabs(workspaceId: workspaceId, surfaceIds: [surfaceId]) { $0.closeTab(surfaceId) }
     }
 
+    /// Close a tab whose agent opened on another computer instead (MESH-ISSUE.115), unless it was
+    /// filled since or is the only tab in its pane.
+    func closeLeftoverTab(workspaceId: String, surfaceId: Int) {
+        guard let workspace = workspace(id: workspaceId), let leafId = workspace.leafId(ofSurface: surfaceId),
+            workspace.surface(id: surfaceId)?.content == .empty,
+            !isReserved(workspaceId: workspaceId, surfaceId: surfaceId),
+            let pane = workspace.panes[leafId], pane.tabs.count > 1
+        else { return }
+        closeTab(workspaceId: workspaceId, surfaceId: surfaceId)
+    }
+
     /// Move a tab to a 0-based position in a pane (`nil` appends). The agent keeps running.
     func moveTab(workspaceId: String, surfaceId: Int, toLeaf leafId: Int, index: Int? = nil) {
         mutate(workspaceId) { $0.moveTab(surfaceId, toLeaf: leafId, index: index) }

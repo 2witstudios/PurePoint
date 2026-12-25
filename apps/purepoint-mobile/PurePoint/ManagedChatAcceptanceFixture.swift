@@ -119,10 +119,16 @@ import SwiftUI
         let worktree = WorkspaceWorktree(
             projectId: project, id: "wt-chat", name: "chat", path: project + "/chat", branch: "pu/chat", status: "active",
             agentIds: visible.map { $0.0 })
-        return AgentInventory(machines: [AgentMachine(
-            id: sessionMachine, name: "Mac Studio", online: true, protocolVersion: 24, error: nil, complete: true, agents: agents,
-            registeredProjects: [WorkspaceProject(id: project, name: "PurePoint", available: true, error: nil)],
-            worktrees: root ? [] : [worktree], metadataStatus: "complete", metadataError: nil, grants: granted)])
+        // In "locations" a second machine holds the same project.
+        let identity = mode == "locations" ? ProjectIdentity(projectId: "p-fixture") : nil
+        func machine(_ id: String, _ name: String, _ agents: [ControlledAgent], _ worktrees: [WorkspaceWorktree]) -> AgentMachine {
+            AgentMachine(
+                id: id, name: name, online: true, protocolVersion: 24, error: nil, complete: true, agents: agents,
+                registeredProjects: [WorkspaceProject(id: project, name: "PurePoint", available: true, error: nil, identity: identity)],
+                worktrees: worktrees, metadataStatus: "complete", metadataError: nil, grants: granted)
+        }
+        let studio = machine(sessionMachine, "Mac Studio", agents, root ? [] : [worktree])
+        return AgentInventory(machines: mode == "locations" ? [studio, machine("macbook", "MacBook", [], [])] : [studio])
     }
 
     @MainActor func catalog(machine: String, project: String, home: Bool) async throws -> WorkspaceCatalog {

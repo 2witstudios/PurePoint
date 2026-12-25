@@ -1011,8 +1011,8 @@ final class AppState {
 
     /// The palette's Location for work started from `checkout`: every computer holding the project,
     /// or able to clone it, starting on `checkout`'s own computer. Nil for a computer's own row,
-    /// whose work runs there.
-    func spawnLocationChoice(for checkout: ProjectState) -> SpawnLocationChoice? {
+    /// whose work runs there. `fillsTab`: the palette fills a tab of one of `checkout`'s workspaces.
+    func spawnLocationChoice(for checkout: ProjectState, fillsTab: Bool = false) -> SpawnLocationChoice? {
         guard !checkout.isMachineHome, let group = projectGroup(containing: checkout) else { return nil }
         let options = WorktreeLocationPicker.spawnLocations(
             for: group, computers: openAtComputers, preferring: checkout.projectId)
@@ -1021,7 +1021,8 @@ final class AppState {
             projectId: group.id, options: options,
             selectedId: WorktreeLocationPicker.defaultLocation(
                 options, from: checkout.projectId,
-                stored: pickerLocation(stored: projectSettings.lastLocations[group.id])))
+                stored: pickerLocation(stored: projectSettings.lastLocations[group.id])),
+            openedFromId: options.first { $0.checkoutId == checkout.projectId }?.id, fillsTab: fillsTab)
         if let local = group.checkouts.first(where: { $0.location.isLocal }) {
             let root = local.project.projectRoot
             Task { [weak self, weak choice] in
@@ -1033,17 +1034,29 @@ final class AppState {
         return choice
     }
 
-    /// The palette's answer, started on the computer `location` chose: there on `checkout` itself
-    /// (with the palette's selection), on that computer's checkout of the project (at its root), or,
-    /// when it has none, once the project has been cloned there. While that computer can't be used
-    /// nothing starts, here or anywhere else, and the reason is shown. A Child Worktree, and
-    /// anything else that is not a spawn, stays with `checkout`.
+    /// The palette's answer from `checkout`, started where its Location says: with the palette's
+    /// selection on `checkout` itself, at the project's root on another computer.
     func handlePaletteResult(
         _ result: CommandPaletteResult, from checkout: ProjectState, at location: SpawnLocationChoice?,
         selection: SidebarSelection?, parentWorktreeId: String?, definitions: DefinitionsState
     ) {
+        startAtLocation(result, from: checkout, at: location) { target, here in
+            target.handlePaletteResult(
+                result, selection: here ? selection : nil, parentWorktreeId: here ? parentWorktreeId : nil,
+                definitions: definitions)
+        }
+    }
+
+    /// Runs `start` on the computer `location` chose: `checkout` itself (told `here`), that
+    /// computer's checkout of the project, or, when it has none, once the project has been cloned
+    /// there. While that computer can't be used nothing starts, here or anywhere else, and the
+    /// reason is shown. A Child Worktree, and anything else that is not a spawn, stays with `checkout`.
+    func startAtLocation(
+        _ result: CommandPaletteResult, from checkout: ProjectState, at location: SpawnLocationChoice?,
+        start: @escaping (_ target: ProjectState, _ here: Bool) -> Void
+    ) {
         guard let location, result.startsAtLocation else {
-            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, definitions: definitions)
+            start(checkout, true)
             return
         }
         guard let chosen = location.selected else {
@@ -1052,13 +1065,11 @@ final class AppState {
         }
         updateProjectSettings(.lastLocation(projectId: location.projectId, location: storedLocation(of: chosen.id)))
         if chosen.checkoutId == checkout.projectId {
-            checkout.handlePaletteResult(result, selection: selection, parentWorktreeId: parentWorktreeId, definitions: definitions)
+            start(checkout, true)
         } else if let id = chosen.checkoutId {
-            projectState(forId: id)?.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, definitions: definitions)
+            if let target = projectState(forId: id) { start(target, false) }
         } else if let group = projectGroups.first(where: { $0.id == location.projectId }) {
-            beginOpenAt(group, machineId: chosen.machineId, startsAtOnce: true) { cloned in
-                cloned.handlePaletteResult(result, selection: nil, parentWorktreeId: nil, definitions: definitions)
-            }
+            beginOpenAt(group, machineId: chosen.machineId, startsAtOnce: true) { start($0, false) }
         }
     }
 

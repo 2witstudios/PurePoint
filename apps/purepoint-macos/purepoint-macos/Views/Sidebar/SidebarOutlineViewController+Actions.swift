@@ -9,9 +9,8 @@ extension SidebarOutlineViewController {
     func showCommandPalette(for node: SidebarNode) {
         switch node.kind {
         case .projectGroup(let group):
-            // The project row is its main checkout: the palette starts at the first reachable
-            // one, and its Location offers the others.
-            guard let project = group.primary else { return }
+            // The palette starts on this computer's checkout, and its Location offers the others.
+            guard let project = group.spawnDefault else { return }
             onShowCommandPalette?(project, nil, true)
         case .worktree, .workspace:
             guard let project = owningProject(for: node) else { return }

@@ -180,6 +180,14 @@ struct WorkspaceTarget: Identifiable, Equatable {
     var id: String { WorkspaceLocation.key([host, machine, project, worktree ?? ""]) }
     var path: String { [machineName, projectName, branch ?? "root"].joined(separator: " · ") }
 
+    /// This place on `checkout`'s computer: itself when it is already there, else the project's main
+    /// checkout there. A worktree and a workspace's tabs belong to their own computer.
+    func at(_ checkout: PhoneProjectCheckout) -> Self {
+        guard checkout.machine.id != machine else { return self }
+        return Self(host: host, machine: checkout.machine.id, machineName: checkout.machine.name,
+                    project: checkout.project.id, projectName: checkout.project.name)
+    }
+
     static func forAgent(_ agent: ControlledAgent, machine: AgentMachine, host: String) -> Self? {
         guard let project = agent.projectRoot else { return nil }
         if let home = machine.machineHome, home.id == project {
@@ -598,25 +606,48 @@ struct NewWorktreeSheet: View {
 
 // MARK: - New dialog
 
-/// One tap launches: the place is already known from the row that opened it.
+/// One tap launches: the place is already known from the row that opened it. Its Location says
+/// which computer that is, and offers the project's others (MESH-ISSUE.115).
 struct LaunchDialog: View {
     @ObservedObject var model: AgentControlModel
     @ObservedObject var actions: WorkspaceActions
     let target: WorkspaceTarget
     let open: (AgentMachine, ControlledAgent) -> Void
-    var newWorktree: (() -> Void)? = nil
+    var newWorktree: ((WorkspaceTarget) -> Void)? = nil
     var workspaceHeader = false
+    var defaults: UserDefaults = .standard
     @Environment(\.dismiss) private var dismiss
     @State private var catalog: WorkspaceCatalog?
     @State private var error: String?
     @State private var loading = false
+    /// The computer picked in the Location; nil until the person picks one.
+    @State private var machine: String?
+
+    /// The project's checkouts to choose among; nil for a computer's Home, which runs there.
+    private var group: PhoneProjectGroup? {
+        guard !target.isMachineHome else { return nil }
+        return PhoneWorktreeLocations.group(
+            machine: target.machine, project: target.project,
+            in: PhoneProjectGrouping.groups(model.machines, connected: model.connected))
+    }
+    private var chosen: PhoneProjectCheckout? {
+        group?.checkouts.first { $0.machine.id == (machine ?? target.machine) }
+    }
+    /// Where a tap launches.
+    private var place: WorkspaceTarget { chosen.map(target.at) ?? target }
+    /// Why nothing can start there now. It stays chosen: only the person changes it.
+    private var unavailable: String? {
+        guard let chosen, !chosen.isReachable else { return nil }
+        return chosen.location.unreachableReason
+            ?? (chosen.machine.pending ? "Still connecting to \(chosen.machine.name)" : "The project isn't available on \(chosen.machine.name)")
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(launchTitle).font(.headline)
-                    Text(target.path).font(Theme.mono).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                    Text(place.path).font(Theme.mono).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
                 Button { dismiss() } label: {
@@ -624,15 +655,19 @@ struct LaunchDialog: View {
                         .frame(width: 30, height: 30).background(Theme.raised, in: Circle()).frame(width: 44, height: 44)
                 }.accessibilityLabel("Close")
             }.padding(.leading, 16).padding(.trailing, 6).padding(.top, 14)
+            if let group { locationPicker(group) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    if let unavailable {
+                        NoticeBanner(text: "\(unavailable). Choose another location, or try again later.", systemImage: "wifi.slash", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
+                    }
                     if let error { NoticeBanner(text: error, actionTitle: "Retry") { Task { await load() } }.padding(.horizontal, 12).padding(.top, 10) }
-                    if let blocker = actions.blocking(target) {
+                    if let blocker = actions.blocking(place) {
                         NoticeBanner(text: blocker.state == "pending" ? "\(blocker.title) is still in progress here." : "\(blocker.title) here couldn't be confirmed. Review it before launching here again.", systemImage: "questionmark.circle.fill", actionTitle: blocker.state == "pending" ? nil : "Review") {
                             dismiss(); actions.presentReview(blocker)
                         }.padding(.horizontal, 12).padding(.top, 10)
                     }
-                    if !model.canManage(target.machine) {
+                    if !model.canManage(place.machine) {
                         NoticeBanner(text: "Launching needs Full access for this phone, set in Settings › Machines & devices on a machine in your mesh.", systemImage: "lock.fill", tint: Theme.muted).padding(.horizontal, 12).padding(.top, 10)
                     }
                     if loading && catalog == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
@@ -660,7 +695,7 @@ struct LaunchDialog: View {
                         if catalog.terminalAvailable || newWorktree != nil {
                             section("OTHER") {
                                 if catalog.terminalAvailable { option("Terminal", systemImage: "terminal") { launch("terminal", label: "Terminal") } }
-                                if let newWorktree { option("New worktree…", systemImage: "arrow.triangle.branch") { dismiss(); newWorktree() } }
+                                if let newWorktree { option("New worktree…", systemImage: "arrow.triangle.branch") { dismiss(); newWorktree(place) } }
                             }
                         }
                     }
@@ -670,7 +705,7 @@ struct LaunchDialog: View {
         .background(Theme.ground)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .task { await load() }
+        .task(id: place.id) { await load() }
     }
 
     private var launchTitle: String {
@@ -682,13 +717,48 @@ struct LaunchDialog: View {
         }
     }
 
+    /// "Location <computer>", with where the agent goes when that isn't where this was opened.
+    private func locationPicker(_ group: PhoneProjectGroup) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("Location").font(.subheadline)
+                Spacer()
+                Picker("Location", selection: Binding(get: { machine ?? target.machine }, set: { machine = $0 })) {
+                    ForEach(PhoneWorktreeLocations.choices(group)) { checkout in
+                        Text(checkout.isReachable ? checkout.location.name : "\(checkout.location.name) (offline)")
+                            .tag(checkout.machine.id)
+                            .selectionDisabled(!checkout.isReachable)
+                    }
+                }.labelsHidden().tint(Theme.ink)
+            }.frame(minHeight: 44)
+            if place.machine != target.machine, target.worktree != nil || target.placement != nil {
+                Text("Opens in its own workspace on \(place.machineName).").font(.footnote).foregroundStyle(Theme.muted).padding(.bottom, 10)
+            }
+        }
+        .padding(.leading, 14).padding(.trailing, 4)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 12).padding(.top, 10)
+    }
+
+    /// What can start at `place`; its agents and presets are its own computer's.
     private func load() async {
+        let place = place
+        catalog = nil
         loading = true; defer { loading = false }
-        do { catalog = try await model.catalog(machine: target.machine, project: target.project, home: target.isMachineHome); error = nil }
-        catch { self.error = error.localizedDescription }
+        do {
+            let loaded = try await model.catalog(machine: place.machine, project: place.project, home: place.isMachineHome)
+            // Another location may have been picked while this one answered.
+            guard !Task.isCancelled else { return }
+            catalog = loaded; error = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.error = error.localizedDescription
+        }
     }
     private func launch(_ kind: String, label: String, agentType: String? = nil, preset: String? = nil) {
-        actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: target.worktree, branch: target.branch, kind: kind, label: label, agentType: agentType, presetId: preset, placement: target.placement, home: target.isMachineHome ? true : nil), model: model, open: open)
+        let place = place
+        if let group, let chosen, machine != nil { PhoneWorktreeLocations.remember(chosen, in: group, defaults: defaults) }
+        actions.run(QuickLaunch(id: UUID().uuidString, host: place.host, machine: place.machine, machineName: place.machineName, project: place.project, projectName: place.projectName, worktree: place.worktree, branch: place.branch, kind: kind, label: label, agentType: agentType, presetId: preset, placement: place.placement, home: place.isMachineHome ? true : nil), model: model, open: open)
         dismiss()
     }
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -723,7 +793,7 @@ struct LaunchDialog: View {
                 Spacer()
             }.padding(.horizontal, 14).frame(minHeight: 54).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(!model.canManage(target.machine) || actions.blocking(target) != nil)
+        .buttonStyle(.plain).disabled(!model.canManage(place.machine) || actions.blocking(place) != nil || unavailable != nil)
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 58) }
     }
 }
@@ -864,7 +934,7 @@ struct HomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $launchTarget) { target in
             LaunchDialog(model: model, actions: actions, target: target, open: openAgent,
-                         newWorktree: target.isMachineHome ? nil : { creatingWorktree = target })
+                         newWorktree: target.isMachineHome ? nil : { creatingWorktree = $0 })
         }
         .modifier(AgentManagement(model: model, actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: openAgent))
         .sheet(item: $reordering) { machine in ProjectOrderSheet(model: model, actions: actions, machine: machine) }
@@ -1354,7 +1424,7 @@ struct AgentScreen: View {
         }
         .sheet(item: $launchTarget) { target in
             LaunchDialog(model: model, actions: actions, target: target, open: open,
-                         newWorktree: target.placement == nil && !target.isMachineHome ? { creatingWorktree = target } : nil,
+                         newWorktree: target.placement == nil && !target.isMachineHome ? { creatingWorktree = $0 } : nil,
                          workspaceHeader: compact)
         }
         .sheet(isPresented: $usagePresented) {

@@ -56,6 +56,42 @@ import UIKit
         }
     }
 
+    @Test func theLocationShowsBeforeAnythingIsPickedAndBlocksWhatStartsThere() throws {
+        func option(_ name: String, unavailable: String? = nil) -> SpawnLocation {
+            SpawnLocation(id: name, machineId: nil, name: name, checkoutId: name, unavailableReason: unavailable)
+        }
+        let agent = CommandPaletteItem.agentDef(
+            AgentDefinition(name: "Reviewer", agentType: "claude", inlinePrompt: "Review it"))
+        let location = SpawnLocationChoice(
+            projectId: "p", options: [option("studio"), option("laptop")], selectedId: "studio", openedFromId: "studio",
+            fillsTab: true)
+        let vc = CommandPaletteViewController()
+        vc.location = location
+        vc.loadViewIfNeeded()
+        vc.setItems([agent, .files])
+        var results: [CommandPaletteResult] = []
+        vc.onSelect = { results.append($0) }
+        func shown<View: UIView>(_ type: View.Type, in view: UIView) -> [View] {
+            guard !view.isHidden else { return [] }
+            return ((view as? View).map { [$0] } ?? []) + view.subviews.flatMap { shown(type, in: $0) }
+        }
+        let labels = { shown(UILabel.self, in: vc.view).compactMap(\.text) }
+        let button = { shown(UIButton.self, in: vc.view).first { $0.accessibilityIdentifier == "command-palette-location" } }
+
+        #expect(labels().contains("Location"))
+        #expect(button()?.title(for: .normal) == "studio")
+
+        // Its computer stops answering while the palette is open: it says so and starts nothing.
+        location.update([option("studio", unavailable: "studio didn't answer in time"), option("laptop")])
+        #expect(labels().contains("studio didn't answer in time. Choose another location, or try again later."))
+        vc.selectItem(agent)
+        #expect(results.isEmpty)
+        location.select("laptop")
+        vc.selectItem(agent)
+        #expect(results.count == 1)
+        #expect(labels().contains("Opens in its own workspace on laptop, not in this tab."))
+    }
+
     @Test func filesMatchBySubsequence() {
         let file = CommandPaletteItem.file(PaletteFileEntry(relativePath: "Sources/EditorState.swift", absolutePath: "/r/Sources/EditorState.swift"))
         #expect(CommandPaletteViewController.filter(items + [file], query: "edst").map(\.id) == [file.id])

@@ -27,6 +27,7 @@ import {
 } from '../../model/agentVariant.ts';
 import type { AgentDefinition, SwarmDefinition } from '../../model/library.ts';
 import { canOpenProjectBrowser } from '../../model/browser.ts';
+import type { SpawnLocationChoice } from '../../model/locationPicker.ts';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import { leafIdOfSurface } from '../../model/workspace.ts';
 import type { AgentDefInfo, SwarmDefInfo } from '../../protocol';
@@ -36,6 +37,7 @@ import type { AppState } from '../../state/appState.ts';
 import { agentConfigStateFor } from '../../state/agentConfigState.ts';
 import { type SettingsFields, settingsStore } from '../../state/settingsState.ts';
 import type { ProjectState } from '../../state/projectState.ts';
+import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { refineLocation, requestPaletteOpen, shownPaletteId, showPalette } from './paletteStore.ts';
 
 /**
@@ -245,11 +247,16 @@ function showForProject(
         });
       },
     });
-    const shown = shownPaletteId();
-    if (location === null || shown === null) return;
-    void app.refinedSpawnLocations(location).then((options) => {
-      if (options !== null) refineLocation(shown, options);
-    });
+    refineShown(app, location);
+  });
+}
+
+/** Lays the local daemon's report over the shown palette's Location once it arrives. */
+function refineShown(app: AppState, location: SpawnLocationChoice | null): void {
+  const shown = shownPaletteId();
+  if (location === null || shown === null) return;
+  void app.refinedSpawnLocations(location).then((options) => {
+    if (options !== null) refineLocation(shown, options);
   });
 }
 
@@ -310,16 +317,40 @@ function focusSurface(app: AppState, workspaceId: string, surfaceId: number): vo
   registry.setFocus(workspaceId, leafId);
 }
 
-/** What an empty tab does with the palette's choice (Swift `EmptyTabView.showPalette`). */
+/**
+ * What an empty tab does with the palette's choice (Swift `PaneCellView.fillSurface`). An agent for
+ * another computer opens in its own workspace there, since a tab holds only its own computer's
+ * agents; the tab it was asked for in then closes, unless it is its pane's only one.
+ */
 export function fillSurface(
   app: AppState,
   workspaceId: string,
   surfaceId: number,
   result: CommandPaletteResult,
+  location: SpawnLocationChoice | null,
 ): void {
   const registry = app.registry;
   const project = app.projectStateForWorkspace(workspaceId);
   if (registry === null || project === null) return;
+  app.startAtLocation(project, result, location, (target, here) => {
+    if (here) {
+      fill(app, registry, project, workspaceId, surfaceId, result);
+      return;
+    }
+    target.handlePaletteResult(result, null, undefined, null, () => {
+      registry.closeLeftoverTab(workspaceId, surfaceId);
+    });
+  });
+}
+
+function fill(
+  app: AppState,
+  registry: WorkspaceRegistry,
+  project: ProjectState,
+  workspaceId: string,
+  surfaceId: number,
+  result: CommandPaletteResult,
+): void {
   switch (result.kind) {
     case 'spawnBuiltIn':
       project.spawnAgentForSurface({
@@ -358,7 +389,9 @@ export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceI
       definitions.loadAll(app.paletteProjectRoots(workspaceId), PALETTE_KINDS),
       listFiles(rootPath, project),
     ]);
+    const location = project === null ? null : app.spawnLocationChoice(project.projectId, true);
     showPalette({
+      location,
       items: buildItems({
         builtInVariants: allVariants(added(app)),
         agents: definitions.items.agent.map(agentDefInfo),
@@ -368,9 +401,10 @@ export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceI
         files,
         preferredOrder: palettePreferences().commandPaletteOrder,
       }),
-      onSelect: (result) => {
-        fillSurface(app, workspaceId, surfaceId, result);
+      onSelect: (result, chosen) => {
+        fillSurface(app, workspaceId, surfaceId, result, chosen);
       },
     });
+    refineShown(app, location);
   });
 }

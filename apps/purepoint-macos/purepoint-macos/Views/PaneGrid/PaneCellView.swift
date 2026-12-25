@@ -158,12 +158,31 @@ struct PaneCellView: View {
         focus()
     }
 
-    /// Apply the palette result to the surface that opened it.
+    /// Apply the palette result to the surface that opened it. An agent for another computer opens
+    /// in its own workspace there, since a tab holds only its own computer's agents; the tab it was
+    /// asked for in then closes, unless it is its pane's only one.
     static func fillSurface(
         _ result: CommandPaletteResult, workspaceId: String, surfaceId: Int,
-        appState: AppState, registry: WorkspaceRegistry
+        at location: SpawnLocationChoice?, appState: AppState, registry: WorkspaceRegistry
     ) {
         guard let project = appState.projectState(forWorkspace: workspaceId, registry: registry) else { return }
+        appState.startAtLocation(result, from: project, at: location) { target, here in
+            if here {
+                fill(
+                    result, workspaceId: workspaceId, surfaceId: surfaceId, project: project,
+                    appState: appState, registry: registry)
+            } else {
+                target.handlePaletteResult(
+                    result, selection: nil, parentWorktreeId: nil, definitions: appState.definitionsState
+                ) { registry.closeLeftoverTab(workspaceId: workspaceId, surfaceId: surfaceId) }
+            }
+        }
+    }
+
+    private static func fill(
+        _ result: CommandPaletteResult, workspaceId: String, surfaceId: Int, project: ProjectState,
+        appState: AppState, registry: WorkspaceRegistry
+    ) {
         switch result {
         case .spawnBuiltIn(let variant, let prompt):
             project.spawnAgentForSurface(
@@ -318,8 +337,11 @@ private struct EmptyTabView: View {
     private func showPalette(
         items: [CommandPaletteItem], window: NSWindow?, state: AppState, reg: WorkspaceRegistry, wsId: String, sid: Int
     ) {
-        CommandPalettePanel.show(relativeTo: window, items: items) { result in
-            PaneCellView.fillSurface(result, workspaceId: wsId, surfaceId: sid, appState: state, registry: reg)
+        let location = state.projectState(forWorkspace: wsId, registry: reg)
+            .flatMap { state.spawnLocationChoice(for: $0, fillsTab: true) }
+        CommandPalettePanel.show(relativeTo: window, items: items, location: location) { result in
+            PaneCellView.fillSurface(
+                result, workspaceId: wsId, surfaceId: sid, at: location, appState: state, registry: reg)
         }
     }
 }

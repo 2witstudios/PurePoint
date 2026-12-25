@@ -162,10 +162,24 @@ describe('the Location default', () => {
 
   it('should stay on the computer it opened from while that computer cannot be used', () => {
     expect(defaultSpawnLocation(options, ATTIC.project.projectId, 's1')).toBe('a1');
-    expect(blockedReason({ projectId: 'p', options, selectedId: 'a1' })).toBe(
-      'attic is offline: Connection refused',
-    );
-    expect(blockedReason({ projectId: 'p', options, selectedId: 's1' })).toBeNull();
+    expect(
+      blockedReason({
+        projectId: 'p',
+        options,
+        selectedId: 'a1',
+        openedFromId: null,
+        fillsTab: false,
+      }),
+    ).toBe('attic is offline: Connection refused');
+    expect(
+      blockedReason({
+        projectId: 'p',
+        options,
+        selectedId: 's1',
+        openedFromId: null,
+        fillsTab: false,
+      }),
+    ).toBeNull();
   });
 
   it('should keep the clone it opened from, not another clone there, while it cannot be used', () => {
