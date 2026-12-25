@@ -421,9 +421,15 @@ pub(crate) async fn holds_no_work(worktree: &Path) -> std::io::Result<bool> {
     .await?;
     Ok(status.lines().all(|line| {
         line.strip_prefix("!! ").is_some_and(|path| {
-            Path::new(path.trim_matches('"'))
-                .components()
-                .any(|c| BUILD_DIRS.iter().any(|dir| c.as_os_str() == *dir))
+            // Git quotes unusual paths, and ends a folder's path with `/`: whatever
+            // follows the last `/` is a file, which no name makes safe to lose.
+            path.trim_matches('"')
+                .rsplit_once('/')
+                .is_some_and(|(folders, _file)| {
+                    folders
+                        .split('/')
+                        .any(|folder| BUILD_DIRS.contains(&folder))
+                })
         })
     }))
 }
@@ -1654,6 +1660,39 @@ mod tests {
         // An ignored folder is judged by its own name, not by a `build` in it.
         std::fs::create_dir_all(wt_path.join("data/build")).unwrap();
         std::fs::write(wt_path.join("data/build/results"), "keep me").unwrap();
+        assert!(!holds_no_work(&wt_path).await.unwrap());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_an_ignored_file_named_like_a_build_folder_should_count_it_as_work() {
+        let tmp = TempDir::new().unwrap();
+        init_git_repo(tmp.path());
+        std::fs::write(tmp.path().join(".git/info/exclude"), "build\n*.log\n").unwrap();
+        let wt_path = tmp.path().join("wt-build-file");
+        create_worktree(tmp.path(), &wt_path, "pu/build-file-branch", "HEAD")
+            .await
+            .unwrap();
+
+        // Git quotes the second and third: a space, and characters outside ASCII.
+        for parent in ["", "my scripts", "caf\u{e9}"] {
+            let parent = wt_path.join(parent);
+            std::fs::create_dir_all(&parent).unwrap();
+            let build = parent.join("build");
+
+            std::fs::write(&build, "keep me").unwrap();
+            assert!(!holds_no_work(&wt_path).await.unwrap(), "file {build:?}");
+            std::fs::remove_file(&build).unwrap();
+
+            std::fs::create_dir(&build).unwrap();
+            std::fs::write(build.join("out"), "x").unwrap();
+            assert!(holds_no_work(&wt_path).await.unwrap(), "folder {build:?}");
+        }
+
+        // A file ignored by its own name is still build output inside a build folder.
+        std::fs::create_dir(wt_path.join("dist")).unwrap();
+        std::fs::write(wt_path.join("dist/my out.log"), "x").unwrap();
+        assert!(holds_no_work(&wt_path).await.unwrap());
+        std::fs::write(wt_path.join("my out.log"), "keep me").unwrap();
         assert!(!holds_no_work(&wt_path).await.unwrap());
     }
 
