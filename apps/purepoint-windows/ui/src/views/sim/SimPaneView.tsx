@@ -93,6 +93,8 @@ export interface SimPaneViewProps {
   request: SimRequest;
   /** Bumped when an agent shows this simulator again: a stream that ended attaches again. */
   revive?: number;
+  /** Whether a person drives it now (pages an agent shows then stay behind it). */
+  onDriven?: (driven: boolean) => void;
   /** Tests stream from a fake; the app from the backend. */
   open?: OpenSimStream;
   clipboard?: Pick<Clipboard, 'readText' | 'writeText'>;
@@ -137,6 +139,7 @@ function SimViewer({
   agentName,
   request,
   revive = 0,
+  onDriven,
   open,
   clipboard,
 }: SimPaneViewProps & { simId: string }) {
@@ -178,6 +181,11 @@ function SimViewer({
   const asking = useStore(session.store, (s) => s.asking);
   const [showsPicker, setShowsPicker] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const driven = phase.kind === 'live' && sim?.driver === 'human';
+  useEffect(() => {
+    onDriven?.(driven);
+  }, [driven, onDriven]);
+  useEffect(() => () => onDriven?.(false), [onDriven]);
 
   useEffect(() => {
     if (isFocused) canvasRef.current?.focus({ preventScroll: true });

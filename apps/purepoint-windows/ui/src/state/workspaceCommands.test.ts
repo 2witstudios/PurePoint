@@ -197,13 +197,47 @@ describe('show_sim placement', () => {
     expect(paneCount(ws(registry))).toBe(2);
   });
 
-  it('puts a second simulator beside the first, not beside the agent’s pages', () => {
+  it('puts a second simulator beside the first', () => {
     const registry = makeRegistry();
     run(registry, showSim('S1'));
 
     const second = run(registry, showSim('S2'));
 
     expect(second.message).toBe('Opened the simulator as t2 in p1, beside your other simulators.');
+  });
+
+  it('shares one pane between the agent’s pages and simulators (APP-009)', () => {
+    const registry = makeRegistry();
+    run(registry, show('T1'));
+
+    run(registry, showSim('S1'));
+
+    expect(paneCount(ws(registry))).toBe(2);
+    expect(ws(registry).panes[1]?.tabs.map((surface) => surface.content.kind)).toEqual([
+      'browser',
+      'simulator',
+    ]);
+  });
+
+  it('never lets a page cover a simulator the person is driving', () => {
+    const registry = makeRegistry();
+    run(registry, showSim('S1'));
+    registry.setSimDriven(root, 'S1', true);
+
+    const added = run(registry, show('T1'));
+
+    expect(added.message).toBe(
+      'Opened the page as t2 in p1, beside your other pages; it stays behind the simulator the person is driving there.',
+    );
+    expect(ws(registry).panes[1]?.activeTabId).toBe(1);
+    const again = run(registry, show('T1'));
+    expect(again.outcome).toBe('unchanged');
+    expect(ws(registry).panes[1]?.activeTabId).toBe(1);
+
+    // Once the person hands it back, pages come forward again.
+    registry.setSimDriven(root, 'S1', false);
+    expect(run(registry, show('T1')).message).toBe('Already open as t2 in p1; brought it forward.');
+    expect(ws(registry).panes[1]?.activeTabId).toBe(2);
   });
 
   it('tells the pane a simulator was shown again, so an ended stream attaches again', () => {

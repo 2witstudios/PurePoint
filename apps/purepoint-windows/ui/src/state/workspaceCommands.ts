@@ -78,6 +78,8 @@ export interface WorkspaceCommandEnv {
   /** The size of the area workspaces are shown in, in points; null when unknown. */
   readonly viewport: { readonly width: number; readonly height: number } | null;
   readonly now: number;
+  /** A person drives this simulator now: a page an agent shows must not cover it. */
+  readonly simDriven?: (simId: string) => boolean;
 }
 
 export interface WorkspaceCommandResult {
@@ -665,22 +667,30 @@ interface Shown {
   readonly content: SurfaceContent;
   /** A tab already showing it. */
   readonly isIt: (content: SurfaceContent) => boolean;
-  /** A tab of the same kind, whose pane takes it as another tab. */
+  /** A tab whose pane takes it as another tab: pages and simulators share one (APP-009). */
   readonly isKind: (content: SurfaceContent) => boolean;
+  /** A page, which must not cover a simulator a person drives. */
+  readonly isPage: boolean;
 }
+
+/** Pages and simulators an agent shows share one pane, as on the Mac (APP-009). */
+const shownBeside = (content: SurfaceContent): boolean =>
+  content.kind === 'browser' || content.kind === 'simulator';
 
 const PAGE = (browserTab: string): Shown => ({
   noun: 'page',
   content: browserContent(browserTab, null),
   isIt: (content) => content.kind === 'browser' && content.tabId === browserTab,
-  isKind: (content) => content.kind === 'browser',
+  isKind: shownBeside,
+  isPage: true,
 });
 
 const SIMULATOR = (simId: string): Shown => ({
   noun: 'simulator',
   content: simulatorContent(simId, null),
   isIt: (content) => content.kind === 'simulator' && content.simId === simId,
-  isKind: (content) => content.kind === 'simulator',
+  isKind: shownBeside,
+  isPage: false,
 });
 
 /** The placement rule for a page or simulator an agent shows the person. */
@@ -698,12 +708,31 @@ function showBeside(
     (a, b) => order.indexOf(a.leafId) - order.indexOf(b.leafId),
   );
 
+  // A page never covers a simulator a person is driving: its tab goes in unselected.
+  const covers = (leafId: number): boolean => {
+    if (!shown.isPage) return false;
+    const showing = workspace.panes[leafId];
+    const active = showing === undefined ? null : paneActiveTab(showing)?.content;
+    return (
+      active?.kind === 'simulator' &&
+      active.simId !== null &&
+      env.simDriven?.(active.simId) === true
+    );
+  };
+  const behind = `; it stays behind the simulator the person is driving there`;
+
   // 1. Already open: bring it forward.
   const open = surfaces.find(({ surface }) => shown.isIt(surface.content));
   if (open !== undefined) {
     const shown = workspace.panes[open.leafId];
     if (shown !== undefined && paneActiveTab(shown)?.id === open.surface.id) {
       return done('unchanged', `Already open as ${tab(open.surface.id)} in ${pane(open.leafId)}.`);
+    }
+    if (covers(open.leafId)) {
+      return done(
+        'unchanged',
+        `Already open as ${tab(open.surface.id)} in ${pane(open.leafId)}${behind}.`,
+      );
     }
     return done(
       'applied',
@@ -724,11 +753,12 @@ function showBeside(
       (caller === null || surface.openedBy === caller),
   );
   if (pages !== undefined) {
-    const result = addedTab(workspace, pages.leafId, page, true);
+    const hidden = covers(pages.leafId);
+    const result = addedTab(workspace, pages.leafId, page, !hidden);
     if (result.surfaceId !== null) {
       return done(
         'applied',
-        `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(pages.leafId)}, beside your other ${noun}s.`,
+        `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(pages.leafId)}, beside your other ${noun}s${hidden ? behind : ''}.`,
         stamped(result.workspace, result.surfaceId, caller, env.now),
       );
     }
@@ -751,7 +781,7 @@ function showBeside(
 
   // 4. No room: a tab beside the chat, left unselected so the chat's pane keeps what it shows.
   const besideChat = callerPane !== null;
-  const result = addedTab(workspace, anchor, page, !besideChat);
+  const result = addedTab(workspace, anchor, page, !besideChat && !covers(anchor));
   if (result.surfaceId === null) return done('not_found', `No pane ${pane(anchor)} in ${name}.`);
   const message = !besideChat
     ? `Opened the ${noun} as ${tab(result.surfaceId)} in ${pane(anchor)}.`

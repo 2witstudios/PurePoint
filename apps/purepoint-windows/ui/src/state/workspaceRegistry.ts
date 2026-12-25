@@ -1108,7 +1108,20 @@ export class WorkspaceRegistry {
       agentName,
       viewport: this.viewport,
       now: this.now(),
+      simDriven: (simId) => this.drivenSims.get(projectRoot)?.has(simId) === true,
     };
+  }
+
+  /** Simulators a person drives now, by project (panes report them). */
+  private readonly drivenSims = new Map<string, Set<string>>();
+
+  /** A pane reports whether a person drives `simId`, so a page an agent shows won't cover it. */
+  setSimDriven(projectRoot: string, simId: string, driven: boolean): void {
+    const sims = this.drivenSims.get(projectRoot) ?? new Set<string>();
+    if (driven) sims.add(simId);
+    else sims.delete(simId);
+    if (sims.size > 0) this.drivenSims.set(projectRoot, sims);
+    else this.drivenSims.delete(projectRoot);
   }
 
   /**
