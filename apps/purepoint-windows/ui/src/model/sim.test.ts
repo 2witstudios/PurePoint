@@ -394,7 +394,7 @@ describe('simCover', () => {
       problem: { code: 'SIM_TURNED_OFF', message: 'It was turned off elsewhere.' },
     });
     expect(simCover({ kind: 'live' }, stopped, true, 'x')).toMatchObject({
-      text: 'The simulator quit.',
+      text: 'It was turned off elsewhere.',
       action: 'start',
     });
   });
