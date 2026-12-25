@@ -626,7 +626,12 @@ async fn given_a_lost_first_answer_should_still_join() {
     })
     .await;
     assert_eq!(joined["mesh"]["member_id"], member, "{joined}");
-    assert!(!record.exists());
+    // The record goes just after the membership is stored.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while record.exists() {
+        assert!(std::time::Instant::now() < deadline, "the record stays");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     // Leaving cancels a join that waits.
     let c = Daemon::start("charlie", 0, true).await;
