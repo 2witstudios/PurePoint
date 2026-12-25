@@ -386,6 +386,42 @@ export class WorkspaceRegistry {
     this.pendingPaletteSurfaceId = surfaceId;
   }
 
+  // MARK: Workspace IDs
+  //
+  // A saved layout's workspace IDs are unique only within its own checkout: two checkouts of a
+  // project (on two machines, or two clones) can hold the same one, as when `.pu/workspaces.json`
+  // was copied or committed. Everything here finds a workspace by its ID alone, so a second
+  // checkout's workspace gets an ID of its own in the app. `workspacesByProject` and what is read
+  // from it use the app's IDs; layout documents, daemons and `pu` commands use the saved ones.
+
+  /** The ID `projectRoot`'s layout and daemon know workspace `id` by. */
+  storedWorkspaceId(projectRoot: string, id: string): string {
+    const suffix = `@${projectRoot}`;
+    return id.endsWith(suffix) ? id.slice(0, -suffix.length) : id;
+  }
+
+  /** `list` with the IDs `projectRoot`'s layout knows its workspaces by. */
+  private stored(projectRoot: string, list: readonly Workspace[]): Workspace[] {
+    return list.map((workspace) => {
+      const id = this.storedWorkspaceId(projectRoot, workspace.id);
+      return id === workspace.id ? workspace : { ...workspace, id };
+    });
+  }
+
+  /** Saved workspaces of `projectRoot` with the app's IDs: no other project's has the same. */
+  private distinct(projectRoot: string, saved: readonly Workspace[]): Workspace[] {
+    const own = new Set(this.workspaces(projectRoot).map(({ id }) => id));
+    const held = new Set(
+      Object.entries(this.workspacesByProject)
+        .filter(([root]) => root !== projectRoot)
+        .flatMap(([, list]) => list.map(({ id }) => id)),
+    );
+    return saved.map((workspace) => {
+      const id = `${workspace.id}@${projectRoot}`;
+      return own.has(id) || held.has(workspace.id) ? { ...workspace, id } : workspace;
+    });
+  }
+
   private setWorkspaces(projectRoot: string, list: readonly Workspace[] | null): void {
     const next = withEntry(this.workspacesByProject, projectRoot, list);
     this.store.setState({ workspacesByProject: next });
@@ -418,10 +454,10 @@ export class WorkspaceRegistry {
     if (this.isLoaded(projectId)) return;
     this.loadedProjects.add(projectId);
     this.setLayoutError(projectId, null);
-    this.setWorkspaces(projectId, restored);
+    this.setWorkspaces(projectId, this.distinct(projectId, restored));
     this.layoutBases.set(projectId, restored);
     const live = this.liveByProject.get(projectId);
-    if (live !== undefined) this.publish(projectId, restored, live);
+    if (live !== undefined) this.publish(projectId, this.workspaces(projectId), live);
   }
 
   /**
@@ -441,7 +477,7 @@ export class WorkspaceRegistry {
     const live = this.liveByProject.get(projectId);
     const merged = mergeWorkspaceLayouts(
       base,
-      this.decoded(this.workspaces(projectId)),
+      this.decoded(this.stored(projectId, this.workspaces(projectId))),
       workspaces,
       live === undefined
         ? null
@@ -459,10 +495,11 @@ export class WorkspaceRegistry {
       );
     }
     this.layoutBases.set(projectId, workspaces);
-    this.setWorkspaces(projectId, merged);
+    this.setWorkspaces(projectId, this.distinct(projectId, merged));
     this.pruneActiveSelection();
-    if (live !== undefined) this.publish(projectId, merged, live);
-    if (!structurallyEqual(this.decoded(this.workspaces(projectId)), workspaces)) {
+    if (live !== undefined) this.publish(projectId, this.workspaces(projectId), live);
+    const ours = this.stored(projectId, this.workspaces(projectId));
+    if (!structurallyEqual(this.decoded(ours), workspaces)) {
       this.scheduleSave(projectId);
     }
   }
@@ -475,9 +512,8 @@ export class WorkspaceRegistry {
 
   /** Whether the last confirmed layout contains the empty tab a remote spawn will target. */
   hasPersistedEmptySurface(projectId: string, workspaceId: string, surfaceId: number): boolean {
-    const workspace = this.layoutBases
-      .get(projectId)
-      ?.find((candidate) => candidate.id === workspaceId);
+    const id = this.storedWorkspaceId(projectId, workspaceId);
+    const workspace = this.layoutBases.get(projectId)?.find((candidate) => candidate.id === id);
     return workspace !== undefined && surfaceById(workspace, surfaceId)?.content.kind === 'empty';
   }
 
@@ -547,7 +583,7 @@ export class WorkspaceRegistry {
       // Stamped before the read: a write landing in between then shows as a change.
       const stamp = this.persistence.localModifiedMs(projectRoot);
       const restored = this.loadWorkspaces(projectRoot);
-      this.setWorkspaces(projectRoot, restored);
+      this.setWorkspaces(projectRoot, this.distinct(projectRoot, restored));
       this.loadedProjects.add(projectRoot);
       this.localLayoutStamps.set(projectRoot, stamp);
       this.layoutBases.set(projectRoot, restored);
@@ -657,11 +693,20 @@ export class WorkspaceRegistry {
     worktrees: ReadonlySet<string> | null = null,
   ): void {
     const withHeld = this.withUnconfirmed(live, projectRoot);
-    const reconciled = reconcileWorkspaces(
-      stored,
-      deferringReservedAgents(this.reservationsByProject.get(projectRoot) ?? [], stored, withHeld),
-      new Set([...this.reservedWorkspaceIds(projectRoot), ...this.unsavedWorkspaceIds(stored)]),
-      worktrees,
+    const kept = [...this.reservedWorkspaceIds(projectRoot), ...this.unsavedWorkspaceIds(stored)];
+    // On the saved IDs: the reconciler picks an adopted agent's workspace ID among those.
+    const reconciled = this.distinct(
+      projectRoot,
+      reconcileWorkspaces(
+        this.stored(projectRoot, stored),
+        deferringReservedAgents(
+          this.reservationsByProject.get(projectRoot) ?? [],
+          stored,
+          withHeld,
+        ),
+        new Set(kept.map((id) => this.storedWorkspaceId(projectRoot, id))),
+        worktrees,
+      ),
     );
     const current = this.workspacesByProject[projectRoot];
     if (current !== undefined && structurallyEqual(reconciled, current)) return;
@@ -1059,7 +1104,18 @@ export class WorkspaceRegistry {
    * workspace as it now is. Never stops an agent: closing a tab that shows one is refused.
    */
   applyWorkspaceCommand(projectRoot: string, request: WorkspaceRequest): WorkspaceAnswer {
-    const result = runWorkspaceCommand(this.commandEnv(projectRoot), request);
+    // Commands name a workspace by its saved ID, and the answer gives saved IDs.
+    const named = this.workspaces(projectRoot).find(
+      ({ id }) => this.storedWorkspaceId(projectRoot, id) === request.workspace,
+    );
+    const result = runWorkspaceCommand(this.commandEnv(projectRoot), {
+      ...request,
+      workspace: named?.id ?? request.workspace,
+    });
+    const withStoredId = <T extends { readonly id: string }>(answer: T): T => ({
+      ...answer,
+      id: this.storedWorkspaceId(projectRoot, answer.id),
+    });
     const { workspaceId, next } = result;
     if (workspaceId !== null && next !== null) {
       if (result.removed.length > 0) {
@@ -1074,11 +1130,11 @@ export class WorkspaceRegistry {
     return {
       outcome: result.outcome,
       message: result.message,
-      snapshot: after === null ? null : workspaceSnapshot(after, env),
+      snapshot: after === null ? null : withStoredId(workspaceSnapshot(after, env)),
       others: all
         ? env.workspaces
             .filter((workspace) => workspace.id !== workspaceId)
-            .map((workspace) => workspaceSummary(workspace, env))
+            .map((workspace) => withStoredId(workspaceSummary(workspace, env)))
         : [],
     };
   }
@@ -1110,7 +1166,7 @@ export class WorkspaceRegistry {
   /** Debounced write (one second coalesce). */
   private scheduleSave(projectRoot: string): void {
     this.saveWorkItems.get(projectRoot)?.cancel();
-    const snapshot = this.workspaces(projectRoot);
+    const snapshot = this.stored(projectRoot, this.workspaces(projectRoot));
     const active = this.activeWorkspaceIdIn(projectRoot);
     const remoteSave = this.remoteSavers.get(projectRoot);
     if (remoteSave === undefined && isRemoteProjectKey(projectRoot)) return;
@@ -1145,7 +1201,8 @@ export class WorkspaceRegistry {
 
   /** Flush pending writes: called on quit. */
   saveAll(): void {
-    for (const [projectRoot, workspaces] of Object.entries(this.workspacesByProject)) {
+    for (const projectRoot of Object.keys(this.workspacesByProject)) {
+      const workspaces = this.stored(projectRoot, this.workspaces(projectRoot));
       this.saveWorkItems.get(projectRoot)?.cancel();
       const active = this.activeWorkspaceIdIn(projectRoot);
       const pending = this.pendingSaves.delete(projectRoot);
@@ -1189,7 +1246,7 @@ export class WorkspaceRegistry {
         this.saveWorkItems.get(projectRoot)?.cancel();
         this.saveWorkItems.delete(projectRoot);
         this.saveLocal(
-          this.workspaces(projectRoot),
+          this.stored(projectRoot, this.workspaces(projectRoot)),
           projectRoot,
           this.activeWorkspaceIdIn(projectRoot),
           false,
@@ -1201,12 +1258,13 @@ export class WorkspaceRegistry {
     }
   }
 
+  /** The saved ID of the workspace on screen, when it is `projectRoot`'s. */
   private activeWorkspaceIdIn(projectRoot: string): string | null {
     const id = this.activeWorkspaceId;
     if (id === null || !this.workspaces(projectRoot).some((workspace) => workspace.id === id)) {
       return null;
     }
-    return id;
+    return this.storedWorkspaceId(projectRoot, id);
   }
 
   forgetProject(projectRoot: string): void {

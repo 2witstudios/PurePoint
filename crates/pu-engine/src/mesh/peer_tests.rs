@@ -360,3 +360,23 @@ async fn given_a_closed_channel_mid_clone_should_cancel_the_clone() {
     }
     server.abort();
 }
+
+/// A request surely never ran only when none of it left (MESH-ISSUE.106).
+#[tokio::test]
+async fn given_a_failed_write_should_say_whether_any_of_the_request_left() {
+    use super::peer::send_request_line;
+    use crate::engine_state::codes::{ANSWER_LOST, PEER_UNREACHABLE};
+    let line = b"{\"type\":\"health\"}\n";
+
+    let (mut near, far) = tokio::io::duplex(4);
+    drop(far);
+    let sent = send_request_line(&mut near, line, "m-a").await;
+    assert_eq!(sent.unwrap_err().code, PEER_UNREACHABLE);
+
+    // Four bytes go, then the other side hangs up.
+    let (mut near, far) = tokio::io::duplex(4);
+    let (sent, ()) = tokio::join!(send_request_line(&mut near, line, "m-a"), async {
+        drop(far)
+    });
+    assert_eq!(sent.unwrap_err().code, ANSWER_LOST);
+}

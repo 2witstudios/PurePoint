@@ -84,7 +84,7 @@ nonisolated struct Pane: Equatable, Sendable {
 ///    `WorkspaceReconciler.reconcile` is the only function that establishes that, and it is
 ///    total: any (stored layout, manifest) pair maps to one canonical answer.
 nonisolated struct Workspace: Identifiable, Equatable, Sendable {
-    let id: String
+    private(set) var id: String
     var container: WorkspaceContainer
     var root: PaneSplitNode
     var panes: [Int: Pane]
@@ -139,6 +139,14 @@ nonisolated struct Workspace: Identifiable, Equatable, Sendable {
         var suffix = 2
         while takenIds.contains("\(base)-\(suffix)") { suffix += 1 }
         return "\(base)-\(suffix)"
+    }
+
+    /// This workspace under another ID (`WorkspaceRegistry`'s workspace IDs).
+    func withId(_ id: String) -> Workspace {
+        guard id != self.id else { return self }
+        var copy = self
+        copy.id = id
+        return copy
     }
 
     // MARK: - Queries

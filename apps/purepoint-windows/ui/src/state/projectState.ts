@@ -892,7 +892,7 @@ export class ProjectState {
       root: spawnWorktree === null,
       worktree: spawnWorktree,
       command: options.command ?? null,
-      placement: { workspace: workspaceId, surface: surfaceId },
+      placement: { workspace: registry.storedWorkspaceId(root, workspaceId), surface: surfaceId },
       mode: spawnMode(),
     });
 

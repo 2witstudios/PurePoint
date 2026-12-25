@@ -56,6 +56,12 @@ final class SpawnLocationChoice {
 
     var selected: SpawnLocation? { options.first { $0.id == selectedId && $0.isEnabled } }
 
+    /// Why nothing can start on the chosen computer now; nil when it can.
+    var blockedReason: String? {
+        guard let chosen = options.first(where: { $0.id == selectedId }) else { return "Choose a location first" }
+        return chosen.unavailableReason
+    }
+
     func select(_ id: String) {
         guard options.contains(where: { $0.id == id && $0.isEnabled }) else { return }
         selectedId = id
@@ -71,11 +77,8 @@ final class SpawnLocationChoice {
     }
 
     /// The local daemon's `ProjectLocations` arrived after the palette opened: the options take
-    /// it, and the person's choice stays while it can still be chosen.
-    func update(_ options: [SpawnLocation]) {
-        self.options = options
-        if selected == nil, let first = options.first(where: \.isEnabled) { selectedId = first.id }
-    }
+    /// it. The choice stays, even on a computer it says can't be used: only the person changes it.
+    func update(_ options: [SpawnLocation]) { self.options = options }
 }
 
 enum WorktreeLocationPicker {
@@ -88,7 +91,7 @@ enum WorktreeLocationPicker {
     /// the project (its first one that can be used), then each of `computers` (the reachable ones
     /// that can clone) that holds none, when the project has a remote to clone.
     /// `preferring` is the checkout the palette was opened from: its computer offers it, not
-    /// another clone there.
+    /// another clone there, even while it can't be used.
     static func spawnLocations(
         for group: ProjectGroup, computers: [CheckoutLocation], preferring preferred: String? = nil
     ) -> [SpawnLocation] {
@@ -98,8 +101,10 @@ enum WorktreeLocationPicker {
             let id = locationId(checkout.location)
             let reason = checkout.location.unreachableReason
                 ?? (checkout.project.isProvisional ? "\(checkout.location.name) is still loading" : nil)
-            let isPreferred = reason == nil && checkout.project.projectId == preferred
-            if let held = byLocation[id], !isPreferred, held.isEnabled || reason != nil { continue }
+            let isPreferred = checkout.project.projectId == preferred
+            if let held = byLocation[id], !isPreferred,
+                held.checkoutId == preferred || held.isEnabled || reason != nil
+            { continue }
             if byLocation[id] == nil { order.append(checkout.location) }
             byLocation[id] = SpawnLocation(
                 id: id, machineId: checkout.location.machineId, name: checkout.location.name,
@@ -114,10 +119,11 @@ enum WorktreeLocationPicker {
     }
 
     /// Where a spawn starts unless the person changes it: the computer of the checkout it was
-    /// opened from, else the last one chosen in the project, else the first that can be used.
+    /// opened from, even while it can't be used (its reason shows, and nothing starts until the
+    /// person chooses another), else the last one chosen in the project, else the first that can.
     static func defaultLocation(_ options: [SpawnLocation], from checkoutId: String?, stored: String?) -> String? {
         let enabled = options.filter(\.isEnabled)
-        return (enabled.first { $0.checkoutId != nil && $0.checkoutId == checkoutId }
+        return (options.first { $0.checkoutId != nil && $0.checkoutId == checkoutId }
             ?? enabled.first { $0.id == stored }
             ?? enabled.first)?.id
     }

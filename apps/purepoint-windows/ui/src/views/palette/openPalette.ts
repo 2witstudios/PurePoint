@@ -230,10 +230,10 @@ function showForProject(
     showPalette({
       items: projectItems(app, definitions, includeWorktree, includeSwarms, destination),
       location,
-      onSelect: (result, locationId) => {
+      onSelect: (result, chosen) => {
         // On the computer the Location chose (MESH-FOUNDATION): here with the selection, else at
         // that computer's checkout's root.
-        app.startAtLocation(project, result, location, locationId, (target, here) => {
+        app.startAtLocation(project, result, chosen, (target, here) => {
           target.handlePaletteResult(
             result,
             here ? selection : null,

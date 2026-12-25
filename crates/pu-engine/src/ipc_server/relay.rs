@@ -18,7 +18,10 @@
 //!   router P3's `machine:` addressing reuses) and the member's, unchanged.
 //! - A session that closes under an open call ends it with one last error
 //!   line naming the session's code (`REVOKED`, `CERT_EXPIRED`, …), on a
-//!   line of its own (review #8).
+//!   line of its own (review #8). One that is lost without a code before
+//!   the whole answer came ends it with `ANSWER_LOST` (MESH-ISSUE.106), or
+//!   `PEER_UNREACHABLE` when nothing of the request had left. A stream that
+//!   only follows something just ends: it can be opened again.
 //!
 //! C43 (Rev 2.8 rulings 7 and 8): a refusal names what was refused. This
 //! side fills `Error.detail` on its own refusals and on every error line a
@@ -37,6 +40,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::{IpcReader, IpcWriter, write_response};
 use crate::engine::Engine;
+use crate::mesh::peer::{PeerError, send_request_line};
 
 /// How long a relay whose channel ended unexpectedly (or with its session)
 /// waits for the session to end and record its closing code.
@@ -47,6 +51,7 @@ pub(super) const DETAILED: &[&str] = &[
     crate::principal::NOT_GRANTED,
     crate::engine_state::codes::REVOKED,
     crate::engine_state::codes::PEER_UNREACHABLE,
+    crate::engine_state::codes::ANSWER_LOST,
     crate::engine_state::codes::PEER_IDENTITY,
     crate::engine_state::codes::NOT_IN_ROSTER,
     crate::engine_state::codes::PEER_VERSION,
@@ -123,6 +128,14 @@ pub(super) async fn relay(
         request,
         Request::CloneProject { .. } | Request::SubscribeMachineStats
     );
+    // One that only follows something ends without a line of ours when it is
+    // lost before its first: a client opens it again, while an error would
+    // refuse it for good.
+    let follows = streamed
+        && !matches!(
+            request,
+            Request::CloneProject { .. } | Request::AttachFile { .. }
+        );
     // On a socket a plain request sends its line alone: what the client
     // sends next is its next request.
     let upload_after = carry == Carry::Call || streamed;
@@ -144,9 +157,8 @@ pub(super) async fn relay(
         let buffered = reader.buffer().len();
         reader.consume(buffered);
     }
-    if remote_write.write_all(&line).await.is_err() {
-        return false;
-    }
+    // Sent or not, the read below ends when the session is gone.
+    let sent = send_request_line(&mut remote_write, &line, member).await;
     // A socket's endpoint is named by member ID already.
     let health_of =
         (carry == Carry::Socket && matches!(request, Request::Health)).then_some(member);
@@ -200,15 +212,23 @@ pub(super) async fn relay(
         } else {
             std::time::Duration::ZERO
         };
-        if let Some(code) = route.session.ended_within(wait).await {
+        let ended = match route.session.ended_within(wait).await {
+            Some(code) => Some(whose(Response::error(
+                code.clone(),
+                format!("the session to {member} closed: {code}"),
+            ))),
+            None if !lines && !follows => {
+                let lost = sent.as_ref().err().cloned();
+                let lost = lost.unwrap_or_else(|| PeerError::answer_lost(member));
+                Some(lost.into_response())
+            }
+            None => None,
+        };
+        if let Some(ended) = ended {
             if last != b'\n' {
                 let _ = writer.write_all(b"\n").await;
             }
-            let ended = Response::error(
-                code.clone(),
-                format!("the session to {member} closed: {code}"),
-            );
-            let _ = write_response(writer, &detail().fill(whose(ended))).await;
+            let _ = write_response(writer, &detail().fill(ended)).await;
             answered = false;
         }
         let _ = writer.flush().await;

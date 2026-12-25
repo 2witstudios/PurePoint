@@ -175,6 +175,8 @@ pub fn outcome_of(member: &str, response: &Result<Response, DaemonError>) -> Mes
         }) => MeshOutcome::Answered {
             protocol_version: *protocol_version,
         },
+        // The daemon's word that the connection to the member ended first.
+        Ok(Response::Error { code, .. }) if code == "ANSWER_LOST" => MeshOutcome::NoAnswer,
         Ok(Response::Error { code, detail, .. }) => MeshOutcome::Refused {
             code: code.clone(),
             detail: detail.clone(),
