@@ -41,6 +41,7 @@
     { "name": "done", "phase": "done", "from": "0.20.0", "to": "0.21.0", "message": null, "updated_at": 1766699990, "expect": { "text": "Updated to 0.21.0", "running": false, "again": false } },
     { "name": "already up to date", "phase": "done", "from": "0.21.0", "to": "0.21.0", "message": null, "updated_at": 1766699990, "expect": { "text": "Already up to date", "running": false, "again": false } },
     { "name": "failed", "phase": "failed", "from": "0.20.0", "to": null, "message": "The download from GitHub stopped.", "updated_at": 1766699990, "expect": { "text": "Couldn't update. The download from GitHub stopped.", "running": false, "again": true } },
+    { "name": "failed without a reason", "phase": "failed", "from": "0.20.0", "to": null, "message": null, "updated_at": 1766699990, "expect": { "text": "Couldn't update.", "running": false, "again": true } },
     { "name": "done two days ago", "phase": "done", "from": "0.20.0", "to": "0.21.0", "message": null, "updated_at": 1766527200, "expect": null },
     { "name": "failed two days ago", "phase": "failed", "from": "0.20.0", "to": null, "message": "The download from GitHub stopped.", "updated_at": 1766527200, "expect": null }
   ]
