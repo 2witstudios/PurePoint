@@ -516,12 +516,19 @@ impl Hands {
                 if !matches!(input, ScreenInput::Scroll { .. }) {
                     self.lift_wheel().await;
                 }
-                let typing = matches!(input, ScreenInput::Text(_));
-                if let Err(error) = self.act(input).await {
-                    tracing::debug!(error = error.message, "an emulator did not take input");
-                    if typing {
-                        (self.events)(ScreenEvent::NotTyped(error.message));
+                let text = match &input {
+                    ScreenInput::Text(text) => Some(text.clone()),
+                    _ => None,
+                };
+                let acted = self.act(input).await.map_err(|error| error.message);
+                if let Err(error) = &acted {
+                    tracing::debug!(error, "an emulator did not take input");
+                    if text.is_some() {
+                        (self.events)(ScreenEvent::NotTyped(error.clone()));
                     }
+                }
+                if let Some(text) = text {
+                    text.done(acted);
                 }
                 lift = Instant::now() + WHEEL_REST;
             }
@@ -1110,6 +1117,7 @@ mod tests {
             let _ = connection.await;
         }));
         let (_turned, turns) = watch::channel(SimOrientation::Portrait);
+        let (seen, mut events) = mpsc::unbounded_channel();
         let hands = Hands {
             rpc,
             adb: Adb::default(),
@@ -1117,7 +1125,9 @@ mod tests {
             panel: (101.0, 201.0),
             turned: turns,
             wheel: None,
-            events: Arc::new(|_| {}),
+            events: Arc::new(move |event| {
+                let _ = seen.send(event);
+            }),
         };
         let (inputs, queue) = mpsc::unbounded_channel();
         let _hands = super::super::procs::AbortOnDrop(tokio::spawn(hands.run(queue)));
@@ -1134,5 +1144,14 @@ mod tests {
             assert_eq!(method, "sendTouch");
             assert_eq!(said, touches(&[point], down).0);
         }
+        // Text no key types goes through the clipboard, which this one refuses.
+        let text = Text::from("é");
+        inputs.send(ScreenInput::Text(text.clone())).unwrap();
+        let told = events.recv().await;
+        assert!(matches!(told, Some(ScreenEvent::NotTyped(_))), "{told:?}");
+        while text.result().is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(text.result().unwrap().is_err());
     }
 }

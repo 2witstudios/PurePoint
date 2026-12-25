@@ -1074,13 +1074,40 @@ async fn given_an_agents_text_that_does_not_arrive_should_not_answer_ok() {
         assert_eq!(error.code, "SIM_FAILED");
         assert!(error.message.contains("did not arrive"), "{error:?}");
     }
-    // The phone itself may say so, also when no field was named.
-    let typed = r#"{"action":"type","text":"x"}"#;
-    let (code, ()) = tokio::join!(w.code(A, &ag, typed), async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        w.fake.emit(ScreenEvent::NotTyped("no clipboard".into()));
-    });
-    assert_eq!(code, "SIM_FAILED");
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_text_the_phone_refuses_or_loses_should_say_so_and_submit_nothing() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let submit = r#"{"action":"type","text":"x","submit":true}"#;
+    let entered = || {
+        let inputs = std::mem::take(&mut *w.fake.inputs.lock().unwrap());
+        (inputs.iter()).any(|i| matches!(i, ScreenInput::Key { code, .. } if code == "Enter"))
+    };
+    assert_eq!(w.code(A, &ag, submit).await, "ok");
+    assert!(entered());
+    let failed = async |why: &str| {
+        let error = w.run(A, &ag, submit).await.unwrap_err();
+        assert_eq!(error.code, "SIM_FAILED");
+        assert!(error.message.contains(why), "{error:?}");
+        assert!(!entered(), "{why}");
+    };
+    *w.fake.refuses_text.lock().unwrap() = Some("no clipboard".into());
+    failed("no clipboard").await;
+    w.fake.loses_text.store(true, Ordering::SeqCst);
+    failed("connection to it was lost").await;
+    // Nor when the field stays as it was.
+    w.fake.loses_text.store(false, Ordering::SeqCst);
+    *w.fake.refuses_text.lock().unwrap() = None;
+    w.fake.deaf.store(true, Ordering::SeqCst);
+    w.fake.show(&[("Name", 100.0)]);
+    w.fake.nodes.lock().unwrap()[0].kind = "text-field".into();
+    let into =
+        r#"{"action":"type","target":{"by":"label","label":"Name"},"text":"x","submit":true}"#;
+    assert_eq!(w.code(A, &ag, into).await, "SIM_FAILED");
+    assert!(!entered());
 }
 
 #[tokio::test(start_paused = true)]
