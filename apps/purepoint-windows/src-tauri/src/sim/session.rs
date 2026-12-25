@@ -11,10 +11,12 @@
 //! - a simulator that is turned off does not end the stream: the daemon sends its state with
 //!   `power: off` and frames follow again once something opens it (the pane's Start button
 //!   sends `open` as a one-shot request, not on this stream);
-//! - `sim_closed` (it was removed, or another project's agent has it) ends the session
-//!   ([`SimEvent::Closed`]);
-//! - an error answering the attach is final ([`SimEvent::Failed`]): `SIM_NOT_FOUND` (it is gone)
-//!   and `SIM_UNAVAILABLE` (no simulator support on that machine) need the person;
+//! - `sim_closed` ends the session ([`SimEvent::Closed`]), and is the daemon's answer only when
+//!   the simulator is gone (`removed`, also for an attach to one that no longer exists) or
+//!   another project's agent has it (`in_use`);
+//! - any other error answering the attach (`SIM_UNAVAILABLE`, `SIM_NOT_READY`, ...) is shown as
+//!   an error with Try Again ([`SimEvent::Failed`]), not as a removed simulator; those that
+//!   pass by themselves (`viewer::stream::PASSING_CODES`) are retried;
 //! - an error on a live stream is a refused op, shown for a moment ([`SimEvent::Notice`]);
 //! - a screenshot or recording saved on the daemon's machine is reported ([`SimEvent::Saved`]).
 
@@ -94,9 +96,6 @@ impl SimOptions {
 /// The message the pane shows for a final error.
 pub fn describe(code: &str, message: &str) -> String {
     match code {
-        "SIM_NOT_FOUND" if message.is_empty() => {
-            "This simulator is no longer on the project's machine.".into()
-        }
         "SIM_UNAVAILABLE" if message.is_empty() => {
             "The project's machine cannot run simulators yet. Update PurePoint there.".into()
         }
