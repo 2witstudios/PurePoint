@@ -379,10 +379,7 @@ struct KeyBinding: Codable, Equatable, Hashable {
         // Check key
         switch key {
         case .character(let c):
-            // The shifted character too, for shortcuts saved as "{" before recording read "[".
-            let expected = String(c).lowercased()
-            return Self.unshiftedCharacters(of: event) == expected
-                || event.charactersIgnoringModifiers?.lowercased() == expected
+            return Self.unshiftedCharacters(of: event) == String(c).lowercased()
         case .special(let s):
             return event.keyCode == s.keyCode
         }
@@ -424,7 +421,7 @@ struct KeyBinding: Codable, Equatable, Hashable {
         return event.charactersIgnoringModifiers?.lowercased()
     }
 
-    private static func specialKey(from keyCode: UInt16) -> SpecialKey? {
+    static func specialKey(from keyCode: UInt16) -> SpecialKey? {
         for s in [SpecialKey.upArrow, .downArrow, .leftArrow, .rightArrow, .escape, .return, .tab, .space, .delete] {
             if s.keyCode == keyCode { return s }
         }

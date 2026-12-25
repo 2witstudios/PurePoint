@@ -33,10 +33,16 @@
             #expect(!binding.matches(try keyDown(33, "[", [.command])))
         }
 
-        @Test func givenAShortcutSavedWithItsShiftedCharacterShouldStillMatch() throws {
-            let saved = KeyBinding(key: .character("{"), modifiers: [.command, .shift])
+        @Test func givenABindingNamedByItsShiftedCharacterShouldNotMatch() throws {
+            let shifted = KeyBinding(key: .character("{"), modifiers: [.command, .shift])
 
-            #expect(saved.matches(try keyDown(33, "{", [.command, .shift])))
+            #expect(!shifted.matches(try keyDown(33, "{", [.command, .shift])))
+        }
+
+        /// Needs a US keyboard among those the test machine has on, as the tests above do.
+        @Test func givenAShiftedCharacterShouldFindItsKeyOnThisKeyboard() {
+            #expect(KeyBinding.unshifted("{") == "[")
+            #expect(KeyBinding.unshifted("[") == nil)
         }
 
         @Test func givenAShiftedLetterShouldRecordItLowercased() throws {

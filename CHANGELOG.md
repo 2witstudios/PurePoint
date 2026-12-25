@@ -93,7 +93,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
-- **On the Mac, recording ⇧⌘[ or ⇧⌘] as a shortcut says that the tab shortcuts already use it.** It was saved as ⇧⌘{ or ⇧⌘}, beside the one it clashed with.
+- **On the Mac and iPad, recording ⇧⌘[ or ⇧⌘] as a shortcut says that the tab shortcuts already use it.** It was saved as ⇧⌘{ or ⇧⌘}, beside the one it clashed with. Shortcuts you saved that way are corrected once, when the app next starts, wherever the key is certain. If one with Shift and a symbol or number stops working, record it again.
 
 ## [0.19.0] — 2026-12-24
 
