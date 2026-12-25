@@ -45,6 +45,8 @@ pub struct State {
     pub finish_ms: AtomicU64,
     pub locks: AtomicUsize,
     pub cannot_ready: AtomicBool,
+    /// How long getting ready takes.
+    pub ready_ms: AtomicU64,
     /// How long reading the screen, its apps or its logs takes.
     pub look_ms: AtomicU64,
     /// How many of the next looks fail.
@@ -54,6 +56,13 @@ pub struct State {
 }
 
 impl Fake {
+    async fn slow(&self, ms: &AtomicU64) {
+        let ms = ms.load(Ordering::SeqCst);
+        if ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+    }
+
     /// Answers after as long as reading the screen takes.
     fn slowly<'a, T: Send + 'a>(&self, answer: T) -> Fut<'a, T> {
         let ms = self.look_ms.load(Ordering::SeqCst);
@@ -221,10 +230,7 @@ impl Host for Fake {
         impl Recording for Running {
             fn finish(self: Box<Self>) -> Fut<'static, ()> {
                 Box::pin(async move {
-                    let ms = self.0.finish_ms.load(Ordering::SeqCst);
-                    if ms > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                    }
+                    self.0.slow(&self.0.finish_ms).await;
                     self.0.finished.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 })
@@ -300,6 +306,7 @@ impl Screens for Fake {
         Box::pin(async move {
             progress("Downloading", Some(10));
             self.readied.fetch_add(1, Ordering::SeqCst);
+            self.slow(&self.ready_ms).await;
             if self.cannot_ready.load(Ordering::SeqCst) {
                 return Err(SimError::new("SIM_INSTALL_FAILED", "no network"));
             }

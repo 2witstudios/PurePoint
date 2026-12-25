@@ -471,6 +471,31 @@ async fn given_engines_that_cannot_install_should_show_why_and_free_the_claim() 
     assert_eq!((sim.problem, sim.power), (None, SimPower::On));
 }
 
+/// As `pu sim open` asks: once to show it, then once more to wait.
+#[tokio::test(start_paused = true)]
+async fn given_an_opening_that_fails_after_its_answer_should_free_the_claim_and_fail_once() {
+    let w = world(&[]);
+    w.fake.cannot_ready.store(true, Ordering::SeqCst);
+    w.fake.ready_ms.store(1000, Ordering::SeqCst);
+    let at_once = r#"{"action":"open","wait":false}"#;
+    let sim = w.open(A, &agent("ag-1"), at_once).await;
+    assert!(sim.claim.is_some());
+    assert_eq!(w.code(A, &agent("ag-1"), OPEN).await, "SIM_INSTALL_FAILED");
+    assert_eq!(w.fake.readied.load(Ordering::SeqCst), 1);
+    assert_eq!(w.sims.all()[0].info().claim, None);
+    // And when nobody waits.
+    w.open(A, &agent("ag-1"), at_once).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(w.sims.all()[0].info().claim, None);
+    w.fake.cannot_ready.store(false, Ordering::SeqCst);
+    assert_eq!(w.code(A, &agent("ag-2"), OPEN).await, "ok");
+    // A claim it had already stays when the screen cannot be had again.
+    w.sims.all()[0].set_screen(None);
+    w.fake.cannot_ready.store(true, Ordering::SeqCst);
+    assert_eq!(w.code(A, &agent("ag-2"), OPEN).await, "SIM_INSTALL_FAILED");
+    assert!(w.sims.all()[0].info().claim.is_some());
+}
+
 #[tokio::test]
 async fn given_no_wait_should_answer_at_once_and_show_progress_to_a_pane() {
     let w = world(&[]);

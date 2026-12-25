@@ -504,8 +504,11 @@ impl SimManager {
             Some(name) => self.named(asker, name).await?,
             None => self.own(platform).await?,
         };
-        let new_claim = match caller {
-            Caller::Agent { id, live } => sim.claim(id, asker, *live)?,
+        let before = sim.failures();
+        let opener = match caller {
+            Caller::Agent { id, live } => sim
+                .claim(id, asker, *live)?
+                .then(|| (id.clone(), asker.project.to_string())),
             Caller::Person | Caller::Viewer(_) => {
                 let right = Right {
                     sim: &sim,
@@ -513,27 +516,19 @@ impl SimManager {
                     caller,
                 };
                 right.check(false)?;
-                false
+                None
             }
         };
         let manager = self.clone();
         let bringing_up = {
             let sim = sim.clone();
             // Goes on without the asker, whose pane shows how far it is.
-            tokio::spawn(async move { manager.bring_up(&sim).await })
+            tokio::spawn(async move { manager.bring_up(&sim, before, opener).await })
         };
         if wait {
-            let result = bringing_up
+            bringing_up
                 .await
-                .unwrap_or_else(|_| Err(SimError::new("SIM_FAILED", "starting it failed")));
-            if let Err(error) = result {
-                if let Caller::Agent { id, .. } = caller
-                    && new_claim
-                {
-                    save_later(sim.release(|a, p| (a, p) == (id, asker.project)));
-                }
-                return Err(error);
-            }
+                .unwrap_or_else(|_| Err(SimError::new("SIM_FAILED", "starting it failed")))?;
         }
         Ok(Response::Sim {
             sim: asker.sees(sim.info()),
@@ -541,18 +536,42 @@ impl SimManager {
     }
 
     /// Turns `sim` on if it is off and connects its screen. Later callers wait for the
-    /// first, then find it done.
+    /// first, then find it done, or failed if it had failed only `before` times when they
+    /// asked. `opener` is the agent and project whose claim this opening made: failing ends
+    /// it.
     /// Boxed: a screen that is lost comes back here.
-    fn bring_up<'a>(&'a self, sim: &'a Arc<Sim>) -> seams::Fut<'a, ()> {
-        Box::pin(self.bring_up_now(sim))
+    fn bring_up<'a>(
+        &'a self,
+        sim: &'a Arc<Sim>,
+        before: u64,
+        opener: Option<(String, String)>,
+    ) -> seams::Fut<'a, ()> {
+        Box::pin(async move {
+            let _power = sim.power.lock().await;
+            if sim.is_on() && sim.screen().is_some() {
+                return Ok(());
+            }
+            let failed = sim.failed_since(before);
+            let again = failed.is_some();
+            let result = match failed {
+                Some(error) => Err(error),
+                None => self.bring_up_now(sim).await,
+            };
+            if let Err(error) = &result {
+                if let Some((agent, project)) = opener {
+                    save_later(sim.release(|a, p| (a, p) == (&agent, &project)));
+                }
+                // After the claim ended: whoever still finds it finds this failure too.
+                if !again {
+                    sim.failed(error);
+                }
+            }
+            result
+        })
     }
 
     async fn bring_up_now(&self, sim: &Arc<Sim>) -> SimResult<()> {
         let platform = self.of(sim)?;
-        let _power = sim.power.lock().await;
-        if sim.is_on() && sim.screen().is_some() {
-            return Ok(());
-        }
         let was_on = sim.is_on();
         sim.update(|info| {
             info.problem = None;
@@ -661,7 +680,7 @@ impl SimManager {
         let used = sim.info().viewers > 0 || sim.claim_used().is_some();
         if used {
             // One try: a second failure is shown, with the button that tries again.
-            let _ = self.bring_up(sim).await;
+            let _ = self.bring_up(sim, sim.failures(), None).await;
         }
     }
 
@@ -794,7 +813,8 @@ impl SimManager {
         // Already on, but let go of: a pane that only attaches still gets its picture.
         if sim.is_on() && sim.screen().is_none() {
             let (manager, sim) = (self.clone(), sim.clone());
-            tokio::spawn(async move { manager.bring_up(&sim).await });
+            let before = sim.failures();
+            tokio::spawn(async move { manager.bring_up(&sim, before, None).await });
         }
         Ok((sim, viewer))
     }

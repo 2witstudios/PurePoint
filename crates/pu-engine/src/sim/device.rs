@@ -119,6 +119,8 @@ struct State {
     next_ref: u64,
     screen: Option<Arc<dyn Screen>>,
     taping: Option<Taping>,
+    /// How often starting it failed, and why the last time.
+    failures: (u64, Option<SimError>),
 }
 
 pub struct Sim {
@@ -206,6 +208,7 @@ impl Sim {
                 next_ref: 1,
                 screen: None,
                 taping: None,
+                failures: (0, None),
             }),
             power: tokio::sync::Mutex::default(),
             acting: tokio::sync::Mutex::default(),
@@ -261,6 +264,22 @@ impl Sim {
                 message: error.message.clone(),
             });
         });
+    }
+
+    pub fn failures(&self) -> u64 {
+        lock(&self.state).failures.0
+    }
+
+    /// Why starting it failed, if it has since there were `before` failures.
+    pub fn failed_since(&self, before: u64) -> Option<SimError> {
+        let state = lock(&self.state);
+        let (count, why) = &state.failures;
+        why.clone().filter(|_| *count > before)
+    }
+
+    pub fn failed(&self, why: &SimError) {
+        let mut state = lock(&self.state);
+        state.failures = (state.failures.0 + 1, Some(why.clone()));
     }
 
     // --- The agent that has it ---
