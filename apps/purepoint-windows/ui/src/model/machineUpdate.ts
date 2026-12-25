@@ -15,7 +15,7 @@ export const UPDATE_WORDS = {
   again: 'Try Again',
   starting: 'Starting the update…',
   started: "Update started. The version on <name> can't report progress.",
-  silent: "<name> hasn't answered since the update began. Check it, or try again.",
+  silent: "<name> hasn't answered for 3 minutes, so whether it updated isn't known.",
   installs: '<name> installs the latest release, then restarts PurePoint.',
   agentOne: '1 agent will stop. You can resume it afterwards.',
   agentMany: '<count> agents will stop. You can resume them afterwards.',

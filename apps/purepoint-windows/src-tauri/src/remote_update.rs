@@ -430,6 +430,12 @@ pub fn start(app: &AppHandle) {
             return;
         }
         loop {
+            // The daemon that came back may be an older one that something else started.
+            if let Err(error) = lifecycle.ensure_daemon().await {
+                eprintln!("PurePoint: no daemon to register with: {error}");
+                tokio::time::sleep(REFUSED_AGAIN).await;
+                continue;
+            }
             let ended = stay_registered(lifecycle.client(), &registration, |id| {
                 request(&app, &id);
             })
