@@ -113,6 +113,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
+- **A chat's triggers keep working after a restart when the project's agent program has changed.** Its checks run again at once. A trigger's message waits, and the chat says so, until you send it something, so the changed program never starts by itself. Before, all its triggers stood still until you opened the chat.
 - **A machine that just joined your mesh can be reached a few seconds sooner.** If it was called before the other machine had heard of it, calls kept answering that it wasn't known for up to 5 seconds, even after the other machine had connected to it.
 - **An agent no longer starts on a different machine from the one you chose.** On the Mac, iPad and Windows, if that machine was still connecting or stopped answering, the command palette quietly moved to another one, often this computer. It now stays where it was, says why nothing can start there, and waits for you to choose another.
 - **A new tab starts its agent on the machine it is on**, even when a workspace on another machine has the same ID, as when `.pu/workspaces.json` was copied or committed. The agent could start on the other machine.

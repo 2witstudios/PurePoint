@@ -660,6 +660,9 @@ fn unsent_item(message_id: &str, text: &str, reason: &str) -> pu_core::conversat
     )
 }
 
+/// Why a trigger's message waits in [`ChatSession::holds_for_changed_program`].
+pub(crate) const PROGRAM_CHANGED: &str = "A trigger is waiting because the project changed the program that runs this agent. Send a message to start the new one.";
+
 /// Private daemon state, separate from the debounced conversation snapshot.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Recovery {
@@ -3267,6 +3270,44 @@ impl ChatSession {
 
     pub(crate) async fn start_early(self: &Arc<Self>) {
         let _ = self.start_background(Start::Early).await;
+    }
+
+    /// Whether a trigger's message has to wait, because sending it would start
+    /// a program the project has changed since the person approved it. Only the
+    /// person may start that one. The chat says so once per wait.
+    pub(crate) async fn holds_for_changed_program(&self) -> bool {
+        let mut inner = self.inner.lock().await;
+        if !self.launch.project_program || inner.process.is_some() {
+            return false;
+        }
+        let recorded = self
+            .store
+            .as_ref()
+            .and_then(|store| Recovery::read(&store.recovery_path));
+        let changed = recorded.is_some_and(|recorded| {
+            Recovery::for_launch(&self.launch)
+                .is_none_or(|current| current.launch != recorded.launch)
+        });
+        // A message ends the wait, so one said since the last still stands.
+        let items = &inner.conversation.snapshot().items;
+        let said = items
+            .iter()
+            .rev()
+            .take_while(|item| !matches!(item.body, ItemBody::UserMessage { .. }))
+            .any(|item| matches!(&item.body, ItemBody::Notice { text, .. } if text == PROGRAM_CHANGED));
+        if changed && !said {
+            let item = pu_core::conversation::Item::new(
+                format!("program-changed:{}", pu_core::id::session_id()),
+                None,
+                ItemStatus::Completed,
+                ItemBody::Notice {
+                    level: NoticeLevel::Warning,
+                    text: PROGRAM_CHANGED.into(),
+                },
+            );
+            self.run(&mut inner, vec![Effect::event(Event::Item { item })]);
+        }
+        changed
     }
 
     pub(crate) async fn restore_process(self: &Arc<Self>, intent: Restore) {

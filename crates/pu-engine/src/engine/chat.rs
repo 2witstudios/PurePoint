@@ -502,17 +502,22 @@ impl Engine {
                         continue;
                     }
                 };
-                match intent {
-                    Some(intent) => {
-                        if let Ok(session) = engine.load_chat(&agent_id, Some(intent)).await
-                            && let Ok(_activity) = engine.lock_chat(&session).await
-                        {
-                            session.restore_process(intent).await;
+                if let Some(intent) = intent {
+                    match engine.load_chat(&agent_id, Some(intent)).await {
+                        Ok(session) => {
+                            if let Ok(_activity) = engine.lock_chat(&session).await {
+                                session.restore_process(intent).await;
+                            }
+                            continue;
+                        }
+                        // Its agent stays stopped, but its triggers are watched.
+                        Err(error) => {
+                            tracing::warn!(agent_id, ?error, "a chat's agent isn't restored");
                         }
                     }
-                    None => {
-                        let _ = engine.load_chat(&agent_id, None).await;
-                    }
+                }
+                if let Err(error) = engine.load_chat(&agent_id, None).await {
+                    tracing::warn!(agent_id, ?error, "a chat isn't opened");
                 }
             }
         });
