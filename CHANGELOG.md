@@ -91,6 +91,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cleaning up leftover worktrees keeps files Git doesn't track** when `status.showUntrackedFiles=no` is set. They were missed, and deleted with the worktree.
+
 ## [0.19.0] — 2026-12-24
 
 This release lets a chat carry on by itself: until its tests pass, until it says it is done, or while its pull request needs work.

@@ -408,7 +408,17 @@ const BUILD_DIRS: &[&str] = &[
 /// changes, no untracked files, and no ignored files outside the usual
 /// build directories ([`BUILD_DIRS`]), such as a local `.env` or notes.
 pub(crate) async fn holds_no_work(worktree: &Path) -> std::io::Result<bool> {
-    let status = run_git(&["status", "--porcelain", "--ignored"], worktree).await?;
+    // Without the explicit mode, `status.showUntrackedFiles=no` hides untracked files.
+    let status = run_git(
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ],
+        worktree,
+    )
+    .await?;
     Ok(status.lines().all(|line| {
         line.strip_prefix("!! ").is_some_and(|path| {
             Path::new(path.trim_matches('"'))
@@ -1619,6 +1629,32 @@ mod tests {
         let result = remove_worktree(tmp.path(), &wt_path).await;
         assert!(result.is_ok(), "remove_worktree failed: {result:?}");
         assert!(!wt_path.exists());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_git_set_to_hide_untracked_files_should_still_count_them_as_work() {
+        let tmp = TempDir::new().unwrap();
+        init_git_repo(tmp.path());
+        std::fs::write(tmp.path().join(".git/info/exclude"), "/data/\n/target/\n").unwrap();
+        run_git(&["config", "status.showUntrackedFiles", "no"], tmp.path())
+            .await
+            .unwrap();
+        let wt_path = tmp.path().join("wt-untracked");
+        create_worktree(tmp.path(), &wt_path, "pu/untracked-branch", "HEAD")
+            .await
+            .unwrap();
+        std::fs::create_dir_all(wt_path.join("target/debug")).unwrap();
+        std::fs::write(wt_path.join("target/debug/out"), "x").unwrap();
+        assert!(holds_no_work(&wt_path).await.unwrap());
+
+        std::fs::write(wt_path.join("notes.txt"), "keep me").unwrap();
+        assert!(!holds_no_work(&wt_path).await.unwrap());
+        std::fs::remove_file(wt_path.join("notes.txt")).unwrap();
+
+        // An ignored folder is judged by its own name, not by a `build` in it.
+        std::fs::create_dir_all(wt_path.join("data/build")).unwrap();
+        std::fs::write(wt_path.join("data/build/results"), "keep me").unwrap();
+        assert!(!holds_no_work(&wt_path).await.unwrap());
     }
 
     #[tokio::test(flavor = "current_thread")]
