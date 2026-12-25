@@ -36,7 +36,8 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
                     if model.signal?.identity.worktree_id != entry.id { model.signal = nil }
                     return model
                 }
-                .sorted(by: { $0.startedAt < $1.startedAt })
+                // By ID among equals: a dictionary's order differs between two reads of the same status.
+                .sorted(by: { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) })
 
             return WorktreeModel(
                 id: entry.id,
