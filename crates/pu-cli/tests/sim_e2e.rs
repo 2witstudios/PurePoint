@@ -666,8 +666,24 @@ fn ios_simulator_through_pu_sim() {
         world.pu(&["launch", SETTINGS, "--relaunch"]);
     }
 
+    // What a person pastes in a pane arrives too, once they allow it.
+    let outline = world.see("General");
+    world.pu(&["tap", &element(&outline, "text-field")]);
     let mut pane = Pane::attach(&world, &sim_id);
     pane.shows();
+    pane.input(json!({"kind": "text", "text": "Zoë 🎈"}));
+    let pasted = || world.pu(&["snapshot"]).contains("value=\"Zoë 🎈\"");
+    eventually("the paste", Duration::from_secs(30), || {
+        if world.pu(&["snapshot"]).contains("\"Allow Paste\"") {
+            world.pu(&["control", "agent"]);
+            world.pu(&["tap", "Allow Paste"]);
+        }
+        pasted()
+    });
+    world.pu(&["control", "agent"]);
+    world.pu(&["launch", SETTINGS, "--relaunch"]);
+    world.see("General");
+
     let mut times: Vec<_> = (0..6)
         .map(|n| {
             std::thread::sleep(Duration::from_millis(1500));
@@ -689,6 +705,60 @@ fn ios_simulator_through_pu_sim() {
     world.see_no("General");
     pane.report();
     drop(pane);
+
+    let app = world.home.join("SimTest.app");
+    let build = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sim-app-ios/build.sh"
+    );
+    let built = std::process::Command::new(build).arg(&app).status();
+    assert!(built.unwrap().success());
+    assert!(world.pu(&["install", app.to_str().unwrap()]).contains(APP));
+    assert!(world.pu(&["apps"]).contains(APP));
+    assert_eq!(world.refusal(&["launch", "com.example.none"]), "SIM_NO_APP");
+
+    // An app that just came to the front is never told as an empty screen.
+    for _ in 0..8 {
+        for (id, text) in [(APP, "Greet"), (SETTINGS, "General")] {
+            world.pu(&["launch", id]);
+            let first = world.pu(&["snapshot"]);
+            assert!(first.lines().count() > 1, "an empty screen: {first:?}");
+            world.see(text);
+        }
+    }
+    let log = std::fs::read_to_string(world.home.join("daemon.log")).unwrap();
+    let bare = log.matches("has nothing in it yet").count();
+    println!("looks that found nothing to read yet: {bare}");
+
+    // Turned: what is tapped is what is seen.
+    world.pu(&["launch", APP]);
+    world.see("Ready");
+    let turned = world.pu(&["rotate", "landscape-left"]);
+    assert!(turned.contains("landscape"), "{turned}");
+    world.see("Greet");
+    let (width, height) = png_size(Path::new(world.pu(&["screenshot", "wide.png"]).trim()));
+    assert!(width > height);
+    world.pu(&["tap", "Greet"]);
+    world.see("Greeted");
+    // Each press turns it on, past upside down, which no iPhone app follows.
+    let turns = ["landscape right", "portrait", "landscape left"];
+    for (press, wanted) in turns.iter().enumerate() {
+        world.pu(&["rotate"]);
+        let shown = sim(&world)["screen"]["orientation"].clone();
+        assert_eq!(shown, wanted.replace(' ', "_"), "press {press}");
+    }
+    world.pu(&["rotate", "portrait"]);
+    world.see("Greeted");
+
+    // Locked, it shows the lock screen; the same button opens it again.
+    world.pu(&["button", "lock"]);
+    world.see("Swipe up to unlock");
+    world.pu(&["button", "lock"]);
+    world.see("Greeted");
+    world.pu(&["button", "home"]);
+    world.see_no("Greeted");
+    world.pu(&["launch", APP]);
+    world.see("Greeted");
 
     let shot = world.pu(&["screenshot", "shot.png"]);
     let (width, height) = png_size(Path::new(shot.trim()));
