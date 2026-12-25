@@ -391,6 +391,17 @@ pub struct MachineStats {
     pub disk_total_bytes: u64,
     /// Agents this daemon is running now (Home sessions included).
     pub agents_running: u32,
+    /// What restarting the daemon does to those agents: this many can be
+    /// resumed afterwards (chats, and terminal agents with a session to go
+    /// back to), and [`Self::agents_ending`] end for good. The two add up to
+    /// `agents_running`. Absent from a daemon too old to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agents_resumable: Option<u32>,
+    /// Plain terminals, and agents with no session to go back to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agents_ending: Option<u32>,
     /// Heavy builds holding this machine's lock (`scripts/heavy-build.sh`,
     /// `~/.pu/heavy-build.lock`): 0 or 1, since one runs per host.
     pub heavy_builds_running: u32,

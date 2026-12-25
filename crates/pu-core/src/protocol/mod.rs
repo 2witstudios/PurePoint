@@ -1664,6 +1664,10 @@ pub struct DeviceGrantsReport {
     pub machine_home: bool,
     /// `push_register`: this device's notification token.
     pub push: bool,
+    /// `daemon_update`: updating PurePoint on this machine. Its own grant,
+    /// in no preset. False from a daemon too old to say.
+    #[serde(default)]
+    pub update: bool,
 }
 
 /// A phone or tablet's `pu-device/3` session open on this computer (C45,

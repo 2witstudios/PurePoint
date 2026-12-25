@@ -1580,7 +1580,8 @@ impl Engine {
     /// What the device `principal` may do here (C2.1, `DeviceGrants`), each
     /// part a [`Self::check_grant`]: terminals by `attach` and `input` on
     /// some project and on none, management by `create_worktree`, Home by
-    /// `machine_home`, push by `push_register`. A revoked device, an expired
+    /// `machine_home`, push by `push_register`, updating this machine by
+    /// `daemon_update`. A revoked device, an expired
     /// certificate or an unreadable policy answers that refusal instead.
     pub(crate) fn device_grants_report(&self, principal: &Principal) -> Response {
         use pu_core::protocol::{ConversationAccess, DeviceAccess, DeviceGrantsReport};
@@ -1622,6 +1623,7 @@ impl Engine {
             workspace_management: granted("create_worktree", true),
             machine_home: granted(pu_core::mesh::policy::OP_MACHINE_HOME, false),
             push: granted(pu_core::mesh::policy::OP_PUSH_REGISTER, false),
+            update: granted(pu_core::mesh::policy::OP_DAEMON_UPDATE, false),
         })
     }
 
