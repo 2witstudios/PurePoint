@@ -152,6 +152,8 @@ pub struct Sim {
     viewers: Mutex<Vec<Arc<Viewer>>>,
     held: Mutex<Held>,
     state: Mutex<State>,
+    /// Where an agent's finger is, while down.
+    agents_finger: Mutex<Option<(f64, f64)>>,
     /// Held while it is turned on or off.
     pub power: tokio::sync::Mutex<()>,
     /// Held while an agent's action or outline runs: the control engine takes one at a time.
@@ -228,6 +230,7 @@ impl Sim {
                 taping: None,
                 failures: (0, None),
             }),
+            agents_finger: Mutex::default(),
             power: tokio::sync::Mutex::default(),
             acting: tokio::sync::Mutex::default(),
         }
@@ -592,7 +595,48 @@ impl Sim {
                 ));
             }
         }
+        if driver == SimDriver::Human {
+            self.lift_agents_finger();
+        }
         Ok(())
+    }
+
+    /// Moves an agent's finger if it still `may`, or lifts it unless a person's coming did.
+    pub fn agent_touch(
+        &self,
+        phase: SimTouchPhase,
+        at: (f64, f64),
+        may: impl FnOnce() -> SimResult<()>,
+    ) -> SimResult<()> {
+        // Held while it is sent, so nothing follows a finger that was lifted.
+        let mut finger = lock(&self.agents_finger);
+        match phase {
+            SimTouchPhase::End if finger.take().is_none() => return Ok(()),
+            SimTouchPhase::End => {}
+            SimTouchPhase::Move if finger.is_none() => return Err(self.human()),
+            SimTouchPhase::Begin | SimTouchPhase::Move => {
+                may()?;
+                *finger = Some(at);
+            }
+        }
+        self.live()?.send(ScreenInput::Touch {
+            phase,
+            at,
+            second: None,
+        })
+    }
+
+    /// Before a person's own finger comes down, which this would lift otherwise.
+    fn lift_agents_finger(&self) {
+        if let Some(at) = lock(&self.agents_finger).take()
+            && let Some(screen) = self.screen()
+        {
+            let _ = screen.send(ScreenInput::Touch {
+                phase: SimTouchPhase::End,
+                at,
+                second: None,
+            });
+        }
     }
 
     /// What a person did at `viewer`. Doing something takes control, from agents and from

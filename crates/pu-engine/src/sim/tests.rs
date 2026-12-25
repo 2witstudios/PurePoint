@@ -346,6 +346,35 @@ async fn given_a_person_taking_over_during_a_swipe_should_lift_and_stop() {
     device.detach(&viewer);
 }
 
+#[tokio::test(start_paused = true)]
+async fn given_a_persons_touch_during_a_swipe_should_lift_the_agents_finger_first() {
+    let w = world(&[]);
+    let caller = agent("ag-1");
+    let sim = w.open(A, &caller, OPEN).await;
+    let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let swipe =
+        r#"{"action":"swipe","from":{"x":0,"y":0},"to":{"x":400,"y":800},"duration_ms":1000}"#;
+    let hold = r#"{"action":"tap","target":{"by":"point","x":4,"y":8},"hold_ms":1000}"#;
+    for act in [swipe, hold] {
+        w.fake.inputs.lock().unwrap().clear();
+        let (acted, ()) = tokio::join!(w.code(A, &caller, act), async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            device.input(&viewer, touch(SimTouchPhase::Begin)).unwrap();
+        });
+        assert_eq!(acted, "SIM_HUMAN_DRIVING");
+        let touches = w.fake.touches();
+        let last: Vec<_> = touches.iter().rev().take(2).collect();
+        // The person's finger is still down.
+        assert_eq!(last[0], &(SimTouchPhase::Begin, (0.5, 0.25)));
+        assert_eq!(last[1].0, SimTouchPhase::End);
+        let ends = touches
+            .iter()
+            .filter(|(phase, _)| *phase == SimTouchPhase::End);
+        assert_eq!(ends.count(), 1);
+        device.set_driver(SimDriver::Agent).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn given_another_projects_agent_should_end_and_refuse_panes_elsewhere() {
     let w = world(&[]);

@@ -1309,26 +1309,16 @@ impl SimManager {
         over: Duration,
         rest: Duration,
     ) -> SimResult<()> {
-        let screen = right.sim.live()?;
-        let touch = |phase, at| {
-            screen.send(ScreenInput::Touch {
-                phase,
-                at,
-                second: None,
-            })
-        };
+        let touch = |phase, at| right.sim.agent_touch(phase, at, || right.check(true));
         let start = Instant::now();
-        right.check(true)?;
         touch(SimTouchPhase::Begin, from)?;
         let mut at = from;
         let mut still = Ok(());
         while start.elapsed() < over + rest || at != to {
             tokio::time::sleep(DRAG_STEP).await;
-            still = right.check(true);
-            if still.is_err() {
-                break;
-            }
-            if at != to {
+            if at == to {
+                still = right.check(true);
+            } else {
                 let part = if over.is_zero() {
                     1.0
                 } else {
@@ -1336,7 +1326,10 @@ impl SimManager {
                 };
                 let along = |a: f64, b: f64| if part < 1.0 { a + (b - a) * part } else { b };
                 at = (along(from.0, to.0), along(from.1, to.1));
-                touch(SimTouchPhase::Move, at)?;
+                still = touch(SimTouchPhase::Move, at);
+            }
+            if still.is_err() {
+                break;
             }
         }
         touch(SimTouchPhase::End, at)?;
