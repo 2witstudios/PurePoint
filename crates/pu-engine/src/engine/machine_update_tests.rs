@@ -520,7 +520,7 @@ fn given_an_error_line_should_make_a_short_sentence_of_it() {
     for (line, expected) in cases {
         assert_eq!(sentence(line), expected);
     }
-    let long = sentence(&"é".repeat(500));
+    let long = sentence(&"é".repeat(MAX_MESSAGE + 100));
     assert_eq!(long.chars().count(), MAX_MESSAGE + 1);
     assert!(long.ends_with('…'));
 }
