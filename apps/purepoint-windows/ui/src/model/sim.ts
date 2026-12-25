@@ -80,11 +80,6 @@ export function isTablet(sim: Pick<SimInfo, 'name'>): boolean {
   return name.includes('ipad') || name.includes('tablet');
 }
 
-/** What a simulator is, in words for the person: never "device". */
-export function simNoun(sim: Pick<SimInfo, 'kind'> | null): string {
-  return sim?.kind === 'phone' ? 'phone' : 'simulator';
-}
-
 // MARK: - Session state
 
 export type SimPhase =
@@ -99,10 +94,6 @@ export const SIM_FAILED_AFTER = 3;
 
 /** How long a notice stays over the screen. */
 export const SIM_NOTICE_MS = 4000;
-
-export function isHumanDriving(sim: SimInfo | null): boolean {
-  return sim?.driver === 'human';
-}
 
 /**
  * Who is driving, for the header (shown while it is on). `drivingHere`: this pane's person took
@@ -231,13 +222,6 @@ export function supportNotes(
     );
   }
   return notes;
-}
-
-/** The picker's order: on first, then PurePoint's own, then by name. */
-export function sortSims(sims: readonly SimInfo[]): SimInfo[] {
-  const rank = (sim: SimInfo): number =>
-    sim.power === 'on' || sim.power === 'booting' ? 0 : sim.made_by_purepoint === true ? 1 : 2;
-  return [...sims].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
 // MARK: - Header
