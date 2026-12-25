@@ -1494,16 +1494,13 @@ impl SimManager {
             } else {
                 usize::MAX
             };
-            let failed = sim.agent_types();
+            sim.agent_types();
             let all: Vec<char> = text.chars().collect();
             for part in all.chunks(most) {
                 right.check(true)?;
-                typed(&*screen, part.iter().collect::<String>().into()).await?;
+                typed(&*screen, &part.iter().collect::<String>()).await?;
             }
             tokio::time::sleep(SHOWN).await;
-            if let Some(why) = &*failed.borrow() {
-                return Err(why.clone());
-            }
         } else {
             let front = screen.front().await?.ok_or_else(|| {
                 SimError::new(
@@ -1664,11 +1661,18 @@ async fn stop(platform: &Platform) {
     let _ = platform.control.stop().await;
 }
 
-/// Types `text` and returns once that is done.
-async fn typed(screen: &dyn seams::Screen, text: Arc<str>) -> SimResult<()> {
+/// Types `text` and returns once that is done, or why it was not.
+async fn typed(screen: &dyn seams::Screen, text: &str) -> SimResult<()> {
+    let text = seams::Text::from(text);
     screen.send(ScreenInput::Text(text.clone()))?;
     let deadline = Instant::now() + TYPING_PATIENCE;
-    while Arc::strong_count(&text) > 1 {
+    loop {
+        if let Some(result) = text.result() {
+            return result.map_err(|why| {
+                let message = format!("the text did not arrive, or not all of it: {why}");
+                SimError::new("SIM_FAILED", message)
+            });
+        }
         if Instant::now() >= deadline {
             return Err(SimError::new(
                 "SIM_FAILED",
@@ -1677,7 +1681,6 @@ async fn typed(screen: &dyn seams::Screen, text: Arc<str>) -> SimResult<()> {
         }
         tokio::time::sleep(keys::PACE).await;
     }
-    Ok(())
 }
 
 /// Saves a recording whose owner is not waiting for it.

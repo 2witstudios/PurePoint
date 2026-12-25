@@ -728,7 +728,7 @@ Watch and drive a simulator, as a pane does.
 
 **Response**: `{"type": "sim_attached", "sim": {...}}`, then the stream:
 - `{"type": "sim_frame", "sim_id", "seq", "data", "width", "height", "rotation"}`: a base64 JPEG. Turn it `rotation` degrees clockwise to show it upright. Ack each drawn frame with a `frame_ack` op; at most two are sent un-acknowledged, and newer frames replace undrawn ones.
-- `{"type": "sim_state", "sim": {...}}` whenever anything in it changes: power, progress, problem, driver, claim, orientation.
+- `{"type": "sim_state", "sim": {...}}` first of all, then whenever anything in it changes: power, progress, problem, driver, claim, orientation.
 - `{"type": "sim_closed", "sim_id", "reason", "message"}` when it was deleted (`removed`) or another project's agent took it (`in_use`). Turning it off does not end the stream.
 
 The client sends `sim` requests on the same connection, for this simulator only. `input` carries an `event`: `touch` `{phase, x, y, x2?, y2?}`, `scroll` `{x, y, dx, dy}`, `key` `{action, code}` (a DOM `KeyboardEvent.code`), `text` or `button`. It takes control from an agent. `text` that does not arrive is answered later with `SIM_FAILED`, on the stream that sent it. `resize` `{width, height}` is the size the pane draws at, in pixels.

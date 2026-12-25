@@ -170,9 +170,6 @@ async fn pane_stream<V: Viewed>(
     let mut late = pane.late();
     // A frame drawn before this viewer arrived is still worth showing now.
     frames.mark_changed();
-    // So is the state: a change between the attach reply and here (another pane taking
-    // control, say) must not wait for the next one to show.
-    states.mark_changed();
     let mut in_flight = InFlight::default();
     let (replies_tx, mut replies_rx) = mpsc::unbounded_channel::<Reply>();
     let ops = Arc::new(tokio::sync::Semaphore::new(OPS_OUTSTANDING));
@@ -180,6 +177,15 @@ async fn pane_stream<V: Viewed>(
 
     if *closed.borrow() {
         return write_bounded(writer, &pane.closed_line()).await.is_ok();
+    }
+    // The state always comes first: an error before it means that the attach was refused.
+    // It may also have changed since the attach reply (another pane taking control, say).
+    let state = states.borrow_and_update().clone();
+    if write_bounded(writer, &pane.state_line(state))
+        .await
+        .is_err()
+    {
+        return false;
     }
 
     loop {

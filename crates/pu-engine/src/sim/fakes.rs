@@ -62,6 +62,10 @@ pub struct State {
     pub never_upside_down: AtomicBool,
     /// Text sent to it goes nowhere.
     pub deaf: AtomicBool,
+    /// It loses its connection when it is sent text.
+    pub loses_text: AtomicBool,
+    /// Why it refuses text, if it does.
+    pub refuses_text: Mutex<Option<String>>,
     pub cannot_ready: AtomicBool,
     /// How long getting ready takes.
     pub ready_ms: AtomicU64,
@@ -322,7 +326,7 @@ impl Screen for FakeScreen {
         let mut kept = input.clone();
         if let ScreenInput::Text(text) = &mut kept {
             // What is kept here is no text still being typed.
-            *text = Arc::from(&**text);
+            let sent = std::mem::replace(text, Text::from(&**text));
             let mut nodes = self.0.nodes.lock().unwrap();
             let field = nodes.iter_mut().find(|node| node.kind == "text-field");
             if let Some(field) = field.filter(|_| !self.0.deaf.load(Ordering::SeqCst)) {
@@ -330,12 +334,16 @@ impl Screen for FakeScreen {
             }
             drop(nodes);
             let ms = self.0.type_ms.load(Ordering::SeqCst) * text.chars().count() as u64;
-            if ms > 0 {
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                    drop(input);
-                });
-            }
+            let refused = self.0.refuses_text.lock().unwrap().clone();
+            let result =
+                (!self.0.loses_text.load(Ordering::SeqCst)).then(|| refused.map_or(Ok(()), Err));
+            drop(input);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                if let Some(result) = result {
+                    sent.done(result);
+                }
+            });
         }
         self.0.inputs.lock().unwrap().push(kept);
         Ok(())

@@ -721,7 +721,7 @@ impl Sim {
             SimInputEvent::Key { action, code } => ScreenInput::Key { action, code },
             SimInputEvent::Text { text } => {
                 *lock(&self.typed_by) = Some(viewer.not_typed.clone());
-                ScreenInput::Text(text.into())
+                ScreenInput::Text(text.as_str().into())
             }
             SimInputEvent::Button { button } => {
                 self.check_button(button)?;
@@ -854,11 +854,9 @@ impl Sim {
         }
     }
 
-    /// An agent's text is on its way: what comes out of this is why it did not arrive.
-    pub fn agent_types(&self) -> watch::Receiver<Option<SimError>> {
-        let (sender, failed) = watch::channel(None);
-        *lock(&self.typed_by) = Some(sender);
-        failed
+    /// An agent's text is on its way: no pane is told how it fares.
+    pub fn agent_types(&self) {
+        *lock(&self.typed_by) = None;
     }
 
     /// What a turn without an orientation asks for: a quarter clockwise from what is shown,

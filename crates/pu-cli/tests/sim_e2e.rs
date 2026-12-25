@@ -195,6 +195,8 @@ struct Seen {
     /// The first frame that differed since this was cleared.
     changed: Option<Instant>,
     sim: Value,
+    /// Why the stream ended, once it has.
+    closed: String,
 }
 
 /// What an app's pane does: shows the newest frame, says so, and sends input.
@@ -230,6 +232,9 @@ impl Pane {
                         seen.last = said;
                     }
                     Some("sim_state" | "sim_attached") => seen.sim = said["sim"].clone(),
+                    Some("sim_closed") => {
+                        seen.closed = said["reason"].as_str().unwrap().into();
+                    }
                     Some("ok") => {}
                     _ => println!("the pane was told {said}"),
                 }
@@ -791,7 +796,10 @@ fn ios_simulator_through_pu_sim() {
     for turn in ["off and on here", "restarted outside", "off outside"] {
         println!("{turn}");
         match turn {
-            "off and on here" => drop(world.pu(&["shutdown"])),
+            "off and on here" => {
+                world.pu(&["shutdown"]);
+                assert_eq!(sim(&world)["power"], "off");
+            }
             // `bootstatus` returns once it can start apps.
             "restarted outside" => ["shutdown", "boot", "bootstatus"]
                 .into_iter()
@@ -804,6 +812,16 @@ fn ios_simulator_through_pu_sim() {
         world.pu(&["tap", "General"]);
         world.see("About");
     }
-    world.pu(&["shutdown"]);
-    assert_eq!(sim(&world)["power"], "off");
+    // Deleted as from Xcode, while it is on and shown.
+    simctl("delete");
+    let deleted = Instant::now();
+    eventually("the pane to end", Duration::from_secs(30), || {
+        pane.seen.lock().unwrap().closed == "removed"
+    });
+    println!(
+        "a deleted simulator's pane ended after {:?}",
+        deleted.elapsed()
+    );
+    assert_eq!(world.refusal(&["snapshot"]), "SIM_NOT_OPEN");
+    assert!(!world.pu(&["list", "--json"]).contains(&sim_id));
 }
