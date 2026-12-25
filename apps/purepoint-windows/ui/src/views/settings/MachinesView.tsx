@@ -117,6 +117,8 @@ type Sheet =
       /** What to say once it is done. */
       readonly done?: string;
     }
+  /** Update… was chosen, and that machine is asked what it stops there: nothing shows yet. */
+  | { readonly kind: 'askingToUpdate'; readonly row: MeshComputerRow }
   | {
       readonly kind: 'update';
       readonly row: MeshComputerRow;
@@ -193,6 +195,11 @@ export function MachinesView({
     setFailure(null);
     setNotice(null);
     setSheet(next);
+  };
+
+  const select = (id: string | null) => {
+    setSelected(id);
+    setSheet((now) => (now?.kind === 'askingToUpdate' ? null : now));
   };
 
   const { roster } = state;
@@ -335,7 +342,7 @@ export function MachinesView({
               close();
               if (answer.adminRefusal !== null) {
                 setFailure(joinedWithoutAdmin(answer.adminRefusal, name, mesh.roster));
-                setSelected(memberId);
+                select(memberId);
               }
               return null;
             }}
@@ -474,6 +481,8 @@ export function MachinesView({
       }
       case 'log':
         return <ConnectionLogDialog machine={sheet.machine} onDismiss={close} />;
+      case 'askingToUpdate':
+        return null;
       case 'update':
         return (
           <SidebarConfirmationDialog
@@ -694,8 +703,10 @@ export function MachinesView({
             : undefined,
           update: allows('daemon_update')
             ? () => {
+                const asking: Sheet = { kind: 'askingToUpdate', row };
+                open(asking);
                 void runningOn(machineOf(row)).then((running) => {
-                  open({ kind: 'update', row, running });
+                  setSheet((now) => (now === asking ? { kind: 'update', row, running } : now));
                 });
               }
             : undefined,
@@ -869,7 +880,7 @@ export function MachinesView({
                 you
                 admin={thisPc.admin}
                 selected={device === undefined && machine === undefined}
-                onSelect={setSelected}
+                onSelect={select}
               />
             )}
             {others.map((row) => (
@@ -882,7 +893,7 @@ export function MachinesView({
                 line={machineLine(row, isDisconnected(row), nowSeconds)}
                 admin={row.admin}
                 selected={row === machine}
-                onSelect={setSelected}
+                onSelect={select}
               />
             ))}
           </ListGroup>
@@ -896,7 +907,7 @@ export function MachinesView({
                 name={row.name}
                 line={deviceLine(deviceAccess(roster.grants, row.id, nowSeconds), isActive(row))}
                 selected={row === device}
-                onSelect={setSelected}
+                onSelect={select}
               />
             ))}
             {catalog.devices.length === 0 && (
