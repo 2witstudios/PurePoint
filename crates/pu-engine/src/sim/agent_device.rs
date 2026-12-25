@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::kit::Kits;
-use super::procs::{self, Recognised};
+use super::procs::{self, Engines};
 use super::seams::{Control, Fut};
 use super::{SimError, SimResult, lock, simctl};
 
@@ -170,11 +170,12 @@ impl AgentDevice {
         let its = std::fs::read(self.run.join("state/daemon.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Its>(&bytes).ok());
-        let daemon = its.map(|its| Recognised {
-            pid: Some(its.pid),
-            names: "agent-device".into(),
-        });
-        procs::sweep(self.run.clone(), daemon.into_iter().collect()).await;
+        procs::sweep(Engines {
+            kits: self.kits.folder().into(),
+            run: self.run.clone(),
+            daemon: its.map(|its| its.pid),
+        })
+        .await;
         let _ = std::fs::remove_file(self.run.join("state/daemon.json"));
     }
 

@@ -88,7 +88,7 @@ impl Kit {
     }
 }
 
-fn node_name() -> &'static str {
+pub(super) fn node_name() -> &'static str {
     if cfg!(windows) { "node.exe" } else { "node" }
 }
 
@@ -129,6 +129,11 @@ fn refused(what: impl std::fmt::Display) -> SimError {
 }
 
 impl Kits {
+    /// Every version set's folder.
+    pub fn folder(&self) -> &Path {
+        &self.shared
+    }
+
     pub fn new(shared: PathBuf) -> Self {
         let archive = node_archive(std::env::consts::OS, std::env::consts::ARCH);
         Self {

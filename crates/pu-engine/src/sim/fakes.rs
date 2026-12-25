@@ -45,6 +45,10 @@ pub struct State {
     pub cannot_ready: AtomicBool,
     /// How long reading the screen takes.
     pub look_ms: AtomicU64,
+    /// How many of the next looks fail.
+    pub blind: AtomicUsize,
+    /// How often leftovers were cleared, and engines had been made ready by then.
+    pub cleared: Mutex<Vec<usize>>,
 }
 
 impl Fake {
@@ -256,6 +260,11 @@ impl Screen for FakeScreen {
         Box::pin(async move {
             let ms = self.0.look_ms.load(Ordering::SeqCst);
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            let less = |left: usize| left.checked_sub(1);
+            let blind = &self.0.blind;
+            if (blind.fetch_update(Ordering::SeqCst, Ordering::SeqCst, less)).is_ok() {
+                return Err(SimError::new("SIM_FAILED", "its outline could not be read"));
+            }
             Ok(self.0.nodes.lock().unwrap().clone())
         })
     }
@@ -310,6 +319,8 @@ impl Control for Fake {
     }
 
     fn stop(&self) -> Fut<'_, ()> {
+        let readied = self.readied.load(Ordering::SeqCst);
+        self.cleared.lock().unwrap().push(readied);
         ok(())
     }
 }

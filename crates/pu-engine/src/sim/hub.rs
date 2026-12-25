@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::input::{join, unturned, unturned_by};
 use super::kit::{Kit, Kits};
-use super::procs::{self, Owner, Recorded};
+use super::procs::{self, Engines, Owner, Recorded};
 use super::seams::*;
 use super::{SimError, SimResult, keys, simctl};
 
@@ -116,10 +116,19 @@ impl Hub {
         }
     }
 
+    async fn sweep(&self) {
+        procs::sweep(Engines {
+            kits: self.kits.folder().into(),
+            run: self.run.clone(),
+            daemon: None,
+        })
+        .await;
+    }
+
     async fn start(&self, kit: &Kit) -> SimResult<Running> {
         std::fs::create_dir_all(&self.run).map_err(super::files::unwritable)?;
         // What an earlier daemon left behind.
-        procs::sweep(self.run.clone(), Vec::new()).await;
+        self.sweep().await;
         let free = std::net::TcpListener::bind(("127.0.0.1", 0))
             .and_then(|socket| socket.local_addr())
             .map_err(|error| failed(&error.to_string()))?;
@@ -748,7 +757,7 @@ impl Screens for Hub {
                 return Ok(());
             };
             let _ = hub.child.start_kill();
-            procs::sweep(self.run.clone(), Vec::new()).await;
+            self.sweep().await;
             let _ = hub.child.wait().await;
             self.owner.forget(hub.recorded).await;
             Ok(())

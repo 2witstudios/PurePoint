@@ -403,6 +403,22 @@ async fn given_a_wait_should_return_when_the_text_shows_or_time_is_up() {
         w.fake.show(&[("All Done", 10.0)]);
     });
     assert_eq!(waited, "ok");
+    // Looks that fail while an app starts do not end the wait, unless they never stop.
+    w.fake.blind.store(2, Ordering::SeqCst);
+    assert_eq!(w.code(A, &ag, wait).await, "ok");
+    w.fake.blind.store(usize::MAX, Ordering::SeqCst);
+    let brief = r#"{"action":"wait","text":"Done","timeout_ms":600}"#;
+    assert_eq!(w.code(A, &ag, brief).await, "SIM_FAILED");
+}
+
+#[tokio::test]
+async fn given_a_start_during_the_takeover_should_clear_leftovers_once_and_first() {
+    let w = world(&[]);
+    std::fs::create_dir_all(&w.sims.0.dirs.run).unwrap();
+    let ag = agent("ag-1");
+    tokio::join!(w.sims.resume(), w.open(A, &ag, OPEN), w.sims.resume());
+    w.sims.resume().await;
+    assert_eq!(*w.fake.cleared.lock().unwrap(), [0]);
 }
 
 #[tokio::test]

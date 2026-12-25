@@ -190,6 +190,8 @@ struct Shared {
     /// Held while PurePoint's own simulator is looked for or made, so two agents opening
     /// at once share one.
     making: tokio::sync::Mutex<()>,
+    /// Set once an earlier daemon's engines have ended.
+    cleared: tokio::sync::OnceCell<()>,
 }
 
 #[derive(Clone)]
@@ -224,6 +226,7 @@ impl SimManager {
             sims: Mutex::default(),
             ours: Mutex::new(ours),
             making: tokio::sync::Mutex::default(),
+            cleared: tokio::sync::OnceCell::new(),
         }))
     }
 
@@ -242,13 +245,32 @@ impl SimManager {
         Self::new(vec![ios, android::platform(&dirs.run)], dirs)
     }
 
+    /// Ends the engines an earlier daemon left behind, once and before this one starts its
+    /// own: a sweep cannot tell them apart.
+    async fn clear(&self) {
+        let sweep = async {
+            let run = self.0.dirs.run.clone();
+            if !run.is_dir() {
+                return;
+            }
+            procs::sweep(procs::Engines {
+                kits: self.0.dirs.shared.clone(),
+                run,
+                daemon: None,
+            })
+            .await;
+            // The one that does not name the folder, which its engine knows how to find.
+            for platform in &self.0.platforms {
+                let _ = platform.control.stop().await;
+            }
+        };
+        self.0.cleared.get_or_init(|| sweep).await;
+    }
+
     /// Takes over from an earlier daemon: ends engines it left behind, and finds the
     /// simulators it had turned on, so they too turn off once idle.
     pub async fn resume(&self) {
-        let run = self.0.dirs.run.clone();
-        if run.is_dir() {
-            procs::sweep(run, Vec::new()).await;
-        }
+        self.clear().await;
         if !lock(&self.0.ours).started.is_empty() {
             self.refresh().await;
         }
@@ -558,6 +580,7 @@ impl SimManager {
     }
 
     async fn start(&self, platform: &Platform, sim: &Arc<Sim>, was_on: bool) -> SimResult<()> {
+        self.clear().await;
         // The first use downloads the engines, which can run beside the boot.
         let progress: seams::Progress = {
             let sim = sim.clone();
@@ -1090,12 +1113,16 @@ impl SimManager {
                     let nodes = {
                         let _turn = sim.acting.lock().await;
                         right.check(false)?;
-                        self.look(&sim).await?
+                        self.look(&sim).await
                     };
-                    if outline::has_text(&nodes, &text) {
-                        return Ok(Response::Ok);
+                    let late = Instant::now() >= deadline;
+                    match nodes {
+                        Ok(nodes) if outline::has_text(&nodes, &text) => return Ok(Response::Ok),
+                        // One look may fail while an app starts; the next may not.
+                        Err(error) if late || error.code != "SIM_FAILED" => return Err(error),
+                        _ => {}
                     }
-                    if Instant::now() >= deadline {
+                    if late {
                         return Err(SimError::new(
                             "SIM_TIMEOUT",
                             format!("{text:?} did not appear; take a snapshot"),
