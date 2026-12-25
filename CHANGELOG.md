@@ -105,13 +105,7 @@ relaunch. If recovery already ran, you're done.
 - **A machine that just joined your mesh can be reached a few seconds sooner.** If it was called before the other machine had heard of it, calls kept answering that it wasn't known for up to 5 seconds, even after the other machine had connected to it.
 - **An agent no longer starts on a different machine from the one you chose.** On the Mac, iPad and Windows, if that machine was still connecting or stopped answering, the command palette quietly moved to another one, often this computer. It now stays where it was, says why nothing can start there, and waits for you to choose another.
 - **A new tab starts its agent on the machine it is on**, even when a workspace on another machine has the same ID, as when `.pu/workspaces.json` was copied or committed. The agent could start on the other machine.
-
-### Fixed
-
 - **No more black corners above the iPhone keyboard.** With the keyboard open, black showed beside its rounded top corners in chats, terminals and the browser. The color above the keyboard now continues behind it.
-
-### Fixed
-
 - **A change on another machine whose answer is lost says so**: "<machine> may have done this: the connection ended before it answered. Check before trying again." The connection used to just close, or the machine was called unreachable although it may have made the change. It is never sent again by itself.
 
 ## [0.19.1] — 2026-12-24
