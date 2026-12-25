@@ -489,7 +489,7 @@ impl Control for Fake {
         if self.cannot_lock.load(Ordering::SeqCst) {
             return Box::pin(async { Err(SimError::new("SIM_FAILED", "no lock")) });
         }
-        ok(())
+        self.does("lock".into())
     }
 
     fn release<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {

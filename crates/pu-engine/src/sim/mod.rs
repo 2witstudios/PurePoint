@@ -1134,23 +1134,37 @@ impl SimManager {
                 return Ok(seen());
             }
             SimOp::Input { event, .. } => {
+                // Only a stream gets here, which has a viewer.
+                let Some(viewer) = viewer else {
+                    return Ok(Response::Ok);
+                };
                 if let SimInputEvent::Button { button } = event
                     && is_slow(button)
                 {
                     sim.check_button(button)?;
                     sim.set_driver(SimDriver::Human)?;
+                    let Some(pressing) = sim.begin_press(button) else {
+                        return Ok(Response::Ok);
+                    };
                     // Slower than input may be, which runs in the stream's order.
-                    let (platform, sim, viewer) = (platform.clone(), sim.clone(), viewer.cloned());
+                    let (platform, sim, viewer) = (platform.clone(), sim.clone(), viewer.clone());
                     tokio::spawn(async move {
+                        let _pressing = pressing;
                         let _acting = sim.acting.lock().await;
+                        // It may have waited until the pane had gone, or had given control back.
+                        let asker = Asker {
+                            project: &viewer.project,
+                            peer: viewer.peer,
+                        };
+                        if !sim.driven_from(&viewer) || sim.check_project(asker).is_err() {
+                            return;
+                        }
                         if let Err(error) = press_slowly(&platform, &sim, button).await {
                             tracing::warn!(sim = sim.id, ?button, "{}", error.message);
-                            if let Some(viewer) = viewer {
-                                viewer.fail(error);
-                            }
+                            viewer.fail(error);
                         }
                     });
-                } else if let Some(viewer) = viewer {
+                } else {
                     sim.input(viewer, event)?;
                 }
                 return Ok(Response::Ok);
