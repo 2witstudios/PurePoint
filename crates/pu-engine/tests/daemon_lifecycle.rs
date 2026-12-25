@@ -9,7 +9,7 @@ use pu_core::protocol::{Request, Response};
 use pu_engine::test_isolation;
 use pu_transport::Endpoint;
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn engine(home: &Path, socket: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::from(test_isolation::program(
@@ -369,6 +369,7 @@ enum End {
 #[cfg(unix)]
 async fn check_after(end: End) {
     use pu_engine::engine_state::ProcessIdentity;
+    use tokio::io::AsyncReadExt;
 
     let home = TempDir::new().unwrap();
     let socket = home.path().join(".pu").join("daemon.sock");
