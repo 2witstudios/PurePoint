@@ -803,14 +803,19 @@ export const TEXT_SIZES: readonly { readonly size: SimTextSize; readonly title: 
   { size: 'accessibility', title: 'Largest (Accessibility)' },
 ];
 
+/** A button the More menu offers, with the Mac's symbol for it. */
+export type MoreButton = {
+  readonly button: SimButton;
+  readonly title: string;
+  readonly icon: SfSymbolName;
+};
+
 /** The menu's buttons beyond the header's (SIM-33): only those `SimInfo.buttons` lists (C1). */
-export function moreButtons(
-  sim: SimInfo,
-): readonly { readonly button: SimButton; readonly title: string }[] {
-  const named: readonly { readonly button: SimButton; readonly title: string }[] = [
-    { button: 'volume_up', title: 'Volume Up' },
-    { button: 'volume_down', title: 'Volume Down' },
-    { button: 'shake', title: 'Shake' },
+export function moreButtons(sim: SimInfo): readonly MoreButton[] {
+  const named: readonly MoreButton[] = [
+    { button: 'volume_up', title: 'Volume Up', icon: 'speaker.plus' },
+    { button: 'volume_down', title: 'Volume Down', icon: 'speaker.minus' },
+    { button: 'shake', title: 'Shake', icon: 'iphone.radiowaves.left.and.right' },
   ];
   return named.filter(({ button }) => sim.buttons.includes(button));
 }
@@ -846,13 +851,17 @@ export function draftAdding(draft: string, text: string): string {
 
 /** A picked element's card: its first text, else its kind; then its kind, and if disabled. */
 export function pickedCard(element: SimElement): { readonly title: string; readonly kind: string } {
-  const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+  // A kind is named in words, as the Mac's SimSelectionView does: text-field is "Text field"
+  // on the card's kind line, and "Text Field" (Swift's `capitalized`) as a title.
+  const words = element.kind.replaceAll('-', ' ');
+  const kind = words.charAt(0).toUpperCase() + words.slice(1);
   const title =
     pickedText(element.label) ??
     pickedText(element.value) ??
     pickedText(element.identifier) ??
-    capital(element.kind);
-  const kind = capital(element.kind);
+    words
+      .toLowerCase()
+      .replace(/(^|\s)(\S)/g, (_, space: string, letter: string) => space + letter.toUpperCase());
   return { title, kind: element.enabled ? kind : `${kind}, disabled` };
 }
 

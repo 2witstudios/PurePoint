@@ -582,8 +582,8 @@ describe('the More menu (SIM-33, SIM-34)', () => {
 
   it('offers volume and shake only where the simulator lists them (C1)', () => {
     expect(moreButtons(sim({ buttons: ['home', 'volume_up', 'shake'] }))).toEqual([
-      { button: 'volume_up', title: 'Volume Up' },
-      { button: 'shake', title: 'Shake' },
+      { button: 'volume_up', title: 'Volume Up', icon: 'speaker.plus' },
+      { button: 'shake', title: 'Shake', icon: 'iphone.radiowaves.left.and.right' },
     ]);
     expect(moreButtons(sim({ buttons: ['home'] }))).toEqual([]);
     expect(TEXT_SIZES.map((t) => t.title)).toEqual([
@@ -650,6 +650,10 @@ describe('Select Element’s chat and card (SIM-31)', () => {
     expect(pickedCard({ kind: 'image', label: ' ', enabled: false, ...at })).toEqual({
       title: 'Image',
       kind: 'Image, disabled',
+    });
+    expect(pickedCard({ kind: 'text-field', label: '', enabled: true, ...at })).toEqual({
+      title: 'Text Field',
+      kind: 'Text field',
     });
   });
 });

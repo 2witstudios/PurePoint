@@ -53,6 +53,7 @@ import {
   droppedApp,
   TEXT_SIZES,
   moreButtons,
+  type MoreButton,
   pickedCard,
   type SimShortcut,
   simSubtitle,
@@ -80,6 +81,7 @@ import {
   type SimRequest,
 } from '../../state/simSession.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import type { SfSymbolName } from '../../theme/icons.ts';
 import { errorText } from '../../state/liveSession.ts';
 import { useLiveFrames } from '../browser/liveFrames.ts';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
@@ -557,7 +559,7 @@ function MoreMenu({
   onClearLocation,
   onTextSize,
 }: {
-  buttons: readonly { readonly button: SimButton; readonly title: string }[];
+  buttons: readonly MoreButton[];
   onButton: (button: SimButton) => void;
   onOpenLink: (typed: string) => void;
   onSetLocation: (typed: string) => void;
@@ -581,16 +583,17 @@ function MoreMenu({
     setTyped('');
     setOpen(form);
   };
-  const item = (label: string, act: () => void) => (
+  const item = (label: string, act: () => void, icon?: SfSymbolName) => (
     <button
       key={label}
       type="button"
       role="menuitem"
-      className="sim-menu-item"
+      className={icon === undefined ? 'sim-menu-item' : 'sim-menu-item sim-menu-item-icon'}
       onClick={() => {
         act();
       }}
     >
+      {icon !== undefined && <Icon name={icon} size={13} />}
       {label}
     </button>
   );
@@ -661,21 +664,37 @@ function MoreMenu({
       </button>
       {open === 'menu' && (
         <div className="sim-menu-list sim-more-list" role="menu">
-          {item('Open Link\u2026', () => {
-            ask('link');
-          })}
-          {item('Set Location\u2026', () => {
-            ask('location');
-          })}
-          {item('Text Size', () => {
-            setOpen('sizes');
-          })}
+          {item(
+            'Open Link\u2026',
+            () => {
+              ask('link');
+            },
+            'link',
+          )}
+          {item(
+            'Set Location\u2026',
+            () => {
+              ask('location');
+            },
+            'location',
+          )}
+          {item(
+            'Text Size',
+            () => {
+              setOpen('sizes');
+            },
+            'textformat.size',
+          )}
           {buttons.length > 0 && <div className="sim-menu-separator" role="separator" />}
-          {buttons.map(({ button, title }) =>
-            item(title, () => {
-              onButton(button);
-              setOpen(null);
-            }),
+          {buttons.map(({ button, title, icon }) =>
+            item(
+              title,
+              () => {
+                onButton(button);
+                setOpen(null);
+              },
+              icon,
+            ),
           )}
         </div>
       )}

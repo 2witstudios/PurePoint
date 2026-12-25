@@ -60,6 +60,13 @@
   text-align: left;
 }
 
+/* A More menu entry with the Mac's symbol before its title. */
+.sim-menu-item-icon {
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
 .sim-menu-item:hover:not(:disabled) {
   background: rgba(127, 127, 127, 0.15);
 }
