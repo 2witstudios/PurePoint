@@ -7,7 +7,9 @@
 
 pub mod device;
 mod keys;
+mod kit;
 mod outline;
+mod procs;
 pub mod seams;
 
 #[cfg(test)]
@@ -21,8 +23,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use pu_core::protocol::{
-    Response, SimButton, SimDirection, SimDriver, SimInfo, SimKeyAction, SimOp, SimOrientation,
-    SimPlatform, SimPoint, SimPower, SimSupport, SimTarget, SimTouchPhase,
+    Response, SimButton, SimDirection, SimDriver, SimInfo, SimInputEvent, SimKeyAction, SimOp,
+    SimOrientation, SimPlatform, SimPoint, SimPower, SimSupport, SimTarget, SimTouchPhase,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -761,7 +763,18 @@ impl SimManager {
                 return Ok(seen());
             }
             SimOp::Input { event, .. } => {
-                if let Some(viewer) = viewer {
+                let lock = SimInputEvent::Button {
+                    button: SimButton::Lock,
+                };
+                if event == lock {
+                    sim.set_driver(SimDriver::Human)?;
+                    // Slower than input may be, which runs in the stream's order.
+                    let (control, sim) = (platform.control.clone(), sim.clone());
+                    tokio::spawn(async move {
+                        let _acting = sim.acting.lock().await;
+                        control.lock(&sim.native).await
+                    });
+                } else if let Some(viewer) = viewer {
                     sim.input(viewer, event)?;
                 }
                 return Ok(Response::Ok);
@@ -840,7 +853,12 @@ impl SimManager {
             }
             SimOp::Button { button, .. } => {
                 sim.check_button(button)?;
-                screen.send(ScreenInput::Button(button))?;
+                if button == SimButton::Lock {
+                    let _acting = sim.acting.lock().await;
+                    platform.control.lock(native).await?;
+                } else {
+                    screen.send(ScreenInput::Button(button))?;
+                }
                 Ok(Response::Ok)
             }
             SimOp::Rotate { orientation, .. } => {

@@ -40,6 +40,7 @@ pub struct State {
     pub readied: AtomicUsize,
     pub stopped: AtomicUsize,
     pub finished: AtomicUsize,
+    pub locks: AtomicUsize,
     pub cannot_ready: AtomicBool,
 }
 
@@ -285,6 +286,11 @@ impl Control for Fake {
     fn type_text<'a>(&'a self, _: &'a str, into: Option<&'a str>, text: &'a str) -> Fut<'a, ()> {
         let typed = (into.map(str::to_owned), text.to_owned());
         self.typed.lock().unwrap().push(typed);
+        ok(())
+    }
+
+    fn lock<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
+        self.locks.fetch_add(1, Ordering::SeqCst);
         ok(())
     }
 
