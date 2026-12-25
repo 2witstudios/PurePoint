@@ -1,11 +1,12 @@
 //! The rules, against fake engines.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use pu_core::protocol::{SimClosedReason, SimInputEvent};
 
-use super::device::CLAIM_IDLE;
+use super::device::{CLAIM_IDLE, LONGEST_RECORDING};
 use super::fakes::Fake;
 use super::*;
 
@@ -61,6 +62,12 @@ impl World {
         }
     }
 }
+
+/// Another machine's member, let into project B.
+const PEER: Asker<'static> = Asker {
+    project: "/b",
+    peer: true,
+};
 
 const OPEN: &str = r#"{"action":"open"}"#;
 const SNAPSHOT: &str = r#"{"action":"snapshot"}"#;
@@ -181,7 +188,7 @@ async fn given_ten_idle_minutes_should_end_the_claim_but_not_while_a_person_driv
     assert_eq!(w.code(A, &agent("ag-1"), SNAPSHOT).await, "ok");
     tokio::time::advance(CLAIM_IDLE - minute).await;
     w.sims.upkeep(|_| true).await;
-    let (device, viewer) = w.sims.attach("/a", &sim.sim_id).await.unwrap();
+    let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
     device.set_driver(SimDriver::Human).unwrap();
     for _ in 0..30 {
         tokio::time::advance(minute).await;
@@ -236,8 +243,8 @@ async fn given_a_person_driving_should_refuse_agents_acts_until_the_last_pane_go
     let sim = w.open(A, &ag, OPEN).await;
     let human = r#"{"action":"control","driver":"human"}"#;
     assert_eq!(w.code(A, &ag, human).await, "SIM_NO_VIEWER");
-    let (device, one) = w.sims.attach("/a", &sim.sim_id).await.unwrap();
-    let (_, two) = w.sims.attach("/a", &sim.sim_id).await.unwrap();
+    let (device, one) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let (_, two) = w.sims.attach(A, &sim.sim_id).await.unwrap();
     device.input(&one, touch(SimTouchPhase::Begin)).unwrap();
     assert_eq!(device.info().driver, SimDriver::Human);
     assert_eq!(w.code(A, &ag, TAP).await, "SIM_HUMAN_DRIVING");
@@ -264,7 +271,7 @@ async fn given_a_person_driving_should_refuse_agents_acts_until_the_last_pane_go
 async fn given_a_person_taking_over_during_a_swipe_should_lift_and_stop() {
     let w = world(&[]);
     let sim = w.open(A, &agent("ag-1"), OPEN).await;
-    let (device, viewer) = w.sims.attach("/a", &sim.sim_id).await.unwrap();
+    let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
     let long =
         r#"{"action":"swipe","from":{"x":0,"y":0},"to":{"x":400,"y":800},"duration_ms":1000}"#;
     let caller = agent("ag-1");
@@ -284,7 +291,7 @@ async fn given_another_projects_agent_should_end_and_refuse_panes_elsewhere() {
     let w = world(&[]);
     w.sims.own(None).await.unwrap();
     let id = w.sims.all()[0].id.clone();
-    let (device, theirs) = w.sims.attach("/b", &id).await.unwrap();
+    let (device, theirs) = w.sims.attach(B, &id).await.unwrap();
     device.set_driver(SimDriver::Human).unwrap();
     // Not from under the hands of a person in another project.
     assert_eq!(w.code(A, &agent("ag-1"), OPEN).await, "SIM_HUMAN_DRIVING");
@@ -294,7 +301,7 @@ async fn given_another_projects_agent_should_end_and_refuse_panes_elsewhere() {
     assert!(*closed.borrow_and_update());
     assert_eq!(theirs.why().0, SimClosedReason::InUse);
     assert_eq!(w.sims.peek(B, &id).await.unwrap_err().code, "SIM_IN_USE");
-    assert!(w.sims.attach("/b", &id).await.is_err());
+    assert!(w.sims.attach(B, &id).await.is_err());
     assert!(w.sims.peek(A, &id).await.is_ok());
 }
 
@@ -389,7 +396,7 @@ async fn given_no_wait_should_answer_at_once_and_show_progress_to_a_pane() {
     let open = r#"{"action":"open","wait":false}"#;
     let sim = w.open(A, &Caller::Person, open).await;
     assert_eq!(sim.claim, None);
-    let (device, viewer) = w.sims.attach("/a", &sim.sim_id).await.unwrap();
+    let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
     let mut info = device.subscribe_info();
     info.wait_for(|i| i.power == SimPower::On).await.unwrap();
     assert!(w.fake.video.lock().unwrap().is_some());
@@ -442,12 +449,12 @@ async fn given_a_shutdown_should_only_let_agents_turn_off_what_purepoint_turned_
 async fn given_a_deleted_simulator_should_end_its_panes() {
     let w = world(&[("Mine", true)]);
     w.sims.refresh().await;
-    let (_, viewer) = w.sims.attach("/a", "ios:Mine").await.unwrap();
+    let (_, viewer) = w.sims.attach(A, "ios:Mine").await.unwrap();
     w.fake.machines.lock().unwrap().clear();
     w.sims.refresh().await;
     assert!(*viewer.closed().borrow());
     assert_eq!(viewer.why().0, SimClosedReason::Removed);
-    assert!(w.sims.attach("/a", "ios:Mine").await.is_err());
+    assert!(w.sims.attach(A, "ios:Mine").await.is_err());
 }
 
 #[tokio::test]
@@ -455,7 +462,7 @@ async fn given_a_turn_should_swap_the_screen_and_tell_how_to_show_the_picture() 
     let w = world(&[]);
     let ag = agent("ag-1");
     let sim = w.open(A, &ag, OPEN).await;
-    let (device, viewer) = w.sims.attach("/a", &sim.sim_id).await.unwrap();
+    let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
     let frames = device.subscribe_frames();
     w.fake.picture("upright");
     assert_eq!(frames.borrow().as_ref().unwrap().rotation, 0);
@@ -476,8 +483,8 @@ async fn given_a_turn_should_swap_the_screen_and_tell_how_to_show_the_picture() 
 async fn given_pane_sizes_should_send_pictures_for_the_largest() {
     let w = world(&[]);
     let sim = w.open(A, &agent("ag-1"), OPEN).await;
-    let (device, one) = w.sims.attach("/a", &sim.sim_id).await.unwrap();
-    let (_, two) = w.sims.attach("/a", &sim.sim_id).await.unwrap();
+    let (device, one) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+    let (_, two) = w.sims.attach(A, &sim.sim_id).await.unwrap();
     let video = || *w.fake.video.lock().unwrap();
     device.resize(&one, 200, 433);
     device.resize(&two, 400, 866);
@@ -509,4 +516,291 @@ async fn given_unsafe_names_addresses_and_paths_should_refuse_them() {
     ] {
         assert_eq!(w.code(A, &ag, json).await, code, "{json}");
     }
+}
+
+// --- Who may do what to whose ---
+
+#[tokio::test]
+async fn given_another_projects_agent_id_should_not_pass_as_that_agent() {
+    let w = world(&[]);
+    let sim = w.open(A, &agent("ag-1"), OPEN).await;
+    // The same id, from another project: an id is only what the caller says.
+    for asker in [B, PEER] {
+        assert_eq!(w.code(asker, &agent("ag-1"), OPEN).await, "SIM_IN_USE");
+        assert_eq!(w.code(asker, &agent("ag-1"), TAP).await, "SIM_NOT_OPEN");
+        let tap = format!(
+            r#"{{"action":"tap","target":{{"by":"point","x":1,"y":2}},"sim_id":"{}"}}"#,
+            sim.sim_id
+        );
+        assert_eq!(w.code(asker, &agent("ag-1"), &tap).await, "SIM_IN_USE");
+    }
+    assert!(w.fake.touches().is_empty());
+    // A peer may name only an agent this daemon runs in the project it was let into.
+    let named = |home, asker| Caller::agent("ag-1".into(), home, asker).map_err(|e| e.code);
+    assert!(named(Some("/b"), PEER).is_ok());
+    assert_eq!(named(Some("/a"), PEER).err(), Some("SIM_NOT_YOUR_AGENT"));
+    assert_eq!(named(None, PEER).err(), Some("SIM_NOT_YOUR_AGENT"));
+    assert!(matches!(
+        named(None, B),
+        Ok(Caller::Agent { live: false, .. })
+    ));
+}
+
+#[tokio::test]
+async fn given_a_peer_should_do_nothing_to_another_projects_simulator() {
+    let w = world(&[]);
+    let sim = w.open(A, &agent("ag-1"), OPEN).await;
+    let on_it = |rest: &str| format!(r#"{{{rest},"sim_id":"{}"}}"#, sim.sim_id);
+    let ops = [
+        r#""action":"snapshot""#,
+        r#""action":"screenshot""#,
+        r#""action":"logs""#,
+        r#""action":"apps""#,
+        r#""action":"wait","text":"x""#,
+        r#""action":"record","on":true"#,
+        r#""action":"record","on":false"#,
+        r#""action":"press","key":"Enter""#,
+        r#""action":"control","driver":"human""#,
+        r#""action":"close""#,
+        r#""action":"shutdown""#,
+    ];
+    for rest in ops {
+        let code = w.code(PEER, &Caller::Person, &on_it(rest)).await;
+        assert_eq!(code, "SIM_IN_USE", "{rest}");
+    }
+    assert_eq!(w.code(PEER, &Caller::Person, OPEN).await, "SIM_IN_USE");
+    assert!(w.fake.is_on("made-0"));
+    assert!(w.sims.all()[0].info().claim.is_some());
+    // This machine's own person may, from any project.
+    let close = on_it(r#""action":"close""#);
+    assert_eq!(w.code(B, &Caller::Person, &close).await, "ok");
+    let off = on_it(r#""action":"shutdown""#);
+    assert_eq!(w.code(B, &Caller::Person, &off).await, "ok");
+}
+
+#[tokio::test]
+async fn given_a_refused_or_closed_peer_should_not_learn_who_has_it() {
+    let w = world(&[]);
+    w.sims.own(None).await.unwrap();
+    let id = w.sims.all()[0].id.clone();
+    let (_, peers) = w.sims.attach(PEER, &id).await.unwrap();
+    let (_, own) = w.sims.attach(B, &id).await.unwrap();
+    w.open(A, &agent("ag-1"), OPEN).await;
+    let refused = w.run(PEER, &agent("ag-2"), OPEN).await.unwrap_err();
+    let attach = w.sims.attach(PEER, &id).await.err().unwrap();
+    for message in [refused.message, attach.message, peers.why().1] {
+        assert!(
+            !message.contains("ag-1") && !message.contains("/a"),
+            "{message}"
+        );
+    }
+    // On this machine it helps to know.
+    assert!(own.why().1.contains("/a"));
+    let refused = w.run(B, &agent("ag-2"), OPEN).await.unwrap_err();
+    assert!(refused.message.contains("ag-1"));
+}
+
+#[tokio::test]
+async fn given_the_persons_simulator_should_hide_it_from_a_peer_unless_its_project_has_it() {
+    let w = world(&[("Mine", true)]);
+    w.sims.own(None).await.unwrap();
+    let listed = async |asker| match w.run(asker, &Caller::Person, r#"{"action":"list"}"#).await {
+        Ok(Response::SimList { sims, .. }) => sims.into_iter().map(|s| s.name).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(listed(B).await.len(), 2);
+    assert_eq!(listed(PEER).await, ["made-1"]);
+    let look = r#"{"action":"screenshot","sim_id":"ios:Mine"}"#;
+    let open = r#"{"action":"open","sim":"Mine"}"#;
+    assert_eq!(w.code(PEER, &Caller::Person, look).await, "SIM_NOT_FOUND");
+    assert_eq!(w.code(PEER, &agent("ag-2"), open).await, "SIM_NOT_FOUND");
+    let code = |result: SimResult<SimInfo>| result.err().map(|e| e.code);
+    assert_eq!(
+        code(w.sims.peek(PEER, "ios:Mine").await),
+        Some("SIM_NOT_FOUND")
+    );
+    assert!(w.sims.attach(PEER, "ios:Mine").await.is_err());
+    // An agent of its project opened it, on this machine.
+    w.open(B, &agent("ag-2"), open).await;
+    assert_eq!(listed(PEER).await.len(), 2);
+    let (_, viewer) = w.sims.attach(PEER, "ios:Mine").await.unwrap();
+    assert_eq!(w.code(PEER, &Caller::Person, look).await, "ok");
+    // Once it lets go, the peer's pane ends too.
+    assert_eq!(
+        w.code(B, &agent("ag-2"), r#"{"action":"close"}"#).await,
+        "ok"
+    );
+    assert!(*viewer.closed().borrow());
+    assert_eq!(listed(PEER).await, ["made-1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_person_taking_over_while_an_agent_looks_should_touch_and_type_nothing() {
+    let into = r#"{"action":"type","target":{"by":"label","label":"Email"},"text":"hi"}"#;
+    let tap = r#"{"action":"tap","target":{"by":"label","label":"Email"}}"#;
+    let press = r#"{"action":"press","key":"Enter"}"#;
+    for json in [tap, into, press, TAP] {
+        for ends in [false, true] {
+            let w = world(&[]);
+            let ag = agent("ag-1");
+            let sim = w.open(A, &ag, OPEN).await;
+            w.fake.show(&[("Email", 100.0)]);
+            w.fake.look_ms.store(1000, Ordering::SeqCst);
+            let (device, viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+            // The snapshot holds the screen, so even what needs no look waits its turn.
+            let (looked, acted, ()) =
+                tokio::join!(w.code(A, &ag, SNAPSHOT), w.code(A, &ag, json), async {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    if ends {
+                        device.release(|_, _| true);
+                    } else {
+                        device.set_driver(SimDriver::Human).unwrap();
+                    }
+                });
+            let refused = match ends {
+                true => ("SIM_NOT_OPEN", "SIM_NOT_OPEN"),
+                false => ("ok", "SIM_HUMAN_DRIVING"),
+            };
+            assert_eq!((looked, acted), refused, "{json}");
+            assert!(w.fake.inputs.lock().unwrap().is_empty(), "{json}");
+            assert!(w.fake.typed.lock().unwrap().is_empty(), "{json}");
+            device.detach(&viewer);
+        }
+        // And in the middle of its own look.
+        if json == tap || json == into {
+            let w = world(&[]);
+            let ag = agent("ag-1");
+            let sim = w.open(A, &ag, OPEN).await;
+            w.fake.show(&[("Email", 100.0)]);
+            w.fake.look_ms.store(1000, Ordering::SeqCst);
+            let (device, _viewer) = w.sims.attach(A, &sim.sim_id).await.unwrap();
+            let (acted, ()) = tokio::join!(w.code(A, &ag, json), async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                device.set_driver(SimDriver::Human).unwrap();
+            });
+            assert_eq!(acted, "SIM_HUMAN_DRIVING", "{json}");
+            assert!(w.fake.inputs.lock().unwrap().is_empty(), "{json}");
+            assert!(w.fake.typed.lock().unwrap().is_empty(), "{json}");
+        }
+    }
+}
+
+// --- Files ---
+
+fn shot(path: &Path) -> String {
+    serde_json::json!({ "action": "screenshot", "path": path }).to_string()
+}
+
+#[tokio::test]
+async fn given_a_file_that_exists_should_never_replace_it() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let taken = w.dir.path().join("taken.png");
+    std::fs::write(&taken, "mine").unwrap();
+    assert_eq!(w.code(A, &ag, &shot(&taken)).await, "SIM_FILE_EXISTS");
+    let nowhere = w.dir.path().join("no/folder/x.png");
+    assert_eq!(w.code(A, &ag, &shot(&nowhere)).await, "SIM_BAD_PATH");
+    assert!(!w.dir.path().join("no").exists());
+    let free = w.dir.path().join("free.png");
+    assert_eq!(w.code(A, &ag, &shot(&free)).await, "ok");
+    assert_eq!(std::fs::read(&free).unwrap(), b"png");
+    // One that appears while it records is kept, and so is the recording.
+    let movie = w.dir.path().join("movie.mp4");
+    let record = serde_json::json!({ "action": "record", "on": true, "path": movie }).to_string();
+    assert_eq!(w.code(A, &ag, &record).await, "ok");
+    std::fs::write(&movie, "mine").unwrap();
+    let stop = r#"{"action":"record","on":false}"#;
+    let error = w.run(A, &ag, stop).await.unwrap_err();
+    assert_eq!(error.code, "SIM_FILE_EXISTS");
+    let left = error.message.rsplit("left at ").next().unwrap();
+    assert_eq!(std::fs::read(left).unwrap(), b"mp4");
+    for file in [&taken, &movie] {
+        assert_eq!(std::fs::read(file).unwrap(), b"mine");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_peers_path_should_stay_inside_its_project_wherever_links_lead() {
+    let w = world(&[]);
+    let (root, outside) = (w.dir.path().join("project"), w.dir.path().join("outside"));
+    std::fs::create_dir_all(root.join("App.app")).unwrap();
+    std::fs::create_dir_all(outside.join("App.app")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+    std::os::unix::fs::symlink(outside.join("new.png"), root.join("dangling.png")).unwrap();
+    let root_name = root.to_string_lossy().into_owned();
+    let peer = Asker {
+        project: &root_name,
+        peer: true,
+    };
+    let ag = agent("ag-1");
+    w.open(peer, &ag, OPEN).await;
+    let install =
+        |path: PathBuf| serde_json::json!({ "action": "install", "path": path }).to_string();
+    for (json, code) in [
+        (shot(&root.join("in.png")), "ok"),
+        (shot(&outside.join("out.png")), "SIM_BAD_PATH"),
+        (shot(&root.join("../outside/out.png")), "SIM_BAD_PATH"),
+        (shot(&root.join("link/out.png")), "SIM_BAD_PATH"),
+        (shot(&root.join("dangling.png")), "SIM_FILE_EXISTS"),
+        (install(root.join("App.app")), "ok"),
+        (install(outside.join("App.app")), "SIM_BAD_PATH"),
+        (install(root.join("link/App.app")), "SIM_BAD_PATH"),
+        (install(outside.join("nothing")), "SIM_BAD_PATH"),
+    ] {
+        assert_eq!(w.code(peer, &ag, &json).await, code, "{json}");
+    }
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_forgotten_recording_should_end_when_idle_or_too_long() {
+    let w = world(&[("Mine", true)]);
+    let record = r#"{"action":"record","on":true,"sim_id":"ios:Mine"}"#;
+    let finished = || w.fake.finished.load(Ordering::SeqCst);
+    let open = r#"{"action":"open","sim":"Mine"}"#;
+    // The person's own, without a claim: it stays on, its recording does not.
+    w.open(A, &Caller::Person, open).await;
+    assert_eq!(w.code(A, &Caller::Person, record).await, "ok");
+    w.sims.upkeep(|_| true).await;
+    assert_eq!(finished(), 0);
+    tokio::time::advance(REST_AFTER).await;
+    w.sims.upkeep(|_| true).await;
+    tokio::task::yield_now().await;
+    assert_eq!(finished(), 1);
+    assert!(w.fake.is_on("Mine"));
+    // In use all along, but far too long.
+    let ag = agent("ag-1");
+    w.open(A, &ag, open).await;
+    assert_eq!(w.code(A, &ag, record).await, "ok");
+    let mut left = LONGEST_RECORDING;
+    let step = Duration::from_secs(300);
+    while left > Duration::ZERO {
+        assert_eq!(finished(), 1);
+        assert_eq!(w.code(A, &ag, SNAPSHOT).await, "ok");
+        tokio::time::advance(step).await;
+        left = left.saturating_sub(step);
+        w.sims.upkeep(|_| true).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(finished(), 2);
+    assert!(!w.sims.get("ios:Mine").unwrap().info().recording);
+}
+
+#[tokio::test]
+async fn given_another_projects_claim_should_end_a_recording_begun_before_it() {
+    let w = world(&[]);
+    w.open(B, &Caller::Person, OPEN).await;
+    let id = w.sims.all()[0].id.clone();
+    let record = format!(r#"{{"action":"record","on":true,"sim_id":"{id}"}}"#);
+    let (one, two) = tokio::join!(
+        w.code(B, &Caller::Person, &record),
+        w.code(B, &Caller::Person, &record)
+    );
+    assert_eq!((one, two), ("ok", "SIM_RECORDING"));
+    let sim = w.open(A, &agent("ag-1"), OPEN).await;
+    assert!(!sim.recording);
+    tokio::task::yield_now().await;
+    assert_eq!(w.fake.finished.load(Ordering::SeqCst), 1);
 }

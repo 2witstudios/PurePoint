@@ -17,13 +17,16 @@ use pu_core::protocol::{
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::files::NewFile;
 use super::outline::Shown;
 use super::seams::{Machine, Recording, Screen, ScreenEvent, ScreenInput};
-use super::{SimError, SimResult};
+use super::{Asker, SimError, SimResult};
 use crate::viewers::Audience;
 
 /// An agent that does nothing with its simulator for this long loses it.
 pub const CLAIM_IDLE: Duration = Duration::from_secs(10 * 60);
+/// A recording ends by itself after this long, so a forgotten one cannot fill the disk.
+pub const LONGEST_RECORDING: Duration = Duration::from_secs(30 * 60);
 /// Longest side of the video, in pixels: sharp on a phone-sized pane, and still under
 /// 120 ms from a touch to the changed picture.
 const LONGEST: u32 = 1200;
@@ -45,6 +48,8 @@ pub struct Frame {
 #[derive(Debug)]
 pub struct Viewer {
     pub project: String,
+    /// On another machine.
+    pub peer: bool,
     /// The longest side it draws, in pixels.
     longest: Mutex<Option<u32>>,
     /// Where its fingers are, while down.
@@ -79,6 +84,30 @@ struct Claim {
     ours: bool,
 }
 
+impl Claim {
+    /// An agent id is only what the asker says: the project is what it was checked for.
+    fn is(&self, agent: &str, project: &str) -> bool {
+        self.agent == agent && self.project == project
+    }
+}
+
+/// A recording under way, and where it goes.
+pub struct Taping {
+    pub recording: Box<dyn Recording>,
+    pub file: NewFile,
+    /// Whose it is.
+    pub project: String,
+    pub since: Instant,
+}
+
+impl Taping {
+    /// Stops it and puts it in its place.
+    pub async fn save(self) -> SimResult<PathBuf> {
+        self.recording.finish().await?;
+        self.file.keep()
+    }
+}
+
 struct State {
     claim: Option<Claim>,
     /// Last use by an agent or a viewer.
@@ -89,7 +118,7 @@ struct State {
     shown: Vec<Shown>,
     next_ref: u64,
     screen: Option<Arc<dyn Screen>>,
-    recording: Option<(Box<dyn Recording>, PathBuf)>,
+    taping: Option<Taping>,
 }
 
 pub struct Sim {
@@ -176,7 +205,7 @@ impl Sim {
                 shown: Vec::new(),
                 next_ref: 1,
                 screen: None,
-                recording: None,
+                taping: None,
             }),
             power: tokio::sync::Mutex::default(),
             acting: tokio::sync::Mutex::default(),
@@ -236,12 +265,13 @@ impl Sim {
 
     // --- The agent that has it ---
 
-    /// Gives it to `agent`. Says whether the agent did not have it before.
-    pub fn claim(&self, agent: &str, project: &str, ours: bool) -> SimResult<bool> {
+    /// Gives it to `agent` of the asker's project. Says whether it did not have it before.
+    pub fn claim(&self, agent: &str, asker: Asker<'_>, ours: bool) -> SimResult<bool> {
+        let project = asker.project;
         let mut state = lock(&self.state);
         if let Some(claim) = &mut state.claim {
-            if claim.agent != agent {
-                return Err(self.taken(claim));
+            if !claim.is(agent, project) {
+                return Err(self.taken(claim, asker));
             }
             claim.used = Instant::now();
             return Ok(false);
@@ -253,6 +283,11 @@ impl Sim {
             .collect();
         if !elsewhere.is_empty() && self.info.borrow().driver == SimDriver::Human {
             return Err(self.human());
+        }
+        // Another project's recording must not go on to show what this one does.
+        if state.taping.as_ref().is_some_and(|t| t.project != project) {
+            super::save_later(state.taping.take());
+            self.update(|info| info.recording = false);
         }
         let now = Instant::now();
         state.used = now;
@@ -271,39 +306,52 @@ impl Sim {
         });
         drop(state);
         for viewer in elsewhere {
+            let who = match viewer.peer {
+                true => "Another project",
+                false => &format!("An agent in {project}"),
+            };
             viewer.close(
                 SimClosedReason::InUse,
-                format!("An agent in {project} is using {}.", self.name()),
+                format!("{who} is using {}.", self.name()),
             );
         }
         Ok(true)
     }
 
-    /// Ends the claim, if `whose` says so of its agent. Returns a recording it left running.
-    pub fn release(
-        &self,
-        whose: impl FnOnce(&str) -> bool,
-    ) -> Option<(Box<dyn Recording>, PathBuf)> {
+    /// Ends the claim, if `whose` says so of its agent and project. Returns a recording it
+    /// left running.
+    pub fn release(&self, whose: impl FnOnce(&str, &str) -> bool) -> Option<Taping> {
         let mut state = lock(&self.state);
-        if !state.claim.as_ref().is_some_and(|c| whose(&c.agent)) {
+        let theirs = |claim: &Claim| whose(&claim.agent, &claim.project);
+        if !state.claim.as_ref().is_some_and(theirs) {
             return None;
         }
         state.claim = None;
         state.used = Instant::now();
         state.shown.clear();
-        let recording = state.recording.take();
+        let taping = state.taping.take();
         self.update(|info| {
             info.claim = None;
             info.recording = false;
         });
-        recording
+        drop(state);
+        // The claim was what let another machine see the person's own simulator.
+        if !self.made() {
+            for viewer in lock(&self.viewers).iter().filter(|viewer| viewer.peer) {
+                viewer.close(
+                    SimClosedReason::InUse,
+                    format!("Your project is no longer using {}.", self.name()),
+                );
+            }
+        }
+        taping
     }
 
-    pub fn claimed_by(&self, agent: &str) -> bool {
+    pub fn claimed_by(&self, agent: &str, project: &str) -> bool {
         lock(&self.state)
             .claim
             .as_ref()
-            .is_some_and(|claim| claim.agent == agent)
+            .is_some_and(|claim| claim.is(agent, project))
     }
 
     /// When the claim was last used, for the agent's newest one.
@@ -311,16 +359,20 @@ impl Sim {
         lock(&self.state).claim.as_ref().map(|claim| claim.used)
     }
 
-    fn taken(&self, claim: &Claim) -> SimError {
-        SimError::new(
-            "SIM_IN_USE",
-            format!(
-                "agent {} in {} is using {}; name another simulator (`pu sim list`), or wait",
-                claim.agent,
-                claim.project,
-                self.name()
+    pub fn made(&self) -> bool {
+        self.info.borrow().made_by_purepoint
+    }
+
+    fn taken(&self, claim: &Claim, asker: Asker<'_>) -> SimError {
+        let name = self.name();
+        let message = match asker.peer {
+            true => format!("{name} is in use; name another simulator, or wait"),
+            false => format!(
+                "agent {} in {} is using {name}; name another simulator (`pu sim list`), or wait",
+                claim.agent, claim.project,
             ),
-        )
+        };
+        SimError::new("SIM_IN_USE", message)
     }
 
     /// The refusal while a person drives.
@@ -334,12 +386,31 @@ impl Sim {
         )
     }
 
+    /// Whether the asker may know this simulator exists. Another machine's member sees
+    /// PurePoint's own, and one of the person's only while its project has it: the
+    /// person's may show anything.
+    pub fn is_shown_to(&self, asker: Asker<'_>) -> bool {
+        let theirs = |claim: &Claim| claim.project == asker.project;
+        !asker.peer || self.made() || lock(&self.state).claim.as_ref().is_some_and(theirs)
+    }
+
+    /// Whether the asker's project may use it: not while an agent of another one has it.
+    pub fn check_project(&self, asker: Asker<'_>) -> SimResult<()> {
+        if !self.is_shown_to(asker) {
+            return Err(super::not_found());
+        }
+        match &lock(&self.state).claim {
+            Some(claim) if claim.project != asker.project => Err(self.taken(claim, asker)),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether `agent` may do something here that `acts` or only looks.
-    pub fn check_agent(&self, agent: &str, acts: bool) -> SimResult<()> {
+    pub fn check_agent(&self, agent: &str, asker: Asker<'_>, acts: bool) -> SimResult<()> {
         let mut state = lock(&self.state);
         match &mut state.claim {
-            Some(claim) if claim.agent == agent => claim.used = Instant::now(),
-            Some(claim) => return Err(self.taken(claim)),
+            Some(claim) if claim.is(agent, asker.project) => claim.used = Instant::now(),
+            Some(claim) => return Err(self.taken(claim, asker)),
             None => {
                 return Err(SimError::new(
                     "SIM_NOT_OPEN",
@@ -353,10 +424,10 @@ impl Sim {
     }
 
     /// Whether the person may, from a terminal and so not at a pane.
-    pub fn check_person(&self, acts: bool) -> SimResult<()> {
+    pub fn check_person(&self, asker: Asker<'_>, acts: bool) -> SimResult<()> {
         let mut state = lock(&self.state);
         if let Some(claim) = state.claim.as_ref().filter(|_| acts) {
-            return Err(self.taken(claim));
+            return Err(self.taken(claim, asker));
         }
         state.used = Instant::now();
         drop(state);
@@ -397,29 +468,21 @@ impl Sim {
 
     // --- Viewers ---
 
-    /// Whether a pane of `project` may show it: not while an agent of another one has it.
-    pub fn check_project(&self, project: &str) -> SimResult<()> {
-        match &lock(&self.state).claim {
-            Some(claim) if claim.project != project => Err(self.taken(claim)),
-            _ => Ok(()),
-        }
-    }
-
-    /// Counts a pane of `project` in.
-    pub fn attach(&self, project: &str) -> SimResult<Arc<Viewer>> {
+    /// Counts a pane of the asker's in.
+    pub fn attach(&self, asker: Asker<'_>) -> SimResult<Arc<Viewer>> {
         let viewer = Arc::new(Viewer {
-            project: project.into(),
+            project: asker.project.into(),
+            peer: asker.peer,
             longest: Mutex::default(),
             finger: Mutex::default(),
             closed: watch::Sender::new(false),
             why: Mutex::default(),
         });
-        {
-            let state = lock(&self.state);
-            if let Some(claim) = state.claim.as_ref().filter(|c| c.project != project) {
-                return Err(self.taken(claim));
-            }
-            lock(&self.viewers).push(viewer.clone());
+        // Listed before it is checked, so a claim made or ended meanwhile closes it.
+        lock(&self.viewers).push(viewer.clone());
+        if let Err(refused) = self.check_project(asker) {
+            lock(&self.viewers).retain(|other| !Arc::ptr_eq(other, &viewer));
+            return Err(refused);
         }
         self.audience.enter(|_| self.show_video());
         self.update(|info| info.viewers += 1);
@@ -660,15 +723,22 @@ impl Sim {
         tree
     }
 
-    pub fn start_recording(&self, recording: Box<dyn Recording>, to: PathBuf) {
-        lock(&self.state).recording = Some((recording, to));
+    pub fn start_recording(&self, taping: Taping) {
+        lock(&self.state).taping = Some(taping);
         self.update(|info| info.recording = true);
     }
 
-    pub fn take_recording(&self) -> Option<(Box<dyn Recording>, PathBuf)> {
-        let recording = lock(&self.state).recording.take();
+    pub fn take_recording(&self) -> Option<Taping> {
+        let taping = lock(&self.state).taping.take();
         self.update(|info| info.recording = false);
-        recording
+        taping
+    }
+
+    /// Whether a recording has run for as long as one may.
+    pub fn recording_over(&self) -> bool {
+        let state = lock(&self.state);
+        let taping = state.taping.as_ref();
+        taping.is_some_and(|taping| taping.since.elapsed() >= LONGEST_RECORDING)
     }
 
     pub fn started(&self) -> Option<String> {
