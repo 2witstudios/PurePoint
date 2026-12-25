@@ -81,7 +81,7 @@ struct MachineUpdatePageFixtureTests {
             // Leaving a field out says the same as null.
             ((item["message"] as? [String: Any]) ?? [:]).filter { !($0.value is NSNull) } as NSDictionary
         }
-        let windows = "C:\\Program Files\\PurePoint\\PurePoint.exe", id = "up-1a2b3c4d"
+        let windows = "C:\\Program Files\\PurePoint\\purepoint-windows.exe", id = "up-1a2b3c4d"
         let requests: [DaemonRequest] = [
             .meshUpdate(member: "m-desk"), .meshUpdateStatus(member: "m-desk"),
             .registerApp(path: "/Applications/PurePoint.app", version: "0.20.0", canUpdate: true),

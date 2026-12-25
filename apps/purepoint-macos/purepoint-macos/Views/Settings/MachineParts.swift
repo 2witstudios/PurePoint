@@ -292,15 +292,19 @@ struct MachineUpdateCard: View {
         let shown = appState.machineUpdates.shown(item.id, name: item.name, version: item.row?.daemonVersion)
         Group {
             if let shown {
-                HStack(alignment: .center, spacing: 10) {
+                HStack(spacing: 10) {
                     if shown.running { ProgressView().controlSize(.small).accessibilityHidden(true) }
-                    SettingsNotice(title: shown.text, tone: shown.tone) {
-                        if shown.again, canUpdate {
-                            Button(MachineUpdatePage.Words.again, action: update).buttonStyle(SettingsButtonStyle())
-                                .accessibilityIdentifier("machines-update-again")
-                        }
+                    Text(shown.text).font(.system(size: 12.5, weight: .medium)).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if shown.again, canUpdate {
+                        Button(MachineUpdatePage.Words.again, action: update).buttonStyle(SettingsButtonStyle())
+                            .accessibilityIdentifier("machines-update-again")
                     }
                 }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .background(shown.tone.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                .outline(shown.tone.color.opacity(0.28), in: RoundedRectangle(cornerRadius: 9))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("machines-update-status")
             }

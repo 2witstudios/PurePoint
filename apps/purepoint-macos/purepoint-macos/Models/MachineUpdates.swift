@@ -72,7 +72,7 @@ nonisolated enum MachineUpdatePage {
 
     struct Shown: Equatable, Sendable {
         var text: String
-        var tone = MachinesPage.Tone.warn
+        var tone = MachinesPage.Tone.off
         /// Progress is under way: Update isn't offered meanwhile.
         var running = false
         /// Offers Try Again.
@@ -172,7 +172,7 @@ final class MachineUpdates {
         case .known(let update):
             if update.phase == .failed, movedOn(from: update.fromVersion) { return nil }
             return MachineUpdatePage.shown(update, now: Int64(now.timeIntervalSince1970))
-        case .silent: return .init(text: named(Words.silent), again: true)
+        case .silent: return .init(text: named(Words.silent), tone: .warn, again: true)
         }
     }
 
