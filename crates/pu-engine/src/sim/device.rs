@@ -119,8 +119,10 @@ pub struct Taping {
 impl Taping {
     /// Stops it and puts it in its place.
     pub async fn save(self) -> SimResult<PathBuf> {
-        self.recording.finish().await?;
-        self.file.keep()
+        match self.recording.finish().await {
+            Ok(()) => self.file.keep(),
+            Err(why) => Err(self.file.leave(why)),
+        }
     }
 }
 

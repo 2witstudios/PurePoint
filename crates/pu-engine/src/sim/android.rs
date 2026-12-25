@@ -443,10 +443,13 @@ impl Recording for Filming {
             self.owner.forget(self.recorded).await;
             let here = self.here.to_string_lossy();
             let pull = ["-s", &self.serial, "pull", &self.there, &here];
-            let pulled = self.adb.run(&pull, INSTALL).await;
+            if let Err(why) = self.adb.run(&pull, INSTALL).await {
+                let there = format!("{}. The phone still has it at {}", why.message, self.there);
+                return Err(SimError::new(why.code, there));
+            }
             let remove = format!("rm -f {}", self.there);
             let _ = self.adb.try_shell(&self.serial, &remove).await;
-            pulled.map(|_| ())
+            Ok(())
         })
     }
 }
@@ -909,12 +912,22 @@ esac
         owner.record_in(state.clone());
         let host = platform(&dir.join("run"), owner).host;
         let to = dir.join("new.mp4");
-        std::fs::write(dir.join("pulls"), "").unwrap();
         let recording = host.record("Phone", &to).await.unwrap();
         // Neither the daemon's death nor its own leaves it running for good.
         assert_eq!(state.owned_processes().await.unwrap().len(), 1);
         assert!(said().contains("--time-limit 1800 "), "{}", said());
+        // The phone's copy is the only one until it was pulled.
+        let error = recording.finish().await.unwrap_err();
+        assert!(
+            error.message.contains("/data/local/tmp/pu-"),
+            "{}",
+            error.message
+        );
+        assert!(!said().contains("rm -f /data/local/tmp/pu-"));
+        std::fs::write(dir.join("pulls"), "").unwrap();
+        let recording = host.record("Phone", &to).await.unwrap();
         recording.finish().await.unwrap();
+        assert!(said().contains("rm -f /data/local/tmp/pu-"));
         assert!(state.owned_processes().await.unwrap().is_empty());
         println!("it recorded");
     }

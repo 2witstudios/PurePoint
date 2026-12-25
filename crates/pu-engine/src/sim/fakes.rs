@@ -50,6 +50,7 @@ pub struct State {
     pub type_ms: AtomicU64,
     /// How much longer than a moment starting one takes.
     pub boot_ms: AtomicU64,
+    pub cannot_finish: AtomicBool,
     pub cannot_ready: AtomicBool,
     /// How long getting ready takes.
     pub ready_ms: AtomicU64,
@@ -251,6 +252,9 @@ impl Host for Fake {
                 Box::pin(async move {
                     self.0.slow(&self.0.finish_ms).await;
                     self.0.finished.fetch_add(1, Ordering::SeqCst);
+                    if self.0.cannot_finish.load(Ordering::SeqCst) {
+                        return Err(SimError::new("SIM_FAILED", "it did not finish"));
+                    }
                     Ok(())
                 })
             }

@@ -1129,6 +1129,21 @@ async fn given_a_file_that_exists_should_never_replace_it() {
     }
 }
 
+#[tokio::test]
+async fn given_a_recording_that_does_not_end_well_should_keep_what_there_is() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let record = r#"{"action":"record","on":true}"#;
+    assert_eq!(w.code(A, &ag, record).await, "ok");
+    w.fake.cannot_finish.store(true, Ordering::SeqCst);
+    let stop = r#"{"action":"record","on":false}"#;
+    let error = w.run(A, &ag, stop).await.unwrap_err();
+    assert_eq!(error.code, "SIM_FAILED");
+    let left = error.message.rsplit("left at ").next().unwrap();
+    assert_eq!(std::fs::read(left).unwrap(), b"mp4");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn given_a_peers_path_should_stay_inside_its_project_wherever_links_lead() {

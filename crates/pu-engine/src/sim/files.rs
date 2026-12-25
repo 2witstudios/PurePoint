@@ -102,19 +102,23 @@ impl NewFile {
         let Err(error) = place(&self.writing, &self.to) else {
             return Ok(self.to);
         };
-        // Not thrown away with its folder: a recording cannot be made again.
-        let kept = self
-            .folder
-            .keep()
-            .join(self.writing.file_name().unwrap_or_default());
         let why = match error.kind() {
             std::io::ErrorKind::AlreadyExists => exists(&self.to),
             _ => unwritable(error),
         };
-        Err(SimError::new(
-            why.code,
-            format!("{}. It was left at {}", why.message, kept.display()),
-        ))
+        Err(self.leave(why))
+    }
+
+    /// Why it was not saved, and where what was written stays: a recording cannot be made
+    /// again.
+    pub fn leave(self, why: SimError) -> SimError {
+        if !self.writing.metadata().is_ok_and(|file| file.len() > 0) {
+            return why;
+        }
+        // Not deleted with its folder.
+        let _ = self.folder.keep();
+        let left = self.writing.display();
+        SimError::new(why.code, format!("{}. It was left at {left}", why.message))
     }
 }
 

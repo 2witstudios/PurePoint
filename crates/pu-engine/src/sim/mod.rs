@@ -740,7 +740,9 @@ impl SimManager {
     async fn shutdown_sim(&self, sim: &Arc<Sim>) -> SimResult<()> {
         let platform = self.of(sim)?;
         let _power = sim.power.lock().await;
-        self.finish_recording(sim).await;
+        if let Some(taping) = sim.take_recording() {
+            save(taping).await;
+        }
         self.turn_off(platform, sim).await
     }
 
@@ -849,7 +851,8 @@ impl SimManager {
     /// `budget` to be saved, so the engines end within it too.
     pub async fn shutdown(&self, budget: Duration) {
         let sims = self.all();
-        let saving = sims.iter().map(|sim| self.finish_recording(sim));
+        let saving = sims.iter().filter_map(|sim| sim.take_recording());
+        let saving = saving.map(save);
         let saved = futures_util::future::join_all(saving);
         if tokio::time::timeout(budget / 2, saved).await.is_err() {
             tracing::warn!("a recording was not saved before the daemon stopped");
@@ -986,7 +989,7 @@ impl SimManager {
             SimOp::List | SimOp::Open { .. } => unreachable!("answered above"),
             SimOp::Close { .. } => {
                 if let Some(taping) = sim.release(|_, _| true) {
-                    let _ = taping.save().await;
+                    save(taping).await;
                 }
                 return Ok(Response::Ok);
             }
