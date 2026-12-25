@@ -379,8 +379,10 @@ struct KeyBinding: Codable, Equatable, Hashable {
         // Check key
         switch key {
         case .character(let c):
-            let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
-            return chars == String(c).lowercased()
+            // The shifted character too, for shortcuts saved as "{" before recording read "[".
+            let expected = String(c).lowercased()
+            return Self.unshiftedCharacters(of: event) == expected
+                || event.charactersIgnoringModifiers?.lowercased() == expected
         case .special(let s):
             return event.keyCode == s.keyCode
         }
@@ -406,13 +408,20 @@ struct KeyBinding: Codable, Equatable, Hashable {
         let bindingKey: KeyBindingKey
         if let special = specialKey(from: event.keyCode) {
             bindingKey = .special(special)
-        } else if let chars = event.charactersIgnoringModifiers?.lowercased(), let c = chars.first {
+        } else if let c = unshiftedCharacters(of: event)?.first {
             bindingKey = .character(c)
         } else {
             return nil
         }
 
         return KeyBinding(key: bindingKey, modifiers: modifiers)
+    }
+
+    /// What the key types with no modifiers held, as the default bindings name it: "[" for ⇧[.
+    /// `charactersIgnoringModifiers` still applies Shift and gives "{".
+    private static func unshiftedCharacters(of event: NSEvent) -> String? {
+        if let chars = event.characters(byApplyingModifiers: []), !chars.isEmpty { return chars.lowercased() }
+        return event.charactersIgnoringModifiers?.lowercased()
     }
 
     private static func specialKey(from keyCode: UInt16) -> SpecialKey? {
