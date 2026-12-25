@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::procs;
+use super::procs::{self, Owner};
 use super::seams::Progress;
 use super::{SimError, SimResult};
 
@@ -30,6 +30,8 @@ const NODE_SITE: &str = "https://nodejs.org/dist";
 const STALLED: Duration = Duration::from_secs(60);
 const UNPACK_PATIENCE: Duration = Duration::from_secs(5 * 60);
 const PACKAGES_PATIENCE: Duration = Duration::from_secs(15 * 60);
+/// How the folder of an install under way starts.
+const INSTALLING: &str = "installing-";
 /// For another daemon's install.
 const LOCK_PATIENCE: Duration = Duration::from_secs(20 * 60);
 
@@ -107,6 +109,7 @@ struct Source {
 pub struct Kits {
     /// `~/.pu/sim`.
     shared: PathBuf,
+    owner: Owner,
     source: Option<Source>,
     ready: Mutex<Option<Arc<Kit>>>,
     installing: tokio::sync::Mutex<()>,
@@ -138,6 +141,7 @@ impl Kits {
         let archive = node_archive(std::env::consts::OS, std::env::consts::ARCH);
         Self {
             shared,
+            owner: Owner::default(),
             source: archive.map(|(end, sha256)| Source {
                 archive: format!("{NODE_SITE}/v{NODE}/node-v{NODE}-{end}"),
                 sha256: sha256.into(),
@@ -148,6 +152,12 @@ impl Kits {
             ready: Mutex::default(),
             installing: tokio::sync::Mutex::default(),
         }
+    }
+
+    /// Records what an install runs as `owner`'s.
+    pub fn owned_by(mut self, owner: Owner) -> Self {
+        self.owner = owner;
+        self
     }
 
     /// An installed kit in `shared` whose Node is a shell script.
@@ -197,16 +207,16 @@ impl Kits {
         let _lock = lock_file(&self.shared.join("install.lock"), progress).await?;
         let root = self.shared.join(&source.versions);
         if !root.join(node_name()).exists() {
-            // Ours alone while the lock is held: what is there was cut short.
-            let making = self.shared.join("installing");
-            let _ = std::fs::remove_dir_all(&making);
-            let made = make(source, &making, progress).await;
-            let made = made.and_then(|()| {
-                let _ = std::fs::remove_dir_all(&root);
-                std::fs::rename(&making, &root).map_err(failed("moving it into place"))
-            });
-            let _ = std::fs::remove_dir_all(&making);
-            made?;
+            delete_cut_short(&self.shared);
+            // A folder of its own: what an install that was cut short left running may
+            // still write in its own.
+            let making = tempfile::Builder::new()
+                .prefix(INSTALLING)
+                .tempdir_in(&self.shared)
+                .map_err(failed("its folder"))?;
+            make(source, making.path(), progress, &self.owner).await?;
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::rename(making.path(), &root).map_err(failed("moving it into place"))?;
         }
         let in_use = std::fs::File::create(root.join("in-use")).map_err(failed("its folder"))?;
         FileExt::lock_shared(&in_use).map_err(failed("its folder"))?;
@@ -240,6 +250,18 @@ async fn lock_file(path: &Path, progress: &Progress) -> SimResult<std::fs::File>
     }
 }
 
+/// Deletes what earlier installs left. The caller holds the lock, so none is under way.
+fn delete_cut_short(shared: &Path) {
+    let Ok(entries) = std::fs::read_dir(shared) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(INSTALLING) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Deletes other version sets that no running daemon holds.
 fn delete_unused(shared: &Path, keep: &str) {
     let Ok(entries) = std::fs::read_dir(shared) else {
@@ -259,7 +281,7 @@ fn delete_unused(shared: &Path, keep: &str) {
     }
 }
 
-async fn make(source: &Source, to: &Path, progress: &Progress) -> SimResult<()> {
+async fn make(source: &Source, to: &Path, progress: &Progress, owner: &Owner) -> SimResult<()> {
     let unpacked = to.join("node-dist");
     std::fs::create_dir_all(&unpacked).map_err(failed("its folder"))?;
     let archive = to.join("node-archive");
@@ -274,7 +296,7 @@ async fn make(source: &Source, to: &Path, progress: &Progress) -> SimResult<()> 
     }));
     tar.arg("-xf").arg(&archive).arg("-C").arg(&unpacked);
     tar.arg("--strip-components=1");
-    let output = procs::run(tar, UNPACK_PATIENCE).await?;
+    let output = procs::run_owned(tar, UNPACK_PATIENCE, owner).await?;
     if !output.ok {
         return Err(refused(output.complaint()));
     }
@@ -301,7 +323,7 @@ async fn make(source: &Source, to: &Path, progress: &Progress) -> SimResult<()> 
         .arg("--globalconfig")
         .arg(to.join("npmrc-global"))
         .current_dir(to);
-    let output = procs::run(ci, PACKAGES_PATIENCE).await?;
+    let output = procs::run_owned(ci, PACKAGES_PATIENCE, owner).await?;
     if !output.ok {
         return Err(refused(output.complaint()));
     }
@@ -462,6 +484,15 @@ mod tests {
             (kits, count, dir)
         }
 
+        /// Folders of installs under way or cut short.
+        fn installing(shared: &Path) -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(shared).unwrap().flatten();
+            entries
+                .filter(|e| e.file_name().to_string_lossy().starts_with(INSTALLING))
+                .map(|e| e.path())
+                .collect()
+        }
+
         fn quiet() -> Progress {
             Arc::new(|_: &str, _| {})
         }
@@ -488,7 +519,7 @@ mod tests {
             assert!(called.contains(" ci --ignore-scripts "), "{called}");
             assert!(kit.root.join("node").exists());
             assert!(!kit.root.join("node-dist").exists());
-            assert!(!shared.path().join("installing").exists());
+            assert!(installing(shared.path()).is_empty());
             assert!(!old.exists(), "a version set nobody uses is deleted");
             assert!(said.lock().unwrap().iter().any(|(_, p)| *p == Some(50)));
             kits.ready(&progress).await.unwrap();
@@ -512,6 +543,38 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn given_an_install_should_be_the_daemons_own_in_a_folder_of_its_own() {
+            use crate::engine_state::{EngineState, Limits};
+            let shared = tempfile::tempdir().unwrap();
+            // Its npm may still run and write there.
+            let cut_short = shared.path().join("installing-before");
+            std::fs::create_dir(&cut_short).unwrap();
+            let s = shared.path().display();
+            let script =
+                format!("touch {s}/runs; while [ ! -e {s}/go ]; do sleep 0.02; done\n{WORKS}");
+            let (kits, _, _dir) = kits(shared.path(), &script).await;
+            let home = tempfile::tempdir().unwrap();
+            let state = EngineState::open(home.path(), "none", None, Limits::default()).unwrap();
+            let owner = Owner::default();
+            owner.record_in(state.clone());
+            let kits = Arc::new(kits.owned_by(owner));
+            let install = tokio::spawn({
+                let kits = kits.clone();
+                async move { kits.ready(&quiet()).await.map(|_| ()) }
+            });
+            while !shared.path().join("runs").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // A daemon killed now takes npm with it.
+            assert_eq!(state.owned_processes().await.unwrap().len(), 1);
+            let folders = installing(shared.path());
+            assert!(folders.len() == 1 && folders[0] != cut_short, "{folders:?}");
+            std::fs::write(shared.path().join("go"), "").unwrap();
+            install.await.unwrap().unwrap();
+            assert!(installing(shared.path()).is_empty());
+        }
+
+        #[tokio::test]
         async fn given_other_bytes_should_run_nothing_and_leave_nothing() {
             let shared = tempfile::tempdir().unwrap();
             let (mut kits, _, _dir) = kits(shared.path(), WORKS).await;
@@ -520,7 +583,7 @@ mod tests {
             assert_eq!(error.code, "SIM_INSTALL_FAILED");
             assert!(error.message.contains("not what it should be"));
             assert!(!shared.path().join("node-test").exists());
-            assert!(!shared.path().join("installing").exists());
+            assert!(installing(shared.path()).is_empty());
         }
 
         #[tokio::test]

@@ -233,16 +233,21 @@ impl SimManager {
     /// The real ones, with this daemon's own files in `run`. `owner` records what it
     /// starts.
     pub fn real(dirs: SimDirs, owner: Owner) -> Self {
-        let kits = Arc::new(Kits::new(dirs.shared.clone()));
+        let kits = Arc::new(Kits::new(dirs.shared.clone()).owned_by(owner.clone()));
         let ios = Platform {
             host: simctl::host(owner.clone()),
-            screens: Arc::new(hub::Hub::new(kits.clone(), dirs.run.join("screens"), owner)),
+            screens: Arc::new(hub::Hub::new(
+                kits.clone(),
+                dirs.run.join("screens"),
+                owner.clone(),
+            )),
             control: Arc::new(agent_device::AgentDevice::new(
                 kits,
                 dirs.run.join("control"),
+                owner.clone(),
             )),
         };
-        Self::new(vec![ios, android::platform(&dirs.run)], dirs)
+        Self::new(vec![ios, android::platform(&dirs.run, owner)], dirs)
     }
 
     /// Ends the engines an earlier daemon left behind, once and before this one starts its

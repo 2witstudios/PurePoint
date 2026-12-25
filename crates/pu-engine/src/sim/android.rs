@@ -11,7 +11,8 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdout, Command};
 
 use super::android_screen::Emulators;
-use super::procs::{self, Output};
+use super::device::LONGEST_RECORDING;
+use super::procs::{self, Output, Owner, Recorded};
 use super::seams::{Control, Fut, Host, Machine, Platform, Recording};
 use super::{SimError, SimResult};
 
@@ -26,7 +27,7 @@ const AVD: &str = "PurePoint_Phone";
 const TAGS: [&str; 3] = ["google_apis_playstore", "google_apis", "default"];
 /// AVDs that are no phone or tablet.
 const OTHERS: [&str; 6] = ["wear", "tv", "automotive", "desktop", "xr", "glass"];
-/// The first Android whose recorder can go on for as long as it is wanted.
+/// The first Android whose recorder takes a limit of more than three minutes.
 const RECORDS_ON: u32 = 34;
 
 fn failed(what: impl std::fmt::Display) -> SimError {
@@ -348,6 +349,8 @@ impl Adb {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command.spawn().map_err(failed)?;
         let lines = BufReader::new(child.stdout.take().expect("piped")).lines();
         Ok((child, lines))
@@ -418,6 +421,8 @@ struct Filming {
     adb: Adb,
     serial: String,
     child: Child,
+    owner: Owner,
+    recorded: Recorded,
     /// The recorder's process on the phone, and its file there.
     pid: String,
     there: String,
@@ -434,6 +439,7 @@ impl Recording for Filming {
             if ended.is_err() {
                 let _ = self.child.kill().await;
             }
+            self.owner.forget(self.recorded).await;
             let here = self.here.to_string_lossy();
             let pull = ["-s", &self.serial, "pull", &self.there, &here];
             let pulled = self.adb.run(&pull, INSTALL).await;
@@ -447,6 +453,7 @@ impl Recording for Filming {
 /// The emulators' power, apps and files.
 struct Android {
     adb: Adb,
+    owner: Owner,
     /// What the emulators print goes here, one file for each.
     logs: PathBuf,
 }
@@ -522,11 +529,20 @@ impl Android {
             .shell(&serial, "getprop ro.build.version.sdk")
             .await?;
         let endless = sdk.trim().parse().is_ok_and(|sdk: u32| sdk >= RECORDS_ON);
-        // Older ones stop by themselves after three minutes, and keep what they have.
-        let limit = if endless { 0 } else { 180 };
+        // Always one: it goes on without the daemon. Older ones stop by themselves after
+        // three minutes, and keep what they have.
+        let limit = if endless {
+            LONGEST_RECORDING.as_secs()
+        } else {
+            180
+        };
         let there = format!("/data/local/tmp/pu-{:016x}.mp4", rand::random::<u64>());
         let script = format!("echo $$; exec screenrecord --time-limit {limit} {there}");
         let (child, mut lines) = self.adb.follow(&serial, &script)?;
+        let recorded = match child.id() {
+            Some(pid) => self.owner.record(pid).await,
+            None => Recorded::default(),
+        };
         let pid = tokio::time::timeout(QUICK, lines.next_line()).await;
         let pid = match pid {
             Ok(Ok(Some(pid))) if pid.trim().parse::<u32>().is_ok() => pid.trim().to_string(),
@@ -542,6 +558,8 @@ impl Android {
             adb: self.adb.clone(),
             serial,
             child,
+            owner: self.owner.clone(),
+            recorded,
             pid,
             there,
             here: to.to_path_buf(),
@@ -843,10 +861,11 @@ impl Control for Adb {
 }
 
 /// The Android tools, for the platform's three. `run` is the daemon's own folder.
-pub fn platform(run: &Path) -> Platform {
+pub fn platform(run: &Path, owner: Owner) -> Platform {
     Platform {
         host: Arc::new(Android {
             adb: Adb,
+            owner,
             logs: run.join("android"),
         }),
         screens: Arc::new(Emulators::new(Adb)),
@@ -857,6 +876,72 @@ pub fn platform(run: &Path) -> Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An `adb` with one phone on it, whose recorder runs until it is interrupted. It notes
+    /// what it is asked in `said`, and pulls nothing until there is a file `pulls`.
+    #[cfg(unix)]
+    const PHONE: &str = r#"#!/bin/sh
+cd "$ANDROID_HOME"; echo "$*" >> said
+case "$*" in
+    devices) printf 'List of devices attached\nemulator-5554\tdevice\n';;
+    *"emu avd name") echo Phone;;
+    *boot_completed*) echo boot-1;;
+    *version.sdk*) echo 34;;
+    *"kill -INT"*) touch interrupted;;
+    *screenrecord*) echo 4242; while [ ! -e interrupted ]; do sleep 0.02; done; rm interrupted;;
+    *" pull "*) [ -e pulls ] || { echo 'no space left' >&2; exit 1; };;
+esac
+"#;
+
+    /// Not a test: what `given_a_recording…` runs this program for, with an SDK of its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_phone_records() {
+        use crate::engine_state::{EngineState, Limits};
+        let Some(dir) = std::env::var_os("PU_TEST_PHONE").map(PathBuf::from) else {
+            return;
+        };
+        let said = || std::fs::read_to_string(dir.join("said")).unwrap();
+        let state = EngineState::open(&dir, "none", None, Limits::default()).unwrap();
+        let owner = Owner::default();
+        owner.record_in(state.clone());
+        let host = platform(&dir.join("run"), owner).host;
+        let to = dir.join("new.mp4");
+        std::fs::write(dir.join("pulls"), "").unwrap();
+        let recording = host.record("Phone", &to).await.unwrap();
+        // Neither the daemon's death nor its own leaves it running for good.
+        assert_eq!(state.owned_processes().await.unwrap().len(), 1);
+        assert!(said().contains("--time-limit 1800 "), "{}", said());
+        recording.finish().await.unwrap();
+        assert!(state.owned_processes().await.unwrap().is_empty());
+        println!("it recorded");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_recording_should_be_the_daemons_own_and_have_an_end() {
+        use std::os::unix::fs::PermissionsExt;
+        let sdk = tempfile::tempdir().unwrap();
+        for (tool, script) in [("platform-tools/adb", PHONE), ("emulator/emulator", "")] {
+            let tool = sdk.path().join(tool);
+            std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
+            std::fs::write(&tool, script).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = pu_core::process::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sim::android::tests::a_phone_records",
+                "--nocapture",
+            ])
+            .env("PU_TEST_PHONE", sdk.path())
+            .env("ANDROID_HOME", sdk.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        let why = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("it recorded"), "{said}{why}");
+    }
 
     fn image() -> [String; 3] {
         ["android-35", "google_apis", "x86_64"].map(Into::into)
