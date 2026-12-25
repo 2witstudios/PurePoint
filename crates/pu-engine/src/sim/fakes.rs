@@ -84,6 +84,7 @@ impl Fake {
         let fake = Self::default();
         *fake.machines.lock().unwrap() =
             names.iter().map(|(name, on)| machine(name, *on)).collect();
+        fake.show(&[("Home", 600.0)]);
         fake
     }
 

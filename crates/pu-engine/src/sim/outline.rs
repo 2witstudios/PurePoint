@@ -194,6 +194,11 @@ pub fn find<'a>(
     }
 }
 
+/// Whether there is nothing to read but the application itself.
+pub fn is_bare(nodes: &[Node]) -> bool {
+    worth(nodes).iter().all(|node| node.kind == "application")
+}
+
 /// Whether `text` is on the screen.
 pub fn has_text(nodes: &[Node], text: &str) -> bool {
     nodes

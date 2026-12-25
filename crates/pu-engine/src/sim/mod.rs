@@ -64,6 +64,8 @@ const LONGEST_HOLD: Duration = Duration::from_secs(10);
 const DEFAULT_WAIT: Duration = Duration::from_secs(10);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// How long an app that just came up may have nothing to read.
+const FILLS_IN: Duration = Duration::from_secs(4);
 /// How long a turned simulator gets to turn its screen (some apps never do).
 const TURN_PATIENCE: Duration = Duration::from_secs(2);
 const DEFAULT_LOG_LINES: usize = 200;
@@ -1056,7 +1058,7 @@ impl SimManager {
         };
         match op {
             SimOp::Snapshot { .. } => {
-                let nodes = self.look(&sim).await?;
+                let nodes = self.read(&sim).await?;
                 // Looking took a while, and the answer is only for one who still may.
                 right.check(false)?;
                 let tree = sim.show(|first| outline::render(&nodes, first));
@@ -1275,6 +1277,26 @@ impl SimManager {
         sim.live()?.outline().await
     }
 
+    /// What is on the screen, once anything is: a bare outline means it cannot be read
+    /// yet, never that the screen is empty.
+    async fn read(&self, sim: &Sim) -> SimResult<Vec<Node>> {
+        let deadline = Instant::now() + FILLS_IN;
+        loop {
+            let nodes = self.look(sim).await?;
+            if !outline::is_bare(&nodes) {
+                return Ok(nodes);
+            }
+            tracing::debug!("a simulator's outline has nothing in it yet");
+            if Instant::now() >= deadline {
+                return Err(SimError::new(
+                    "SIM_FAILED",
+                    "nothing on its screen can be read yet; try again, or take a screenshot",
+                ));
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+    }
+
     /// Where on the screen `target` is now, as a fraction.
     async fn locate(&self, sim: &Sim, target: &SimTarget) -> SimResult<(f64, f64)> {
         if let SimTarget::Point { point } = target {
@@ -1283,7 +1305,7 @@ impl SimManager {
         // A ref agents were never given costs no look at the screen.
         let shown = sim.shown();
         outline::known(target, &shown)?;
-        let nodes = self.look(sim).await?;
+        let nodes = self.read(sim).await?;
         let found = outline::find(target, &shown, &nodes)?;
         sim.fraction(found.map_or((0.0, 0.0), |node| node.rect.centre()))
     }
