@@ -114,6 +114,13 @@ struct MachineUpdatePageFixtureTests {
             case "app_update_requested":
                 guard case .appUpdateRequested(let id) = reply else { Issue.record("\(reply)"); continue }
                 #expect(id == message["id"] as? String)
+            case "device_grants":
+                guard case .deviceGrants(let grants) = reply else { Issue.record("\(reply)"); continue }
+                #expect(grants.update == message["update"] as? Bool)
+            case "machine_stats":
+                guard case .machineStats(let stats) = reply else { Issue.record("\(reply)"); continue }
+                #expect(stats.agentsResumable == message["agents_resumable"] as? Int)
+                #expect(stats.agentsEnding == message["agents_ending"] as? Int)
             default:
                 guard case .ok = reply else { Issue.record("\(reply)"); continue }
             }
