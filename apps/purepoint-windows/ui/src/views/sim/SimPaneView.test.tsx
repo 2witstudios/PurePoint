@@ -250,7 +250,7 @@ describe('SimPaneView', () => {
     revive(1);
     await flush();
     expect(opens).toHaveLength(1);
-    await send({ type: 'failed', code: 'SIM_NOT_FOUND', message: 'Gone' });
+    await send({ type: 'closed', reason: 'removed', message: 'Gone' });
     revive(2);
     await flush();
     expect(opens).toHaveLength(2);

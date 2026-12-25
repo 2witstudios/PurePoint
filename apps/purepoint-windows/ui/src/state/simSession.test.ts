@@ -242,7 +242,7 @@ describe('SimSession', () => {
 
   it('says a refused start over the screen', async () => {
     const { s, requests, reply } = session();
-    reply.mockImplementation(() => ({ type: 'error', code: 'SIM_BUSY', message: 'Busy' }));
+    reply.mockImplementation(() => ({ type: 'error', code: 'SIM_NOT_READY', message: 'Busy' }));
     s.turnOn();
     await settle();
     expect(requests).toEqual([
