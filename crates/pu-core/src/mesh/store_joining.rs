@@ -92,6 +92,20 @@ impl MeshStore {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok()))
     }
 
+    /// The membership `read` finds and, without one, this machine's own join.
+    /// The join is read first: it is forgotten only once the membership is
+    /// stored, so one that finishes meanwhile shows as waiting. Read last,
+    /// neither would show, as for a cancelled join.
+    pub fn membership_or_joining<T>(
+        &self,
+        read: impl FnOnce() -> Result<Option<T>, MeshError>,
+    ) -> Result<(Option<T>, Option<Joining>), MeshError> {
+        let joining = self.joining()?;
+        let membership = read()?;
+        let joining = joining.filter(|_| membership.is_none());
+        Ok((membership, joining))
+    }
+
     /// Record a new join, replacing any earlier one. Refused in a mesh.
     pub fn joining_start(&self, joining: &Joining) -> Result<(), MeshError> {
         let _lock = self.lock()?;

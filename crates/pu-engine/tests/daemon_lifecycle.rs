@@ -76,6 +76,27 @@ fn sleeper() -> std::process::Child {
         .unwrap()
 }
 
+/// MESH-ISSUE.108: a program the killed daemon was starting still holds its
+/// lock. Exiting as "already running" would leave the machine without one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_killed_daemons_lock_still_held_the_next_should_wait_and_start() {
+    let home = TempDir::new().unwrap();
+    let socket = home.path().join(".pu").join("daemon.sock");
+    let mut first = engine(home.path(), &socket).spawn().unwrap();
+    wait_healthy(&socket, &mut first).await;
+    first.kill().await.unwrap();
+    let lock = std::fs::File::open(home.path().join(".pu/daemon.sock.lock")).unwrap();
+    lock.try_lock().unwrap();
+
+    let mut next = engine(home.path(), &socket).spawn().unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(next.try_wait().unwrap().is_none(), "it waits for the lock");
+    drop(lock);
+    wait_healthy(&socket, &mut next).await;
+    next.kill().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_running_daemon_second_instance_should_exit_with_already_running() {
     let home = TempDir::new().unwrap();

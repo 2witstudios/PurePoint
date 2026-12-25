@@ -2120,10 +2120,12 @@ impl Engine {
                 }
             }
             Request::MeshStatus => {
-                let mesh = match self.member_key() {
-                    Ok(key) => summary(&store, key.as_ref())?,
-                    Err(_) => None,
-                };
+                let (mesh, joining) = store
+                    .membership_or_joining(|| match self.member_key() {
+                        Ok(key) => store.summary(key.public_key_spki()),
+                        Err(_) => Ok(None),
+                    })
+                    .map_err(mesh_error)?;
                 let policy = store.policy().map_err(mesh_error)?;
                 Response::MeshResult {
                     mesh,
@@ -2136,10 +2138,7 @@ impl Engine {
                     unbound_machine_sockets: Some(self.unbound_machine_sockets())
                         .filter(|unbound| !unbound.is_empty()),
                     devices: Some(self.mesh_device_access()),
-                    joining: store
-                        .joining()
-                        .map_err(mesh_error)?
-                        .map(|joining| Box::new(joining.report())),
+                    joining: joining.map(|joining| Box::new(joining.report())),
                     policy_conflict: self.mesh_policy_conflict(),
                 }
             }

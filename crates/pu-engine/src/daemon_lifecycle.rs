@@ -1,6 +1,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use nix::sys::signal;
@@ -119,13 +121,93 @@ pub fn prepare_socket_dir(socket_path: &Path, global_dir: Option<&Path>) -> std:
     pu_core::private_fs::create_private_dir(dir)
 }
 
-/// Take the daemon lock for `socket_path` without blocking.
+/// How long the lock is waited for while no live daemon is known to hold it.
+#[cfg(unix)]
+const DEAD_HOLDER_WAIT: Duration = Duration::from_secs(10);
+
+/// Take the daemon lock for `socket_path`.
 ///
 /// Returns `Ok(None)` when another live daemon already holds it. Every daemon
 /// must hold this before touching the socket: binding unlinks the existing
 /// socket file, so a second daemon would otherwise steal the path and orphan
 /// every agent the first one is running.
-pub fn try_acquire_daemon_lock(socket_path: &Path) -> Result<Option<DaemonLock>, std::io::Error> {
+///
+/// A daemon that crashed or was killed while starting a program leaves the
+/// lock with that program until it runs. That is waited for: taken for a live
+/// daemon, this one would exit as if all were well, and launchd or systemd
+/// would leave the machine without one.
+#[cfg(unix)]
+pub fn acquire_daemon_lock(socket_path: &Path) -> Result<Option<DaemonLock>, std::io::Error> {
+    acquire_daemon_lock_within(socket_path, DEAD_HOLDER_WAIT, is_live_daemon)
+}
+
+/// Windows: no program inherits the lock's handle, so whoever holds it is a
+/// live daemon.
+#[cfg(windows)]
+pub fn acquire_daemon_lock(socket_path: &Path) -> Result<Option<DaemonLock>, std::io::Error> {
+    try_acquire_daemon_lock(socket_path)
+}
+
+#[cfg(unix)]
+fn acquire_daemon_lock_within(
+    socket_path: &Path,
+    wait: Duration,
+    is_live: impl Fn(u32) -> bool,
+) -> Result<Option<DaemonLock>, std::io::Error> {
+    let pid_path = pid_path_for(socket_path);
+    let started = Instant::now();
+    loop {
+        if let Some(lock) = try_acquire_daemon_lock(socket_path)? {
+            return Ok(Some(lock));
+        }
+        // Read each time: another replacement may take the lock first, and
+        // names itself here a moment later.
+        let named = read_pid_file(&pid_path)?;
+        if named.is_some_and(&is_live) {
+            return Ok(None);
+        }
+        if started.elapsed() >= wait {
+            let last = named.map_or("no daemon is named".into(), |pid| {
+                format!("the last daemon ({pid}) is gone")
+            });
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("{last}, but another process still holds the lock"),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether `pid` is a running daemon, not a program given its PID since.
+#[cfg(unix)]
+fn is_live_daemon(pid: u32) -> bool {
+    is_process_alive(pid)
+        && match crate::os::process_command(pid) {
+            Some(command) => is_daemon_command(&command),
+            // Gone since, or it can't be told: then it counts.
+            None => is_process_alive(pid),
+        }
+}
+
+/// Whether `command` runs `pu-engine` as a daemon. The path may have spaces.
+#[cfg(unix)]
+fn is_daemon_command(command: &str) -> bool {
+    command.match_indices("pu-engine").any(|(at, _)| {
+        let dir = &command[..at];
+        let is_program = dir.is_empty()
+            || dir.ends_with('/')
+                && !dir.contains(" /")
+                && (dir.starts_with('/') || !dir.contains(' '));
+        let mut words = command[at..].split(' ');
+        is_program
+            && words.next() == Some("pu-engine")
+            && !matches!(words.next(), Some("guardian" | "responsible-exec"))
+    })
+}
+
+/// Take the lock if it is free now.
+fn try_acquire_daemon_lock(socket_path: &Path) -> Result<Option<DaemonLock>, std::io::Error> {
     let file = open_lock_file(&lock_path_for(socket_path))?;
     match fs4::FileExt::try_lock(&file) {
         Ok(()) => Ok(Some(DaemonLock { file })),
@@ -640,6 +722,100 @@ mod tests {
         let first = try_acquire_daemon_lock(&sock).unwrap();
         assert!(first.is_some());
         assert!(try_acquire_daemon_lock(&sock).unwrap().is_none());
+    }
+
+    /// The lock as a program a daemon was starting has it: the open file,
+    /// and no `Drop` that unlocks.
+    #[cfg(unix)]
+    fn left_with_a_child(sock: &Path) -> File {
+        let held = open_lock_file(&lock_path_for(sock)).unwrap();
+        fs4::FileExt::try_lock(&held).unwrap();
+        held
+    }
+
+    #[cfg(unix)]
+    const GONE: u32 = 99999999;
+
+    #[test]
+    #[cfg(unix)]
+    fn given_a_lock_no_live_daemon_holds_should_wait_for_it() {
+        // Killed; its PID now another program's (this test); none recorded.
+        for named in [Some(GONE), Some(std::process::id()), None] {
+            let tmp = TempDir::new().unwrap();
+            let sock = tmp.path().join("daemon.sock");
+            let held = left_with_a_child(&sock);
+            if let Some(pid) = named {
+                std::fs::write(pid_path_for(&sock), pid.to_string()).unwrap();
+            }
+            let child = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(held);
+            });
+            assert!(acquire_daemon_lock(&sock).unwrap().is_some(), "{named:?}");
+            child.join().unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn given_another_replacement_took_the_lock_should_see_it_once_it_is_named() {
+        for named in [Some(GONE), None] {
+            let tmp = TempDir::new().unwrap();
+            let sock = tmp.path().join("daemon.sock");
+            let _other = try_acquire_daemon_lock(&sock).unwrap().unwrap();
+            let pid_path = pid_path_for(&sock);
+            if let Some(pid) = named {
+                std::fs::write(&pid_path, pid.to_string()).unwrap();
+            }
+            let writer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                claim_pid_file(&pid_path).unwrap();
+            });
+            let me = std::process::id();
+            let asked = Instant::now();
+            let lock = acquire_daemon_lock_within(&sock, Duration::from_secs(30), |pid| pid == me);
+            assert!(lock.unwrap().is_none(), "{named:?}");
+            assert!(asked.elapsed() < Duration::from_secs(15));
+            writer.join().unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn given_the_lock_never_comes_free_should_fail_and_say_who_held_it() {
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("daemon.sock");
+        let _held = left_with_a_child(&sock);
+        std::fs::write(pid_path_for(&sock), GONE.to_string()).unwrap();
+        let ended = acquire_daemon_lock_within(&sock, Duration::from_millis(100), is_live_daemon);
+        let error = ended.err().expect("a failure, not a running daemon");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("99999999"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn given_a_command_should_tell_a_daemon_from_other_programs() {
+        for daemon in [
+            "pu-engine",
+            "/usr/local/bin/pu-engine --socket /tmp/a b/daemon.sock",
+            "/Applications/Pure Point.app/Contents/MacOS/pu-engine --managed",
+            "target/debug/pu-engine --socket x",
+            "/src/pu-engine/target/debug/pu-engine",
+        ] {
+            assert!(is_daemon_command(daemon), "{daemon}");
+        }
+        for other in [
+            "",
+            "/bin/bash -li -c env -0",
+            "/usr/bin/vim /src/pu-engine",
+            "tail -f pu-engine.log",
+            "/src/pu-engine/run",
+            "/usr/local/bin/pu-engine guardian --daemon-pid 7",
+            "/usr/local/bin/pu-engine responsible-exec -- node",
+        ] {
+            assert!(!is_daemon_command(other), "{other}");
+        }
     }
 
     #[test]

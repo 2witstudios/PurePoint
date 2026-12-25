@@ -94,11 +94,15 @@ impl Daemon {
         .expect("the daemon never answered");
     }
 
-    /// Kill the daemon outright.
+    /// Kill the daemon outright. Its socket goes too: a program it was just
+    /// starting still holds the listener, so a connection would go through
+    /// and end without an answer, and `launch` would take that for the new
+    /// daemon (MESH-ISSUE.98).
     async fn kill(&mut self) {
         let mut child = self.child.take().unwrap();
         child.start_kill().unwrap();
         child.wait().await.unwrap();
+        std::fs::remove_file(&self.socket).unwrap();
     }
 
     fn command(&self, args: &[&str]) -> tokio::process::Command {
@@ -181,6 +185,21 @@ impl Daemon {
 
     fn audit(&self) -> String {
         std::fs::read_to_string(self.home.join(".pu/mesh/audit.log")).unwrap_or_default()
+    }
+}
+
+/// A failed test shows what each daemon logged: its home goes with it.
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let log = std::fs::read_to_string(self.home.join("daemon.log")).unwrap_or_default();
+            eprintln!(
+                "--- {} ({})\n{log}\n{}",
+                self.name,
+                self.socket.display(),
+                self.audit()
+            );
+        }
     }
 }
 
