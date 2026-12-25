@@ -177,6 +177,39 @@ final class AgentControlTests: XCTestCase {
         XCTAssertNotEqual(a.storageKey, AgentScope(host: "host-a", machine: "local", agent: "other").storageKey)
     }
 
+    @MainActor func testGivenASimulatorsWorkspaceAnElementShouldGoToItsOpenChatElseItsFirst() async throws {
+        let suite = "phone-agent-checks-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = AgentControlModel(defaults: defaults), mesh = AgentControlScenarios.Mesh()
+        defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }
+        func agent(_ id: String, mode: String) -> String {
+            #"{"id":"\#(id)","name":"\#(id)","agentType":"claude","state":"running","screenAware":false,"mode":"\#(mode)"}"#
+        }
+        let agents = [agent("sh", mode: "terminal"), agent("a", mode: "chat"), agent("b", mode: "chat"), agent("c", mode: "chat")]
+        mesh.inventoryJSON =
+            #"{"machines":[{"id":"studio","name":"Mac","online":true,"protocolVersion":10,"error":null,"complete":true,"agents":[\#(agents.joined(separator: ","))]}]}"#
+        model.transport(host: "host-a", connected: true, service: mesh)
+        try await AgentControlScenarios.settle(model)
+        let workspace = ["sh", "a", "b"]
+
+        XCTAssertNil(model.simulatorChat(on: "studio", among: []))
+        XCTAssertNil(model.simulatorChat(on: "studio", among: ["sh"]), "a terminal has no message box")
+        let first = try XCTUnwrap(model.simulatorChat(on: "studio", among: workspace))
+        first.add("one")
+        first.add("two")
+        let machine = model.machines[0]
+        model.open(machine: machine, agent: machine.agents[2], context: model.contextToken)
+        XCTAssertEqual(model.conversation?.draft, "", "it went to the first chat, a")
+        model.conversation?.draft = "Look:"
+        model.simulatorChat(on: "studio", among: workspace)?.add("three")
+        XCTAssertEqual(model.conversation?.draft, "Look:\nthree\n")
+
+        model.open(machine: machine, agent: machine.agents[3], context: model.contextToken)
+        XCTAssertEqual(model.simulatorChat(on: "studio", among: workspace)?.name, "a", "c is open, and in another workspace")
+        model.open(machine: machine, agent: machine.agents[1], context: model.contextToken)
+        XCTAssertEqual(model.conversation?.draft, "one\ntwo\n")
+    }
+
     func testGivenACachedInventoryShouldDecodeOfflineAndDialogPriority() throws {
         let data = Data(
             #"{"machines":[{"id":"local","name":"Mac","online":true,"protocolVersion":10,"error":null,"complete":true,"agents":[{"id":"a","name":"A","agentType":"claude","state":"waiting","projectRoot":"/repo","worktreeId":null,"screenAware":true,"phase":"input_ready","idleSeconds":12,"startedAt":"2026-10-16T00:00:00Z"},{"id":"b","name":"B","agentType":"codex","state":"waiting","projectRoot":"/repo","worktreeId":null,"screenAware":true,"phase":"dialog","idleSeconds":null,"startedAt":""}]},{"id":"old","name":"Offline","online":false,"protocolVersion":null,"error":"Unavailable","complete":false,"agents":[]}]}"#

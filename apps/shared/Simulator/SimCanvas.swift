@@ -10,6 +10,8 @@ struct SimCanvas: NSViewRepresentable {
     let screen: CGSize?
     /// False for a person who may only watch.
     let drives: Bool
+    /// Clicks pick an element instead of touching.
+    var selects = false
     /// The simulator is to type into; ignored here, where the keyboard is always at hand.
     var showsKeyboard = false
     let onFocus: () -> Void
@@ -20,6 +22,9 @@ struct SimCanvas: NSViewRepresentable {
         view.onInput = { [session] in session.input($0) }
         view.onPaste = { [session] in session.paste($0) }
         view.onResize = { [session] in session.resize(width: $0, height: $1) }
+        view.onSelect = { [session] point in Task { await session.select(at: point) } }
+        view.onCancel = { [session] in session.stopSelecting() }
+        view.selects = selects
         view.onFocus = onFocus
         view.drives = drives
         view.platform = session.sim?.platform ?? .ios
@@ -34,7 +39,17 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
     var onPaste: ((String) -> Void)?
     var onResize: ((Int, Int) -> Void)?
     var onFocus: (() -> Void)?
+    var onSelect: ((CGPoint) -> Void)?
+    var onCancel: (() -> Void)?
     var drives = true
+    var selects = false {
+        didSet {
+            guard selects != oldValue else { return }
+            window?.invalidateCursorRects(for: self)
+            // Escape leaves it, wherever the keyboard was.
+            if selects { window?.makeFirstResponder(self) }
+        }
+    }
     var platform = SimPlatform.ios
     var image: CGImage? {
         didSet {
@@ -109,6 +124,10 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
         window?.makeFirstResponder(self)
         onFocus?()
         guard drives, let point = SimGeometry.fraction(location(event), in: picture) else { return }
+        guard !selects else {
+            onSelect?(point)
+            return
+        }
         pointer = event.modifierFlags.contains(.option) ? .pinch : .finger
         touch(.begin, point)
     }
@@ -131,7 +150,7 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
 
     override func scrollWheel(with event: NSEvent) {
         let picture = picture
-        guard drives, let point = SimGeometry.fraction(location(event), in: picture) else {
+        guard drives, !selects, let point = SimGeometry.fraction(location(event), in: picture) else {
             return super.scrollWheel(with: event)
         }
         let factor: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 40
@@ -141,6 +160,10 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
         onInput?(.scroll(point, dx: dx, dy: dy))
     }
 
+    override func resetCursorRects() {
+        if selects { addCursorRect(picture, cursor: .crosshair) }
+    }
+
     // MARK: - Keyboard
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -148,6 +171,8 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
             event.modifierFlags.intersection([.command, .control, .option]) == .command
         else { return super.performKeyEquivalent(with: event) }
         let press = Self.press(event)
+        // The simulator is only looked at.
+        guard !selects else { return super.performKeyEquivalent(with: event) }
         if press.isPaste {
             if let text = NSPasteboard.general.string(forType: .string) { onPaste?(text) }
             return true
@@ -159,6 +184,10 @@ final class SimCanvasNSView: NSView, ChatComposerTypeAheadExempt {
 
     override func keyDown(with event: NSEvent) {
         let press = Self.press(event)
+        guard !selects else {
+            if press.code == "Escape" { onCancel?() }
+            return
+        }
         guard drives, !press.isAppShortcut else { return super.keyDown(with: event) }
         guard composes(press) else { return send(press) }
         typing = press
@@ -197,7 +226,7 @@ extension SimCanvasNSView: NSTextInputClient {
     func insertText(_ string: Any, replacementRange: NSRange) {
         composing = ""
         let text = Self.plain(string)
-        guard drives, !text.isEmpty else { return }
+        guard drives, !selects, !text.isEmpty else { return }
         // A key that typed just itself goes as that key.
         if let typing, typing.characters == text { send(typing) } else { onInput?(.text(text)) }
     }

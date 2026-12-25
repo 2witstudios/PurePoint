@@ -21,7 +21,18 @@ struct SimulatorInputTests {
             (.open(sim: "S1"), ["action": "open", "sim": "S1", "wait": false]),
             (.open(sim: nil, platform: .android), ["action": "open", "platform": "android", "wait": false]),
             (.turnOff(simId: "S1"), ["action": "shutdown", "sim_id": "S1"]),
-            (.rotate, ["action": "rotate"]),
+            (.rotate(), ["action": "rotate"]),
+            (.rotate(left: true), ["action": "rotate", "left": true]),
+            (.pick(simId: "S1", at: CGPoint(x: 0.5, y: 0.25)), ["action": "pick", "sim_id": "S1", "x": 0.5, "y": 0.25]),
+            (.openURL("app://a"), ["action": "open_url", "url": "app://a"]),
+            (.location(SimPlace(latitude: 51.5, longitude: -0.125)),
+             ["action": "location", "at": ["latitude": 51.5, "longitude": -0.125] as NSDictionary]),
+            (.location(nil), ["action": "location"]),
+            (.textSize(.normal), ["action": "text_size", "size": "default"]),
+            (.textSize(.extraLarge), ["action": "text_size", "size": "extra_large"]),
+            (.install(path: "/a/B.app"), ["action": "install", "path": "/a/B.app"]),
+            (.launch(appId: "a.b"), ["action": "launch", "app_id": "a.b"]),
+            (.input(.button(.volumeUp)), ["action": "input", "event": ["kind": "button", "button": "volume_up"] as NSDictionary]),
             (.appearance(.dark), ["action": "appearance", "appearance": "dark"]),
             (.record(on: true), ["action": "record", "on": true]),
             (.control(.agent), ["action": "control", "driver": "agent"]),
@@ -66,11 +77,106 @@ struct SimulatorInputTests {
         else { Issue.record("expected a frame"); return }
         #expect(frame.seq == 3 && frame.rotation == 90)
 
+        guard case .simPicked(let picked) = parse(
+            #"{"type":"sim_picked","element":{"kind":"button","label":"Save","enabled":false,"x":0.25,"y":0.5,"width":0.5,"height":0.125},"path":"/s/1.png"}"#)
+        else { Issue.record("expected an element"); return }
+        #expect(picked.path == "/s/1.png" && picked.element.label == "Save" && picked.element.value == nil)
+        #expect(!picked.element.enabled && picked.element.frame == CGRect(x: 0.25, y: 0.5, width: 0.5, height: 0.125))
+
+        guard case .simApps(let apps) = parse(#"{"type":"sim_apps","sim_id":"S1","apps":[{"app_id":"a.b","name":"B"}]}"#)
+        else { Issue.record("expected apps"); return }
+        #expect(apps == [SimApp(appId: "a.b", name: "B")])
+
         guard case .simClosed(let closed) = parse(
             #"{"type":"sim_closed","sim_id":"S1","reason":"in_use","message":"Another project has it."}"#)
         else { Issue.record("expected closed"); return }
         #expect(closed.reason == .inUse && closed.message == "Another project has it.")
     }
+
+    // MARK: - Select Element
+
+    /// What Add to Chat inserts, as every app does it (`docs/reference/fixtures/sim-pick-text.json`).
+    @Test func aPickedElementIsToldAsInTheSharedTable() throws {
+        struct Table: Decodable {
+            struct Case: Decodable {
+                let name: String
+                let simulator: String
+                let element: SimElement
+                let path: String?
+                let text: String
+            }
+            let cases: [Case]
+        }
+        // <repo>/apps/purepoint-macos/purepoint-macosTests/<this file>
+        let repository = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let data = try Data(contentsOf: repository.appendingPathComponent("docs/reference/fixtures/sim-pick-text.json"))
+        let cases = try JSONDecoder().decode(Table.self, from: data).cases
+        #expect(!cases.isEmpty)
+        for one in cases {
+            let picked = SimPicked(element: one.element, path: one.path ?? "/not/told.png")
+            let text = picked.text(on: one.simulator, withPicture: one.path != nil)
+            // Swift calls é and e with an accent equal, so the code points are compared.
+            #expect(Array(text.unicodeScalars) == Array(one.text.unicodeScalars), "\(one.name)")
+        }
+    }
+
+    @Test func addingToADraftLosesNothingTypedThere() {
+        #expect(SimPicked.draft("", adding: "it") == "it\n")
+        #expect(SimPicked.draft("Look at", adding: "it") == "Look at\nit\n")
+        #expect(SimPicked.draft("Look at\n", adding: "it") == "Look at\nit\n")
+    }
+
+    @Test func theChatUsedLastTakesAnElementElseOneOnScreen() {
+        let day = Date(timeIntervalSince1970: 0)
+        func chat(_ used: [String: Date], shown: Set<String> = []) -> String? {
+            SimPicked.chat(of: ["a", "b", "c"], usedAt: { used[$0] }, isShown: shown.contains)
+        }
+        #expect(chat(["a": day, "c": day.addingTimeInterval(1)], shown: ["b"]) == "c")
+        #expect(chat([:], shown: ["b"]) == "b")
+        #expect(chat([:]) == "a")
+        #expect(SimPicked.chat(of: [String](), usedAt: { _ in day }, isShown: { _ in true }) == nil)
+    }
+
+    @Test func anOutlineSitsAroundItsElementAndStaysOnThePicture() {
+        let picture = CGRect(x: 10, y: 20, width: 100, height: 200)
+        #expect(SimSelectionView.outline(CGRect(x: 0.5, y: 0.5, width: 0.2, height: 0.1), in: picture)
+            == CGRect(x: 58, y: 118, width: 24, height: 24))
+        #expect(SimSelectionView.outline(CGRect(x: 0, y: 0, width: 1, height: 1), in: picture) == picture)
+        #expect(SimSelectionView.outline(CGRect(x: 2, y: 2, width: 1, height: 1), in: picture) == .zero)
+    }
+
+    #if os(macOS)
+    @MainActor @Test func whileSelectingAClickPicksAndNothingIsSent() throws {
+        let view = SimCanvasNSView(frame: NSRect(x: 0, y: 0, width: 100, height: 200))
+        view.image = CGContext(
+            data: nil, width: 1, height: 2, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage()
+        var sent: [SimInputEvent] = [], points: [CGPoint] = [], cancelled = 0
+        view.onInput = { sent.append($0) }
+        view.onSelect = { points.append($0) }
+        view.onCancel = { cancelled += 1 }
+        view.selects = true
+        func mouse(_ kind: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: kind, location: NSPoint(x: 50, y: 150), modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let window = NSWindow(contentRect: view.frame, styleMask: [], backing: .buffered, defer: true)
+        window.contentView = view
+        view.mouseDown(with: try mouse(.leftMouseDown))
+        view.mouseDragged(with: try mouse(.leftMouseDragged))
+        view.mouseUp(with: try mouse(.leftMouseUp))
+        #expect(points == [CGPoint(x: 0.5, y: 0.25)])
+        func key(_ code: UInt16, _ text: String) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+        }
+        view.keyDown(with: try key(0, "a"))
+        view.keyDown(with: try key(53, "\u{1B}"))
+        #expect(sent.isEmpty && cancelled == 1)
+    }
+    #endif
 
     @Test func waitingOpsJoinOnlyWhereNothingIsLost() {
         func at(_ x: Double) -> CGPoint { CGPoint(x: x, y: 0.5) }

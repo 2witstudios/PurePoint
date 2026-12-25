@@ -63,6 +63,9 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - Given a turned simulator, should take positions on the upright screen as it looks now, from agents and panes alike.
 - Given a simulator that goes off, on or both, here or outside PurePoint, should take touches in its new boot. A pane says it was turned off, and shows it again by itself once it is back on.
 - Given a simulator restarted outside PurePoint while another is in use, should refuse to connect to it (`SIM_NOT_READY`) and say to turn it off first: the iOS engine must restart to touch the new boot, and that would interrupt the other one.
+- Given Select Element in a pane and a click on the screen, should outline the smallest element there and show a card with its label, and with Add to Chat and Cancel (SIM-31). Nothing is sent to the simulator, no control is taken, and it works while an agent drives. Escape cancels. A pane that may only watch does not offer it. When the screen turns or the simulator goes off, the outline goes.
+- Given Add to Chat, should put the element in the message box of the workspace's chat, after what is typed there, and send nothing. With several chats it is the one used last. With none, the pane says so and keeps the selection.
+- Given what an element says (its label, value and identifier), should treat it as untrusted: one line, no invisible characters, double quotes made single, 200 characters at most each.
 - Given a simulator that is deleted, should end its claim and close its panes (`removed`) within seconds. A list that fails is not a deletion.
 - Given a daemon that stops, starts again or dies, should leave none of the engines' processes behind.
 

@@ -11,6 +11,8 @@ final class AgentConversation {
     /// Why the conversation cannot be shown or the last action failed.
     var error: String?
     var draft = ""
+    /// When its pane last had the focus, for choosing among a workspace's chats.
+    @ObservationIgnored var usedAt: Date?
     /// Requests being answered, so their buttons disable until the daemon confirms.
     private(set) var answering: Set<String> = []
     private var lastSteeringReceipt: ConversationDelivery?

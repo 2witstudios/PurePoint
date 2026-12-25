@@ -57,6 +57,8 @@ final class SimSession: ViewerStreamOwner {
     private(set) var listError: String?
     /// A simulator is being turned on or off by request.
     private(set) var isAsking = false
+    /// Select Element, and what was picked.
+    private(set) var selection = SimSelection.off
     var notice: Notice? { notices.content }
 
     private let notices = ViewerNotice<Notice>()
@@ -72,6 +74,8 @@ final class SimSession: ViewerStreamOwner {
     /// This attach sent a state or a picture, which a stream that works does at once. Nothing
     /// goes out before, so an error that comes first is about the attach and not an op.
     @ObservationIgnored private var hasBegun = false
+    /// The newest pick; an older one's answer is dropped.
+    @ObservationIgnored private var picks = 0
 
     init(
         client: DaemonClient, projectRoot: String, simId: String?, name: String?,
@@ -135,6 +139,7 @@ final class SimSession: ViewerStreamOwner {
         knownName = name
         (sim, frame) = (info, nil)
         (isDrivingHere, tookControl) = (false, false)
+        stopSelecting()
         start()
     }
 
@@ -244,7 +249,57 @@ final class SimSession: ViewerStreamOwner {
         if isHumanDriving { isDrivingHere = true } else { tookControl = true }
     }
 
-    func rotate() { send(.rotate) }
+    func rotate() { send(.rotate()) }
+
+    func has(_ button: SimButton) -> Bool { sim?.buttons.contains(button) == true }
+
+    // MARK: - Selecting
+
+    func startSelecting() {
+        guard isOn, hasPicture else { return }
+        selection = .aiming
+    }
+
+    func stopSelecting() {
+        picks += 1
+        selection = .off
+    }
+
+    /// Asks what is at `point`. Beside the stream, so the answer is surely this pick's.
+    func select(at point: CGPoint) async {
+        guard selection.isOn, let simId else { return }
+        picks += 1
+        let pick = picks
+        selection = .asking
+        let failure: String?
+        var picked: SimPicked?
+        do {
+            switch try await stream.client.send(.sim(projectRoot: projectRoot, op: .pick(simId: simId, at: point))) {
+            case .simPicked(let answer): (picked, failure) = (answer, nil)
+            case .error(code: "SIM_NOT_FOUND", _, _): failure = "There is nothing to select there."
+            case .error(let code, let message, _): failure = describe(code: code, message: message)
+            default: failure = ViewerStreamError.unexpected.localizedDescription
+            }
+        } catch {
+            failure = error is CancellationError ? nil : error.localizedDescription
+        }
+        guard pick == picks else { return }
+        selection = picked.map(SimSelection.picked) ?? .aiming
+        if let failure { say(failure) }
+    }
+
+    /// Puts what is selected in `chat`'s message box.
+    func addSelection(to chat: SimChat?) {
+        guard case .picked(let picked) = selection else { return }
+        guard let chat else {
+            say("There is no chat in this workspace. Open one here, then add this again.")
+            return
+        }
+        chat.add(picked.text(on: name, withPicture: chat.sharesFiles))
+        stopSelecting()
+        say("Added to \(chat.name)\u{2019}s message box.")
+    }
+
     func screenshot() { send(.screenshot) }
     func setRecording(_ on: Bool) { send(.record(on: on)) }
 
@@ -300,7 +355,10 @@ final class SimSession: ViewerStreamOwner {
             case .failed(let reason): .failed(reason)
             }
         // Control is the stream's: the daemon gives it back when the connection drops.
-        if state != .live { (isDrivingHere, tookControl, hasBegun) = (false, false, false) }
+        if state != .live {
+            (isDrivingHere, tookControl, hasBegun) = (false, false, false)
+            stopSelecting()
+        }
     }
 
     func attached(_ reply: DaemonResponse) throws -> [DaemonRequest] {
@@ -362,7 +420,9 @@ final class SimSession: ViewerStreamOwner {
     private func adopt(_ info: SimInfo) {
         guard info.simId == simId else { return }
         let renamed = info.name != knownName
+        let turned = info.screen?.orientation != sim?.screen?.orientation
         sim = info
+        if info.power != .on { stopSelecting() } else if turned, selection.isOn { startAgain() }
         knownName = info.name
         // Kept while it starts: the first picture may come before the state that says it is on,
         // and a still screen sends no other.
@@ -373,6 +433,12 @@ final class SimSession: ViewerStreamOwner {
             isDrivingHere = false
         }
         if renamed { onChoice(info.simId, info.name) }
+    }
+
+    /// The screen turned: what was outlined is elsewhere now.
+    private func startAgain() {
+        picks += 1
+        selection = .aiming
     }
 
     func describe(code: String, message: String) -> String { message }

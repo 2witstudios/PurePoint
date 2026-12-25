@@ -17,6 +17,8 @@ struct SimView: View {
     var isLocal = false
     var machineName: String? = nil
     let agentName: (String) -> String?
+    /// The chat a selected element goes to: the one of this pane's workspace used last.
+    var chat: () -> SimChat? = { nil }
     var onFocus: () -> Void = {}
     @State private var showsPicker = false
     @State private var showsKeyboard = false
@@ -41,6 +43,7 @@ struct SimView: View {
         // The on-screen keyboard goes with the control it was typing with, and stays away until asked for.
         .onChange(of: session.isDrivingHere) { _, driving in if !driving { showsKeyboard = false } }
         .onChange(of: isOn) { _, on in if !on { showsKeyboard = false } }
+        .onChange(of: drives) { _, drives in if !drives { session.stopSelecting() } }
     }
 
     // MARK: - Header
@@ -64,6 +67,7 @@ struct SimView: View {
             Spacer(minLength: 4)
             if isOn, drives {
                 buttons
+                select
                 if wide { tools } else { more }
                 #if os(iOS)
                 typing
@@ -84,6 +88,7 @@ struct SimView: View {
             if isOn, drives {
                 HStack(spacing: 20) {
                     buttons
+                    select
                     more
                     Spacer(minLength: 4)
                     #if os(iOS)
@@ -133,7 +138,17 @@ struct SimView: View {
         }
     }
 
-    private func has(_ button: SimButton) -> Bool { session.sim?.buttons.contains(button) == true }
+    private func has(_ button: SimButton) -> Bool { session.has(button) }
+
+    private var select: some View {
+        let isOn = session.selection.isOn
+        return Button { isOn ? session.stopSelecting() : session.startSelecting() } label: {
+            Label("Select Element", systemImage: "viewfinder").labelStyle(.iconOnly)
+                .foregroundStyle(isOn ? Color.accentColor : Color.primary)
+        }
+        .help("Select an element on the screen to add it to the chat")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
 
     /// Everything else, side by side where there is room.
     @ViewBuilder private var tools: some View {
@@ -245,7 +260,10 @@ struct SimView: View {
     private var screen: some View {
         ZStack {
             Color.primary.opacity(0.04)
-            SimPicture(session: session, drives: drives && isOn, showsKeyboard: showsKeyboard, onFocus: onFocus)
+            SimPicture(
+                session: session, drives: drives && isOn, selects: session.selection.isOn, showsKeyboard: showsKeyboard,
+                onFocus: onFocus)
+                .overlay { if session.selection.isOn { SimSelectionView(session: session, chat: chat) } }
                 .padding(8)
                 .opacity(session.cover == nil ? 1 : 0)
                 .accessibilityHidden(session.cover != nil)
@@ -353,12 +371,13 @@ struct SimView: View {
 private struct SimPicture: View {
     let session: SimSession
     let drives: Bool
+    let selects: Bool
     let showsKeyboard: Bool
     let onFocus: () -> Void
 
     var body: some View {
         SimCanvas(
-            session: session, image: session.frame, screen: session.screenSize, drives: drives,
+            session: session, image: session.frame, screen: session.screenSize, drives: drives, selects: selects,
             showsKeyboard: showsKeyboard, onFocus: onFocus)
     }
 }

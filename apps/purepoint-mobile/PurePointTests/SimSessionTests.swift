@@ -62,6 +62,66 @@ import XCTest
         XCTAssertEqual(chosen, ["S1 iPhone 17"], "the name is kept for the next launch")
     }
 
+    // MARK: - Select Element
+
+    private static let element = #"{"type":"sim_picked","element":{"kind":"button","label":"Save","enabled":true,"x":0,"y":0,"width":1,"height":1},"path":"/s/1.png"}"#
+
+    private func showPicture() async {
+        machine.push("sim_attach", #"{"type":"sim_frame","sim_id":"S1","seq":1,"data":"\#(Self.picture)","width":2,"height":1,"rotation":0}"#)
+        await until("a picture") { self.session.hasPicture }
+    }
+
+    func testGivenAPickItShouldGoToTheChatAndTakeNoControl() async throws {
+        await attach(extra: #","claim":{"agent_id":"ag-1","project_root":"/repo"}"#)
+        await showPicture()
+        machine.always("sim") { request in
+            (request["op"] as? [String: Any])?["action"] as? String == "pick" ? [ScriptedMachine.frame(Self.element)] : nil
+        }
+        session.startSelecting()
+        XCTAssertEqual(session.selection, .aiming)
+        await session.select(at: CGPoint(x: 0.5, y: 0.25))
+        guard case .picked(let picked) = session.selection else { return XCTFail("nothing picked") }
+        XCTAssertEqual(picked.element.label, "Save")
+        XCTAssertEqual(sent("pick").first?["x"] as? Double, 0.5)
+        XCTAssertFalse(session.holdsControl)
+        XCTAssertTrue(sent("input").isEmpty && sent("control").isEmpty)
+
+        session.addSelection(to: nil)
+        guard case .picked = session.selection else { return XCTFail("lost without a chat") }
+        guard case .text(let said) = session.notice else { return XCTFail("said nothing") }
+        XCTAssertTrue(said.contains("no chat"))
+
+        var added: [String] = []
+        session.addSelection(to: SimChat(name: "Fixer", add: { added.append($0) }))
+        XCTAssertEqual(added, [#"On iPhone 17: button "Save". Picture: /s/1.png"#])
+        XCTAssertEqual(session.selection, .off)
+    }
+
+    func testGivenNothingAtThePointItShouldSaySoAndGoOnSelecting() async {
+        await attach()
+        await showPicture()
+        machine.always("sim") { _ in [["type": "error", "code": "SIM_NOT_FOUND", "message": "nothing"]] }
+        session.startSelecting()
+        await session.select(at: .zero)
+        XCTAssertEqual(session.selection, .aiming)
+        XCTAssertEqual(session.notice, .text("There is nothing to select there."))
+        session.stopSelecting()
+        await session.select(at: .zero)
+        XCTAssertEqual(sent("pick").count, 1, "not selecting: nothing is asked")
+    }
+
+    func testGivenTheScreenTurnsOrGoesOffWhatWasSelectedShouldGo() async {
+        await attach(extra: #","screen":{"width":402,"height":874,"orientation":"portrait"}"#)
+        await showPicture()
+        machine.always("sim") { _ in [ScriptedMachine.frame(Self.element)] }
+        session.startSelecting()
+        await session.select(at: .zero)
+        machine.push("sim_attach", state(extra: #","screen":{"width":874,"height":402,"orientation":"landscape_left"}"#))
+        await until("aims again") { self.session.selection == .aiming }
+        machine.push("sim_attach", state(power: "off"))
+        await until("stopped") { self.session.selection == .off }
+    }
+
     func testGivenATouchThisPersonShouldDriveUntilTheyHandBack() async {
         await attach(extra: #","claim":{"agent_id":"ag-1","project_root":"/repo"}"#)
         XCTAssertEqual(session.driverText(agent: "Fixer"), "Fixer is driving")
