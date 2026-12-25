@@ -266,8 +266,11 @@ macro_rules! request_classes {
 /// group's name (`AddProject` is `projects`). Listing browser tabs is
 /// `browser_attach`, and listing simulators `sim_attach`.
 pub fn operation_name(request: &Request) -> String {
-    use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_MESH_JOIN, OP_PROJECTS, OP_PUSH_REGISTER};
+    use pu_core::mesh::policy::{
+        OP_DAEMON_UPDATE, OP_MACHINE_HOME, OP_MESH_JOIN, OP_PROJECTS, OP_PUSH_REGISTER,
+    };
     match request {
+        Request::DaemonUpdateStatus => return OP_DAEMON_UPDATE.into(),
         Request::MeshJoinClaim { .. } | Request::MeshJoinDeliver { .. } => {
             return OP_MESH_JOIN.into();
         }
@@ -310,7 +313,8 @@ fn is_browser_sign_in(request: &Request) -> bool {
     )
 }
 
-/// The variants C42 grants by group name, never by their own tag.
+/// The variants granted under another name (C42's groups, and reading an
+/// update's progress as `daemon_update`), never by their own tag.
 const GROUPED: &[&str] = &[
     "Init",
     "AddProject",
@@ -323,6 +327,7 @@ const GROUPED: &[&str] = &[
     "SpawnShell",
     "PushRegister",
     "PushUnregister",
+    "DaemonUpdateStatus",
 ];
 
 /// The variants no grant names: changing a project's skills is `fs_write`
@@ -392,7 +397,12 @@ request_classes! {
         // one operation below to the target or a relay.
         MeshRestart,
         MeshUpdate,
+        MeshUpdateStatus,
         MeshWake,
+        // This computer's own desktop app (C51): what the daemon opens to
+        // install an update, and how that goes. Never a peer's to say.
+        RegisterApp,
+        ReportAppUpdate,
         // What this computer may call elsewhere, and every computer's
         // state (C43, C44, P5): this computer's own view.
         MeshEffectiveGrants,
@@ -598,6 +608,7 @@ request_classes! {
         // packets for a member on this computer's networks. In no preset.
         DaemonRestart,
         DaemonUpdate,
+        DaemonUpdateStatus,
         Wake,
     ],
     // From one admin's daemon to another's (plan A7).

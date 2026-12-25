@@ -120,6 +120,11 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_presence"}),
         json!({"type": "mesh_restart", "member": "m-x"}),
         json!({"type": "mesh_update", "member": "m-x"}),
+        json!({"type": "mesh_update_status", "member": "m-x"}),
+        // The desktop app's own requests (C51): a peer naming a path the
+        // daemon would run, or reporting an update, is refused.
+        json!({"type": "register_app", "path": "/a", "version": "1", "can_update": true}),
+        json!({"type": "report_app_update", "id": "up-1", "phase": "installing"}),
         json!({"type": "mesh_wake", "member": "m-x"}),
         // Enrolment (C46, V8): invites and an admin's approvals.
         json!({"type": "mesh_invite", "for": "computer"}),
@@ -287,6 +292,7 @@ fn grouped_samples() -> Vec<(serde_json::Value, &'static str)> {
         // C51: an admin looks after a computer from another.
         (json!({"type": "daemon_restart"}), "daemon_restart"),
         (json!({"type": "daemon_update"}), "daemon_update"),
+        (json!({"type": "daemon_update_status"}), "daemon_update"),
         (json!({"type": "wake", "member": "m-x"}), "wake"),
     ]
 }

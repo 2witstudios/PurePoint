@@ -25,6 +25,7 @@ import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
 import type { TriggerReport } from './TriggerReport';
 import type { TriggerSpec } from './TriggerSpec';
 import type { TriggerSwitch } from './TriggerSwitch';
+import type { UpdatePhase } from './UpdatePhase';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 
@@ -51,6 +52,34 @@ export type Request =
   | { type: 'push_test'; device_id: string }
   | { type: 'daemon_restart' }
   | { type: 'daemon_update'; version?: string | null }
+  | { type: 'daemon_update_status' }
+  | {
+      type: 'register_app';
+      /**
+       * The app to open: the `.app` bundle on a Mac, the `.exe` on
+       * Windows. Absolute.
+       */
+      path: string;
+      version: string;
+      /**
+       * Whether this copy can install updates (a development build can't).
+       */
+      can_update: boolean;
+    }
+  | {
+      type: 'report_app_update';
+      id: string;
+      phase: UpdatePhase;
+      /**
+       * The version being installed, once known. Left out keeps what was
+       * reported before.
+       */
+      to_version?: string | null;
+      /**
+       * With `failed`: why, in one plain sentence.
+       */
+      message?: string | null;
+    }
   | { type: 'wake'; member: string }
   | { type: 'health' }
   | { type: 'machine_stats' }
@@ -569,6 +598,7 @@ export type Request =
   | { type: 'mesh_presence' }
   | { type: 'mesh_restart'; member: string }
   | { type: 'mesh_update'; member: string; version?: string | null }
+  | { type: 'mesh_update_status'; member: string }
   | { type: 'mesh_wake'; member: string; via?: string | null }
   | { type: 'mesh_invite'; for: MemberKind }
   | { type: 'mesh_pending' }
