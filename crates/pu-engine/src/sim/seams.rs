@@ -71,6 +71,7 @@ pub trait Host: Send + Sync {
     fn set_appearance<'a>(&'a self, id: &'a str, appearance: SimAppearance) -> Fut<'a, ()>;
     fn screenshot<'a>(&'a self, id: &'a str, to: &'a Path) -> Fut<'a, ()>;
     fn record<'a>(&'a self, id: &'a str, to: &'a Path) -> Fut<'a, Box<dyn Recording>>;
+    /// The app, unless it is installed and only cannot be named.
     fn install<'a>(&'a self, id: &'a str, app: &'a Path) -> Fut<'a, Option<SimApp>>;
     fn apps<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<SimApp>>;
     fn launch<'a>(&'a self, id: &'a str, app: &'a str, relaunch: bool) -> Fut<'a, ()>;

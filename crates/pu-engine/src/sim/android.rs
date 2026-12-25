@@ -643,8 +643,10 @@ impl Android {
             .run(&[&args[..], &[&path]].concat(), INSTALL)
             .await?;
         let script = "dumpsys package packages | grep -E '^ *(Package \\[|lastUpdateTime=)'";
-        let said = self.adb.try_shell(&serial, script).await?.text();
-        Ok(newest_package(&said).map(|package| called(&package)))
+        // It is installed by now, whatever this says.
+        let said = self.adb.try_shell(&serial, script).await.ok();
+        let package = said.and_then(|said| newest_package(&said.text()));
+        Ok(package.map(|package| called(&package)))
     }
 
     async fn launch_now(&self, id: &str, app: &str, relaunch: bool) -> SimResult<()> {

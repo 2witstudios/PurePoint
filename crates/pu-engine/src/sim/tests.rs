@@ -773,6 +773,27 @@ async fn given_a_setting_should_pass_it_on_unless_a_person_drives() {
     assert!(done().is_empty());
 }
 
+#[tokio::test]
+async fn given_an_install_should_answer_with_the_app_or_with_none_it_can_name() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let app = w.dir.path().join("App.app");
+    std::fs::create_dir(&app).unwrap();
+    let install = serde_json::json!({ "action": "install", "path": app }).to_string();
+    let named = pu_core::protocol::SimApp {
+        app_id: "com.x".into(),
+        name: "X".into(),
+    };
+    for app in [None, Some(named)] {
+        *w.fake.installs.lock().unwrap() = app.clone();
+        let Ok(Response::SimApps { apps, .. }) = w.run(A, &ag, &install).await else {
+            panic!()
+        };
+        assert_eq!(apps, Vec::from_iter(app));
+    }
+}
+
 /// An iPhone app answers with an application that holds nothing just after it comes up.
 #[tokio::test(start_paused = true)]
 async fn given_an_outline_with_nothing_in_it_should_look_again_and_never_call_the_screen_empty() {

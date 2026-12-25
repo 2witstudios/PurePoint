@@ -686,7 +686,7 @@ A phone simulator on the daemon's machine (`docs/product/simulator.md`). It belo
 | `pick` | `x`, `y` (0–1, as a pane's input) | `sim_picked` `{element: {kind, label?, value?, identifier?, enabled, x, y, width, height}, path}`: the smallest element there, its rectangle in fractions of the upright screen, and a PNG of it with a margin |
 | `screenshot` | `path`? | `sim_screenshot` `{sim_id, path}` |
 | `record` | `on`, `path`? | `sim` when it starts, `sim_recording` `{sim_id, path}` when it stops |
-| `install` * | `path` | `sim_apps` with the app, or `ok` |
+| `install` * | `path` | `sim_apps` with the app, or with an empty list when it is installed but cannot be named |
 | `apps` | | `sim_apps` `{sim_id, apps: [{app_id, name}]}` |
 | `launch` * | `app_id`, `relaunch`? | `ok` |
 | `terminate` * | `app_id` | `ok` |
