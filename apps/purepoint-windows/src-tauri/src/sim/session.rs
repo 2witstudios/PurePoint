@@ -17,7 +17,9 @@
 //! - any other error answering the attach (`SIM_UNAVAILABLE`, `SIM_NOT_READY`, ...) is shown as
 //!   an error with Try Again ([`SimEvent::Failed`]), not as a removed simulator; those that
 //!   pass by themselves (`viewer::stream::PASSING_CODES`) are retried;
-//! - an error on a live stream is a refused op, shown for a moment ([`SimEvent::Notice`]);
+//! - an error on a live stream is a refused op, shown for a moment ([`SimEvent::Notice`]); but a
+//!   `SIM_*` error before the stream's first state or frame is the daemon refusing it right
+//!   after attaching, which sends nothing more: it ends the session, as an error with Try Again;
 //! - a screenshot or recording saved on the daemon's machine is reported ([`SimEvent::Saved`]).
 
 use pu_core::protocol::{Request, Response, SimClosedReason, SimInfo, SimOp};
@@ -117,6 +119,7 @@ impl SimSession {
             project_root: options.project_root,
             sim_id: options.sim_id,
             watching: false,
+            begun: false,
         };
         Self(Stream::start(client, viewer, options.timing, sink))
     }
@@ -139,6 +142,8 @@ pub(crate) struct SimViewer {
     sim_id: String,
     /// The daemon refused this viewer as one that may only watch: it sends no size again.
     watching: bool,
+    /// This attach sent a state or a frame, which a stream that works does at once.
+    begun: bool,
 }
 
 impl Viewer for SimViewer {
@@ -153,6 +158,7 @@ impl Viewer for SimViewer {
     }
 
     fn attached(&mut self, first: Response) -> Step<SimEvent> {
+        self.begun = false;
         match first {
             Response::SimAttached { sim } => Step::Go(vec![SimEvent::Sim { sim: Box::new(sim) }]),
             Response::SimClosed {
@@ -177,14 +183,18 @@ impl Viewer for SimViewer {
                 height,
                 rotation,
                 ..
-            } => SimEvent::Frame {
-                seq,
-                data,
-                width,
-                height,
-                rotation,
-            },
+            } => {
+                self.begun = true;
+                SimEvent::Frame {
+                    seq,
+                    data,
+                    width,
+                    height,
+                    rotation,
+                }
+            }
             Response::SimState { sim } | Response::Sim { sim } | Response::SimAttached { sim } => {
+                self.begun = true;
                 SimEvent::Sim { sim: Box::new(sim) }
             }
             Response::SimClosed {
@@ -198,6 +208,11 @@ impl Viewer for SimViewer {
                 what: Saved::Recording,
                 path,
             },
+            // Attached, then refused after all: the daemon sends nothing more.
+            Response::Error { code, message, .. } if !self.begun && code.starts_with("SIM_") => {
+                let message = describe(&code, &message);
+                return Step::End(SimEvent::Failed { code, message });
+            }
             Response::Error { code, message, .. } => {
                 self.watching |= code == "not_granted";
                 SimEvent::Notice { code, message }
