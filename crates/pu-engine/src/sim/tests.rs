@@ -417,6 +417,42 @@ async fn given_a_person_taking_over_during_a_swipe_should_lift_and_stop() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn given_a_scroll_should_rest_where_it_ends_once_the_phone_has_it_there() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    let scroll = r#"{"action":"scroll","direction":"up","amount":0.5}"#;
+    for behind in [0, 700] {
+        w.fake.touch_ms.store(behind, Ordering::SeqCst);
+        w.fake.inputs.lock().unwrap().clear();
+        let start = Instant::now();
+        let last_move = async {
+            while w.fake.touches().last().map(|touch| touch.1) != Some((0.5, 0.75)) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            start.elapsed()
+        };
+        let (code, moved) = tokio::join!(w.code(A, &ag, scroll), last_move);
+        assert_eq!(code, "ok");
+        let rested = start.elapsed() - moved - Duration::from_millis(behind);
+        assert!(
+            (Duration::from_millis(240)..Duration::from_millis(300)).contains(&rested),
+            "{rested:?} when {behind} ms behind"
+        );
+        // All the way at a steady pace, and one lift there.
+        let touches = w.fake.touches();
+        assert_eq!(touches[0], (SimTouchPhase::Begin, (0.5, 0.25)));
+        assert!(touches.windows(2).all(|two| {
+            let step = two[1].1.1 - two[0].1.1;
+            (0.0..0.05).contains(&step)
+        }));
+        let lifts = touches.iter().filter(|t| t.0 == SimTouchPhase::End);
+        assert_eq!(lifts.count(), 1);
+        assert_eq!(touches.last(), Some(&(SimTouchPhase::End, (0.5, 0.75))));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn given_a_persons_touch_during_a_swipe_should_lift_the_agents_finger_first() {
     let w = world(&[]);
     let caller = agent("ag-1");

@@ -436,7 +436,7 @@ fn messages(input: &ScreenInput, turned: SimOrientation, pasted: &mut u64) -> Ve
             vec![message(kind::BUTTON, &json!({ "button": "home" }))]
         }
         // The app switcher is a swipe (`switch_apps`), and the others are not buttons here.
-        ScreenInput::Button(_) => Vec::new(),
+        ScreenInput::Button(_) | ScreenInput::Mark(_) => Vec::new(),
         ScreenInput::Turn(to) => vec![message(kind::TURN, &json!({ "orientation": to }))],
     }
 }

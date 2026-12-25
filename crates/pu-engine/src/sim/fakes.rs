@@ -53,6 +53,8 @@ pub struct State {
     pub list_ms: AtomicU64,
     /// How long typing a character takes.
     pub type_ms: AtomicU64,
+    /// How far behind the engine is with touches.
+    pub touch_ms: AtomicU64,
     /// How much longer than a moment starting one takes.
     pub boot_ms: AtomicU64,
     pub cannot_finish: AtomicBool,
@@ -304,6 +306,14 @@ impl Screen for FakeScreen {
                 && self.0.never_upside_down.load(Ordering::SeqCst))
         {
             self.0.emit(ScreenEvent::Turned(to));
+        }
+        if let ScreenInput::Mark(_) = input {
+            let ms = self.0.touch_ms.load(Ordering::SeqCst);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                drop(input);
+            });
+            return Ok(());
         }
         let mut kept = input.clone();
         if let ScreenInput::Text(text) = &mut kept {
