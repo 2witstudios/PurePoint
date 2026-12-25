@@ -114,6 +114,9 @@ nonisolated enum SimEntry {
         else { return nil }
         return SimPlace(latitude: latitude, longitude: longitude)
     }
+
+    /// Whether a dropped file is an app a simulator can install.
+    static func isApp(_ url: URL) -> Bool { ["app", "ipa", "apk"].contains(url.pathExtension.lowercased()) }
 }
 
 private nonisolated extension Character {

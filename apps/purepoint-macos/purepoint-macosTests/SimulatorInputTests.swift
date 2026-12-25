@@ -197,6 +197,11 @@ struct SimulatorInputTests {
         for wrong in ["", "51.5", "91, 0", "0, 181", "a, b", "1, 2, 3", "nan, 0"] { #expect(SimEntry.location(wrong) == nil) }
     }
 
+    @Test func onlyAppFilesInstall() {
+        let files = ["a/B.app", "B.ipa", "b.APK", "b.zip", "app"].map { URL(fileURLWithPath: "/\($0)") }
+        #expect(files.map(SimEntry.isApp) == [true, true, true, false, false])
+    }
+
     @Test func waitingOpsJoinOnlyWhereNothingIsLost() {
         func at(_ x: Double) -> CGPoint { CGPoint(x: x, y: 0.5) }
         let move = SimOp.input(.touch(.move, at(0.2)))

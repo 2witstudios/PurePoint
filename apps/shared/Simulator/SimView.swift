@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 #if os(macOS)
 import AppKit
@@ -47,6 +48,10 @@ struct SimView: View {
         .onChange(of: session.isDrivingHere) { _, driving in if !driving { showsKeyboard = false } }
         .onChange(of: isOn) { _, on in if !on { showsKeyboard = false } }
         .onChange(of: drives) { _, drives in if !drives { session.stopSelecting() } }
+        .onDrop(of: [.fileURL], isTargeted: nil) { items in
+            guard drives else { return false }
+            return drop(items)
+        }
         .alert("Open Link", isPresented: $asksLink) {
             TextField("Web address or app link", text: $typed).autocorrectionDisabled()
             Button("Open") { session.openLink(typed) }
@@ -58,6 +63,22 @@ struct SimView: View {
             Button("Clear Location") { session.clearLocation() }
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    private func drop(_ items: [NSItemProvider]) -> Bool {
+        let files = items.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !files.isEmpty else { return false }
+        Task {
+            var urls: [URL] = []
+            for item in files {
+                let url = await withCheckedContinuation { done in
+                    _ = item.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url) }
+                }
+                if let url { urls.append(url) }
+            }
+            session.install(urls, isLocal: isLocal, machine: machineName)
+        }
+        return true
     }
 
     // MARK: - Header

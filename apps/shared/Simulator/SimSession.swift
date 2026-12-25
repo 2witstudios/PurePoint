@@ -76,6 +76,8 @@ final class SimSession: ViewerStreamOwner {
     @ObservationIgnored private var hasBegun = false
     /// The newest pick; an older one's answer is dropped.
     @ObservationIgnored private var picks = 0
+    /// The app file being installed.
+    @ObservationIgnored private var installing: String?
 
     init(
         client: DaemonClient, projectRoot: String, simId: String?, name: String?,
@@ -270,6 +272,35 @@ final class SimSession: ViewerStreamOwner {
     func clearLocation() { send(.location(nil)) }
     func setTextSize(_ size: SimTextSize) { send(.textSize(size)) }
 
+    /// An app file dropped here is installed and started. The daemon reads it from its own disk,
+    /// so only a simulator on this computer (`isLocal`) can take one.
+    func install(_ files: [URL], isLocal: Bool, machine: String?) {
+        guard let file = files.first(where: SimEntry.isApp) else {
+            say("Drop an app here: a .app, .ipa or .apk file.")
+            return
+        }
+        guard isLocal else {
+            say("This simulator is on \(machine ?? "another machine"). Only one on this computer can take a dropped app.")
+            return
+        }
+        guard isOn, hasBegun else {
+            say("Start the simulator first, then drop the app again.")
+            return
+        }
+        installing = file.lastPathComponent
+        notices.show(.text("Installing \(file.lastPathComponent)\u{2026}"), for: .seconds(600))
+        send(.install(path: file.path))
+    }
+
+    /// Only an install is answered with apps here, and with none when it could not tell which
+    /// app it was. "ok" says nothing: it may be the answer to anything else sent meanwhile.
+    private func installed(_ apps: [SimApp]) {
+        let name = apps.first?.name ?? installing ?? "the app"
+        installing = nil
+        say("Installed \(name).")
+        if apps.count == 1 { send(.launch(appId: apps[0].appId)) }
+    }
+
     // MARK: - Selecting
 
     func startSelecting() {
@@ -374,6 +405,9 @@ final class SimSession: ViewerStreamOwner {
         // Control is the stream's: the daemon gives it back when the connection drops.
         if state != .live {
             (isDrivingHere, tookControl, hasBegun) = (false, false, false)
+            // Its answer is lost with the stream.
+            if installing != nil { notices.hide() }
+            installing = nil
             stopSelecting()
         }
     }
@@ -409,6 +443,7 @@ final class SimSession: ViewerStreamOwner {
             notices.show(.saved(path: path, recording: false), for: .seconds(8))
         case .simRecording(let path):
             notices.show(.saved(path: path, recording: true), for: .seconds(8))
+        case .simApps(let apps): installed(apps)
         case .simClosed(let closed):
             (sim, frame) = (nil, nil)
             (isDrivingHere, tookControl) = (false, false)
