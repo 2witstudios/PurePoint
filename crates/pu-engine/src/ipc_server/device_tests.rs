@@ -1017,8 +1017,17 @@ async fn given_a_simulator_stream_should_show_and_drive_only_what_the_device_was
     };
     assert_eq!(sim.power, SimPower::On);
 
+    // Through a link: the project is the same one.
+    let link = dir.path().join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let shown_from = if cfg!(unix) {
+        link.to_str().unwrap()
+    } else {
+        &a
+    };
     let attach = |sim_id: &str| Request::SimAttach {
-        project_root: a.clone(),
+        project_root: shown_from.into(),
         sim_id: sim_id.into(),
     };
     // The person's own is not there for it.
@@ -1134,6 +1143,11 @@ async fn given_a_simulator_stream_should_show_and_drive_only_what_the_device_was
     );
     engine.handle_request(op(&a, None, &hand_back)).await;
     state(&mut watcher, |sim| sim.driver == SimDriver::Agent).await;
+    // A's own agent takes it and lets it go: the watcher stays.
+    for (json, claimed) in [(open, true), (r#"{"action":"close"}"#, false)] {
+        engine.handle_request(op(&a, Some("ag-own"), json)).await;
+        state(&mut watcher, |sim| sim.claim.is_some() == claimed).await;
+    }
     // B's agent then ends the watching, without saying who it is.
     let taken = engine.handle_request(op(&b, Some("ag-secret"), open)).await;
     assert!(matches!(taken, Response::Sim { .. }), "{taken:?}");
