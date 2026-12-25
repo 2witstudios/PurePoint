@@ -189,7 +189,7 @@ struct MachineUpdatesTests {
         await updates.start("m-studio")
         await until("silent") { updates.shown("m-studio", name: "studio")?.again == true }
         #expect(updates.shown("m-studio", name: "studio")?.text
-            == "studio hasn't answered since the update began. Check it, or try again.")
+            == "studio hasn't answered for 3 minutes, so whether it updated isn't known.")
         #expect(machine.slept > MachineUpdates.silentAfter)
     }
 

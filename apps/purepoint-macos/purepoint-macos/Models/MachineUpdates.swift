@@ -14,7 +14,7 @@ nonisolated enum MachineUpdatePage {
         static let again = "Try Again"
         static let starting = "Starting the update…"
         static let started = "Update started. The version on <name> can't report progress."
-        static let silent = "<name> hasn't answered since the update began. Check it, or try again."
+        static let silent = "<name> hasn't answered for 3 minutes, so whether it updated isn't known."
         static let installs = "<name> installs the latest release, then restarts PurePoint."
         static let agentOne = "1 agent will stop. You can resume it afterwards."
         static let agentMany = "<count> agents will stop. You can resume them afterwards."
