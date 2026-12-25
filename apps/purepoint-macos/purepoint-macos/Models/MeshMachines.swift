@@ -295,9 +295,9 @@ nonisolated struct MeshRoster: Equatable, Sendable {
 }
 
 /// One daemon reply read for what the typed `DaemonResponse` drops: a `health_report`'s
-/// `machine_id`, an `error`'s C43 `detail`.
+/// `machine_id` and `daemon_version`, an `error`'s C43 `detail`.
 nonisolated enum MeshReply: Equatable, Sendable {
-    case health(protocolVersion: Int, machineId: String?)
+    case health(protocolVersion: Int, machineId: String?, daemonVersion: String?)
     case error(code: String, message: String, detail: MeshErrors.Detail?)
     case other
 
@@ -306,7 +306,7 @@ nonisolated enum MeshReply: Equatable, Sendable {
         switch raw.type {
         case "health_report":
             guard let version = raw.protocolVersion else { return .other }
-            return .health(protocolVersion: version, machineId: raw.machineId)
+            return .health(protocolVersion: version, machineId: raw.machineId, daemonVersion: raw.daemonVersion)
         case "error":
             guard let code = raw.code else { return .other }
             return .error(code: code, message: raw.message ?? "", detail: raw.detail)
@@ -319,6 +319,7 @@ nonisolated enum MeshReply: Equatable, Sendable {
         let type: String
         let protocolVersion: Int?
         let machineId: String?
+        let daemonVersion: String?
         let code: String?
         let message: String?
         let detail: MeshErrors.Detail?
@@ -326,6 +327,7 @@ nonisolated enum MeshReply: Equatable, Sendable {
             case type, code, message, detail
             case protocolVersion = "protocol_version"
             case machineId = "machine_id"
+            case daemonVersion = "daemon_version"
         }
 
         init(from decoder: Decoder) throws {
@@ -333,6 +335,7 @@ nonisolated enum MeshReply: Equatable, Sendable {
             type = try c.decode(String.self, forKey: .type)
             protocolVersion = try? c.decodeIfPresent(Int.self, forKey: .protocolVersion)
             machineId = try? c.decodeIfPresent(String.self, forKey: .machineId)
+            daemonVersion = try? c.decodeIfPresent(String.self, forKey: .daemonVersion)
             code = try? c.decodeIfPresent(String.self, forKey: .code)
             message = try? c.decodeIfPresent(String.self, forKey: .message)
             // An older daemon sends no detail, and a malformed one is ignored: the code decides.
@@ -436,7 +439,7 @@ nonisolated enum MeshProbe {
     /// `refused` with its code, anything else `noAnswer`.
     static func outcome(reply line: Data, memberId: String) -> Outcome {
         switch MeshReply.decode(line) {
-        case .health(let version, let machineId):
+        case .health(let version, let machineId, _):
             if let machineId, machineId != memberId { return .refused(code: "PEER_IDENTITY", detail: nil) }
             return .answered(protocolVersion: version)
         // The daemon's word that the connection to the member ended first.

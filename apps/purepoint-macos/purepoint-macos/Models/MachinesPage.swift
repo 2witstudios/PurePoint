@@ -82,6 +82,7 @@ nonisolated enum MachinesPage {
         static let machineNeedsUpdate =
             "<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it."
         static let machineNeedsUpdateFirst = "Needs an update before you can add an admin."
+        static let updateNotAllowed = "<this> isn't allowed to update <name>."
         static let settleTitle = "Settle with the recovery key"
         static let settleText =
             "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now."
@@ -357,6 +358,13 @@ nonisolated enum MachinesPage {
         }
         guard let theirs = version.flatMap(parse), let ours = parse(mine) else { return false }
         return theirs.lexicographicallyPrecedes(ours)
+    }
+
+    /// Why Update… is missing for `name`, which runs `version`; nil unless that is older than `mine` and
+    /// this machine isn't `allowed` to update it (nil: not known).
+    static func updateNotAllowed(name: String, version: String?, mine: String, allowed: Bool?) -> String? {
+        guard allowed == false, isOlder(version, than: mine) else { return nil }
+        return Words.text(Words.updateNotAllowed, name: name)
     }
 
     /// "Version 8 · up to date", against the policy version this machine holds.

@@ -19,6 +19,9 @@ struct MachineItem: Identifiable {
     /// Its connection from this app; nil for this machine.
     var machine: MachineState?
 
+    /// The release its daemon runs, from the mesh or, on the iPad, from the machine itself.
+    var daemonVersion: String? { row?.daemonVersion ?? machine?.daemonVersion }
+
     /// Its status on its own page, where a notice already says that it misses changes.
     var pageStatus: MachinesPage.Status {
         guard var row, row.missesChanges, status.tone != .off else { return status }

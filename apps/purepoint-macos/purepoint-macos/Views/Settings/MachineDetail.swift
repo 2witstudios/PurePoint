@@ -20,6 +20,11 @@ struct MachineDetail: View {
         }
     }
 
+    /// Nil until this Mac's daemon has said what it may do there.
+    private var mayUpdate: Bool? {
+        appState.meshRoster.isAdmin ? true : item.machine?.meshGrants?.allowsOnComputer("daemon_update")
+    }
+
     /// Too old to read added admins, which the connection card says.
     private var needsUpdate: Bool { item.row?.needsUpdate == true }
 
@@ -42,7 +47,7 @@ struct MachineDetail: View {
                 MachineMenu { menu }.disabled(page.working)
             }
             MachineUpdateCard(item: item, canUpdate: allowed.contains(.update), update: confirmUpdate)
-            MachineConnectionCard(item: item)
+            MachineConnectionCard(item: item, mayUpdate: mayUpdate)
             SettingsCard(title: "What this machine can do") {
                 SettingsCardSection {
                     Text(MachinesPage.Words.text(MachinesPage.Words.machineCanDo, name: item.name))

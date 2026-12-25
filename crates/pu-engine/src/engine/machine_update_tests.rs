@@ -710,6 +710,41 @@ fn given_a_restart_should_settle_the_record_by_the_version_that_runs() {
     }
 }
 
+/// The Mac app's daemon in v0.20.0 says it is 0.1.0, and so does the record
+/// it leaves: that daemon goes on with the update, and the next one, which
+/// says its real version, ends it as done.
+#[test]
+fn given_a_mac_that_leaves_v0_20_0_should_go_on_then_be_done_on_the_release() {
+    for phase in [UpdatePhase::Installing, UpdatePhase::Restarting] {
+        for to_version in [Some("0.20.1".to_string()), None] {
+            let mut saved = Saved {
+                state: UpdateState {
+                    id: "up-1".into(),
+                    phase,
+                    from_version: "0.1.0".into(),
+                    to_version,
+                    message: None,
+                    started_at: 0,
+                    updated_at: 0,
+                },
+                run: Some(SavedRun {
+                    by: "local".into(),
+                    by_app: true,
+                    deadline: crate::mesh::unix_now() + 600,
+                }),
+            };
+            assert!(saved.goes_on("0.1.0").is_some(), "the old daemon, back");
+            assert!(!arrived(&saved.state, "0.1.0"));
+
+            assert_eq!(saved.goes_on("0.20.1"), None);
+            settle(&mut saved.state, "0.20.1");
+            assert_eq!(saved.state.phase, UpdatePhase::Done);
+            assert_eq!(saved.state.to_version.as_deref(), Some("0.20.1"));
+            assert_eq!(saved.state.message, None);
+        }
+    }
+}
+
 /// `MeshUpdate` and `MeshUpdateStatus` over a real session: the other
 /// machine's record comes back under its member ID.
 #[cfg(unix)]

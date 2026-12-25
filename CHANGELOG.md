@@ -101,6 +101,20 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.20.1] — 2026-12-25
+
+This release makes a Mac report the version it really runs, so your other machines can tell whether it is up to date.
+
+It works together with v0.20.0: the daemon protocol is still version 27, and iPhones and iPads need no new build to connect.
+
+### Changed
+
+- **Settings › Machines & devices says when this machine isn't allowed to update another one.** Where that machine runs an older version, its page on the Mac and Windows now says so, instead of only leaving out **Update…**.
+
+### Fixed
+
+- **A Mac says which version it runs.** With the Mac app of v0.20.0, `pu health --json` and the Mac's page in Settings › Machines & devices on your other machines said 0.1.0, and always showed an update as available. Asking a Mac to update when it was already up to date ended in an error.
+
 ## [0.20.0] — 2026-12-25
 
 This release puts a live phone simulator beside your chat, for you and your agents, and lets you update your other machines from one place and see how it went.

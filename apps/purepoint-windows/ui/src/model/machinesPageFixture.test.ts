@@ -16,6 +16,7 @@ import {
   deviceAccess,
   deviceLine,
   isOlderVersion,
+  updateNotAllowed,
   joinCodeFrom,
   machineLine,
   machineStatus,
@@ -59,6 +60,12 @@ const fixture = JSON.parse(fixtureText) as {
     expect: { add: string[]; remove: number[] };
   }[];
   versions: { version: string | null; mine: string; older: boolean }[];
+  updateNotAllowed: {
+    version: string | null;
+    mine: string;
+    allowed: boolean | null;
+    shown: boolean;
+  }[];
   networks: { address: string; network: string }[];
   joinCodes: { pasted: string; code: string }[];
   stays: {
@@ -182,6 +189,11 @@ describe('Machines & devices (docs/reference/fixtures/machines-page)', () => {
   it('versions, networks and pasted codes', () => {
     for (const { version, mine, older } of fixture.versions) {
       expect(isOlderVersion(version, mine), `${String(version)} < ${mine}`).toBe(older);
+    }
+    for (const { version, mine, allowed, shown } of fixture.updateNotAllowed) {
+      expect(updateNotAllowed('studio', version, mine, allowed)).toBe(
+        shown ? "This PC isn't allowed to update studio." : null,
+      );
     }
     expect(reachableAddresses(fixture.networks.map(({ address }) => address))).toEqual(
       fixture.networks,

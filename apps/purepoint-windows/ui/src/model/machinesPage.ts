@@ -170,6 +170,21 @@ export function isOlderVersion(version: string | null, mine: string): boolean {
   return false;
 }
 
+/**
+ * Why Update… is missing for `name`, which runs `version`; null unless that is older than `mine` and
+ * this PC isn't `allowed` to update it (null: not known).
+ */
+export function updateNotAllowed(
+  name: string,
+  version: string | null,
+  mine: string,
+  allowed: boolean | null,
+): string | null {
+  return allowed === false && isOlderVersion(version, mine)
+    ? pageWords(PAGE_WORDS.updateNotAllowed, { name })
+    : null;
+}
+
 /** "Version 8 · up to date", against the policy version this PC holds. */
 export function policyLine(version: number, mine: number): string {
   const text = `Version ${String(version)}`;
@@ -396,6 +411,7 @@ export const PAGE_WORDS = {
   machineNeedsUpdate:
     '<name> runs an older PurePoint. It misses changes to the mesh, including removals, until you update it.',
   machineNeedsUpdateFirst: 'Needs an update before you can add an admin.',
+  updateNotAllowed: "<this> isn't allowed to update <name>.",
   settleTitle: 'Settle with the recovery key',
   settleText:
     "Enter the mesh's recovery key. It was shown once, on the machine where the mesh was made. The mesh keeps what <here> has now.",

@@ -373,6 +373,19 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("CODE_SIGN_IDENTITY=-", archive)
         self.assertIn("CODE_SIGNING_REQUIRED=NO", archive)
 
+    def test_the_apps_daemon_reports_the_apps_version(self):
+        script = PBXPROJ.read_text().split("shellScript = ", 1)[1]
+        release, debug = script.split("cargo build --manifest-path", 1)[0], script.split(r"\nelse\n", 1)[1]
+        export = r'export PU_RELEASE_VERSION=\"$MARKETING_VERSION\"'
+        self.assertLess(release.index(export), release.index("cargo build --release"))
+        self.assertNotIn("PU_RELEASE_VERSION", debug.split("\n", 1)[0])
+        proof = load(RELEASE_PROOF)["jobs"]["archive"]
+        for job, version in ((self.jobs["build-macos"], "$VERSION"), (proof, "$APP_VERSION")):
+            runs = run_text(job)
+            self.assertIn(f'MARKETING_VERSION="{version}"', runs)
+            self.assertRegex(runs, rf'smoke-macos-app\.sh \\\n.*PurePoint\.app"? "{re.escape(version)}"')
+            self.assertLess(runs.index("xcodebuild archive"), runs.index("smoke-macos-app.sh"))
+
     def test_release_builds_restore_no_cache(self):
         for name, job in self.jobs.items():
             for step in steps(job):

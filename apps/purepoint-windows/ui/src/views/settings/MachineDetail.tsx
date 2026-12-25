@@ -35,6 +35,7 @@ import {
   deviceAccess,
   dialledAddresses,
   isOlderVersion,
+  updateNotAllowed,
   machineHelp,
   machineStatus,
   pageWords,
@@ -272,6 +273,7 @@ export function MachineDetail({
   version,
   nowSeconds,
   updates,
+  mayUpdate,
   actions,
 }: {
   row: MeshComputerRow;
@@ -282,6 +284,8 @@ export function MachineDetail({
   version: string;
   nowSeconds: number;
   updates: MachineUpdates;
+  /** Whether this PC may update it; null while that isn't known. */
+  mayUpdate: boolean | null;
   actions: MachineActions;
 }) {
   const known = useStore(updates.store, (current) => current.known.get(row.id));
@@ -304,6 +308,9 @@ export function MachineDetail({
   // Only a machine that doesn't answer may be asleep; one that refuses is awake.
   const unreachable = row.state === 'unreachable' || row.state === 'timeout';
   const older = isOlderVersion(row.daemonVersion, version) || row.needsUpdate === true;
+  const notAllowed = row.offline
+    ? null
+    : updateNotAllowed(row.name, row.daemonVersion, version, mayUpdate);
   const makers = foundingNames(roster);
   const hidden = connection?.hiddenProjectCount ?? 0;
   const connect =
@@ -417,6 +424,11 @@ export function MachineDetail({
               {missesChanges === true
                 ? pageWords(PAGE_WORDS.machineNeedsUpdate, { name: row.name })
                 : PAGE_WORDS.machineNeedsUpdateFirst}
+            </div>
+          )}
+          {notAllowed !== null && (
+            <div className="machines-help" data-testid="machines-update-not-allowed">
+              {notAllowed}
             </div>
           )}
           {!disconnected && row.state === 'ok' && (
