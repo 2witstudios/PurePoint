@@ -412,6 +412,20 @@ describe('ProjectState', () => {
     }
   });
 
+  it('never sends a change again whose answer was lost on the way from another machine', async () => {
+    const {
+      project,
+      requests,
+      owner: o,
+    } = setup((request) =>
+      request.type === 'kill' ? { type: 'error', code: 'ANSWER_LOST', message: 'lost' } : status(),
+    );
+    project.killAgent('ag-1');
+    await until(() => o.toasts.length > 0);
+    expect(requests.filter(({ type }) => type === 'kill')).toHaveLength(1);
+    expect(o.toasts).toEqual(['lost']);
+  });
+
   it('does not replay a rename after the daemon may have handled it', async () => {
     const { project, requests, logs } = setup((request) =>
       request.type === 'rename'

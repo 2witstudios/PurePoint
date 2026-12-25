@@ -59,6 +59,9 @@ pub mod codes {
     pub const PEER_BUSY: &str = "PEER_BUSY";
     /// No candidate address completed a handshake (C25).
     pub const PEER_UNREACHABLE: &str = "PEER_UNREACHABLE";
+    /// The connection to a peer was lost after a request went out and before
+    /// its answer came: the peer may have carried it out (MESH-ISSUE.106).
+    pub const ANSWER_LOST: &str = "ANSWER_LOST";
     /// The peer is not the member expected (C25).
     pub const PEER_IDENTITY: &str = "PEER_IDENTITY";
     /// The machine called has no policy that lists the caller yet (V9).

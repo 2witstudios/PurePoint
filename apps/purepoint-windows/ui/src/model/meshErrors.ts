@@ -88,6 +88,15 @@ export const MESH_ERRORS: readonly MeshErrorRow[] = [
     action: { kind: 'retry', label: 'Retry' },
   },
   {
+    code: 'ANSWER_LOST',
+    title: 'No answer from <name>',
+    message:
+      '<name> may have done this: the connection ended before it answered. Check before trying again.',
+    offline: false,
+    retry: 'none',
+    action: null,
+  },
+  {
     code: 'PEER_IDENTITY',
     title: '<name> answered with the wrong identity',
     message: 'The machine that answered is not <name>.',

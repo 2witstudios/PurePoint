@@ -439,6 +439,9 @@ nonisolated enum MeshProbe {
         case .health(let version, let machineId):
             if let machineId, machineId != memberId { return .refused(code: "PEER_IDENTITY", detail: nil) }
             return .answered(protocolVersion: version)
+        // The daemon's word that the connection to the member ended first.
+        case .error("ANSWER_LOST", _, _):
+            return .noAnswer
         case .error(let code, _, let detail):
             return .refused(code: code, detail: detail)
         case .other:

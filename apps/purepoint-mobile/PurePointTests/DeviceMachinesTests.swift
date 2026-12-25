@@ -230,6 +230,20 @@ final class DeviceMachinesTests: XCTestCase {
         XCTAssertEqual(refused.state, "failed")
     }
 
+    /// The other machine may have made the change: it says so, and is never sent again by itself.
+    func testGivenAChangeWhoseAnswerWasLostItShouldBeUncertainAndSentOnce() async throws {
+        serve(studio)
+        for (kind, action) in [
+            ("rename", WorkspaceRequest.Action.rename(agent: "ag-1", name: "new")), ("migrate_worktrees", .migrateWorktrees(apply: true)),
+        ] {
+            studio.fail(kind, "lost", code: "ANSWER_LOST")
+            let result = await perform(action)
+            XCTAssertEqual(result.state, "uncertain", kind)
+            XCTAssertEqual(result.message?.contains("may still have been made"), false, "the code's own words say it")
+            XCTAssertEqual(studio.kinds.filter { $0 == kind }.count, 1, kind)
+        }
+    }
+
     func testGivenAnAgentOfAnotherProjectNothingShouldBeSent() async throws {
         serve(studio)
         for action in [WorkspaceRequest.Action.stop(agent: "ag-9"), .rename(agent: "ag-9", name: "x")] {
