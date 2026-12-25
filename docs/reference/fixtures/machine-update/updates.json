@@ -1,0 +1,223 @@
+{
+  "about": "Updating another machine (MESH-ADMIN, C51). `requests` are what a client writes: the two mesh requests any app sends, and the two only the machine's own desktop app sends to its own daemon. `responses` are what the daemon writes: `update_status` in each phase (`message` is one plain sentence, set only when `failed`; `to_version` equal to `from_version` when `done` means it was already up to date), `update_status` with a null `update` (never asked for one; or, answering `mesh_update`, started on a version too old to report progress), and `app_update_requested`, which comes on the `register_app` connection after its `ok`. Times are Unix seconds. Loaded by pu-core's protocol tests, the Swift tests and the Windows vitest.",
+  "requests": [
+    {
+      "name": "update a machine",
+      "message": {
+        "type": "mesh_update",
+        "member": "m-desk",
+        "version": null
+      }
+    },
+    {
+      "name": "ask how an update went",
+      "message": {
+        "type": "mesh_update_status",
+        "member": "m-desk"
+      }
+    },
+    {
+      "name": "register a Mac app",
+      "message": {
+        "type": "register_app",
+        "path": "/Applications/PurePoint.app",
+        "version": "0.20.0",
+        "can_update": true
+      }
+    },
+    {
+      "name": "register a Windows development build",
+      "message": {
+        "type": "register_app",
+        "path": "C:\\Program Files\\PurePoint\\PurePoint.exe",
+        "version": "0.20.0",
+        "can_update": false
+      }
+    },
+    {
+      "name": "report downloading",
+      "message": {
+        "type": "report_app_update",
+        "id": "up-1a2b3c4d",
+        "phase": "downloading",
+        "to_version": null,
+        "message": null
+      }
+    },
+    {
+      "name": "report installing",
+      "message": {
+        "type": "report_app_update",
+        "id": "up-1a2b3c4d",
+        "phase": "installing",
+        "to_version": "0.20.0",
+        "message": null
+      }
+    },
+    {
+      "name": "report restarting",
+      "message": {
+        "type": "report_app_update",
+        "id": "up-1a2b3c4d",
+        "phase": "restarting",
+        "to_version": "0.20.0",
+        "message": null
+      }
+    },
+    {
+      "name": "report done",
+      "message": {
+        "type": "report_app_update",
+        "id": "up-1a2b3c4d",
+        "phase": "done",
+        "to_version": "0.19.0",
+        "message": null
+      }
+    },
+    {
+      "name": "report failed",
+      "message": {
+        "type": "report_app_update",
+        "id": "up-1a2b3c4d",
+        "phase": "failed",
+        "to_version": null,
+        "message": "The update could not be downloaded."
+      }
+    }
+  ],
+  "responses": [
+    {
+      "name": "downloading",
+      "message": {
+        "type": "update_status",
+        "member": "m-desk",
+        "update": {
+          "id": "up-1a2b3c4d",
+          "phase": "downloading",
+          "from_version": "0.19.0",
+          "to_version": null,
+          "message": null,
+          "started_at": 1766600000,
+          "updated_at": 1766600042
+        }
+      }
+    },
+    {
+      "name": "installing",
+      "message": {
+        "type": "update_status",
+        "member": "m-desk",
+        "update": {
+          "id": "up-1a2b3c4d",
+          "phase": "installing",
+          "from_version": "0.19.0",
+          "to_version": "0.20.0",
+          "message": null,
+          "started_at": 1766600000,
+          "updated_at": 1766600042
+        }
+      }
+    },
+    {
+      "name": "restarting",
+      "message": {
+        "type": "update_status",
+        "member": "m-desk",
+        "update": {
+          "id": "up-1a2b3c4d",
+          "phase": "restarting",
+          "from_version": "0.19.0",
+          "to_version": "0.20.0",
+          "message": null,
+          "started_at": 1766600000,
+          "updated_at": 1766600042
+        }
+      }
+    },
+    {
+      "name": "done",
+      "message": {
+        "type": "update_status",
+        "member": "m-desk",
+        "update": {
+          "id": "up-1a2b3c4d",
+          "phase": "done",
+          "from_version": "0.19.0",
+          "to_version": "0.20.0",
+          "message": null,
+          "started_at": 1766600000,
+          "updated_at": 1766600042
+        }
+      }
+    },
+    {
+      "name": "already up to date",
+      "message": {
+        "type": "update_status",
+        "member": "m-desk",
+        "update": {
+          "id": "up-1a2b3c4d",
+          "phase": "done",
+          "from_version": "0.19.0",
+          "to_version": "0.19.0",
+          "message": null,
+          "started_at": 1766600000,
+          "updated_at": 1766600042
+        }
+      }
+    },
+    {
+      "name": "failed",
+      "message": {
+        "type": "update_status",
+        "member": "m-desk",
+        "update": {
+          "id": "up-1a2b3c4d",
+          "phase": "failed",
+          "from_version": "0.19.0",
+          "to_version": null,
+          "message": "The download from GitHub stopped.",
+          "started_at": 1766600000,
+          "updated_at": 1766600042
+        }
+      }
+    },
+    {
+      "name": "no update, or one a v0.19 machine can't report",
+      "message": {
+        "type": "update_status",
+        "member": "m-desk",
+        "update": null
+      }
+    },
+    {
+      "name": "a machine in no mesh",
+      "message": {
+        "type": "update_status",
+        "member": null,
+        "update": {
+          "id": "up-1a2b3c4d",
+          "phase": "downloading",
+          "from_version": "0.19.0",
+          "to_version": null,
+          "message": null,
+          "started_at": 1766600000,
+          "updated_at": 1766600042
+        }
+      }
+    },
+    {
+      "name": "register_app accepted",
+      "message": {
+        "type": "ok"
+      }
+    },
+    {
+      "name": "the app is asked to update",
+      "message": {
+        "type": "app_update_requested",
+        "id": "up-1a2b3c4d"
+      }
+    }
+  ]
+}

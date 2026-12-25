@@ -3401,3 +3401,22 @@ fn given_sim_responses_should_use_their_wire_names() {
         r#""simulator""#
     );
 }
+
+/// The apps decode the same file (docs/reference/fixtures/machine-update).
+#[test]
+fn given_the_machine_update_fixture_should_be_exactly_what_the_daemon_reads_and_writes() {
+    fn same<T: serde::Serialize + serde::de::DeserializeOwned>(cases: &serde_json::Value) {
+        for case in cases.as_array().unwrap() {
+            let message = &case["message"];
+            let parsed: T = serde_json::from_value(message.clone())
+                .unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
+            assert_eq!(&serde_json::to_value(&parsed).unwrap(), message);
+        }
+    }
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docs/reference/fixtures/machine-update/updates.json"
+    ))
+    .unwrap();
+    same::<Request>(&fixture["requests"]);
+    same::<Response>(&fixture["responses"]);
+}
