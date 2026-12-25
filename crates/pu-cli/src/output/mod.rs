@@ -197,6 +197,39 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         },
         Response::BrowserFrame { seq, .. } => println!("frame {seq}"),
         Response::BrowserTabClosed { tab_id } => println!("Tab {tab_id} closed"),
+        Response::Sim { sim } | Response::SimAttached { sim } | Response::SimState { sim } => {
+            println!("{}", sim_line(sim))
+        }
+        Response::SimList { sims, support } => {
+            for sim in sims {
+                println!("{}", sim_line(sim));
+            }
+            if sims.is_empty() {
+                println!("No simulators.");
+            }
+            for reason in support.iter().filter_map(|s| s.reason.as_deref()) {
+                println!("{reason}");
+            }
+        }
+        Response::SimSnapshot { sim, tree } => {
+            println!("{}", sim_line(sim));
+            println!("{tree}");
+        }
+        Response::SimScreenshot { path, .. } | Response::SimRecording { path, .. } => {
+            println!("{path}");
+        }
+        Response::SimApps { apps, .. } => {
+            for app in apps {
+                println!("{}  {}", app.app_id, app.name);
+            }
+        }
+        Response::SimLogs { lines, .. } => {
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        Response::SimFrame { seq, .. } => println!("frame {seq}"),
+        Response::SimClosed { message, .. } => println!("{message}"),
         Response::Inventory(report) => {
             let c = &report.summary;
             println!(
@@ -601,6 +634,53 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
 }
 
 /// `<tab id>  <url>  "<title>"`, with loading and driver noted.
+/// `S1  iPhone 17  iOS 26.3  on  ag-1`, with what an agent has to know after it.
+pub fn sim_line(sim: &pu_core::protocol::SimInfo) -> String {
+    use pu_core::protocol::{SimDriver, SimOrientation, SimPlatform, SimPower};
+    let system = match sim.platform {
+        SimPlatform::Ios => "iOS",
+        SimPlatform::Android => "Android",
+    };
+    let power = match sim.power {
+        SimPower::Off => "off",
+        SimPower::Booting => "booting",
+        SimPower::On => "on",
+        SimPower::ShuttingDown => "shutting down",
+    };
+    let mut line = format!(
+        "{}  {}  {system} {}  {power}",
+        sim.sim_id, sim.name, sim.os_version
+    );
+    if let Some(screen) = &sim.screen {
+        let turned = match screen.orientation {
+            SimOrientation::Portrait => "",
+            SimOrientation::PortraitUpsideDown => " upside down",
+            SimOrientation::LandscapeLeft | SimOrientation::LandscapeRight => " landscape",
+        };
+        line.push_str(&format!("  {}x{}{turned}", screen.width, screen.height));
+    }
+    if sim.made_by_purepoint {
+        line.push_str("  [PurePoint's]");
+    }
+    if let Some(claim) = &sim.claim {
+        let holder = claim.agent_id.as_deref().unwrap_or("another project");
+        line.push_str(&format!("  [used by {holder}]"));
+    }
+    if sim.driver == SimDriver::Human {
+        line.push_str("  [a person is driving]");
+    }
+    if sim.recording {
+        line.push_str("  [recording]");
+    }
+    if let Some(progress) = &sim.progress {
+        line.push_str(&format!("  {}", progress.message));
+    }
+    if let Some(problem) = &sim.problem {
+        line.push_str(&format!("  {}", problem.message));
+    }
+    line
+}
+
 pub fn browser_tab_line(tab: &pu_core::protocol::BrowserTabInfo) -> String {
     let mut line = format!("{}  {}", tab.tab_id, tab.url);
     if !tab.title.is_empty() {

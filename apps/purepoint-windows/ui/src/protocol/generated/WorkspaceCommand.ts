@@ -31,4 +31,5 @@ export type WorkspaceCommand =
       new_pane?: PaneSide | null;
     }
   | { action: 'close_tab'; tab: number }
-  | { action: 'show_page'; browser_tab: string };
+  | { action: 'show_page'; browser_tab: string }
+  | { action: 'show_sim'; sim_id: string };

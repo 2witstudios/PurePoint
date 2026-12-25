@@ -1635,6 +1635,9 @@ impl Engine {
                 Ok(tab) => Response::BrowserAttached { tab: tab.info() },
                 Err(error) => error.into_response(),
             },
+            Request::Sim { .. } | Request::SimAttach { .. } => {
+                Response::error("SIM_UNAVAILABLE", "this daemon cannot run simulators yet")
+            }
             Request::Input {
                 agent_id,
                 data,

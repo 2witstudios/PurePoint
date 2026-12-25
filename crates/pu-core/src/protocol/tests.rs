@@ -856,7 +856,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 26);
+    assert_eq!(PROTOCOL_VERSION, 27);
 }
 
 #[test]
@@ -954,6 +954,9 @@ fn given_each_workspace_command_should_round_trip() {
         WorkspaceCommand::ShowPage {
             browser_tab: "T1".into(),
         },
+        WorkspaceCommand::ShowSim {
+            sim_id: "S1".into(),
+        },
     ];
     for command in commands {
         assert_eq!(round_trip(&command), command);
@@ -1027,6 +1030,7 @@ fn sample_answer() -> WorkspaceAnswer {
                     agent_id: None,
                     url: Some("file:///q.html".into()),
                     path: None,
+                    sim_id: None,
                     opened_by: Some("ag-a".into()),
                     opened_at_ms: Some(1),
                 }],
@@ -3268,5 +3272,132 @@ fn given_a_join_with_a_code_should_have_v8s_wire() {
     assert_eq!(
         serde_json::from_value::<MeshJoining>(wire).unwrap(),
         joining
+    );
+}
+
+// --- Simulators (SIM) ---
+
+#[test]
+fn given_every_sim_op_should_round_trip_and_default_its_simulator() {
+    let ops = [
+        r#"{"action":"list"}"#,
+        r#"{"action":"open"}"#,
+        r#"{"action":"open","sim":"iPhone 17","platform":"ios","wait":false}"#,
+        r#"{"action":"close"}"#,
+        r#"{"action":"shutdown"}"#,
+        r#"{"action":"snapshot"}"#,
+        r#"{"action":"tap","target":{"by":"ref","ref":"e3"}}"#,
+        r#"{"action":"tap","target":{"by":"label","label":"General"},"hold_ms":800}"#,
+        r#"{"action":"tap","target":{"by":"point","x":1,"y":2.5}}"#,
+        r#"{"action":"type","text":"hi","submit":true}"#,
+        r#"{"action":"type","target":{"by":"ref","ref":"e5"},"text":"hi"}"#,
+        r#"{"action":"swipe","from":{"x":1,"y":2},"to":{"x":3,"y":4}}"#,
+        r#"{"action":"scroll","direction":"down"}"#,
+        r#"{"action":"press","key":"Enter"}"#,
+        r#"{"action":"button","button":"back"}"#,
+        r#"{"action":"rotate","orientation":"landscape_left"}"#,
+        r#"{"action":"appearance","appearance":"dark"}"#,
+        r#"{"action":"screenshot"}"#,
+        r#"{"action":"record","on":true,"path":"/tmp/a.mp4"}"#,
+        r#"{"action":"install","path":"/b/App.app"}"#,
+        r#"{"action":"apps"}"#,
+        r#"{"action":"launch","app_id":"com.example"}"#,
+        r#"{"action":"terminate","app_id":"com.example"}"#,
+        r#"{"action":"open_url","url":"myapp://x"}"#,
+        r#"{"action":"logs"}"#,
+        r#"{"action":"wait","text":"Done"}"#,
+        r#"{"action":"control","driver":"human"}"#,
+        r#"{"action":"input","event":{"kind":"touch","phase":"end","x":0.1,"y":0.2}}"#,
+        r#"{"action":"input","event":{"kind":"text","text":"é"}}"#,
+        r#"{"action":"input","event":{"kind":"button","button":"home"}}"#,
+        r#"{"action":"resize","width":600,"height":1300}"#,
+        r#"{"action":"frame_ack","seq":9}"#,
+    ];
+    for json in ops {
+        let mut op: SimOp = serde_json::from_str(json).unwrap_or_else(|e| panic!("{json}: {e}"));
+        assert_eq!(round_trip(&op), op, "{json}");
+        assert_eq!(op.sim_id(), None, "{json}");
+        op.default_sim("S1");
+        let names_one = !matches!(op, SimOp::List | SimOp::Open { .. });
+        assert_eq!(op.sim_id(), names_one.then_some("S1"), "{json}");
+        op.default_sim("S2");
+        assert_ne!(op.sim_id(), Some("S2"), "{json}");
+    }
+}
+
+#[test]
+fn given_a_sim_request_should_carry_its_project_and_caller() {
+    let json = r#"{"type":"sim","project_root":"/p","caller":"ag-a","op":{"action":"open"}}"#;
+    let mut request: Request = serde_json::from_str(json).unwrap();
+    assert_eq!(request.project_root_mut().map(|r| r.as_str()), Some("/p"));
+    assert!(matches!(
+        &request,
+        Request::Sim { caller: Some(caller), op: SimOp::Open { sim: None, platform: None, wait: true }, .. }
+            if caller == "ag-a"
+    ));
+    let attach = r#"{"type":"sim_attach","project_root":"/p","sim_id":"S1"}"#;
+    let request: Request = serde_json::from_str(attach).unwrap();
+    assert_eq!(request.project_root(), Some("/p"));
+    assert_eq!(serde_json::to_string(&request).unwrap(), attach);
+}
+
+#[test]
+fn given_sim_ops_should_say_which_act_and_which_need_a_stream() {
+    let op = |json: &str| serde_json::from_str::<SimOp>(json).unwrap();
+    for json in [
+        r#"{"action":"tap","target":{"by":"ref","ref":"e1"}}"#,
+        r#"{"action":"shutdown"}"#,
+        r#"{"action":"install","path":"a.app"}"#,
+        r#"{"action":"rotate"}"#,
+    ] {
+        assert!(op(json).acts(), "{json}");
+        assert!(!op(json).is_stream_only(), "{json}");
+    }
+    for json in [
+        r#"{"action":"snapshot"}"#,
+        r#"{"action":"screenshot"}"#,
+        r#"{"action":"logs"}"#,
+        r#"{"action":"control","driver":"agent"}"#,
+    ] {
+        assert!(!op(json).acts(), "{json}");
+    }
+    assert!(op(r#"{"action":"frame_ack","seq":1}"#).is_stream_only());
+}
+
+#[test]
+fn given_a_minimal_sim_info_should_read_what_is_left_out() {
+    let json = r#"{"sim_id":"S1","name":"Pixel 9","platform":"android","os_version":"16","power":"off","driver":"agent"}"#;
+    let info: SimInfo = serde_json::from_str(json).unwrap();
+    assert_eq!(info.kind, SimKind::Simulator);
+    assert!(!info.made_by_purepoint && info.claim.is_none() && info.buttons.is_empty());
+    assert_eq!(round_trip(&info), info);
+}
+
+#[test]
+fn given_sim_responses_should_use_their_wire_names() {
+    let frame = Response::SimFrame {
+        sim_id: "S1".into(),
+        seq: 3,
+        data: "/9j/".into(),
+        width: 552,
+        height: 1200,
+        rotation: 90,
+    };
+    assert_eq!(
+        serde_json::to_string(&frame).unwrap(),
+        r#"{"type":"sim_frame","sim_id":"S1","seq":3,"data":"/9j/","width":552,"height":1200,"rotation":90}"#
+    );
+    let closed = Response::SimClosed {
+        sim_id: "S1".into(),
+        reason: SimClosedReason::InUse,
+        message: "m".into(),
+    };
+    assert_eq!(
+        serde_json::to_string(&closed).unwrap(),
+        r#"{"type":"sim_closed","sim_id":"S1","reason":"in_use","message":"m"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&TabContent::Simulator).unwrap(),
+        r#""simulator""#
     );
 }

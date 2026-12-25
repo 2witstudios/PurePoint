@@ -6,6 +6,7 @@ mod payloads;
 mod placement;
 mod project_settings;
 mod push;
+mod sim;
 mod skills;
 mod targets;
 mod triggers;
@@ -21,6 +22,7 @@ pub use payloads::*;
 pub use placement::*;
 pub use project_settings::*;
 pub use push::*;
+pub use sim::*;
 pub use skills::*;
 pub use targets::*;
 pub use triggers::*;
@@ -31,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, CommitCheckPhase, CommitChecks, TriggerDraft, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 26;
+pub const PROTOCOL_VERSION: u32 = 27;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -569,6 +571,22 @@ pub enum Request {
         project_root: String,
         #[serde(default)]
         tab_id: Option<String>,
+    },
+    /// An operation on one of this machine's simulators (`docs/product/simulator.md`).
+    Sim {
+        project_root: String,
+        /// The agent asking (`PU_AGENT_ID`), which holds the claim; `None` for the person.
+        /// Ignored on an attach stream.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<String>,
+        op: SimOp,
+    },
+    /// Watch and drive a simulator: `SimAttached`, then `SimFrame` and `SimState` until it
+    /// is gone (`SimClosed`) or the client sends a line that is not a `sim` request. One
+    /// that is off or booting may be attached to: its frames follow once it is on.
+    SimAttach {
+        project_root: String,
+        sim_id: String,
     },
     Rename {
         project_root: String,
@@ -2025,6 +2043,68 @@ pub enum Response {
     BrowserTabClosed {
         tab_id: String,
     },
+    Sim {
+        sim: SimInfo,
+    },
+    SimList {
+        /// PurePoint's own first, then the ones that are on, then by name.
+        sims: Vec<SimInfo>,
+        /// One entry per platform.
+        support: Vec<SimSupport>,
+    },
+    SimSnapshot {
+        sim: SimInfo,
+        /// Indented outline; usable elements carry `[ref=eN]`.
+        tree: String,
+    },
+    SimScreenshot {
+        sim_id: String,
+        /// A PNG on the daemon's machine.
+        path: String,
+    },
+    SimRecording {
+        sim_id: String,
+        /// An MP4 on the daemon's machine.
+        path: String,
+    },
+    SimApps {
+        sim_id: String,
+        apps: Vec<SimApp>,
+    },
+    SimLogs {
+        sim_id: String,
+        /// The app the lines are from, when one was named or is in front.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        app_id: Option<String>,
+        lines: Vec<String>,
+    },
+    SimAttached {
+        sim: SimInfo,
+    },
+    /// One video frame. The viewer acks it with a `frame_ack` op; at most two frames are
+    /// unacknowledged, and older undrawn frames are skipped.
+    SimFrame {
+        sim_id: String,
+        seq: u64,
+        /// Base64 JPEG, not turned: a simulator in landscape still sends portrait pictures.
+        data: String,
+        /// The picture's size in pixels, before turning.
+        width: u32,
+        height: u32,
+        /// Degrees to turn the picture clockwise to show it upright: 0, 90, 180 or 270.
+        rotation: u16,
+    },
+    SimState {
+        sim: SimInfo,
+    },
+    /// The stream is over.
+    SimClosed {
+        sim_id: String,
+        reason: SimClosedReason,
+        /// In words for the person.
+        message: String,
+    },
     WorkspaceSubscribed,
     /// A command for the subscribed app to apply and answer (`Request::AnswerWorkspace`).
     WorkspaceEvent {
@@ -2641,6 +2721,14 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::BrowserAttach {
+                project_root: $root,
+                ..
+            }
+            | Self::Sim {
+                project_root: $root,
+                ..
+            }
+            | Self::SimAttach {
                 project_root: $root,
                 ..
             }

@@ -619,6 +619,9 @@ export function runWorkspaceCommand(
         env,
         done,
       );
+
+    case 'show_sim':
+      return done('refused', 'This app cannot show simulators yet.');
   }
 }
 

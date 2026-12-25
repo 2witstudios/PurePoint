@@ -264,7 +264,7 @@ macro_rules! request_classes {
 /// The MESH-OPS operation name of `request`: its wire tag (`FsWrite` is
 /// `fs_write`), which is what a grant names, or for C42's groups the
 /// group's name (`AddProject` is `projects`). Listing browser tabs is
-/// `browser_attach`.
+/// `browser_attach`, and listing simulators `sim_attach`.
 pub fn operation_name(request: &Request) -> String {
     use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_MESH_JOIN, OP_PROJECTS, OP_PUSH_REGISTER};
     match request {
@@ -288,6 +288,10 @@ pub fn operation_name(request: &Request) -> String {
             op: pu_core::protocol::BrowserOp::List,
             ..
         } => return snake("BrowserAttach"),
+        Request::Sim {
+            op: pu_core::protocol::SimOp::List,
+            ..
+        } => return snake("SimAttach"),
         _ => {}
     }
     snake(variant_name(request))
@@ -485,6 +489,9 @@ request_classes! {
         // Browser.
         Browser,
         BrowserAttach,
+        // Simulators.
+        Sim,
+        SimAttach,
         // Conversations.
         ConversationGet,
         ConversationPoll,
