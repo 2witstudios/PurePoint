@@ -806,6 +806,9 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   device_hello: passthrough(),
   device_grants: passthrough(),
   mesh_admin_result: passthrough(),
+  update_status: passthrough(),
+  // Sent only to the backend's own registration (`src-tauri/src/remote_update.rs`).
+  app_update_requested: passthrough(),
   mesh_effective_grants_result: passthrough(),
   // Hub mesh P7 (MESH-PLACE): the location picker's data.
   project_locations: passthrough(),

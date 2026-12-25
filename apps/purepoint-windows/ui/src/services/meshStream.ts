@@ -69,6 +69,7 @@ import {
 } from '../model/meshDeviceJoin';
 import { MESH_GRANT_NOT_FOUND, type MeshPreset } from '../model/meshGrants';
 import { PAGE_WORDS, setAccessRequests } from '../model/machinesPage';
+import { MachineUpdates } from './machineUpdates';
 import { type DaemonErrorKind, daemonRequest, isDaemonError } from './daemon';
 import { SUBSCRIPTION_EVENTS, type SubscriptionStateEvent } from './subscriptions';
 
@@ -207,6 +208,11 @@ function changeRefusal({ unanswered, ...refusal }: SendRefusal): DaemonRefusal {
 
 export class MeshFollower {
   readonly store: StoreApi<MeshFollowState>;
+  /** The other machines' updates, asked for from here or shown on their pages. */
+  readonly updates = new MachineUpdates(async (request) => {
+    const reply = await this.send(request);
+    return reply.refusal === null ? reply : { ...reply, refusal: changeRefusal(reply.refusal) };
+  });
   private readonly backend: MeshBackend;
   private readonly rosterListeners = new Set<() => void>();
   private readonly policyListeners = new Set<() => void>();

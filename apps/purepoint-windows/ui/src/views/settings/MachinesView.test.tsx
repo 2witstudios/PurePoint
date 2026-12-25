@@ -12,7 +12,7 @@ import { SettingsView } from './SettingsView.tsx';
 import type { MeshAdminRequest, MeshFollower } from '../../services/meshStream.ts';
 import { MESH_PRESETS, type MeshPolicyGrant, type MeshPreset } from '../../model/meshGrants.ts';
 import { PRESETS } from '../../model/machinesPage.ts';
-import type { Response } from '../../protocol';
+import type { Response, UpdateState } from '../../protocol';
 import { MEMBERS, type RosterOptions, meshFollower, rosterReply } from '../../test/meshDaemon.ts';
 import { meshSnapshot } from '../../test/meshSnapshot.ts';
 import { hostNameStore } from '../../services/hostName.ts';
@@ -321,7 +321,7 @@ describe('a machine', () => {
     expect(menuTitles(detail)).toEqual(['Rename…', 'Remove from mesh…']);
   });
 
-  it('should restart and update only after asking', async () => {
+  it('should restart only after asking', async () => {
     const mesh = meshFollower(rosterReply());
     renderPage({ mesh: mesh.follower });
     const detail = await openDetail('m-studio');
@@ -331,15 +331,107 @@ describe('a machine', () => {
     expect(asked).toHaveTextContent('Its agents stop, and can be resumed');
     fireEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
     expect(mesh.request).not.toHaveBeenCalled();
+  });
 
-    // An older machine has Update… in its header too.
-    fireEvent.click(within(detail).getByRole('button', { name: 'Update…' }));
-    fireEvent.click(
-      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Update' }),
+  /** studio's record of an update, `phase` and all. */
+  const updateReply = (update: Partial<UpdateState>): Response => ({
+    type: 'update_status',
+    member: 'm-studio',
+    update: {
+      id: 'up-1',
+      phase: 'downloading',
+      from_version: '0.17.2',
+      to_version: null,
+      message: null,
+      started_at: NOW,
+      updated_at: NOW,
+      ...update,
+    },
+  });
+
+  it('should say what an update stops, then ask, and show it until it is done', async () => {
+    const mesh = meshFollower(rosterReply(), () => Promise.resolve(updateReply({})));
+    const studio = machine('m-studio', 'studio');
+    const send = vi.fn(() =>
+      Promise.resolve({
+        type: 'inventory',
+        summary: { running_ai_agents: 2, running_terminals: 1 },
+      } as Response),
     );
-    await waitFor(() => {
-      expect(sent(mesh)).toEqual([{ type: 'mesh_update', member: 'm-studio', version: null }]);
+    renderPage({
+      mesh: mesh.follower,
+      machines: [Object.assign(studio, { client: { send } })],
     });
+    const detail = await openDetail('m-studio');
+    mesh.send(meshSnapshot({ members: [ONLINE] }));
+    vi.useFakeTimers();
+    try {
+      // An older machine has Update… in its header too.
+      fireEvent.click(within(detail).getByRole('button', { name: 'Update…' }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const asked = screen.getByRole('alertdialog', { name: 'Update PurePoint on studio?' });
+      expect(asked).toHaveTextContent('2 agents stop, and can be resumed afterwards.');
+      expect(asked).toHaveTextContent('1 terminal ends, with whatever runs in it.');
+      expect(mesh.request).not.toHaveBeenCalled();
+      fireEvent.click(within(asked).getByRole('button', { name: 'Update' }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(sent(mesh)).toEqual([{ type: 'mesh_update', member: 'm-studio', version: null }]);
+      const line = within(detail).getByTestId('machines-update');
+      expect(line).toHaveTextContent('Downloading…');
+      expect(within(detail).queryByRole('button', { name: 'Update…' })).toBeNull();
+
+      // It restarts: no answer for a while is part of that.
+      mesh.updateStatus.mockResolvedValue(updateReply({ phase: 'restarting' }));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      mesh.updateStatus.mockResolvedValue({ type: 'error', code: 'PEER_UNREACHABLE', message: '' });
+      mesh.send(meshSnapshot({ members: [OFFLINE] }));
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(line).toHaveTextContent('Restarting…');
+
+      mesh.updateStatus.mockResolvedValue(updateReply({ phase: 'done', to_version: '0.18.0' }));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(line).toHaveTextContent('Updated to 0.18.0');
+      const reads = mesh.updateStatus.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(mesh.updateStatus).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('given a refused update, should say why on its page and offer Try Again', async () => {
+    const mesh = meshFollower(rosterReply(), () =>
+      Promise.resolve({
+        type: 'error',
+        code: 'UPDATE_UNSUPPORTED',
+        message: 'Open PurePoint on studio and try again.',
+      } as Response),
+    );
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('m-studio');
+    mesh.send(meshSnapshot({ members: [ONLINE] }));
+    choose(detail, 'Update…');
+    // This PC has no connection to ask what runs there.
+    const asked = await screen.findByRole('alertdialog');
+    expect(asked).toHaveTextContent('Its agents stop, and can be resumed afterwards.');
+    fireEvent.click(within(asked).getByRole('button', { name: 'Update' }));
+    const line = await within(detail).findByRole('alert');
+    expect(line).toHaveTextContent("Couldn't update. Open PurePoint on studio and try again.");
+    fireEvent.click(within(line).getByRole('button', { name: 'Try Again' }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('Update PurePoint on studio?');
+  });
+
+  it('given an update asked for elsewhere that failed, should show it when the page opens', async () => {
+    const mesh = meshFollower(rosterReply());
+    mesh.updateStatus.mockResolvedValue(
+      updateReply({ phase: 'failed', message: 'The download from GitHub stopped.' }),
+    );
+    renderPage({ mesh: mesh.follower });
+    const detail = await openDetail('m-studio');
+    mesh.send(meshSnapshot({ members: [ONLINE] }));
+    expect(await within(detail).findByTestId('machines-update')).toHaveTextContent(
+      "Couldn't update. The download from GitHub stopped.",
+    );
   });
 
   it('given Rename…, should check the name as typed and keep the refusal under the field', async () => {

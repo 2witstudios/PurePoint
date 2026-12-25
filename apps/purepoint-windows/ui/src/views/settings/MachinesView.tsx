@@ -64,6 +64,7 @@ import {
   machineLine,
   machineStatus,
 } from '../../model/machinesPage.ts';
+import { type RunningThere, updateConfirmMessage } from '../../model/machineUpdate.ts';
 import type { SidebarConfirmation } from '../../model/sidebarMenu.ts';
 import type { MeshJoining } from '../../protocol';
 import { hostNameStore } from '../../services/hostName.ts';
@@ -115,6 +116,12 @@ type Sheet =
       readonly name: string;
       /** What to say once it is done. */
       readonly done?: string;
+    }
+  | {
+      readonly kind: 'update';
+      readonly row: MeshComputerRow;
+      /** What the update stops there; null when that machine didn't say. */
+      readonly running: RunningThere | null;
     };
 
 /**
@@ -467,6 +474,21 @@ export function MachinesView({
       }
       case 'log':
         return <ConnectionLogDialog machine={sheet.machine} onDismiss={close} />;
+      case 'update':
+        return (
+          <SidebarConfirmationDialog
+            confirmation={{
+              title: meshAdminText(MESH_ADMIN_TEXTS.updateTitle, sheet.row.name),
+              message: updateConfirmMessage(sheet.row.name, sheet.running),
+              confirmTitle: MESH_ADMIN_TEXTS.updateConfirm,
+            }}
+            onConfirm={() => {
+              close();
+              void mesh.updates.update(sheet.row.id, sheet.row.daemonVersion);
+            }}
+            onCancel={close}
+          />
+        );
       case 'confirm':
         return (
           <SidebarConfirmationDialog
@@ -650,6 +672,7 @@ export function MachinesView({
         roster={roster}
         version={version}
         nowSeconds={nowSeconds}
+        updates={mesh.updates}
         actions={{
           rename: admin
             ? () => {
@@ -671,15 +694,9 @@ export function MachinesView({
             : undefined,
           update: allows('daemon_update')
             ? () => {
-                confirm(
-                  {
-                    title: meshAdminText(MESH_ADMIN_TEXTS.updateTitle, row.name),
-                    message: meshAdminText(MESH_ADMIN_TEXTS.updateMessage, row.name),
-                    confirmTitle: MESH_ADMIN_TEXTS.updateConfirm,
-                  },
-                  [{ type: 'mesh_update', member: row.id, version: null }],
-                  row.name,
-                );
+                void runningOn(machineOf(row)).then((running) => {
+                  open({ kind: 'update', row, running });
+                });
               }
             : undefined,
           wake: allows('wake')
@@ -900,6 +917,27 @@ export function MachinesView({
       {sheets()}
     </div>
   );
+}
+
+/** How long the confirmation waits to hear what runs on the machine. */
+const RUNNING_WAIT_MS = 5_000;
+
+/** What runs on `machine`, or null when it doesn't say in time. */
+async function runningOn(machine: MachineState | undefined): Promise<RunningThere | null> {
+  if (machine === undefined) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      resolve(null);
+    }, RUNNING_WAIT_MS);
+  });
+  const asked = machine.client.send({ type: 'inventory', kind: 'summary' }).then(
+    (response) => (response.type === 'inventory' ? response.summary : null),
+    () => null,
+  );
+  const running = await Promise.race([asked, late]);
+  clearTimeout(timer);
+  return running;
 }
 
 /** Where new access applies: where the device already has some, else everywhere. */

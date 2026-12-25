@@ -346,7 +346,7 @@ async fn given_a_verified_download_should_keep_it_when_the_feed_is_checked_again
 struct Asked {
     app: tauri::AppHandle<MockRuntime>,
     service: UpdaterService,
-    reports: Mutex<Vec<(UpdatePhase, Option<String>, Option<String>)>>,
+    reports: Mutex<Vec<Report>>,
     /// The phase the daemon refuses.
     refused: Option<UpdatePhase>,
     installed: AtomicUsize,
@@ -363,7 +363,7 @@ impl Asked {
         }
     }
 
-    async fn update(&self) -> Vec<(UpdatePhase, Option<String>, Option<String>)> {
+    async fn update(&self) -> Vec<Report> {
         let update = remote_update::update(&self.service, self);
         tokio::time::timeout(Duration::from_secs(20), update)
             .await
@@ -383,7 +383,7 @@ impl remote_update::Host for Asked {
 
     async fn report(&self, report: Report) -> bool {
         let wanted = self.refused != Some(report.phase);
-        lock(&self.reports).push((report.phase, report.to_version, report.message));
+        lock(&self.reports).push(report);
         wanted
     }
 
@@ -396,16 +396,12 @@ impl remote_update::Host for Asked {
     }
 }
 
-fn reported(
-    phase: UpdatePhase,
-    version: Option<&str>,
-    message: Option<&str>,
-) -> (UpdatePhase, Option<String>, Option<String>) {
-    (
+fn reported(phase: UpdatePhase, version: Option<&str>, message: Option<&str>) -> Report {
+    Report {
         phase,
-        version.map(str::to_owned),
-        message.map(str::to_owned),
-    )
+        to_version: version.map(str::to_owned),
+        message: message.map(str::to_owned),
+    }
 }
 
 #[tokio::test]
