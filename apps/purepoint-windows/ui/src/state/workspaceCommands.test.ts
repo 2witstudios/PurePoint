@@ -227,11 +227,14 @@ describe('show_sim placement', () => {
     const added = run(registry, show('T1'));
 
     expect(added.message).toBe(
-      'Opened the page as t2 in p1, beside your other pages; it stays behind the simulator the person is driving there.',
+      'Opened the page as t2 in p1, behind the simulator the person is driving. Ask them to look at it.',
     );
     expect(ws(registry).panes[1]?.activeTabId).toBe(1);
     const again = run(registry, show('T1'));
     expect(again.outcome).toBe('unchanged');
+    expect(again.message).toBe(
+      'Already open as t2 in p1, behind the simulator the person is driving. Ask them to look at it.',
+    );
     expect(ws(registry).panes[1]?.activeTabId).toBe(1);
 
     // Once the person hands it back, pages come forward again.
@@ -256,6 +259,32 @@ describe('show_sim placement', () => {
     stop();
     run(registry, showSim('S1'));
     expect(shown).toHaveLength(2);
+  });
+
+  it('never lets a second simulator cover one the person is driving', () => {
+    const registry = makeRegistry();
+    run(registry, showSim('S1'));
+    registry.setSimDriven(root, 'S1', true);
+
+    const second = run(registry, showSim('S2'));
+
+    expect(second.message).toBe(
+      'Opened the simulator as t2 in p1, behind the simulator the person is driving. Ask them to look at it.',
+    );
+    expect(ws(registry).panes[1]?.activeTabId).toBe(1);
+  });
+
+  it('says it connected again when a shown simulator’s stream had ended', () => {
+    const registry = makeRegistry();
+    run(registry, showSim('S1'));
+    registry.setSimEnded(root, 'S1', true);
+
+    const again = run(registry, showSim('S1'));
+
+    expect(again.outcome).toBe('applied');
+    expect(again.message).toBe('Already open as t1 in p1; connected to it again.');
+    registry.setSimEnded(root, 'S1', false);
+    expect(run(registry, showSim('S1')).outcome).toBe('unchanged');
   });
 
   it('lists a simulator tab in the workspace an agent reads', () => {

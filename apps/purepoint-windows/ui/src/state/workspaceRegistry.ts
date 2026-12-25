@@ -1109,19 +1109,23 @@ export class WorkspaceRegistry {
       viewport: this.viewport,
       now: this.now(),
       simDriven: (simId) => this.drivenSims.get(projectRoot)?.has(simId) === true,
+      simEnded: (simId) => this.endedSims.get(projectRoot)?.has(simId) === true,
     };
   }
 
   /** Simulators a person drives now, by project (panes report them). */
   private readonly drivenSims = new Map<string, Set<string>>();
+  /** Simulators whose pane lost its stream, by project (panes report them). */
+  private readonly endedSims = new Map<string, Set<string>>();
 
-  /** A pane reports whether a person drives `simId`, so a page an agent shows won't cover it. */
+  /** A pane reports whether a person drives `simId`, so nothing an agent shows covers it. */
   setSimDriven(projectRoot: string, simId: string, driven: boolean): void {
-    const sims = this.drivenSims.get(projectRoot) ?? new Set<string>();
-    if (driven) sims.add(simId);
-    else sims.delete(simId);
-    if (sims.size > 0) this.drivenSims.set(projectRoot, sims);
-    else this.drivenSims.delete(projectRoot);
+    marked(this.drivenSims, projectRoot, simId, driven);
+  }
+
+  /** A pane reports whether its stream to `simId` ended (an agent showing it reconnects it). */
+  setSimEnded(projectRoot: string, simId: string, ended: boolean): void {
+    marked(this.endedSims, projectRoot, simId, ended);
   }
 
   /**
@@ -1364,4 +1368,13 @@ export function resolvePendingWorkspaceSelection(
     !pending.awaitingLocalProjects &&
     pending.localProjectIds.every((id) => Object.hasOwn(registry.workspacesByProject, id));
   return { selectedId: null, pendingId: allReconciled ? null : pendingId, activeProjectRoot: null };
+}
+
+/** Marks or unmarks `simId` of `projectRoot` in `sims`. */
+function marked(sims: Map<string, Set<string>>, projectRoot: string, simId: string, on: boolean) {
+  const set = sims.get(projectRoot) ?? new Set<string>();
+  if (on) set.add(simId);
+  else set.delete(simId);
+  if (set.size > 0) sims.set(projectRoot, set);
+  else sims.delete(projectRoot);
 }
