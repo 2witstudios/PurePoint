@@ -1049,6 +1049,63 @@ async fn given_text_that_does_not_arrive_should_tell_only_the_pane_that_sent_it(
     assert!(!untold.has_changed().unwrap());
 }
 
+#[tokio::test(start_paused = true)]
+async fn given_an_agents_text_that_does_not_arrive_should_not_answer_ok() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    w.fake.show(&[("Name", 100.0)]);
+    let set = |value: &str| {
+        let field = &mut w.fake.nodes.lock().unwrap()[0];
+        (field.kind, field.value) = ("text-field".into(), value.into());
+    };
+    let into = r#"{"action":"type","target":{"by":"label","label":"Name"},"text":"555-1234"}"#;
+    set("old");
+    assert_eq!(w.code(A, &ag, into).await, "ok");
+    // Typed again: it reads the same, formatted or as dots, and that is right.
+    w.fake.deaf.store(true, Ordering::SeqCst);
+    for value in ["555-1234", "(555) 1234", "••••••"] {
+        set(value);
+        assert_eq!(w.code(A, &ag, into).await, "ok", "{value}");
+    }
+    for value in ["old", ""] {
+        set(value);
+        let error = w.run(A, &ag, into).await.unwrap_err();
+        assert_eq!(error.code, "SIM_FAILED");
+        assert!(error.message.contains("did not arrive"), "{error:?}");
+    }
+    // The phone itself may say so, also when no field was named.
+    let typed = r#"{"action":"type","text":"x"}"#;
+    let (code, ()) = tokio::join!(w.code(A, &ag, typed), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        w.fake.emit(ScreenEvent::NotTyped("no clipboard".into()));
+    });
+    assert_eq!(code, "SIM_FAILED");
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_long_scroll_should_begin_no_drag_near_an_edge() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    for (direction, drags) in [("up", 2), ("down", 2), ("left", 1)] {
+        w.fake.inputs.lock().unwrap().clear();
+        let scroll = format!(r#"{{"action":"scroll","direction":"{direction}","amount":0.8}}"#);
+        assert_eq!(w.code(A, &ag, &scroll).await, "ok");
+        let touches = w.fake.touches();
+        let at = |wanted| touches.iter().filter(move |t| t.0 == wanted).map(|t| t.1);
+        let (begins, ends) = (at(SimTouchPhase::Begin), at(SimTouchPhase::End));
+        let moved: f64 = begins
+            .clone()
+            .zip(ends)
+            .map(|(from, to)| (to.0 - from.0).hypot(to.1 - from.1))
+            .sum();
+        assert_eq!(begins.clone().count(), drags, "{direction}");
+        assert!((moved - 0.8).abs() < 1e-9, "{direction}: {moved}");
+        assert!(begins.clone().all(|(_, y)| (0.25..=0.75).contains(&y)));
+    }
+}
+
 #[tokio::test]
 async fn given_a_turn_should_swap_the_screen_and_tell_how_to_show_the_picture() {
     let w = world(&[]);

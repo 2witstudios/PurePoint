@@ -60,6 +60,8 @@ pub struct State {
     pub cannot_finish: AtomicBool,
     /// As iPhone apps are.
     pub never_upside_down: AtomicBool,
+    /// Text sent to it goes nowhere.
+    pub deaf: AtomicBool,
     pub cannot_ready: AtomicBool,
     /// How long getting ready takes.
     pub ready_ms: AtomicU64,
@@ -138,6 +140,7 @@ impl Fake {
                     height: 40.0,
                 },
                 enabled: true,
+                maybe_hint: false,
                 ..Node::default()
             })
             .collect();
@@ -320,6 +323,12 @@ impl Screen for FakeScreen {
         if let ScreenInput::Text(text) = &mut kept {
             // What is kept here is no text still being typed.
             *text = Arc::from(&**text);
+            let mut nodes = self.0.nodes.lock().unwrap();
+            let field = nodes.iter_mut().find(|node| node.kind == "text-field");
+            if let Some(field) = field.filter(|_| !self.0.deaf.load(Ordering::SeqCst)) {
+                field.value = text.to_string();
+            }
+            drop(nodes);
             let ms = self.0.type_ms.load(Ordering::SeqCst) * text.chars().count() as u64;
             if ms > 0 {
                 tokio::spawn(async move {

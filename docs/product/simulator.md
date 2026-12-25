@@ -57,7 +57,8 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 - Given Rotate without an orientation, should turn a quarter clockwise. An iPhone skips upside down, which its apps refuse. When the screen does not follow, the next Rotate goes on from the orientation last asked for. An orientation asked for by name is always sent as asked.
 - Given text from a pane that does not arrive, should tell that pane why (`SIM_FAILED`).
 - Given a label, should act on the one thing with that label, and refuse when there are several (`SIM_AMBIGUOUS`). A row and what is inside it count as one. An empty field with no label is found by its placeholder.
-- Given text for a field, should replace what is in it, and type any language and emoji as written.
+- Given text for a field, should replace what is in it, and type any language and emoji as written. When the field still reads as before, or the phone refuses the text, should answer `SIM_FAILED`, never `ok`.
+- Given a scroll up or down longer than half the screen, should make it of two drags, so that none begins above or below the list.
 - Given a recording, should save it when it is stopped, when its claim ends or after 30 minutes. Android before 14 stops by itself after three.
 - Given a turned simulator, should take positions on the upright screen as it looks now, from agents and panes alike.
 - Given a simulator that goes off, on or both, here or outside PurePoint, should take touches in its new boot. A pane says it was turned off, and shows it again by itself once it is back on.
@@ -73,9 +74,10 @@ pane (Mac / iPad / iPhone / PC) ──┘                    └─ Android: adb
 
 ## Limits
 
-- **iOS paste**: text a person pastes in a pane that no key types (é, emoji) makes iOS ask "Allow Paste". Agents' text does not. The first time an agent types such text, or uses the lock, a test runner starts on the simulator, which takes about half a minute.
+- **iOS paste**: text a person pastes in a pane that no key types (é, emoji) makes iOS ask "Allow Paste", every time, and arrives once they allow it. Agents' text does not. The first time an agent types such text, or uses the lock, a test runner starts on the simulator, which takes about half a minute.
 - **Android paste**: such text goes through the phone's clipboard, and replaces what was there.
-- **Android outlines** cannot be read while something on the screen keeps moving. Take a screenshot instead.
+- **Android outlines** cannot be read while something on the screen keeps moving. Take a screenshot instead. Each look starts `uiautomator` on the phone anew, so a snapshot takes seconds (median 2.7 s, at most 8.7 s on CI's emulator), and so does anything that finds an element by ref or label, or waits for a text. Taps on a point do not wait for it.
+- **Empty fields on Android 14**: a field shows its hint as its text while it is empty, and that Android does not say which it is. The outline then adds `(maybe its hint)` to the field's value, typed or not. An Android that names the hint reads an empty field as empty. `type` with a ref or a label replaces the text either way.
 - **Android app names** are package names: its shell does not tell what an icon is called.
 - **An emulator the person started without its control port** has to be turned off and opened from PurePoint.
 - **A daemon that is a systemd service** (Linux) takes the emulators it started with it when the service stops: systemd ends everything the service started.

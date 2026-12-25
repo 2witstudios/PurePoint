@@ -67,6 +67,8 @@ const LONGEST_HOLD: Duration = Duration::from_secs(10);
 const DEFAULT_WAIT: Duration = Duration::from_secs(10);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// How long a field may take to show the text typed into it.
+const ARRIVES_IN: Duration = Duration::from_secs(2);
 /// How long an app that just came up may have nothing to read.
 const FILLS_IN: Duration = Duration::from_secs(4);
 /// How long a turned simulator gets to turn its screen (some apps never do).
@@ -1210,8 +1212,9 @@ impl SimManager {
             SimOp::Scroll {
                 direction, amount, ..
             } => {
-                let (from, to) = scroll(direction, amount.unwrap_or(0.6));
-                self.drag(&right, from, to, DEFAULT_DRAG, DRAG_REST).await?;
+                for (from, to) in scroll(direction, amount.unwrap_or(0.6)) {
+                    self.drag(&right, from, to, DEFAULT_DRAG, DRAG_REST).await?;
+                }
                 Ok(Response::Ok)
             }
             SimOp::Type {
@@ -1415,12 +1418,39 @@ impl SimManager {
         if let SimTarget::Point { point } = target {
             return sim.fraction((point.x, point.y));
         }
+        let found = self.find(sim, target).await?;
+        sim.fraction(found.map_or((0.0, 0.0), |node| node.rect.centre()))
+    }
+
+    /// The element `target` is now, unless it is no element.
+    async fn find(&self, sim: &Sim, target: &SimTarget) -> SimResult<Option<Node>> {
         // A ref agents were never given costs no look at the screen.
         let shown = sim.shown();
         outline::known(target, &shown)?;
         let nodes = self.read(sim).await?;
-        let found = outline::find(target, &shown, &nodes)?;
-        sim.fraction(found.map_or((0.0, 0.0), |node| node.rect.centre()))
+        Ok(outline::find(target, &shown, &nodes)?.cloned())
+    }
+
+    /// Fails if `field`, as it was before `text` was typed into it, still reads the same.
+    /// One that is gone, or cannot be read, tells nothing.
+    async fn check_typed(&self, sim: &Sim, field: &Node, text: &str) -> SimResult<()> {
+        let deadline = Instant::now() + ARRIVES_IN;
+        loop {
+            let nodes = self.look(sim).await.unwrap_or_default();
+            let Some(now) = outline::again(field, &nodes) else {
+                return Ok(());
+            };
+            if now.value != field.value || outline::may_hold(&now.value, text) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(SimError::new(
+                    "SIM_FAILED",
+                    "the text did not arrive: the field still reads as it did before",
+                ));
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
     }
 
     async fn type_text(
@@ -1431,8 +1461,16 @@ impl SimManager {
         text: &str,
     ) -> SimResult<()> {
         let sim = right.sim;
+        let mut field = None;
         if let Some(target) = target {
-            let at = self.locate(sim, target).await?;
+            let at = if let SimTarget::Point { point } = target {
+                sim.fraction((point.x, point.y))?
+            } else {
+                let found = self.find(sim, target).await?;
+                let at = found.as_ref().map_or((0.0, 0.0), |node| node.rect.centre());
+                field = found.filter(|node| matches!(&*node.kind, "text-field" | "text-area"));
+                sim.fraction(at)?
+            };
             self.drag(right, at, at, Duration::ZERO, TAP).await?;
             tokio::time::sleep(FOCUS).await;
             // A point is only where to type; an element's text is replaced.
@@ -1456,23 +1494,33 @@ impl SimManager {
             } else {
                 usize::MAX
             };
-            let text: Vec<char> = text.chars().collect();
-            for part in text.chunks(most) {
+            let failed = sim.agent_types();
+            let all: Vec<char> = text.chars().collect();
+            for part in all.chunks(most) {
                 right.check(true)?;
-                sim.agent_types();
                 typed(&*screen, part.iter().collect::<String>().into()).await?;
             }
             tokio::time::sleep(SHOWN).await;
-            return Ok(());
+            if let Some(why) = &*failed.borrow() {
+                return Err(why.clone());
+            }
+        } else {
+            let front = screen.front().await?.ok_or_else(|| {
+                SimError::new(
+                    "SIM_FAILED",
+                    "it is not known which app to type into; try again",
+                )
+            })?;
+            right.check(true)?;
+            platform
+                .control
+                .type_text(&sim.native, &front, text)
+                .await?;
         }
-        let front = screen.front().await?.ok_or_else(|| {
-            SimError::new(
-                "SIM_FAILED",
-                "it is not known which app to type into; try again",
-            )
-        })?;
-        right.check(true)?;
-        platform.control.type_text(&sim.native, &front, text).await
+        match field {
+            Some(field) => self.check_typed(sim, &field, text).await,
+            None => Ok(()),
+        }
     }
 
     /// `key` with `modifier` held.
@@ -1664,20 +1712,28 @@ fn app_name(app: &str) -> SimResult<&str> {
     ))
 }
 
-/// The drag that shows more content in `direction`, `amount` of the screen long.
-fn scroll(direction: SimDirection, amount: f64) -> ((f64, f64), (f64, f64)) {
-    let half = if amount.is_finite() {
-        amount.clamp(0.05, 0.8) / 2.0
+/// The drags that show more content in `direction`, together `amount` of the screen long.
+/// Up and down none is longer than half the screen: a longer one would begin on what is
+/// above or below a list. Sideways it is one, as pages turn one for each.
+fn scroll(direction: SimDirection, amount: f64) -> Vec<((f64, f64), (f64, f64))> {
+    let amount = if amount.is_finite() {
+        amount.clamp(0.05, 0.8)
     } else {
-        0.3
+        0.6
     };
+    let drags = match direction {
+        SimDirection::Up | SimDirection::Down if amount > 0.5 => 2,
+        _ => 1,
+    };
+    let half = amount / 2.0 / drags as f64;
     let (near, far) = (0.5 - half, 0.5 + half);
-    match direction {
+    let drag = match direction {
         SimDirection::Down => ((0.5, far), (0.5, near)),
         SimDirection::Up => ((0.5, near), (0.5, far)),
         SimDirection::Right => ((far, 0.5), (near, 0.5)),
         SimDirection::Left => ((near, 0.5), (far, 0.5)),
-    }
+    };
+    vec![drag; drags]
 }
 
 /// The buttons a platform's simulators have.

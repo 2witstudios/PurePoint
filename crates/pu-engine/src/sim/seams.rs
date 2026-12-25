@@ -174,6 +174,8 @@ pub struct Node {
     pub kind: String,
     pub label: String,
     pub value: String,
+    /// Nothing tells whether `value` was typed or is the hint an empty field shows.
+    pub maybe_hint: bool,
     pub identifier: String,
     pub depth: usize,
     pub rect: Rect,
