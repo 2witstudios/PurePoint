@@ -706,6 +706,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   sim_list: passthrough(),
   sim_snapshot: passthrough(),
   sim_screenshot: passthrough(),
+  sim_picked: passthrough(),
   sim_recording: passthrough(),
   sim_apps: passthrough(),
   sim_logs: passthrough(),
