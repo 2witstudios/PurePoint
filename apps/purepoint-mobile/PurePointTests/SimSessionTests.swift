@@ -134,6 +134,47 @@ import XCTest
         XCTAssertNil(session.cover)
     }
 
+    func testGivenAFrameWhileItStartsTheNextStartingStateShouldKeepIt() async {
+        await attach(power: "booting")
+        machine.push("sim_attach", #"{"type":"sim_frame","sim_id":"S1","seq":1,"data":"\#(Self.picture)","width":2,"height":1,"rotation":0}"#)
+        await until("acknowledged") { !self.sent("frame_ack").isEmpty }
+        machine.push("sim_attach", state(power: "booting", extra: #","appearance":"dark""#))
+        await until("dark") { self.session.sim?.appearance == .dark }
+        XCTAssertEqual(session.cover?.isWorking, true, "still starting")
+        machine.push("sim_attach", state())
+        await until("on") { self.session.isOn }
+        XCTAssertNil(session.cover, "a still screen sends no second picture")
+        machine.push("sim_attach", state(power: "shutting_down"))
+        await until("turning off") { self.session.sim?.power == .shuttingDown }
+        XCTAssertNil(session.frame)
+    }
+
+    func testGivenAClosedStreamItShouldHaveEndedUntilTriedAgain() async {
+        await attach()
+        XCTAssertFalse(session.hasEnded)
+        machine.push("sim_attach", #"{"type":"sim_closed","sim_id":"S1","reason":"in_use","message":"Another project has it."}"#)
+        await until("ended") { self.session.hasEnded }
+        machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim())}"#)
+        session.tryAgain()
+        await until("live again") { self.session.phase == .live }
+        XCTAssertFalse(session.hasEnded)
+    }
+
+    func testGivenAKeyHeldItShouldRepeatUntilLetGoAndOnlyTheLastOne() async {
+        let held = SimKeyRepeat(wait: .milliseconds(20), rate: .milliseconds(5))
+        var typed: [String] = []
+        held.hold(1) { typed.append("a") }
+        XCTAssertEqual(typed, [], "the press itself is sent by the canvas")
+        await until("repeats") { typed.count >= 3 }
+        held.hold(2) { typed.append("b") }
+        held.release(1)
+        await until("the last key repeats") { typed.last == "b" }
+        held.release(2)
+        let count = typed.count
+        try? await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(typed.count, count)
+    }
+
     func testGivenTheSimulatorIsClosedItShouldSayWhyAndNotReconnect() async {
         await attach()
         machine.push("sim_attach", #"{"type":"sim_closed","sim_id":"S1","reason":"in_use","message":"Another project has it."}"#)

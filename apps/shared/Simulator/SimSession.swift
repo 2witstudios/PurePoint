@@ -92,6 +92,11 @@ final class SimSession: ViewerStreamOwner {
         sim?.screen?.size ?? frame.map { CGSize(width: $0.width, height: $0.height) }
     }
 
+    /// The stream is over, and only `tryAgain` brings it back.
+    var hasEnded: Bool { simId != nil && !stream.isRunning }
+    /// This pane's person has control, or did something that takes it.
+    var holdsControl: Bool { isDrivingHere || tookControl }
+
     // MARK: - Lifecycle
 
     func start() {
@@ -336,7 +341,9 @@ final class SimSession: ViewerStreamOwner {
         let renamed = info.name != knownName
         sim = info
         knownName = info.name
-        if info.power != .on { frame = nil }
+        // Kept while it starts: the first picture may come before the state that says it is on,
+        // and a still screen sends no other.
+        if info.power == .off || info.power == .shuttingDown { frame = nil }
         if info.isHumanDriving {
             if tookControl { (isDrivingHere, tookControl) = (true, false) }
         } else {

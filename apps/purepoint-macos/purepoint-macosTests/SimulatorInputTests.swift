@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import CoreGraphics
 import Foundation
 import Testing
@@ -202,6 +205,51 @@ struct SimulatorInputTests {
         #expect(copy.events(on: .ios) == [down("MetaLeft"), down("KeyC"), up("KeyC"), up("MetaLeft")])
         #expect(copy.events(on: .android) == [down("ControlLeft"), down("KeyC"), up("KeyC"), up("ControlLeft")])
     }
+
+    @Test func anAccentWaitingForItsLetterTypesNothingAndOtherShortcutsAreNotTheSimulators() {
+        // ^ on a German keyboard, and Option-E on a US one.
+        #expect(SimKeyPress(code: "Backquote").events(on: .ios) == [])
+        #expect(SimKeyPress(code: "KeyE", option: true).events(on: .ios) == [])
+        #expect(!SimKeyPress(code: "ArrowUp").isDead)
+        #expect(!SimKeyPress(code: "KeyE", control: true).isDead)
+        #expect(SimKeyPress(code: "KeyJ", characters: "j", command: true).isAppShortcut)
+        #expect(!SimKeyPress(code: "KeyC", characters: "c", command: true).isAppShortcut)
+        #expect(!SimKeyPress(code: "KeyJ", characters: "j").isAppShortcut)
+    }
+
+    #if os(macOS)
+    @MainActor @Test func composedTextIsSentOnceItIsFinished() {
+        let view = SimCanvasNSView(frame: .zero)
+        var sent: [SimInputEvent] = []
+        view.onInput = { sent.append($0) }
+        let anywhere = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("^", selectedRange: anywhere, replacementRange: anywhere)
+        #expect(view.hasMarkedText())
+        #expect(sent == [])
+        view.insertText("ê", replacementRange: anywhere)
+        #expect(!view.hasMarkedText())
+        #expect(sent == [.text("ê")])
+        view.drives = false
+        view.insertText("x", replacementRange: anywhere)
+        #expect(sent.count == 1, "a person who only watches types nothing")
+    }
+
+    @MainActor @Test func aShortcutTheAppDoesNotHaveIsNotSent() throws {
+        let view = SimCanvasNSView(frame: .zero)
+        var sent: [SimInputEvent] = []
+        view.onInput = { sent.append($0) }
+        func press(_ key: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags) throws {
+            let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: key)
+            view.keyDown(with: try #require(event))
+        }
+        try press(38, "j", .command)
+        #expect(sent == [])
+        try press(38, "j", [])
+        #expect(sent == [.key(down: true, code: "KeyJ"), .key(down: false, code: "KeyJ")])
+    }
+    #endif
 
     @Test func bothKeyboardsNameTheSameKeys() {
         #expect(SimKeyPress.code(macKey: 0) == "KeyA" && SimKeyPress.code(hidUsage: 0x04) == "KeyA")

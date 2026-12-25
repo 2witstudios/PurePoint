@@ -30,6 +30,39 @@ struct SimCanvas: UIViewRepresentable {
     }
 }
 
+/// Repeats a held key until it is let go: UIKit reports a press only once.
+@MainActor final class SimKeyRepeat {
+    private let wait: Duration
+    private let rate: Duration
+    private var key: Int?
+    private var task: Task<Void, Never>?
+
+    /// iPadOS's own defaults.
+    init(wait: Duration = .milliseconds(400), rate: Duration = .milliseconds(100)) {
+        (self.wait, self.rate) = (wait, rate)
+    }
+
+    /// Only the last key pressed repeats, as on any keyboard.
+    func hold(_ key: Int, _ press: @escaping @MainActor () -> Void) {
+        stop()
+        self.key = key
+        task = Task { [wait, rate] in
+            try? await Task.sleep(for: wait)
+            while !Task.isCancelled {
+                press()
+                try? await Task.sleep(for: rate)
+            }
+        }
+    }
+
+    func release(_ key: Int) { if key == self.key { stop() } }
+
+    func stop() {
+        task?.cancel()
+        (key, task) = (nil, nil)
+    }
+}
+
 /// Not final only so a test can count its keyboard reloads.
 class SimCanvasUIView: UIView, UIKeyInput {
     var onInput: ((SimInputEvent) -> Void)?
@@ -62,6 +95,7 @@ class SimCanvasUIView: UIView, UIKeyInput {
         Task { [weak self] in
             guard let self else { return }
             guard drives else {
+                held.stop()
                 send(tracker.cancelled())
                 if isFirstResponder { resignFirstResponder() }
                 return
@@ -73,6 +107,9 @@ class SimCanvasUIView: UIView, UIKeyInput {
 
     private var tracker = SimTouchTracker()
     private var waiting: Task<Void, Never>?
+    private let held = SimKeyRepeat()
+    /// An accent was typed: the next letter goes through the text system, which joins them.
+    private var awaitsLetter = false
     /// Stands in for the on-screen keyboard while that is not wanted.
     private let noKeyboard = UIView()
 
@@ -208,20 +245,50 @@ class SimCanvasUIView: UIView, UIKeyInput {
                 code: SimKeyPress.code(hidUsage: key.keyCode.rawValue), characters: Self.typed(key),
                 shift: flags.contains(.shift), control: flags.contains(.control),
                 option: flags.contains(.alternate), command: flags.contains(.command))
-            if pressed.command {
+            if pressed.isAppShortcut {
                 if key.charactersIgnoringModifiers.lowercased() == "v" {
                     if let text = UIPasteboard.general.string { onPaste?(text) }
                     continue
                 }
-                guard let code = pressed.code, SimKeyPress.editing.contains(code) else {
-                    unhandled.insert(press)
-                    continue
-                }
+                unhandled.insert(press)
+                continue
+            }
+            if pressed.isTyping, pressed.isDead || awaitsLetter {
+                awaitsLetter = pressed.isDead
+                unhandled.insert(press)
+                continue
             }
             let events = pressed.events(on: platform)
-            if events.isEmpty { unhandled.insert(press) } else { send(events) }
+            guard !events.isEmpty else {
+                unhandled.insert(press)
+                continue
+            }
+            send(events)
+            if !pressed.command { held.hold(key.keyCode.rawValue) { [weak self] in self?.send(events) } }
         }
         if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        presses.compactMap(\.key).forEach { held.release($0.keyCode.rawValue) }
+        super.pressesEnded(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        held.stop()
+        super.pressesCancelled(presses, with: event)
+    }
+
+    @discardableResult
+    override func resignFirstResponder() -> Bool {
+        held.stop()
+        awaitsLetter = false
+        return super.resignFirstResponder()
+    }
+
+    override func willMove(toWindow window: UIWindow?) {
+        super.willMove(toWindow: window)
+        if window == nil { held.stop() }
     }
 
     /// UIKit names arrows and Escape in words ("UIKeyInputUpArrow"), which are not typed text.
