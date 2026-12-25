@@ -217,7 +217,58 @@ struct SimulatorInputTests {
         #expect(!SimKeyPress(code: "KeyJ", characters: "j").isAppShortcut)
     }
 
+    @Test func shortcutsGoByTheLetterTypedAndNotByWhereItsKeyIs() {
+        func sent(_ code: String, _ typed: String, shift: Bool = false) -> [SimInputEvent]? {
+            let press = SimKeyPress(code: code, characters: typed, shift: shift, command: true)
+            return press.isAppShortcut ? nil : press.events(on: .ios)
+        }
+        func chord(_ code: String) -> [SimInputEvent] {
+            [.key(down: true, code: "MetaLeft"), .key(down: true, code: code),
+                .key(down: false, code: code), .key(down: false, code: "MetaLeft")]
+        }
+        // French: Q and A, and W and Z, have each other's places. Quit and Close are the app's.
+        #expect(sent("KeyA", "q") == nil && sent("KeyZ", "w") == nil)
+        #expect(sent("KeyQ", "a") == chord("KeyA") && sent("KeyW", "z") == chord("KeyZ"))
+        // Dvorak: Z is where a US keyboard has a slash, and a semicolon where that has Z.
+        #expect(sent("Slash", "z") == chord("KeyZ") && sent("KeyZ", ";") == nil)
+        // Caps Lock, and Redo.
+        #expect(sent("KeyC", "C") == chord("KeyC"))
+        #expect(sent("KeyW", "Z", shift: true) == [
+            .key(down: true, code: "MetaLeft"), .key(down: true, code: "ShiftLeft"), .key(down: true, code: "KeyZ"),
+            .key(down: false, code: "KeyZ"), .key(down: false, code: "ShiftLeft"), .key(down: false, code: "MetaLeft"),
+        ])
+        // Russian types no Latin letter: by place.
+        #expect(sent("KeyC", "\u{441}") == chord("KeyC") && sent("KeyQ", "\u{439}") == nil)
+        #expect(SimKeyPress(code: "KeyV", characters: "\u{43C}", command: true).isPaste)
+        #expect(SimKeyPress(code: "Period", characters: "v", command: true).isPaste)
+        #expect(!SimKeyPress(code: "KeyV", characters: "k", command: true).isPaste)
+        // With Option or Control it is another shortcut.
+        #expect(SimKeyPress(code: "KeyA", characters: "\u{E5}", option: true, command: true).isAppShortcut)
+        #expect(SimKeyPress(code: "KeyA", characters: "\u{1}", control: true, command: true).isAppShortcut)
+    }
+
     #if os(macOS)
+    @MainActor @Test func aFrenchKeyboardsQuitIsLeftToTheAppAndItsSelectAllIsSent() throws {
+        let window = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let view = SimCanvasNSView(frame: .zero)
+        window.contentView = view
+        #expect(window.makeFirstResponder(view))
+        var sent: [SimInputEvent] = []
+        view.onInput = { sent.append($0) }
+        func press(_ key: UInt16, _ text: String) throws -> Bool {
+            let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: key)
+            return view.performKeyEquivalent(with: try #require(event))
+        }
+        #expect(try !press(0, "q") && !press(6, "w"))
+        #expect(sent == [])
+        #expect(try press(12, "a"))
+        #expect(sent.contains(.key(down: true, code: "KeyA")) && sent.count == 4)
+    }
+
     @MainActor @Test func composedTextIsSentOnceItIsFinished() {
         let view = SimCanvasNSView(frame: .zero)
         var sent: [SimInputEvent] = []
