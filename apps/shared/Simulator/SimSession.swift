@@ -35,6 +35,17 @@ final class SimSession: ViewerStreamOwner {
     private(set) var isDrivingHere = false
     /// The daemon refused an op because this device or machine may only watch.
     private(set) var isRefused = false
+    /// Whether this person may do more than watch, as far as the app knows. A viewer that only
+    /// watches sends nothing but frame acks: the daemon refuses even its size.
+    var mayDrive = true {
+        didSet {
+            guard mayDrive, !oldValue else { return }
+            isRefused = false
+            if let drawnSize { send(.resize(width: drawnSize.width, height: drawnSize.height)) }
+        }
+    }
+    /// The person did something here, so a refusal is worth a notice.
+    @ObservationIgnored private var acted = false
     /// The machine can't run this simulator's platform, so choosing another won't help.
     private var isUnavailable = false
     /// The machine's simulators and what it can run; nil until it said.
@@ -233,10 +244,15 @@ final class SimSession: ViewerStreamOwner {
     func resize(width: Int, height: Int) {
         guard width > 0, height > 0, drawnSize.map({ $0 != (width, height) }) ?? true else { return }
         drawnSize = (width, height)
+        guard mayDrive, !isRefused else { return }
         send(.resize(width: width, height: height))
     }
 
     private func send(_ op: SimOp) {
+        switch op {
+        case .resize, .frameAck: break
+        default: acted = true
+        }
         stream.send(.sim(projectRoot: projectRoot, op: op)) { waiting in
             guard case .sim(let root, let last) = waiting else { return nil }
             return op.joined(to: last).map { .sim(projectRoot: root, op: $0) }
@@ -271,7 +287,7 @@ final class SimSession: ViewerStreamOwner {
             throw ViewerStreamError.daemon(code, message)
         default: throw ViewerStreamError.unexpected
         }
-        guard let drawnSize else { return [] }
+        guard let drawnSize, mayDrive, !isRefused else { return [] }
         return [.sim(projectRoot: projectRoot, op: .resize(width: drawnSize.width, height: drawnSize.height))]
     }
 
@@ -298,7 +314,7 @@ final class SimSession: ViewerStreamOwner {
         case .error(let code, let message, _):
             tookControl = false
             noteRefusal(code)
-            say(describe(code: code, message: message))
+            if code != "not_granted" || acted { say(describe(code: code, message: message)) }
         default:
             break
         }

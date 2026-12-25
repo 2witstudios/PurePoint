@@ -79,10 +79,35 @@ import XCTest
 
     func testGivenARefusalItShouldTurnToWatching() async {
         await attach()
+        session.input(.button(.home))
         machine.push("sim_attach", #"{"type":"error","code":"not_granted","message":"Watching only."}"#)
         await until("refused") { self.session.isRefused }
         XCTAssertNotNil(session.notice, "it says so")
         XCTAssertEqual(session.phase, .live, "it can still be watched")
+    }
+
+    func testGivenAViewerWhoMayOnlyWatchItShouldSendNoSizeUntilItMayDrive() async {
+        machine.always("sim") { _ in nil }
+        machine.next("sim_attach", #"{"type":"sim_attached","sim":\#(sim())}"#)
+        session = SimSession(client: machine.daemon.client(), projectRoot: "/repo", simId: "S1", name: nil) { _, _ in }
+        session.mayDrive = false
+        session.resize(width: 600, height: 1300)
+        session.start()
+        await until("live") { self.session.phase == .live }
+        session.resize(width: 700, height: 1500)
+        machine.push("sim_attach", #"{"type":"sim_frame","sim_id":"S1","seq":1,"data":"\#(Self.picture)","width":2,"height":1,"rotation":0}"#)
+        await until("acknowledged") { !self.sent("frame_ack").isEmpty }
+        XCTAssertTrue(sent("resize").isEmpty)
+        session.mayDrive = true
+        await until("sized") { self.sent("resize").first?["width"] as? Int == 700 }
+    }
+
+    func testGivenARefusedSizeItShouldTurnToWatchingWithoutANotice() async {
+        await attach()
+        session.resize(width: 600, height: 1300)
+        machine.push("sim_attach", #"{"type":"error","code":"not_granted","message":"Watching only."}"#)
+        await until("refused") { self.session.isRefused }
+        XCTAssertNil(session.notice, "the person did nothing")
     }
 
     func testGivenItTurnsOffThePictureShouldGoAndTheReasonShow() async {

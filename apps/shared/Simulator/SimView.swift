@@ -37,6 +37,7 @@ struct SimView: View {
                 screen.overlay(alignment: .top) { notice.padding(.top, 8) }
             }
         }
+        .onChange(of: mayDrive, initial: true) { _, may in session.mayDrive = may }
     }
 
     // MARK: - Header
