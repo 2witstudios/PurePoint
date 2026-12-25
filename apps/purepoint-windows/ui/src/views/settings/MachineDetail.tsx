@@ -372,7 +372,7 @@ export function MachineDetail({
             <p>{update.line}</p>
             {update.tryAgain && askUpdate !== undefined && (
               <button type="button" className="settings-button" onClick={askUpdate}>
-                {UPDATE_WORDS.tryAgain}
+                {UPDATE_WORDS.again}
               </button>
             )}
           </div>

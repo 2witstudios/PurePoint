@@ -3,14 +3,21 @@
 // The machine keeps the record (`UpdateState`), so a page that opens reads it (`refresh`), whoever
 // asked and whatever closed since. While one runs it is read again every two seconds, whether or not
 // the page is open. A machine that restarts doesn't answer for a while: the last phase stays, and
-// only after ten silent minutes does the update count as failed (`model/machineUpdate.ts`).
+// after three silent minutes its page says so (`model/machineUpdate.ts`). It is still asked then,
+// less often, so the page says how it went once the machine is back.
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import { type KnownUpdate, UPDATE_LOST_SECONDS, isUpdateRunning } from '../model/machineUpdate.ts';
+import {
+  type KnownUpdate,
+  UPDATE_SILENT_SECONDS,
+  isUpdateRunning,
+} from '../model/machineUpdate.ts';
 import type { DaemonRefusal } from '../model/meshMachines.ts';
 import type { Request, Response } from '../protocol';
 
 /** How often a running update is read. */
 export const UPDATE_POLL_MS = 2_000;
+/** The same, of a machine that has been silent for longer than a restart takes. */
+export const SILENT_POLL_MS = 15_000;
 
 /** One request to this PC's daemon: its reply, or why there is none. */
 export type SendRequest = (
@@ -83,9 +90,13 @@ export class MachineUpdates {
       for (;;) {
         const known = this.get(member);
         if (known?.kind !== 'record' || !isUpdateRunning(known.update)) return;
-        if (known.silentSeconds >= UPDATE_LOST_SECONDS) return;
-        await new Promise((resolve) => setTimeout(resolve, UPDATE_POLL_MS));
+        const silent = known.silentSeconds >= UPDATE_SILENT_SECONDS;
+        await new Promise((resolve) =>
+          setTimeout(resolve, silent ? SILENT_POLL_MS : UPDATE_POLL_MS),
+        );
         const { response } = await this.send({ type: 'mesh_update_status', member });
+        // Another update was asked for meanwhile: this answer is about the one before.
+        if (this.get(member) !== known) continue;
         if (response?.type === 'update_status' && response.update !== null) {
           answeredAt = Date.now();
           this.set(member, { kind: 'record', update: response.update, silentSeconds: 0 });

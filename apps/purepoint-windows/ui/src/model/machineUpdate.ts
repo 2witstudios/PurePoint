@@ -1,58 +1,73 @@
 // What a machine's page says about updating it (MESH-ADMIN): the confirmation's message, and one
 // line while the update runs and once it is over. The words and cases are shared with the Apple apps
-// (docs/reference/fixtures/machine-update/words.json).
-import type { InventoryCounts, UpdateState } from '../protocol';
+// (docs/reference/fixtures/machine-update/page.json).
+import type { UpdateState } from '../protocol';
 import type { DaemonRefusal } from './meshMachines.ts';
 
 /** The words, from the fixture's `words`. */
 export const UPDATE_WORDS = {
-  confirm: '<name> installs the latest release, then restarts.',
-  agentsNone: 'No agents or terminals are running there.',
-  agentsOne: '1 agent stops, and can be resumed afterwards.',
-  agentsMany: '<count> agents stop, and can be resumed afterwards.',
-  terminalsOne: '1 terminal ends, with whatever runs in it.',
-  terminalsMany: '<count> terminals end, with whatever runs in them.',
-  unknown:
-    'Its agents stop, and can be resumed afterwards. Its terminals end, with whatever runs in them.',
   downloading: 'Downloading…',
   installing: 'Installing…',
   restarting: 'Restarting…',
   done: 'Updated to <version>',
   current: 'Already up to date',
   failed: "Couldn't update. <reason>",
-  failedPlain: "Couldn't update.",
-  lost: "<name> hasn't answered since the update started.",
+  again: 'Try Again',
+  starting: 'Starting the update…',
   started: "Update started. The version on <name> can't report progress.",
-  tryAgain: 'Try Again',
+  silent: "<name> hasn't answered since the update began. Check it, or try again.",
+  installs: '<name> installs the latest release, then restarts PurePoint.',
+  agentOne: '1 agent will stop. You can resume it afterwards.',
+  agentMany: '<count> agents will stop. You can resume them afterwards.',
+  terminalOne: '1 terminal will close.',
+  terminalMany: '<count> terminals will close.',
+  unknownRuns: 'Agents and terminals running there will stop.',
+  unsavedFileOne:
+    'A file open in PurePoint on <name> has unsaved changes. Save it there, then try again.',
+  unsavedFileMany:
+    '<count> files open in PurePoint on <name> have unsaved changes. Save them there, then try again.',
+  unsavedKey:
+    "PurePoint on <name> shows a recovery key that hasn't been saved. Save it there, then try again.",
 } as const;
 
-/** How long a machine may stay silent before its update counts as failed. */
-export const UPDATE_LOST_SECONDS = 600;
+/** How long a machine may stay silent, longer than a restart takes, before its page says so. */
+export const UPDATE_SILENT_SECONDS = 180;
 /** How long a result stays on the page. */
 const RESULT_SECONDS = 24 * 60 * 60;
 
-/** What runs on a machine, from its inventory's summary; null when it could not be read. */
-export type RunningThere = Pick<InventoryCounts, 'running_ai_agents' | 'running_terminals'>;
+/** What an update ends on a machine: sessions that can be resumed, and ones that can't. */
+export interface RunningThere {
+  readonly agents: number;
+  readonly terminals: number;
+}
 
-/** The confirmation's message: what the update does to what runs there. */
+function counted(count: number, one: string, many: string): readonly string[] {
+  if (count === 0) return [];
+  return [count === 1 ? one : many.replaceAll('<count>', String(count))];
+}
+
+/** The confirmation's message; `running` is null when the machine doesn't say. */
 export function updateConfirmMessage(name: string, running: RunningThere | null): string {
-  const counted = (count: number, one: string, many: string) =>
-    count === 0 ? [] : [count === 1 ? one : many.replaceAll('<count>', String(count))];
   const stops =
     running === null
-      ? [UPDATE_WORDS.unknown]
+      ? [UPDATE_WORDS.unknownRuns]
       : [
-          ...counted(running.running_ai_agents, UPDATE_WORDS.agentsOne, UPDATE_WORDS.agentsMany),
-          ...counted(
-            running.running_terminals,
-            UPDATE_WORDS.terminalsOne,
-            UPDATE_WORDS.terminalsMany,
-          ),
+          ...counted(running.agents, UPDATE_WORDS.agentOne, UPDATE_WORDS.agentMany),
+          ...counted(running.terminals, UPDATE_WORDS.terminalOne, UPDATE_WORDS.terminalMany),
         ];
-  return [
-    UPDATE_WORDS.confirm.replaceAll('<name>', name),
-    ...(stops.length === 0 ? [UPDATE_WORDS.agentsNone] : stops),
-  ].join(' ');
+  return [UPDATE_WORDS.installs.replaceAll('<name>', name), ...stops].join(' ');
+}
+
+/**
+ * Why PurePoint on `name`, this PC, can't be replaced now; null when nothing would be lost. Another
+ * machine shows it, so it says how many files and never which.
+ */
+export function unsavedWorkMessage(name: string, files: number, key: boolean): string | null {
+  const parts = [
+    ...(key ? [UPDATE_WORDS.unsavedKey] : []),
+    ...counted(files, UPDATE_WORDS.unsavedFileOne, UPDATE_WORDS.unsavedFileMany),
+  ];
+  return parts.length === 0 ? null : parts.join(' ').replaceAll('<name>', name);
 }
 
 /** What this PC knows of a machine's last update. */
@@ -81,7 +96,7 @@ const over = (line: string): UpdateLine => ({ line, busy: false, tryAgain: false
 const failed = (reason: string | null): UpdateLine => ({
   line:
     reason === null
-      ? UPDATE_WORDS.failedPlain
+      ? UPDATE_WORDS.failed.replaceAll('<reason>', '').trim()
       : UPDATE_WORDS.failed.replaceAll('<reason>', () => reason),
   busy: false,
   tryAgain: true,
@@ -105,7 +120,7 @@ export function updateLine(
     from !== null && daemonVersion !== null && daemonVersion !== from;
   switch (known.kind) {
     case 'asking':
-      return running(UPDATE_WORDS.downloading);
+      return running(UPDATE_WORDS.starting);
     case 'refused':
       return movedOn(known.from) ? null : failed(refusalText(known.refusal));
     case 'started':
@@ -115,8 +130,8 @@ export function updateLine(
     case 'record': {
       const { update } = known;
       if (isUpdateRunning(update)) {
-        return known.silentSeconds >= UPDATE_LOST_SECONDS
-          ? failed(UPDATE_WORDS.lost.replaceAll('<name>', name))
+        return known.silentSeconds >= UPDATE_SILENT_SECONDS
+          ? { ...over(UPDATE_WORDS.silent.replaceAll('<name>', name)), tryAgain: true }
           : running(UPDATE_WORDS[update.phase as 'downloading' | 'installing' | 'restarting']);
       }
       if (nowSeconds - update.updated_at > RESULT_SECONDS) return null;

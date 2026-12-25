@@ -38,17 +38,22 @@ describe('the updates of other machines', () => {
     vi.useRealTimers();
   });
 
-  it('given a machine that never comes back, should stop asking after ten minutes', async () => {
-    const { updates, send, known } = updatesOver((request) =>
-      request.type === 'mesh_update' ? record('restarting') : 'PEER_UNREACHABLE',
-    );
+  it('given a silent machine, should ask less often and still learn how it went', async () => {
+    let back = false;
+    const { updates, send, known } = updatesOver((request) => {
+      if (request.type === 'mesh_update') return record('restarting');
+      return back ? record('done') : 'PEER_UNREACHABLE';
+    });
     const done = updates.update('m-a', '0.19.0');
-    await vi.advanceTimersByTimeAsync(601_000);
-    await done;
-    expect(known()).toMatchObject({ kind: 'record', silentSeconds: 600 });
+    await vi.advanceTimersByTimeAsync(181_000);
+    expect(known()).toMatchObject({ kind: 'record', silentSeconds: 180 });
     const asked = send.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(send).toHaveBeenCalledTimes(asked);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(send).toHaveBeenCalledTimes(asked + 2);
+    back = true;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await done;
+    expect(known()).toMatchObject({ kind: 'record', update: { phase: 'done' }, silentSeconds: 0 });
   });
 
   it('given a page that opens twice while one runs, should follow it once', async () => {
