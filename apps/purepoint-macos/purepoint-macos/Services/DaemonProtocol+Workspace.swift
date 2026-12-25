@@ -166,6 +166,32 @@ nonisolated struct WorkspaceAnswer: Codable, Equatable, Sendable {
     }
 }
 
+nonisolated extension WorkspaceAnswer {
+    /// The first protocol whose daemon knows a simulator tab.
+    static let simulatorProtocol = 27
+
+    var namesSimulator: Bool {
+        snapshot?.panes.contains { $0.tabs.contains { $0.content == .simulator } } ?? false
+    }
+
+    /// The same answer without the one word an older daemon can't read, which would end the
+    /// project's workspace stream. A simulator tab is a page to it, under its own name.
+    var withoutSimulators: WorkspaceAnswer {
+        var answer = self
+        answer.snapshot?.panes = (snapshot?.panes ?? []).map { pane in
+            var pane = pane
+            pane.tabs = pane.tabs.map { tab in
+                guard tab.content == .simulator else { return tab }
+                var tab = tab
+                (tab.content, tab.simId) = (.page, nil)
+                return tab
+            }
+            return pane
+        }
+        return answer
+    }
+}
+
 /// One workspace as an agent sees it (Rust `WorkspaceSnapshot`; this app already has a
 /// `WorkspaceSnapshot`, the project status `WorkspaceService` loads).
 nonisolated struct WorkspaceLayoutSnapshot: Codable, Equatable, Sendable {
