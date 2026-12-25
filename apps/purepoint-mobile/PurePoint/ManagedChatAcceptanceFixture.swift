@@ -20,19 +20,25 @@ import SwiftUI
     var body: some View {
         NavigationStack(path: $path) {
             Button("Open fixture workspace", action: openWorkspace)
-                .disabled(control.machines.isEmpty)
+                .disabled(!ready)
                 .navigationDestination(for: MobileRoute.self) { _ in
                     AgentScreen(model: control, actions: actions, open: open)
                         .frame(width: width)
                 }
         }
         // Enter through the same fixture route once the disposable machine is ready.
-        .onChange(of: control.machines.isEmpty) { _, isEmpty in
-            if !isEmpty { openWorkspace() }
+        .onChange(of: ready) { _, isReady in
+            if isReady { openWorkspace() }
         }
         .task {
             control.transport(host: "fixture-only", connected: true, service: fixture)
         }
+    }
+
+    /// The machine has answered. After a relaunch it is listed from the cache first, offline, and
+    /// its agents can't open yet.
+    private var ready: Bool {
+        control.machines.first.map { $0.online && control.permission(on: $0.id) != .off } ?? false
     }
 
     private func openWorkspace() {
