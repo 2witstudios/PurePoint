@@ -53,10 +53,12 @@ function setup(
     writeText: vi.fn(() => Promise.resolve()),
   };
   const onDriven = vi.fn();
+  const onEnded = vi.fn();
   const pane = (revive: number) => (
     <SimPaneView
       revive={revive}
       onDriven={onDriven}
+      onEnded={onEnded}
       projectRoot="/p"
       machineId={props.machineId ?? null}
       machineName="Studio"
@@ -86,7 +88,7 @@ function setup(
   const revive = (n: number) => {
     rerender(pane(n));
   };
-  return { sent, requests, send, onChoose, opens, clipboard, revive, onDriven };
+  return { sent, requests, send, onChoose, opens, clipboard, revive, onDriven, onEnded };
 }
 
 async function flush(): Promise<void> {
@@ -142,6 +144,14 @@ describe('SimPaneView', () => {
     expect(onDriven).toHaveBeenLastCalledWith(true);
     await send({ type: 'sim', sim: sim() });
     expect(onDriven).toHaveBeenLastCalledWith(false);
+  });
+
+  it('reports when its stream ended, so an agent showing it again reconnects it', async () => {
+    const { send, onEnded } = setup();
+    await send({ type: 'live' });
+    expect(onEnded).toHaveBeenLastCalledWith(false);
+    await send({ type: 'closed', reason: 'removed', message: 'Gone' });
+    expect(onEnded).toHaveBeenLastCalledWith(true);
   });
 
   it('offers Take Control only while an agent holds it', async () => {

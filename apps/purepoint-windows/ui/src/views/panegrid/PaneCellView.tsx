@@ -346,6 +346,12 @@ function SimTab({
     },
     [registry, projectRoot, simId],
   );
+  const onEnded = useCallback(
+    (ended: boolean) => {
+      if (projectRoot !== null && simId !== null) registry.setSimEnded(projectRoot, simId, ended);
+    },
+    [registry, projectRoot, simId],
+  );
   // An agent showed this simulator again (`show_sim`): a stream that ended attaches again.
   const [revive, setRevive] = useState(0);
   useEffect(
@@ -381,6 +387,7 @@ function SimTab({
       request={request}
       revive={revive}
       onDriven={onDriven}
+      onEnded={onEnded}
     />
   );
 }
