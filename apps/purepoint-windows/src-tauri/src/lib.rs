@@ -178,6 +178,7 @@ pub fn run() {
             updater::updater_check,
             updater::updater_download,
             updater::updater_install,
+            remote_update::unsaved_work_answer,
             subscriptions::subscriptions_start_project,
             subscriptions::subscriptions_stop_project,
             subscriptions::subscriptions_start_projects,

@@ -349,6 +349,8 @@ struct Asked {
     reports: Mutex<Vec<Report>>,
     /// The phase the daemon refuses.
     refused: Option<UpdatePhase>,
+    /// What the window answers each time it is asked for unsaved work; then nothing is unsaved.
+    unsaved: Mutex<Vec<Option<String>>>,
     installed: AtomicUsize,
 }
 
@@ -359,16 +361,20 @@ impl Asked {
             service: service_for(app),
             reports: Mutex::default(),
             refused,
+            unsaved: Mutex::default(),
             installed: AtomicUsize::new(0),
         }
     }
 
+    /// The reports of one update, without those of a download moving, which depend on timing.
     async fn update(&self) -> Vec<Report> {
         let update = remote_update::update(&self.service, self);
         tokio::time::timeout(Duration::from_secs(20), update)
             .await
             .expect("the update ends");
-        lock(&self.reports).clone()
+        let mut reports = lock(&self.reports).clone();
+        reports.retain(|report| !is_progress(report));
+        reports
     }
 
     fn installed(&self) -> usize {
@@ -387,6 +393,10 @@ impl remote_update::Host for Asked {
         wanted
     }
 
+    async fn unsaved(&self) -> Option<String> {
+        lock(&self.unsaved).pop().flatten()
+    }
+
     async fn install(&self) {
         let (_update, bytes) = self.service.take_for_install().expect("ready to install");
         assert_eq!(bytes, PAYLOAD);
@@ -394,6 +404,10 @@ impl remote_update::Host for Asked {
         self.service
             .fail("no".into(), "Windows could not start the installer.");
     }
+}
+
+fn is_progress(report: &Report) -> bool {
+    report.phase == UpdatePhase::Downloading && report.to_version.is_some()
 }
 
 fn reported(phase: UpdatePhase, version: Option<&str>, message: Option<&str>) -> Report {
@@ -414,7 +428,6 @@ async fn given_another_machine_asks_should_install_without_asking_and_report_eve
         asked.update().await,
         [
             reported(UpdatePhase::Downloading, None, None),
-            reported(UpdatePhase::Downloading, new, None),
             reported(UpdatePhase::Installing, new, None),
             reported(UpdatePhase::Restarting, new, None),
             // This installer does not start: the reason reaches the person who asked.
@@ -464,6 +477,46 @@ async fn given_an_update_that_is_over_before_it_installs_should_not_install_it()
         asked.service.status(),
         UpdaterStatus::ReadyToRestart { .. }
     ));
+}
+
+#[tokio::test]
+async fn given_a_download_that_only_stalls_should_not_report_it_as_moving() {
+    let server = FeedServer::stalling("0.2.0", GOOD_SIG, 3);
+    let app = app(&server.feed_url(), DEV_PUBKEY);
+    let asked = Asked::new(&app, None);
+    assert_eq!(
+        asked.update().await,
+        [
+            reported(UpdatePhase::Downloading, None, None),
+            reported(
+                UpdatePhase::Failed,
+                None,
+                Some("The download kept stopping before it was complete.")
+            ),
+        ]
+    );
+    assert!(!lock(&asked.reports).iter().any(is_progress));
+}
+
+#[tokio::test]
+async fn given_unsaved_work_should_say_so_and_not_install_over_it() {
+    let why = "A file open in PurePoint on studio has unsaved changes.";
+    // Before the download, and when the work began during it. The last answer is given first.
+    for (answers, requests) in [
+        (vec![Some(why.to_owned())], 0),
+        (vec![Some(why.to_owned()), None], 2),
+    ] {
+        let server = FeedServer::start("0.2.0", GOOD_SIG);
+        let app = app(&server.feed_url(), DEV_PUBKEY);
+        let asked = Asked::new(&app, None);
+        *lock(&asked.unsaved) = answers;
+        assert_eq!(
+            asked.update().await.last(),
+            Some(&reported(UpdatePhase::Failed, None, Some(why)))
+        );
+        assert_eq!(server.requests(), requests);
+        assert_eq!(asked.installed(), 0);
+    }
 }
 
 #[tokio::test]

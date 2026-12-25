@@ -185,6 +185,17 @@ impl DaemonLifecycle {
         self
     }
 
+    /// Whether the daemon here is the app's: it comes with an engine, which a running daemon and
+    /// the copy in `.pu\bin` are brought up to. Not so with `PU_ENGINE_PATH`, or a development
+    /// build that has only the user's install.
+    pub async fn supplies_engine(&self) -> bool {
+        let locator = self.locator.clone();
+        locator.explicit.is_none()
+            && tokio::task::spawn_blocking(move || locator.bundled().is_some())
+                .await
+                .unwrap_or(false)
+    }
+
     /// Called with every state change (the app emits `daemon-state`).
     pub fn on_change(&self, listener: impl Fn(&ConnectionState) + Send + Sync + 'static) {
         *lock(&self.listener) = Some(Box::new(listener));

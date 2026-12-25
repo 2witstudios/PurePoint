@@ -11,14 +11,19 @@
 //! refuses a report when the update isn't the running one (over, or an ID it never gave), and the
 //! app then stops: `--install-update` alone never installs anything. That also ends the run of an
 //! app relaunched by the installer, which gets the same arguments again.
+//!
+//! Nothing is installed over unsaved work: the window says what it holds
+//! (`ui/src/services/unsavedWork.ts`) before the download and again just before the installer
+//! starts, and an update it stands in the way of fails with that sentence.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pu_core::protocol::{Request, Response, UpdatePhase};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::{Error as UpdateError, Updater};
+use tokio::sync::oneshot;
 
 use crate::daemon::DaemonState;
 use crate::daemon::client::{DaemonClient, DaemonError, write_request};
@@ -28,10 +33,19 @@ use crate::updater::{self, UpdaterService, UpdaterStatus};
 pub const INSTALL_UPDATE_ARG: &str = "--install-update";
 
 /// A download that keeps moving is reported this often, so its record keeps moving too.
-const PROGRESS_EVERY: Duration = Duration::from_secs(10);
+const PROGRESS_EVERY: Duration = Duration::from_secs(20);
 
-/// How long to wait before registering again after the daemon went away.
+/// How long to wait before registering again after the daemon went away, or refused.
 const REGISTER_AGAIN: Duration = Duration::from_secs(2);
+const REFUSED_AGAIN: Duration = Duration::from_secs(60);
+
+/// Asks the window what work it holds unsaved; the payload is the question's number, which
+/// `unsaved_work_answer` repeats.
+pub const UNSAVED_WORK_EVENT: &str = "unsaved-work-asked";
+
+/// The window may still be loading, so it is asked again until it answers, for this long.
+const ASK_WINDOW_AGAIN: Duration = Duration::from_millis(500);
+const WINDOW_ANSWERS: Duration = Duration::from_secs(30);
 
 /// How long one report may take, and how often it is tried while the daemon doesn't answer.
 const REPORT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -85,6 +99,8 @@ pub trait Host: Send + Sync {
     fn updater(&self) -> Result<Updater, UpdateError>;
     /// Tell the daemon; false when the update is to stop.
     fn report(&self, report: Report) -> impl Future<Output = bool> + Send;
+    /// Why installing now would lose work, in one sentence; `None` when it would not.
+    fn unsaved(&self) -> impl Future<Output = Option<String>> + Send;
     /// Install the verified download. Returns only when the installer did not start.
     fn install(&self) -> impl Future<Output = ()> + Send;
 }
@@ -95,6 +111,10 @@ pub async fn update(service: &UpdaterService, host: &impl Host) {
         .report(Report::new(UpdatePhase::Downloading, None))
         .await
     {
+        return;
+    }
+    if let Some(reason) = host.unsaved().await {
+        host.report(Report::failed(&reason)).await;
         return;
     }
     // A check or download the person just started here is this update's too.
@@ -116,6 +136,10 @@ pub async fn update(service: &UpdaterService, host: &impl Host) {
                         .report(Report::new(UpdatePhase::Restarting, Some(&version)))
                         .await;
                 if wanted {
+                    if let Some(reason) = host.unsaved().await {
+                        host.report(Report::failed(&reason)).await;
+                        return;
+                    }
                     host.install().await;
                 }
                 wanted
@@ -163,7 +187,12 @@ async fn follow<T>(
             _ = &mut step => return wanted,
             _ = changes.changed() => {}
         }
-        if let UpdaterStatus::Downloading { version, .. } = service.status()
+        // Only as bytes arrive: a download that stalled, or starts again, has not moved.
+        if let UpdaterStatus::Downloading {
+            version,
+            downloaded: 1..,
+            ..
+        } = service.status()
             && wanted
             && reported.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY)
         {
@@ -186,6 +215,17 @@ struct Asked {
 #[derive(Clone, Default)]
 pub struct RemoteUpdates {
     asked: Arc<Mutex<Asked>>,
+    question: Arc<Mutex<Question>>,
+}
+
+/// What the window says of its unsaved work: a sentence, or `None` when it holds none.
+type UnsavedWork = Option<String>;
+
+/// The question the window was asked last, while it is open.
+#[derive(Default)]
+struct Question {
+    number: u64,
+    answer: Option<oneshot::Sender<UnsavedWork>>,
 }
 
 impl RemoteUpdates {
@@ -216,6 +256,58 @@ impl RemoteUpdates {
     fn current(&self) -> Option<String> {
         self.asked().id.clone()
     }
+
+    fn question(&self) -> std::sync::MutexGuard<'_, Question> {
+        self.question
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Ask the window, through `ask`, until it answers. A window that never does may hold work
+    /// it can't tell of, so that counts as unsaved too.
+    async fn unsaved(&self, ask: impl Fn(u64)) -> UnsavedWork {
+        let (sender, mut answer) = oneshot::channel();
+        let number = {
+            let mut question = self.question();
+            question.number += 1;
+            question.answer = Some(sender);
+            question.number
+        };
+        let answered = async {
+            loop {
+                ask(number);
+                if let Ok(answer) = tokio::time::timeout(ASK_WINDOW_AGAIN, &mut answer).await {
+                    return answer;
+                }
+            }
+        };
+        match tokio::time::timeout(WINDOW_ANSWERS, answered).await {
+            Ok(Ok(work)) => work,
+            Ok(Err(_)) | Err(_) => Some(
+                "The PurePoint window there didn't say whether it holds unsaved work.".to_owned(),
+            ),
+        }
+    }
+
+    /// The window answered `number`; an answer to an earlier question is dropped.
+    fn answer(&self, number: u64, work: UnsavedWork) {
+        let mut question = self.question();
+        if question.number == number
+            && let Some(answer) = question.answer.take()
+        {
+            let _ = answer.send(work);
+        }
+    }
+}
+
+/// The window's answer to [`UNSAVED_WORK_EVENT`].
+#[tauri::command]
+pub fn unsaved_work_answer(
+    updates: State<'_, RemoteUpdates>,
+    number: u64,
+    message: Option<String>,
+) {
+    updates.answer(number, message);
 }
 
 /// Install the update the daemon asked for as `id`.
@@ -268,6 +360,16 @@ impl Host for AppHost {
         send_report(lifecycle.client(), id, report).await
     }
 
+    async fn unsaved(&self) -> Option<String> {
+        self.updates
+            .unsaved(|number| {
+                if let Err(error) = self.app.emit(UNSAVED_WORK_EVENT, number) {
+                    eprintln!("PurePoint: could not ask the window for unsaved work: {error}");
+                }
+            })
+            .await
+    }
+
     async fn install(&self) {
         updater::install(&self.app).await;
     }
@@ -297,8 +399,8 @@ async fn send_report(client: &DaemonClient, id: String, report: Report) -> bool 
     false
 }
 
-/// Register with the daemon for as long as the app runs, and take up the update the app was
-/// opened for.
+/// Register with the daemon for as long as the app runs, when the daemon is the app's own, and take
+/// up the update the app was opened for.
 pub fn start(app: &AppHandle) {
     app.manage(RemoteUpdates::default());
     if let Some(id) = opened_for() {
@@ -318,18 +420,27 @@ pub fn start(app: &AppHandle) {
     };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let Ok(lifecycle) = app.state::<DaemonState>().lifecycle() else {
+        let state = app.state::<DaemonState>();
+        // The daemon found at launch may be about to be replaced by the app's.
+        let _ = state.ready_lifecycle().await;
+        let Ok(lifecycle) = state.lifecycle() else {
             return;
         };
+        if !lifecycle.supplies_engine().await {
+            return;
+        }
         loop {
             let ended = stay_registered(lifecycle.client(), &registration, |id| {
                 request(&app, &id);
             })
             .await;
-            if !matches!(ended, DaemonError::NotRunning(_) | DaemonError::Eof) {
+            let again = if matches!(ended, DaemonError::NotRunning(_) | DaemonError::Eof) {
+                REGISTER_AGAIN
+            } else {
                 eprintln!("PurePoint: not registered with the daemon: {ended}");
-            }
-            tokio::time::sleep(REGISTER_AGAIN).await;
+                REFUSED_AGAIN
+            };
+            tokio::time::sleep(again).await;
         }
     });
 }
@@ -389,6 +500,27 @@ mod tests {
         // Over, and still the same request: nothing starts again.
         assert!(!updates.begin("up-2"));
         assert!(updates.begin("up-3"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn given_a_window_still_loading_should_ask_again_and_take_only_its_own_answer() {
+        let updates = RemoteUpdates::default();
+        let asks = std::sync::atomic::AtomicU64::new(0);
+        let work = updates
+            .unsaved(|number| {
+                updates.answer(number - 1, Some("an earlier answer".into()));
+                if asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 3 {
+                    updates.answer(number, None);
+                }
+            })
+            .await;
+        assert_eq!(work, None);
+        assert_eq!(asks.into_inner(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn given_a_window_that_never_answers_should_not_install() {
+        assert!(RemoteUpdates::default().unsaved(|_| {}).await.is_some());
     }
 
     #[tokio::test]

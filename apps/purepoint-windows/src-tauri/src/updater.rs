@@ -46,6 +46,8 @@ const DOWNLOAD_RETRIES: u32 = 2;
 
 /// Download progress is emitted at most once per this many bytes (and at the end).
 const PROGRESS_STEP: u64 = 256 * 1024;
+/// And this often while anything arrives, so a slow download is seen to move.
+const PROGRESS_AT_LEAST: Duration = Duration::from_secs(5);
 
 /// What the updater is doing, as the menu item and the About status show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -385,12 +387,17 @@ impl UpdaterService {
     async fn download_once(&self, update: &Update) -> Result<Vec<u8>, UpdateError> {
         let mut downloaded: u64 = 0;
         let mut reported: u64 = 0;
+        let mut reported_at = std::time::Instant::now();
         update
             .download(
                 |chunk, total| {
                     downloaded += chunk as u64;
-                    if downloaded - reported >= PROGRESS_STEP || Some(downloaded) == total {
+                    if downloaded - reported >= PROGRESS_STEP
+                        || Some(downloaded) == total
+                        || reported_at.elapsed() >= PROGRESS_AT_LEAST
+                    {
                         reported = downloaded;
+                        reported_at = std::time::Instant::now();
                         self.set_status(UpdaterStatus::Downloading {
                             version: update.version.clone(),
                             downloaded,
