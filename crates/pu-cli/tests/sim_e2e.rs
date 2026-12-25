@@ -785,6 +785,9 @@ fn ios_simulator_through_pu_sim() {
             .status();
         assert!(done.unwrap().success(), "simctl {step}");
     };
+    // Watched throughout: the server then holds on to the simulator.
+    let mut pane = Pane::attach(&world, &sim_id);
+    pane.shows();
     for turn in ["off and on here", "restarted outside", "off outside"] {
         println!("{turn}");
         match turn {
