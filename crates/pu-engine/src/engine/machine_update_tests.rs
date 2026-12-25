@@ -58,7 +58,7 @@ fn engine(dir: &Path, app: &Arc<FakeApp>, script: &str, limits: Limits) -> Arc<E
         }),
         limits,
     };
-    engine.init_updates(dir);
+    engine.keep_updates_in(dir);
     let engine = Arc::new(engine);
     engine.set_mesh_self_for_test();
     engine.watch_kept_update();
@@ -392,6 +392,27 @@ async fn given_an_app_whose_installer_cannot_start_should_keep_its_reason_after_
     drop(back);
     let later = engine(dir.path(), &app, "exit 9", limits());
     assert_eq!(later.updates.state().unwrap().message.as_deref(), kept);
+}
+
+/// Two daemons in one folder, each on its own socket.
+#[tokio::test]
+async fn given_a_daemon_on_another_socket_should_leave_this_ones_update_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mine, other) = (dir.path().join("daemon.sock"), dir.path().join("dev.sock"));
+    let state_dir = crate::engine_state::state_dir_for_socket(&mine);
+    Engine::new().init_updates(&mine);
+    let engine = engine(&state_dir, &Arc::default(), "sleep 5", limits());
+    let id = started(update(&engine, None).await).id;
+
+    let beside = Engine::new();
+    beside.init_updates(&other);
+
+    assert_eq!(beside.updates.state(), None);
+    let kept: Saved = read_json(&state_dir.join("update.json")).unwrap();
+    assert_eq!(
+        (kept.state.id, kept.state.phase),
+        (id, UpdatePhase::Downloading)
+    );
 }
 
 /// Who asked is still checked by the old daemon that came back.

@@ -452,9 +452,18 @@ impl Drop for AppConnection {
 }
 
 impl Engine {
-    /// Keep updates in `dir` (the daemon's state home), and say how the one
-    /// that restarted this daemon went. Before any request is admitted.
-    pub fn init_updates(&self, dir: &Path) {
+    /// Keep updates in the state folder of the daemon on `socket`, and say how
+    /// the one that restarted this daemon went. Before any request is
+    /// admitted. A daemon on another socket never settles this one's.
+    pub fn init_updates(&self, socket: &Path) {
+        let dir = crate::engine_state::state_dir_for_socket(socket);
+        if let Err(error) = pu_core::private_fs::create_private_dir(&dir) {
+            tracing::warn!(dir = %dir.display(), %error, "no folder for the update's state");
+        }
+        self.keep_updates_in(&dir);
+    }
+
+    fn keep_updates_in(&self, dir: &Path) {
         if self.updates.dir.set(dir.to_path_buf()).is_err() {
             return;
         }
