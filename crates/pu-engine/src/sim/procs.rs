@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use pu_core::canon::CanonicalPath;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use super::{SimError, SimResult};
@@ -113,19 +113,26 @@ impl Output {
 
 /// Runs `command` to its end, or kills it after `patience`.
 pub async fn run(command: Command, patience: Duration) -> SimResult<Output> {
-    run_to_end(command, patience, None).await
+    run_to_end(command, patience, None, None).await
+}
+
+/// The same, with `input` for it to read: what must not be on a command line, which every
+/// program of this machine can see.
+pub async fn run_fed(command: Command, input: &str, patience: Duration) -> SimResult<Output> {
+    run_to_end(command, patience, None, Some(input)).await
 }
 
 /// The same for one that takes long or starts others: it dies with the daemon, however that
 /// ends.
 pub async fn run_owned(command: Command, patience: Duration, owner: &Owner) -> SimResult<Output> {
-    run_to_end(command, patience, Some(owner)).await
+    run_to_end(command, patience, Some(owner), None).await
 }
 
 async fn run_to_end(
     mut command: Command,
     patience: Duration,
     owner: Option<&Owner>,
+    input: Option<&str>,
 ) -> SimResult<Output> {
     let program = Path::new(command.as_std().get_program())
         .file_name()
@@ -136,7 +143,7 @@ async fn run_to_end(
         SimError::new("SIM_FAILED", format!("could not run {program}: {error}"))
     };
     command
-        .stdin(Stdio::null())
+        .stdin(input.map_or_else(Stdio::null, |_| Stdio::piped()))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -152,13 +159,25 @@ async fn run_to_end(
         (Some(owner), Some(pid)) => owner.record(pid).await,
         _ => Recorded::default(),
     };
+    let mut feed = child.stdin.take();
     let mut out = child.stdout.take().expect("piped").take(MOST_OUTPUT);
     let mut err = child.stderr.take().expect("piped").take(MOST_OUTPUT);
     let ran = async {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let status = {
             let read = async {
-                let _ = tokio::join!(out.read_to_end(&mut stdout), err.read_to_end(&mut stderr));
+                let write = async {
+                    if let Some((feed, input)) = feed.as_mut().zip(input) {
+                        let _ = feed.write_all(input.as_bytes()).await;
+                    }
+                    // Closed, so it knows that was all.
+                    drop(feed.take());
+                };
+                let _ = tokio::join!(
+                    write,
+                    out.read_to_end(&mut stdout),
+                    err.read_to_end(&mut stderr)
+                );
             };
             tokio::pin!(read);
             tokio::select! {
@@ -379,6 +398,20 @@ mod tests {
         let mut found: Vec<_> = engines.among(&table).into_iter().collect();
         found.sort_unstable();
         found
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_input_should_feed_it_all_while_reading_what_comes_out() {
+        // More than either pipe holds.
+        let input = "a word ".repeat(50_000);
+        let fed = |program, input| {
+            let command = Command::from(pu_core::process::command(program));
+            async move { run_fed(command, input, Duration::from_secs(20)).await }
+        };
+        assert_eq!(fed("cat", &input).await.unwrap().text(), input);
+        // One that does not read it is no failure of ours.
+        assert!(fed("true", &input).await.unwrap().ok);
     }
 
     #[test]

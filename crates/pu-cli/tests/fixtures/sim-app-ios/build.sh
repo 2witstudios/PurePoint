@@ -5,5 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
 cp "$here/Info.plist" "$1/"
 xcrun --sdk iphonesimulator clang -fobjc-arc -target "$(uname -m)-apple-ios17.0-simulator" \
-  -framework UIKit -framework Foundation "$here/main.m" -o "$1/SimTest"
+  -framework UIKit -framework Foundation -framework AVFoundation -framework Contacts \
+  -framework CoreLocation -framework EventKit -framework Photos -framework UserNotifications \
+  "$here/main.m" -o "$1/SimTest"
 codesign --force --sign - "$1"

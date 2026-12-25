@@ -6,11 +6,15 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pu_core::protocol::{SimApp, SimAppearance, SimButton, SimPlatform};
+use pu_core::protocol::{
+    SimApp, SimAppearance, SimButton, SimDecision, SimPermission, SimPlace, SimPlatform,
+    SimTextSize,
+};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
+use super::kit::Kits;
 use super::procs::{self, Output, Owner, Recorded};
 use super::seams::{Fut, Host, Machine, Recording};
 use super::{SimError, SimResult};
@@ -24,6 +28,9 @@ const RUNTIME: &str = "com.apple.CoreSimulator.SimRuntime.iOS-";
 const LOG_WINDOW: &str = "5m";
 const IPHONE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone";
 const NAME: &str = "PurePoint iPhone";
+/// A program of the hub's that runs on the simulator and settles permissions. `simctl privacy`
+/// has no notifications, and grants photos in an old form that apps do not see.
+const PERMISSIONS: &str = "expo-device-hub/vendor/serve-sim/dist/simperm/serve-sim-permissions";
 
 /// The Xcode in use: the selected one, or the one in Applications when only the command
 /// line tools are selected.
@@ -42,6 +49,7 @@ pub fn developer_dir() -> Option<PathBuf> {
 
 pub struct Simctl {
     owner: Owner,
+    kits: Arc<Kits>,
     /// Screen sizes in points, which never change.
     sizes: Mutex<HashMap<String, (f64, f64)>>,
 }
@@ -195,6 +203,48 @@ fn tool(program: &str) -> Command {
     command
 }
 
+fn no_app(app: &str) -> SimError {
+    SimError::new(
+        "SIM_NO_APP",
+        format!("{app} is not installed (`pu sim apps`)"),
+    )
+}
+
+/// `simctl` takes settings for apps that are not there, and says nothing.
+async fn has(id: &str, app: &str) -> SimResult<()> {
+    match installed(id).await?.contains_key(app) {
+        true => Ok(()),
+        false => Err(no_app(app)),
+    }
+}
+
+/// How the system names a size. The steps are those of Android's font sizes: 0.85, 1, 1.15,
+/// 1.3 and 2 times the usual.
+fn category(size: SimTextSize) -> &'static str {
+    match size {
+        SimTextSize::Small => "small",
+        SimTextSize::Default => "large",
+        SimTextSize::Large => "extra-large",
+        SimTextSize::ExtraLarge => "extra-extra-extra-large",
+        SimTextSize::Accessibility => "accessibility-large",
+    }
+}
+
+/// What the program of [`PERMISSIONS`] calls it: a kind, and that kind's service. Not the
+/// location, which another part of the system keeps.
+fn service(permission: SimPermission) -> Option<(&'static str, Option<&'static str>)> {
+    let service = match permission {
+        SimPermission::Notifications => return Some(("notifications", None)),
+        SimPermission::Location => return None,
+        SimPermission::Camera => "kTCCServiceCamera",
+        SimPermission::Microphone => "kTCCServiceMicrophone",
+        SimPermission::Photos => "kTCCServicePhotos",
+        SimPermission::Contacts => "kTCCServiceAddressBook",
+        SimPermission::Calendar => "kTCCServiceCalendar",
+    };
+    Some(("tcc", Some(service)))
+}
+
 async fn try_simctl(args: &[&str], patience: Duration) -> SimResult<Output> {
     let mut command = tool("/usr/bin/xcrun");
     command.arg("simctl").args(args);
@@ -208,6 +258,15 @@ async fn simctl(args: &[&str], patience: Duration) -> SimResult<Output> {
     } else {
         Err(refused(&output))
     }
+}
+
+/// Whether the screen of `id` is off, which an always-on one is not yet while it dims.
+pub async fn screen_is_off(id: &str) -> SimResult<bool> {
+    let name = "com.apple.springboard.hasBlankedScreen";
+    let args = ["spawn", id, "notifyutil", "-g", name];
+    let output = simctl(&args, Duration::from_secs(10)).await?;
+    let said = String::from_utf8_lossy(&output.stdout);
+    Ok(said.split_whitespace().last() == Some("1"))
 }
 
 /// `plist` (a file) as JSON.
@@ -275,9 +334,10 @@ impl Recording for Filming {
 }
 
 impl Simctl {
-    pub fn new(owner: Owner) -> Self {
+    pub fn new(owner: Owner, kits: Arc<Kits>) -> Self {
         Self {
             owner,
+            kits,
             sizes: Mutex::default(),
         }
     }
@@ -293,6 +353,41 @@ impl Simctl {
             machine.boot = boot;
         }
         Ok(machines)
+    }
+
+    async fn permission_now(
+        &self,
+        id: &str,
+        app: &str,
+        permission: SimPermission,
+        decision: SimDecision,
+    ) -> SimResult<()> {
+        has(id, app).await?;
+        let to = match decision {
+            SimDecision::Grant => "grant",
+            SimDecision::Revoke => "revoke",
+            SimDecision::Reset => "reset",
+        };
+        let Some((kind, service)) = service(permission) else {
+            simctl(&["privacy", id, to, "location", app], QUICK).await?;
+            return Ok(());
+        };
+        let program = self.kits.installed()?.module(PERMISSIONS);
+        let program = program.to_string_lossy();
+        let mut args = vec!["spawn", id, &program, kind, to, app];
+        if let Some(service) = service {
+            // Before it a value, which none of these has.
+            args.extend(["", service]);
+        }
+        let done = try_simctl(&args, QUICK).await?;
+        if done.ok {
+            return Ok(());
+        }
+        let why = done.complaint();
+        Err(match why.contains("unavailable on this Simulator") {
+            true => SimError::new("SIM_UNSUPPORTED", format!("this iOS cannot do it: {why}")),
+            false => SimError::new("SIM_FAILED", why),
+        })
     }
 
     async fn record_now(&self, id: &str, to: &Path) -> SimResult<Box<dyn Recording>> {
@@ -503,7 +598,11 @@ impl Host for Simctl {
                 Ok(output) if output.ok => output.text().trim().to_string(),
                 _ => return Ok(None),
             };
-            let app = installed(id).await?.remove(&app_id);
+            // It is installed by now, whatever listing them says.
+            let app = installed(id)
+                .await
+                .ok()
+                .and_then(|mut apps| apps.remove(&app_id));
             Ok(app.map(|app| app.called(app_id)))
         })
     }
@@ -533,12 +632,7 @@ impl Host for Simctl {
             if launched.ok {
                 return Ok(());
             }
-            if !installed(id).await?.contains_key(app) {
-                return Err(SimError::new(
-                    "SIM_NO_APP",
-                    format!("{app} is not installed (`pu sim apps`)"),
-                ));
-            }
+            has(id, app).await?;
             Err(refused(&launched))
         })
     }
@@ -566,6 +660,60 @@ impl Host for Simctl {
         })
     }
 
+    fn set_location<'a>(&'a self, id: &'a str, at: Option<SimPlace>) -> Fut<'a, ()> {
+        Box::pin(async move {
+            match at {
+                Some(SimPlace {
+                    latitude,
+                    longitude,
+                }) => {
+                    let at = format!("{latitude:.7},{longitude:.7}");
+                    simctl(&["location", id, "set", &at], QUICK).await?;
+                }
+                None => {
+                    simctl(&["location", id, "clear"], QUICK).await?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn set_text_size<'a>(&'a self, id: &'a str, size: SimTextSize) -> Fut<'a, ()> {
+        Box::pin(async move {
+            simctl(&["ui", id, "content_size", category(size)], QUICK).await?;
+            Ok(())
+        })
+    }
+
+    fn set_permission<'a>(
+        &'a self,
+        id: &'a str,
+        app: &'a str,
+        permission: SimPermission,
+        decision: SimDecision,
+    ) -> Fut<'a, ()> {
+        Box::pin(self.permission_now(id, app, permission, decision))
+    }
+
+    fn push<'a>(&'a self, id: &'a str, app: &'a str, payload: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            has(id, app).await?;
+            let mut command = tool("/usr/bin/xcrun");
+            command.args(["simctl", "push", id, app, "-"]);
+            let sent = procs::run_fed(command, payload, QUICK).await?;
+            if sent.ok { Ok(()) } else { Err(refused(&sent)) }
+        })
+    }
+
+    fn shake<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            // What the Simulator app's own Shake says to the phone.
+            let shake = "com.apple.UIKit.SimulatorShake";
+            simctl(&["spawn", id, "notifyutil", "-p", shake], QUICK).await?;
+            Ok(())
+        })
+    }
+
     fn logs<'a>(&'a self, id: &'a str, app: Option<&'a str>, lines: usize) -> Fut<'a, Vec<String>> {
         Box::pin(async move {
             let mut args = vec!["spawn", id, "log", "show", "--style", "compact"];
@@ -573,12 +721,8 @@ impl Host for Simctl {
             let predicate;
             if let Some(app) = app {
                 let found = installed(id).await?.remove(app);
-                let process = found.and_then(|a| a.executable).ok_or_else(|| {
-                    SimError::new(
-                        "SIM_NO_APP",
-                        format!("{app} is not installed (`pu sim apps`)"),
-                    )
-                })?;
+                let process = found.and_then(|a| a.executable);
+                let process = process.ok_or_else(|| no_app(app))?;
                 let process = process.replace('\\', "\\\\").replace('"', "\\\"");
                 predicate = format!("process == \"{process}\"");
                 args.extend(["--predicate", &predicate]);
@@ -589,8 +733,8 @@ impl Host for Simctl {
 }
 
 /// The iOS tools, for the platform's three.
-pub fn host(owner: Owner) -> Arc<dyn Host> {
-    Arc::new(Simctl::new(owner))
+pub fn host(owner: Owner, kits: Arc<Kits>) -> Arc<dyn Host> {
+    Arc::new(Simctl::new(owner, kits))
 }
 
 #[cfg(test)]
@@ -612,6 +756,19 @@ mod tests {
         let seen: Vec<_> = listed.iter().map(|m| (&*m.id, m.on, m.iphone)).collect();
         assert_eq!(seen, [("A", true, true), ("D", false, false)]);
         assert_eq!(listed[0].os_version, "26.3");
+    }
+
+    #[test]
+    fn given_a_permission_should_know_who_keeps_it() {
+        assert_eq!(service(SimPermission::Location), None);
+        assert_eq!(
+            service(SimPermission::Notifications),
+            Some(("notifications", None))
+        );
+        assert_eq!(
+            service(SimPermission::Contacts),
+            Some(("tcc", Some("kTCCServiceAddressBook")))
+        );
     }
 
     #[test]

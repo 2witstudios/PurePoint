@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pu_core::protocol::{
-    SimApp, SimAppearance, SimButton, SimOrientation, SimPlatform, SimTouchPhase,
+    SimApp, SimAppearance, SimButton, SimDecision, SimOrientation, SimPermission, SimPlace,
+    SimPlatform, SimTextSize, SimTouchPhase,
 };
 
 use super::seams::*;
@@ -67,6 +68,7 @@ pub struct State {
     /// Why it refuses text, if it does.
     pub refuses_text: Mutex<Option<String>>,
     pub cannot_ready: AtomicBool,
+    pub cannot_lock: AtomicBool,
     /// How long getting ready takes.
     pub ready_ms: AtomicU64,
     pub cannot_list: AtomicBool,
@@ -74,11 +76,22 @@ pub struct State {
     pub look_ms: AtomicU64,
     /// How many of the next looks fail.
     pub blind: AtomicUsize,
+    /// The PNG its screenshots are, if they are any.
+    pub png: Mutex<Vec<u8>>,
+    /// The app an install says it was.
+    pub installs: Mutex<Option<SimApp>>,
+    /// What was set or done, in words.
+    pub done: Mutex<Vec<String>>,
     /// How often leftovers were cleared, and engines had been made ready by then.
     pub cleared: Mutex<Vec<usize>>,
 }
 
 impl Fake {
+    fn does(&self, what: String) -> Fut<'static, ()> {
+        self.done.lock().unwrap().push(what);
+        ok(())
+    }
+
     async fn slow(&self, ms: &AtomicU64) {
         let ms = ms.load(Ordering::SeqCst);
         if ms > 0 {
@@ -257,7 +270,8 @@ impl Host for Fake {
     }
 
     fn screenshot<'a>(&'a self, _: &'a str, to: &'a Path) -> Fut<'a, ()> {
-        std::fs::write(to, b"png").unwrap();
+        let png = self.png.lock().unwrap().clone();
+        std::fs::write(to, if png.is_empty() { b"png" } else { &png[..] }).unwrap();
         self.slowly(())
     }
 
@@ -281,7 +295,7 @@ impl Host for Fake {
     }
 
     fn install<'a>(&'a self, _: &'a str, _: &'a Path) -> Fut<'a, Option<SimApp>> {
-        ok(None)
+        ok(self.installs.lock().unwrap().clone())
     }
 
     fn apps<'a>(&'a self, _: &'a str) -> Fut<'a, Vec<SimApp>> {
@@ -298,6 +312,33 @@ impl Host for Fake {
 
     fn open_url<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, ()> {
         ok(())
+    }
+
+    fn set_location<'a>(&'a self, _: &'a str, at: Option<SimPlace>) -> Fut<'a, ()> {
+        let at = at.map(|at| (at.latitude, at.longitude));
+        self.does(format!("location {at:?}"))
+    }
+
+    fn set_text_size<'a>(&'a self, _: &'a str, size: SimTextSize) -> Fut<'a, ()> {
+        self.does(format!("text {size:?}"))
+    }
+
+    fn set_permission<'a>(
+        &'a self,
+        _: &'a str,
+        app: &'a str,
+        permission: SimPermission,
+        decision: SimDecision,
+    ) -> Fut<'a, ()> {
+        self.does(format!("{decision:?} {permission:?} {app}"))
+    }
+
+    fn push<'a>(&'a self, _: &'a str, app: &'a str, payload: &'a str) -> Fut<'a, ()> {
+        self.does(format!("push {app} {payload}"))
+    }
+
+    fn shake<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
+        self.does("shake".into())
     }
 
     fn logs<'a>(&'a self, _: &'a str, app: Option<&'a str>, lines: usize) -> Fut<'a, Vec<String>> {
@@ -445,7 +486,10 @@ impl Control for Fake {
     }
 
     fn lock<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {
-        ok(())
+        if self.cannot_lock.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(SimError::new("SIM_FAILED", "no lock")) });
+        }
+        self.does("lock".into())
     }
 
     fn release<'a>(&'a self, _: &'a str) -> Fut<'a, ()> {

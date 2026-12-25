@@ -2107,6 +2107,11 @@ pub enum Response {
         /// A PNG on the daemon's machine.
         path: String,
     },
+    SimPicked {
+        element: SimElement,
+        /// A PNG of it with a margin, on the daemon's machine.
+        path: String,
+    },
     SimRecording {
         sim_id: String,
         /// An MP4 on the daemon's machine.

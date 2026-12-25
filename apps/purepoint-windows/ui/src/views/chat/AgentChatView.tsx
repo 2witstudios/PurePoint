@@ -107,6 +107,7 @@ import { AgentChatMoreMenu } from './AgentChatMore.tsx';
 import { OptionsChip } from './AgentChatOptions.tsx';
 import { ReviewDialog, type ReviewSources } from './AgentChatReview.tsx';
 import { clearHandedDraft, handDraftTo, handedDraft } from '../../state/chatDraftHandoff.ts';
+import { noteChatUsed } from '../../state/chatDrafts.ts';
 import { ForkFromHereButton, RewindButton, UndoRow } from './AgentChatRewind.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
 import { AgentChatPrOffer } from './AgentChatPrOffer.tsx';
@@ -399,6 +400,10 @@ export function AgentChatView({
     scope: typeof healthScope;
     value: AgentHealth | null;
   } | null>(null);
+  // A focused chat is the one a simulator's Add to Chat goes to in this workspace (C5).
+  useEffect(() => {
+    if (autoFocus) noteChatUsed(agentId);
+  }, [autoFocus, agentId]);
   const [windowFocus, setWindowFocus] = useState(0);
   useEffect(() => {
     if (!autoFocus) return;
@@ -857,6 +862,7 @@ export function AgentChatView({
   const composer = (
     <AgentChatComposer
       agent={agent}
+      agentId={agentId}
       welcome={welcome}
       autoFocus={autoFocus}
       canStop={running && capabilities?.interrupt === true}
