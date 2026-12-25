@@ -40,7 +40,7 @@ use device::{Sim, Taping, Viewer, sim_id};
 use files::NewFile;
 use kit::Kits;
 pub use procs::Owner;
-use seams::{Machine, Node, Platform, ScreenEvent, ScreenInput, SimDirs};
+use seams::{Machine, Node, Platform, ScreenEvent, ScreenInput, SimDirs, another_boot};
 
 /// How often claims and idle simulators are looked at.
 pub const UPKEEP_EVERY: Duration = Duration::from_secs(5);
@@ -174,6 +174,10 @@ fn not_found() -> SimError {
     )
 }
 
+fn turned_off(sim: &Sim) -> SimError {
+    SimError::new("SIM_TURNED_OFF", format!("{} was turned off.", sim.name()))
+}
+
 /// Which simulators this daemon made and turned on, kept across restarts.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Ours {
@@ -215,6 +219,8 @@ struct Shared {
     /// Held while PurePoint's own simulator is looked for or made, so two agents opening
     /// at once share one.
     making: tokio::sync::Mutex<()>,
+    /// Held while an engine is restarted for one simulator.
+    renewing: tokio::sync::Mutex<()>,
     /// Set once an earlier daemon's engines have ended.
     cleared: tokio::sync::OnceCell<()>,
 }
@@ -251,6 +257,7 @@ impl SimManager {
             sims: Mutex::default(),
             ours: Mutex::new(ours),
             making: tokio::sync::Mutex::default(),
+            renewing: tokio::sync::Mutex::default(),
             cleared: tokio::sync::OnceCell::new(),
         }))
     }
@@ -319,8 +326,8 @@ impl SimManager {
                 let sim = self.get(id);
                 sim.is_none_or(|sim| sim.power.try_lock().is_ok())
             });
-            if waits && let Ok(machines) = platform.host.list().await {
-                self.found(platform, &machines);
+            if waits {
+                let _ = self.look_up(platform).await;
             }
         }
     }
@@ -377,10 +384,7 @@ impl SimManager {
             let kind = platform.host.platform();
             let mut reason = platform.host.missing();
             if reason.is_none() {
-                match platform.host.list().await {
-                    Ok(machines) => self.found(platform, &machines),
-                    Err(error) => reason = Some(error.message),
-                }
+                reason = self.look_up(platform).await.err().map(|e| e.message);
             }
             support.push(SimSupport {
                 platform: kind,
@@ -391,16 +395,25 @@ impl SimManager {
         support
     }
 
-    fn found(&self, platform: &Platform, machines: &[Machine]) {
+    async fn look_up(&self, platform: &Platform) -> SimResult<()> {
+        let asked = Instant::now();
+        let machines = platform.host.list().await?;
+        self.found(platform, asked, &machines);
+        Ok(())
+    }
+
+    /// Takes in what the machine has, as it was `asked`.
+    fn found(&self, platform: &Platform, asked: Instant, machines: &[Machine]) {
         let kind = platform.host.platform();
         let mut gone = Vec::new();
         let mut off = Vec::new();
+        let mut back = Vec::new();
         let mut settled = false;
         {
             let mut sims = lock(&self.0.sims);
             let here: HashSet<String> = machines.iter().map(|m| sim_id(kind, &m.id)).collect();
             sims.retain(|id, sim| {
-                let stays = sim.platform != kind || here.contains(id);
+                let stays = sim.platform != kind || here.contains(id) || sim.settled() > asked;
                 if !stays {
                     gone.push(sim.clone());
                 }
@@ -408,8 +421,9 @@ impl SimManager {
             });
             let mut ours = lock(&self.0.ours);
             let all = sim_id(kind, "");
+            // Those kept above are newer than this list.
             ours.starting
-                .retain(|id| !id.starts_with(&all) || here.contains(id));
+                .retain(|id| !id.starts_with(&all) || sims.contains_key(id) || here.contains(id));
             for machine in machines {
                 let id = sim_id(kind, &machine.id);
                 let sim = sims.entry(id.clone()).or_insert_with(|| {
@@ -424,14 +438,21 @@ impl SimManager {
                 let Ok(_still) = sim.power.try_lock() else {
                     continue;
                 };
+                if sim.settled() > asked {
+                    continue;
+                }
                 settled |= ours.settle(&id, machine);
                 let ours = ours
                     .started
                     .get(&id)
                     .filter(|b| machine.boot.as_ref() == Some(b));
                 sim.set_started(ours.cloned());
-                if !machine.on && sim.is_on() {
-                    off.push(sim.clone());
+                let restarted = another_boot(sim.connected().as_deref(), machine.boot.as_deref());
+                match (sim.is_on(), machine.on) {
+                    (true, false) => off.push(sim.clone()),
+                    (false, true) => back.push(sim.clone()),
+                    (true, true) if restarted => back.push(sim.clone()),
+                    _ => {}
                 }
                 sim.update(|info| {
                     info.name = machine.name.clone();
@@ -448,10 +469,24 @@ impl SimManager {
             self.remember(|_| {});
         }
         for sim in off {
+            if sim.screen().is_some() {
+                sim.set_screen(None);
+                sim.problem(&turned_off(&sim));
+            }
+        }
+        for sim in back {
             sim.set_screen(None);
+            sim.update(|info| info.problem = None);
+            if sim.is_used() {
+                let (manager, before) = (self.clone(), sim.failures());
+                tokio::spawn(async move { manager.bring_up(&sim, before, None).await });
+            }
         }
         for sim in gone {
             sim.removed();
+            save_later(sim.release(|_, _| true));
+            let screens = platform.screens.clone();
+            tokio::spawn(async move { screens.retire(&sim.native).await });
         }
     }
 
@@ -525,7 +560,7 @@ impl SimManager {
         }
         let kind = platform.host.platform();
         let _making = self.0.making.lock().await;
-        self.found(platform, &platform.host.list().await?);
+        self.look_up(platform).await?;
         let existing = self
             .all()
             .into_iter()
@@ -535,7 +570,7 @@ impl SimManager {
         }
         let id = sim_id(kind, &platform.host.create().await?);
         self.remember(|ours| ours.made.push(id.clone()));
-        self.found(platform, &platform.host.list().await?);
+        self.look_up(platform).await?;
         self.get(&id).ok_or_else(|| {
             SimError::new("SIM_FAILED", "the new simulator did not appear; try again")
         })
@@ -646,6 +681,7 @@ impl SimManager {
                 sim.problem(error);
             }
         }
+        sim.settle();
         result
     }
 
@@ -661,12 +697,23 @@ impl SimManager {
             let sim = sim.clone();
             Arc::new(move |message: &str, percent| sim.progress(message, percent))
         };
-        if !was_on {
+        // The person may have turned it on or off since it was last looked at.
+        let now = self.machine(platform, sim).await;
+        if was_on && now.as_ref().is_some_and(|machine| !machine.on) {
+            return Err(turned_off(sim));
+        }
+        let on = was_on || now.as_ref().is_some_and(|machine| machine.on);
+        if !on {
             sim.progress(&format!("Starting {}", sim.name()), None);
         }
         let boot = async {
-            if was_on {
-                return Ok(());
+            if on {
+                return Ok(now.and_then(|machine| machine.boot));
+            }
+            // Turned off outside PurePoint, the engine still has what it kept of it. Someone
+            // may be turning it on again, though, which this would undo.
+            if !now.as_ref().is_some_and(|machine| machine.starting) {
+                self.retire(platform, sim).await;
             }
             // Noted first: it may come on after this daemon died or gave up on it.
             self.remember(|ours| {
@@ -683,12 +730,13 @@ impl SimManager {
                     ours.starting.remove(&sim.id);
                 });
             }
-            sim.set_started(boot);
-            Ok(())
+            sim.set_started(boot.clone());
+            Ok(boot)
         };
-        let (ready, booted) = tokio::join!(platform.screens.ready(progress), boot);
-        booted?;
+        let (ready, booted) = tokio::join!(platform.screens.ready(progress.clone()), boot);
+        let boot = booted?;
         ready?;
+        self.renew(platform, sim, boot.as_deref(), progress).await?;
         sim.progress(&format!("Connecting to {}", sim.name()), None);
         platform.host.prepare(&sim.native).await?;
         sim.set_portrait(platform.host.size(&sim.native).await?);
@@ -704,13 +752,59 @@ impl SimManager {
                 }
             })
         };
-        let boot = self.machine(platform, sim).await.and_then(|m| m.boot);
-        let screen = platform.screens.open(&sim.native, boot, events).await?;
-        sim.set_screen(Some(screen));
+        let screen = platform
+            .screens
+            .open(&sim.native, boot.as_deref(), events)
+            .await?;
+        sim.connect(screen, boot);
         if let Ok(appearance) = platform.host.appearance(&sim.native).await {
             sim.update(|info| info.appearance = Some(appearance));
         }
         Ok(())
+    }
+
+    /// Ends what the engine keeps of `sim`, which is off or on its way there. One that
+    /// fails leaves it stale, for [`renew`](Self::renew).
+    async fn retire(&self, platform: &Platform, sim: &Sim) {
+        if let Err(error) = platform.screens.retire(&sim.native).await {
+            tracing::warn!(sim = sim.id, "{}", error.message);
+        }
+    }
+
+    /// Restarts the engine when it still has what it kept of an earlier boot of `sim`: its
+    /// touches would go nowhere. Not under another simulator in use, whose touches and
+    /// pictures that would interrupt.
+    async fn renew(
+        &self,
+        platform: &Platform,
+        sim: &Sim,
+        boot: Option<&str>,
+        progress: seams::Progress,
+    ) -> SimResult<()> {
+        let _renewing = self.0.renewing.lock().await;
+        if !platform.screens.is_stale(&sim.native, boot).await? {
+            return Ok(());
+        }
+        // The others may have restarted too, as when the Simulator app quits.
+        self.look_up(platform).await?;
+        let needs_it = |other: &Arc<Sim>| {
+            other.id != sim.id
+                && other.platform == sim.platform
+                && other.screen().is_some()
+                && other.is_used()
+        };
+        if self.all().iter().any(needs_it) {
+            return Err(SimError::new(
+                "SIM_NOT_READY",
+                format!(
+                    "{} was restarted outside PurePoint while another simulator is in use. \
+                     Turn it off, then open it again.",
+                    sim.name()
+                ),
+            ));
+        }
+        platform.screens.stop().await?;
+        platform.screens.ready(progress).await
     }
 
     /// The live screen ended by itself: connect again if the simulator is still on.
@@ -723,18 +817,23 @@ impl SimManager {
                 return;
             }
             sim.set_screen(None);
-            if !self.machine(platform, sim).await.is_some_and(|m| m.on) {
-                sim.set_started(None);
-                sim.update(|info| info.power = SimPower::Off);
-                sim.problem(&SimError::new(
-                    "SIM_TURNED_OFF",
-                    format!("{} was turned off.", sim.name()),
-                ));
-                return;
+            let asked = Instant::now();
+            // Without an answer, connecting again tells how it is.
+            if let Ok(machines) = platform.host.list().await {
+                match machines.iter().find(|m| m.id == sim.native) {
+                    None => return self.found(platform, asked, &machines),
+                    Some(machine) if !machine.on => {
+                        sim.set_started(None);
+                        sim.update(|info| info.power = SimPower::Off);
+                        sim.problem(&turned_off(sim));
+                        sim.settle();
+                        return;
+                    }
+                    Some(_) => {}
+                }
             }
         }
-        let used = sim.info().viewers > 0 || sim.claim_used().is_some();
-        if used {
+        if sim.is_used() {
             // One try: a second failure is shown, with the button that tries again.
             let _ = self.bring_up(sim, sim.failures(), None).await;
         }
@@ -782,12 +881,14 @@ impl SimManager {
         });
         sim.set_screen(None);
         let _ = platform.control.release(&sim.native).await;
+        self.retire(platform, sim).await;
         let result = platform.host.shutdown(&sim.native).await;
         let on = result.is_err() && self.machine(platform, sim).await.is_some_and(|m| m.on);
         sim.update(|info| {
             info.power = if on { SimPower::On } else { SimPower::Off };
             info.appearance = None;
         });
+        sim.settle();
         if !on {
             sim.set_started(None);
             self.remember(|ours| {
@@ -815,6 +916,15 @@ impl SimManager {
             }
             if resting {
                 self.rest(&sim).await;
+            }
+        }
+        for platform in &self.0.platforms {
+            let kind = platform.host.platform();
+            let shown = |sim: &Arc<Sim>| sim.screen().is_some() || sim.is_used();
+            if platform.screens.outlives()
+                && (self.all().iter()).any(|sim| sim.platform == kind && shown(sim))
+            {
+                let _ = self.look_up(platform).await;
             }
         }
         for platform in &self.0.platforms {

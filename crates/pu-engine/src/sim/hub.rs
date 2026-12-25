@@ -33,6 +33,8 @@ const START: Duration = Duration::from_secs(60);
 const CONNECT: Duration = Duration::from_secs(45);
 /// Reading the outline takes a second or two on a busy Mac.
 const ANSWER: Duration = Duration::from_secs(30);
+/// Turning a simulator off takes a few seconds, longer on a busy Mac.
+const RETIRE: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_millis(400);
 /// A stream that brings nothing this long is asked for again. The engine repeats a still
 /// screen several times a second.
@@ -41,9 +43,6 @@ const QUIET: Duration = Duration::from_secs(15);
 const TRIES: u32 = 8;
 /// A picture larger than this is not one.
 const MOST_PICTURE: usize = 32 * 1024 * 1024;
-
-/// How often to look whether the boot a screen shows still runs.
-const WATCH: Duration = Duration::from_secs(1);
 
 /// The first byte of each message on the input socket.
 mod kind {
@@ -74,23 +73,23 @@ impl Address {
     fn helper(&self, path: &str) -> String {
         format!("127.0.0.1:{}/vendor/serve-sim/helper/{path}", self.port)
     }
+
+    /// Ends what the server keeps of a simulator, and turns that off.
+    fn retire(&self) -> String {
+        format!(
+            "http://127.0.0.1:{}/vendor/serve-sim/grid/api/shutdown",
+            self.port
+        )
+    }
 }
 
 struct Running {
     child: Child,
     recorded: Recorded,
     at: Address,
-    /// The boot of each simulator it has shown.
+    /// The boot each simulator had when the server first heard of it. The server takes
+    /// touches to that boot for good: to any other they are lost, without an error.
     boots: HashMap<String, Option<String>>,
-}
-
-impl Running {
-    /// Whether it showed `id` on another boot. It keeps sending touches to that one, so
-    /// none would arrive (serve-sim makes its touch input once for each simulator).
-    fn outdated(&self, id: &str, boot: Option<&str>) -> bool {
-        let shown = self.boots.get(id);
-        shown.is_some_and(|shown| boot.is_none() || shown.as_deref() != boot)
-    }
 }
 
 pub struct Hub {
@@ -200,59 +199,60 @@ impl Hub {
         })
     }
 
-    async fn at(&self) -> SimResult<Address> {
-        let running = self.running.lock().await;
-        let running = running.as_ref();
-        running
-            .map(|running| running.at.clone())
-            .ok_or_else(|| failed("its server is not running"))
+    /// Where to ask for the screen of `id`, noting which boot the server gets to know.
+    async fn address(&self, id: &str, boot: Option<&str>) -> SimResult<Address> {
+        let mut running = self.running.lock().await;
+        let running = running
+            .as_mut()
+            .ok_or_else(|| failed("its server is not running"))?;
+        let known = running.boots.entry(id.into()).or_default();
+        if known.is_none() {
+            *known = boot.map(Into::into);
+        }
+        Ok(running.at.clone())
     }
 
-    /// Starts the server anew if it only knows an earlier boot of `id`. Other simulators'
-    /// screens connect again by themselves.
-    async fn follow(&self, id: &str, boot: Option<String>) -> SimResult<()> {
-        let mut running = self.running.lock().await;
-        if running
-            .as_ref()
-            .is_some_and(|hub| hub.outdated(id, boot.as_deref()))
+    async fn retire_now(&self, id: &str) -> SimResult<()> {
+        let at = match &*self.running.lock().await {
+            Some(running) if running.boots.contains_key(id) => running.at.clone(),
+            _ => return Ok(()),
+        };
+        client()?
+            .post(at.retire())
+            .bearer_auth(&at.token)
+            .timeout(RETIRE)
+            .json(&json!({ "udid": id }))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| failed(&error.without_url().to_string()))?;
+        // Unless another server has taken over meanwhile.
+        if let Some(running) = &mut *self.running.lock().await
+            && running.at.port == at.port
         {
-            tracing::info!("a simulator was turned off and on: starting its server anew");
-            self.end(&mut running).await;
-            let kit = self.kits.installed()?;
-            *running = Some(self.start(&kit).await?);
-        }
-        if let Some(hub) = running.as_mut() {
-            hub.boots.insert(id.into(), boot);
+            running.boots.remove(id);
         }
         Ok(())
-    }
-
-    /// The caller holds the lock through the sweep, which would end one that starts
-    /// meanwhile too.
-    async fn end(&self, running: &mut Option<Running>) {
-        let Some(mut hub) = running.take() else {
-            return;
-        };
-        let _ = hub.child.start_kill();
-        self.sweep().await;
-        let _ = hub.child.wait().await;
-        self.owner.forget(hub.recorded).await;
     }
 
     async fn connect(
         &self,
         id: &str,
-        boot: Option<String>,
+        boot: Option<&str>,
         events: ScreenEvents,
     ) -> SimResult<Arc<dyn Screen>> {
         let http = client()?;
         let deadline = tokio::time::Instant::now() + CONNECT;
         // The server knows a simulator only a moment after it is on.
         let (at, socket) = loop {
-            // Read each time: another simulator may have needed a new server.
-            let at = self.at().await?;
-            match tokio::time::timeout_at(deadline, socket(&at, id)).await {
-                Ok(Ok(socket)) => break (at, socket),
+            let connecting = async {
+                // Asked each time: the server may restart for another simulator.
+                let at = self.address(id, boot).await?;
+                let socket = socket(&at, id).await?;
+                Ok::<_, SimError>((at, socket))
+            };
+            match tokio::time::timeout_at(deadline, connecting).await {
+                Ok(Ok(connected)) => break connected,
                 Ok(Err(error)) => {
                     tracing::debug!(error = error.message, "a simulator's screen is not up yet");
                     if tokio::time::Instant::now() + RETRY >= deadline {
@@ -279,7 +279,6 @@ impl Hub {
             tokio::select! {
                 () = drive(socket, queue, &events) => {}
                 () = video.run() => {}
-                () = ends(boot) => {}
             }
             events(ScreenEvent::Lost);
         });
@@ -291,17 +290,6 @@ impl Hub {
             token,
             _task: super::procs::AbortOnDrop(task),
         }))
-    }
-}
-
-/// Returns once `boot` is over. The server keeps its connections through that, and takes
-/// touches for a simulator that is no more.
-async fn ends(boot: Option<String>) {
-    let Some(boot) = boot else {
-        return std::future::pending().await;
-    };
-    while procs::runs(&boot) {
-        tokio::time::sleep(WATCH).await;
     }
 }
 
@@ -853,18 +841,40 @@ impl Screens for Hub {
     fn open<'a>(
         &'a self,
         id: &'a str,
-        boot: Option<String>,
+        boot: Option<&'a str>,
         events: ScreenEvents,
     ) -> Fut<'a, Arc<dyn Screen>> {
+        Box::pin(self.connect(id, boot, events))
+    }
+
+    fn retire<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
+        Box::pin(self.retire_now(id))
+    }
+
+    fn is_stale<'a>(&'a self, id: &'a str, boot: Option<&'a str>) -> Fut<'a, bool> {
         Box::pin(async move {
-            self.follow(id, boot.clone()).await?;
-            self.connect(id, boot, events).await
+            let running = self.running.lock().await;
+            let known = running.as_ref().and_then(|running| running.boots.get(id));
+            Ok(known.is_some_and(|known| another_boot(known.as_deref(), boot)))
         })
+    }
+
+    /// The server's socket stays open and its last picture stays.
+    fn outlives(&self) -> bool {
+        true
     }
 
     fn stop(&self) -> Fut<'_, ()> {
         Box::pin(async move {
-            self.end(&mut *self.running.lock().await).await;
+            // Held through the sweep, which would end one that starts meanwhile too.
+            let mut running = self.running.lock().await;
+            let Some(mut hub) = running.take() else {
+                return Ok(());
+            };
+            let _ = hub.child.start_kill();
+            self.sweep().await;
+            let _ = hub.child.wait().await;
+            self.owner.forget(hub.recorded).await;
             Ok(())
         })
     }
@@ -1037,7 +1047,8 @@ mod tests {
                         }
                         return;
                     }
-                    let _ = stream.read(&mut [0; 2048]).await;
+                    let mut request = [0; 2048];
+                    let read = stream.read(&mut request).await.unwrap();
                     let ok = "HTTP/1.1 200 OK\r\nconnection: close\r\n";
                     let mut answer = match what {
                         "stream.mjpeg" => format!(
@@ -1052,7 +1063,15 @@ mod tests {
                     if what == "stream.mjpeg" {
                         answer.extend(JPEG);
                     }
-                    let _ = asked.send(what.into());
+                    let told = match what {
+                        "shutdown" => {
+                            let request = String::from_utf8_lossy(&request[..read]);
+                            let body = request.split("\r\n\r\n").nth(1).unwrap();
+                            format!("{} {body}", head.lines().next().unwrap())
+                        }
+                        _ => what.into(),
+                    };
+                    let _ = asked.send(told);
                     stream.write_all(&answer).await.unwrap();
                     if what == "stream.mjpeg" {
                         // A still screen.
@@ -1062,6 +1081,11 @@ mod tests {
             }
         });
         (at, asks)
+    }
+
+    fn hub(dir: &std::path::Path) -> Hub {
+        let kits = Arc::new(Kits::new(dir.into()));
+        Hub::new(kits, dir.join("run"), Owner::default())
     }
 
     /// Stands in for the server's process.
@@ -1077,49 +1101,10 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn given_a_boot_that_is_over_should_notice() {
-        let dir = tempfile::tempdir().unwrap();
-        let mark = dir.path().to_string_lossy().into_owned();
-        let mut first = tokio::process::Command::from(pu_core::process::command("/usr/bin/tail"))
-            .args(["-f", "/dev/null", &mark])
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let boot = procs::boots(vec![[mark.clone(), mark]]).await.remove(0);
-        assert!(boot.is_some());
-        let over = ends(boot);
-        tokio::pin!(over);
-        let early = tokio::time::timeout(Duration::from_millis(300), &mut over).await;
-        assert!(early.is_err());
-        first.kill().await.unwrap();
-        let late = tokio::time::timeout(WATCH * 10, over).await;
-        assert!(late.is_ok());
-    }
-
-    #[tokio::test]
-    async fn given_a_simulator_on_another_boot_should_call_its_server_outdated() {
-        let nowhere = Address {
-            port: 1,
-            token: "t".into(),
-        };
-        let mut hub = stand_in(nowhere);
-        // One it never showed.
-        assert!(!hub.outdated("ID", Some("a")));
-        hub.boots.insert("ID".into(), Some("a".into()));
-        assert!(!hub.outdated("ID", Some("a")));
-        assert!(hub.outdated("ID", Some("b")));
-        // Not known to be the same one.
-        assert!(hub.outdated("ID", None));
-        assert!(!hub.outdated("OTHER", Some("b")));
-    }
-
     #[tokio::test]
     async fn given_a_server_that_is_stopped_should_let_none_start_until_the_sweep_is_over() {
         let dir = tempfile::tempdir().unwrap();
-        let kits = Arc::new(Kits::new(dir.path().into()));
-        let hub = Hub::new(kits, dir.path().join("run"), Owner::default());
+        let hub = hub(dir.path());
         *hub.running.lock().await = Some(stand_in(Address {
             port: 1,
             token: String::new(),
@@ -1139,8 +1124,7 @@ mod tests {
     async fn given_the_engines_server_should_show_and_drive_and_notice_when_it_ends() {
         let (at, mut asks) = server().await;
         let dir = tempfile::tempdir().unwrap();
-        let kits = Arc::new(Kits::new(dir.path().into()));
-        let hub = Hub::new(kits, dir.path().join("run"), Owner::default());
+        let hub = hub(dir.path());
         *hub.running.lock().await = Some(stand_in(at));
         let (seen, mut events) = mpsc::unbounded_channel();
         let events_to: ScreenEvents = Arc::new(move |event| {
@@ -1165,5 +1149,28 @@ mod tests {
         }
         screen.send(ScreenInput::Button(SimButton::Home)).unwrap();
         assert_eq!(events.recv().await.unwrap(), ScreenEvent::Lost);
+    }
+
+    #[tokio::test]
+    async fn given_a_simulator_that_goes_off_should_tell_the_server_and_know_no_boot() {
+        let (at, mut asks) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        // Without a server there is nothing to end.
+        hub.retire("ID").await.unwrap();
+        assert!(!hub.is_stale("ID", Some("1")).await.unwrap());
+        *hub.running.lock().await = Some(stand_in(at));
+        // The server never heard of this one, and must not turn it off.
+        hub.retire("ID").await.unwrap();
+        let _screen = hub.open("ID", Some("1"), Arc::new(|_| {})).await.unwrap();
+        for (boot, stale) in [(Some("1"), false), (None, false), (Some("2"), true)] {
+            assert_eq!(hub.is_stale("ID", boot).await.unwrap(), stale, "{boot:?}");
+        }
+        hub.retire("ID").await.unwrap();
+        assert_eq!(
+            asks.recv().await.unwrap(),
+            r#"post /vendor/serve-sim/grid/api/shutdown http/1.1 {"udid":"ID"}"#
+        );
+        assert!(!hub.is_stale("ID", Some("2")).await.unwrap());
     }
 }

@@ -625,59 +625,6 @@ impl Drop for Delete {
     }
 }
 
-fn ios_app(world: &World) -> PathBuf {
-    let app = world.home.join("SimTest.app");
-    let build = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/sim-app-ios/build.sh"
-    );
-    let built = test_isolation::program(build, &world.home)
-        .arg(&app)
-        .status();
-    assert!(built.unwrap().success());
-    app
-}
-
-/// Touches reach a simulator that was turned off and on, whoever did it.
-#[test]
-#[ignore = "needs a Mac with Xcode and an iOS simulator runtime"]
-fn ios_touches_after_off_and_on() {
-    let world = World::start();
-    let open = ["open", "--platform", "ios", "--no-show"];
-    world.pu(&open);
-    let sim_id = sim(&world)["sim_id"].as_str().unwrap().to_string();
-    let udid = sim_id.trim_start_matches("ios:");
-    let _delete = Delete {
-        sim: udid.into(),
-        home: world.home.clone(),
-    };
-    world.pu(&["install", ios_app(&world).to_str().unwrap()]);
-    let greets = |when: &str| {
-        println!("--- {when} ---");
-        world.pu(&["launch", APP, "--relaunch"]);
-        world.see("Ready");
-        world.pu(&["tap", "Greet"]);
-        world.see("Greeted");
-    };
-    greets("first boot");
-    // Watched throughout: the server then holds on to the simulator.
-    let mut pane = Pane::attach(&world, &sim_id);
-    pane.shows();
-    world.pu(&["shutdown"]);
-    world.pu(&open);
-    greets("turned off and on in PurePoint");
-    for step in ["shutdown", "boot"] {
-        let done = test_isolation::program("xcrun", &world.home)
-            .args(["simctl", step, udid])
-            .status();
-        assert!(done.unwrap().success());
-    }
-    eventually("it is on again", Duration::from_secs(120), || {
-        world.try_pu(&open).is_ok() && sim(&world)["power"] == "on"
-    });
-    greets("turned off and on by the person");
-}
-
 #[test]
 #[ignore = "needs a Mac with Xcode and an iOS simulator runtime"]
 fn ios_simulator_through_pu_sim() {
@@ -759,7 +706,15 @@ fn ios_simulator_through_pu_sim() {
     pane.report();
     drop(pane);
 
-    let app = ios_app(&world);
+    let app = world.home.join("SimTest.app");
+    let build = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sim-app-ios/build.sh"
+    );
+    let built = test_isolation::program(build, &world.home)
+        .arg(&app)
+        .status();
+    assert!(built.unwrap().success());
     assert!(world.pu(&["install", app.to_str().unwrap()]).contains(APP));
     assert!(world.pu(&["apps"]).contains(APP));
     assert_eq!(world.refusal(&["launch", "com.example.none"]), "SIM_NO_APP");
@@ -816,6 +771,33 @@ fn ios_simulator_through_pu_sim() {
     world.pu(&["record", "stop"]);
     assert!(is_mp4(&world.project.join("film.mp4")));
     assert!(!world.pu(&["logs", SETTINGS]).is_empty());
+
+    // Touches land in each boot, whoever turned it off and on.
+    let simctl = |step: &str| {
+        let done = test_isolation::program("xcrun", &world.home)
+            .args(["simctl", step, sim_id.trim_start_matches("ios:")])
+            .status();
+        assert!(done.unwrap().success(), "simctl {step}");
+    };
+    // Watched throughout: the server then holds on to the simulator.
+    let mut pane = Pane::attach(&world, &sim_id);
+    pane.shows();
+    for turn in ["off and on here", "restarted outside", "off outside"] {
+        println!("{turn}");
+        match turn {
+            "off and on here" => drop(world.pu(&["shutdown"])),
+            // `bootstatus` returns once it can start apps.
+            "restarted outside" => ["shutdown", "boot", "bootstatus"]
+                .into_iter()
+                .for_each(simctl),
+            _ => simctl("shutdown"),
+        }
+        world.pu(&["open", &sim_id, "--no-show"]);
+        world.pu(&["launch", SETTINGS, "--relaunch"]);
+        world.see("General");
+        world.pu(&["tap", "General"]);
+        world.see("About");
+    }
     world.pu(&["shutdown"]);
     assert_eq!(sim(&world)["power"], "off");
 }

@@ -1,5 +1,6 @@
 //! Fake engines and a fake machine, for the rules' tests and the pane stream's.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,8 +36,6 @@ pub struct State {
     pub video: Mutex<Option<u32>>,
     pub events: Mutex<Option<ScreenEvents>>,
     pub opened: AtomicUsize,
-    /// The boot each screen was opened on.
-    pub boots_seen: Mutex<Vec<Option<String>>>,
     pub prepared: AtomicUsize,
     pub nodes: Mutex<Vec<Node>>,
     pub typed: Mutex<Vec<(String, String)>>,
@@ -45,6 +44,11 @@ pub struct State {
     pub finished: AtomicUsize,
     /// How long stopping a recording takes.
     pub finish_ms: AtomicU64,
+    /// The boot the engine first knew each simulator by, as the real one keeps it.
+    pub kept: Mutex<HashMap<String, Option<String>>>,
+    /// Which simulators the engine was made to forget.
+    pub retired: Mutex<Vec<String>>,
+    pub cannot_retire: AtomicBool,
     /// How long listing the machine's simulators takes.
     pub list_ms: AtomicU64,
     /// How long typing a character takes.
@@ -358,18 +362,49 @@ impl Screens for Fake {
 
     fn open<'a>(
         &'a self,
-        _: &'a str,
-        boot: Option<String>,
+        id: &'a str,
+        boot: Option<&'a str>,
         events: ScreenEvents,
     ) -> Fut<'a, Arc<dyn Screen>> {
-        self.boots_seen.lock().unwrap().push(boot);
+        let mut kept = self.kept.lock().unwrap();
+        let known = kept.entry(id.into()).or_insert(boot.map(Into::into));
+        assert_eq!(known.as_deref(), boot, "touches to {id} would be lost");
+        drop(kept);
         self.opened.fetch_add(1, Ordering::SeqCst);
         *self.events.lock().unwrap() = Some(events.clone());
         events(ScreenEvent::Turned(SimOrientation::Portrait));
         ok(Arc::new(FakeScreen(self.clone())) as Arc<dyn Screen>)
     }
 
+    fn retire<'a>(&'a self, id: &'a str) -> Fut<'a, ()> {
+        if !self.kept.lock().unwrap().contains_key(id) {
+            return ok(());
+        }
+        self.retired.lock().unwrap().push(id.into());
+        if self.cannot_retire.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(SimError::new("SIM_FAILED", "no answer")) });
+        }
+        self.kept.lock().unwrap().remove(id);
+        let mut machines = self.machines.lock().unwrap();
+        if let Some(machine) = machines.iter_mut().find(|m| m.id == id) {
+            (machine.on, machine.boot) = (false, None);
+        }
+        ok(())
+    }
+
+    fn is_stale<'a>(&'a self, id: &'a str, boot: Option<&'a str>) -> Fut<'a, bool> {
+        let kept = self.kept.lock().unwrap();
+        ok(kept
+            .get(id)
+            .is_some_and(|known| another_boot(known.as_deref(), boot)))
+    }
+
+    fn outlives(&self) -> bool {
+        true
+    }
+
     fn stop(&self) -> Fut<'_, ()> {
+        self.kept.lock().unwrap().clear();
         self.stopped.fetch_add(1, Ordering::SeqCst);
         ok(())
     }

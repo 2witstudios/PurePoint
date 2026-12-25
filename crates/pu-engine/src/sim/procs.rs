@@ -350,43 +350,12 @@ pub async fn boots(marks: Vec<[String; 2]>) -> Vec<Option<String>> {
     .unwrap_or_else(|_| vec![None; count])
 }
 
-/// Whether the boot that `boots` called `boot` still runs.
-pub fn runs(boot: &str) -> bool {
-    let Some((pid, start)) = boot.split_once('@') else {
-        return false;
-    };
-    let Ok(pid) = pid.parse::<Pid>() else {
-        return false;
-    };
-    let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing(),
-    );
-    system
-        .process(pid)
-        .is_some_and(|process| process.start_time().to_string() == start)
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     const NODE: &str = "/h/.pu/sim/v1/node";
     const RUN: &str = "/h/.pu/state/d.sock/sim/1";
-
-    #[test]
-    fn given_a_boot_should_tell_whether_it_still_runs() {
-        let pid = Pid::from_u32(std::process::id());
-        let system = processes();
-        let start = system.process(pid).unwrap().start_time();
-        assert!(runs(&format!("{pid}@{start}")));
-        // Another process that got its number.
-        assert!(!runs(&format!("{pid}@{}", start + 1)));
-        assert!(!runs("99999999@1"));
-        assert!(!runs("?"));
-    }
 
     /// Which of `table` (id, parent, program, arguments) a sweep would end.
     fn found(daemon: Option<u32>, table: &[(u32, u32, &str, &[&str])]) -> Vec<u32> {
