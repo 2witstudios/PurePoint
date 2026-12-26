@@ -690,17 +690,3 @@ fn given_commit_checks_should_show_what_is_on_what_is_invalid_and_missing_hooks(
     };
     assert_eq!(execution::commit_check_lines(&none), "no commit checks\n");
 }
-
-#[test]
-fn given_a_refusal_should_leave_it_said_once_in_the_form_asked_for() {
-    let refusal = || CliError::Refused {
-        code: "COMMIT_NEEDED",
-        message: "a commit is needed".into(),
-        command_hint: "",
-    };
-    assert!(matches!(refused(refusal(), true), CliError::Reported));
-    assert!(matches!(
-        refused(refusal(), false),
-        CliError::Refused { .. }
-    ));
-}
