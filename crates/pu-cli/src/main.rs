@@ -44,11 +44,10 @@ enum Commands {
         json: bool,
     },
     /// Serve PurePoint's tools to a coding agent over MCP (stdin and stdout)
-    #[command(after_help = "Add it to an agent once:
+    #[command(after_help = "Your agent starts this itself. To add it:
   Claude Code:  claude mcp add --scope user purepoint -- pu mcp
-  Codex:        codex mcp add purepoint -- pu mcp
-  OpenCode:     opencode mcp add (local, command `pu mcp`)
-See docs/guide/mcp.md.")]
+  OpenCode:     opencode mcp add --global purepoint -- pu mcp
+  Codex:        see https://purepoint.dev/docs/guide/mcp")]
     Mcp,
     /// Spawn an agent (chat by default when supported)
     Spawn {

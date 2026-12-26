@@ -31,6 +31,7 @@ With `--json`, every row has `machine` (`{member_id, name, local}`) and machines
 | [`pu chat`, `wait`, `stop`, `approve`, `deny`, `answer`](chat-agents.md) | Work with chat agents |
 | [`pu logs`](#logs) | Deprecated raw terminal diagnostics |
 | [`pu send`](#send) | Send text or keys to an agent |
+| [`pu mcp`](mcp.md) | Serve PurePoint's tools to a coding agent over MCP |
 | [`pu health`](#health) | Check daemon health |
 | [`pu recover`](#recover) | Release an agent's runs a dead daemon left `unknown` |
 | [`pu mesh`](#mesh) | Make or join a mesh, grant operations, revoke members |
