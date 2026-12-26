@@ -10,9 +10,8 @@ jobs:
   archive:
     name: Optimized universal Release archive
     runs-on: macos-26
-    # A green run has taken 54 min under runner contention, before it also ran the app's
-    # daemon; 75 leaves headroom while the caches below fill.
-    timeout-minutes: 75
+    # Green runs have taken 43 to 74 min for the same code, by how busy the runner is.
+    timeout-minutes: 110
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       # Neither the project's version nor the crates', so the check below proves it is passed on.

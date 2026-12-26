@@ -45,6 +45,13 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# One core compiles a unit, and the daemon is most of the build. With three it builds in under
+# half the time on CI's 3-core Macs and is 11% larger; with sixteen it was half as large again.
+# A package's own profile does not take `strip` from the one above.
+[profile.release.package.pu-engine]
+codegen-units = 3
+strip = true
+
 [patch.crates-io]
 vt100 = { path = "vendor/vt100-0.16.2" }
 vte = { path = "vendor/vte-0.15.0" }
