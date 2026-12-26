@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use pu_core::conversation::SessionInfo;
 use pu_core::mesh::machine_address::{self, IdKind};
 use pu_core::protocol::KillTarget;
 use rmcp::ErrorData;
@@ -79,8 +80,13 @@ impl Source for PurePoint {
 
     fn call(&self, call: Call) -> Answer<'_, Result<CallToolResponse, ErrorData>> {
         Box::pin(async move {
+            let acts = TOOLS.iter().any(|tool| {
+                let hints = tool.annotations.as_ref();
+                tool.name == call.name && hints.and_then(|hints| hints.read_only_hint) != Some(true)
+            });
             let session = Session {
                 shared: self.0.clone(),
+                acts,
                 caller: call.caller,
                 progress: call.progress,
                 notes: Arc::default(),
@@ -300,7 +306,7 @@ fn next(code: &str) -> &'static str {
     use crate::ops::spawn::{BASE_NOT_FOUND, COMMIT_NEEDED, NOT_PUBLISHED};
     match code {
         "DAEMON_NOT_RUNNING" => {
-            "PurePoint's daemon stopped answering. Call again in a few seconds: that starts it. If it still fails, ask the person to open PurePoint."
+            "PurePoint's daemon stopped answering. Call again in a few seconds. If it still fails, ask the person to open PurePoint."
         }
         "INCOMPATIBLE" | "PEER_VERSION" | "NOT_SUPPORTED" | "PEER_IDENTITY" | "REVOKED"
         | "CERT_EXPIRED" | "NOT_IN_ROSTER" | "NOT_IN_MESH" | "not_granted" => {
@@ -363,6 +369,8 @@ type Outcome = Result<Value, Failure>;
 #[derive(Clone)]
 struct Session {
     shared: Arc<Shared>,
+    /// The tool called changes something.
+    acts: bool,
     caller: Caller,
     progress: Progress,
     notes: Arc<Mutex<Vec<String>>>,
@@ -396,7 +404,7 @@ impl Session {
     ) -> CallToolResult {
         let notes = self.notes.clone();
         let outcome = match serde_json::from_value(Value::Object(arguments)) {
-            Ok(arguments) => match self.start_daemon().await {
+            Ok(arguments) => match self.ready().await {
                 Ok(()) => work(self, arguments).await,
                 Err(failure) => Err(failure),
             },
@@ -420,6 +428,39 @@ impl Session {
                 clean(&mut value);
                 CallToolResult::structured_error(value)
             }
+        }
+    }
+
+    async fn ready(&self) -> Result<(), Failure> {
+        self.start_daemon().await?;
+        if self.acts {
+            self.may_act().await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Codex's sandbox keeps the agent's commands away from the daemon, and
+    /// this server runs outside it. So a sandboxed chat only looks here. It
+    /// is asked each time: the person can change the sandbox at any turn.
+    async fn may_act(&self) -> Result<(), Failure> {
+        let Some(agent) = self.agent() else {
+            return Ok(());
+        };
+        let daemon = Route::here(&self.shared.socket).daemon();
+        let chat = match read::snapshot(&daemon, agent, 1).await {
+            Ok(chat) => chat,
+            // Another daemon's agent, as when PurePoint's own tests run in one.
+            Err(Error::DaemonError { code, .. }) if code == "AGENT_NOT_FOUND" => None,
+            Err(error) => return Err(error.into()),
+        };
+        match chat.is_some_and(|chat| is_sandboxed(&chat.session)) {
+            true => Err(Failure::new(
+                "SANDBOXED",
+                "this chat's sandbox keeps it from starting, messaging or ending agents with these tools",
+                "Run the same thing with the `pu` command in your shell and ask for it to be approved, or ask the person to set this chat's sandbox to full access.",
+            )),
+            false => Ok(()),
         }
     }
 
@@ -541,6 +582,17 @@ impl Session {
         )
         .with("projects", known))
     }
+}
+
+/// Only Codex has a sandbox to report. One it doesn't name counts as one.
+fn is_sandboxed(session: &SessionInfo) -> bool {
+    let mut settings = session.settings.iter();
+    settings.any(|setting| {
+        setting.id == "sandbox"
+            && (setting.current.as_deref() != Some("danger-full-access")
+                // Read-only, whatever the setting says.
+                || session.current_mode.as_deref() == Some("plan"))
+    })
 }
 
 /// Take terminal control codes out of every text.

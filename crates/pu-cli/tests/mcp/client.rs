@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use pu_core::canon::CanonicalPath;
 use pu_engine::test_isolation;
-use pu_engine::{engine::Engine, ipc_server::IpcServer};
+use pu_engine::{chat_tools::ChatTools, engine::Engine, ipc_server::IpcServer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -38,6 +38,15 @@ impl Drop for Project {
 
 impl Project {
     pub async fn new() -> Self {
+        Self::start(false).await
+    }
+
+    /// Its daemon gives chats their tools, as the real one does.
+    pub async fn with_chat_tools() -> Self {
+        Self::start(true).await
+    }
+
+    async fn start(chat_tools: bool) -> Self {
         let dir = tempfile::Builder::new()
             .prefix("pu-mcp-")
             .tempdir()
@@ -46,7 +55,11 @@ impl Project {
         let root = repository(&base.join("project"));
         let socket = base.join("test.sock");
         let registry = pu_core::paths::project_registry_path(&socket);
-        let engine = Engine::with_project_registry(registry).unwrap();
+        let mut engine = Engine::with_project_registry(registry).unwrap();
+        if chat_tools {
+            let tools = ChatTools::new(&socket, env!("CARGO_BIN_EXE_pu").into());
+            engine = engine.with_chat_tools(tools);
+        }
         // Receipts, so that a repeated start is one start.
         engine.init_engine_state(&base.join("home")).await.unwrap();
         let server = IpcServer::bind(&socket, engine).unwrap();

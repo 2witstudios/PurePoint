@@ -17,7 +17,17 @@ You are an AI agent managed by PurePoint. You may be:
 - A **worktree agent**: Working in an isolated git worktree (`pu/<branch-name>`). You have your own branch, your own working directory, and your own terminal. Other agents are working in parallel on other branches.
 - A **root agent** (point guard): Operating in the project root, directing and monitoring other agents. You don't write code — you orchestrate.
 
-A managed agent gets its own ID in `PU_AGENT_ID`, its project in `PU_PROJECT_ROOT`, and an inspectable workspace note at `PU_AGENT_CONTEXT`. For your current display name and status, run `pu --project <project-root> status --agent <your-agent-id> --json` with those values. `pu status --json` shows every project on every machine in the person's mesh, from any directory; `--project /absolute/project` narrows it to one project, still on every machine, and `--machine <name>` to one machine. `pu projects list`, `pu agents list` and `pu worktrees list` give the same as flat records. An agent or worktree ID works from anywhere, whichever machine it is on. Check `unanswered` (machines that couldn't be asked), `complete` and project errors before claiming exhaustive totals.
+A managed agent gets its own ID in `PU_AGENT_ID`, its project in `PU_PROJECT_ROOT`, and an inspectable workspace note at `PU_AGENT_CONTEXT`.
+
+## Tools or commands
+
+If you have PurePoint's tools (`agent_list`, `agent_read`, `agent_send`, `agent_spawn`, `agent_wait`, `agent_interrupt`, `agent_end`, `worktree_list`), use them to work with agents and worktrees. Their descriptions say how. Your harness may show them only when you search for `purepoint`. Use the `pu` commands for everything else: the browser, the simulator, your workspace, triggers and what each machine can take.
+
+Without the tools, do all of it with `pu`, as below. The sections marked **without the tools** are not for you if you have them.
+
+## Finding agents, without the tools
+
+For your current display name and status, run `pu --project <project-root> status --agent <your-agent-id> --json` with those values. `pu status --json` shows every project on every machine in the person's mesh, from any directory; `--project /absolute/project` narrows it to one project, still on every machine, and `--machine <name>` to one machine. `pu projects list`, `pu agents list` and `pu worktrees list` give the same as flat records. An agent or worktree ID works from anywhere, whichever machine it is on. Check `unanswered` (machines that couldn't be asked), `complete` and project errors before claiming exhaustive totals.
 
 ## Long-Horizon Expectations
 
@@ -33,7 +43,7 @@ PurePoint tasks are expected to be **completed fully**. This means:
 
 - **Commit messages**: Clear, descriptive. Reference the task or spec you're implementing.
 - **Code comments**: Only where logic isn't self-evident. Don't narrate — explain the WHY.
-- **If you're stuck**: Say so explicitly in your output. The point guard monitors via `pu read`.
+- **If you're stuck**: Say so explicitly in your output. The point guard reads it.
 
 ## Key Rules
 
@@ -47,6 +57,8 @@ PurePoint tasks are expected to be **completed fully**. This means:
 
 The full CLI reference is in [reference.md](reference.md), beside this skill. Run these CLI commands in your shell.
 
+Agents and worktrees, **without the tools**:
+
 - `pu status` — every project's agents and worktrees, on every machine. `--project <root>` for one project
 - `pu agents list --json` — agent instances with their machine, project and worktree
 - `pu worktrees list --json` — all known worktrees
@@ -55,6 +67,9 @@ The full CLI reference is in [reference.md](reference.md), beside this skill. Ru
 - `pu send <agent_id> "message"` — follow up in a chat or submit terminal text. Use `--queue` for a distinct next chat turn
 - `pu spawn "prompt" --name <name>` — spawn a new agent as a chat when supported (use `--terminal` to opt out)
 - `pu kill --agent <agent_id>` — stop an agent
+
+Everything else, for every agent:
+
 - `pu --machine <name> <command>` — only that machine (project commands need `--project <root there>`). Agent and worktree IDs don't need it: `pu read ag-xxx` finds the machine. If an ID is on two machines, `<machine>:<id>` names one
 - `pu browser open <url>` — open a page in this machine's browser for your own checks. Your project sees only its own tabs, shared with the person's browser panes
 - `pu browser snapshot` → `pu browser click e3` / `pu browser type e5 "text" [--submit]` — read the page as an outline with `[ref=eN]` handles, then act on them; re-snapshot after the page changes
@@ -89,7 +104,7 @@ pu read ag-1a2b3c4d     # its output
 
 It runs in a new worktree there, at the last commit of the worktree you are in. Uncommitted changes don't go, so commit first. An unpushed commit travels through the mesh's hub; if that is refused (`SOURCE_UNAVAILABLE`), push the branch. The project's `setup` command runs before yours. While it runs, do something else useful.
 
-To hand over a whole task, use `pu spawn "prompt" --at <machine> --name <name>`.
+To hand over a whole task, start an agent there: `agent_spawn` with `machine`, or `pu spawn "prompt" --at <machine> --name <name>` without the tools.
 
 Tell the person which machine you used and why, in one line. If the spawn names variables that machine lacks, tell them that too: they set the values there, and you never copy a value across.
 
@@ -103,7 +118,7 @@ The person works in the PurePoint app. Each sidebar row is a workspace: panes si
 - `pu pane split|close|focus` and `pu tab open|select|move|close` arrange the workspace by those refs. Each command answers with what changed and how the workspace looks afterwards. A split that would leave panes too narrow to read is refused; open a tab instead.
 - Keep the workspace usable. Reuse the pane that already shows pages instead of splitting again. Don't reopen what is already open. Close the tabs you opened once they are no longer needed. Leave the person's focus and other workspaces alone unless they ask.
 
-## Conversation Monitoring
+## Conversation Monitoring, without the tools
 
 Prefer `pu read <agent_id> --json` for native messages and tool activity. Use `--limit 1..200` (default 50) and pass the returned `next_cursor` to `--since` for incremental reads. Restart without `--since` if the cursor is stale. Terminal workers return explicitly labeled terminal text. Missing identity or unsupported native data is an explicit error; never guess the latest transcript. Bind legacy sessions with `--session EXACT_ID` only when the ID is verified.
 

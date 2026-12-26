@@ -136,9 +136,12 @@ impl ServerHandler for Server {
 
     fn get_info(&self) -> ServerConfig {
         let me = me();
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(me)
-            .with_instructions(self.instructions)
+        let config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(me);
+        match self.instructions {
+            "" => config,
+            text => config.with_instructions(text),
+        }
     }
 
     async fn discover(

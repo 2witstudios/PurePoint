@@ -305,7 +305,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     /// string; a blank string removes it. A type that is not built in adds that agent.
     /// `removeAgents` drops both values for each type.
     case updateGlobalAgentSettings(
-        agentStatusTracking: Bool? = nil, launchArgs: [String: String]? = nil,
+        agentStatusTracking: Bool? = nil, agentTools: Bool? = nil, launchArgs: [String: String]? = nil,
         commands: [String: String]? = nil, removeAgents: [String]? = nil)
     /// `launchArgs` is the free-form launch args string; `nil` clears the project value.
     /// `command` nil keeps the project command, blank clears it. `remove` drops the agent.
@@ -822,9 +822,11 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(projectRoot, forKey: .key("project_root"))
         case .getGlobalAgentSettings:
             try container.encode("get_global_agent_settings", forKey: .key("type"))
-        case .updateGlobalAgentSettings(let agentStatusTracking, let launchArgs, let commands, let removeAgents):
+        case .updateGlobalAgentSettings(
+            let agentStatusTracking, let agentTools, let launchArgs, let commands, let removeAgents):
             try container.encode("update_global_agent_settings", forKey: .key("type"))
             try container.encodeIfPresent(agentStatusTracking, forKey: .key("agent_status_tracking"))
+            try container.encodeIfPresent(agentTools, forKey: .key("agent_tools"))
             try container.encodeIfPresent(launchArgs, forKey: .key("launch_args"))
             try container.encodeIfPresent(commands, forKey: .key("commands"))
             try container.encodeIfPresent(removeAgents, forKey: .key("remove_agents"))
@@ -1094,7 +1096,8 @@ nonisolated enum DaemonResponse: Decodable {
     /// `launchArgs` is nil when the daemon predates machine-level launch args (protocol < 11);
     /// `commands` is nil when it predates machine-level commands.
     case globalAgentSettingsReport(
-        agentStatusTracking: Bool, launchArgs: [String: String]? = nil, commands: [String: String]? = nil)
+        agentStatusTracking: Bool, agentTools: Bool = true, launchArgs: [String: String]? = nil,
+        commands: [String: String]? = nil)
     case inventory(InventoryReportPayload)
     /// The registered projects in their saved order.
     case projectOrder(projectRoots: [String])
@@ -1305,8 +1308,8 @@ nonisolated enum DaemonResponse: Decodable {
         case "global_agent_settings_report":
             let p = try GlobalAgentSettingsPayload(from: decoder)
             self = .globalAgentSettingsReport(
-                agentStatusTracking: p.agentStatusTracking ?? true, launchArgs: p.launchArgs,
-                commands: p.commands)
+                agentStatusTracking: p.agentStatusTracking ?? true, agentTools: p.agentTools ?? true,
+                launchArgs: p.launchArgs, commands: p.commands)
         case "inventory":
             self = .inventory(try InventoryReportPayload(from: decoder))
         case "project_order":
@@ -1614,12 +1617,15 @@ nonisolated struct SwarmDefInfo: Decodable {
 private nonisolated struct GlobalAgentSettingsPayload: Decodable {
     /// Absent from daemons that predate the setting, where tracking is always on.
     let agentStatusTracking: Bool?
+    /// Absent from daemons that give chats no tools.
+    let agentTools: Bool?
     /// Absent from daemons that predate machine-level launch args.
     let launchArgs: [String: String]?
     /// Absent from daemons that predate machine-level commands.
     let commands: [String: String]?
     enum CodingKeys: String, CodingKey {
         case agentStatusTracking = "agent_status_tracking"
+        case agentTools = "agent_tools"
         case launchArgs = "launch_args"
         case commands
     }

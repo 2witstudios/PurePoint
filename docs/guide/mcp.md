@@ -1,8 +1,18 @@
 # PurePoint's tools over MCP
 
-`pu mcp` gives a coding agent PurePoint as tools: list agents, start them, message them, wait for them and read them. It is a local [MCP](https://modelcontextprotocol.io) server, so it works in any harness that takes one, in a PurePoint chat or outside. The `pu` commands stay as they are.
+`pu mcp` gives a coding agent PurePoint as tools: list agents, start them, message them, wait for them and read them. It is a local [MCP](https://modelcontextprotocol.io) server, so it works in any harness that takes one. The `pu` commands stay as they are.
 
-## Add it
+## In PurePoint's chats
+
+Every chat with Claude Code, Codex, pi or an ACP agent such as OpenCode has the tools already, beside the MCP servers you set up yourself. PurePoint starts `pu mcp` for each chat and puts nothing in the agent's own configuration.
+
+- **Turn them off** in Settings › Agents, under **PurePoint tools in chats**, or with `agentTools: false` in `~/.pu/agent-settings.yaml`. It applies the next time a chat's agent starts.
+- **A sandboxed Codex chat can look but not act.** Codex's sandbox keeps its commands away from PurePoint, and the tools run outside it. So unless the chat's sandbox is Full access, starting, messaging, interrupting and ending agents is refused with `SANDBOXED`. The agent can still ask you to approve the `pu` command. This doesn't cover a `pu mcp` you added to Codex yourself without the `env_vars` below: PurePoint can't tell which chat that one is in.
+- **If you added `pu mcp` yourself**, keep it for use outside PurePoint. In a chat that has the tools, your copy offers none, so nothing is there twice. Codex needs the `env_vars` below for that.
+- **pi** needs version 0.99 or later.
+- Agents in a terminal don't get the tools. Add them as below.
+
+## Add it elsewhere
 
 The harness starts `pu mcp` itself. `pu` has to be on its `PATH`; if it isn't, give the full path.
 
@@ -24,7 +34,7 @@ opencode mcp add --global purepoint -- pu mcp
 [mcp_servers.purepoint]
 command = "pu"
 args = ["mcp"]
-env_vars = ["PU_AGENT_ID", "PU_PROJECT_ROOT"]
+env_vars = ["PU_AGENT_ID", "PU_PROJECT_ROOT", "PU_CHAT_TOOLS"]
 ```
 
 Codex passes a server only the variables it is told to. Without `env_vars`, PurePoint doesn't know which agent is calling or which project its chat belongs to, and goes by the folder instead. Codex also stops a call after 60 seconds, so `agent_wait` returns within 45 unless it is asked for longer. For longer waits, raise `tool_timeout_sec` there.
@@ -58,6 +68,7 @@ It speaks MCP 2026-07-28, 2025-11-25 and 2025-06-18. Checked in December 2026 wi
 
 ## When something is wrong
 
+- **A chat has no PurePoint tools.** If they can't be offered, the chat says why. If the server didn't start, it is marked as failed under MCP in the chat's usage popover. ACP agents such as OpenCode don't report that: ask the agent whether it has `agent_list`. Either way the chat works without them.
 - **The harness says the server failed to start.** Run `pu mcp` in a terminal: it should wait silently. Press Ctrl-C to leave. Anything it prints there is the reason.
 - **Calls fail with `NO_PROJECT`.** The harness runs in a folder PurePoint has no project for. Run `pu init` there, or name a `project`.
 - **`agent_list` doesn't mark the caller with `you`.** The harness doesn't pass on `PU_AGENT_ID`: see Codex above.

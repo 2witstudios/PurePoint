@@ -16,6 +16,7 @@ pub mod build_cache;
 pub mod chat;
 mod chat_attachments;
 mod chat_revision;
+pub mod chat_tools;
 pub mod daemon_lifecycle;
 pub mod delivery;
 mod desktop_app;

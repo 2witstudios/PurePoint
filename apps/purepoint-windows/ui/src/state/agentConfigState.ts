@@ -28,6 +28,7 @@ export type UpdateAgentConfig = Extract<Request, { type: 'update_agent_config' }
  */
 export function updateGlobalAgentSettingsRequest(fields: {
   agentStatusTracking?: boolean;
+  agentTools?: boolean;
   launchArgs?: Record<string, string>;
   commands?: Record<string, string>;
   removeAgents?: string[];
@@ -37,6 +38,7 @@ export function updateGlobalAgentSettingsRequest(fields: {
     ...(fields.agentStatusTracking === undefined
       ? {}
       : { agent_status_tracking: fields.agentStatusTracking }),
+    ...(fields.agentTools === undefined ? {} : { agent_tools: fields.agentTools }),
     ...(fields.launchArgs === undefined ? {} : { launch_args: fields.launchArgs }),
     ...(fields.commands === undefined ? {} : { commands: fields.commands }),
     ...(fields.removeAgents === undefined ? {} : { remove_agents: fields.removeAgents }),
@@ -67,6 +69,7 @@ export function updateAgentConfigRequest(fields: {
 /** A `global_agent_settings_report`, with what an older daemon leaves out as null. */
 export interface GlobalAgentSettings {
   readonly agentStatusTracking: boolean;
+  readonly agentTools: boolean;
   readonly launchArgs: Readonly<Record<string, string>> | null;
   readonly commands: Readonly<Record<string, string>> | null;
 }
@@ -79,6 +82,7 @@ export function readGlobalAgentSettings(response: object): GlobalAgentSettings {
     typeof value === 'object' && value !== null ? (value as Record<string, string>) : null;
   return {
     agentStatusTracking: typeof tracking === 'boolean' ? tracking : true,
+    agentTools: report.agent_tools !== false,
     launchArgs: record(report.launch_args),
     commands: record(report.commands),
   };
@@ -144,6 +148,7 @@ export interface AgentConfigStateFields {
   readonly isLoading: boolean;
   readonly error: string | null;
   readonly agentStatusTracking: boolean;
+  readonly agentTools: boolean;
   /** Machine-level ("all projects") launch args string per agent type. */
   readonly machineLaunchArgs: Readonly<Record<string, string>>;
   /** Machine-level ("all projects") command per agent type. */
@@ -161,6 +166,7 @@ const INITIAL: AgentConfigStateFields = {
   isLoading: false,
   error: null,
   agentStatusTracking: true,
+  agentTools: true,
   machineLaunchArgs: {},
   machineCommands: {},
   globalSettingsLoaded: false,
@@ -224,6 +230,9 @@ export class AgentConfigState {
   }
   get agentStatusTracking(): boolean {
     return this.s.agentStatusTracking;
+  }
+  get agentTools(): boolean {
+    return this.s.agentTools;
   }
   get machineLaunchArgs(): Readonly<Record<string, string>> {
     return this.s.machineLaunchArgs;
@@ -319,6 +328,13 @@ export class AgentConfigState {
     this.set({ isSavingGlobalSettings: false });
   }
 
+  async updateAgentTools(enabled: boolean): Promise<void> {
+    if (this.isSavingGlobalSettings) return;
+    this.set({ isSavingGlobalSettings: true });
+    await this.sendGlobalSettings(updateGlobalAgentSettingsRequest({ agentTools: enabled }));
+    this.set({ isSavingGlobalSettings: false });
+  }
+
   private async sendGlobalSettings(request: Request): Promise<void> {
     this.set({ globalError: null });
     try {
@@ -327,7 +343,11 @@ export class AgentConfigState {
       switch (response.type) {
         case 'global_agent_settings_report': {
           const report = readGlobalAgentSettings(response);
-          this.set({ agentStatusTracking: report.agentStatusTracking, globalSettingsLoaded: true });
+          this.set({
+            agentStatusTracking: report.agentStatusTracking,
+            agentTools: report.agentTools,
+            globalSettingsLoaded: true,
+          });
           const update = request.type === 'update_global_agent_settings' ? request : null;
           if (report.launchArgs !== null) {
             this.set({ machineLaunchArgs: report.launchArgs });

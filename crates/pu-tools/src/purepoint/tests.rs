@@ -1,5 +1,7 @@
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use pu_core::conversation::Conversation;
+
 use super::*;
 
 /// This machine's daemon as its answers alone. `answer` gives none to a
@@ -422,4 +424,64 @@ async fn given_a_long_list_should_give_it_in_pages() {
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), AGENTS);
+}
+
+/// The person can change the sandbox at any turn, so what counts is what the
+/// chat says at the time of the call.
+#[tokio::test]
+async fn given_a_sandboxed_chat_should_look_and_not_act() {
+    let setting = |current: Value| {
+        let mut setting = json!({"id": "sandbox", "label": "Sandbox", "kind": "choice",
+                                 "applies": "next_turn"});
+        setting["current"] = current;
+        json!([setting])
+    };
+    for (settings, mode, may_act) in [
+        (json!([]), json!("plan"), true),
+        (setting(json!("danger-full-access")), json!("auto"), true),
+        (setting(json!("danger-full-access")), json!("plan"), false),
+        (setting(json!("workspace-write")), json!("auto"), false),
+        (setting(json!("read-only")), json!(null), false),
+        (setting(json!(null)), json!("auto"), false),
+    ] {
+        let session = json!({"settings": settings, "current_mode": mode});
+        let about = session.to_string();
+        let (_dir, tools) = daemon(move |request| {
+            if request["type"] == "conversation_get" && request["agent_id"] == "ag-me" {
+                let thread = serde_json::from_value(json!({"driver": "codex"})).unwrap();
+                let blank = Conversation::new("ag-me", thread, Default::default());
+                let mut snapshot = serde_json::to_value(blank.snapshot()).unwrap();
+                for (key, value) in session.as_object().unwrap() {
+                    snapshot["session"][key] = value.clone();
+                }
+                return Some(json!({"type": "conversation", "agent_id": "ag-me",
+                                   "snapshot": snapshot}));
+            }
+            mesh(request, &["here"])
+        });
+        let me = Caller {
+            claimed_agent: Some("ag-me".into()),
+        };
+        let ask = async |name: &str, arguments: Value| {
+            let call = Call {
+                name: name.into(),
+                arguments: serde_json::from_value(arguments).unwrap(),
+                caller: me.clone(),
+                ..Default::default()
+            };
+            match tools.call(call).await.unwrap() {
+                CallToolResponse::Complete(result) => result.structured_content.unwrap(),
+                other => panic!("not finished: {other:?}"),
+            }
+        };
+        let message = json!({"agent": "ag-here", "message": "hi"});
+        let sent = ask("agent_send", message).await;
+        assert_eq!(
+            sent["error"]["code"] != "SANDBOXED",
+            may_act,
+            "{about}: {sent:#}"
+        );
+        let list = ask("agent_list", json!({})).await;
+        assert_ne!(list["error"]["code"], "SANDBOXED", "{about}");
+    }
 }
