@@ -483,7 +483,7 @@ impl Session {
 
     /// The agent calling, when it is one of this machine's.
     fn agent(&self) -> Option<&str> {
-        self.caller.claimed_agent.as_deref()
+        self.caller.agent.as_deref()
     }
 
     /// Whether `route` and `id` are the caller itself.

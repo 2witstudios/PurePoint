@@ -1,4 +1,3 @@
-use pu_core::types::LaunchedBy;
 use std::path::Path;
 
 use indexmap::IndexMap;
@@ -10,6 +9,7 @@ use pu_core::types::{WorktreeEntry, WorktreeStatus};
 use pu_core::worktree_layout::WorktreeLayout;
 
 use crate::git;
+use crate::principal::Launcher;
 
 use super::Engine;
 
@@ -210,7 +210,7 @@ impl Engine {
         &self,
         project_root: &str,
         new: NewWorktree,
-        launched_by: &LaunchedBy,
+        launched_by: &Launcher,
     ) -> Response {
         let NewWorktree {
             name,
@@ -334,7 +334,9 @@ impl Engine {
         // Setup can take minutes, and the project lock would hold up its
         // removal and every other new worktree.
         drop(activity);
-        let ready = self.set_up_worktree(&wt_path, &cfg).await;
+        let ready = self
+            .set_up_worktree(project_root, &wt_path, &cfg, launched_by)
+            .await;
         let _activity = self.lock_project(project_root).await;
         let removed = self.project_removed(project_root);
         if let Some(error) = ready.err().or(removed) {

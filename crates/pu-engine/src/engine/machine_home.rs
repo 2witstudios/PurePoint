@@ -1,5 +1,5 @@
 //! The daemon owns one Home workspace per account and listener.
-use pu_core::types::LaunchedBy;
+use crate::principal::Launcher;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -151,7 +151,7 @@ impl Engine {
         scope: &str,
         request_id: &str,
         mut launch: Request,
-        launched_by: LaunchedBy,
+        launched_by: Launcher,
     ) -> Response {
         if request_id.is_empty()
             || request_id.len() > 80

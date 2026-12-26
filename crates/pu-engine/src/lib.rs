@@ -11,8 +11,10 @@
 pub const WORKER_STACK: usize = 8 * 1024 * 1024;
 
 pub mod agent_monitor;
+mod audit;
 pub mod browser;
 pub mod build_cache;
+pub mod callers;
 pub mod chat;
 mod chat_attachments;
 mod chat_revision;

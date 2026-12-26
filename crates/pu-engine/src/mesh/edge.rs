@@ -822,7 +822,7 @@ impl Accepting {
         };
         self.engine.mesh_audit(format!(
             "session=- event=refuse peer=- address={address} alpn=- outcome={}",
-            super::ingress::field(&outcome)
+            pu_core::audit::field(&outcome)
         ));
     }
 }
@@ -1148,16 +1148,16 @@ async fn serve_tls<S>(
     );
     let via = match &origin {
         Origin::Direct => String::new(),
-        Origin::Hub { hub } => format!(" via_hub={}", super::ingress::field(hub)),
+        Origin::Hub { hub } => format!(" via_hub={}", pu_core::audit::field(hub)),
     };
     let audit = |session: &str, outcome: &str| {
         engine.mesh_audit(format!(
             "session={} event=open peer={} address={} alpn={} outcome={}{via}",
-            super::ingress::field(session),
-            super::ingress::field(&member),
-            super::ingress::field(&address.to_string()),
-            super::ingress::field(&alpn),
-            super::ingress::field(outcome)
+            pu_core::audit::field(session),
+            pu_core::audit::field(&member),
+            pu_core::audit::field(&address.to_string()),
+            pu_core::audit::field(&alpn),
+            pu_core::audit::field(outcome)
         ));
     };
     if tls.get_ref().1.alpn_protocol() == Some(super::outdated::DEVICE) {
@@ -1470,16 +1470,16 @@ async fn serve_device<S>(
     audit(&session, "ok");
     let via = via_hub
         .as_deref()
-        .map(|hub| format!(" via_hub={}", super::ingress::field(hub)))
+        .map(|hub| format!(" via_hub={}", pu_core::audit::field(hub)))
         .unwrap_or_default();
     let closed = |outcome: &str| {
         engine.mesh_audit(format!(
             "session={} event=close peer={} address={} alpn={} outcome={}{via}",
-            super::ingress::field(&session),
-            super::ingress::field(&member),
-            super::ingress::field(&address.to_string()),
+            pu_core::audit::field(&session),
+            pu_core::audit::field(&member),
+            pu_core::audit::field(&address.to_string()),
             String::from_utf8_lossy(super::ALPN_DEVICE),
-            super::ingress::field(outcome)
+            pu_core::audit::field(outcome)
         ));
     };
     super::device::serve(

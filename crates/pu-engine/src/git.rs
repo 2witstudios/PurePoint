@@ -24,7 +24,15 @@ const LONGPATHS: &[&str] = if cfg!(windows) {
 /// Run git with no stdin (it can never stop to prompt) and a timeout, killing
 /// it if the timeout fires so it cannot pin a request forever.
 async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, std::io::Error> {
-    let command = noninteractive_git(args, cwd).output();
+    let command = async {
+        let mut git = noninteractive_git(args, cwd);
+        git.stdout(std::process::Stdio::piped());
+        git.stderr(std::process::Stdio::piped());
+        let git = git.spawn()?;
+        // The hooks it runs may use PurePoint.
+        let _registered = git.id().and_then(crate::callers::started_for_the_caller);
+        git.wait_with_output().await
+    };
     tokio::time::timeout(GIT_TIMEOUT, command)
         .await
         .map_err(|_| {

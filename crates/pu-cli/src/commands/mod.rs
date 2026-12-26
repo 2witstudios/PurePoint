@@ -1,5 +1,6 @@
 pub mod agent_def;
 pub mod attach;
+pub mod audit;
 pub mod bench;
 pub mod browser;
 pub mod chat_controls;

@@ -31,16 +31,21 @@ fn proxy(project: &Project, decide: impl Fn(&Value) -> Pass + Send + Sync + 'sta
     let (upstream, decide) = (project.socket.clone(), Arc::new(decide));
     tokio::spawn(async move {
         loop {
-            let (mut client, _) = listener.accept().await.unwrap();
+            let (client, _) = listener.accept().await.unwrap();
             let (upstream, decide) = (upstream.clone(), decide.clone());
             tokio::spawn(async move {
-                let mut line = String::new();
-                BufReader::new(&mut client)
-                    .read_line(&mut line)
-                    .await
-                    .unwrap();
-                let Ok(request) = serde_json::from_str(&line) else {
-                    return;
+                let mut client = BufReader::new(client);
+                // Who asks comes first, then what for.
+                let (mut said, mut line) = (String::new(), String::new());
+                let request: Value = loop {
+                    line.clear();
+                    client.read_line(&mut line).await.unwrap();
+                    said.push_str(&line);
+                    match serde_json::from_str::<Value>(&line) {
+                        Ok(request) if request["type"] == "identify" => {}
+                        Ok(request) => break request,
+                        Err(_) => return,
+                    }
                 };
                 let pass = decide(&request);
                 if let Pass::Answer(answer) = pass {
@@ -51,7 +56,7 @@ fn proxy(project: &Project, decide: impl Fn(&Value) -> Pass + Send + Sync + 'sta
                     return;
                 }
                 let mut daemon = UnixStream::connect(upstream).await.unwrap();
-                daemon.write_all(line.as_bytes()).await.unwrap();
+                daemon.write_all(said.as_bytes()).await.unwrap();
                 if matches!(pass, Pass::LoseAnswer) {
                     BufReader::new(daemon).read_line(&mut line).await.unwrap();
                     return;

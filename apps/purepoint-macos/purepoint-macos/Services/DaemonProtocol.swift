@@ -1999,7 +1999,7 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 27
+    static let version = 28
 
     // v18 only adds explicit reopen, v20 the chat controls (effort,
     // settings, actions), which a chat offers only when its daemon's
@@ -2011,7 +2011,7 @@ nonisolated enum DaemonProtocol {
     // placement (PublishProject, SuggestCloneDir, CloneProject, CancelClone,
     // fetch-first worktrees), sent only to a daemon that reports v24, and
     // v26 chat triggers, which a chat offers only when its daemon's status
-    // counts them. Remote v17 daemons can
+    // counts them, and v28 who is calling, which the app never says. Remote v17 daemons can
     // still open projects via Init and serve the rest of the desktop protocol.
     static func supportsRemote(_ version: Int) -> Bool {
         (17...Self.version).contains(version)

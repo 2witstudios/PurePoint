@@ -9,8 +9,10 @@ import type { AgentPulseEntry } from './AgentPulseEntry';
 import type { AgentStatus } from './AgentStatus';
 import type { AgentStatusReport } from './AgentStatusReport';
 import type { AgentTriggers } from './AgentTriggers';
+import type { AuditEntry } from './AuditEntry';
 import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
+import type { CallingAgent } from './CallingAgent';
 import type { ClonePhase } from './ClonePhase';
 import type { CommitChecks } from './CommitChecks';
 import type { CompanionHealth } from './CompanionHealth';
@@ -75,6 +77,15 @@ import type { WorktreePulseEntry } from './WorktreePulseEntry';
 import type { JsonValue } from './serde_json/JsonValue';
 
 export type Response =
+  | { type: 'caller'; agent: CallingAgent | null }
+  | {
+      type: 'audit';
+      entries: Array<AuditEntry>;
+      /**
+       * Older ones matched too.
+       */
+      more: boolean;
+    }
   | ({ type: 'inventory' } & InventoryReport)
   | ({ type: 'machine_stats' } & MachineStats)
   | {

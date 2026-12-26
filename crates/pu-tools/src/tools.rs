@@ -15,7 +15,10 @@ pub use rmcp::model::{
     CallToolResponse, CallToolResult, ContentBlock, InputResponses, JsonObject, Tool,
 };
 
+use pu_core::protocol::ToolCall;
+
 use crate::Error;
+use crate::client::for_call;
 
 /// How long a source has to list its tools.
 const LIST_WITHIN: Duration = Duration::from_secs(5);
@@ -27,9 +30,9 @@ pub type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Who is calling.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Caller {
-    /// The agent, or `None` for a person or a chat outside PurePoint. It is
-    /// what the caller says of itself, checked by nobody yet (ROLE-1).
-    pub claimed_agent: Option<String>,
+    /// The agent, as the daemon established it (ROLE-1), or `None` for a
+    /// person or a chat outside PurePoint.
+    pub agent: Option<String>,
 }
 
 /// How far a call has come.
@@ -86,6 +89,8 @@ impl Progress {
 pub struct Call {
     pub name: String,
     pub arguments: JsonObject,
+    /// The harness's own ID for this call, when it sent one.
+    pub id: Option<String>,
     pub caller: Caller,
     pub progress: Progress,
     /// The person's answers, when an earlier result asked for them, and the
@@ -213,8 +218,13 @@ impl Toolbox {
         all
     }
 
-    /// Run a tool by its name in [`Toolbox::tools`].
+    /// Run a tool by its name in [`Toolbox::tools`]. What it asks of the
+    /// daemon is recorded as this call's.
     pub async fn call(&self, mut call: Call) -> Result<CallToolResponse, ErrorData> {
+        let named = ToolCall {
+            tool: call.name.clone(),
+            id: call.id.clone(),
+        };
         let source = match call.name.split_once(SEPARATOR) {
             None => &self.own,
             Some((source, tool)) => {
@@ -226,7 +236,7 @@ impl Toolbox {
                 named
             }
         };
-        source.call(call).await
+        for_call(named, source.call(call)).await
     }
 }
 

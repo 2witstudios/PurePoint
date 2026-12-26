@@ -196,13 +196,13 @@ impl Engine {
     /// keeps no durable state; `CAPACITY` when `max_runs` runs are live.
     pub(super) async fn accept_run(
         &self,
-        agent_id: &str,
+        subject: crate::callers::Subject,
         kind: &str,
         source_commit: Option<String>,
     ) -> Result<Option<RunGuard>, Response> {
         match self.run_launcher() {
             Some(launcher) => launcher
-                .accept(agent_id, kind, source_commit)
+                .accept(subject, kind, source_commit)
                 .await
                 .map(Some),
             None => Ok(None),
@@ -261,6 +261,7 @@ impl Engine {
             run_states: Arc::clone(&self.run_states),
             guardian: Arc::clone(&self.guardian),
             shutdown_killed: Arc::clone(&self.shutdown_killed),
+            callers: Arc::clone(&self.callers),
         })
     }
 }
@@ -273,6 +274,7 @@ pub(crate) struct RunLauncher {
     run_states: RunStates,
     guardian: Arc<super::guardian_link::GuardianLink>,
     shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
+    callers: Arc<crate::callers::Callers>,
 }
 
 impl RunLauncher {
@@ -281,10 +283,11 @@ impl RunLauncher {
     /// guardian is down.
     pub(crate) async fn accept(
         &self,
-        agent_id: &str,
+        subject: crate::callers::Subject,
         kind: &str,
         source_commit: Option<String>,
     ) -> Result<RunGuard, Response> {
+        let agent_id = subject.agent_id.clone();
         let state = &self.state;
         if self.guardian.is_down() {
             return Err(Response::Error {
@@ -303,7 +306,7 @@ impl RunLauncher {
                 kind: kind.into(),
                 payload_digest: digest,
                 window_id: None,
-                agent_id: agent_id.into(),
+                agent_id: agent_id.clone(),
                 source_commit,
             })
             .await
@@ -325,7 +328,8 @@ impl RunLauncher {
         let mut guard = RunGuard {
             state: state.clone(),
             run_states: Arc::clone(&self.run_states),
-            agent_id: agent_id.into(),
+            callers: Arc::clone(&self.callers),
+            agent_id,
             run_id,
             settled: false,
             failure: "launch_failed".into(),
@@ -347,6 +351,7 @@ impl RunLauncher {
             }
             None => {}
         }
+        self.callers.accepted(&guard.run_id, subject);
         guard.mirror("accepted", true);
         Ok(guard)
     }
@@ -367,6 +372,7 @@ fn hex(bytes: &[u8]) -> String {
 pub(crate) struct RunGuard {
     state: EngineState,
     run_states: RunStates,
+    callers: Arc<crate::callers::Callers>,
     agent_id: String,
     run_id: String,
     settled: bool,
@@ -439,6 +445,16 @@ impl RunGuard {
         Ok(())
     }
 
+    /// A credential for the agent of this run (C2).
+    pub(crate) fn credential(&self) -> Option<pu_core::protocol::Credential> {
+        self.callers.credential(&self.run_id)
+    }
+
+    /// The agent goes without the tools [`Self::credential`] was for.
+    pub(crate) fn without_tools(&self) {
+        self.callers.forget_credential(&self.run_id);
+    }
+
     /// C12 step 4: the process exists. Records its identity, then watches for
     /// its exit (step 6). A process that is already gone is recorded as exited.
     pub(crate) async fn running(
@@ -447,6 +463,8 @@ impl RunGuard {
         exit_rx: tokio::sync::watch::Receiver<Option<i32>>,
         shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
     ) -> Result<(), Response> {
+        // Before anything is awaited: what it asks the daemon for waits.
+        self.callers.started(&self.run_id, pid);
         let (state, run_states) = (self.state.clone(), Arc::clone(&self.run_states));
         let (agent_id, run_id) = (self.agent_id.clone(), self.run_id.clone());
         match ProcessIdentity::capture_leader(pid).await {
@@ -479,10 +497,12 @@ impl RunGuard {
         }
         self.settled = true;
         let leaf = self.leaf_dir();
+        let callers = Arc::clone(&self.callers);
         tokio::spawn(watch_exit(
             RunExit {
                 state,
                 run_states,
+                callers,
                 agent_id,
                 run_id,
                 leaf,
@@ -500,6 +520,7 @@ impl Drop for RunGuard {
         if self.settled {
             return;
         }
+        self.callers.ended(&self.run_id, HashSet::new());
         self.mirror("failed", false);
         if let Some(dir) = self.leaf_dir() {
             let _ = std::fs::remove_dir(dir);
@@ -541,6 +562,7 @@ fn mirror(
 struct RunExit {
     state: EngineState,
     run_states: RunStates,
+    callers: Arc<crate::callers::Callers>,
     agent_id: String,
     run_id: String,
     /// The run's cgroup leaf, removed if empty.
@@ -563,6 +585,7 @@ async fn watch_exit(
     let RunExit {
         state,
         run_states,
+        callers,
         agent_id,
         run_id,
         leaf,
@@ -575,6 +598,7 @@ async fn watch_exit(
     #[cfg(unix)]
     {
         use crate::guardian::{sweep, tracker};
+        callers.ending(&run_id, tracker::seen(&run_id));
         let run = run_id.clone();
         let left = tokio::task::spawn_blocking(move || {
             let mut tree = tracker::finish(&run).unwrap_or_else(|| sweep::RunTree::new(&run));
@@ -586,9 +610,13 @@ async fn watch_exit(
         if !left.is_empty() {
             tracing::warn!(%run_id, left = left.len(), "processes of an exited run survived its sweep");
         }
+        callers.ended(&run_id, left);
     }
     #[cfg(not(unix))]
-    let _ = leaf;
+    {
+        let _ = leaf;
+        callers.ended(&run_id, HashSet::new());
+    }
     let killed_by_shutdown = shutdown_killed
         .lock()
         .unwrap_or_else(|e| e.into_inner())

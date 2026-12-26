@@ -1,0 +1,132 @@
+//! Who is at the other end of a local connection (ROLE-1): settled before its
+//! first request is answered, and looked at again for each one after it.
+
+use std::sync::Arc;
+
+use pu_core::protocol::{Request, Response};
+use tokio::task::JoinHandle;
+
+use crate::audit::Entry;
+use crate::callers::{Known, Refusal};
+use crate::engine::Engine;
+use crate::principal::Principal;
+
+pub(super) struct Caller {
+    /// Finds out who its process is, until it says who it is, or asks for
+    /// something.
+    process: Option<JoinHandle<Result<Known, Refusal>>>,
+    principal: Principal,
+}
+
+/// What a line from the caller comes to.
+pub(super) enum Said {
+    /// Nothing to answer.
+    Identified,
+    /// The line of the audit goes with the answer.
+    Request(Box<Request>, Option<Entry>),
+    /// Not a request. The next line may be one.
+    Unreadable(Refusal, Option<Entry>),
+    /// It may ask for nothing: tell it, and close.
+    Refused(Refusal),
+}
+
+impl Caller {
+    /// The caller whose process is `pid`, as the system names it. It is looked
+    /// at now: it may be gone by the time its request is read.
+    pub(super) fn of(engine: &Engine, pid: Option<u32>) -> Self {
+        let callers = Arc::clone(engine.callers());
+        Self {
+            process: Some(tokio::spawn(async move { callers.by_process(pid).await })),
+            principal: Principal::Local,
+        }
+    }
+
+    pub(super) fn principal(&self) -> &Principal {
+        &self.principal
+    }
+
+    /// Completes once the agent's run is over; `None` for the person.
+    pub(super) fn over(&self, engine: &Engine) -> Option<impl Future<Output = ()> + 'static> {
+        let agent = self.principal.agent()?;
+        Some(Arc::clone(engine.callers()).over(agent.run_id.clone()))
+    }
+
+    /// Take `line`, sent for the mesh member `machine` or for this one.
+    pub(super) async fn said(
+        &mut self,
+        engine: &Engine,
+        line: &str,
+        machine: Option<&str>,
+    ) -> Said {
+        let request = serde_json::from_str::<Request>(line.trim());
+        let first = self.process.is_some();
+        // Whoever asks is told at once that this daemon lives. One that can't
+        // be told yet, or ever, would take it for dead and start another.
+        if first && matches!(request, Ok(Request::Health)) {
+            return Said::Request(Box::new(Request::Health), None);
+        }
+        let settled = self.settle(engine, request.as_ref().ok()).await;
+        if let Err(refusal) = settled {
+            engine.turned_away(request.as_ref().ok(), &refusal);
+            return Said::Refused(refusal);
+        }
+        match request {
+            Ok(Request::Identify { .. }) if first => Said::Identified,
+            Ok(request) => {
+                let (asked, machine) = match &request {
+                    Request::MeshPeerCall { member, request } => {
+                        (&**request, Some(member.as_str()))
+                    }
+                    request => (request, machine),
+                };
+                let entry = engine.asked(&self.principal, Some(asked), machine).await;
+                Said::Request(Box::new(request), entry)
+            }
+            Err(error) => {
+                let entry = engine.asked(&self.principal, None, machine).await;
+                Said::Unreadable(
+                    Box::new(Response::error("PARSE_ERROR", error.to_string())),
+                    entry,
+                )
+            }
+        }
+    }
+
+    async fn settle(&mut self, engine: &Engine, request: Option<&Request>) -> Result<(), Refusal> {
+        let callers = engine.callers();
+        let Some(process) = self.process.take() else {
+            return callers.still(&self.principal);
+        };
+        let process = process.await.unwrap_or_else(|error| {
+            tracing::error!(%error, "could not tell who is calling");
+            Err(crate::callers::unknown())
+        })?;
+        self.principal = match request {
+            Some(Request::Identify {
+                credential,
+                run_id,
+                call,
+            }) => {
+                let mut principal = match credential {
+                    Some(credential) => callers.by_credential(&process, credential)?,
+                    None => {
+                        let caller = callers.by_environment(process, run_id.as_deref())?;
+                        if caller == Principal::Local
+                            && let Some(run_id) = run_id
+                            && engine.was_an_agents(run_id).await
+                        {
+                            return Err(crate::callers::old_shell());
+                        }
+                        caller
+                    }
+                };
+                if let Principal::Agent(agent) = &mut principal {
+                    agent.call.clone_from(call);
+                }
+                principal
+            }
+            _ => process.caller,
+        };
+        Ok(())
+    }
+}

@@ -228,6 +228,7 @@ async fn serve_request(
                 pending,
                 writer,
                 engine,
+                &principal,
                 member,
                 call,
                 super::relay::Carry::Socket,

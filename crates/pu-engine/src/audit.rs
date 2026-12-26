@@ -1,0 +1,448 @@
+//! Who did what through this daemon (C26, C3): the writer behind both logs
+//! ([`pu_core::audit`]), and what this machine's agents did.
+//!
+//! An agent's request is one line, written once it is answered:
+//! `by=<agent> run=<run> role=<role> from=<who started it, up to the person>
+//! via=<cli|tool> tool=<name> call=<the harness's ID> op=<operation>
+//! project=<ID> agent=<target> … outcome=<…> ms=<n>`. Never its text, paths,
+//! arguments or output. `via`, `tool` and `call` are the caller's own word;
+//! the rest the daemon established.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use pu_core::audit::{AuditLog, field};
+use pu_core::protocol::{Request, Response};
+
+use crate::principal::AgentCaller;
+
+/// How many lines may wait for the writer; past it a line is counted and
+/// dropped, never waited for (A3), and the writer records how many.
+const QUEUE: usize = 64 * 1024;
+
+/// The most lines written with one open of the log.
+const BATCH: usize = 1024;
+
+/// One log's writer: a thread that takes every queued line and appends them
+/// in batches, one open of the log per batch (MESH-ISSUE.46). A blocking task
+/// per line held a blocking thread each while it waited for the log, and on
+/// Windows, where an open sets two DACLs, they fell behind a busy peer and
+/// starved the requests that need a blocking thread, local `status` among
+/// them. The thread ends when the engine drops its sender.
+#[derive(Debug)]
+pub(crate) struct AuditWriter {
+    log: AuditLog,
+    queue: SyncSender<Item>,
+    dropped: Arc<AtomicU64>,
+}
+
+/// What a writer's queue carries.
+#[derive(Debug)]
+enum Item {
+    /// A line and its time.
+    Line(i64, String),
+    /// Answered once every line queued before it is written.
+    Flush(SyncSender<()>),
+}
+
+impl AuditWriter {
+    pub(crate) fn start(log: AuditLog) -> Self {
+        let (queue, lines) = sync_channel(QUEUE);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let (counted, kept) = (dropped.clone(), log.clone());
+        let spawned = std::thread::Builder::new()
+            .name("audit".into())
+            .spawn(move || write_all(&kept, &lines, &counted));
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "could not start the audit writer");
+        }
+        Self {
+            log,
+            queue,
+            dropped,
+        }
+    }
+
+    pub(crate) fn push(&self, at: i64, line: String) {
+        if self.queue.try_send(Item::Line(at, line)).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Wait, at most `within`, until every line queued so far is written.
+    pub(crate) async fn flush(&self, within: Duration) {
+        let (done, written) = sync_channel(1);
+        let queue = self.queue.clone();
+        let flush = tokio::task::spawn_blocking(move || {
+            // Waits for room in a full queue.
+            let _ = queue.send(Item::Flush(done));
+            let _ = written.recv_timeout(within);
+        });
+        let _ = tokio::time::timeout(within, flush).await;
+    }
+}
+
+fn write_all(log: &AuditLog, queue: &Receiver<Item>, dropped: &AtomicU64) {
+    while let Ok(first) = queue.recv() {
+        let mut batch = Vec::new();
+        let mut flushes = Vec::new();
+        for item in std::iter::once(first).chain(queue.try_iter().take(BATCH - 1)) {
+            match item {
+                Item::Line(at, line) => batch.push((at, line)),
+                Item::Flush(done) => flushes.push(done),
+            }
+        }
+        let lost = dropped.swap(0, Ordering::Relaxed);
+        if lost > 0 {
+            batch.push((now(), format!("audit dropped={lost}")));
+        }
+        log.append(&batch);
+        for done in flushes {
+            let _ = done.try_send(());
+        }
+    }
+}
+
+pub(crate) fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// How long one run's lines are counted together.
+const WINDOW: Duration = Duration::from_secs(60);
+/// The most lines one run gets in a [`WINDOW`]. What goes past it is
+/// counted by operation and outcome, so a run in a loop can't fill the log.
+const LINES: u32 = 300;
+/// The longest field a caller chooses.
+const LONGEST: usize = 100;
+
+/// The log of what this machine's agents did.
+#[derive(Debug, Default)]
+pub(crate) struct AgentsAudit {
+    writer: OnceLock<AuditWriter>,
+    runs: Mutex<HashMap<String, Window>>,
+}
+
+/// One run's lines since `opened`.
+#[derive(Debug)]
+struct Window {
+    opened: Instant,
+    lines: u32,
+    /// The reads written, each once.
+    read: HashSet<String>,
+    /// Who, and how often each operation and outcome was left out.
+    who: String,
+    left_out: HashMap<(String, String), u32>,
+}
+
+impl AgentsAudit {
+    pub(crate) fn open(&self, log: AuditLog) {
+        let _ = self.writer.set(AuditWriter::start(log));
+    }
+
+    fn runs(&self) -> MutexGuard<'_, HashMap<String, Window>> {
+        self.runs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Start the line of `request`, made by `caller`, or by a caller that
+    /// could not be told. Dropped before it is answered, it says so.
+    pub(crate) fn asked(self: &Arc<Self>, caller: Option<&AgentCaller>, asked: Asked) -> Entry {
+        Entry {
+            audit: Arc::clone(self),
+            run: caller.map_or_else(|| "-".into(), |caller| caller.run_id.clone()),
+            who: who(caller),
+            via: via(caller),
+            call: call(caller),
+            asked,
+            started: Instant::now(),
+            written: false,
+        }
+    }
+
+    fn write(self: &Arc<Self>, entry: &Entry, outcome: &str, made: Option<&str>) {
+        let Some(writer) = self.writer.get() else {
+            return;
+        };
+        let Asked { op, reads, target } = &entry.asked;
+        let mut runs = self.runs();
+        let window = match runs.get_mut(&entry.run) {
+            Some(window) if window.opened.elapsed() < WINDOW => window,
+            _ => {
+                // Also of the runs that have ended.
+                runs.retain(|_, window| {
+                    let open = window.opened.elapsed() < WINDOW;
+                    if !open {
+                        window.close(writer);
+                    }
+                    open
+                });
+                runs.entry(entry.run.clone()).or_insert_with(|| Window {
+                    opened: Instant::now(),
+                    lines: 0,
+                    read: HashSet::new(),
+                    who: entry.who.clone(),
+                    left_out: HashMap::new(),
+                })
+            }
+        };
+        let Entry { who, via, call, .. } = entry;
+        // Another tool that asks the same is another line, another call isn't.
+        let read = reads.then(|| format!("{via} {op} {target} {outcome}"));
+        if read.as_ref().is_some_and(|read| window.read.contains(read)) {
+            return;
+        }
+        if window.lines == LINES {
+            if window.left_out.is_empty() {
+                self.close_later();
+            }
+            let key = (op.clone(), outcome.to_owned());
+            *window.left_out.entry(key).or_default() += 1;
+            return;
+        }
+        window.lines += 1;
+        window.read.extend(read);
+        let mut line = format!("{who}{via}{call} op={op}{target}");
+        if let Some(made) = made {
+            let _ = write!(line, " made={}", field(made));
+        }
+        let ms = entry.started.elapsed().as_millis();
+        let _ = write!(line, " outcome={} ms={ms}", short(outcome));
+        writer.push(now(), line);
+    }
+
+    /// Write what was left out once its window is over, also when nothing
+    /// follows.
+    fn close_later(self: &Arc<Self>) {
+        let audit = Arc::clone(self);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                tokio::time::sleep(WINDOW).await;
+                audit.close(WINDOW);
+            });
+        }
+    }
+
+    /// Close the windows that have been open for `past`.
+    fn close(&self, past: Duration) {
+        let Some(writer) = self.writer.get() else {
+            return;
+        };
+        self.runs().retain(|_, window| {
+            let open = window.opened.elapsed() < past;
+            if !open {
+                window.close(writer);
+            }
+            open
+        });
+    }
+
+    /// The log itself, once it is kept anywhere.
+    pub(crate) fn log(&self) -> Option<AuditLog> {
+        self.writer.get().map(|writer| writer.log.clone())
+    }
+
+    /// Write everything, waiting at most `within` (shutdown).
+    pub(crate) async fn flush(&self, within: Duration) {
+        self.close(Duration::ZERO);
+        self.written(within).await;
+    }
+
+    /// Wait, at most `within`, until every line so far is written.
+    pub(crate) async fn written(&self, within: Duration) {
+        if let Some(writer) = self.writer.get() {
+            writer.flush(within).await;
+        }
+    }
+}
+
+impl Window {
+    fn close(&mut self, writer: &AuditWriter) {
+        for ((op, outcome), count) in self.left_out.drain() {
+            let who = &self.who;
+            let outcome = short(&outcome);
+            writer.push(
+                now(),
+                format!("{who} op={op} outcome={outcome} left_out={count}"),
+            );
+        }
+    }
+}
+
+/// `by=… run=… role=… from=…`.
+fn who(caller: Option<&AgentCaller>) -> String {
+    let Some(caller) = caller else {
+        return "by=-".into();
+    };
+    // A chain that no other machine started ends with the person here.
+    let from = caller.started_by.last();
+    let person = from.is_none_or(|first| first.starts_with("ag-"));
+    let above = caller.started_by.iter().map(String::as_str);
+    let above: Vec<_> = above.chain(person.then_some("person")).collect();
+    format!(
+        "by={} run={} role=full from={}",
+        field(&caller.agent_id),
+        field(&caller.run_id),
+        field(&above.join(",")),
+    )
+}
+
+/// ` via=…`, and the tool if it was one.
+fn via(caller: Option<&AgentCaller>) -> String {
+    match caller.map(|caller| &caller.call) {
+        None => String::new(),
+        Some(None) => " via=cli".into(),
+        Some(Some(call)) => format!(" via=tool tool={}", short(&call.tool)),
+    }
+}
+
+/// ` call=…`, the harness's ID of a tool call.
+fn call(caller: Option<&AgentCaller>) -> String {
+    let call = caller.and_then(|caller| caller.call.as_ref());
+    call.map_or_else(String::new, |call| {
+        format!(" call={}", short(call.id.as_deref().unwrap_or_default()))
+    })
+}
+
+/// A field whose text the caller chose.
+fn short(text: &str) -> String {
+    field(&text.chars().take(LONGEST).collect::<String>())
+}
+
+/// What was asked for.
+#[derive(Debug, Clone)]
+pub(crate) struct Asked {
+    op: String,
+    /// It changes nothing, so the same one is written once a minute.
+    reads: bool,
+    /// ` project=… agent=…`, and what else it names.
+    target: String,
+}
+
+impl Asked {
+    /// `project` is its ID.
+    pub(crate) fn new(request: &Request, project: Option<&str>, machine: Option<&str>) -> Self {
+        let agent = crate::engine::addressed_agent(request)
+            .filter(|id| crate::mesh::ingress::valid_agent_id(id));
+        let mut target = format!(
+            " project={} agent={}",
+            field(project.unwrap_or_default()),
+            field(agent.unwrap_or_default()),
+        );
+        if let Some(named) = named(request) {
+            let _ = write!(target, " on={}", short(&named));
+        }
+        if let Some(machine) = machine {
+            let _ = write!(target, " machine={}", short(machine));
+        }
+        Self {
+            op: crate::principal::operation_name(request),
+            reads: crate::principal::only_reads(request),
+            target,
+        }
+    }
+
+    /// A line that is no request.
+    pub(crate) fn unreadable() -> Self {
+        Self {
+            op: "-".into(),
+            reads: false,
+            target: String::new(),
+        }
+    }
+}
+
+/// Which kind of frame `request` is, inside a stream.
+pub(crate) fn kind_of(request: &Request) -> String {
+    let action = named(request).unwrap_or_default();
+    crate::principal::operation_name(request) + " " + &action
+}
+
+/// What a request works on that is no agent, or what it does there.
+fn named(request: &Request) -> Option<String> {
+    use pu_core::protocol::{KillTarget, SuspendTarget};
+    fn action(op: &impl serde::Serialize) -> Option<String> {
+        let op = serde_json::to_value(op).ok()?;
+        Some(op["action"].as_str()?.to_owned())
+    }
+    let name = match request {
+        Request::Browser { op, .. } => return action(op),
+        Request::Sim { op, .. } => return action(op),
+        Request::Workspace { command, .. } => return action(command),
+        Request::Kill { target, .. } => match target {
+            KillTarget::Agent(_) => None,
+            KillTarget::Worktree(id) => Some(id.as_str()),
+            KillTarget::All => Some("all"),
+            KillTarget::AllWorktrees => Some("all_worktrees"),
+        },
+        Request::Suspend { target, .. } => match target {
+            SuspendTarget::Agent(_) => None,
+            SuspendTarget::All => Some("all"),
+            SuspendTarget::AllExcept(_) => Some("all_but_one"),
+        },
+        Request::DeleteWorktree { worktree_id, .. }
+        | Request::DeleteWorktreeLocal { worktree_id, .. } => Some(worktree_id.as_str()),
+        _ => None,
+    };
+    name.map(str::to_owned)
+}
+
+/// The line of one request, until it is answered.
+#[derive(Debug)]
+pub(crate) struct Entry {
+    audit: Arc<AgentsAudit>,
+    run: String,
+    who: String,
+    via: String,
+    call: String,
+    asked: Asked,
+    started: Instant,
+    written: bool,
+}
+
+impl Entry {
+    /// It was answered with `line`, or as much of it as was kept.
+    pub(crate) fn answered(self, line: &[u8]) {
+        match serde_json::from_slice::<Response>(line) {
+            Ok(response) => self.answered_with(&response),
+            Err(_) => self.answered_with(&beginning_of(line)),
+        }
+    }
+
+    pub(crate) fn answered_with(mut self, response: &Response) {
+        let made = match response {
+            Response::SpawnResult { agent_id, .. } => Some(agent_id.as_str()),
+            Response::CreateWorktreeResult { worktree_id, .. } => Some(worktree_id.as_str()),
+            _ => None,
+        };
+        self.written = true;
+        self.audit
+            .write(&self, &crate::mesh::ingress::outcome_of(response), made);
+    }
+}
+
+/// The answer that starts with `line`, which was too long to keep whole: an
+/// error by its code, and anything else as [`Response::Ok`].
+fn beginning_of(line: &[u8]) -> Response {
+    let code = line
+        .strip_prefix(br#"{"type":"error","code":""#)
+        .and_then(|rest| rest.split(|byte| *byte == b'"').next());
+    code.map_or(Response::Ok, |code| {
+        Response::error(String::from_utf8_lossy(code), "")
+    })
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        if !self.written {
+            self.audit.write(self, "unanswered", None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

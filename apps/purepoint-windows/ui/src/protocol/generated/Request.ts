@@ -5,6 +5,7 @@ import type { Attachment } from './Attachment';
 import type { BrowserOp } from './BrowserOp';
 import type { CommitCheckPhase } from './CommitCheckPhase';
 import type { ConversationAction } from './ConversationAction';
+import type { Credential } from './Credential';
 import type { Decision } from './Decision';
 import type { GitHookInput } from './GitHookInput';
 import type { Grant } from './Grant';
@@ -22,6 +23,7 @@ import type { SimOp } from './SimOp';
 import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
+import type { ToolCall } from './ToolCall';
 import type { TriggerReport } from './TriggerReport';
 import type { TriggerSpec } from './TriggerSpec';
 import type { TriggerSwitch } from './TriggerSwitch';
@@ -30,6 +32,37 @@ import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 
 export type Request =
+  | {
+      type: 'identify';
+      /**
+       * A chat's `pu mcp` proves its agent with this.
+       */
+      credential?: Credential;
+      /**
+       * The run the caller's environment names (`PU_RUN_ID`).
+       */
+      run_id?: string;
+      /**
+       * What the connection's requests are for.
+       */
+      call?: ToolCall;
+    }
+  | { type: 'who_am_i' }
+  | {
+      type: 'audit';
+      /**
+       * Only what this agent or machine did, or what was done to it.
+       */
+      about?: string | null;
+      /**
+       * Unix seconds.
+       */
+      since?: number | null;
+      /**
+       * The most entries: the newest are kept.
+       */
+      limit: number;
+    }
   | {
       type: 'read';
       project_root: string;
@@ -240,7 +273,6 @@ export type Request =
        * Bind follow-up to the turn the composer displayed.
        */
       follow_up_turn_id?: string;
-      sender_agent_id?: string;
       attachments?: Array<Attachment>;
       mentions?: Array<Mention>;
       ui?: boolean;
@@ -255,7 +287,6 @@ export type Request =
        * A composer can bind the action to the turn the person saw.
        */
       expected_turn_id?: string;
-      sender_agent_id?: string;
       attachments?: Array<Attachment>;
       mentions?: Array<Mention>;
       ui?: boolean;

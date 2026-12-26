@@ -11,7 +11,7 @@
 //! agent ([`ActionReply::Spawn`]: fork, open) is carried out here: a chat agent
 //! of the same type in the same place, opened from that native session.
 
-use pu_core::types::LaunchedBy;
+use crate::principal::Launcher;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -223,7 +223,7 @@ impl Engine {
         &self,
         agent_id: &str,
         action: ConversationAction,
-        launched_by: LaunchedBy,
+        launched_by: Launcher,
     ) -> Response {
         let within = match self.find_chat_entry(agent_id).await {
             Some((_, entry, _, _)) => self
@@ -241,7 +241,7 @@ impl Engine {
         agent_id: &str,
         action: ConversationAction,
         within: Duration,
-        launched_by: LaunchedBy,
+        launched_by: Launcher,
     ) -> Response {
         let session = match self.chat(agent_id).await {
             Ok(session) => session,
@@ -335,7 +335,7 @@ impl Engine {
         &self,
         agent_id: &str,
         origin: SessionOrigin,
-        launched_by: LaunchedBy,
+        launched_by: Launcher,
     ) -> Result<String, Response> {
         let Some((project_root, entry, cwd, worktree_id)) = self.find_chat_entry(agent_id).await
         else {
@@ -405,7 +405,10 @@ impl Engine {
                 placement: None,
                 origin: Some(origin),
                 current_mode,
-                launched_by: entry.launched_by.and(&launched_by),
+                launched_by: Launcher {
+                    by: entry.launched_by.and(&launched_by),
+                    agents: launched_by.agents,
+                },
             })
             .await;
         match response {
@@ -721,7 +724,7 @@ mod tests {
                 &agent_id,
                 ConversationAction::ListSessions,
                 Duration::from_millis(50),
-                pu_core::types::LaunchedBy::Local,
+                Launcher::default(),
             )
             .await;
 
@@ -774,7 +777,7 @@ mod tests {
                 &agent_id,
                 ConversationAction::ListSessions,
                 Duration::from_millis(20),
-                pu_core::types::LaunchedBy::Local,
+                Launcher::default(),
             )
             .await;
 
@@ -980,7 +983,7 @@ done
                     session_id: "ses_fake".into(),
                 }),
                 current_mode: None,
-                launched_by: pu_core::types::LaunchedBy::Local,
+                launched_by: Launcher::default(),
             })
             .await;
 

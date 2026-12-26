@@ -4,9 +4,11 @@ use crate::error::PuError;
 use crate::types::{AgentConfig, Config, LaunchArgs};
 use crate::{paths, private_fs};
 
-/// Set for an agent the daemon gave PurePoint's tools. A `pu mcp` the person
-/// added by hand sees it and offers nothing, so no tool is there twice.
-pub const CHAT_TOOLS_ENV: &str = "PU_CHAT_TOOLS";
+/// What the daemon gives the `pu mcp` of a chat, and nothing else, to prove
+/// whose it is ([`crate::protocol::Credential`]).
+pub const CREDENTIAL_ENV: &str = "PU_CREDENTIAL";
+/// Every process of a run inherits its run ID (C14).
+pub const RUN_ID_ENV: &str = "PU_RUN_ID";
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

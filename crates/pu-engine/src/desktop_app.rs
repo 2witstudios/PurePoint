@@ -11,7 +11,8 @@ pub(crate) trait AppHost: Send + Sync {
     /// `Ok` when `path` is a PurePoint app that exists, else why not.
     fn check(&self, path: &Path) -> Result<(), String>;
     /// Open the app at `path` to install update `id`, without taking focus.
-    fn open(&self, path: &Path, id: &str) -> Result<(), String>;
+    /// Answers its process, when that is this daemon's own child.
+    fn open(&self, path: &Path, id: &str) -> Result<Option<u32>, String>;
     /// Whether someone is signed in to this machine's screen as the user
     /// this daemon runs as, so an app can open there.
     fn signed_in(&self) -> bool;
@@ -38,7 +39,7 @@ impl AppHost for System {
         Ok(())
     }
 
-    fn open(&self, path: &Path, id: &str) -> Result<(), String> {
+    fn open(&self, path: &Path, id: &str) -> Result<Option<u32>, String> {
         // `-g`: behind what the person there is doing.
         let out = pu_core::process::command("/usr/bin/open")
             .args(["-g", "-a"])
@@ -47,7 +48,7 @@ impl AppHost for System {
             .output()
             .map_err(|e| e.to_string())?;
         if out.status.success() {
-            Ok(())
+            Ok(None)
         } else {
             Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
         }
@@ -82,7 +83,7 @@ impl AppHost for System {
             .map_err(|why| format!("{}: {why}", path.display()))
     }
 
-    fn open(&self, path: &Path, id: &str) -> Result<(), String> {
+    fn open(&self, path: &Path, id: &str) -> Result<Option<u32>, String> {
         use std::process::Stdio;
         pu_core::process::command(path)
             .args(["--install-update", id])
@@ -92,7 +93,7 @@ impl AppHost for System {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map(drop)
+            .map(|app| Some(app.id()))
             .map_err(|e| e.to_string())
     }
 
@@ -111,8 +112,8 @@ impl AppHost for System {
         Err("there is no PurePoint desktop app for this system".into())
     }
 
-    fn open(&self, path: &Path, _id: &str) -> Result<(), String> {
-        self.check(path)
+    fn open(&self, path: &Path, _id: &str) -> Result<Option<u32>, String> {
+        self.check(path).map(|()| None)
     }
 
     fn signed_in(&self) -> bool {

@@ -63,7 +63,9 @@ pub async fn wait(session: Session, args: Wait) -> Outcome {
     let mut asked = tokio::task::JoinSet::new();
     for (index, id) in ids.iter().cloned().enumerate() {
         let session = session.clone();
-        asked.spawn(async move { (index, one(&session, &id).await) });
+        asked.spawn(crate::client::same_call(async move {
+            (index, one(&session, &id).await)
+        }));
     }
     let mut answers: Vec<Option<Outcome>> = ids.iter().map(|_| None).collect();
     let mut tick = tokio::time::interval_at(Instant::now() + PROGRESS_EVERY, PROGRESS_EVERY);

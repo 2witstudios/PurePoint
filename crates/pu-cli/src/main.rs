@@ -445,6 +445,8 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Show what agents and other machines did through this daemon
+    Audit(commands::audit::Command),
     /// Manage saved prompt templates
     Prompt {
         #[command(subcommand)]
@@ -929,6 +931,7 @@ fn main() {
         signal_helper::run();
         return;
     }
+    pu_tools::client::identify_as(identity());
     // Boxed so the command dispatch future, which holds the state of every
     // subcommand, lives on the heap. Windows also needs the larger main-thread
     // stack that build.rs reserves.
@@ -937,6 +940,19 @@ fn main() {
         .build()
         .unwrap()
         .block_on(Box::pin(async_main()));
+}
+
+/// Who this command runs for. The credential of a chat's `pu mcp` leaves the
+/// environment, so nothing it starts inherits it.
+fn identity() -> pu_tools::client::Identity {
+    let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let credential = set(pu_core::config::CREDENTIAL_ENV);
+    // SAFETY: no other thread runs yet.
+    unsafe { std::env::remove_var(pu_core::config::CREDENTIAL_ENV) };
+    pu_tools::client::Identity {
+        credential: credential.map(pu_core::protocol::Credential::new),
+        run_id: set(pu_core::config::RUN_ID_ENV),
+    }
 }
 
 /// The ID a command works on, wherever it is.
@@ -1567,6 +1583,7 @@ async fn async_main() {
             json,
         } => commands::recover::run(&socket, &agent_id, mark_interrupted, json).await,
         Commands::Health { json } => commands::health::run(&socket, json).await,
+        Commands::Audit(command) => commands::audit::run(&socket, command).await,
         Commands::Push { action } => commands::push::run(&socket, action).await,
         Commands::Daemon { action } => commands::daemon::run(&socket, custom_socket, action).await,
         Commands::Prompt { action } => match action {
@@ -1687,7 +1704,6 @@ async fn async_main() {
                 no_enter,
                 how: commands::send::how(steer, queue),
                 request_id,
-                sender: std::env::var("PU_AGENT_ID").ok(),
             };
             commands::send::run(&socket, &agent_id, message, json).await
         }

@@ -71,7 +71,7 @@ impl WorkspaceContext {
         ];
         // What another launch was given says nothing about this one.
         env.retain(|(key, _)| {
-            !key.eq_ignore_ascii_case(pu_core::config::CHAT_TOOLS_ENV)
+            !key.eq_ignore_ascii_case(pu_core::config::CREDENTIAL_ENV)
                 && !identity
                     .iter()
                     .any(|(name, _)| key.eq_ignore_ascii_case(name))

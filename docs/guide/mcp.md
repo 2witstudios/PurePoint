@@ -34,10 +34,10 @@ opencode mcp add --global purepoint -- pu mcp
 [mcp_servers.purepoint]
 command = "pu"
 args = ["mcp"]
-env_vars = ["PU_AGENT_ID", "PU_PROJECT_ROOT", "PU_CHAT_TOOLS"]
+env_vars = ["PU_PROJECT_ROOT"]
 ```
 
-Codex passes a server only the variables it is told to. Without `env_vars`, PurePoint doesn't know which agent is calling or which project its chat belongs to, and goes by the folder instead. Codex also stops a call after 60 seconds, so `agent_wait` returns within 45 unless it is asked for longer. For longer waits, raise `tool_timeout_sec` there.
+Codex passes a server only the variables it is told to. Without `env_vars`, PurePoint doesn't know which project its chat belongs to, and goes by the folder instead. Codex also stops a call after 60 seconds, so `agent_wait` returns within 45 unless it is asked for longer. For longer waits, raise `tool_timeout_sec` there.
 
 ## The tools
 
@@ -71,4 +71,4 @@ It speaks MCP 2026-07-28, 2025-11-25 and 2025-06-18. Checked in December 2026 wi
 - **A chat has no PurePoint tools.** If they can't be offered, the chat says why. If the server didn't start, it is marked as failed under MCP in the chat's usage popover. ACP agents such as OpenCode don't report that: ask the agent whether it has `agent_list`. Either way the chat works without them.
 - **The harness says the server failed to start.** Run `pu mcp` in a terminal: it should wait silently. Press Ctrl-C to leave. Anything it prints there is the reason.
 - **Calls fail with `NO_PROJECT`.** The harness runs in a folder PurePoint has no project for. Run `pu init` there, or name a `project`.
-- **`agent_list` doesn't mark the caller with `you`.** The harness doesn't pass on `PU_AGENT_ID`: see Codex above.
+- **`agent_list` doesn't mark the caller with `you`.** PurePoint takes it for you, not for an agent, because the harness starts its servers outside the chat. Have it pass on `PU_RUN_ID`.

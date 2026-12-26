@@ -60,7 +60,7 @@ impl Source for Fake {
                 _ => {}
             }
             let said = json!({"source": self.name, "tool": call.name, "args": call.arguments,
-                              "caller": call.caller.claimed_agent, "state": call.state});
+                              "caller": call.caller.agent, "state": call.state});
             Ok(CallToolResult::structured(said).into())
         })
     }
@@ -174,7 +174,7 @@ async fn given_a_call_should_pass_on_the_caller_and_arguments() {
     let toolbox = Toolbox::new(own(), vec![]).unwrap();
     let mut call = call("agent_list");
     call.arguments.insert("state".into(), json!("idle"));
-    call.caller.claimed_agent = Some("ag-1".into());
+    call.caller.agent = Some("ag-1".into());
     let said = said(&toolbox, call).await;
     assert_eq!(said["args"]["state"], "idle");
     assert_eq!(said["caller"], "ag-1");

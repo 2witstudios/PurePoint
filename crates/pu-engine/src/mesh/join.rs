@@ -503,7 +503,7 @@ impl From<Failure> for NotHeld {
 fn audit_end(engine: &Engine, via: &str, code: &str) {
     engine.mesh_audit(format!(
         "session=- event=join peer={} address=- alpn=- outcome=error:{code}",
-        super::ingress::field(via)
+        pu_core::audit::field(via)
     ));
 }
 

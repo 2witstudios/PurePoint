@@ -281,7 +281,13 @@ async fn given_a_commit_before_the_daemon_has_moved_its_checks_should_still_refu
     };
     let answer = project
         .engine
-        .handle_evaluate_hook_gate(&root, &root, &git_dir, input)
+        .handle_evaluate_hook_gate(
+            &crate::principal::Principal::Local,
+            &root,
+            &root,
+            &git_dir,
+            input,
+        )
         .await;
     let Response::GateResult { passed, output } = answer else {
         panic!("{answer:?}");
@@ -323,7 +329,13 @@ async fn given_a_worktree_should_run_checks_with_its_own_build_cache() {
     env.push(("EXPECTED".into(), target));
     let limit = Duration::from_secs(60);
     let run = gate::RunningChecks::default()
-        .start(None, command, &project.root, &env, &[])
+        .start(
+            gate::Whose::persons(None),
+            command,
+            &project.root,
+            &env,
+            &[],
+        )
         .unwrap()
         .finish(limit)
         .await

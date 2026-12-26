@@ -1296,8 +1296,8 @@ async fn serve_hub_control(
     let member = cert.member_id.clone();
     engine.mesh_audit(format!(
         "session=- event=link peer={} address={} alpn=pu-hub/2 outcome=ok",
-        super::ingress::field(&member),
-        super::ingress::field(&address.to_string()),
+        pu_core::audit::field(&member),
+        pu_core::audit::field(&address.to_string()),
     ));
     engine.mesh_spread().note(&member, &member_policy);
     let first = super::spread::greeting(&engine, &member_policy);

@@ -34,6 +34,7 @@ use super::root::{
     MemberCert, MemberKind, MeshError, MeshRoot, RootKey, fingerprint, from_pem, mesh_id_of_root,
     pem, verify_member,
 };
+use crate::audit::AuditLog;
 use crate::identity::{MachineIdentity, read_private};
 use crate::private_fs::{
     create_private_dir, open_private_file, replace_file, sync_dir, write_private_file,
@@ -110,11 +111,6 @@ pub fn peer_address(text: &str) -> Result<String, MeshError> {
         format!("{host}:{port}")
     })
 }
-
-/// `audit.log` rotates once it reaches this size (10 MiB, A3).
-pub const AUDIT_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
-/// How many rotated audit files are kept (`audit.log.1` to `.3`, A3).
-pub const AUDIT_KEEP: usize = 3;
 
 pub fn mesh_dir(pu_dir: &Path) -> PathBuf {
     pu_dir.join("mesh")
@@ -584,67 +580,14 @@ impl MeshStore {
         }
     }
 
+    /// What machines and devices did here: `audit.log`.
+    pub fn audit_log(&self) -> AuditLog {
+        AuditLog::new(self.dir.clone(), "audit.log")
+    }
+
     /// One audit line (never a key, an invitation or a recovery key).
-    ///
-    /// `audit.log` is 0600 and rotates at [`AUDIT_ROTATE_BYTES`], keeping
-    /// [`AUDIT_KEEP`] older files (`audit.log.1` newest). A failed write is
-    /// logged and dropped: the audit never fails or blocks a request (C26
-    /// Rev 2.5 A3).
     pub fn audit(&self, now: i64, line: &str) {
-        self.audit_lines(&[(now, line.to_string())]);
-    }
-
-    /// Several audit lines, `(time, line)` in order, with one open of the
-    /// log: on Windows each open sets the directory's and the file's DACL,
-    /// so a line at a time cannot keep up with a busy peer (MESH-ISSUE.46).
-    pub fn audit_lines(&self, lines: &[(i64, String)]) {
-        if lines.is_empty() {
-            return;
-        }
-        if let Err(error) = self.append_audit(lines) {
-            tracing::warn!(%error, lines = lines.len(), "could not write the mesh audit log");
-        }
-    }
-
-    fn append_audit(&self, lines: &[(i64, String)]) -> io::Result<()> {
-        use std::fmt::Write as _;
-        use std::io::{Seek, SeekFrom, Write};
-        // One writer at a time in this process, so a rotation never races
-        // an append.
-        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        // The directory is made private once, when it is missing: never per
-        // line. On Windows that sets a protected DACL, which Windows carries
-        // down the whole mesh tree on every call, and every peer request
-        // writes a line (MESH-ISSUE.46).
-        if !self.dir.is_dir() {
-            create_private_dir(&self.dir)?;
-        }
-        let path = self.path("audit.log");
-        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() >= AUDIT_ROTATE_BYTES) {
-            for n in (1..AUDIT_KEEP).rev() {
-                let from = self.path(&format!("audit.log.{n}"));
-                if from.exists() {
-                    std::fs::rename(&from, self.path(&format!("audit.log.{}", n + 1)))?;
-                }
-            }
-            std::fs::rename(&path, self.path("audit.log.1"))?;
-        }
-        let mut file = open_private_file(&path)?;
-        // A log an older version left readable is made private too (A3).
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            if file.metadata()?.permissions().mode() & 0o777 != 0o600 {
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-        }
-        let mut text = String::new();
-        for (now, line) in lines {
-            let _ = writeln!(text, "{now} {line}");
-        }
-        file.seek(SeekFrom::End(0))?;
-        file.write_all(text.as_bytes())
+        self.audit_log().append(&[(now, line.to_string())]);
     }
 
     /// The pinned root certificate (DER), if this computer is in a mesh.

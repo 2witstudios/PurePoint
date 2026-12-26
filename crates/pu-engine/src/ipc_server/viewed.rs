@@ -467,7 +467,8 @@ pub(super) async fn handle_browser_stream(
         tab,
         caller: match principal {
             Principal::Peer(_) => Caller::RemoteViewer,
-            _ => Caller::Viewer,
+            Principal::Agent(_) => Caller::Agent,
+            Principal::Local => Caller::Viewer,
         },
     };
     pane.tab.add_viewer();
@@ -491,6 +492,8 @@ struct SimPane {
     sim: Arc<Sim>,
     /// This pane, as the person at it.
     viewer: Arc<sim::device::Viewer>,
+    /// Who does what this stream asks for.
+    caller: sim::Caller,
 }
 
 impl SimPane {
@@ -622,8 +625,7 @@ impl Viewed for SimPane {
     }
 
     async fn answer(&self, op: SimOp, parts: Option<&Parts>) -> Response {
-        let caller = sim::Caller::Viewer(self.viewer.clone());
-        let answer = self.sims.handle(self.asker(), op, &caller).await;
+        let answer = self.sims.handle(self.asker(), op, &self.caller).await;
         match parts {
             Some(parts) => parts.cover(answer),
             None => answer,
@@ -655,11 +657,23 @@ pub(super) async fn handle_sim_stream(
     };
     // Also when the connection's task is dropped: a pane that is gone must not keep it.
     let _leaves = Leaves(sim.clone(), viewer.clone());
+    let caller = match principal.agent() {
+        // At a pane or not, an agent is not the person.
+        Some(agent) => match engine.sim_caller(Some(agent.agent_id.clone()), asker).await {
+            Ok(caller) => caller,
+            Err(refused) => {
+                let over = refused_attach(sim_id, refused);
+                return write_bounded(writer, &over).await.is_ok();
+            }
+        },
+        None => sim::Caller::Viewer(viewer.clone()),
+    };
     let pane = SimPane {
         sims,
         project: project_root.to_string(),
         sim,
         viewer,
+        caller,
     };
     tracing::debug!(project_root, sim_id, "simulator stream started");
     let opened = Request::SimAttach {

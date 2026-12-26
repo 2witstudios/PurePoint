@@ -122,7 +122,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
     let labelled = crate::address::label_text(response);
     let response = labelled.as_ref().unwrap_or(response);
     match response {
-        Response::Resync | Response::PtySize { .. } => {}
+        Response::Resync | Response::PtySize { .. } | Response::Caller { .. } => {}
+        Response::Audit { entries, more } => crate::commands::audit::print(entries, *more),
         Response::MachineStats(stats) => {
             println!("{}", crate::commands::machine_rows::load_summary(stats));
         }

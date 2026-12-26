@@ -124,6 +124,8 @@ pub struct Launch {
     /// 2.2.6), as [`crate::run_responsibility::disclaims`] decides for who
     /// the chat was launched for.
     pub disclaim: bool,
+    /// [`pu_core::types::AgentEntry::started_by`] of the chat's agent.
+    pub started_by: Vec<String>,
 }
 
 /// One change, with the revision the conversation reached by applying it.
@@ -1157,6 +1159,16 @@ impl ChatSession {
     pub(crate) fn hint_name(&self, hint: crate::naming::Hint) {
         if let Some(hints) = self.name_hints.get() {
             let _ = hints.send(hint);
+        }
+    }
+
+    /// Who its processes act for.
+    fn subject(&self) -> crate::callers::Subject {
+        crate::callers::Subject {
+            agent_id: self.agent_id.clone(),
+            project_root: self.project_root.clone(),
+            terminal: false,
+            started_by: self.launch.started_by.clone(),
         }
     }
 
@@ -3657,6 +3669,18 @@ impl ChatSession {
         let must_ask =
             self.launch.permission == PermissionMode::AgentDefault && self.asks_in(mode.as_deref());
         let scope = process_scope();
+        // Each host process is a run: capacity, the guardian, `PU_RUN_ID` and,
+        // on Linux with a delegated cgroup, the run's leaf (C12, C14).
+        let run = match self.runs.get() {
+            Some(launcher) => Some((
+                launcher
+                    .accept(self.subject(), "chat", None)
+                    .await
+                    .map_err(run_refused)?,
+                launcher.shutdown_killed(),
+            )),
+            None => None,
+        };
         // A chat never fails to open over its tools: it says it has none.
         let mut tools_note = None;
         let given = match &self.launch.tools {
@@ -3664,7 +3688,14 @@ impl ChatSession {
                 let version = self.launch.version.as_deref();
                 let context = self.launch.workspace_context.as_ref();
                 let project = context.map_or(self.project_root.as_str(), |c| c.tools_project());
-                let given = tools.give(self.launch.kind, version, &self.agent_id, project);
+                let credential = run.as_ref().and_then(|(run, _)| run.credential());
+                let given = tools.give(
+                    self.launch.kind,
+                    version,
+                    &self.agent_id,
+                    project,
+                    credential,
+                );
                 given.await.unwrap_or_else(|reason| {
                     tracing::warn!(agent = %self.agent_id, %reason, "a chat has no PurePoint tools");
                     tools_note = Some(format!("This chat has no PurePoint tools: {reason}"));
@@ -3674,6 +3705,9 @@ impl ChatSession {
             None => None,
         };
         let has_tools = given.is_some();
+        if let Some((run, _)) = run.as_ref().filter(|_| !has_tools) {
+            run.without_tools();
+        }
         let crate::chat_tools::Given {
             servers: mcp_servers,
             file: servers_file,
@@ -3777,21 +3811,6 @@ impl ChatSession {
         for key in &self.launch.env_remove {
             command.env_remove(key);
         }
-        if has_tools {
-            command.env(pu_core::config::CHAT_TOOLS_ENV, "1");
-        }
-        // Each host process is a run: capacity, the guardian, `PU_RUN_ID` and,
-        // on Linux with a delegated cgroup, the run's leaf (C12, C14).
-        let run = match self.runs.get() {
-            Some(launcher) => Some((
-                launcher
-                    .accept(&self.agent_id, "chat", None)
-                    .await
-                    .map_err(run_refused)?,
-                launcher.shutdown_killed(),
-            )),
-            None => None,
-        };
         if let Some((run, _)) = &run {
             command.env(crate::engine_state::RUN_ID_ENV, run.run_id());
             #[cfg(target_os = "linux")]
@@ -5546,6 +5565,7 @@ done
 #[cfg(test)]
 pub(crate) fn fake_launch(dir: &std::path::Path, script: &str) -> Launch {
     Launch {
+        started_by: Vec::new(),
         version: Default::default(),
         version_note: Default::default(),
         remote_control: None,
@@ -10558,6 +10578,7 @@ rl.on('line', (line) => {
             disclaim: false,
             workspace_context: None,
             tools: None,
+            started_by: Vec::new(),
             idle_stop: None,
         };
         let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));

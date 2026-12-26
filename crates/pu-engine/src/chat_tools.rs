@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use pu_core::config::CREDENTIAL_ENV;
 use pu_core::conversation::{DriverKind, HostMcpServer, McpServers, version_parts};
+use pu_core::protocol::Credential;
 
 /// The longest `agent_wait` waits, and time to answer.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60 * 60 + 60);
@@ -68,13 +70,15 @@ impl ChatTools {
 
     /// The servers for a process about to start, working in `project` unless
     /// a call names another (none when empty), or `None` when the person
-    /// has turned them off. An error says why this chat goes without.
+    /// has turned them off. An error says why this chat goes without. With
+    /// `credential` the server proves whose it is.
     pub(crate) async fn give(
         &self,
         kind: DriverKind,
         version: Option<&str>,
         agent_id: &str,
         project: &str,
+        credential: Option<Credential>,
     ) -> Result<Option<Given>, String> {
         if kind == DriverKind::Pi
             && version
@@ -86,14 +90,20 @@ impl ChatTools {
         let (tools, agent_id, project) = (self.clone(), agent_id.to_owned(), project.to_owned());
         tokio::task::spawn_blocking(move || {
             Self::enabled()
-                .then(|| tools.prepare(kind, &agent_id, &project))
+                .then(|| tools.prepare(kind, &agent_id, &project, credential.as_ref()))
                 .transpose()
         })
         .await
         .map_err(|error| error.to_string())?
     }
 
-    fn prepare(&self, kind: DriverKind, agent_id: &str, project: &str) -> Result<Given, String> {
+    fn prepare(
+        &self,
+        kind: DriverKind,
+        agent_id: &str,
+        project: &str,
+        credential: Option<&Credential>,
+    ) -> Result<Given, String> {
         if !self.program.is_file() {
             return Err(format!("{} is missing", self.program.display()));
         }
@@ -102,6 +112,13 @@ impl ChatTools {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("{} is not Unicode", path.display()))
         };
+        let mut env = vec![
+            ("PU_AGENT_ID".into(), agent_id.into()),
+            ("PU_PROJECT_ROOT".into(), project.into()),
+        ];
+        if let Some(credential) = credential {
+            env.push((CREDENTIAL_ENV.into(), credential.expose().into()));
+        }
         let server = HostMcpServer {
             name: "purepoint".into(),
             command: text(&self.program)?,
@@ -111,10 +128,7 @@ impl ChatTools {
                 "mcp".into(),
                 "--for-chat".into(),
             ],
-            env: vec![
-                ("PU_AGENT_ID".into(), agent_id.into()),
-                ("PU_PROJECT_ROOT".into(), project.into()),
-            ],
+            env,
             start_timeout: None,
             call_timeout: Some(CALL_TIMEOUT),
         };
@@ -169,7 +183,7 @@ mod tests {
             (DriverKind::Claude, "2.1.358", "json"),
             (DriverKind::Pi, "1.1.0", "ts"),
         ] {
-            let give = || tools.give(kind, Some(version), "ag-1", "/work");
+            let give = || tools.give(kind, Some(version), "ag-1", "/work", None);
             let (first, second) = (
                 give().await.unwrap().unwrap(),
                 give().await.unwrap().unwrap(),
@@ -197,7 +211,9 @@ mod tests {
     async fn given_a_daemon_that_was_killed_should_leave_no_files_to_the_next() {
         let dir = tempfile::tempdir().unwrap();
         let first = tools(dir.path());
-        let given = first.give(DriverKind::Claude, None, "ag-1", "/work").await;
+        let given = first
+            .give(DriverKind::Claude, None, "ag-1", "/work", None)
+            .await;
         std::mem::forget(given);
         assert_eq!(files(&first).len(), 1);
         assert!(files(&tools(dir.path())).is_empty());
@@ -207,10 +223,10 @@ mod tests {
     async fn given_what_cannot_work_should_say_why() {
         let dir = tempfile::tempdir().unwrap();
         let mut tools = tools(dir.path());
-        let old = tools.give(DriverKind::Pi, Some("0.98.2"), "ag-1", "/work");
+        let old = tools.give(DriverKind::Pi, Some("0.98.2"), "ag-1", "/work", None);
         assert!(old.await.unwrap_err().contains("update pi"));
         tools.program = dir.path().join("gone");
-        let missing = tools.give(DriverKind::Codex, None, "ag-1", "/work");
+        let missing = tools.give(DriverKind::Codex, None, "ag-1", "/work", None);
         assert!(missing.await.unwrap_err().contains("gone is missing"));
     }
 

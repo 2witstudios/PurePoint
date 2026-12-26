@@ -9,7 +9,7 @@ The PurePoint daemon communicates with clients (CLI, macOS app, Windows app) via
 | Socket path | `~/.pu/daemon.sock` (Unix: mode 0600; the daemon keeps `~/.pu` at 0700) |
 | Windows endpoint | `\\.\pipe\purepoint-<hash16>-daemon`, where `<hash16>` is the first 8 bytes of SHA-256 of the normalized socket path. The socket path is not created but still names the `.pid`, `.lock` and `.projects.json` siblings. Protected owner-only DACL, remote clients rejected ([windows-app.md](../product/windows-app.md) WINAPP-003/004) |
 | Access | Only processes running as the daemon's user. Unix: every accepted connection's peer uid must equal the daemon's effective uid, or it is closed. Windows: the client token's user SID must equal the daemon's, and clients refuse a server whose SID differs or whose PID is not the live PID in `daemon.sock.pid` |
-| Protocol version | 18 |
+| Protocol version | 28 |
 | Framing | Newline-delimited JSON (one JSON object per line) |
 | Max message size | 1 MB (1,048,576 bytes); a longer line gets one `FRAME_TOO_LARGE` error and the connection is closed |
 | First request | Must arrive within 30 seconds of connecting, or the connection is closed |
@@ -73,6 +73,7 @@ An `error` may come in place of the closing reply; the batches before it are the
 | `SPAWN_FAILED` | Agent spawn failed |
 | `KILL_TARGET_REQUIRED` | Kill command requires --agent, --worktree, or --all |
 | `INVALID_ARGUMENT` | Invalid argument provided |
+| `CALLER_REFUSED` | The caller's credential proves nothing, the agent run it comes from has ended, or it can't be told who it is. The connection is closed right after |
 
 ## Core operations
 
@@ -123,6 +124,26 @@ Check daemon liveness and protocol version.
   "agent_count": 3
 }
 ```
+
+### Identify, WhoAmI
+
+The daemon works out who is calling from the process ([DAEMON-021](../architecture/daemon-engine.md)). `identify` helps it, and may only be the first request of a connection. It has no answer unless it is refused (`CALLER_REFUSED`).
+
+**Request**: `{"type": "identify", "credential": "r-….…", "run_id": "r-…", "call": {"tool": "agent_list", "id": "toolu_…"}}`
+
+All three are optional. `credential` is what the daemon gave the chat's own `pu mcp`. `run_id` is the `PU_RUN_ID` the client inherited. `call` is the tool call its requests are for, for the audit.
+
+**Request**: `{"type": "who_am_i"}`
+
+**Response**: `{"type": "caller", "agent": {"agent_id": "ag-…", "run_id": "r-…", "project_root": "/path", "started_by": ["ag-…"], "has_tools": true}}`, with `agent` null for the person. `started_by` has the nearest first.
+
+### Audit
+
+What agents and other machines did here.
+
+**Request**: `{"type": "audit", "about": "ag-…", "since": 1766000000, "limit": 100}` (`about` and `since` optional; at most 5000)
+
+**Response**: `{"type": "audit", "entries": [{"at": 1766000000, "fields": {"by": "ag-…", "op": "kill", "outcome": "ok"}}], "more": false}`, oldest first. `more` says older ones were left out.
 
 ### MachineStats / SubscribeMachineStats
 

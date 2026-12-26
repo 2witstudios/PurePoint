@@ -23,6 +23,7 @@ use super::Engine;
 use super::trigger_state::{self as state, Next, Unfinished};
 use crate::chat::{ChatError, ChatSession, SubmitMode, TriggerView};
 use crate::gate::CheckRun;
+use crate::principal::{AgentCaller, Principal};
 
 /// How long a chat's check may run when it doesn't say.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
@@ -490,7 +491,24 @@ impl Engine {
         let worktree = (cwd != Path::new(&chat.project_root)).then_some(cwd.as_path());
         let env = self.check_env(worktree).await;
         let owner = Some(chat.agent_id.as_str());
-        let started = self.checks.start(owner, &command, &cwd, &env, &[]);
+        // The chat's own check acts for the chat.
+        let caller = Principal::Agent(AgentCaller {
+            agent_id: agent.id.clone(),
+            run_id: String::new(),
+            project_root: chat.project_root.clone(),
+            started_by: agent.started_by.clone(),
+            call: None,
+        });
+        let started = self.checks.start(
+            crate::gate::Whose {
+                caller: &caller,
+                chat: owner,
+            },
+            &command,
+            &cwd,
+            &env,
+            &[],
+        );
         // Looked at again once it is listed: a chat that stops from here on
         // finds the check and kills it.
         if !self.is_still_due(chat, &agent, view).await {

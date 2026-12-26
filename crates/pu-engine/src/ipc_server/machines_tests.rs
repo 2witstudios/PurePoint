@@ -403,7 +403,7 @@ async fn given_a_peer_should_refuse_subscribe_mesh() {
 async fn given_a_half_written_line_should_close_with_the_error_on_its_own_line() {
     let (server, client) = crate::ipc_server::tests::pair().await;
     let (_, write) = server.into_split();
-    let mut writer = conn::ConnWriter::machine(write);
+    let mut writer = conn::ConnWriter::local(write);
     assert!(writer.at_line_start());
     writer
         .write_all(b"{\"type\":\"output\",\"da")
@@ -426,7 +426,7 @@ async fn given_a_half_written_line_should_close_with_the_error_on_its_own_line()
     // A whole line needs no newline of its own.
     let (server, client) = crate::ipc_server::tests::pair().await;
     let (_, write) = server.into_split();
-    let mut writer = conn::ConnWriter::machine(write);
+    let mut writer = conn::ConnWriter::local(write);
     writer.write_all(b"{}\n").await.unwrap();
     end(&mut writer, "m-x", REVOKED).await;
     drop(writer);

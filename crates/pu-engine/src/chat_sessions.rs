@@ -1409,6 +1409,7 @@ done
             "agent",
             &cwd,
             Launch {
+                started_by: Vec::new(),
                 kind: DriverKind::Codex,
                 command: "sh".into(),
                 project_program: false,

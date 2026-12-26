@@ -72,6 +72,7 @@ A retry can finish from the backup after an interrupted conversion.
 | `status` | AgentStatus | yes | Current state |
 | `prompt` | string | no | Initial prompt text |
 | `startedAt` | datetime | yes | When the agent was spawned |
+| `startedBy` | string[] | no | Who started it, nearest first: agents (`ag-…`) up to the person, or to the machine or device (`m-…`, `d-…`) that asked. Absent when the person did |
 | `completedAt` | datetime | no | When the agent exited |
 | `exitCode` | number | no | Process exit code |
 | `error` | string | no | Error message if failed |
