@@ -94,6 +94,10 @@ pub struct GateShell {
 }
 
 impl GateShell {
+    pub fn program(&self) -> &std::path::Path {
+        &self.program
+    }
+
     fn command(&self, script: &str) -> tokio::process::Command {
         let mut command = tokio::process::Command::from(pu_core::process::command(&self.program));
         if self.name == "sh" {
