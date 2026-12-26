@@ -43,6 +43,13 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Serve PurePoint's tools to a coding agent over MCP (stdin and stdout)
+    #[command(after_help = "Add it to an agent once:
+  Claude Code:  claude mcp add --scope user purepoint -- pu mcp
+  Codex:        codex mcp add purepoint -- pu mcp
+  OpenCode:     opencode mcp add (local, command `pu mcp`)
+See docs/guide/mcp.md.")]
+    Mcp,
     /// Spawn an agent (chat by default when supported)
     Spawn {
         /// The prompt for the agent (optional if --template or --file provided)
@@ -1189,9 +1196,6 @@ async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
 /// Send this invocation to `target`: this machine, or a mesh machine
 /// through the local daemon's router (C29).
 fn route_to(target: address::Target) {
-    if let address::Target::Mesh { member_id, .. } = &target {
-        client::set_mesh_member(member_id.clone());
-    }
     address::set_routed(target);
 }
 
@@ -1291,6 +1295,20 @@ async fn async_main() {
     let mut exit_code = 0;
     let result = match cli.command {
         Commands::Init { json } => commands::init::run(&socket, json).await,
+        Commands::Mcp => {
+            let served = if address::is_remote() {
+                Err(error::CliError::Other(
+                    "`pu mcp` runs on this machine; its tools take a `machine`".into(),
+                ))
+            } else {
+                commands::mcp::run(&socket).await
+            };
+            // Not a return: that would wait for one more line from stdin.
+            if let Err(error) = &served {
+                eprintln!("error: {error}");
+            }
+            std::process::exit(served.is_err().into());
+        }
         Commands::MigrateWorktrees { apply, json, .. } => {
             commands::worktrees::migrate_on_daemon(&socket, apply, json).await
         }
@@ -1353,7 +1371,7 @@ async fn async_main() {
                 mode,
                 cli.home,
                 at.is_some(),
-                commands::spawn::FetchBase {
+                pu_tools::ops::spawn::FetchBase {
                     fetch,
                     allow_local_base,
                     no_publish,
@@ -1408,7 +1426,13 @@ async fn async_main() {
             if follow {
                 commands::conversation::follow(&socket, &agent_id, limit, json).await
             } else {
-                commands::read::run(&socket, &agent_id, limit, since, session_id, json).await
+                let read = pu_tools::ops::agent::Read {
+                    agent_id,
+                    limit,
+                    since,
+                    session_id,
+                };
+                commands::read::run(&socket, read, json).await
             }
         }
         Commands::Doctor { json } => commands::conversation::doctor(&socket, json).await,
@@ -1425,10 +1449,8 @@ async fn async_main() {
             let outcome = match (request_id, turn) {
                 (None, None) => commands::wait::run(&socket, &agent_id, timeout, json).await,
                 (request_id, turn_id) => {
-                    commands::conversation::wait_delivery(
-                        &socket, &agent_id, request_id, turn_id, timeout, json,
-                    )
-                    .await
+                    commands::wait::delivery(&socket, &agent_id, request_id, turn_id, timeout, json)
+                        .await
                 }
             };
             outcome.map(|code| exit_code = code)
@@ -1656,20 +1678,15 @@ async fn async_main() {
             queue,
             json,
         } => {
-            commands::send::run(
-                &socket,
-                &agent_id,
+            let message = pu_tools::ops::send::Message {
                 text,
-                commands::send::SendOptions {
-                    no_enter,
-                    keys,
-                    request_id,
-                    steer,
-                    queue,
-                    json,
-                },
-            )
-            .await
+                keys,
+                no_enter,
+                how: commands::send::how(steer, queue),
+                request_id,
+                sender: std::env::var("PU_AGENT_ID").ok(),
+            };
+            commands::send::run(&socket, &agent_id, message, json).await
         }
         Commands::Workspace { all, target } => {
             commands::workspace::run(

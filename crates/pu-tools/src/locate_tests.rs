@@ -64,7 +64,7 @@ async fn look(names: &[&str], acts: bool) -> Result<Option<String>, String> {
         any_project: false,
     };
     let (found, unanswered) = search(&machines, &wanted, None).await;
-    choose(&wanted, found, &unanswered)
+    choose(&wanted, found, &unanswered, &|_| {})
         .map(|place| place.map(|(machine, _)| machine.name))
         .map_err(|error| error.to_string())
 }

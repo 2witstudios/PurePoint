@@ -1,0 +1,108 @@
+//! `agent_send`.
+
+use pu_core::conversation::{Delivery, DeliveryState, SteerOutcome};
+use rmcp::schemars::{self, JsonSchema};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::{Failure, Outcome, Session};
+use crate::Error;
+use crate::ops::send::{self, How, Message, Sent};
+
+/// Message an agent.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct Send {
+    /// Agent ID.
+    agent: String,
+    message: String,
+    /// When an agent that is working gets it. `now` (default): as soon as it
+    /// can take a message. `steer`: into its current turn, to change what it
+    /// is doing. `queue`: after its current turn.
+    #[serde(default)]
+    when: When,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum When {
+    #[default]
+    Now,
+    Steer,
+    Queue,
+}
+
+pub async fn send(session: Session, args: Send) -> Outcome {
+    if args.message.trim().is_empty() {
+        return Err(Failure::new(
+            "INVALID_ARGUMENT",
+            "the message is empty",
+            "Say something in `message`.",
+        ));
+    }
+    let found = session.find_agent(&args.agent, None, true).await?;
+    if session.is_caller(&found) {
+        return Err(Failure::new(
+            "INVALID_ARGUMENT",
+            "that agent is you",
+            "agent_list shows the other agents.",
+        ));
+    }
+    let address = found.address();
+    let request_id = pu_core::id::message_id();
+    // One ID that says both which agent and which message.
+    let message_id = format!("{address}/{request_id}");
+    let message = Message {
+        text: Some(args.message),
+        how: match args.when {
+            When::Now => How::FollowUp,
+            When::Steer => How::Steer,
+            When::Queue => How::Queue,
+        },
+        request_id: Some(request_id),
+        sender: session.agent().map(str::to_owned),
+        ..Default::default()
+    };
+    match send::send(&found.route, found.project.as_deref(), &found.id, message).await {
+        Ok(Sent::Receipt(delivery)) => Ok(json!({
+            "agent": address,
+            "message_id": message_id,
+            "state": state(&delivery),
+        })),
+        // A terminal: what it types back is read, not waited for.
+        Ok(Sent::Untracked { .. } | Sent::Written) => Ok(json!({
+            "agent": address,
+            "state": "typed_into_terminal",
+            "next": "Terminals give no receipt. Use agent_read to see what came of it.",
+        })),
+        Err(error @ Error::DeliveryUnknown { .. }) => {
+            let Error::DeliveryUnknown { error, .. } = &error else {
+                unreachable!("matched above");
+            };
+            Err(Failure::new(
+                "DELIVERY_UNKNOWN",
+                format!("{address} may or may not have got the message: {error}"),
+                "Don't send it again yet: agent_wait on this message_id says whether it arrived.",
+            )
+            .with("message_id", message_id))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Where the message is now, for the sender.
+fn state(delivery: &Delivery) -> &'static str {
+    match (delivery.state, delivery.steer_outcome) {
+        (_, Some(SteerOutcome::JoinedRunningTurn)) => "joined_current_turn",
+        (_, Some(SteerOutcome::InterruptedAndSentNext)) => "interrupted_and_delivered",
+        (_, Some(SteerOutcome::QueuedForNextTurn)) | (DeliveryState::Queued, _) => "queued",
+        (DeliveryState::Uncertain, _) | (_, Some(SteerOutcome::Uncertain)) => "uncertain",
+        (DeliveryState::Failed, _) => "failed",
+        (DeliveryState::Interrupted, _) => "interrupted",
+        (DeliveryState::Withdrawn, _) => "withdrawn",
+        (DeliveryState::Completed, _) => "completed",
+        (DeliveryState::Starting | DeliveryState::Accepted, _) => "delivered",
+    }
+}
