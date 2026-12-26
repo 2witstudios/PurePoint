@@ -547,7 +547,17 @@ pub(crate) async fn create_child_worktree(
     }
     // Reserve the branch first. This fails atomically if that branch already
     // exists, so a later checkout failure cannot roll back someone else's ref.
-    run_git(&["branch", "--no-track", branch, commit], root).await?;
+    if let Err(error) = run_git(&["branch", "--no-track", branch, commit], root).await {
+        let taken = format!("refs/heads/{branch}");
+        let taken = run_git(&["show-ref", "--verify", "--quiet", &taken], root).await;
+        return Err(match taken {
+            Ok(_) => std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("the branch {branch} already exists; choose another name"),
+            ),
+            Err(_) => error,
+        });
+    }
     let path_arg = path.to_string_lossy();
     let result = match run_git(
         &["worktree", "add", "--no-guess-remote", &path_arg, branch],

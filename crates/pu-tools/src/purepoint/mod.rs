@@ -287,6 +287,9 @@ impl From<Error> for Failure {
                     "Check the ID with agent_list. For one on a machine that didn't answer, try again later."
                 }
                 "WORKTREE_NOT_FOUND" => "worktree_list shows the worktrees and their IDs.",
+                crate::ops::spawn::BASE_NOT_FOUND => {
+                    "Give `base` as a branch or full commit ID this repository has. If it was pushed lately, run `git fetch` first."
+                }
                 "AMBIGUOUS_MACHINE" => "Call again with one of these IDs, exactly as shown.",
                 "READ_STALE_CURSOR" | "READ_INVALID_CURSOR" => {
                     "The chat has started over since that read. Call again without `since` for the latest messages."

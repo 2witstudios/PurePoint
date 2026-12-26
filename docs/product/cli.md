@@ -65,6 +65,7 @@ Key behaviors:
 | `pu action <agent_id> <json>` | `--json` | Chat agents: any conversation action, e.g. `'{"type":"stats"}'`; refused without sending when the type is unknown |
 | `pu logs <agent_id>` | `--tail <n>` (default 500), `--json` | Deprecated raw terminal diagnostic bytes |
 | `pu send <agent_id> [text]` | `--request-id <id>`, `--steer`, `--no-enter`, `--keys <key>`, `--json` | Report the current delivery state for chat text or send text and keys to a terminal. Claude terminal agents get screen-confirmed submission or a nonzero exit |
+| `pu mcp` | — | Serve PurePoint's agent tools to a harness over MCP on stdin and stdout. Refuses `--machine`. See [the guide](../guide/mcp.md) |
 | `pu health` | `--json` | Check daemon health |
 | `pu pulse` | `--project <root>`, `--timeout <s>`, `--json` | Every machine by default (per-project agent runtimes and git stats); `--project` narrows to one project |
 | `pu diff` | `--project <root>`, `--worktree <id>`, `--stat`, `--timeout <s>`, `--json` | Every machine by default (labeled sections per project); `--project` narrows |
@@ -113,7 +114,7 @@ Key behaviors:
 
 ## Research Notes
 
-**Client implementation (`pu-cli/src/client.rs`):** Connects to Unix socket, writes `{json}\n`, reads one newline-terminated response. 30-second request timeout. `ConnectionRefused`/`NotFound` errors converted to `DaemonNotRunning` error type.
+**Client implementation (`pu-tools/src/client.rs`):** Connects to Unix socket, writes `{json}\n`, reads one newline-terminated response. 30-second request timeout. `ConnectionRefused`/`NotFound` errors converted to `DaemonNotRunning` error type.
 
 **Daemon discovery:** Socket path resolved from `pu_core::paths::daemon_socket_path()` → `~/.pu/daemon.sock`, overridden by the global `--socket PATH` or `--machine NAME` flags. No environment variable override for the socket.
 

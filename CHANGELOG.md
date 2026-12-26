@@ -101,6 +101,15 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+
+- **PurePoint's agents as tools for any coding agent (MCP).** Add `pu mcp` to Claude Code, Codex, OpenCode or another harness that takes MCP servers, and the agent in it can list, start, message, wait for, stop and end PurePoint agents without the `pu` commands, on every machine you own. It waits for several agents at once instead of checking on them again and again, and repeating a start after a lost connection never starts a second agent. The commands stay as they are. See [PurePoint's tools over MCP](docs/guide/mcp.md).
+
+### Changed
+
+- **With `--json`, `pu spawn` also prints JSON when it refuses to start an agent on another machine.** It used to print plain text for a few of those.
+- **`pu spawn --machine` finds a branch that is only on origin.** Give the branch's name as `--base`, without checking it out first.
+
 ## [0.20.1] — 2026-12-25
 
 This release makes a Mac report the version it really runs, so your other machines can tell whether it is up to date.

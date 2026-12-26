@@ -555,21 +555,32 @@ async fn publish_to_mirror(socket: &Path, root: &str, commit: &str, notes: Notes
     }
 }
 
-/// The full commit `rev` names in the repository at `root`.
+/// The full commit `rev` names in the repository at `root`: a branch, tag or
+/// commit there, else a branch that is only on origin.
 async fn local_commit(root: &str, rev: &str) -> Result<String, Error> {
-    let output = tokio::process::Command::from(pu_core::git_env::git())
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-        .arg(format!("{rev}^{{commit}}"))
-        .output()
-        .await?;
-    let commit = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if !output.status.success() || commit.is_empty() {
-        return Err(Error::Other(format!("{rev} names no commit in {root}")));
+    let on_origin = format!("refs/remotes/origin/{rev}");
+    for rev in [rev, &on_origin] {
+        let output = tokio::process::Command::from(pu_core::git_env::git())
+            .arg("-C")
+            .arg(root)
+            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+            .arg(format!("{rev}^{{commit}}"))
+            .output()
+            .await?;
+        let commit = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if output.status.success() && !commit.is_empty() {
+            return Ok(commit);
+        }
     }
-    Ok(commit)
+    Err(Error::DaemonError {
+        code: BASE_NOT_FOUND.into(),
+        message: format!("{rev} names no commit in {root}"),
+        detail: None,
+    })
 }
+
+/// A new worktree's base is no branch or commit of the repository.
+pub const BASE_NOT_FOUND: &str = "BASE_NOT_FOUND";
 
 /// Codes after which a mesh call may or may not have reached its target.
 pub(crate) const IN_DOUBT: &[&str] = &["PEER_UNREACHABLE", "PEER_BUSY", "ANSWER_LOST"];

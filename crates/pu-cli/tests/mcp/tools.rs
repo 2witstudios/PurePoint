@@ -485,9 +485,38 @@ async fn given_a_place_should_start_there() {
             json!({"name": "x", "prompt": "x", "base": "nowhere"}),
         )
         .await;
+    assert_eq!(error["code"], "BASE_NOT_FOUND", "{error}");
     assert!(
         error["message"].as_str().unwrap().contains("nowhere"),
         "{error}"
+    );
+    assert!(
+        error["next"].as_str().unwrap().contains("git fetch"),
+        "{error}"
+    );
+
+    // A colleague's branch, which was fetched but never checked out.
+    let theirs = commit(&project.root);
+    git(
+        &project.root,
+        &["update-ref", "refs/remotes/origin/theirs", &theirs],
+    );
+    git(&project.root, &["reset", "-q", "--hard", &first]);
+    let theirs_too = json!({"name": "say-g", "prompt": "say g", "base": "theirs"});
+    let on_origin = mcp.call("agent_spawn", theirs_too).await;
+    assert_eq!(
+        (&on_origin["commit"], &on_origin["base"]),
+        (&json!(theirs), &json!("theirs"))
+    );
+
+    let taken = json!({"name": "say-g", "prompt": "say g", "worktree": "top_level"});
+    let taken = mcp.refused("agent_spawn", taken).await;
+    assert!(
+        taken["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("the branch pu/say-g already exists; choose another name"),
+        "{taken}"
     );
     let missing = json!({"name": "x", "prompt": "x", "worktree": "wt-00000000"});
     let missing = mcp.refused("agent_spawn", missing).await;

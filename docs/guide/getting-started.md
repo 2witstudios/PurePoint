@@ -128,6 +128,7 @@ pu clean --all
 - [CLI Reference](cli-reference.md) -- all commands and flags
 - [Configuration](configuration.md) -- customize agent behavior
 - [Chat agents](chat-agents.md) -- talk to an agent in a conversation instead of a terminal
+- [PurePoint's tools over MCP](mcp.md) -- let the agents in any harness start and message others
 - [Templates and Definitions](workflows/templates-and-definitions.md) -- reusable prompts and agent types
 - [Triggers](workflows/triggers.md) -- automate agent workflows
 - [Concepts](concepts.md) -- the mental model
