@@ -371,9 +371,10 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test(flavor = "current_thread")]
     async fn given_running_process_should_wait_until_it_exits() {
-        // given a process that exits on its own after about a second
-        let mut child = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", "Start-Sleep -Milliseconds 800"])
+        // given a process that runs until its input ends
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/C", "set /p line="])
+            .stdin(std::process::Stdio::piped())
             .spawn()
             .expect("spawn child");
         let pid = child.id();
@@ -381,6 +382,7 @@ mod tests {
         // when / then: too short a budget reports it still running
         assert!(!win_exit::wait_for_exit(pid, std::time::Duration::from_millis(50)).await);
         // a long enough budget returns once it has exited
+        drop(child.stdin.take());
         assert!(win_exit::wait_for_exit(pid, std::time::Duration::from_secs(30)).await);
         assert!(child.try_wait().expect("try_wait").is_some());
     }
