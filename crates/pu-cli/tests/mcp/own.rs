@@ -43,6 +43,12 @@ fn text(result: &Value) -> &str {
     result["content"][0]["text"].as_str().unwrap_or_default()
 }
 
+#[cfg(unix)]
+const FAKE_SERVER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../pu-engine/tests/fixtures/fake_mcp.py"
+);
+
 const CHANGED: &str = "notifications/tools/list_changed";
 
 /// A tool that is added reaches a chat that is open, and leaves it again.
@@ -123,18 +129,48 @@ async fn given_an_agent_that_adds_a_tool_should_ask_the_person_for_its_secret() 
     assert_eq!(mcp.call("tool_change", removed).await["state"], "removed");
 }
 
+/// What an agent adds or changes is started, and the answer is about that,
+/// not about what the chat had before.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_an_agent_that_changes_what_runs_should_answer_whether_it_works() {
+    let project = Project::new().await;
+    let mcp = project.mcp(NEWEST).await;
+    let new = json!({"action": "add", "name": "asker", "is": "server", "command": "python3",
+        "args": [FAKE_SERVER, "--speaks", "new"]});
+    let added = mcp.call("tool_change", new).await;
+    assert_eq!(added["state"], "running", "{added:#}");
+    let had = added["tools"].as_u64().unwrap();
+    assert!(had > 0, "{added:#}");
+    assert_eq!(names(&mcp).await.len() as u64, had);
+
+    let broken =
+        json!({"action": "change", "name": "asker", "args": ["-c", "raise SystemExit(3)"]});
+    let changed = mcp.call("tool_change", broken).await;
+    assert_eq!(changed["state"], "failed", "{changed:#}");
+    assert!(changed["problem"].is_string(), "{changed:#}");
+    assert!(
+        changed["tools"].is_null() && changed["called"].is_null(),
+        "{changed:#}"
+    );
+}
+
 /// TOOL-3: a server's question reaches the person in every version, whichever
 /// the server itself speaks.
 #[cfg(unix)]
 #[tokio::test]
 async fn given_a_server_that_asks_should_reach_the_person_in_every_version() {
-    let fake = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../pu-engine/tests/fixtures/fake_mcp.py"
-    );
     let project = Project::new().await;
     for speaks in ["old", "new"] {
-        let command = ["add", speaks, "--", "python3", fake, "--speaks", speaks];
+        let command = [
+            "add",
+            speaks,
+            "--",
+            "python3",
+            FAKE_SERVER,
+            "--speaks",
+            speaks,
+        ];
         done(&project, &command).await;
     }
     for version in VERSIONS {

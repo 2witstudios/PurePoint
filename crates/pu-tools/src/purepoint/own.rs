@@ -235,10 +235,12 @@ pub async fn change(session: Session, args: Change) -> Outcome {
         let tool = setup.create(args.name)?;
         let note = |note: &str| session.note(note);
         let (machine, info) = own::add(socket, &reach, tool, Secrets::new(), &note).await?;
+        let info = tried(&machine, info).await?;
         return Ok(said(&session, &machine, &info).await);
     }
     let (machine, info) = own::find(socket, &reach, &args.name).await?;
     let name = info.tool.name.clone();
+    let runs = info.tool.runs.clone();
     let request = match args.action {
         Action::Try => Request::OwnToolTry { name },
         Action::On => Request::OwnToolSwitch { name, on: true },
@@ -252,8 +254,23 @@ pub async fn change(session: Session, args: Change) -> Outcome {
     };
     match machine.daemon.ask(&request).await? {
         Response::Ok => Ok(json!({"name": args.name, "state": "removed"})),
-        answer => Ok(said(&session, &machine, &own::info(answer)?).await),
+        answer => {
+            let mut info = own::info(answer)?;
+            if info.tool.runs != runs {
+                info = tried(&machine, info).await?;
+            }
+            Ok(said(&session, &machine, &info).await)
+        }
     }
+}
+
+/// Something new runs for it: start that, so the answer says whether it works.
+async fn tried(machine: &Machine, info: OwnToolInfo) -> Result<OwnToolInfo, Error> {
+    if info.tool.off || own::needs(&info).is_some() {
+        return Ok(info);
+    }
+    let name = info.tool.name;
+    own::info(machine.daemon.ask(&Request::OwnToolTry { name }).await?)
 }
 
 /// What to tell of a change that was made. The chat's list of tools follows
@@ -263,6 +280,12 @@ async fn said(session: &Session, machine: &Machine, info: &OwnToolInfo) -> Value
     let mut row = row(machine, info, &offers);
     if let Some(fields) = row.as_object_mut() {
         fields.remove("not_here");
+        // The chat may still have what it was before.
+        fields.remove("tools");
+        match &info.offers {
+            Some(offered) => fields.insert("tools".into(), json!(offered.len())),
+            None => fields.remove("called"),
+        };
     }
     row
 }

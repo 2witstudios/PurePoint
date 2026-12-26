@@ -541,7 +541,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Configure,
             "tool_change",
             "Change the person's tools",
-            "Add, change, test, turn off or remove a tool that every agent gets: an MCP server or a program. Do it when the person wants that. Never put a password or key in here: name it in `secrets`, and the person gives its value in PurePoint.",
+            "Add, change, test, turn off or remove a tool that every agent gets: an MCP server or a program. Do it when the person wants that. Never put a password or key in here: name it in `secrets`, and the person gives its value in PurePoint. Starts what you add or change, and answers whether it works.",
             acts().destructive(true).idempotent(false).open_world(true),
         ),
     ]

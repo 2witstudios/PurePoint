@@ -524,6 +524,12 @@ async fn given_a_new_tool_should_put_it_where_it_does_most_good() {
                     Some(json!({"type": "error", "code": "not_granted", "message": "no"}))
                 }
                 "own_tool_save" => Some(kept(asked)),
+                // Where it went, it is tried.
+                "own_tool_try" => {
+                    assert_eq!(there, takes && asked["name"] == "linear" && is == "web");
+                    let tool = json!({"name": "linear", "runs": {"kind": "web", "url": "x"}});
+                    Some(kept(&json!({"tool": tool})))
+                }
                 other => panic!("{other}"),
             }
         });
