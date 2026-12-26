@@ -43,6 +43,15 @@ pub enum Error {
         error: String,
     },
 
+    /// Refused before a daemon was asked to act.
+    #[error("{message}{command_hint}")]
+    Refused {
+        code: &'static str,
+        message: String,
+        /// What to do about it with the commands: for a person, not a tool.
+        command_hint: &'static str,
+    },
+
     #[error("{0}")]
     Other(String),
 
@@ -51,7 +60,20 @@ pub enum Error {
     Reported,
 }
 
+/// Codes after which a mesh call may or may not have reached its target.
+pub(crate) const IN_DOUBT: &[&str] = &["PEER_UNREACHABLE", "PEER_BUSY", "ANSWER_LOST"];
+
 impl Error {
+    /// Whether the daemon or the machine behind it is out of reach, perhaps
+    /// only for a moment.
+    pub fn is_out_of_reach(&self) -> bool {
+        match self {
+            Self::Io(_) | Self::DaemonNotRunning | Self::RequestTimeout(_) => true,
+            Self::DaemonError { code, .. } => IN_DOUBT.contains(&code.as_str()),
+            _ => false,
+        }
+    }
+
     /// What to print after "error: ". One raised by the machine a command ran
     /// on names it (C29); `machine` is that machine's name.
     pub fn line(&self, machine: Option<&str>) -> String {

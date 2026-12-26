@@ -56,9 +56,12 @@ class World:
             "PU_ENGINE_PATH": str(pu.with_name("pu-engine")),
             "PU_DAEMON_PARENT_PID": str(os.getpid()),
             "PU_PROJECT_ROOT": str(self.project),
+            # Git, and none of the person's coding agents: the daemon runs
+            # each one it finds, to ask its version.
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         }
         exports = "".join(f"export {key}='{value}'\n" for key, value in self.env.items())
-        note = f"python3 -I -c 'import json,sys;print(json.dumps(sys.argv[1:]))' \"$@\" >> '{self.calls}'\n"
+        note = f"'{sys.executable}' -I -c 'import json,sys;print(json.dumps(sys.argv[1:]))' \"$@\" >> '{self.calls}'\n"
         for name, first in (("pu", note), ("pu-quiet", "")):
             path = self.dir / "bin" / name
             path.write_text(f"#!/bin/sh\n{first}{exports}exec '{pu}' --socket '{self.socket}' \"$@\"\n")

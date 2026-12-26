@@ -159,7 +159,14 @@ async fn submit(
             }
             Ok(Ok(delivery))
         }
-        Response::Error { code, message, .. } if code == "DELIVERY_STORE_ERROR" => {
+        // The last three come after the request has gone to another machine:
+        // its answer was lost, or the session closed over it.
+        Response::Error { code, message, .. }
+            if matches!(
+                code.as_str(),
+                "DELIVERY_STORE_ERROR" | "ANSWER_LOST" | "REVOKED" | "CERT_EXPIRED"
+            ) =>
+        {
             Err(unknown(message))
         }
         refusal @ Response::Error { .. } => Ok(Err(refusal)),

@@ -9,8 +9,8 @@ use pu_core::protocol::{AgentStatusReport, Request, Response};
 
 use super::chat::Stream;
 use super::send::{missing_receipt_route, unsupported_receipts};
-use super::spawn::IN_DOUBT;
 use crate::client::accepted;
+use crate::error::IN_DOUBT;
 use crate::{Daemon, Error};
 
 const POLL_EVERY: Duration = Duration::from_millis(250);
@@ -152,6 +152,18 @@ pub async fn message(
                         return Ok(requests);
                     }
                 }
+                Ok(Response::Error {
+                    code,
+                    message,
+                    detail,
+                }) if IN_DOUBT.contains(&code.as_str()) => {
+                    let error = Error::DaemonError {
+                        code,
+                        message,
+                        detail,
+                    };
+                    gave_up(&mut disconnected, error)?;
+                }
                 Ok(response) => {
                     let response = if missing_receipt_route(&response, "conversation_delivery") {
                         unsupported_receipts()
@@ -248,9 +260,15 @@ pub async fn command(
         loop {
             let answer = match daemon.send(&request).await {
                 // Its machine is out of reach, as far as this one can tell.
-                Ok(Response::Error { code, message, .. }) if IN_DOUBT.contains(&code.as_str()) => {
-                    Err(Error::Other(format!("{code}: {message}")))
-                }
+                Ok(Response::Error {
+                    code,
+                    message,
+                    detail,
+                }) if IN_DOUBT.contains(&code.as_str()) => Err(Error::DaemonError {
+                    code,
+                    message,
+                    detail,
+                }),
                 answer => answer,
             };
             match answer {

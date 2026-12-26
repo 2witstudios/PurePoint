@@ -274,6 +274,13 @@ impl Session {
             let is_it = |machine: &Machine| machine.member_id.as_deref() == Some(member_id);
             list.reports.retain(|(machine, _)| is_it(machine));
             list.unanswered.retain(|one| is_it(&one.machine));
+            if list.reports.is_empty() && list.unanswered.is_empty() {
+                return Err(Failure::new(
+                    "NOT_ON_MACHINE",
+                    "this project isn't known to be on that machine",
+                    "Call again with `project` set to its path there, or with `all_projects` where the tool takes it.",
+                ));
+            }
         }
         Ok(list)
     }

@@ -87,8 +87,14 @@ def claude(world, prompt, arm, model):
 def codex(world, prompt, arm, model):
     command = ["codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "-C",
                str(world.project), "-s", "workspace-write",
-               "-c", "sandbox_workspace_write.network_access=true",
+               # Only the CLI needs the daemon's socket, which Codex counts as
+               # the network. Any `pu` then gets this world's home and socket,
+               # so that none can reach the person's daemon.
+               "-c", f"sandbox_workspace_write.network_access={json.dumps(arm == 'cli')}",
+               "-c", "allow_login_shell=false", "--disable", "shell_snapshot",
                "-c", f"sandbox_workspace_write.writable_roots={json.dumps([str(world.dir)])}"]
+    for key, value in {**world.env, "PATH": environment(world)["PATH"]}.items():
+        command += ["-c", f"shell_environment_policy.set.{key}={json.dumps(value)}"]
     if model:
         command += ["-m", model]
     if arm == "tools":

@@ -237,7 +237,7 @@ struct Failure {
     code: String,
     message: String,
     /// What to do about it.
-    next: Option<String>,
+    next: String,
     more: Map<String, Value>,
 }
 
@@ -246,7 +246,7 @@ impl Failure {
         Self {
             code: code.into(),
             message: message.into(),
-            next: Some(next.into()).filter(|next: &String| !next.is_empty()),
+            next: next.into(),
             more: Map::new(),
         }
     }
@@ -260,65 +260,21 @@ impl Failure {
         let mut error = self.more.clone();
         error.insert("code".into(), json!(self.code));
         error.insert("message".into(), json!(self.message));
-        if let Some(next) = &self.next {
-            error.insert("next".into(), json!(next));
-        }
+        error.insert("next".into(), json!(self.next));
         Value::Object(error)
     }
 }
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        let next = match &error {
-            Error::DaemonNotRunning => {
-                "PurePoint's daemon stopped answering. Call again in a few seconds: that starts it. If it still fails, ask the person to open PurePoint."
-            }
-            Error::Incompatible(_) => {
-                "Only the person can fix this. Tell them what the message says."
-            }
-            Error::RequestTimeout(_) | Error::Io(_) => {
-                "The daemon may be restarting or busy. Check with agent_list before repeating anything that acts."
-            }
-            Error::DaemonError { code, .. } => match code.as_str() {
-                "AGENT_NOT_FOUND" => {
-                    "agent_list shows the agents and their IDs. Set all_projects to look in every project."
-                }
-                "MACHINES_UNANSWERED" => {
-                    "Check the ID with agent_list. For one on a machine that didn't answer, try again later."
-                }
-                "WORKTREE_NOT_FOUND" => "worktree_list shows the worktrees and their IDs.",
-                crate::ops::spawn::BASE_NOT_FOUND => {
-                    "Give `base` as a branch or full commit ID this repository has. If it was pushed lately, run `git fetch` first."
-                }
-                "AMBIGUOUS_MACHINE" => "Call again with one of these IDs, exactly as shown.",
-                "READ_STALE_CURSOR" | "READ_INVALID_CURSOR" => {
-                    "The chat has started over since that read. Call again without `since` for the latest messages."
-                }
-                "DELIVERY_NOT_FOUND" => {
-                    "The agent has no such message. If you were told the message may not have arrived, it didn't: send it again."
-                }
-                "NOT_A_CHAT" => {
-                    "This agent runs in a terminal, so it has no turns. agent_send and agent_read work on it."
-                }
-                machine_address::UNKNOWN_MACHINE => {
-                    "agent_list with all_projects shows the machines in the IDs."
-                }
-                pu_core::protocol::OP_UNKNOWN => {
-                    "The daemon restarted during this start. Look for the agent with agent_list. If it isn't there, start it with a new call and no start_id."
-                }
-                "OP_CONFLICT" => {
-                    "This start_id belongs to a start with other arguments. Repeat those exactly, or leave start_id out to start another agent."
-                }
-                _ => "",
-            },
-            _ => "",
-        };
         let code = match &error {
             Error::DaemonError { code, .. } => code.as_str(),
+            Error::Refused { code, .. } => code,
             Error::DaemonNotRunning => "DAEMON_NOT_RUNNING",
             Error::RequestTimeout(_) => "TIMEOUT",
             Error::Incompatible(_) => "INCOMPATIBLE",
             Error::DeliveryUnknown { .. } => "DELIVERY_UNKNOWN",
+            Error::Io(_) => "CONNECTION_LOST",
             _ => "FAILED",
         };
         let message = match &error {
@@ -332,9 +288,72 @@ impl From<Error> for Failure {
                     format!("{message} The person can allow it: {hint}")
                 })
             }
+            Error::Refused { message, .. } => message.clone(),
             error => error.to_string(),
         };
-        Self::new(code, message, next)
+        Self::new(code, message, next(code))
+    }
+}
+
+/// What to do about a failure with this code.
+fn next(code: &str) -> &'static str {
+    use crate::ops::spawn::{BASE_NOT_FOUND, COMMIT_NEEDED, NOT_PUBLISHED};
+    match code {
+        "DAEMON_NOT_RUNNING" => {
+            "PurePoint's daemon stopped answering. Call again in a few seconds: that starts it. If it still fails, ask the person to open PurePoint."
+        }
+        "INCOMPATIBLE" | "PEER_VERSION" | "NOT_SUPPORTED" | "PEER_IDENTITY" | "REVOKED"
+        | "CERT_EXPIRED" | "NOT_IN_ROSTER" | "NOT_IN_MESH" | "not_granted" => {
+            "Only the person can fix this. Tell them what the message says."
+        }
+        "TIMEOUT" | "CONNECTION_LOST" => {
+            "The daemon may be restarting or busy. Check with agent_list before repeating anything that acts."
+        }
+        "PEER_UNREACHABLE" | "PEER_BUSY" => {
+            "That machine is out of reach for now. Its agents go on without it. Try again in a minute."
+        }
+        "ANSWER_LOST" => {
+            "It may have been done. Check with agent_list or agent_read before repeating it."
+        }
+        "BUSY" | "WORKTREE_BUSY" => "Call again in a few seconds.",
+        "AGENT_NOT_FOUND" => {
+            "It may have ended. agent_list shows the agents there are and their IDs; set all_projects to look in every project."
+        }
+        "MACHINES_UNANSWERED" => {
+            "Check the ID with agent_list. For one on a machine that didn't answer, try again later."
+        }
+        "WORKTREE_NOT_FOUND" => "worktree_list shows the worktrees and their IDs.",
+        BASE_NOT_FOUND => {
+            "Give `base` as a branch or full commit ID this repository has. If it was pushed lately, run `git fetch` first."
+        }
+        COMMIT_NEEDED => {
+            "Give `base` as a full commit ID, or leave out `project` to start this chat's own project there from a branch you have here."
+        }
+        NOT_PUBLISHED => {
+            "Start the agent on this machine, or ask the person to publish the project to a git host first."
+        }
+        "AMBIGUOUS_MACHINE" => "Call again with one of these IDs, exactly as shown.",
+        "READ_STALE_CURSOR" | "READ_INVALID_CURSOR" => {
+            "The chat has started over since that read. Call again without `since` for the latest messages."
+        }
+        "DELIVERY_NOT_FOUND" => {
+            "The agent has no such message. If you were told the message may not have arrived, it didn't: send it again."
+        }
+        "NOT_A_CHAT" => {
+            "This agent runs in a terminal, so it has no turns. agent_send and agent_read work on it."
+        }
+        machine_address::UNKNOWN_MACHINE => {
+            "agent_list with all_projects shows the machines in the IDs."
+        }
+        pu_core::protocol::OP_UNKNOWN => {
+            "The daemon restarted during this start. Look for the agent with agent_list. If it isn't there, start it with a new call and no start_id."
+        }
+        "OP_CONFLICT" => {
+            "This start_id belongs to a start with other arguments. Repeat those exactly, or leave start_id out to start another agent."
+        }
+        _ => {
+            "If the message names something you can change, change it and call again. Otherwise tell the person what it says."
+        }
     }
 }
 
@@ -406,10 +425,11 @@ impl Session {
 
     async fn start_daemon(&self) -> Result<(), Failure> {
         (self.shared.start_daemon)().await.map_err(|error| {
+            let incompatible = matches!(error, Error::Incompatible(_));
             let mut failure = Failure::from(error);
-            failure.next.get_or_insert_with(|| {
-                "PurePoint isn't running and couldn't be started. Tell the person what the message says, and call again once they have opened PurePoint.".into()
-            });
+            if !incompatible {
+                failure.next = "PurePoint isn't running and couldn't be started. Tell the person what the message says, and call again once they have opened PurePoint.".into();
+            }
             failure
         })
     }
@@ -502,14 +522,17 @@ impl Session {
         let only_a_folder = here.is_only_a_folder();
         let root = tokio::task::spawn_blocking(move || here.project())
             .await
-            .map_err(|error| Error::Other(error.to_string()))??;
-        if !only_a_folder {
-            return Ok(root);
+            .map_err(|error| Error::Other(error.to_string()))?;
+        if let (Ok(root), false) = (&root, only_a_folder) {
+            return Ok(root.clone());
         }
         let known = registered_projects(&Route::here(&self.shared.socket).daemon()).await?;
-        if crate::machines::is_served(&known, &root) {
-            return Ok(root);
-        }
+        let root = match root {
+            Ok(root) if crate::machines::is_served(&known, &root) => return Ok(root),
+            Ok(root) => root,
+            // Not even a repository.
+            Err(_) => self.shared.here.cwd.display().to_string(),
+        };
         let known: Vec<_> = known.into_iter().map(|project| project.root).collect();
         Err(Failure::new(
             "NO_PROJECT",

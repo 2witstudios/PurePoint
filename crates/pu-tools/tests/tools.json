@@ -67,7 +67,7 @@
           "type": "integer"
         },
         "since": {
-          "description": "`cursor` of an earlier read of the same agents, for only what is new.",
+          "description": "`cursor` of an earlier read of the same agents, for only what is new, and for the rest where `more` was set.",
           "type": "string"
         },
         "tool_calls": {

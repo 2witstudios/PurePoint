@@ -6,6 +6,7 @@ use std::time::Duration;
 use pu_core::protocol::{InventoryKind, ProjectGitIdentity, Request, Response};
 use pu_core::types::AgentMode;
 
+use crate::error::IN_DOUBT;
 use crate::here::{worktree_at, worktree_start};
 use crate::machines::{ensure_registered, inventory};
 use crate::{Daemon, Error, Here, Notes, Route, client};
@@ -319,11 +320,11 @@ async fn start_at_checkout(
     let name = route.there();
     let (Some(project_id), Some(url)) = (identity.project_id.clone(), identity.remote_url.clone())
     else {
-        return Err(Error::Other(
-            "this project has no git remote, so it is only on this machine: publish it \
-             first (`pu projects publish <url> --push`)"
-                .into(),
-        ));
+        return Err(Error::Refused {
+            code: NOT_PUBLISHED,
+            message: "this project has no git remote, so it is only on this machine".into(),
+            command_hint: ": publish it first (`pu projects publish <url> --push`)",
+        });
     };
     // Before anything is cloned: a base that can't be used clones nothing.
     let start = if new_worktree {
@@ -488,20 +489,25 @@ pub async fn remote_start(
     match base {
         Some(sha) if is_full_commit(&sha) => return Ok((None, sha)),
         Some(base) => {
-            return Err(Error::Other(format!(
-                "--base {base}: with --machine the base must be a full commit ID; without \
-                 --base, the worktree starts where {name}'s checkout is"
-            )));
+            return Err(Error::Refused {
+                code: COMMIT_NEEDED,
+                message: format!(
+                    "{base} can't be the base: this machine can't read {name}'s branches, so the \
+                     base must be a full commit ID"
+                ),
+                command_hint: ". Without --base, the worktree starts where the checkout there is",
+            });
         }
         None => {}
     }
     let identity = identity(&route.daemon(), root).await?;
     match identity.head {
         Some(head) => Ok((identity.current_branch, head)),
-        None => Err(Error::Other(format!(
-            "{name} reports no commit for {root}: name the one to start from with \
-             --base <full commit ID>"
-        ))),
+        None => Err(Error::Refused {
+            code: COMMIT_NEEDED,
+            message: format!("{name} reports no commit for {root}, so the start needs one"),
+            command_hint: ": --base <full commit ID>",
+        }),
     }
 }
 
@@ -523,6 +529,7 @@ async fn on_a_remote_branch(root: &str, commit: &str) -> Option<bool> {
             "--contains",
             commit,
         ])
+        .stdin(std::process::Stdio::null())
         .output()
         .await;
     match output {
@@ -565,6 +572,8 @@ async fn local_commit(root: &str, rev: &str) -> Result<String, Error> {
             .arg(root)
             .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
             .arg(format!("{rev}^{{commit}}"))
+            // Else it would share the pipe a harness talks to this program on.
+            .stdin(std::process::Stdio::null())
             .output()
             .await?;
         let commit = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -572,18 +581,20 @@ async fn local_commit(root: &str, rev: &str) -> Result<String, Error> {
             return Ok(commit);
         }
     }
-    Err(Error::DaemonError {
-        code: BASE_NOT_FOUND.into(),
+    Err(Error::Refused {
+        code: BASE_NOT_FOUND,
         message: format!("{rev} names no commit in {root}"),
-        detail: None,
+        command_hint: "",
     })
 }
 
 /// A new worktree's base is no branch or commit of the repository.
 pub const BASE_NOT_FOUND: &str = "BASE_NOT_FOUND";
+/// Only a full commit ID can be the base there.
+pub const COMMIT_NEEDED: &str = "COMMIT_NEEDED";
+/// The project is on this machine alone.
+pub const NOT_PUBLISHED: &str = "NOT_PUBLISHED";
 
-/// Codes after which a mesh call may or may not have reached its target.
-pub(crate) const IN_DOUBT: &[&str] = &["PEER_UNREACHABLE", "PEER_BUSY", "ANSWER_LOST"];
 /// How long a repeat waits for a launch the target is still carrying out.
 const SETTLE_WITHIN: Duration = Duration::from_secs(10 * 60);
 

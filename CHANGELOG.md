@@ -108,7 +108,7 @@ relaunch. If recovery already ran, you're done.
 ### Changed
 
 - **With `--json`, `pu spawn` also prints JSON when it refuses to start an agent on another machine.** It used to print plain text for a few of those.
-- **`pu spawn --machine` finds a branch that is only on origin.** Give the branch's name as `--base`, without checking it out first.
+- **`pu spawn --at <machine>` finds a branch that is only on origin.** Give the branch's name as `--base`, without checking it out first.
 
 ## [0.20.1] — 2026-12-25
 

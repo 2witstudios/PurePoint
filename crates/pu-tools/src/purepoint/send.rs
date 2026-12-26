@@ -5,7 +5,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Failure, Outcome, Session};
+use super::{Failure, Found, Outcome, PATIENCE, Session};
 use crate::Error;
 use crate::ops::send::{self, How, Message, Sent};
 
@@ -54,7 +54,7 @@ pub async fn send(session: Session, args: Send) -> Outcome {
     let request_id = pu_core::id::message_id();
     // One ID that says both which agent and which message.
     let message_id = format!("{address}/{request_id}");
-    let mut message = Message {
+    let message = Message {
         text: Some(args.message),
         how: match args.when {
             When::Now => How::FollowUp,
@@ -65,6 +65,27 @@ pub async fn send(session: Session, args: Send) -> Outcome {
         sender: session.agent().map(str::to_owned),
         ..Default::default()
     };
+    // On its own, so that it ends the same way whether or not the call lasts:
+    // typing into a terminal can take minutes.
+    let sending = tokio::spawn(deliver(found, message, args.when));
+    match tokio::time::timeout(PATIENCE, sending).await {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(error)) => Err(Error::Other(error.to_string()).into()),
+        Err(_) => Ok(json!({
+            "agent": address,
+            "message_id": message_id,
+            "state": "sending",
+            "next": "It goes on without this call, so don't send it again. agent_wait on message_id waits for the reply. For a terminal, agent_read shows whether it arrived.",
+        })),
+    }
+}
+
+async fn deliver(found: Found, mut message: Message, when: When) -> Outcome {
+    let address = found.address();
+    let message_id = format!(
+        "{address}/{}",
+        message.request_id.as_deref().unwrap_or_default()
+    );
     let project = found.project.as_deref();
     let mut sent = send::send(&found.route, project, &found.id, message.clone()).await;
     if let Err(Error::DaemonError { code, .. }) = &sent
@@ -72,7 +93,7 @@ pub async fn send(session: Session, args: Send) -> Outcome {
     {
         // Refused, so nothing was sent. A terminal is typed into, and keeps
         // no receipts to ask for by ID.
-        if !matches!(args.when, When::Now) && code == "NOT_A_CHAT" {
+        if !matches!(when, When::Now) && code == "NOT_A_CHAT" {
             return Err(Failure::new(
                 "INVALID_ARGUMENT",
                 format!("{address} runs in a terminal, which has no turns to steer or queue for"),

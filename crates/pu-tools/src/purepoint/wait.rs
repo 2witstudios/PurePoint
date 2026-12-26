@@ -175,9 +175,7 @@ async fn turn(session: &Session, found: &Found) -> Outcome {
             Err(Error::DaemonError { code, .. }) if seen && code == "AGENT_NOT_FOUND" => {
                 return Ok(json!({"state": "ended"}));
             }
-            Err(error @ (Error::Io(_) | Error::DaemonNotRunning | Error::RequestTimeout(_))) => {
-                Some(error)
-            }
+            Err(error) if error.is_out_of_reach() => Some(error),
             Err(error) => return Err(error.into()),
         };
         let since = *lost.get_or_insert_with(Instant::now);

@@ -253,6 +253,19 @@ async fn p8_given_wrong_arguments_should_answer_with_a_tool_error() {
     }
 }
 
+/// The programs a tool runs don't read from the pipe this server is spoken to
+/// over: on Windows one that has it waits for the next message.
+#[tokio::test]
+async fn given_a_tool_that_asks_git_should_answer_without_another_message() {
+    let project = Project::new().await;
+    let mcp = project.mcp(NEWEST).await;
+    let began = std::time::Instant::now();
+    let start = json!({"name": "x", "prompt": "x", "base": "nowhere"});
+    let error = mcp.refused("agent_spawn", start).await;
+    assert_eq!(error["code"], "BASE_NOT_FOUND", "{error}");
+    assert!(began.elapsed() < Duration::from_secs(30));
+}
+
 /// P10: it offers no questions or tasks, and P13: no notices.
 #[tokio::test]
 async fn p10_p13_given_its_abilities_should_name_tools_alone() {

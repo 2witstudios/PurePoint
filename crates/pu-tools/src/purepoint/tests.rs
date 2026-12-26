@@ -101,14 +101,169 @@ fn mesh(request: &Value, machines: &[&str]) -> Option<Value> {
     })
 }
 
+fn join_mesh(dir: &tempfile::TempDir) {
+    let marker = pu_core::mesh::store::mesh_dir(dir.path());
+    std::fs::create_dir_all(&marker).unwrap();
+    std::fs::write(marker.join("root.pem"), "").unwrap();
+}
+
+/// A mesh of here and studio, where `special` may answer a request to studio
+/// itself.
+fn with_studio(
+    special: impl Fn(&Value) -> Option<Value> + Send + Sync + 'static,
+) -> (tempfile::TempDir, PurePoint) {
+    let (dir, tools) = daemon(move |request| {
+        let to_studio = request["type"] == "mesh_peer_call";
+        let answer = to_studio.then(|| special(&request["request"])).flatten();
+        answer.or_else(|| mesh(request, &["here", "studio"]))
+    });
+    join_mesh(&dir);
+    (dir, tools)
+}
+
+fn refusal(code: &str) -> Value {
+    json!({"type": "error", "code": code, "message": format!("it said {code}")})
+}
+
+/// The session closed after the message had left: it may have arrived, so
+/// nobody may be told that it didn't.
+#[tokio::test]
+async fn given_a_lost_answer_to_a_message_should_say_that_it_may_have_arrived() {
+    for code in ["ANSWER_LOST", "REVOKED", "CERT_EXPIRED"] {
+        let (_dir, tools) = with_studio(move |request| {
+            (request["type"] == "conversation_submit").then(|| refusal(code))
+        });
+        let message = json!({"agent": "studio:ag-studio", "message": "hi"});
+        let error = call(&tools, "agent_send", message).await["error"].clone();
+        assert_eq!(error["code"], "DELIVERY_UNKNOWN", "{error:#}");
+        let id = error["message_id"].as_str().unwrap();
+        assert!(id.starts_with("studio:ag-studio/ms-"), "{id}");
+    }
+    // Nothing had left.
+    let (_dir, tools) = with_studio(|request| {
+        (request["type"] == "conversation_submit").then(|| refusal("PEER_UNREACHABLE"))
+    });
+    let message = json!({"agent": "studio:ag-studio", "message": "hi"});
+    let error = call(&tools, "agent_send", message).await["error"].clone();
+    assert_eq!(error["code"], "PEER_UNREACHABLE", "{error:#}");
+}
+
+/// Typing into a terminal can outlast a call. The call ends in time and the
+/// typing goes on, once.
+#[tokio::test(start_paused = true)]
+async fn given_a_message_that_takes_long_should_return_and_let_it_go_on() {
+    let typed = Arc::new(Mutex::new(0));
+    let count = typed.clone();
+    let (_dir, tools) = daemon(move |request| match request["type"].as_str() {
+        Some("resolve_agent") => mesh(request, &["here"]),
+        Some("conversation_submit") => Some(refusal("NOT_A_CHAT")),
+        Some("conversation_send") => Some(refusal("NOT_A_CHAT")),
+        Some("input") => {
+            *count.lock().unwrap() += 1;
+            None
+        }
+        _ => Some(refusal("AGENT_NOT_FOUND")),
+    });
+    let began = tokio::time::Instant::now();
+    let message = json!({"agent": "ag-here", "message": "hi"});
+    let sent = call(&tools, "agent_send", message).await;
+    assert_eq!(sent["state"], "sending", "{sent:#}");
+    assert!(
+        sent["next"]
+            .as_str()
+            .unwrap()
+            .contains("don't send it again")
+    );
+    assert!(began.elapsed() <= PATIENCE + Duration::from_secs(1));
+    assert_eq!(*typed.lock().unwrap(), 1);
+}
+
+/// A link that drops for a moment doesn't end a wait; one that stays down
+/// ends it with what to do.
+#[tokio::test(start_paused = true)]
+async fn given_a_dropped_link_should_go_on_waiting_for_a_while() {
+    let asked = Arc::new(Mutex::new(0));
+    let (_dir, tools) = with_studio(move |request| {
+        if request["type"] != "conversation_delivery" {
+            return None;
+        }
+        let mut asked = asked.lock().unwrap();
+        *asked += 1;
+        Some(match *asked {
+            1..=3 => refusal("PEER_UNREACHABLE"),
+            _ => json!({"type": "conversation_receipt", "agent_id": "ag-studio", "requests": [],
+                "delivery": {"request_id": "ms-1", "message_id": "m", "turn_id": "t",
+                             "state": "completed"}}),
+        })
+    });
+    let wait = json!({"ids": ["studio:ag-studio/ms-1"]});
+    let waited = call(&tools, "agent_wait", wait).await;
+    assert_eq!(waited["finished"][0]["state"], "completed", "{waited:#}");
+
+    let (_dir, tools) = with_studio(|request| {
+        let waits = ["conversation_delivery", "conversation_subscribe"];
+        let waits = waits.contains(&request["type"].as_str().unwrap());
+        waits.then(|| refusal("PEER_UNREACHABLE"))
+    });
+    for id in ["studio:ag-studio/ms-1", "studio:ag-studio"] {
+        let error = call(&tools, "agent_wait", json!({"ids": [id]})).await["error"].clone();
+        assert_eq!(error["code"], "PEER_UNREACHABLE", "{id}: {error:#}");
+        assert!(error["next"].as_str().unwrap().contains("out of reach"));
+    }
+}
+
+/// "No agents" must mean that somebody looked.
+#[tokio::test]
+async fn given_a_machine_the_project_is_not_on_should_say_so() {
+    let project = Arc::new(Mutex::new(String::new()));
+    let root = project.clone();
+    let (dir, tools) = daemon(move |request| {
+        if request["type"] == "inventory" && request["kind"] == "projects" {
+            let mut answer = mesh(request, &["here", "studio"]).unwrap();
+            let root = root.lock().unwrap().clone();
+            answer["agents"] = json!([]);
+            answer["projects"] = json!([{"project_root": root, "name": "only-here",
+                "available": true, "error": null, "counts": answer["summary"]}]);
+            return Some(answer);
+        }
+        mesh(request, &["here", "studio"])
+    });
+    join_mesh(&dir);
+    *project.lock().unwrap() = dir.path().to_string_lossy().into_owned();
+    for tool in ["agent_list", "worktree_list"] {
+        let list = call(&tools, tool, json!({"machine": "studio"})).await;
+        assert_eq!(list["error"]["code"], "NOT_ON_MACHINE", "{tool}: {list:#}");
+    }
+}
+
+/// Turned away at the door, a start may be tried again under its ID.
+#[tokio::test]
+async fn given_a_busy_daemon_should_start_when_repeated() {
+    let full = Arc::new(Mutex::new(true));
+    let still = full.clone();
+    let (_dir, tools) = daemon(move |_| {
+        Some(if *still.lock().unwrap() {
+            refusal("BUSY")
+        } else {
+            json!({"type": "spawn_result", "worktree_id": null, "agent_id": "ag-one",
+                   "status": "running"})
+        })
+    });
+    let mut start = json!({"name": "one", "prompt": "go", "worktree": "main_checkout"});
+    let error = call(&tools, "agent_spawn", start.clone()).await["error"].clone();
+    assert_eq!(error["code"], "BUSY", "{error:#}");
+    *full.lock().unwrap() = false;
+    start["start_id"] = error["start_id"].clone();
+    let started = call(&tools, "agent_spawn", start).await;
+    assert_eq!(started["id"], "ag-one", "{started:#}");
+}
+
 /// Calls at once, each for a machine of its own, reach that machine alone.
 #[tokio::test]
 async fn given_calls_for_several_machines_at_once_should_not_mix_them() {
     const MACHINES: [&str; 4] = ["here", "studio", "mini", "laptop"];
     let (dir, tools) = daemon(|request| mesh(request, &MACHINES));
-    let marker = pu_core::mesh::store::mesh_dir(dir.path());
-    std::fs::create_dir_all(&marker).unwrap();
-    std::fs::write(marker.join("root.pem"), "").unwrap();
+    join_mesh(&dir);
 
     let mut calls = tokio::task::JoinSet::new();
     for turn in 0..40 {

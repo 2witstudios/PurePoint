@@ -1,7 +1,7 @@
 //! `agent_read`, and what an agent waits on or said last.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use pu_core::conversation::{ItemBody, RuntimeRequest, Snapshot};
 use pu_core::protocol::{Request, Response};
@@ -31,7 +31,8 @@ pub struct Read {
     /// Agent IDs, up to 10.
     #[schemars(length(min = 1, max = 10))]
     agents: Vec<String>,
-    /// `cursor` of an earlier read of the same agents, for only what is new.
+    /// `cursor` of an earlier read of the same agents, for only what is new,
+    /// and for the rest where `more` was set.
     since: Option<String>,
     /// How many of the latest messages of each. Default 10.
     #[schemars(range(min = 1, max = 200))]
@@ -46,11 +47,31 @@ pub struct Read {
 #[derive(Default)]
 pub struct Cursors(Mutex<VecDeque<(String, Marks)>>);
 
-/// Each agent's cursor, by its address.
-type Marks = BTreeMap<String, String>;
+/// Where each agent's reader is, by the agent's address.
+type Marks = BTreeMap<String, Mark>;
+
+#[derive(Clone)]
+struct Mark {
+    /// The daemon's cursor.
+    cursor: String,
+    /// The message before it, when it was too long for one answer.
+    rest: Option<Rest>,
+}
+
+/// What is left of a long message.
+#[derive(Clone)]
+struct Rest {
+    /// The message without its text.
+    row: Value,
+    text: Arc<str>,
+    /// Where the unread part starts.
+    from: usize,
+}
 
 /// Cursors kept.
 const KEPT: usize = 1000;
+/// The most text of long messages kept for them, in bytes.
+const RESTS: usize = 8 * 1024 * 1024;
 
 impl Cursors {
     fn keep(&self, marks: Marks) -> String {
@@ -59,6 +80,15 @@ impl Cursors {
         kept.push_back((name.clone(), marks));
         if kept.len() > KEPT {
             kept.pop_front();
+        }
+        let mut size = 0;
+        for (_, marks) in kept.iter_mut().rev() {
+            for mark in marks.values_mut() {
+                size += mark.rest.as_ref().map_or(0, |rest| rest.text.len());
+                if size > RESTS {
+                    mark.rest = None;
+                }
+            }
         }
         name
     }
@@ -111,7 +141,14 @@ pub async fn read(session: Session, args: Read) -> Outcome {
                 next.insert(address, mark);
                 value
             }
-            Err(failure) => json!({"id": id, "error": failure.json()}),
+            Err(failure) => {
+                // It goes on from the same place once it can be read again.
+                let of_it = |address: &str| address == id || address.ends_with(&format!(":{id}"));
+                if let Some((address, mark)) = marks.iter().find(|(to, _)| of_it(to)) {
+                    next.insert(address.clone(), mark.clone());
+                }
+                json!({"id": id, "error": failure.json()})
+            }
         });
     }
     let cursor = session.shared.cursors.keep(next);
@@ -131,11 +168,13 @@ async fn one(
     id: &str,
     marks: &Marks,
     how: How,
-) -> Result<(String, String, Value), Failure> {
+) -> Result<(String, Mark, Value), Failure> {
     let found = session.find_agent(id, None, false).await?;
     let address = found.address();
     let daemon = found.daemon();
-    let since = marks.get(&address).cloned();
+    let mark = marks.get(&address);
+    let since = mark.map(|mark| mark.cursor.clone());
+    let rest = mark.and_then(|mark| mark.rest.clone());
     let ask = |limit: usize| {
         let read = agent::Read {
             agent_id: found.id.clone(),
@@ -160,19 +199,29 @@ async fn one(
             value["waiting_on"] = waiting_on(&chat.requests);
         }
     }
-    let (rows, cursor) = if since.is_some() {
+    let mut long = None;
+    let (rows, cursor) = if let (Some(rest), Some(cursor)) = (rest, since.clone()) {
+        let (row, rest) = rest.next(how.size);
+        value["more"] = json!(true);
+        long = rest;
+        (vec![row], cursor)
+    } else if since.is_some() {
         // Forward from the cursor: what doesn't fit comes with the next one.
         let (mut size, mut taken, mut rows) = (0, 0, Vec::new());
         for record in records {
             if shown(&record) {
-                let row = row(record, how.size);
+                let (row, rest) = row(record, how.size);
                 size += row.to_string().len();
                 if !rows.is_empty() && (size > how.size || rows.len() >= limit) {
                     break;
                 }
                 rows.push(row);
+                long = rest;
             }
             taken += 1;
+            if long.is_some() {
+                break;
+            }
         }
         if taken < records.len() {
             value["more"] = json!(true);
@@ -187,11 +236,15 @@ async fn one(
         // Back from the latest.
         let (mut size, mut rows, mut cut) = (0, Vec::new(), report.page.has_older);
         for record in records.iter().rev().filter(shown) {
-            let row = row(record, how.size);
+            let (row, rest) = row(record, how.size);
             size += row.to_string().len();
             if !rows.is_empty() && (size > how.size || rows.len() >= limit) {
                 cut = true;
                 break;
+            }
+            // Only the latest message can be read on: the cursor is after it.
+            if rows.is_empty() {
+                long = rest;
             }
             rows.push(row);
         }
@@ -201,6 +254,9 @@ async fn one(
         }
         (rows, report.page.next_cursor)
     };
+    if long.is_some() {
+        value["more"] = json!(true);
+    }
     if terminal {
         let lines: Vec<&str> = rows.iter().filter_map(|row| row["text"].as_str()).collect();
         value["terminal"] = json!(lines.join("\n"));
@@ -211,14 +267,31 @@ async fn one(
             value["tool_calls_left_out"] = json!(left_out);
         }
     }
-    Ok((address, cursor, value))
+    let mark = Mark { cursor, rest: long };
+    Ok((address, mark, value))
 }
 
 fn is_tool(record: &ReadRecord) -> bool {
     matches!(record.kind, RecordKind::ToolCall | RecordKind::ToolResult)
 }
 
-fn row(record: &ReadRecord, most: usize) -> Value {
+impl Rest {
+    /// The next part, and what is left after it.
+    fn next(mut self, most: usize) -> (Value, Option<Self>) {
+        let left = &self.text[self.from..];
+        let mut row = self.row.clone();
+        row["text"] = json!(clip(left, most));
+        row["continued"] = json!(true);
+        if left.len() <= most {
+            return (row, None);
+        }
+        self.from += left.floor_char_boundary(most);
+        (row, Some(self))
+    }
+}
+
+/// What is shown of `record`, and the rest of a message too long for `most`.
+fn row(record: &ReadRecord, most: usize) -> (Value, Option<Rest>) {
     let (from, most) = match record.kind {
         RecordKind::User => ("user", most),
         RecordKind::Assistant => ("agent", most),
@@ -227,7 +300,7 @@ fn row(record: &ReadRecord, most: usize) -> Value {
         RecordKind::Notice => ("notice", DETAIL),
         RecordKind::Terminal => ("terminal", most),
     };
-    let mut row = json!({"from": from, "text": clip(&record.text, most)});
+    let mut row = json!({"from": from});
     if let Some(sender) = &record.sender {
         row["sender"] = json!(sender);
     }
@@ -237,7 +310,14 @@ fn row(record: &ReadRecord, most: usize) -> Value {
     if record.is_error == Some(true) {
         row["failed"] = json!(true);
     }
-    row
+    let message = matches!(record.kind, RecordKind::User | RecordKind::Assistant);
+    let rest = (message && record.text.len() > most).then(|| Rest {
+        row: row.clone(),
+        text: record.text.as_str().into(),
+        from: record.text.floor_char_boundary(most),
+    });
+    row["text"] = json!(clip(&record.text, most));
+    (row, rest)
 }
 
 /// A chat with its newest `limit` items, or `None` for a terminal.

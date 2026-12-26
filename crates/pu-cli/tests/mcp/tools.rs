@@ -635,6 +635,23 @@ async fn p12_given_long_or_coloured_words_should_clip_and_clean_them() {
     let size = read.to_string().len();
     assert!((15_000..21_000).contains(&size), "{size}");
 
+    // The rest of it comes with the cursor, and then only what is new.
+    let (mut all, mut read) = (0, read);
+    loop {
+        let message = &read["agents"][0]["messages"];
+        let message = message.as_array().unwrap().last().unwrap();
+        all += message["text"].as_str().unwrap().matches('x').count();
+        if read["agents"][0].get("more").is_none() {
+            break;
+        }
+        let on = json!({"agents": [id(&long)], "since": read["cursor"]});
+        read = mcp.call("agent_read", on).await;
+        if read["agents"][0]["messages"] == json!([]) {
+            break;
+        }
+    }
+    assert_eq!(all, 60_000);
+
     let sent = json!({"agent": id(&long), "message": "do-colour"});
     let sent = mcp.call("agent_send", sent).await;
     assert_eq!(

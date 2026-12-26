@@ -305,7 +305,14 @@ async fn run(session: Session, start: Arc<Start>) -> Phase {
             };
             unknown(&start, &why)
         }
-        Ok(answer) => Phase::Settled(result(&start, &route, &placed, answer)),
+        Ok(answer) => {
+            // Turned away before the start was read: a repeat may get in.
+            let busy = matches!(&answer, Response::Error { code, .. } if code == "BUSY");
+            match result(&start, &route, &placed, answer) {
+                Err(failure) if busy => Phase::Unsettled(failure),
+                outcome => Phase::Settled(outcome),
+            }
+        }
         Err(error) => Phase::Settled(Err(error.into())),
     }
 }
