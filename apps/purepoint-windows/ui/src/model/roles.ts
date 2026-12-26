@@ -80,8 +80,16 @@ export function roleNote(name: string, role: RoleInfo | undefined, agent: string
     };
   }
   const says = plainText(role.role?.description.trim() ?? '');
-  const held = role.role?.commands === undefined ? OWN_SHELL : HELD;
+  const held = role.role?.commands === undefined ? OWN_SHELL : `${ownTools(role)} ${HELD}`;
   return { text: says === '' ? held : `${says} ${held}`, blocks: false };
+}
+
+/** Which of the person's own tools a role that names its commands has. */
+function ownTools({ role }: RoleInfo): string {
+  const tools = (role?.tools ?? []).map(plainText);
+  return tools.length === 0
+    ? 'It has none of your own tools.'
+    : `Of your own tools it has ${tools.join(', ')}.`;
 }
 
 /** A line of a role's file as the person reviews it. */

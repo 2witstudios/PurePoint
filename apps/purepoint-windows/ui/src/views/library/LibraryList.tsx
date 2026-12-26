@@ -1,4 +1,4 @@
-// The Agents & skills page's list: New, Find, and one scrolling list of five sections. The arrow
+// The Agents & skills page's list: New, Find, and one scrolling list of sections. The arrow
 // keys, Home and End move through it and it is one Tab stop.
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useStore } from 'zustand';
@@ -16,6 +16,13 @@ import {
   type DefinitionKind,
   type LibraryKind,
 } from '../../model/library.ts';
+import {
+  isSamePlace,
+  placeNote,
+  runsText,
+  toolNote,
+  type ToolPlace,
+} from '../../model/ownTools.ts';
 import { pickFolder } from '../../services/dialog.ts';
 import type { LibrarySelection, LibraryState } from '../../state/libraryState.ts';
 import { showsFirstRunOf, skillGroups, type SkillGroup } from '../../state/skillsState.ts';
@@ -38,6 +45,8 @@ interface RowProps {
   title: string;
   /** What is said at the right: who it is for, or that it can't be used. */
   note: string | null;
+  /** The note asks the person for something. */
+  needsPerson?: boolean;
   isCurrent: boolean;
   isTabStop: boolean;
   isUnsaved: boolean;
@@ -50,6 +59,7 @@ function Row({
   name,
   title,
   note,
+  needsPerson = false,
   isCurrent,
   isTabStop,
   isUnsaved,
@@ -88,7 +98,11 @@ function Row({
             title="Unsaved changes"
           />
         )}
-        {note !== null && <span className="library-row-note">{note}</span>}
+        {note !== null && (
+          <span className="library-row-note" data-needs-person={needsPerson}>
+            {note}
+          </span>
+        )}
       </button>
     </li>
   );
@@ -117,11 +131,13 @@ export function LibraryList({
   library,
   selected,
   onNew,
+  onBringInTools,
   onConflicts,
 }: {
   library: LibraryState;
   selected: LibrarySelection | null;
   onNew: (kind: LibraryKind) => void;
+  onBringInTools: () => void;
   onConflicts: () => void;
 }) {
   const { query, unsaved } = useStore(library.store);
@@ -144,8 +160,16 @@ export function LibraryList({
   const groups = skillGroups(skills).filter((group) => !isSearching || group.skills.length > 0);
   const definitionsOf = (kind: DefinitionKind): readonly Definition[] =>
     library.listed(kind).filter((item) => matchesQuery(query, item.name, descriptionOf(item)));
+  const { places } = useStore(library.tools.store);
+  const tools = library
+    .listedTools()
+    .filter(({ info }) => matchesQuery(query, info.tool.name, runsText(info.tool.runs)));
+  const placesShown = places
+    .map((of) => ({ ...of, tools: tools.filter(({ place }) => isSamePlace(place, of.place)) }))
+    .filter((of) => of.tools.length > 0 || (!isSearching && of.failure !== null));
   const shownIds = [
     ...groups.flatMap((group) => group.skills.map(({ dir }) => dir)),
+    ...placesShown.flatMap((of) => of.tools.map(({ id }) => id)),
     ...DEFINITION_KINDS.flatMap((kind) => definitionsOf(kind).map(({ id }) => id)),
   ];
   // The selected row is the Tab stop, or the first while Find hides it.
@@ -229,6 +253,48 @@ export function LibraryList({
         )}
       </>
     ),
+    tool:
+      placesShown.length > 0 ? (
+        placesShown.map(({ place, tools: listed, failure }) => (
+          <ToolPlaceRows key={place.machineId ?? ''} place={place} isOnly={places.length < 2}>
+            {failure !== null && (
+              <p
+                className="library-error"
+                role="status"
+              >{`Could not load its tools: ${failure}`}</p>
+            )}
+            <ul>
+              {listed.map((tool) => {
+                const note = toolNote(tool.info);
+                return (
+                  <Row
+                    key={tool.id}
+                    name={tool.info.tool.name}
+                    title={runsText(tool.info.tool.runs)}
+                    note={note?.text ?? null}
+                    needsPerson={note?.needsPerson === true}
+                    isCurrent={tool.id === selected?.id}
+                    isTabStop={tool.id === tabStop}
+                    isUnsaved={unsaved.has(tool.id)}
+                    onSelect={() => {
+                      library.select({ kind: 'tool', id: tool.id });
+                    }}
+                  />
+                );
+              })}
+            </ul>
+          </ToolPlaceRows>
+        ))
+      ) : places.some((of) => of.place.isReachable && !of.loaded) ? (
+        <p className="library-none">Loading…</p>
+      ) : (
+        <FirstTool
+          onAdd={() => {
+            onNew('tool');
+          }}
+          onBringIn={onBringInTools}
+        />
+      ),
     ...(Object.fromEntries(
       DEFINITION_KINDS.map((kind) => {
         const items = definitionsOf(kind);
@@ -272,14 +338,17 @@ export function LibraryList({
   };
   const shownKinds = LIBRARY_KINDS.filter(
     (kind) =>
-      !isSearching || (kind === 'skill' ? groups.length > 0 : definitionsOf(kind).length > 0),
+      !isSearching ||
+      (kind === 'skill'
+        ? groups.length > 0
+        : (kind === 'tool' ? tools : definitionsOf(kind)).length > 0),
   );
 
   return (
     <div className="library-list-column">
       <header className="library-title">
         <h1>Agents &amp; skills</h1>
-        <NewMenu onNew={onNew} onImport={importSkills} />
+        <NewMenu onNew={onNew} onImport={importSkills} onBringInTools={onBringInTools} />
       </header>
       <div className="library-find">
         <input
@@ -345,6 +414,29 @@ function SkillGroupRows({ group, children }: { group: SkillGroup; children: Reac
           {group.kind === 'project' ? `Project · ${group.title}` : group.title}
         </h3>
         {group.kind === 'builtin' && <span>updates with the app</span>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** The tools one computer runs, under its name when there are several. */
+function ToolPlaceRows({
+  place,
+  isOnly,
+  children,
+}: {
+  place: ToolPlace;
+  isOnly: boolean;
+  children: ReactNode;
+}) {
+  const headingId = useId();
+  if (isOnly) return children;
+  return (
+    <div role="group" aria-labelledby={headingId}>
+      <div className="library-group">
+        <h3 id={headingId}>{place.name}</h3>
+        <span>{placeNote(place)}</span>
       </div>
       {children}
     </div>
@@ -421,9 +513,11 @@ function SkillFileRows({
 function NewMenu({
   onNew,
   onImport,
+  onBringInTools,
 }: {
   onNew: (kind: LibraryKind) => void;
   onImport: () => void;
+  onBringInTools: () => void;
 }) {
   const button = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -456,6 +550,7 @@ function NewMenu({
               },
             })),
             { id: 'import', title: 'Import skills', separatorBefore: true, perform: onImport },
+            { id: 'bring-in', title: 'Bring in tools', perform: onBringInTools },
           ]}
           onClose={() => {
             setMenu(null);
@@ -483,6 +578,27 @@ function FirstRun({ onWrite, onImport }: { onWrite: () => void; onImport: () => 
       <button type="button" onClick={onImport}>
         <b>Bring in existing skills</b>
         <small>From Claude, Codex or OpenCode folders</small>
+      </button>
+    </div>
+  );
+}
+
+/** The person has no tool of their own on any computer. */
+function FirstTool({ onAdd, onBringIn }: { onAdd: () => void; onBringIn: () => void }) {
+  return (
+    <div className="library-first-run" data-testid="tools-empty">
+      <strong>No tools yet</strong>
+      <p>
+        Add an MCP server or a program once, and every agent on all your computers can use it,
+        whichever harness it runs in.
+      </p>
+      <button type="button" onClick={onAdd}>
+        <b>Add a tool</b>
+        <small>A service on the web, or a command here</small>
+      </button>
+      <button type="button" onClick={onBringIn}>
+        <b>Bring in what you have</b>
+        <small>From Claude, Codex or OpenCode</small>
       </button>
     </div>
   );

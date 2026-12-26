@@ -17,7 +17,9 @@ import {
   type LibraryDaemon,
 } from '../../state/library.fixtures.ts';
 import { LibraryState } from '../../state/libraryState.ts';
+import { ownToolsDaemon } from '../../state/ownTools.fixtures.ts';
 import { SkillsState } from '../../state/skillsState.ts';
+import { ToolsState } from '../../state/toolsState.ts';
 import { makeTestApp } from '../shell/testApp.ts';
 import { LibraryPageView } from './LibraryPageView.tsx';
 
@@ -38,6 +40,7 @@ async function open(initial: Parameters<typeof libraryDaemon>[0] = {}) {
   const library = new LibraryState({
     definitions: new DefinitionsState(daemon),
     skills: new SkillsState(daemon),
+    tools: new ToolsState({ clientFor: () => ownToolsDaemon() }),
     host: daemon.host,
   });
   const app = makeTestApp();
@@ -334,11 +337,13 @@ describe('new items', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New' }));
     expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
       'Skill',
+      'Tool',
       'Prompt',
       'Agent',
       'Swarm',
       'Trigger preset',
       'Import skills',
+      'Bring in tools',
     ]);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Prompt' }));
     const sheet = within(screen.getByRole('dialog', { name: 'New prompt' }));

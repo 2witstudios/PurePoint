@@ -31,7 +31,15 @@ export interface DetailActions {
   onDelete: () => void;
 }
 
-function Header({ name, reach, children }: { name: string; reach: string; children: ReactNode }) {
+export function Header({
+  name,
+  reach,
+  children,
+}: {
+  name: string;
+  reach: string;
+  children: ReactNode;
+}) {
   return (
     <header className="library-header">
       <div className="library-header-text">
@@ -49,7 +57,13 @@ const DeleteButton = ({ onDelete }: Pick<DetailActions, 'onDelete'>) => (
   </button>
 );
 
-function SaveButton({ disabled = false, onSave }: { disabled?: boolean; onSave: () => void }) {
+export function SaveButton({
+  disabled = false,
+  onSave,
+}: {
+  disabled?: boolean;
+  onSave: () => void;
+}) {
   return (
     <button
       type="button"
@@ -64,12 +78,13 @@ function SaveButton({ disabled = false, onSave }: { disabled?: boolean; onSave: 
 }
 
 /** A text under its strip: the file's name, whether it is saved, and Code or Preview. */
-function TextEditor({
+export function TextEditor({
   library,
   editor,
   fileName,
   isUnsaved,
   action = null,
+  lead = null,
 }: {
   library: LibraryState;
   editor: EditorState;
@@ -77,12 +92,15 @@ function TextEditor({
   isUnsaved: boolean;
   /** Beside the name: where a text shown here is changed. */
   action?: ReactNode;
+  /** Before the name: what else could be shown here. */
+  lead?: ReactNode;
 }) {
   const file = useStore(editor.store, (s) => s.currentFile);
   const showPreview = useStore(library.store, (s) => s.showPreview);
   return (
     <div className="library-editor">
       <div className="library-strip">
+        {lead}
         <span className="library-strip-name" title={fileName}>
           {fileName}
         </span>
@@ -235,7 +253,7 @@ export function DefinitionDetail({
   );
 }
 
-function PageNotice({ library }: { library: LibraryState }) {
+export function PageNotice({ library }: { library: LibraryState }) {
   const notice = useStore(library.store, (s) => s.notice);
   return (
     notice !== null && (

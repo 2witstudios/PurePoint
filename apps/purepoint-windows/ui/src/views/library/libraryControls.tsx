@@ -35,6 +35,31 @@ export function TextInput({
   );
 }
 
+export function TextArea({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="library-field">
+      <span>{label}</span>
+      <textarea
+        className="library-input"
+        rows={Math.min(6, Math.max(1, value.split('\n').length))}
+        value={value}
+        spellCheck={false}
+        onChange={(event) => {
+          onChange(event.target.value);
+        }}
+      />
+    </label>
+  );
+}
+
 export function NumberInput({
   label,
   value,

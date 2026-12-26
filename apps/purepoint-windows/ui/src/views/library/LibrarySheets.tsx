@@ -8,8 +8,9 @@ import {
   libraryKindTitle,
   projectNameOf,
   type Definition,
-  type LibraryKind,
+  type DefinitionKind,
 } from '../../model/library.ts';
+import type { ListedTool } from '../../model/ownTools.ts';
 import { revealInExplorer } from '../../services/opener.ts';
 import type { LibraryState } from '../../state/libraryState.ts';
 import { skillSourceTitle } from '../../state/skillsState.ts';
@@ -27,7 +28,7 @@ export function ItemSheet({
   onDismiss,
 }: {
   library: LibraryState;
-  kind: LibraryKind;
+  kind: 'skill' | DefinitionKind;
   source: Definition | SkillInfo | null;
   projectRoots: readonly string[];
   onDismiss: () => void;
@@ -133,6 +134,33 @@ export function DeleteSheet({
       }}
     >
       {text === null ? undefined : <p>{text}</p>}
+    </Sheet>
+  );
+}
+
+export function RemoveToolSheet({
+  library,
+  tool,
+  onDismiss,
+}: {
+  library: LibraryState;
+  tool: ListedTool;
+  onDismiss: () => void;
+}) {
+  return (
+    <Sheet
+      title={`Remove ${tool.info.tool.name}?`}
+      submitTitle="Remove"
+      isDestructive
+      onCancel={onDismiss}
+      onSubmit={() => {
+        onDismiss();
+        void library.removeTool(tool);
+      }}
+    >
+      <p>
+        {`No agent has it any more, and ${tool.place.name} forgets its keys and its sign-in. The program itself stays.`}
+      </p>
     </Sheet>
   );
 }

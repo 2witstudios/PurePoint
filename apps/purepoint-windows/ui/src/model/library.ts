@@ -1,4 +1,4 @@
-// What the Agents & skills page holds besides skills: saved prompts, agent definitions, swarm
+// What the Agents & skills page holds besides skills and tools: saved prompts, agent definitions, swarm
 // definitions and trigger presets, one shape each, and the requests that read, save and delete
 // them. Pure. The Mac's counterpart is Models/Definitions.swift.
 //
@@ -23,10 +23,11 @@ import {
 } from './agentChatTriggers.ts';
 
 /** The page's sections, in order. */
-export const LIBRARY_KINDS = ['skill', 'prompt', 'agent', 'swarm', 'preset'] as const;
+export const LIBRARY_KINDS = ['skill', 'tool', 'prompt', 'agent', 'swarm', 'preset'] as const;
 export type LibraryKind = (typeof LIBRARY_KINDS)[number];
-/** Every kind the daemon keeps as a named definition; a skill is a folder of files. */
-export type DefinitionKind = Exclude<LibraryKind, 'skill'>;
+/** Every kind the daemon keeps as a named definition: a skill is a folder of files, and a tool
+ * belongs to a computer (model/ownTools.ts). */
+export type DefinitionKind = Exclude<LibraryKind, 'skill' | 'tool'>;
 export const DEFINITION_KINDS = [
   'prompt',
   'agent',
@@ -36,6 +37,7 @@ export const DEFINITION_KINDS = [
 
 const SECTION_TITLES: Readonly<Record<LibraryKind, string>> = {
   skill: 'Skills',
+  tool: 'Tools',
   prompt: 'Prompts',
   agent: 'Agents',
   swarm: 'Swarms',
@@ -43,6 +45,7 @@ const SECTION_TITLES: Readonly<Record<LibraryKind, string>> = {
 };
 const KIND_TITLES: Readonly<Record<LibraryKind, string>> = {
   skill: 'Skill',
+  tool: 'Tool',
   prompt: 'Prompt',
   agent: 'Agent',
   swarm: 'Swarm',

@@ -58,9 +58,13 @@ describe('the note under a role', () => {
   it('says what holds the agent to it', () => {
     expect(roleNote('full', undefined, 'codex')).toBeNull();
     expect(note(roleInfo('reviewer'))).toEqual({
-      text: "Reads code. Held to it by PurePoint's checks, not by a sandbox.",
+      text: "Reads code. It has none of your own tools. Held to it by PurePoint's checks, not by a sandbox.",
       blocks: false,
     });
+    const tools = roleInfo('reviewer', {
+      role: { description: '', permissions: ['read'], commands: [], tools: ['linear', 'desk'] },
+    });
+    expect(note(tools)?.text).toMatch(/^Of your own tools it has linear, desk\. Held to it/);
     const free = roleInfo('reviewer', { role: { description: '', permissions: ['read'] } });
     expect(note(free, 'codex')?.text).toContain('not its own shell');
   });

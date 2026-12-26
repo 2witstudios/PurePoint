@@ -27,7 +27,7 @@ import { samePath } from '../model/fileNode';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { Machine } from '../model/machine';
 import type { Response, WorkspaceAnswer, WorktreeMigrationReport } from '../protocol';
-import type { ConnectionLogEntry } from '../model/machineConnectionPolicy';
+import { isReachable, type ConnectionLogEntry } from '../model/machineConnectionPolicy';
 import { type DaemonRefusal, meshRefusalMessage, refusalMessage } from '../model/meshMachines';
 import { MachineOpenProjectError } from './machineStateOpenProject';
 import { type AgentModel, agentSignalPresentation, isAgentAlive } from '../model/workspaceModel';
@@ -62,6 +62,7 @@ import {
 } from '../model/projectGroup';
 import { sidebarProjectGroups } from '../model/sidebarOutline';
 import { localMachineName } from '../model/meshName.ts';
+import type { ToolPlace } from '../model/ownTools.ts';
 import { hostNameStore, loadHostName } from '../services/hostName.ts';
 import type {
   MachineSnapshot,
@@ -903,6 +904,26 @@ export class AppState implements ProjectStateOwner {
   /** The project roots the library screens list and create in. */
   get libraryProjectRoots(): string[] {
     return this.projects.map((project) => project.projectRoot);
+  }
+
+  /** The computers that can keep the person's own tools: this PC, then the mesh's others. */
+  get toolPlaces(): ToolPlace[] {
+    const roster = this.mesh.roster;
+    const hub = roster?.hub ?? null;
+    return [
+      {
+        machineId: null,
+        name: this.localMachineName,
+        isHub: hub?.isHub === true,
+        isReachable: true,
+      },
+      ...this.machineSnapshots().map(({ id, name, state }) => ({
+        machineId: id,
+        name,
+        isHub: hub?.isHub !== true && hub?.memberId === id,
+        isReachable: isReachable(state),
+      })),
+    ];
   }
 
   /** The agent in the focused pane of the on-screen workspace, or null. */

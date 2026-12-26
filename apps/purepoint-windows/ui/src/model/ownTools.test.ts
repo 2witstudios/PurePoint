@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+import type { OwnTool } from '../protocol';
+import {
+  draftSecrets,
+  newTool,
+  placeFor,
+  referencedSecrets,
+  splitCommand,
+  suggestedName,
+  toolDraft,
+  toolNote,
+  toolTrouble,
+  toolVersion,
+  withDraft,
+  type ToolPlace,
+} from './ownTools.ts';
+import { toolInfo, webTool } from '../state/ownTools.fixtures.ts';
+
+const files: OwnTool = {
+  name: 'files',
+  runs: { kind: 'server', command: 'npx', args: ['-y', '@acme/files'], env: ['A', 'B'] },
+};
+
+describe('a command line', () => {
+  it('should part at spaces, keep quoted parts whole, and leave backslashes alone', () => {
+    expect(splitCommand(' npx -y  @acme/files "a b" \'\' ')).toEqual([
+      'npx',
+      '-y',
+      '@acme/files',
+      'a b',
+      '',
+    ]);
+    expect(splitCommand('C:\\Tools\\x.exe --name="My App"')).toEqual([
+      'C:\\Tools\\x.exe',
+      '--name=My App',
+    ]);
+  });
+
+  it.each([
+    ['web', 'https://mcp.linear.app/mcp', 'linear'],
+    ['web', 'https://api.githubcopilot.com/mcp/', 'githubcopilot'],
+    ['web', 'http://localhost:3000/mcp', 'localhost'],
+    ['server', 'npx -y @modelcontextprotocol/server-memory', 'memory'],
+    ['server', 'uvx mcp-server-git@latest', 'git'],
+    ['program', 'C:\\Tools\\ffmpeg.exe', 'ffmpeg'],
+    ['program', '', ''],
+  ] as const)('should name %s %s', (kind, what, name) => {
+    expect(suggestedName(kind, what)).toBe(name);
+  });
+});
+
+describe('changing a tool', () => {
+  it('should keep what was not changed', () => {
+    const all: OwnTool = {
+      ...files,
+      guide: 'Read this',
+      time_limit: 60,
+      per_chat: true,
+      bound: true,
+      off: true,
+    };
+    expect(withDraft(all, toolDraft(all), 'Read this')).toEqual(all);
+    const odd: OwnTool = {
+      name: 'odd',
+      runs: { ...files.runs, args: ['a\nb'] } as OwnTool['runs'],
+    };
+    expect(withDraft(odd, { ...toolDraft(odd), perChat: true }, '').runs).toEqual(odd.runs);
+  });
+
+  it('should send the names once and in order, and one argument for each line', () => {
+    const draft = {
+      ...toolDraft(files),
+      args: 'one\ntwo words',
+      named: [
+        { key: 1, name: 'Z' },
+        { key: 2, name: ' A ' },
+        { key: 3, name: '' },
+        { key: 4, name: 'A' },
+      ],
+    };
+    expect(withDraft(files, draft, '').runs).toEqual({
+      kind: 'server',
+      command: 'npx',
+      args: ['one', 'two words'],
+      env: ['A', 'Z'],
+    });
+  });
+
+  it('should send only typed secrets that it uses', () => {
+    const draft = {
+      ...toolDraft(files),
+      args: '--key=${KEY}',
+      values: { A: 'one', B: '', KEY: 'two', GONE: 'three' },
+    };
+    expect(referencedSecrets(draft)).toEqual(['KEY']);
+    expect(draftSecrets(draft)).toEqual({ A: 'one', KEY: 'two' });
+  });
+
+  it('should be the same version whether it is on or off', () => {
+    expect(toolVersion({ ...files, off: true })).toBe(toolVersion(files));
+    expect(toolVersion({ ...files, guide: 'x' })).not.toBe(toolVersion(files));
+  });
+});
+
+describe('where a new one goes', () => {
+  const place = (machineId: string | null, extra: Partial<ToolPlace> = {}): ToolPlace => ({
+    machineId,
+    name: machineId ?? 'here',
+    isHub: false,
+    isReachable: true,
+    ...extra,
+  });
+
+  it('should be the hub for one on the web, and here for all others', () => {
+    const places = [place(null), place('hub', { isHub: true })];
+    expect(placeFor('web', places)?.machineId).toBe('hub');
+    expect(placeFor('server', places)?.machineId).toBeNull();
+    const away = [place(null), place('hub', { isHub: true, isReachable: false })];
+    expect(placeFor('web', away)?.machineId).toBeNull();
+  });
+});
+
+describe('what is said of one', () => {
+  it('should ask the person only for what they can do', () => {
+    const tool = newTool('linear', 'web', ' https://mcp.linear.app/mcp ');
+    expect(tool.runs).toMatchObject({ url: 'https://mcp.linear.app/mcp' });
+    expect(toolNote(toolInfo(tool))).toBeNull();
+    const failed = toolInfo(webTool('x'), { state: 'failed', missing: ['A', 'B'] });
+    expect(toolNote(failed)?.text).toBe('Needs a value');
+    expect(toolTrouble({ tool: 'x', info: failed })).toEqual({
+      text: 'Agents can’t use it until A and B has a value.',
+      fix: 'value',
+    });
+    const ended = toolInfo(webTool('x'), { state: 'needs_sign_in', sign_in: { state: 'expired' } });
+    expect(toolTrouble({ tool: 'x', info: ended })?.text).toContain('has ended');
+  });
+});
