@@ -389,66 +389,14 @@ pub fn operation_name(request: &Request) -> String {
 }
 
 /// Whether `request` only looks, for the audit: the same look is written once
-/// in a while. One that is missing here is written each time.
+/// in a while, everything else each time.
 pub(crate) fn only_reads(request: &Request) -> bool {
-    use pu_core::protocol::{BrowserOp, SimOp, WorkspaceCommand};
+    use pu_core::protocol::{BrowserOp, Permission, SimOp, operations};
     match request {
         Request::Browser { op, .. } => matches!(op, BrowserOp::List | BrowserOp::Snapshot { .. }),
         Request::Sim { op, .. } => matches!(op, SimOp::List | SimOp::Snapshot { .. }),
-        Request::Workspace { command, .. } => matches!(command, WorkspaceCommand::Snapshot { .. }),
-        _ => matches!(
-            request,
-            Request::WhoAmI
-                | Request::Audit { .. }
-                | Request::Health
-                | Request::MachineStats
-                | Request::SubscribeMachineStats
-                | Request::Inventory { .. }
-                | Request::ResolveAgent { .. }
-                | Request::SubscribeProjects
-                | Request::ProjectLocations { .. }
-                | Request::Status { .. }
-                | Request::SubscribeStatus { .. }
-                | Request::Pulse { .. }
-                | Request::Logs { .. }
-                | Request::Read { .. }
-                | Request::Diff { .. }
-                | Request::AgentHealth { .. }
-                | Request::AgentTriggersGet { .. }
-                | Request::Attach { .. }
-                | Request::ConversationGet { .. }
-                | Request::ConversationPoll { .. }
-                | Request::ConversationSubscribe { .. }
-                | Request::ConversationDelivery { .. }
-                | Request::ConversationAttachmentRead { .. }
-                | Request::ConversationReviewSources { .. }
-                | Request::GetConfig { .. }
-                | Request::GetGlobalAgentSettings
-                | Request::ListTemplates { .. }
-                | Request::GetTemplate { .. }
-                | Request::ListAgentDefs { .. }
-                | Request::GetAgentDef { .. }
-                | Request::ListSwarmDefs { .. }
-                | Request::GetSwarmDef { .. }
-                | Request::ListTriggerPresets { .. }
-                | Request::GetTriggerPreset { .. }
-                | Request::CommitChecksGet { .. }
-                | Request::SkillsList { .. }
-                | Request::SkillRead { .. }
-                | Request::FsList { .. }
-                | Request::FsStat { .. }
-                | Request::FsRead { .. }
-                | Request::SubscribeFs { .. }
-                | Request::SuggestCloneDir { .. }
-                | Request::PushDevices
-                | Request::DaemonUpdateStatus
-                | Request::MeshStatus
-                | Request::MeshPeers
-                | Request::MeshPresence
-                | Request::MeshPolicyGet
-                | Request::MeshProjectSettingsGet
-                | Request::SubscribeMesh
-        ),
+        Request::Health | Request::WhoAmI => true,
+        _ => operations::operation(request).needs == Some(Permission::Read),
     }
 }
 
