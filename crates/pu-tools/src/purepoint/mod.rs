@@ -306,7 +306,7 @@ fn next(code: &str) -> &'static str {
     use crate::ops::spawn::{BASE_NOT_FOUND, COMMIT_NEEDED, NOT_PUBLISHED};
     match code {
         "DAEMON_NOT_RUNNING" => {
-            "PurePoint's daemon stopped answering. Call again in a few seconds: that starts it. If it still fails, ask the person to open PurePoint."
+            "PurePoint's daemon stopped answering. Call again in a few seconds. If it still fails, ask the person to open PurePoint."
         }
         "INCOMPATIBLE" | "PEER_VERSION" | "NOT_SUPPORTED" | "PEER_IDENTITY" | "REVOKED"
         | "CERT_EXPIRED" | "NOT_IN_ROSTER" | "NOT_IN_MESH" | "not_granted" => {

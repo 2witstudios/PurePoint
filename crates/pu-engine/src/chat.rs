@@ -353,6 +353,13 @@ struct Process {
     _containment: Containment,
 }
 
+/// Why this chat has no PurePoint tools.
+fn tools_notice(text: String) -> Effect {
+    Effect::event(Event::Item {
+        item: notice("tools-note".into(), text),
+    })
+}
+
 /// Something the person should know about this chat, once per `id`.
 fn notice(id: String, text: String) -> pu_core::conversation::Item {
     pu_core::conversation::Item {
@@ -3469,6 +3476,9 @@ impl ChatSession {
                         .current_mode
                         .as_deref();
                     effects.extend(self.start_notes(mode, tools_note));
+                } else {
+                    // A session the person switched to says it once used.
+                    effects.extend(tools_note.map(tools_notice));
                 }
                 if !effects.is_empty() {
                     self.run(inner, effects);
@@ -4028,15 +4038,10 @@ impl ChatSession {
                     item: notice(format!("launch-note-{at}"), note.clone()),
                 })
             });
-        let tools = tools.map(|text| {
-            Effect::event(Event::Item {
-                item: notice("tools-note".into(), text),
-            })
-        });
         self.version_note()
             .into_iter()
             .chain(flags)
-            .chain(tools)
+            .chain(tools.map(tools_notice))
             .collect()
     }
 

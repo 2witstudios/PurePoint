@@ -28,18 +28,23 @@ fn told(root: &Path, agent: &str) -> (Value, String) {
     panic!("{agent} was told of no server:\n{log}");
 }
 
-/// Turn the tools on or off for chats, as the apps do.
-async fn switch(project: &Project, on: bool) {
+/// Ask the daemon, as the apps do.
+async fn ask(project: &Project, request: Value) -> Value {
     let endpoint = pu_transport::Endpoint::for_socket(&project.socket).unwrap();
     let mut daemon = pu_transport::connect(&endpoint).await.unwrap();
-    let request = json!({"type": "update_global_agent_settings", "agent_tools": on});
     daemon
         .write_all(format!("{request}\n").as_bytes())
         .await
         .unwrap();
     let mut answer = String::new();
     BufReader::new(daemon).read_line(&mut answer).await.unwrap();
-    let answer: Value = serde_json::from_str(&answer).unwrap();
+    serde_json::from_str(&answer).unwrap()
+}
+
+/// Turn the tools on or off for chats.
+async fn switch(project: &Project, on: bool) {
+    let request = json!({"type": "update_global_agent_settings", "agent_tools": on});
+    let answer = ask(project, request).await;
     assert_eq!(answer["agent_tools"], on, "{answer:#}");
 }
 
@@ -83,6 +88,21 @@ async fn given_a_new_chat_should_have_this_daemons_tools_as_itself() {
     assert_eq!(listed["result"]["tools"], json!([]));
     let about = added.ask("server/discover", json!({})).await;
     assert_eq!(about["result"].get("instructions"), None, "{about:#}");
+
+    // A new name doesn't bring back the commands the tools replace.
+    let renamed = ask(
+        &project,
+        json!({"type": "rename", "project_root": project.root, "agent_id": agent, "name": "Host"}),
+    )
+    .await;
+    assert_eq!(renamed["name"], "Host", "{renamed:#}");
+    let note = project.root.join(format!(".pu/agent-context/{agent}.md"));
+    let note = std::fs::read_to_string(note).unwrap();
+    assert!(note.contains("You are \"Host\""), "{note}");
+    assert!(
+        note.contains("`agent_read`") && !note.contains("pu status"),
+        "{note}"
+    );
 
     // Off, the next chat starts without them.
     switch(&project, false).await;

@@ -126,6 +126,12 @@ impl Engine {
         // soon as it is written. The context note is fsync'd files and must
         // not delay it.
         self.notify_status_change(project_root).await;
+        // An open chat writes its own note: it knows whether its agent was
+        // given PurePoint's tools.
+        if let Some(chat) = self.live_chat(agent_id) {
+            chat.renamed().await;
+            return true;
+        }
         let (agent, worktree, cwd) = match location {
             AgentLocation::Root(agent) => (agent, None, self.root_agent_cwd(project_root)),
             AgentLocation::Worktree { agent, worktree } => {

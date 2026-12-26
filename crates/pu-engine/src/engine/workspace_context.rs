@@ -269,13 +269,13 @@ impl WorkspaceContext {
 /// How an agent with PurePoint's tools works with other agents. The tools'
 /// own descriptions say how each is used.
 const TOOLS: &str = "\
-- You have PurePoint's tools: `agent_list`, `agent_read`, `agent_send`, `agent_spawn`, `agent_wait`, `agent_interrupt`, `agent_end` and `worktree_list`. Use them to work with other agents and worktrees, not the `pu` commands that do the same. If you don't see them, search your tools for `purepoint`.
+- You have PurePoint's tools: `agent_list`, `agent_read`, `agent_send`, `agent_spawn`, `agent_wait`, `agent_interrupt`, `agent_end` and `worktree_list`. Use them to work with other agents and worktrees, not the `pu` commands that do the same. If you don't see them, search your tools for `purepoint`; if they aren't there either, the `pu` skill has the commands.
 - `agent_list` marks you with `you`, and shows your current name if you were renamed. `PU_AGENT_ID` is your own ID, and this note is at the path in `PU_AGENT_CONTEXT`.
 ";
 
 /// The same for an agent of the machine Home, which the tools don't cover.
 const HOME_TOOLS: &str = "\
-- For agents in projects, use PurePoint's tools: `agent_list`, `agent_read`, `agent_send`, `agent_spawn`, `agent_wait` and the others. Name the `project`, or list with `all_projects`. If you don't see them, search your tools for `purepoint`.
+- For agents in projects, use PurePoint's tools: `agent_list`, `agent_read`, `agent_send`, `agent_spawn`, `agent_wait` and the others. Name the `project`, or list with `all_projects`. If you don't see them, search your tools for `purepoint`; if they aren't there either, the `pu` skill has the commands.
 ";
 
 /// The driver whose instruction flags `command` takes, when it is that agent's own CLI.
