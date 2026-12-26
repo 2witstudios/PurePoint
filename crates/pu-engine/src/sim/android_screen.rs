@@ -33,6 +33,9 @@ const JPEG_QUALITY: u8 = 75;
 const WHEEL_REST: Duration = Duration::from_millis(120);
 /// How long the phone gets to take over the clipboard.
 const CLIPBOARD: Duration = Duration::from_millis(400);
+/// How many events of its keyboard the phone surely holds while it is too busy to read them.
+/// Linux keeps 64, and throws them all away when one more comes.
+const QUEUE: usize = 32;
 /// `uiautomator` refuses while something on the screen keeps moving.
 const LOOKS: u32 = 3;
 
@@ -604,11 +607,16 @@ impl Hands {
             tokio::time::sleep(CLIPBOARD).await;
             return self.stroke("KeyV", Some("ControlLeft")).await;
         };
-        for (code, shifted) in strokes {
-            self.stroke(code, shifted.then_some("ShiftLeft")).await?;
-            tokio::time::sleep(keys::PACE).await;
+        // Nothing says when the phone has read a key, so only what its queue holds goes as
+        // keys: at once, for a person who types.
+        if events(&strokes) <= QUEUE {
+            for (code, shifted) in strokes {
+                self.stroke(code, shifted.then_some("ShiftLeft")).await?;
+                tokio::time::sleep(keys::PACE).await;
+            }
+            return Ok(());
         }
-        Ok(())
+        self.adb.feed(&self.serial, &typing(text)).await
     }
 
     async fn act(&mut self, input: ScreenInput) -> SimResult<()> {
@@ -651,6 +659,36 @@ impl Hands {
             }
         }
     }
+}
+
+/// How many events of the keyboard `strokes` are: a key goes down and up, Shift too, and each
+/// of them ends with one more.
+fn events(strokes: &[(&str, bool)]) -> usize {
+    strokes
+        .iter()
+        .map(|(_, shifted)| if *shifted { 8 } else { 4 })
+        .sum()
+}
+
+/// A script that types `text` past the keyboard, waiting until each key has arrived.
+fn typing(text: &str) -> String {
+    let mut script = String::from("set -e\n");
+    for line in text.split_inclusive(['\n', '\t']) {
+        let plain = line.trim_end_matches(['\n', '\t']);
+        // `input` takes "%s" for a space, so the two go apart.
+        for part in plain.replace("%s", "%\0s").split('\0') {
+            if !part.is_empty() {
+                let quoted = part.replace('\'', r"'\''");
+                script.push_str(&format!("input text '{quoted}' </dev/null\n"));
+            }
+        }
+        match &line[plain.len()..] {
+            "\n" => script.push_str("input keyevent ENTER </dev/null\n"),
+            "\t" => script.push_str("input keyevent TAB </dev/null\n"),
+            _ => {}
+        }
+    }
+    script
 }
 
 struct EmulatorScreen {
@@ -919,6 +957,43 @@ impl Screens for Emulators {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_text_should_count_the_events_its_keys_make() {
+        let count = |text: &str| {
+            let strokes: Vec<_> = text.chars().filter_map(keys::stroke).collect();
+            events(&strokes)
+        };
+        assert_eq!(count("123456"), 24);
+        assert_eq!(count("aB"), 12);
+        assert!(count("a password") > QUEUE);
+    }
+
+    #[test]
+    fn given_text_should_type_it_as_it_is_whatever_a_shell_or_input_makes_of_it() {
+        let typed = |text: &str| -> Vec<String> {
+            let script = typing(text);
+            let lines = script.lines().skip(1);
+            lines
+                .map(|line| line.strip_suffix(" </dev/null").unwrap().into())
+                .collect()
+        };
+        assert_eq!(typed("it's $HOME"), [r"input text 'it'\''s $HOME'"]);
+        assert_eq!(
+            typed("100%safe"),
+            ["input text '100%'", "input text 'safe'"]
+        );
+        assert_eq!(
+            typed("a\n\tb\n"),
+            [
+                "input text 'a'",
+                "input keyevent ENTER",
+                "input keyevent TAB",
+                "input text 'b'",
+                "input keyevent ENTER",
+            ]
+        );
+    }
 
     #[test]
     fn given_messages_should_write_and_read_protobuf() {
