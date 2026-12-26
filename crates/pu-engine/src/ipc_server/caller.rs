@@ -25,7 +25,7 @@ pub(super) enum Said {
     /// The line of the audit goes with the answer.
     Request(Box<Request>, Option<Entry>),
     /// Not a request. The next line may be one.
-    Unreadable(Response, Option<Entry>),
+    Unreadable(Refusal, Option<Entry>),
     /// It may ask for nothing: tell it, and close.
     Refused(Refusal),
 }
@@ -84,7 +84,10 @@ impl Caller {
             }
             Err(error) => {
                 let entry = engine.asked(&self.principal, None, machine).await;
-                Said::Unreadable(Response::error("PARSE_ERROR", error.to_string()), entry)
+                Said::Unreadable(
+                    Box::new(Response::error("PARSE_ERROR", error.to_string())),
+                    entry,
+                )
             }
         }
     }

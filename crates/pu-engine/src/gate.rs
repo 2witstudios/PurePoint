@@ -12,6 +12,7 @@ use pu_core::types::CommitCheck;
 mod output;
 mod running;
 pub use running::RunningChecks;
+pub(crate) use running::Whose;
 
 /// How much of a check's output is kept: the end, where commands say what
 /// went wrong.
@@ -50,7 +51,13 @@ pub(crate) async fn run_commit_checks(
     for check in checks {
         let limit = Duration::from_secs(check.timeout_secs);
         let run = running
-            .start(caller, None, &check.command, cwd, env, &hook_env)?
+            .start(
+                Whose { caller, chat: None },
+                &check.command,
+                cwd,
+                env,
+                &hook_env,
+            )?
             .finish(limit)
             .await?;
         if let Some(hook) = hook
@@ -295,7 +302,7 @@ mod tests {
         env: &[(String, String)],
     ) -> io::Result<CheckRun> {
         RunningChecks::default()
-            .start(&Principal::Local, None, command, cwd, env, &[])?
+            .start(Whose::persons(None), command, cwd, env, &[])?
             .finish(timeout)
             .await
     }
@@ -309,7 +316,14 @@ mod tests {
     #[cfg(windows)]
     async fn run_in(shell: &GateShell, command: &str) -> CheckRun {
         RunningChecks::default()
-            .start_in(shell, None, command, &std::env::temp_dir(), &env(), &[])
+            .start_in(
+                shell,
+                Whose::persons(None),
+                command,
+                &std::env::temp_dir(),
+                &env(),
+                &[],
+            )
             .unwrap()
             .finish(LONG)
             .await
@@ -469,7 +483,7 @@ mod tests {
         let checks = RunningChecks::default();
         let outlived = child_outlived(async |command, dir| {
             let running = checks
-                .start(&Principal::Local, None, command, dir, &env(), &[])
+                .start(Whose::persons(None), command, dir, &env(), &[])
                 .unwrap();
             let run = tokio::spawn(running.finish(LONG));
             while !dir.join("started").exists() {
@@ -481,7 +495,7 @@ mod tests {
             assert!(!run.timed_out);
             assert!(
                 checks
-                    .start(&Principal::Local, None, command, dir, &env(), &[])
+                    .start(Whose::persons(None), command, dir, &env(), &[])
                     .is_err()
             );
         })
@@ -495,7 +509,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let starts = |chat| {
             checks
-                .start(&Principal::Local, Some(chat), "exit 0", &dir, &env(), &[])
+                .start(Whose::persons(Some(chat)), "exit 0", &dir, &env(), &[])
                 .is_ok()
         };
         let held = checks.hold(&["held".to_owned()]);

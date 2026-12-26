@@ -499,7 +499,16 @@ impl Engine {
             started_by: agent.started_by.clone(),
             call: None,
         });
-        let started = self.checks.start(&caller, owner, &command, &cwd, &env, &[]);
+        let started = self.checks.start(
+            crate::gate::Whose {
+                caller: &caller,
+                chat: owner,
+            },
+            &command,
+            &cwd,
+            &env,
+            &[],
+        );
         // Looked at again once it is listed: a chat that stops from here on
         // finds the check and kills it.
         if !self.is_still_due(chat, &agent, view).await {

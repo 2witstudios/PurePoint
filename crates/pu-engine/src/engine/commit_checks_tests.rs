@@ -330,8 +330,7 @@ async fn given_a_worktree_should_run_checks_with_its_own_build_cache() {
     let limit = Duration::from_secs(60);
     let run = gate::RunningChecks::default()
         .start(
-            &crate::principal::Principal::Local,
-            None,
+            gate::Whose::persons(None),
             command,
             &project.root,
             &env,

@@ -37,6 +37,23 @@ struct Trees {
     running: HashMap<u64, Tree>,
 }
 
+/// Whom a check is run for.
+#[derive(Clone, Copy)]
+pub(crate) struct Whose<'a> {
+    /// Whose word it acts on.
+    pub caller: &'a Principal,
+    /// The chat it stops with, for one that a trigger runs.
+    pub chat: Option<&'a str>,
+}
+
+#[cfg(test)]
+impl<'a> Whose<'a> {
+    pub fn persons(chat: Option<&'a str>) -> Self {
+        let caller = &Principal::Local;
+        Self { caller, chat }
+    }
+}
+
 struct Tree {
     chat: Option<String>,
     pid: u32,
@@ -70,30 +87,29 @@ impl RunningChecks {
     }
 
     /// Start `command` in the machine's check shell with exactly `env`, plus
-    /// what a Git hook passes on. It acts for `caller`.
+    /// what a Git hook passes on.
     pub(crate) fn start(
         &self,
-        caller: &Principal,
-        chat: Option<&str>,
+        whose: Whose<'_>,
         command: &str,
         cwd: &Path,
         env: &[(String, String)],
         hook_env: &[(&str, &OsStr)],
     ) -> io::Result<RunningCheck> {
-        self.start_in(gate_shell(), caller, chat, command, cwd, env, hook_env)
+        self.start_in(gate_shell(), whose, command, cwd, env, hook_env)
     }
 
     /// [`Self::start`], in `shell`.
     pub(super) fn start_in(
         &self,
         shell: &GateShell,
-        caller: &Principal,
-        chat: Option<&str>,
+        whose: Whose<'_>,
         command: &str,
         cwd: &Path,
         env: &[(String, String)],
         hook_env: &[(&str, &OsStr)],
     ) -> io::Result<RunningCheck> {
+        let Whose { caller, chat } = whose;
         let (output, writer) = Output::capture()?;
         let mut child = shell.command(command);
         child
