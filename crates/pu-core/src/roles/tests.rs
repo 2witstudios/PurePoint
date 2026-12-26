@@ -8,8 +8,13 @@ fn reviewer() -> Access {
     role(builtin::content(REVIEWER).unwrap()).within(REVIEWER, &Access::full())
 }
 
+fn try_run(access: &Access, line: &str) -> Result<(), String> {
+    let home = Path::new(env!("CARGO_MANIFEST_DIR"));
+    access.runs(line, home, home)
+}
+
 fn runs(access: &Access, line: &str) -> bool {
-    access.runs(line).is_ok()
+    try_run(access, line).is_ok()
 }
 
 #[test]
@@ -25,10 +30,11 @@ fn given_the_built_in_roles_should_be_everything_and_only_looking() {
     for line in [
         "git status && git diff main...HEAD -- src",
         "gh pr comment 7 --body 'Two things: a && b > c'",
-        "cd crates && git log --oneline -5 | head -3",
-        "cat README.md 2>/dev/null",
+        "cd src && git log --oneline -5 main..HEAD 2>/dev/null",
+        "cd src; cd ..; git show HEAD:crates/pu-core/Cargo.toml",
+        "gh pr diff 7 --color never",
     ] {
-        assert_eq!(reviewer.runs(line), Ok(()), "{line}");
+        assert_eq!(try_run(&reviewer, line), Ok(()), "{line}");
     }
     for line in [
         "git push",
@@ -42,6 +48,20 @@ fn given_the_built_in_roles_should_be_everything_and_only_looking() {
         "sh -c 'git status'",
         "xargs git diff",
         "touch x",
+        "git diff /dev/null /etc/passwd",
+        "git diff --no-index a b",
+        "git diff a ../../../x",
+        "git blame --contents=/etc/passwd README.md",
+        "cat README.md",
+        "gh pr view 7 -cw",
+        "gh pr comment 7 -F.env",
+        "gh pr comment 7 --body-file .env",
+        "cd .. && git status",
+        "cd /; git status",
+        "cd src/../.. && git status",
+        "cd",
+        "cd -",
+        "cd nowhere && git status",
     ] {
         assert!(!runs(&reviewer, line), "{line}");
     }
@@ -49,15 +69,31 @@ fn given_the_built_in_roles_should_be_everything_and_only_looking() {
     assert!(!reviewer.may_start(REVIEWER));
 }
 
+/// A branch can bring a link to anywhere.
+#[cfg(unix)]
+#[test]
+fn given_a_link_out_of_its_folder_should_not_follow_it() {
+    let home = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/", home.path().join("out")).unwrap();
+    std::fs::create_dir(home.path().join("in")).unwrap();
+    let run = |line| reviewer().runs(line, home.path(), home.path());
+    assert_eq!(run("cd in && git status"), Ok(()));
+    assert!(
+        run("cd out && git status")
+            .unwrap_err()
+            .contains("stays in")
+    );
+}
+
 #[test]
 fn given_a_command_it_does_not_have_should_say_which_it_has() {
-    let why = reviewer().runs("gh pr merge 7").unwrap_err();
+    let why = try_run(&reviewer(), "gh pr merge 7").unwrap_err();
     assert!(
         why.contains("`reviewer`") && why.contains("`gh pr merge 7`"),
         "{why}"
     );
     assert!(
-        why.contains("`gh pr view`") && !why.contains("`ls`"),
+        why.contains("`gh pr view`") && !why.contains("`git status`"),
         "{why}"
     );
 }
@@ -73,6 +109,7 @@ fn given_a_role_that_can_not_be_kept_should_refuse_it() {
         ),
         ("permissions: [configure]\ncommands: [ls]", "`configure`"),
         ("permissions: [admin]\ncommands: [ls]", "`admin`"),
+        ("permissions: [simulator]\ncommands: [ls]", "`simulator`"),
         (
             "permissions: [read]\nmay_start: [reviewer]",
             "needs the permission `start`",

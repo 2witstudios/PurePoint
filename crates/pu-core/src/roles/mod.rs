@@ -52,16 +52,53 @@ pub struct Role {
 pub enum CommandRule {
     /// `git diff`
     Run(String),
-    /// The same, but refused with an argument that begins with one of
-    /// `without`.
-    #[serde(rename_all = "snake_case")]
-    Limited { run: String, without: Vec<String> },
+    /// The same, but not with every argument.
+    Limited(Limited),
+}
+
+/// A command with arguments it can't have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct Limited {
+    run: String,
+    /// What no argument begins with. A letter (`-w`) is also found among
+    /// others (`-cw`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    without: Vec<String>,
+    /// No argument is a path out of the folder it runs in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    here: bool,
+}
+
+impl Limited {
+    fn allows(&self, arg: &str) -> bool {
+        let without = self.without.iter().all(|not| {
+            let letter = not.strip_prefix('-').filter(|rest| rest.len() == 1);
+            let letters = arg.strip_prefix('-').filter(|rest| !rest.starts_with('-'));
+            let among = letter
+                .zip(letters)
+                .is_some_and(|(one, all)| all.contains(one));
+            !among && !arg.starts_with(not.as_str())
+        });
+        // Also in `--option=path`.
+        let mut paths = arg.split(['=', ':']);
+        without && (!self.here || paths.all(stays_here))
+    }
+}
+
+/// Whether `path` names nothing outside the folder it is read in. `a..b` is
+/// a range of Git's.
+fn stays_here(path: &str) -> bool {
+    let absolute = path.starts_with(['/', '\\', '~']) || Path::new(path).is_absolute();
+    !absolute && path.split(['/', '\\']).all(|part| part != "..")
 }
 
 impl CommandRule {
     fn run(&self) -> &str {
-        let (Self::Run(run) | Self::Limited { run, .. }) = self;
-        run
+        match self {
+            Self::Run(run) | Self::Limited(Limited { run, .. }) => run,
+        }
     }
 
     fn allows(&self, words: &[String]) -> bool {
@@ -73,10 +110,25 @@ impl CommandRule {
         begins
             && match self {
                 Self::Run(_) => true,
-                Self::Limited { without, .. } => {
-                    !rest.any(|arg| without.iter().any(|not| arg.starts_with(not.as_str())))
-                }
+                Self::Limited(limited) => rest.all(|arg| limited.allows(arg)),
             }
+    }
+}
+
+/// As a refusal says it.
+impl std::fmt::Display for CommandRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "`{}`", self.run())?;
+        let Self::Limited(limited) = self else {
+            return Ok(());
+        };
+        if !limited.without.is_empty() {
+            write!(f, " without `{}`", limited.without.join("`, `"))?;
+        }
+        if limited.here {
+            f.write_str(" on paths in this folder")?;
+        }
+        Ok(())
     }
 }
 
@@ -100,6 +152,7 @@ impl Role {
                 let any = [
                     Permission::TerminalInput,
                     Permission::Configure,
+                    Permission::Simulator,
                     Permission::Admin,
                 ];
                 if let Some(permission) = any.into_iter().find(|p| has(*p)) {
@@ -119,8 +172,8 @@ impl Role {
                             "`{run}` is not a command's first words, such as `git diff`"
                         ));
                     }
-                    if let CommandRule::Limited { without, .. } = rule
-                        && without.iter().any(String::is_empty)
+                    if let CommandRule::Limited(limited) = rule
+                        && limited.without.iter().any(String::is_empty)
                     {
                         return Err(format!("`without` of `{run}` holds nothing in one place"));
                     }
@@ -268,14 +321,16 @@ impl Access {
         access
     }
 
-    /// Whether it may run the shell line `line`, or why not.
-    pub fn runs(&self, line: &str) -> Result<(), String> {
+    /// Whether it may run the shell line `line` in `cwd`, which is `home` or
+    /// in it, or why not.
+    pub fn runs(&self, line: &str, cwd: &Path, home: &Path) -> Result<(), String> {
         if !self.is_confined() {
             return Ok(());
         }
+        let mut cwd = cwd.to_path_buf();
         for words in shell::commands(line)? {
-            // It runs nothing.
             if words[0] == "cd" {
+                cwd = go(&cwd, home, &words[1..])?;
                 continue;
             }
             for confine in &self.confines {
@@ -293,15 +348,7 @@ impl Access {
         if same.is_empty() {
             same.extend(&confine.commands);
         }
-        let listed: Vec<_> = same
-            .iter()
-            .map(|rule| match rule {
-                CommandRule::Run(run) => format!("`{run}`"),
-                CommandRule::Limited { run, without } => {
-                    format!("`{run}` without `{}`", without.join("`, `"))
-                }
-            })
-            .collect();
+        let listed: Vec<_> = same.iter().map(|rule| rule.to_string()).collect();
         let command: String = words.join(" ").chars().take(200).collect();
         format!(
             "the role `{}` doesn't allow `{command}`. It allows: {}",
@@ -322,6 +369,24 @@ impl Access {
                 })
         })
     }
+}
+
+/// Where `cd` with `args` goes from `cwd`, if that is in `home`. Links are
+/// followed, as Git follows them.
+fn go(cwd: &Path, home: &Path, args: &[String]) -> Result<PathBuf, String> {
+    let [to] = args else {
+        return Err("`cd` takes one folder with this role".into());
+    };
+    let real = |path: &Path| {
+        let real = path.canonicalize();
+        real.map_err(|error| format!("`cd {to}`: {error}"))
+    };
+    let there = real(&cwd.join(to))?;
+    // `cd -` and options go elsewhere than a folder of that name.
+    if to.starts_with('-') || !there.starts_with(real(home)?) {
+        return Err(format!("this role stays in {}", home.display()));
+    }
+    Ok(there)
 }
 
 /// Where a role comes from.

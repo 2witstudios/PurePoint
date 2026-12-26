@@ -164,8 +164,8 @@ operations! {
             Sim { op } => sim_operation(op);
             Workspace { command } => workspace_operation(command);
             ConversationAction { action } => conversation_operation(action);
-            // Text for an agent's prompt. The daemon asks for `terminal_input`
-            // when what reads it is a shell.
+            // Text for a terminal can answer a prompt or run a command there,
+            // whether an agent reads it or a shell.
             Input { submit } => if *submit { SUBMIT } else { KEYS };
         }
 
@@ -244,7 +244,7 @@ operations! {
         ];
 
         // Panes, pages and simulators, streamed to an app.
-        Workspace, App("the app that shows the workspace"): [SubscribeWorkspace, AnswerWorkspace];
+        Admin, App("the app that shows the workspace"): [SubscribeWorkspace, AnswerWorkspace];
         Browser, App("the pane that shows a page"): [BrowserAttach];
         Simulator, App("the pane that shows a simulator"): [SimAttach];
 
@@ -281,7 +281,7 @@ operations! {
 /// Text typed into an agent and sent.
 const SUBMIT: Operation = Operation {
     name: "Input:submit",
-    needs: Some(Permission::Message),
+    needs: Some(Permission::TerminalInput),
     reach: Reach::Tool("agent_send"),
 };
 
@@ -410,7 +410,7 @@ mod tests {
         });
         assert_eq!(needs(&looks), Some(Permission::Browser));
         assert_eq!(needs(&runs_code), Some(Permission::BrowserScript));
-        assert_eq!(needs(&input(true)), Some(Permission::Message));
+        assert_eq!(needs(&input(true)), Some(Permission::TerminalInput));
         assert_eq!(needs(&input(false)), Some(Permission::TerminalInput));
     }
 
