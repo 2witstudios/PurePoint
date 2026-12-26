@@ -10,6 +10,7 @@ Every chat with Claude Code, Codex, pi or an ACP agent such as OpenCode has the 
 - **A sandboxed Codex chat can look but not act.** Codex's sandbox keeps its commands away from PurePoint, and the tools run outside it. So unless the chat's sandbox is Full access, it can list and read agents, worktrees and what is saved, and everything else is refused with `SANDBOXED`. The agent can still ask you to approve the `pu` command. This doesn't cover a `pu mcp` you added to Codex yourself without the `env_vars` below: PurePoint can't tell which chat that one is in.
 - **If you added `pu mcp` yourself**, keep it for use outside PurePoint. In a chat that has the tools, your copy offers none, so nothing is there twice. Codex needs the `env_vars` below for that.
 - **pi** needs version 0.99 or later.
+- **Claude Code on a computer whose organization sets its MCP servers** (`managed-mcp.json`) takes no others, so its chats go without these tools and use the `pu` commands.
 - Agents in a terminal don't get the tools. Add them as below.
 
 ## Add it elsewhere

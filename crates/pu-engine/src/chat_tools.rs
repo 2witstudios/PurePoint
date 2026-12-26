@@ -15,6 +15,16 @@ pub(crate) const SERVER: &str = "purepoint";
 /// The first pi with MCP servers of its own.
 const PI_WITH_SERVERS: [u64; 2] = [0, 99];
 
+/// Where an organization sets which MCP servers Claude Code has. It then takes
+/// no others, and refuses to start when it is given one.
+const CLAUDE_MANAGED: &str = if cfg!(target_os = "macos") {
+    "/Library/Application Support/ClaudeCode/managed-mcp.json"
+} else if cfg!(windows) {
+    r"C:\Program Files\ClaudeCode\managed-mcp.json"
+} else {
+    "/etc/claude-code/managed-mcp.json"
+};
+
 /// What it takes to give a chat this daemon's tools.
 #[derive(Debug, Clone)]
 pub struct ChatTools {
@@ -25,6 +35,8 @@ pub struct ChatTools {
     /// Holds the files that tell an agent of the server, each as long as its
     /// process runs.
     dir: PathBuf,
+    /// [`CLAUDE_MANAGED`].
+    claude_managed: PathBuf,
 }
 
 /// The servers for one agent process.
@@ -61,6 +73,7 @@ impl ChatTools {
             program,
             socket: socket.to_owned(),
             dir,
+            claude_managed: CLAUDE_MANAGED.into(),
         }
     }
 
@@ -88,6 +101,12 @@ impl ChatTools {
                 .is_some_and(|version| version.as_slice() < &PI_WITH_SERVERS[..])
         {
             return Err("this version of pi takes no MCP servers; update pi".into());
+        }
+        if kind == DriverKind::Claude && self.claude_managed.exists() {
+            return Err(format!(
+                "your organization sets which MCP servers Claude Code has ({})",
+                self.claude_managed.display()
+            ));
         }
         let (tools, agent_id, project) = (self.clone(), agent_id.to_owned(), project.to_owned());
         tokio::task::spawn_blocking(move || {
@@ -227,6 +246,14 @@ mod tests {
         let mut tools = tools(dir.path());
         let old = tools.give(DriverKind::Pi, Some("0.98.2"), "ag-1", "/work", None);
         assert!(old.await.unwrap_err().contains("update pi"));
+        // Claude Code would refuse to start.
+        tools.claude_managed = dir.path().join("managed-mcp.json");
+        std::fs::write(&tools.claude_managed, "{}").unwrap();
+        let managed = tools.give(DriverKind::Claude, None, "ag-1", "/work", None);
+        assert!(managed.await.unwrap_err().contains("your organization"));
+        let other = tools.give(DriverKind::Codex, None, "ag-1", "/work", None);
+        assert!(other.await.unwrap().is_some());
+        std::fs::remove_file(&tools.claude_managed).unwrap();
         tools.program = dir.path().join("gone");
         let missing = tools.give(DriverKind::Codex, None, "ag-1", "/work", None);
         assert!(missing.await.unwrap_err().contains("gone is missing"));
