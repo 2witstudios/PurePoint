@@ -4,13 +4,16 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use pu_core::mesh::machine_address::IdKind;
-use pu_core::protocol::{ChangedFile, InventoryKind, Request, Response, WorktreeChanges};
+use pu_core::protocol::{
+    AgreedLoss, ChangedFile, InventoryKind, Request, Response, WorktreeChanges,
+};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::list::page;
 use super::{Failure, Found, Outcome, READ_SIZE, Session};
+use crate::Error;
 use crate::machines::Reach;
 use crate::ops::agent::unexpected;
 use crate::ops::list::list;
@@ -56,15 +59,27 @@ pub async fn diff(session: Session, args: Diff) -> Outcome {
             value["added"] = json!(added);
             value["removed"] = json!(removed);
             value["commits_only_here"] = json!(changes.commits_only_here);
+            if !changes.ignored.is_empty() {
+                value["ignored_files"] = json!(some(&changes.ignored));
+            }
+            if !changes.submodules.is_empty() {
+                value["submodules"] = json!(changes.submodules);
+            }
             value
         }
     };
     value["id"] = json!(found.address());
     value["branch"] = json!(changes.branch);
-    if let Some(base) = changes.base_branch {
-        value["base"] = json!(base);
+    match changes.base_branch {
+        Some(base) => value["base"] = json!(base),
+        None => value["compared_with"] = json!("its last commit: its base branch isn't known here"),
     }
     Ok(value)
+}
+
+/// As many of `names` as are shown, and how many there are.
+fn some(names: &[String]) -> Value {
+    json!({"count": names.len(), "some": &names[..names.len().min(NAMED)]})
 }
 
 fn row(file: &ChangedFile) -> Value {
@@ -122,8 +137,11 @@ pub struct Remove {
 pub async fn remove(session: Session, args: Remove) -> Outcome {
     let found = session.find(&args.worktree, IdKind::Worktree, None, true);
     let found = found.await?;
-    let (loss, inside) = loss(&found).await?;
-    if inside.contains(&session.agent().unwrap_or_default().to_owned()) && !found.route.is_remote()
+    let (loss, agreed) = loss(&found).await?;
+    if agreed
+        .agents
+        .contains(&session.agent().unwrap_or_default().to_owned())
+        && !found.route.is_remote()
     {
         return Err(Failure::new(
             "INVALID_ARGUMENT",
@@ -131,27 +149,41 @@ pub async fn remove(session: Session, args: Remove) -> Outcome {
             "Say that it can be removed when you are done.",
         ));
     }
-    // It stands for exactly what was shown, so nothing newer goes unseen.
+    // It stands for all that is there, also where only some of it is shown.
     let confirm = {
         let mut hasher = DefaultHasher::new();
-        (found.address(), loss.to_string()).hash(&mut hasher);
+        (found.address(), &agreed.state, &agreed.agents).hash(&mut hasher);
         format!("{:016x}", hasher.finish())
     };
-    if args.confirm.as_deref() != Some(&*confirm) {
-        let changed = args.confirm.is_some();
-        return Ok(json!({
+    let ask = |changed: bool| {
+        json!({
             "id": found.address(),
             "state": if changed { "changed_since" } else { "not_removed_yet" },
             "would_be_lost": loss,
             "confirm": confirm,
-            "next": "Nothing is deleted yet. If all of this may go, call again with `confirm`. If you aren't sure, ask whoever owns the work.",
-        }));
+            "next": "Nothing is deleted yet. worktree_diff shows more of it. If all of this may go, call again with `confirm`. If you aren't sure, ask whoever owns the work.",
+        })
+    };
+    if args.confirm.as_deref() != Some(&*confirm) {
+        return Ok(ask(args.confirm.is_some()));
     }
     let request = Request::DeleteWorktreeLocal {
         project_root: found.project.clone().unwrap_or_default(),
         worktree_id: found.id.clone(),
+        agreed: Some(agreed),
     };
-    match found.daemon().ask(&request).await? {
+    let answer = match found.daemon().ask(&request).await {
+        // Between the look above and the lock there.
+        Err(Error::DaemonError { code, message, .. }) if code == "WORKTREE_CHANGED" => {
+            return Err(Failure::new(
+                "WORKTREE_CHANGED",
+                message,
+                "Call again without `confirm` to see what would be lost now.",
+            ));
+        }
+        answer => answer?,
+    };
+    match answer {
         Response::DeleteWorktreeResult {
             killed_agents,
             branch_deleted,
@@ -175,8 +207,8 @@ pub async fn remove(session: Session, args: Remove) -> Outcome {
     }
 }
 
-/// What goes with the worktree, and the agents in it.
-async fn loss(found: &Found) -> Result<(Value, Vec<String>), Failure> {
+/// What goes with the worktree, for the caller and for the daemon.
+async fn loss(found: &Found) -> Result<(Value, AgreedLoss), Failure> {
     let reach = Reach::One(found.route.clone());
     let project = found.project.clone();
     let all = list(
@@ -200,20 +232,29 @@ async fn loss(found: &Found) -> Result<(Value, Vec<String>), Failure> {
         "folder": path,
         "agents": agents.iter().map(label).collect::<Vec<_>>(),
     });
-    match changes(found, None).await {
+    let state = match changes(found, None).await {
         Ok(changes) => {
             let unsaved = changes.files.iter().filter(|file| file.uncommitted);
-            let unsaved: Vec<_> = unsaved.map(|file| &file.path).collect();
+            let unsaved: Vec<_> = unsaved.map(|file| file.path.clone()).collect();
             loss["commits_on_no_other_branch"] = json!(changes.commits_only_here);
-            loss["uncommitted_files"] = json!(unsaved.len());
-            if !unsaved.is_empty() {
-                loss["some_of_them"] = json!(&unsaved[..unsaved.len().min(NAMED)]);
+            loss["uncommitted_files"] = some(&unsaved);
+            if !changes.ignored.is_empty() {
+                loss["ignored_files"] = some(&changes.ignored);
             }
+            if !changes.submodules.is_empty() {
+                loss["submodules"] = json!(changes.submodules);
+            }
+            Some(changes.state)
         }
-        // Its folder may be gone or broken, which is a reason to remove it.
-        Err(failure) => loss["unknown"] = json!(failure.message),
-    }
-    Ok((loss, agents))
+        // Nothing is left in it to lose. Any other failure says nothing of
+        // what is there.
+        Err(failure) if failure.code == "WORKTREE_MISSING" => {
+            loss["folder_is_gone"] = json!(true);
+            None
+        }
+        Err(failure) => return Err(failure),
+    };
+    Ok((loss, AgreedLoss { state, agents }))
 }
 
 async fn changes(found: &Found, file: Option<String>) -> Result<WorktreeChanges, Failure> {

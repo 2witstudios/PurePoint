@@ -16,6 +16,9 @@ use crate::ops::agent::unexpected;
 /// How long the other machines have to answer.
 const OTHERS: Duration = Duration::from_secs(5);
 
+/// The most said of one definition in a list, in characters.
+const ABOUT: usize = 300;
+
 /// List what is saved to start agents from.
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -79,7 +82,7 @@ async fn all(place: &Place, kind: Kind) -> Result<(&'static str, Vec<Value>), Fa
             let row = |found: &pu_core::protocol::RoleInfo| {
                 let mut row = json!({"name": found.name});
                 if let Some(role) = &found.role {
-                    row["about"] = json!(role.description);
+                    row["about"] = json!(clip(&role.description, ABOUT));
                     row["permissions"] = json!(role.permissions);
                     if let Some(commands) = &role.commands {
                         let commands = commands.iter().map(ToString::to_string);
@@ -96,7 +99,7 @@ async fn all(place: &Place, kind: Kind) -> Result<(&'static str, Vec<Value>), Fa
             ("roles", roles.iter().map(row).collect())
         }
         Response::TemplateList { templates } => {
-            let row = |it: &pu_core::protocol::TemplateInfo| json!({"name": it.name, "about": it.description, "agent": it.agent, "vars": it.variables});
+            let row = |it: &pu_core::protocol::TemplateInfo| json!({"name": it.name, "about": clip(&it.description, ABOUT), "agent": it.agent, "vars": it.variables});
             ("templates", templates.iter().map(row).collect())
         }
         Response::AgentDefList { agent_defs } => {

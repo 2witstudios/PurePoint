@@ -11,9 +11,10 @@ use pu_core::protocol::{
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::place::Place;
-use super::{Failure, LIST_SIZE, Outcome, PATIENCE, READ_SIZE, Session};
+use super::{Failure, LIST_SIZE, Outcome, PATIENCE, READ_SIZE, Session, clip};
 use crate::Error;
 use crate::ops::agent::unexpected;
 
@@ -21,6 +22,10 @@ use crate::ops::agent::unexpected;
 const SETTLE: Duration = Duration::from_millis(500);
 /// Log lines shown when it isn't said how many.
 const LINES: u32 = 100;
+/// The most of one, in characters.
+const LINE: usize = 2000;
+/// Between two looks at one that is starting.
+const LOOK: Duration = Duration::from_secs(1);
 
 fn wrong(message: impl Into<String>, next: &str) -> Failure {
     Failure::new("INVALID_ARGUMENT", message, next)
@@ -39,6 +44,8 @@ struct Phone {
     caller: Option<String>,
     /// As the daemon there knows it.
     id: Option<String>,
+    /// [`Session::due`].
+    due: Instant,
 }
 
 impl Session {
@@ -61,6 +68,7 @@ impl Session {
             caller: caller.map(str::to_owned),
             place,
             id,
+            due: self.due,
         }
     }
 }
@@ -69,10 +77,10 @@ impl Phone {
     /// Ask on its own, so that what was begun goes on when this call gives
     /// up: the first look at a screen, or an install, can take minutes.
     async fn ask(&self, op: SimOp) -> Result<Response, Failure> {
-        self.ask_for(op, PATIENCE).await
+        self.ask_until(op, self.due).await
     }
 
-    async fn ask_for(&self, op: SimOp, patience: Duration) -> Result<Response, Failure> {
+    async fn ask_until(&self, op: SimOp, due: Instant) -> Result<Response, Failure> {
         let request = Request::Sim {
             project_root: self.place.project.clone(),
             caller: self.caller.clone(),
@@ -80,7 +88,7 @@ impl Phone {
         };
         let daemon = self.place.daemon();
         let asked = crate::client::same_call(async move { daemon.ask(&request).await });
-        match tokio::time::timeout(patience, tokio::spawn(asked)).await {
+        match tokio::time::timeout_at(due, tokio::spawn(asked)).await {
             Ok(Ok(answer)) => Ok(answer?),
             Ok(Err(error)) => Err(Error::Other(error.to_string()).into()),
             Err(_) => Err(Failure::new(
@@ -278,34 +286,51 @@ pub async fn power(session: Session, args: Power) -> Outcome {
         }
     }
     let phone = session.phone_at(phone.place, Some(sim.sim_id.clone()));
-    is_on(&phone, &sim, PATIENCE).await
+    is_on(&phone, &sim, session.due).await
 }
 
-/// Wait until `sim` is on, or say how far it is.
-async fn is_on(phone: &Phone, sim: &SimInfo, patience: Duration) -> Outcome {
-    let op = SimOp::Open {
-        sim: Some(sim.sim_id.clone()),
-        platform: None,
-        wait: true,
-    };
-    match phone.ask_for(op, patience).await {
-        Ok(Response::Sim { sim }) => Ok(phone.row(&sim)),
-        Ok(other) => Err(unexpected("opening a simulator", &other).into()),
-        Err(failure) if failure.code == "STILL_WORKING" => {
-            let mut value = json!({"sim": phone.label(sim), "name": sim.name, "state": "starting"});
-            // How far it is by now.
-            if let Ok(Response::SimList { sims, .. }) = phone.ask(SimOp::List).await
-                && let Some(now) = sims.iter().find(|one| one.sim_id == sim.sim_id)
-            {
-                value = phone.row(now);
-            }
-            value["next"] = json!(
-                "It goes on starting without this call; the first time takes minutes. sim_wait without `text` waits until it is on."
-            );
-            Ok(value)
-        }
-        Err(failure) => Err(failure),
+/// Watch `sim` until it is on or has failed, or say how far it is. Only looks:
+/// opening it again would take it for the caller.
+async fn is_on(phone: &Phone, sim: &SimInfo, due: Instant) -> Outcome {
+    let mut last = phone.row(sim);
+    if matches!(sim.power, SimPower::On) {
+        return Ok(last);
     }
+    let mut starting = matches!(sim.power, SimPower::Booting);
+    // Just opened, it may not have begun.
+    let mut looks = 0;
+    while (starting || looks < 2) && Instant::now() + LOOK < due {
+        tokio::time::sleep(LOOK).await;
+        looks += 1;
+        let sims = match phone.ask_until(SimOp::List, due).await {
+            Ok(Response::SimList { sims, .. }) => sims,
+            Ok(other) => return Err(unexpected("the simulators", &other).into()),
+            Err(failure) if failure.code == "STILL_WORKING" => break,
+            Err(failure) => return Err(failure),
+        };
+        let Some(now) = sims.iter().find(|one| one.sim_id == sim.sim_id) else {
+            return Err(gone(&sim.sim_id));
+        };
+        last = phone.row(now);
+        starting = matches!(now.power, SimPower::Booting);
+        if matches!(now.power, SimPower::On) || now.problem.is_some() {
+            return Ok(last);
+        }
+    }
+    if starting {
+        last["next"] = json!(
+            "It goes on starting without this call; the first time takes minutes. sim_wait without `text` waits until it is on."
+        );
+    }
+    Ok(last)
+}
+
+fn gone(id: &str) -> Failure {
+    Failure::new(
+        "SIM_NOT_FOUND",
+        format!("there is no simulator {id}"),
+        super::next("SIM_NOT_FOUND"),
+    )
 }
 
 /// Read a screen.
@@ -742,6 +767,7 @@ pub async fn logs(session: Session, args: Logs) -> Outcome {
         Response::SimLogs { app_id, lines, .. } => {
             // The last ones matter: what doesn't fit is left out before them.
             let (mut size, mut from) = (0, lines.len());
+            let lines: Vec<_> = lines.iter().map(|line| clip(line, LINE)).collect();
             for line in lines.iter().rev() {
                 size += line.len() + 1;
                 if size > READ_SIZE && from < lines.len() {
@@ -790,17 +816,14 @@ pub async fn wait(session: Session, args: Wait) -> Outcome {
             other => return Err(unexpected("the simulators", &other).into()),
         };
         let sim = known.iter().find(|one| &one.sim_id == id);
-        let sim = sim.ok_or_else(|| {
-            Failure::new(
-                "SIM_NOT_FOUND",
-                format!("there is no simulator {id}"),
-                super::next("SIM_NOT_FOUND"),
-            )
-        })?;
+        let sim = sim.ok_or_else(|| gone(id))?;
         // Waiting is not opening: one that is off stays off.
         return match sim.power {
             SimPower::On => Ok(phone.row(sim)),
-            SimPower::Booting => is_on(&phone, sim, Duration::from_secs(seconds(most))).await,
+            SimPower::Booting => {
+                let until = Instant::now() + Duration::from_secs(seconds(most));
+                is_on(&phone, sim, until.min(session.due)).await
+            }
             SimPower::Off | SimPower::ShuttingDown => {
                 let mut row = phone.row(sim);
                 row["next"] = json!("It isn't starting: sim_power opens it.");
@@ -812,7 +835,7 @@ pub async fn wait(session: Session, args: Wait) -> Outcome {
         sim_id: phone.id.clone(),
         text,
         gone: args.gone,
-        timeout_ms: Some(seconds(10) * 1000),
+        timeout_ms: Some(seconds(10).min(most - 2) * 1000),
     };
     phone.ask(op).await?;
     Ok(json!({"state": if args.gone { "gone" } else { "there" }}))

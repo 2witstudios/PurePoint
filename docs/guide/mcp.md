@@ -54,7 +54,7 @@ Codex passes a server only the variables it is told to. Without `env_vars`, Pure
 | `agent_interrupt` | Stop an agent's turn |
 | `agent_suspend`, `agent_resume` | Stop an agent's process, and start it again |
 | `agent_end` | End an agent. Its worktree and branch stay |
-| `agent_configure` | See or change a chat's model, mode, effort and settings |
+| `agent_configure` | See or change a chat's model, mode, effort and settings. Of its own, only model and effort |
 | `agent_fork` | Copy a chat into a new agent |
 | `agent_rewind` | Take a chat back to before a message, or undo that |
 | `agent_keys` | Type in an agent's terminal |
@@ -94,7 +94,7 @@ A few things differ from the commands of the same name:
 - **An agent can't end, interrupt, message or wait for itself**, or answer its own requests.
 - **Acting on a page or a screen returns what it looks like then**, as an outline, so no second call is needed to see what happened. A long one comes in parts.
 - **A picture comes in the answer**, scaled to what models take. A long page comes in up to four.
-- **Removing a worktree takes two calls.** The first deletes nothing and lists the commits, files and agents that would go. If any of that changes before the second, it is listed again. A branch on the git host stays, which `pu clean` deletes too.
+- **Removing a worktree takes two calls.** The first deletes nothing and says what would go: commits no other branch has, uncommitted files, ignored ones such as a local `.env` (not build output or copies of the project's own), work inside submodules, and the agents in it. If anything there changes before the second, down to a line in a file, nothing is deleted and it is listed again. A branch on the git host stays, which `pu clean` deletes too.
 - **What takes longer than 45 seconds goes on without the call**: a simulator that boots, an app that installs, a swarm. The answer says how to check on it.
 - **Cancelling a call** stops the waiting. It doesn't stop an agent that started or take back a message.
 

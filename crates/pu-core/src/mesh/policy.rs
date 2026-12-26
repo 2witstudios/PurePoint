@@ -187,7 +187,9 @@ pub const IMPLIED: &[(&str, &[&str])] = &[
             "skill_read",
         ],
     ),
-    // The same changes, with the files that aren't committed.
+    // The same changes, with the names of the files that aren't committed. The
+    // contents of one Git doesn't track take `fs_read`, which the engine asks
+    // for.
     ("diff", &["worktree_changes"]),
     ("conversation_get", &["agent_triggers_get"]),
     (

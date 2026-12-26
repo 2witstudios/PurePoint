@@ -8,7 +8,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Failure, Outcome, Session};
+use super::{Failure, Outcome, Session, clip};
 use crate::Route;
 use crate::ops::agent::unexpected;
 use crate::ops::browser::page_address;
@@ -96,7 +96,7 @@ fn tab(tab: &TabSnapshot) -> Value {
     });
     for (name, of) in [
         ("agent", &tab.agent_id),
-        ("url", &tab.url),
+        ("url", &tab.url.as_ref().map(|url| clip(url, 500))),
         ("path", &tab.path),
         ("sim", &tab.sim_id),
         ("opened_by", &tab.opened_by),

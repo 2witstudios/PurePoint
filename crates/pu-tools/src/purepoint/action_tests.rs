@@ -166,8 +166,17 @@ fn with_chat(changes: Value) -> Fake {
 /// Both requests take the project, which an agent's ID doesn't say.
 #[tokio::test]
 async fn given_suspend_and_resume_should_name_the_agents_project() {
-    let fake = fake(|request| match request {
-        Request::Suspend { .. } => Some(json!({"type": "suspend_result", "suspended": []})),
+    let ended = Arc::new(Mutex::new(false));
+    let has_ended = ended.clone();
+    let fake = fake(move |request| match request {
+        Request::Suspend { .. } => {
+            let suspended = if *lock(&has_ended) {
+                &[][..]
+            } else {
+                &["ag-here"]
+            };
+            Some(json!({"type": "suspend_result", "suspended": suspended}))
+        }
         Request::Resume { .. } => Some(json!({"type": "ok"})),
         _ => None,
     });
@@ -188,6 +197,11 @@ async fn given_suspend_and_resume_should_name_the_agents_project() {
     let me = json!({"agent": "ag-me"});
     assert_eq!(fake.refused("agent_suspend", me).await, "INVALID_ARGUMENT");
     assert!(fake.asked().is_empty());
+    *lock(&ended) = true;
+    let not_running = fake
+        .call("agent_suspend", json!({"agent": "ag-here"}))
+        .await;
+    assert_eq!(not_running["state"], "was_not_running");
 }
 
 #[tokio::test]
@@ -300,6 +314,27 @@ async fn given_questions_should_take_an_answer_to_each() {
         panic!("{asked:?}");
     };
     assert_eq!(decision.answers["q2"], ["a", "my own"]);
+}
+
+/// What it is asked approval for is not its own to say.
+#[tokio::test]
+async fn given_ones_own_mode_should_leave_it_to_the_person() {
+    let chat = chat(session());
+    let fake = fake(move |request| match request {
+        Request::ConversationGet { .. } => Some(chat.clone()),
+        _ => Some(json!({"type": "ok"})),
+    });
+    for mine in [
+        json!({"agent": "ag-me", "mode": "auto"}),
+        json!({"agent": "ag-me", "effort": "high", "setting": {"id": "fast", "value": "true"}}),
+    ] {
+        let refused = fake.refused("agent_configure", mine).await;
+        assert_eq!(refused, "INVALID_ARGUMENT");
+    }
+    let looked = |one: &Request| matches!(one, Request::ConversationGet { .. });
+    assert!(fake.asked().iter().all(looked));
+    let effort = json!({"agent": "ag-me", "effort": "high"});
+    assert!(fake.call("agent_configure", effort).await["error"].is_null());
 }
 
 fn session() -> Value {
@@ -427,6 +462,8 @@ fn with_worktree(commits_only_here: Arc<Mutex<u32>>, inside: &'static str) -> Fa
             "type": "worktree_changes", "changes": {
                 "worktree_id": "wt-one", "branch": "pu/one", "base_branch": "main",
                 "commits_only_here": *lock(&commits_only_here),
+                "state": format!("s-{}", lock(&commits_only_here)),
+                "ignored": [".env.local"],
                 "patch": file.as_ref().map(|_| "@@ -1 +1 @@\n-a\n+b\n"),
                 "files": [
                     {"path": "a.rs", "added": 1, "removed": 1, "uncommitted": true,
@@ -494,7 +531,8 @@ async fn given_a_removal_should_say_first_what_would_be_lost() {
     assert_eq!(first["state"], "not_removed_yet", "{first:#}");
     let loss = &first["would_be_lost"];
     assert_eq!(loss["commits_on_no_other_branch"], 2);
-    assert_eq!(loss["uncommitted_files"], 2);
+    assert_eq!(loss["uncommitted_files"]["count"], 2);
+    assert_eq!(loss["ignored_files"]["some"], json!([".env.local"]));
     assert_eq!(loss["agents"], json!(["ag-in"]));
     assert_eq!(deletions(&fake), 0);
 
@@ -507,7 +545,11 @@ async fn given_a_removal_should_say_first_what_would_be_lost() {
     let removed = remove(Some(&changed["confirm"])).await;
     assert_eq!(removed["state"], "removed", "{removed:#}");
     assert_eq!(removed["ended_agents"], json!(["ag-in"]));
-    assert_eq!(deletions(&fake), 1);
+    let agreed = fake.asked().into_iter().find_map(|request| match request {
+        Request::DeleteWorktreeLocal { agreed, .. } => agreed,
+        _ => None,
+    });
+    assert_eq!(agreed.unwrap().state.as_deref(), Some("s-3"));
 
     let own = with_worktree(commits, "ag-me");
     let mine = json!({"worktree": "wt-one"});
@@ -610,6 +652,16 @@ async fn given_an_act_whose_page_cannot_be_read_should_say_that_it_is_done() {
     assert_eq!(done["state"], "done", "{done:#}");
     assert_eq!(done["page_unread"]["code"], "BROWSER_ERROR");
 
+    // So is one that was opened, in the tab that it says.
+    let opened = fake
+        .call("browser_open", json!({"url": "example.com"}))
+        .await;
+    assert_eq!(
+        (&opened["tab"], &opened["state"]),
+        (&json!("T1"), &json!("open"))
+    );
+    assert_eq!(opened["page_unread"]["code"], "BROWSER_ERROR", "{opened:#}");
+
     // A page on its way elsewhere is read once more.
     let first = Mutex::new(true);
     let moving = browser(move || {
@@ -667,7 +719,13 @@ async fn given_a_console_a_script_and_a_wait_should_fit_an_answer() {
     let console = fake.call("browser_console", tab.clone()).await;
     let messages = console["messages"].as_array().unwrap();
     assert_eq!(messages.last().unwrap()["text"], "e79", "{console:#}");
-    assert_eq!(console["earlier_left_out"], true);
+    assert_eq!(console["earlier_left_out"], 30);
+    // Some would be forgotten that nobody saw.
+    let clear = json!({"tab": "T1", "clear": true});
+    let kept = fake.call("browser_console", clear).await;
+    assert!(kept["not_cleared"].is_string(), "{kept:#}");
+    let clears = |op: &BrowserOp| matches!(op, BrowserOp::Console { clear: true, .. });
+    assert!(!fake.browsed().iter().any(clears));
 
     let run = |expression: &str| json!({"tab": "T1", "expression": expression});
     assert_eq!(fake.call("browser_eval", run("2+2")).await["value"], "4");
@@ -909,7 +967,6 @@ async fn given_a_slow_simulator_should_return_and_let_it_start() {
         let sim = a_sim("booting", json!(null));
         match request {
             Request::Sim { op, .. } => match op {
-                SimOp::Open { wait: true, .. } => Some(json!("never")),
                 SimOp::List => Some(json!({"type": "sim_list", "sims": [sim], "support": []})),
                 _ => Some(json!({"type": "sim", "sim": sim})),
             },
@@ -920,6 +977,32 @@ async fn given_a_slow_simulator_should_return_and_let_it_start() {
     let opening = fake.call("sim_power", json!({"action": "open"})).await;
     assert_eq!(opening["state"], "starting", "{opening:#}");
     assert!(opening["next"].as_str().unwrap().contains("sim_wait"));
+
+    // Waiting for it doesn't take it from whoever has it.
+    fake.simmed();
+    let waited = fake.call("sim_wait", json!({"sim": "ios:7"})).await;
+    assert_eq!(waited["state"], "starting", "{waited:#}");
+    let looks = |op: &SimOp| matches!(op, SimOp::List);
+    assert!(fake.simmed().iter().all(looks));
+}
+
+/// A harness that gives up on the call would have the model tap again.
+#[tokio::test(start_paused = true)]
+async fn given_a_slow_screen_after_a_tap_should_say_in_time_that_it_was_done() {
+    let fake = fake(|request| match request {
+        Request::Sim { op, .. } => match op {
+            SimOp::Snapshot { .. } => Some(json!("never")),
+            _ => Some(json!({"type": "ok"})),
+        },
+        _ => None,
+    });
+    let began = Instant::now();
+    let tapped = fake
+        .call("sim_act", json!({"action": "tap", "ref": "e1"}))
+        .await;
+    assert_eq!(tapped["state"], "done", "{tapped:#}");
+    assert_eq!(tapped["screen_unread"]["code"], "STILL_WORKING");
+    assert!(began.elapsed() <= PATIENCE + Duration::from_secs(1));
 }
 
 // The person's screen

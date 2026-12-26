@@ -353,7 +353,7 @@
   {
     "name": "agent_keys",
     "title": "Type in a terminal",
-    "description": "Press keys in the terminal of an agent that runs in one (`type` terminal in agent_list), as to answer its menu. A message goes with agent_send instead.",
+    "description": "Press keys in the terminal of an agent that runs in one (`terminal` in agent_list), as to answer its menu. A message goes with agent_send instead.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

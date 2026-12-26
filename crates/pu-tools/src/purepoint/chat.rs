@@ -47,8 +47,17 @@ pub async fn suspend(session: Session, One { agent }: One) -> Outcome {
         project_root,
         target: SuspendTarget::Agent(found.id.clone()),
     };
-    found.daemon().ask(&request).await?;
-    Ok(json!({"id": found.address(), "state": "suspended"}))
+    match found.daemon().ask(&request).await? {
+        Response::SuspendResult { suspended } if suspended.contains(&found.id) => {
+            Ok(json!({"id": found.address(), "state": "suspended"}))
+        }
+        Response::SuspendResult { .. } => Ok(json!({
+            "id": found.address(),
+            "state": "was_not_running",
+            "next": "It has ended, or was suspended before. agent_list shows which.",
+        })),
+        other => Err(unexpected("suspending", &other).into()),
+    }
 }
 
 pub async fn resume(session: Session, One { agent }: One) -> Outcome {
@@ -274,6 +283,12 @@ pub async fn configure(session: Session, args: Configure) -> Outcome {
     let found = session.find_agent(&args.agent, None, true).await?;
     let its = chat(&found, 1).await?.session;
     let agent_id = || found.id.clone();
+    if session.is_caller(&found) && (args.mode.is_some() || args.setting.is_some()) {
+        return Err(wrong(
+            "you can't change what you are asked approval for",
+            "Ask the person to change it. Your `model` and `effort` you may change.",
+        ));
+    }
     // All are checked before any is made.
     let mut changes = Vec::new();
     if let Some(model) = &args.model {
@@ -328,7 +343,11 @@ pub async fn configure(session: Session, args: Configure) -> Outcome {
     let mut value = json!({});
     for wait in [0, 100, 200, 400, 800] {
         tokio::time::sleep(Duration::from_millis(wait)).await;
-        value = current(&chat(&found, 1).await?.session);
+        // They are made, so a chat that can't be read now is no failure.
+        let Ok(chat) = chat(&found, 1).await else {
+            continue;
+        };
+        value = current(&chat.session);
         if pending(&value, &asked).is_empty() {
             break;
         }

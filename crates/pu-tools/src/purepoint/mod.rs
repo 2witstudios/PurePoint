@@ -31,6 +31,7 @@ use rmcp::model::ToolAnnotations;
 use rmcp::schemars::{self, JsonSchema};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+use tokio::time::Instant;
 
 use crate::locate::{Search, Wanted, locate};
 use crate::machines::{Reach, registered_projects};
@@ -119,6 +120,7 @@ impl Source for PurePoint {
                 caller: call.caller,
                 progress: call.progress,
                 notes: Arc::default(),
+                due: Instant::now() + PATIENCE,
                 pictures: Arc::default(),
             };
             let answer = match call.name.as_str() {
@@ -272,7 +274,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::TerminalInput,
             "agent_keys",
             "Type in a terminal",
-            "Press keys in the terminal of an agent that runs in one (`type` terminal in agent_list), as to answer its menu. A message goes with agent_send instead.",
+            "Press keys in the terminal of an agent that runs in one (`terminal` in agent_list), as to answer its menu. A message goes with agent_send instead.",
             acts().destructive(true).idempotent(false),
         ),
         tool::<chat::Respond>(
@@ -783,6 +785,9 @@ struct Session {
     caller: Caller,
     progress: Progress,
     notes: Arc<Mutex<Vec<String>>>,
+    /// When the harness may give up on the call: what several steps take
+    /// together has to end before.
+    due: Instant,
     /// Shown with the answer.
     pictures: Arc<Mutex<Vec<Picture>>>,
 }

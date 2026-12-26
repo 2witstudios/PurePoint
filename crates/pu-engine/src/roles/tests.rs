@@ -101,6 +101,15 @@ fn given_an_agent_should_never_answer_itself_or_approve_a_role() {
             .unwrap()
             .contains("own questions")
     );
+    let mode = |id: &str| json!({"type": "conversation_set_mode", "agent_id": id, "mode": "auto"});
+    assert_eq!(told(&full, mode("ag-2")), None);
+    assert!(
+        told(&full, mode("ag-1"))
+            .unwrap()
+            .contains("asked approval for")
+    );
+    let model = json!({"type": "conversation_set_model", "agent_id": "ag-1", "model": "m"});
+    assert_eq!(told(&full, model), None);
     let approve =
         json!({"type": "role_approve", "project_root": PROJECT, "name": "x", "digest": "d"});
     assert!(told(&full, approve).unwrap().contains("only you"));

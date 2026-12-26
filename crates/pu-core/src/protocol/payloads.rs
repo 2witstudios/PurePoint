@@ -234,13 +234,45 @@ pub struct WorktreeChanges {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub base_branch: Option<String>,
     pub files: Vec<ChangedFile>,
+    /// Files Git ignores, lost with the worktree: without build output and
+    /// copies of the project's own. A folder ends with `/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
+    /// Submodules with work of their own: it is only in this worktree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<SubmoduleWork>,
     /// Commits that no other branch has, here or as last fetched from a
     /// remote: lost with the branch.
     pub commits_only_here: u32,
+    /// Stands for all that would be lost with the worktree, as it is now:
+    /// another word once any of it changed.
+    pub state: String,
     /// The patch of the file asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub patch: Option<String>,
+}
+
+/// What a submodule holds that is nowhere else.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SubmoduleWork {
+    pub path: String,
+    pub commits_only_here: u32,
+    pub uncommitted_files: usize,
+}
+
+/// What a removal of a worktree was agreed to for. It goes ahead only while
+/// that is still so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AgreedLoss {
+    /// [`WorktreeChanges::state`], or `None` when its folder is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub state: Option<String>,
+    /// The agents in it, which end with it.
+    pub agents: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

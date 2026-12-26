@@ -1,10 +1,11 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use indexmap::IndexMap;
 use pu_core::canon::CanonicalPath;
 use pu_core::config;
 use pu_core::manifest;
-use pu_core::protocol::Response;
+use pu_core::protocol::{AgreedLoss, Response};
 use pu_core::types::{WorktreeEntry, WorktreeStatus};
 use pu_core::worktree_layout::WorktreeLayout;
 
@@ -12,6 +13,7 @@ use crate::git;
 use crate::principal::Launcher;
 
 use super::Engine;
+use super::status::WORKTREE_MISSING;
 
 pub(super) struct WorktreeBase {
     pub branch: String,
@@ -399,6 +401,7 @@ impl Engine {
         project_root: &str,
         worktree_id: &str,
         delete_remote: bool,
+        agreed: Option<&AgreedLoss>,
     ) -> Response {
         // Wait for in-flight spawns to publish their agents before taking the snapshot.
         let _removing = self
@@ -449,6 +452,19 @@ impl Engine {
         // 1. Kill all agents in the worktree, and wait for them to be gone: on
         // Windows an exiting agent's open handles block deleting its files.
         let agent_ids: Vec<String> = wt.agents.keys().cloned().collect();
+        if let Some(agreed) = agreed {
+            let same_agents = agreed.agents.iter().collect::<BTreeSet<_>>()
+                == agent_ids.iter().collect::<BTreeSet<_>>();
+            if !same_agents {
+                return changed_since("other agents are in it now", &[]);
+            }
+            if let Err(refusal) = self
+                .still_agreed(project_root, worktree_id, agreed, &[])
+                .await
+            {
+                return refusal;
+            }
+        }
         // The chats stay listed until the end, so an event must not start
         // another check. If the deletion fails, they may again.
         let _held = self.checks.hold(&agent_ids);
@@ -462,6 +478,17 @@ impl Engine {
                 let _ = stopped.send(());
                 let _ = go_on.await;
             }
+        }
+
+        // An agent may have worked on until it was stopped.
+        if let Some(agreed) = agreed
+            && !agent_ids.is_empty()
+            && let Err(refusal) = self
+                .still_agreed(project_root, worktree_id, agreed, &agent_ids)
+                .await
+        {
+            self.notify_status_change(project_root).await;
+            return refusal;
         }
 
         // 2. Remove git worktree directory: move it to the trash, so the reply
@@ -603,6 +630,28 @@ impl Engine {
             remote_deleted,
             directory_removed: true,
             error: None,
+        }
+    }
+
+    /// Whether removing the worktree would still lose only what `agreed` says.
+    /// `ended` are the agents stopped for it.
+    async fn still_agreed(
+        &self,
+        project_root: &str,
+        worktree_id: &str,
+        agreed: &AgreedLoss,
+        ended: &[String],
+    ) -> Result<(), Response> {
+        let now = self.handle_worktree_changes(project_root, worktree_id, None);
+        let state = match now.await {
+            Response::WorktreeChanges { changes } => Some(changes.state),
+            Response::Error { code, .. } if code == WORKTREE_MISSING => None,
+            refusal => return Err(refusal),
+        };
+        if state == agreed.state {
+            Ok(())
+        } else {
+            Err(changed_since("its files or commits changed", ended))
         }
     }
 
@@ -910,6 +959,17 @@ fn empty_trash(lock: &std::sync::Mutex<()>, layout: &WorktreeLayout) {
 /// exit (REQ-WINAPP-044).
 const AGENT_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+fn changed_since(what: &str, ended: &[String]) -> Response {
+    let ended = match ended {
+        [] => String::new(),
+        ended => format!("; these agents in it were ended: {}", ended.join(", ")),
+    };
+    Response::error(
+        "WORKTREE_CHANGED",
+        format!("the worktree is not removed: {what} since that was agreed to{ended}"),
+    )
+}
+
 /// Wait until every killed agent's exit has been observed (its exit watch
 /// holds a status), up to `limit` each. Returns at once for agents that
 /// already exited, so a completed kill adds no delay.
@@ -1033,6 +1093,7 @@ mod tests {
         Request::DeleteWorktreeLocal {
             project_root: root.into(),
             worktree_id: worktree_id.into(),
+            agreed: None,
         }
     }
 
@@ -1884,6 +1945,55 @@ mod tests {
         );
     }
 
+    /// What was agreed to is all that may go.
+    #[tokio::test]
+    async fn given_work_since_it_was_agreed_to_should_keep_the_worktree() {
+        let (engine, root, worktree_id, _temp) = worktree_fixture().await;
+        let changes = Request::WorktreeChanges {
+            project_root: root.clone(),
+            worktree_id: worktree_id.clone(),
+            file: None,
+        };
+        let changes = async || match engine.handle_request(changes.clone()).await {
+            Response::WorktreeChanges { changes } => changes,
+            other => panic!("{other:?}"),
+        };
+        let remove = async |state: Option<String>, agents: &[&str]| {
+            let request = Request::DeleteWorktreeLocal {
+                project_root: root.clone(),
+                worktree_id: worktree_id.clone(),
+                agreed: Some(AgreedLoss {
+                    state,
+                    agents: agents.iter().map(|id| (*id).to_owned()).collect(),
+                }),
+            };
+            engine.handle_request(request).await
+        };
+        let kept = |answer: Response| matches!(answer, Response::Error { code, .. } if code == "WORKTREE_CHANGED");
+        let empty = changes().await.state;
+        let manifest = manifest::read_manifest(Path::new(&root)).unwrap();
+        let folder = Path::new(&manifest.worktrees[&worktree_id].path).to_owned();
+
+        std::fs::write(folder.join("new"), "work").unwrap();
+        assert!(kept(remove(Some(empty), &[]).await));
+        assert!(kept(remove(None, &[]).await), "its folder is still there");
+        let now = changes().await.state;
+        assert!(kept(remove(Some(now.clone()), &["ag-gone"]).await));
+        assert!(folder.join("new").exists());
+
+        let removed = remove(Some(now), &[]).await;
+        assert!(
+            matches!(
+                removed,
+                Response::DeleteWorktreeResult {
+                    directory_removed: true,
+                    ..
+                }
+            ),
+            "{removed:?}"
+        );
+    }
+
     #[tokio::test]
     async fn given_removal_is_in_progress_should_refuse_a_spawn_in_that_worktree() {
         let (engine, root, worktree_id, _temp) = worktree_fixture().await;
@@ -1999,6 +2109,7 @@ mod tests {
         let delete = Request::DeleteWorktreeLocal {
             project_root: root.clone(),
             worktree_id: worktree_id.clone(),
+            agreed: None,
         };
         let Response::DeleteWorktreeResult {
             directory_removed,

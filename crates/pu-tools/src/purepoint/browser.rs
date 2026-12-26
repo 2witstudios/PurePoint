@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use pu_core::protocol::{
-    BrowserDriver, BrowserHistory, BrowserOp, BrowserTabInfo, Request, Response,
+    BrowserConsoleEntry, BrowserDriver, BrowserHistory, BrowserOp, BrowserTabInfo, Request,
+    Response,
 };
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -44,7 +45,7 @@ impl Place {
         let mut value = json!({
             "tab": self.label(&tab.tab_id),
             "url": clip(&tab.url, MESSAGE),
-            "title": tab.title,
+            "title": clip(&tab.title, MESSAGE),
         });
         if tab.loading {
             value["loading"] = json!(true);
@@ -63,6 +64,19 @@ impl Place {
 
     /// The tab and its page's outline, once it has settled.
     async fn page(&self, session: &Session, tab_id: &str, most: usize) -> Outcome {
+        let read = self.settled(session, tab_id, most);
+        tokio::time::timeout_at(session.due, read)
+            .await
+            .unwrap_or_else(|_| {
+                Err(Failure::new(
+                    "BROWSER_TIMEOUT",
+                    "the page couldn't be read in time",
+                    "browser_snapshot tries again.",
+                ))
+            })
+    }
+
+    async fn settled(&self, session: &Session, tab_id: &str, most: usize) -> Outcome {
         for last in [false, true] {
             let op = BrowserOp::Wait {
                 tab_id: Some(tab_id.into()),
@@ -163,7 +177,16 @@ pub async fn open(session: Session, args: Open) -> Outcome {
     };
     match place.browse(op).await? {
         Response::BrowserTab { tab, reused } => {
-            let mut value = place.page(&session, &tab.tab_id, LIST_SIZE).await?;
+            // It is open, so a page that can't be read now is no failure of it.
+            let mut value = match place.page(&session, &tab.tab_id, LIST_SIZE).await {
+                Ok(page) => page,
+                Err(failure) => {
+                    let mut value = place.tab(&tab);
+                    value["state"] = json!("open");
+                    value["page_unread"] = failure.json();
+                    value
+                }
+            };
             if reused {
                 value["reused"] = json!(true);
             }
@@ -366,30 +389,48 @@ pub struct Console {
 
 pub async fn console(session: Session, args: Console) -> Outcome {
     let (place, tab) = session.at(&args.tab).await?;
-    let op = BrowserOp::Console {
-        tab_id: Some(tab.into()),
-        clear: args.clear,
-    };
-    match place.browse(op).await? {
-        Response::BrowserConsole { entries, .. } => {
-            let (mut size, mut shown) = (0, Vec::new());
-            for entry in entries.iter().rev().take(MESSAGES) {
-                let row = json!({"level": entry.level, "text": clip(&entry.text, MESSAGE)});
-                size += row.to_string().len();
-                if size > READ_SIZE {
-                    break;
-                }
-                shown.push(row);
-            }
-            shown.reverse();
-            let mut value = json!({"tab": args.tab, "messages": shown});
-            if value["messages"].as_array().map(Vec::len) < Some(entries.len()) {
-                value["earlier_left_out"] = json!(true);
-            }
-            Ok(value)
+    let read = async |clear: bool| {
+        let op = BrowserOp::Console {
+            tab_id: Some(tab.into()),
+            clear,
+        };
+        match place.browse(op).await? {
+            Response::BrowserConsole { entries, .. } => Ok(entries),
+            other => Err(Failure::from(unexpected("the console", &other))),
         }
-        other => Err(unexpected("the console", &other).into()),
+    };
+    let mut entries = read(false).await?;
+    let mut shown = latest(&entries);
+    let all = shown.len() == entries.len();
+    if args.clear && all {
+        // With what was written since.
+        entries = read(true).await?;
+        shown = latest(&entries);
     }
+    let mut value = json!({"tab": args.tab, "messages": shown});
+    if shown.len() < entries.len() {
+        value["earlier_left_out"] = json!(entries.len() - shown.len());
+    }
+    if args.clear && !all {
+        value["not_cleared"] =
+            json!("Some aren't shown. browser_eval of `console.clear()` forgets them unseen.");
+    }
+    Ok(value)
+}
+
+/// The last of `entries` that one answer holds.
+fn latest(entries: &[BrowserConsoleEntry]) -> Vec<Value> {
+    let (mut size, mut shown) = (0, Vec::new());
+    for entry in entries.iter().rev().take(MESSAGES) {
+        let row = json!({"level": entry.level, "text": clip(&entry.text, MESSAGE)});
+        size += row.to_string().len();
+        if size > READ_SIZE {
+            break;
+        }
+        shown.push(row);
+    }
+    shown.reverse();
+    shown
 }
 
 /// Run a script in a page.

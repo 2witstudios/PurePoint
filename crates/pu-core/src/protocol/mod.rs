@@ -759,6 +759,10 @@ pub enum Request {
     DeleteWorktreeLocal {
         project_root: String,
         worktree_id: String,
+        /// Refused with `WORKTREE_CHANGED` when more, or other work, would be
+        /// lost than this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agreed: Option<AgreedLoss>,
     },
     // Template/Prompt CRUD
     ListTemplates {

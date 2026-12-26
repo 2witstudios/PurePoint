@@ -59,6 +59,7 @@ An `error` may come in place of the closing reply; the batches before it are the
 | `OPENING_ENDED` | Over the mesh: a terminal or chat this device was opening lost its memory to another it opened, because the device had not read it for 2 s (or nothing of it had moved for 15 s) while its other unread replies used up its budget ([MACH-013](../product/machines.md)). The channel closes after it. Open it again. |
 | `AGENT_NOT_FOUND` | Agent ID does not exist |
 | `WORKTREE_NOT_FOUND` | Worktree ID does not exist |
+| `WORKTREE_CHANGED` | More or other work would be lost than the removal was agreed to for |
 | `NOT_FOUND` | Template, agent def, swarm def, trigger preset or trigger not found |
 | `NOT_INITIALIZED` | Project not initialized (run `pu init`) |
 | `ALREADY_INITIALIZED` | Project already initialized |
@@ -448,9 +449,9 @@ What one worktree holds that its base branch doesn't, uncommitted and untracked 
 
 **Request**: `{"type": "worktree_changes", "project_root": "/path", "worktree_id": "wt-xyz", "file": "src/main.rs"}`
 
-**Response**: `{"type": "worktree_changes", "changes": {"worktree_id": "wt-xyz", "branch": "pu/fix", "base_branch": "main", "files": [{"path": "src/main.rs", "added": 4, "removed": 1, "uncommitted": true}], "commits_only_here": 2, "patch": "…"}}`
+**Response**: `{"type": "worktree_changes", "changes": {"worktree_id": "wt-xyz", "branch": "pu/fix", "base_branch": "main", "files": [{"path": "src/main.rs", "added": 4, "removed": 1, "uncommitted": true}], "ignored": [".env.local"], "submodules": [{"path": "lib", "commits_only_here": 1, "uncommitted_files": 0}], "commits_only_here": 2, "state": "9f2c…", "patch": "…"}}`
 
-`added` and `removed` are absent for a binary file and for untracked ones too large to count. `uncommitted` and `untracked` are absent when false. `commits_only_here` counts the commits no other local or remote branch has.
+`added` and `removed` are absent for a binary file and for untracked ones too large to count. `uncommitted` and `untracked` are absent when false. `commits_only_here` counts the commits no other local or remote branch has. `base_branch` is absent when it no longer resolves, and the changes are then since the last commit. `ignored` leaves out build output and copies of the project's own files. `state` changes whenever anything that would be lost with the worktree does. A mesh member needs `fs_read` as well for the patch of an untracked file.
 
 ### Pulse
 
@@ -822,7 +823,7 @@ scope on failure and retry.
 ### DeleteWorktree and DeleteWorktreeLocal
 
 - `{"type": "delete_worktree", "project_root": "/path", "worktree_id": "wt-abc12345"}` removes the worktree and attempts to delete its branch from `origin`.
-- `{"type": "delete_worktree_local", "project_root": "/path", "worktree_id": "wt-abc12345"}` uses the same local cleanup without contacting the Git remote. An older daemon rejects the new type with `PARSE_ERROR`. Clients must keep the selected scope on refusal, transport failure and retry.
+- `{"type": "delete_worktree_local", "project_root": "/path", "worktree_id": "wt-abc12345"}` uses the same local cleanup without contacting the Git remote. With `"agreed": {"state": "9f2c…", "agents": ["ag-1"]}`, from `worktree_changes` and the worktree's agents, it is refused with `WORKTREE_CHANGED` when anything else would be lost by now; leave out `state` for one whose folder is gone. An older daemon rejects the new type with `PARSE_ERROR`. Clients must keep the selected scope on refusal, transport failure and retry.
 
 A registered parent with children cannot be removed with either operation.
 

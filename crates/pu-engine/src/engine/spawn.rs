@@ -343,7 +343,9 @@ impl Engine {
                 // The child is already registered, so undo it through the
                 // normal removal path. Its gate is distinct from the parent's
                 // shared gate held by the spawn, and deletion never pushes here.
-                let removed = self.handle_delete_worktree(&project_root, id, false).await;
+                let removed = self
+                    .handle_delete_worktree(&project_root, id, false, None)
+                    .await;
                 match removed {
                     Response::DeleteWorktreeResult {
                         directory_removed: true,
