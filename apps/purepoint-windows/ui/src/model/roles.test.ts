@@ -34,6 +34,9 @@ describe('the role an item starts in', () => {
     ]) {
       expect(startsInRole(item)).toBeNull();
     }
+    // Never left out, which would start it in Full.
+    const named = agentDefItem(agentDef('n', { command: 'npm test', role: 'reviewer' }));
+    expect(startsInRole(named)?.role).toBe('reviewer');
   });
 
   it("goes with what starts, also for an agent that isn't asked about", () => {

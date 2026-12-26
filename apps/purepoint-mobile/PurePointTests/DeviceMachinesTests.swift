@@ -53,7 +53,7 @@ final class DeviceMachinesTests: XCTestCase {
         machine.always("get_config", #"{"type":"config_report","default_agent":"claude","terminal_available":true,"agents":[{"id":"claude","name":"Claude","command":"claude","resolved_launch_args":[],"interactive":true,"available":true},{"id":"codex","name":"Codex","command":"codex","resolved_launch_args":[],"interactive":true,"available":false}]}"#)
         machine.always("list_agent_defs", """
             {"type":"agent_def_list","agent_defs":[
-              {"name":"review","agent_type":"claude","inline_prompt":"Review this","tags":[],"scope":"local","available_in_command_dialog":true},
+              {"name":"review","agent_type":"claude","inline_prompt":"Review this","tags":[],"scope":"local","available_in_command_dialog":true,"role":"reviewer"},
               {"name":"scripted","agent_type":"claude","inline_prompt":"x","command":"make","tags":[],"scope":"local","available_in_command_dialog":true},
               {"name":"absent","agent_type":"codex","inline_prompt":"x","tags":[],"scope":"local","available_in_command_dialog":true}]}
             """)
@@ -179,6 +179,7 @@ final class DeviceMachinesTests: XCTestCase {
         let spawn = try XCTUnwrap(studio.requests("spawn").first)
         XCTAssertEqual(spawn["prompt"] as? String, "Review this", "the preset's prompt, from the machine")
         XCTAssertEqual(spawn["agent"] as? String, "claude")
+        XCTAssertEqual(spawn["role"] as? String, "reviewer", "left out, it would start in Full")
         XCTAssertEqual(spawn["root"] as? Bool, true)
         let write = try XCTUnwrap(studio.requests("fs_write").first)
         XCTAssertEqual(write["expected_modified_ms"] as? Int, 5)

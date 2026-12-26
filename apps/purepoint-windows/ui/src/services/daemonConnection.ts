@@ -316,6 +316,8 @@ export const decodeAgentStatusReport: Decoder<AgentStatusReport> = (v, p) => {
   if (o.mode === 'chat') report.mode = 'chat';
   const triggers = at(o, 'triggers', lenient(triggerSummary), p);
   if (triggers !== null) report.triggers = triggers;
+  const role = at(o, 'role', optional(string, undefined), p);
+  if (role !== undefined) report.role = role;
   return report;
 };
 

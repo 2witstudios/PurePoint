@@ -158,6 +158,7 @@ class CommandPalettePanel: UIViewController {
             builtInVariants: AgentVariant.allVariants, agents: [], swarms: []),
         initialItem: CommandPaletteItem? = nil,
         location: SpawnLocationChoice? = nil,
+        roles: ((SpawnLocationChoice?) -> RoleSource)? = nil,
         onSelect: @escaping (CommandPaletteResult) -> Void
     ) -> CommandPalettePanel {
         if let existing = current, existing.isVisible {
@@ -174,6 +175,7 @@ class CommandPalettePanel: UIViewController {
             panel?.dismiss()
         }
         vc.location = location
+        vc.roles = roles
         panel.loadViewIfNeeded()
         vc.setItems(items)
         panel.showRelativeTo(window: window ?? NSApp.keyWindow)
@@ -189,6 +191,7 @@ class CommandPalettePanel: UIViewController {
             show(
                 relativeTo: NSApp.keyWindow, items: presentation.items,
                 location: presentation.location,
+                roles: presentation.roles,
                 onSelect: presentation.onSelect)
         }
     }

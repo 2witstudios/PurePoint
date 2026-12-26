@@ -40,6 +40,9 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
     /// How many of its triggers are on and paused; nil when it can't have any.
     var triggers: TriggerSummary? = nil
 
+    /// Its role, when that keeps anything from it.
+    var role: String? = nil
+
     var displayName: String {
         name.isEmpty ? id : name
     }
@@ -87,6 +90,7 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
         isChat = entry.mode == "chat"
         exitCode = entry.exitCode
         triggers = entry.triggerSummary
+        role = entry.role
     }
 
     /// An agent in the project's own folder; without its prompt too.
@@ -106,5 +110,6 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
         isChat = report.mode == "chat"
         triggers = report.triggers
         exitCode = report.exitCode
+        role = report.role
     }
 }

@@ -29,9 +29,15 @@ export function startsInRole(
   return item.kind === 'agentDef' ? definitionRole(item.def) : null;
 }
 
+/** Whether a role can be chosen for its agents: not for a terminal or a command of its own. */
+const takesRole = (def: AgentDefInfo): boolean =>
+  def.agent_type !== 'terminal' && (def.command ?? '') === '';
+
 function definitionRole(def: AgentDefInfo) {
-  if (def.agent_type === 'terminal' || (def.command ?? '') !== '') return null;
-  return { agent: def.agent_type, role: def.role ?? FULL_ROLE };
+  // One it names is never left out, even where none can be chosen: the daemon then says why the
+  // agent can't be held to it.
+  const role = def.role ?? (takesRole(def) ? FULL_ROLE : null);
+  return role === null ? null : { agent: def.agent_type, role };
 }
 
 /** The line under the chosen role, and whether an agent can't start in it now. */

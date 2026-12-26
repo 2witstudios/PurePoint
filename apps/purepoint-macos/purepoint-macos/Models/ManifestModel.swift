@@ -82,11 +82,13 @@ nonisolated struct AgentEntry: Codable, Sendable {
     /// `chat` when the daemon drives the agent; absent for terminal agents.
     var mode: String? = nil
     var triggerSummary: TriggerSummary? = nil
+    /// Its role, when that keeps anything from it.
+    var role: String? = nil
 
     // Explicit CodingKeys document the camelCase wire format
     // matching Rust's #[serde(rename_all = "camelCase")] on types::AgentEntry.
     private enum CodingKeys: String, CodingKey {
-        case id, name, status, prompt, error, pid, suspended, command, signal, placement, mode
+        case id, name, status, prompt, error, pid, suspended, command, signal, placement, mode, role
         case agentType, startedAt, completedAt, exitCode, sessionId, suspendedAt, triggerSummary
     }
 }
@@ -112,6 +114,7 @@ extension AgentEntry {
         placement = try? c.decodeIfPresent(SpawnPlacement.self, forKey: .placement)
         mode = try? c.decodeIfPresent(String.self, forKey: .mode)
         triggerSummary = try? c.decodeIfPresent(TriggerSummary.self, forKey: .triggerSummary)
+        role = try c.decodeIfPresent(String.self, forKey: .role)
     }
 }
 
@@ -142,9 +145,10 @@ nonisolated struct AgentStatusReport: Decodable {
     let mode: String?
     /// Present for every chat, absent for a terminal and from a daemon without triggers.
     let triggers: TriggerSummary?
+    let role: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, status, pid, prompt, suspended, signal, placement, mode, triggers
+        case id, name, status, pid, prompt, suspended, signal, placement, mode, triggers, role
         case agentType = "agent_type"
         case exitCode = "exit_code"
         case idleSeconds = "idle_seconds"
@@ -171,6 +175,7 @@ nonisolated struct AgentStatusReport: Decodable {
         placement = try? container.decodeIfPresent(SpawnPlacement.self, forKey: .placement)
         mode = try? container.decodeIfPresent(String.self, forKey: .mode)
         triggers = try? container.decodeIfPresent(TriggerSummary.self, forKey: .triggers)
+        role = try container.decodeIfPresent(String.self, forKey: .role)
     }
 }
 

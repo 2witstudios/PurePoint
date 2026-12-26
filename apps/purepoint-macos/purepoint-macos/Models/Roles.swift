@@ -1,0 +1,187 @@
+import Foundation
+
+// What the palette and a chat say of a role (ROLE-13): which one an agent starts in, what holds it to
+// that, and what changed in a role's file since the person approved it. Pure. The Windows app's
+// counterpart is model/roles.ts; `pu role approve` (crates/pu-cli/src/commands/role.rs) shows the
+// same changes.
+
+/// A role as its file is now (`pu_core::protocol::RoleInfo`).
+nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
+    /// What the file says, as far as the app shows it.
+    struct Role: Decodable, Equatable, Sendable {
+        var description = ""
+        /// It names the only commands its agent runs, so its harness is held to it.
+        var namesCommands = false
+
+        private enum CodingKeys: String, CodingKey { case description, commands }
+
+        init(description: String = "", namesCommands: Bool = false) {
+            self.description = description
+            self.namesCommands = namesCommands
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
+            namesCommands = container.contains(.commands)
+        }
+    }
+
+    let name: String
+    /// Nil when `problem` says why the file can't be used.
+    var role: Role? = nil
+    var problem: String? = nil
+    /// The person approved exactly this, or it is built in.
+    var approved: Bool
+    /// What the person approved of this name before, when it is not this.
+    var approvedBefore: String? = nil
+    /// Names these contents, to approve them.
+    let digest: String
+    /// The file.
+    let content: String
+
+    private enum CodingKeys: String, CodingKey {
+        case name, role, problem, approved, digest, content
+        case approvedBefore = "approved_before"
+    }
+}
+
+/// The roles where an agent starts, and how the person approves one of them.
+struct RoleSource {
+    /// Nil when that computer has none to offer.
+    let list: () async -> [RoleInfo]?
+    /// Approves the role as it was shown, and answers what went wrong. Nil where the person can't
+    /// approve one: a role is approved at a computer.
+    let approve: ((RoleInfo) async -> String?)?
+}
+
+nonisolated enum Roles {
+    /// The role of an agent that is started in none: it may do everything the person may.
+    static let full = "full"
+
+    static func title(_ name: String) -> String { name == full ? "Full" : name }
+
+    /// `name` as a request carries it: nothing for Full.
+    static func sent(_ name: String) -> String? { name == full ? nil : name }
+
+    static let held = "Held to it by PurePoint's checks, not by a sandbox."
+
+    /// Of a role that names no commands.
+    private static let ownShell = "It limits what the agent does through PurePoint, not its own shell and files."
+
+    /// What holds an agent with a role to it, for its chat's header.
+    static func enforcement(_ name: String) -> String { "This agent's role is \(name). \(held)" }
+
+    /// The line under the chosen role.
+    struct Note: Equatable, Sendable {
+        let text: String
+        /// An agent can't start in it now.
+        var blocks = false
+        /// It is the person's approval that is missing.
+        var awaitsApproval = false
+    }
+
+    /// What to say of the role called `name`, chosen for `agent`; nil for Full, which needs no words.
+    static func note(_ name: String, _ role: RoleInfo?, agent: String) -> Note? {
+        if name == full { return nil }
+        guard let role else { return Note(text: "There is no role \(name) here.", blocks: true) }
+        if let problem = role.problem {
+            return Note(text: "Its file can't be used: \(plainText(problem))", blocks: true)
+        }
+        let namesCommands = role.role?.namesCommands == true
+        if namesCommands, agent != "claude" {
+            return Note(
+                text: "It names the commands an agent may run, and only Claude can be held to that.", blocks: true)
+        }
+        if !role.approved {
+            return Note(
+                text: role.approvedBefore == nil
+                    ? "Nobody has approved this role yet. Read it first."
+                    : "This role changed since you approved it.",
+                blocks: true, awaitsApproval: true)
+        }
+        let says = plainText((role.role?.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+        let how = namesCommands ? held : ownShell
+        return Note(text: says.isEmpty ? how : "\(says) \(how)")
+    }
+
+    // MARK: - What there is to approve
+
+    /// A line of a role's file as the person reviews it.
+    struct Line: Equatable, Sendable {
+        /// A `gap` stands for lines that did not change.
+        enum Kind: Sendable { case same, added, removed, gap }
+        let kind: Kind
+        var text = ""
+    }
+
+    /// How many lines that did not change are shown around those that did.
+    private static let context = 2
+
+    /// The file, or what changed in it.
+    static func review(_ role: RoleInfo) -> [Line] {
+        let now = lines(role.content)
+        guard let before = role.approvedBefore else { return now.map { Line(kind: .same, text: plainText($0)) } }
+        let all = changes(from: lines(before), to: now)
+        let near = all.indices.map { at in
+            all[max(0, at - context)...min(all.count - 1, at + context)].contains { $0.kind != .same }
+        }
+        return all.indices.compactMap { at in
+            if near[at] { return Line(kind: all[at].kind, text: plainText(all[at].text)) }
+            return at == 0 || near[at - 1] ? Line(kind: .gap) : nil
+        }
+    }
+
+    private static func lines(_ text: String) -> [String] {
+        // CRLF is one Character, so it has to be named beside the others.
+        var all = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }.map(String.init)
+        if all.last == "" { all.removeLast() }
+        return all
+    }
+
+    /// Every line of both, each once when both have it.
+    private static func changes(from before: [String], to now: [String]) -> [Line] {
+        // By their scalars: Swift calls two ways to write "é" equal, and a file that
+        // changed from one to the other did change.
+        let same = { (a: String, b: String) in a.unicodeScalars.elementsEqual(b.unicodeScalars) }
+        let difference = now.difference(from: before, by: { same($0, $1) })
+        var removed: Set<Int> = []
+        var added: Set<Int> = []
+        for change in difference {
+            switch change {
+            case .remove(let offset, _, _): removed.insert(offset)
+            case .insert(let offset, _, _): added.insert(offset)
+            }
+        }
+        var found: [Line] = []
+        var (b, n) = (0, 0)
+        while b < before.count || n < now.count {
+            if b < before.count, removed.contains(b) {
+                found.append(Line(kind: .removed, text: before[b]))
+                b += 1
+            } else if n < now.count, added.contains(n) {
+                found.append(Line(kind: .added, text: now[n]))
+                n += 1
+            } else {
+                found.append(Line(kind: .same, text: now[n]))
+                b += 1
+                n += 1
+            }
+        }
+        return found
+    }
+
+    /// `text` with the characters written out that show nothing or move what is shown: a role's file
+    /// comes with the project, and must look like what it says.
+    static func plainText(_ text: String) -> String {
+        var plain = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x0...0x8, 0xA...0x1F, 0x7F...0x9F, 0x200B...0x200F, 0x2028...0x202E, 0x2060...0x206F, 0xFEFF:
+                plain.append(contentsOf: "\\u{\(String(scalar.value, radix: 16))}".unicodeScalars)
+            default: plain.append(scalar)
+            }
+        }
+        return String(plain)
+    }
+}

@@ -7,7 +7,7 @@ export type Limited = {
   run: string;
   /**
    * What no argument begins with. A letter (`-w`) is also found among
-   * others (`-cw`).
+   * others (`-cw`). What is no option counts in any case (`HTTP:`).
    */
   without?: Array<string>;
   /**

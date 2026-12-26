@@ -814,6 +814,19 @@ async fn given_an_agent_that_starts_one_elsewhere_should_give_it_no_more_than_it
     };
     let manifest = pu_core::manifest::read_manifest(&project).unwrap();
     assert_eq!(manifest.agents[&agent_id].role.as_deref(), Some("tester"));
+    // The apps show it by what the daemon reports.
+    for mut ask in [
+        serde_json::json!({"type": "status", "agent_id": agent_id}),
+        serde_json::json!({"type": "inventory", "kind": "agents"}),
+    ] {
+        ask["project_root"] = project_root.as_str().into();
+        let told = b
+            .engine
+            .handle_request(serde_json::from_value(ask).unwrap())
+            .await;
+        let told = serde_json::to_string(&told).unwrap();
+        assert!(told.contains(r#""role":"tester""#), "{told}");
+    }
     let there = b.engine.roles().of(&agent_id, Some("tester")).unwrap();
     assert_eq!(there, access);
     let end = kill(&project_root, &agent_id);

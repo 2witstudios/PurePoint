@@ -203,16 +203,17 @@ struct PaneCellView: View {
         appState: AppState, registry: WorkspaceRegistry
     ) {
         switch result {
-        case .spawnBuiltIn(let variant, let prompt):
+        case .spawnBuiltIn(let variant, let prompt, let role):
             project.spawnAgentForSurface(
-                agent: variant.id, prompt: prompt ?? "", workspaceId: workspaceId, surfaceId: surfaceId)
-        case .spawnAgentDef(let def, let prompt):
+                agent: variant.id, prompt: prompt ?? "", workspaceId: workspaceId, surfaceId: surfaceId,
+                role: role)
+        case .spawnAgentDef(let def, let prompt, let role):
             appState.definitionsState.launch(
                 def, typed: prompt, root: project.projectRoot, failed: { appState.showError($0) }
             ) {
                 project.spawnAgentForSurface(
                     agent: $0.agent, prompt: $0.prompt, workspaceId: workspaceId, surfaceId: surfaceId,
-                    command: $0.command)
+                    command: $0.command, role: role)
             }
         case .runSwarm, .createWorktree, .addProject:
             break
@@ -361,9 +362,12 @@ private struct EmptyTabView: View {
     private func showPalette(
         items: [CommandPaletteItem], window: NSWindow?, state: AppState, reg: WorkspaceRegistry, wsId: String, sid: Int
     ) {
-        let location = state.projectState(forWorkspace: wsId, registry: reg)
-            .flatMap { state.spawnLocationChoice(for: $0, fillsTab: true) }
-        CommandPalettePanel.show(relativeTo: window, items: items, location: location) { result in
+        let project = state.projectState(forWorkspace: wsId, registry: reg)
+        let location = project.flatMap { state.spawnLocationChoice(for: $0, fillsTab: true) }
+        let roles = project.flatMap { project -> ((SpawnLocationChoice?) -> RoleSource)? in
+            project.isMachineHome ? nil : { state.roles(from: project, at: $0) }
+        }
+        CommandPalettePanel.show(relativeTo: window, items: items, location: location, roles: roles) { result in
             PaneCellView.fillSurface(
                 result, workspaceId: wsId, surfaceId: sid, at: location, appState: state, registry: reg)
         }

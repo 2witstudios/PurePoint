@@ -88,6 +88,7 @@ export function rootAgentModels(reports: readonly AgentStatusReport[]): AgentMod
       isChat: report.mode === 'chat',
       exitCode: report.exit_code ?? null,
       triggers: report.triggers ?? null,
+      role: report.role ?? null,
     }),
   );
 }

@@ -181,7 +181,8 @@ export function AgentFields({
           }}
         />
       )}
-      {agent.agentType !== 'terminal' && (
+      {((agent.agentType !== 'terminal' && (agent.command ?? '') === '') ||
+        agent.role !== null) && (
         <Select
           label="Role"
           value={role}

@@ -33,6 +33,10 @@ export type AgentStatusReport = {
   triggers?: TriggerSummary;
   placement?: SpawnPlacement | null;
   mode?: AgentMode;
+  /**
+   * The name of its role, when that keeps anything from it.
+   */
+  role?: string;
   run_id?: string;
   control_epoch?: number;
   session_revision?: number;

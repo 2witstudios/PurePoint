@@ -117,6 +117,10 @@ pub struct AgentStatusReport {
     pub placement: Option<crate::types::SpawnPlacement>,
     #[serde(default, skip_serializing_if = "crate::types::AgentMode::is_terminal")]
     pub mode: crate::types::AgentMode,
+    /// The name of its role, when that keeps anything from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<String>,
     /// Durable run and control state (C11); every field absent when unknown.
     #[serde(flatten, default)]
     pub run: AgentRunState,
