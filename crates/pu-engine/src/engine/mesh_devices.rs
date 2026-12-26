@@ -786,8 +786,8 @@ impl Engine {
             .unwrap_or_default();
         self.mesh_audit(format!(
             "session=- event={op} peer={} address=- alpn=- outcome=ok admin={}",
-            crate::mesh::ingress::field(member),
-            crate::mesh::ingress::field(&me)
+            pu_core::audit::field(member),
+            pu_core::audit::field(&me)
         ));
     }
 }

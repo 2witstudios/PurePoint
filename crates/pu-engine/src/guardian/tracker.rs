@@ -53,6 +53,34 @@ pub fn track(run_id: &str, root: Member) {
     scan();
 }
 
+/// The runs with a member that has one of `ids`, which are a process's own,
+/// its session's and its group's, and that started no later than it did, at
+/// `started`. A session keeps its leader's ID in use after the leader is gone.
+pub fn runs_of(ids: [u32; 3], started: u64) -> Vec<String> {
+    let [own, ..] = ids;
+    let is_member = |&(pid, at): &Member| {
+        ids.contains(&pid)
+            && if pid == own {
+                at == started
+            } else {
+                at <= started
+            }
+    };
+    let runs = runs();
+    let trees = runs.iter().flat_map(HashMap::values);
+    trees
+        .filter(|tree| tree.known.iter().any(is_member))
+        .map(|tree| tree.run_id.clone())
+        .collect()
+}
+
+/// The members of `run_id` seen so far.
+pub fn seen(run_id: &str) -> std::collections::HashSet<Member> {
+    let runs = runs();
+    let tree = runs.as_ref().and_then(|runs| runs.get(run_id));
+    tree.map(|tree| tree.known.clone()).unwrap_or_default()
+}
+
 /// Stop tracking `run_id` and return everything learned about it.
 pub fn finish(run_id: &str) -> Option<RunTree> {
     scan();

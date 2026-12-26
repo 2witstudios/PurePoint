@@ -32,8 +32,6 @@ pub struct Message {
     pub how: How,
     /// The caller's own ID for the message, to follow it with.
     pub request_id: Option<String>,
-    /// The agent sending it.
-    pub sender: Option<String>,
 }
 
 /// What came of a message that was accepted.
@@ -64,8 +62,7 @@ pub async fn send(
             .request_id
             .clone()
             .unwrap_or_else(pu_core::id::session_id);
-        let sender = sender_agent_id(message.sender.clone(), false);
-        let request = submission(agent_id, &request_id, text, message.how, sender);
+        let request = submission(agent_id, &request_id, text, message.how);
         match submit(route, &daemon, agent_id, &request_id, message.how, &request).await? {
             Ok(delivery) => return Ok(Sent::Receipt(delivery)),
             Err(response)
@@ -202,8 +199,7 @@ async fn remote(
         (mode, message.text.as_deref(), message.keys.as_deref())
     {
         let request_id = message.request_id.unwrap_or_else(pu_core::id::session_id);
-        let sender = sender_agent_id(message.sender, true);
-        let request = submission(agent_id, &request_id, text, message.how, sender);
+        let request = submission(agent_id, &request_id, text, message.how);
         let sent = submit(route, daemon, agent_id, &request_id, message.how, &request).await?;
         return match sent {
             Ok(delivery) => Ok(Sent::Receipt(delivery)),
@@ -229,20 +225,7 @@ async fn remote(
     Ok(Sent::Written)
 }
 
-/// The agent a submission names as its sender, but not to another machine,
-/// which drops it anyway and names the sender as this machine from the
-/// session certificate (P3 rulings 11 and 12.1).
-fn sender_agent_id(own: Option<String>, remote: bool) -> Option<String> {
-    own.filter(|id| !id.is_empty() && !remote)
-}
-
-fn submission(
-    agent_id: &str,
-    request_id: &str,
-    text: &str,
-    how: How,
-    sender_agent_id: Option<String>,
-) -> Request {
+fn submission(agent_id: &str, request_id: &str, text: &str, how: How) -> Request {
     if how == How::Steer {
         Request::ConversationSubmitSteered {
             expected_session_id: None,
@@ -250,7 +233,6 @@ fn submission(
             request_id: request_id.to_owned(),
             text: text.to_owned(),
             expected_turn_id: None,
-            sender_agent_id,
             attachments: vec![],
             mentions: vec![],
             ui: false,
@@ -263,7 +245,6 @@ fn submission(
             agent_id: agent_id.to_owned(),
             request_id: request_id.to_owned(),
             text: text.to_owned(),
-            sender_agent_id,
             attachments: vec![],
             mentions: vec![],
             ui: false,
@@ -601,22 +582,6 @@ mod tests {
             *seen.lock().unwrap(),
             ["resolve_agent", "conversation_interrupt"]
         );
-    }
-
-    #[test]
-    fn given_a_remote_send_should_name_no_sender_and_a_local_one_its_agent() {
-        assert_eq!(
-            sender_agent_id(Some("ag-me".into()), false).as_deref(),
-            Some("ag-me")
-        );
-        assert_eq!(sender_agent_id(Some("ag-me".into()), true), None);
-        assert_eq!(sender_agent_id(Some(String::new()), false), None);
-        assert_eq!(sender_agent_id(None, false), None);
-        let request = submission("ag-x", "r1", "hi", How::FollowUp, Some("ag-me".into()));
-        assert!(matches!(
-            request,
-            Request::ConversationSubmit { sender_agent_id: Some(id), .. } if id == "ag-me"
-        ));
     }
 
     #[cfg(unix)]

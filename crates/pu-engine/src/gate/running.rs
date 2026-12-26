@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use super::output::Output;
 use super::{CheckRun, GateShell, gate_shell};
+use crate::callers::{Callers, Registered};
 use crate::engine_state::{EngineState, ProcessIdentity};
+use crate::principal::Principal;
 
 #[derive(Clone, Default)]
 pub struct RunningChecks(Arc<Shared>);
@@ -23,6 +25,7 @@ struct Shared {
     /// Where each check is recorded, so that the guardian kills it when the
     /// daemon dies without stopping it.
     owner: OnceLock<EngineState>,
+    callers: Arc<Callers>,
 }
 
 #[derive(Default)]
@@ -37,6 +40,7 @@ struct Trees {
 struct Tree {
     chat: Option<String>,
     pid: u32,
+    _registered: Registered,
     /// Tells its children from those of a process that has its ID later.
     #[cfg(windows)]
     created: Option<u64>,
@@ -57,23 +61,33 @@ impl RunningChecks {
         let _ = self.0.owner.set(state);
     }
 
+    /// These checks' own processes are registered in `callers`.
+    pub(crate) fn known_to(callers: Arc<Callers>) -> Self {
+        Self(Arc::new(Shared {
+            callers,
+            ..Shared::default()
+        }))
+    }
+
     /// Start `command` in the machine's check shell with exactly `env`, plus
-    /// what a Git hook passes on.
+    /// what a Git hook passes on. It acts for `caller`.
     pub(crate) fn start(
         &self,
+        caller: &Principal,
         chat: Option<&str>,
         command: &str,
         cwd: &Path,
         env: &[(String, String)],
         hook_env: &[(&str, &OsStr)],
     ) -> io::Result<RunningCheck> {
-        self.start_in(gate_shell(), chat, command, cwd, env, hook_env)
+        self.start_in(gate_shell(), caller, chat, command, cwd, env, hook_env)
     }
 
     /// [`Self::start`], in `shell`.
     pub(super) fn start_in(
         &self,
         shell: &GateShell,
+        caller: &Principal,
         chat: Option<&str>,
         command: &str,
         cwd: &Path,
@@ -128,6 +142,7 @@ impl RunningChecks {
             Tree {
                 chat: chat.map(str::to_owned),
                 pid,
+                _registered: self.0.callers.register(pid, caller),
                 #[cfg(windows)]
                 created: child
                     .raw_handle()

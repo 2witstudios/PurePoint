@@ -21,15 +21,16 @@ pub(crate) enum ConnReader {
 
 /// The write half of an IPC connection.
 pub(crate) enum ConnWriter {
-    Local(pu_transport::WriteHalf),
-    Peer(PeerWriter),
-    /// A virtual machine socket's client (C41): local, and it records the
-    /// last byte written, so a connection ended mid-line can finish the
-    /// line before its closing `Error`.
-    Machine {
+    /// It keeps the last byte written, so a connection ended mid-line can
+    /// finish the line before its closing `Error` (C41).
+    Local {
         half: pu_transport::WriteHalf,
         last: u8,
+        /// The audit's line for the request being answered, written with
+        /// the first line of the answer.
+        asked: Option<Asked>,
     },
+    Peer(PeerWriter),
     /// A channel of a device's session (C1): it records the last byte
     /// written (a session that ends mid-line finishes the line before its
     /// closing `Error`) and the start of each request's first response
@@ -47,6 +48,12 @@ pub(crate) struct PeerWriter {
     half: MuxWriter,
     head: Head,
     last: u8,
+}
+
+/// A request the audit records ([`crate::audit`]).
+pub(crate) struct Asked {
+    head: Head,
+    entry: crate::audit::Entry,
 }
 
 /// The most of a first response line kept for the audit.
@@ -186,7 +193,7 @@ impl ConnWriter {
     /// What a peer's connection is charged to; `None` for a local one.
     pub(crate) fn account(&self) -> Option<ChannelAccount> {
         match self {
-            Self::Local(_) | Self::Machine { .. } => None,
+            Self::Local { .. } => None,
             Self::Peer(writer) => Some(writer.half.account()),
             Self::DeviceChannel { half, .. } => Some(half.account()),
         }
@@ -200,18 +207,31 @@ impl ConnWriter {
         }
     }
 
-    /// A virtual machine socket's writer (C41).
-    pub(crate) fn machine(half: pu_transport::WriteHalf) -> Self {
-        Self::Machine { half, last: b'\n' }
+    pub(crate) fn local(half: pu_transport::WriteHalf) -> Self {
+        Self::Local {
+            half,
+            last: b'\n',
+            asked: None,
+        }
+    }
+
+    /// The next line answers the request that `entry` records. A request
+    /// before it that got no answer is recorded as that.
+    pub(crate) fn answers(&mut self, entry: Option<crate::audit::Entry>) {
+        if let Self::Local { asked, .. } = self {
+            *asked = entry.map(|entry| Asked {
+                head: Head::default(),
+                entry,
+            });
+        }
     }
 
     /// Whether the last byte written ended a line (always, but for a write
-    /// that stopped mid-line; a local connection doesn't say).
+    /// that stopped mid-line).
     pub(crate) fn at_line_start(&self) -> bool {
         match self {
-            Self::Machine { last, .. } | Self::DeviceChannel { last, .. } => *last == b'\n',
+            Self::Local { last, .. } | Self::DeviceChannel { last, .. } => *last == b'\n',
             Self::Peer(writer) => writer.last == b'\n',
-            Self::Local(_) => true,
         }
     }
 
@@ -219,7 +239,7 @@ impl ConnWriter {
     /// since [`Self::restart_head`] for a device channel.
     pub(crate) fn first_line(&self) -> Option<&[u8]> {
         match self {
-            Self::Local(_) | Self::Machine { .. } => None,
+            Self::Local { .. } => None,
             Self::Peer(writer) => writer.head.line(),
             Self::DeviceChannel { head, .. } => head.line(),
         }
@@ -246,11 +266,16 @@ impl AsyncWrite for ConnWriter {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
-            Self::Local(half) => Pin::new(half).poll_write(cx, buf),
-            Self::Machine { half, last } => {
+            Self::Local { half, last, asked } => {
                 let written = Pin::new(half).poll_write(cx, buf);
                 if let Poll::Ready(Ok(n @ 1..)) = written {
                     *last = buf[n - 1];
+                    if let Some(request) = asked {
+                        request.head.record(&buf[..n]);
+                    }
+                    if let Some(request) = asked.take_if(|request| request.head.done) {
+                        request.entry.answered(&request.head.bytes);
+                    }
                 }
                 written
             }
@@ -275,7 +300,7 @@ impl AsyncWrite for ConnWriter {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            Self::Local(half) | Self::Machine { half, .. } => Pin::new(half).poll_flush(cx),
+            Self::Local { half, .. } => Pin::new(half).poll_flush(cx),
             Self::DeviceChannel { half, .. } => Pin::new(half).poll_flush(cx),
             Self::Peer(writer) => Pin::new(&mut writer.half).poll_flush(cx),
         }
@@ -283,7 +308,7 @@ impl AsyncWrite for ConnWriter {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            Self::Local(half) | Self::Machine { half, .. } => Pin::new(half).poll_shutdown(cx),
+            Self::Local { half, .. } => Pin::new(half).poll_shutdown(cx),
             Self::DeviceChannel { half, .. } => Pin::new(half).poll_shutdown(cx),
             Self::Peer(writer) => Pin::new(&mut writer.half).poll_shutdown(cx),
         }
@@ -372,7 +397,7 @@ pub(crate) trait IntoConn {
 impl IntoConn for pu_transport::Stream {
     fn into_conn(self) -> (ConnReader, ConnWriter) {
         let (read, write) = self.into_split();
-        (ConnReader::Local(read), ConnWriter::Local(write))
+        (ConnReader::Local(read), ConnWriter::local(write))
     }
 }
 

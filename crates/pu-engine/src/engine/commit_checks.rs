@@ -11,6 +11,7 @@ use pu_core::types::{CommitCheck, CommitCheckPhase, CommitChecks, CommitHooks};
 
 use super::Engine;
 use crate::gate::{self, HookSnapshot};
+use crate::principal::Principal;
 
 type CheckResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -128,6 +129,7 @@ impl Engine {
     /// `pu gate pre-commit` or `pre-push` run by hand.
     pub(super) async fn handle_evaluate_gate(
         &self,
+        caller: &Principal,
         event: &str,
         project_root: &str,
         worktree_path: &str,
@@ -143,24 +145,29 @@ impl Engine {
             }
         };
         let (root, cwd) = (Path::new(project_root), Path::new(worktree_path));
-        gate_result(self.run_enabled_checks(root, cwd, phase, None).await)
+        gate_result(
+            self.run_enabled_checks(caller, root, cwd, phase, None)
+                .await,
+        )
     }
 
     pub(super) async fn handle_evaluate_hook_gate(
         &self,
+        caller: &Principal,
         project: &str,
         worktree: &str,
         git_dir: &str,
         input: GitHookInput,
     ) -> Response {
         gate_result(
-            self.evaluate_hook_gate(project, worktree, git_dir, input)
+            self.evaluate_hook_gate(caller, project, worktree, git_dir, input)
                 .await,
         )
     }
 
     async fn evaluate_hook_gate(
         &self,
+        caller: &Principal,
         project: &str,
         worktree: &str,
         git_dir: &str,
@@ -202,7 +209,7 @@ impl Engine {
             GitHookInput::PrePush { .. } => CommitCheckPhase::BeforePush,
         };
         let refused = self
-            .run_enabled_checks(&root, &cwd, phase, Some(input))
+            .run_enabled_checks(caller, &root, &cwd, phase, Some(input))
             .await?;
         if location != crate::git::hook_location(&cwd).await? {
             return Err(io::Error::other(
@@ -216,6 +223,7 @@ impl Engine {
     /// Run the phase's checks that are on. `Some` is why they refuse.
     async fn run_enabled_checks(
         &self,
+        caller: &Principal,
         root: &Path,
         cwd: &Path,
         phase: CommitCheckPhase,
@@ -237,7 +245,8 @@ impl Engine {
         let worktree = (!pu_core::canon::same_path(root, cwd)).then_some(cwd);
         let env = self.check_env(worktree).await;
         let report =
-            gate::run_commit_checks(&self.checks, &checks, cwd, &env, hook.as_ref()).await?;
+            gate::run_commit_checks(&self.checks, caller, &checks, cwd, &env, hook.as_ref())
+                .await?;
         Ok((!report.passed).then_some(report.output))
     }
 

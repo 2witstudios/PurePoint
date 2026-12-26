@@ -132,7 +132,9 @@ pub async fn read(session: Session, args: Read) -> Outcome {
             tool_calls: args.tool_calls,
             size,
         };
-        asked.spawn(async move { (index, id.clone(), one(&session, &id, &marks, how).await) });
+        asked.spawn(crate::client::same_call(async move {
+            (index, id.clone(), one(&session, &id, &marks, how).await)
+        }));
     }
     let mut answers = asked.join_all().await;
     answers.sort_by_key(|(index, ..)| *index);

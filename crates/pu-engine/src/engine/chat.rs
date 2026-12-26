@@ -30,6 +30,7 @@ use crate::chat::{
     Update,
 };
 use crate::parts::Parts;
+use crate::principal::Principal;
 
 /// The most of the changes since a revision that one `conversation_poll`
 /// answers with; the next poll brings the rest.
@@ -340,6 +341,7 @@ impl Engine {
             // Whoever reopens it, a chat launched for another computer keeps
             // disclaiming: its origin is on its entry.
             disclaim: crate::run_responsibility::disclaims(&entry.launched_by),
+            started_by: entry.started_by.clone(),
             version: health.version.clone(),
             version_note: health.tested_version.as_ref().map(|tested| {
                 format!(
@@ -1224,11 +1226,10 @@ impl Engine {
         agent_id: &str,
         request_id: &str,
         mut message: UserMessage,
-        sender_agent_id: Option<String>,
         ui: bool,
         mode: crate::chat::SubmitMode<'_>,
         expected_session: Option<&str>,
-        peer: Option<&str>,
+        principal: &Principal,
     ) -> Response {
         use pu_core::conversation::{Sender, SenderSource};
         if request_id.starts_with(crate::chat::TRIGGER_REQUEST) {
@@ -1244,9 +1245,8 @@ impl Engine {
             Ok(session) => session,
             Err(error) => return error,
         };
-        // A peer's claimed agent ID is fingerprinted with its computer, so
-        // the same claim from another computer is another submission.
-        let fingerprinted = sender_fingerprint_key(peer, sender_agent_id.as_deref());
+        // The same request from another sender is another submission.
+        let fingerprinted = sender_fingerprint_key(principal);
         let mut fingerprint = message.submission_fingerprint(fingerprinted.as_deref(), ui);
         if let Some(session) = expected_session {
             fingerprint.push_str(":session:");
@@ -1268,23 +1268,13 @@ impl Engine {
             fingerprint.push_str(":follow-up:");
             fingerprint.push_str(turn);
         }
-        message.sender = Some(match (peer, sender_agent_id) {
-            // From another computer (P3 ruling 11, A).
-            (Some(member), _) => peer_sender(member),
-            (None, Some(id)) => {
-                let root = session.project_root.clone();
-                tokio::task::spawn_blocking(move || managed_agent_sender(Path::new(&root), &id))
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| Sender::from_source(SenderSource::UnresolvedAgent))
-            }
-            (None, None) => Sender::from_source(if ui {
+        message.sender = Some(proven_sender(principal).await.unwrap_or_else(|| {
+            Sender::from_source(if ui {
                 SenderSource::Ui
             } else {
                 SenderSource::Cli
-            }),
-        });
+            })
+        }));
         let _activity = match self.lock_chat(&session).await {
             Ok(activity) => activity,
             Err(error) => return error,
@@ -4657,11 +4647,11 @@ done
             .await
     }
 
-    /// P3 ruling 12.1: a peer's submission that claims one of this
-    /// computer's agents, or the person at it (`ui`), is queued as sent by
-    /// the peer's computer and nothing else; a local one keeps its sender.
+    /// P3 ruling 12.1: a peer's submission that claims to be the person at
+    /// this computer (`ui`) is queued as sent by the peer's computer and
+    /// nothing else, and an agent's as the agent's.
     #[tokio::test]
-    async fn given_a_peer_claiming_a_local_agent_or_the_ui_should_queue_it_as_the_peer() {
+    async fn given_a_peer_or_an_agent_claiming_the_ui_should_queue_it_as_itself() {
         use pu_core::conversation::SenderSource;
         let (engine, project, _tmp) = project().await;
         let agent_id = spawned(&engine, &project, "list the files").await;
@@ -4680,12 +4670,11 @@ done
             agent_id: agent_id.clone(),
             request_id: request_id.into(),
             text: format!("from {request_id}"),
-            sender_agent_id: Some(agent_id.clone()),
             attachments: vec![],
             mentions: vec![],
             ui,
         };
-        for (request_id, ui) in [("peer-agent", false), ("peer-ui", true)] {
+        for (request_id, ui) in [("peer-cli", false), ("peer-ui", true)] {
             let response = engine
                 .handle_request_as(&peer, submit(request_id, ui))
                 .await;
@@ -4694,11 +4683,19 @@ done
                 "{response:?}"
             );
         }
-        let local = engine.handle_request(submit("local-ui", true)).await;
-        assert!(
-            matches!(local, Response::ConversationReceipt { .. }),
-            "{local:?}"
-        );
+        let agent = crate::test_helpers::agent_caller(&agent_id, &project);
+        for (request_id, caller) in [
+            ("local-ui", &crate::principal::Principal::Local),
+            ("agent-ui", &agent),
+        ] {
+            let response = engine
+                .handle_request_as(caller, submit(request_id, true))
+                .await;
+            assert!(
+                matches!(response, Response::ConversationReceipt { .. }),
+                "{response:?}"
+            );
+        }
 
         let queued = conversation(&engine, &agent_id).await.queued;
         let sender = |id: &str| {
@@ -4708,7 +4705,7 @@ done
                 .and_then(|row| row.sender.clone())
                 .unwrap_or_else(|| panic!("{id} not queued: {queued:?}"))
         };
-        for id in ["peer-agent", "peer-ui"] {
+        for id in ["peer-cli", "peer-ui"] {
             let sender = sender(id);
             assert_eq!(sender.source, SenderSource::MeshPeer, "{id}: {sender:?}");
             assert_eq!(sender.machine.as_deref(), Some(member.as_str()), "{id}");
@@ -4718,10 +4715,11 @@ done
                 "{id}"
             );
         }
-        // Locally the same claim resolves to this computer's agent.
-        let local = sender("local-ui");
-        assert_eq!(local.source, SenderSource::ManagedAgent, "{local:?}");
-        assert_eq!(local.id.as_deref(), Some(agent_id.as_str()));
+        assert_eq!(sender("local-ui").source, SenderSource::Ui);
+        // One of this computer's agents is itself, whatever it claims.
+        let agent = sender("agent-ui");
+        assert_eq!(agent.source, SenderSource::ManagedAgent, "{agent:?}");
+        assert_eq!(agent.id.as_deref(), Some(agent_id.as_str()));
     }
 
     #[tokio::test]
@@ -4742,7 +4740,6 @@ done
                 agent_id: agent_id.clone(),
                 request_id: "tracked".into(),
                 text: tracked_text.clone(),
-                sender_agent_id: None,
                 attachments: vec![],
                 mentions: vec![],
                 ui: true,
@@ -6709,13 +6706,31 @@ mod windows_probe_tests {
     }
 }
 
-/// What a submission's fingerprint names as its sender: for a peer, its
-/// computer (its claims are dropped at dispatch, ruling 12.1), so the same
-/// request from two computers is two submissions.
-fn sender_fingerprint_key(peer: Option<&str>, claimed: Option<&str>) -> Option<String> {
-    match peer {
-        Some(member) => Some(format!("{member}/-")),
-        None => claimed.map(str::to_string),
+/// What a submission's fingerprint names as its sender: the agent, or for a
+/// peer its computer, so the same request from two of them is two submissions.
+fn sender_fingerprint_key(principal: &Principal) -> Option<String> {
+    match principal {
+        Principal::Local => None,
+        Principal::Agent(agent) => Some(agent.agent_id.clone()),
+        Principal::Peer(peer) => Some(format!("{}/-", peer.member_id())),
+    }
+}
+
+/// The agent or the computer (P3 ruling 11) a message is from; `None` for the
+/// person here, who may be at the app or a terminal.
+pub(super) async fn proven_sender(principal: &Principal) -> Option<pu_core::conversation::Sender> {
+    use pu_core::conversation::{Sender, SenderSource};
+    match principal {
+        Principal::Local => None,
+        Principal::Peer(peer) => Some(peer_sender(peer.member_id())),
+        Principal::Agent(agent) => {
+            // Its own project, which need not be the chat's.
+            let (root, id) = (agent.project_root.clone(), agent.agent_id.clone());
+            let found =
+                tokio::task::spawn_blocking(move || managed_agent_sender(Path::new(&root), &id));
+            let sender = found.await.ok().flatten();
+            Some(sender.unwrap_or_else(|| Sender::from_source(SenderSource::UnresolvedAgent)))
+        }
     }
 }
 
@@ -6742,19 +6757,17 @@ mod peer_sender_tests {
     }
 
     #[test]
-    fn given_the_same_request_from_two_computers_should_fingerprint_apart() {
-        assert_eq!(
-            sender_fingerprint_key(None, Some("ag-1")).as_deref(),
-            Some("ag-1")
-        );
-        assert_eq!(sender_fingerprint_key(None, None), None);
-        assert_ne!(
-            sender_fingerprint_key(Some("m-a"), None),
-            sender_fingerprint_key(Some("m-b"), None)
-        );
-        assert_ne!(
-            sender_fingerprint_key(Some("m-a"), None),
-            sender_fingerprint_key(None, None)
-        );
+    fn given_the_same_request_from_two_senders_should_fingerprint_apart() {
+        use crate::test_helpers::{agent_caller, unchecked_peer};
+        let senders = [
+            Principal::Local,
+            unchecked_peer("m-a"),
+            unchecked_peer("m-b"),
+            agent_caller("ag-1", "/p"),
+            agent_caller("ag-2", "/p"),
+        ];
+        let keys: std::collections::HashSet<_> =
+            senders.iter().map(sender_fingerprint_key).collect();
+        assert_eq!(keys.len(), senders.len());
     }
 }

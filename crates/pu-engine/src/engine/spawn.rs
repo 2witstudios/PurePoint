@@ -1,4 +1,3 @@
-use pu_core::types::LaunchedBy;
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,6 +9,8 @@ use pu_core::naming;
 use pu_core::protocol::{ChatSupport, Response};
 use pu_core::types::{AgentEntry, AgentMode, AgentStatus, WorktreeEntry, WorktreeStatus};
 use pu_core::worktree_layout::WorktreeLayout;
+
+use crate::principal::{Launcher, Principal};
 
 use super::SpawnParams;
 use super::worktree_ops::WorktreeBase;
@@ -79,7 +80,7 @@ pub(super) struct ChatSpawn {
     pub current_mode: Option<String>,
     /// Launched for another computer in the mesh (MESH-BRIDGE): on macOS
     /// the host process disclaims responsibility.
-    pub launched_by: LaunchedBy,
+    pub launched_by: Launcher,
 }
 
 impl Engine {
@@ -168,7 +169,8 @@ impl Engine {
             bare_launch,
             has_chat_launch_args: !extra_args.is_empty(),
             placement,
-            launched_by: launched_by.clone(),
+            launched_by: launched_by.by.clone(),
+            started_by: launched_by.agents.clone(),
         };
         if !triggers.is_empty() {
             agent_entry.trigger_turn = Some(String::new());
@@ -409,7 +411,7 @@ impl Engine {
         }
     }
 
-    pub(super) async fn handle_spawn_shell(&self, cwd: &str, launched_by: LaunchedBy) -> Response {
+    pub(super) async fn handle_spawn_shell(&self, cwd: &str, principal: &Principal) -> Response {
         let shell = crate::os::login_shell();
         let agent_id = pu_core::id::agent_id();
 
@@ -423,7 +425,7 @@ impl Engine {
             cols: 120,
             rows: 40,
             cgroup_procs: None,
-            disclaim: crate::run_responsibility::disclaims(&launched_by),
+            disclaim: crate::run_responsibility::disclaims(&principal.launched_by()),
             low_priority: false,
         };
 
@@ -438,6 +440,8 @@ impl Engine {
             }
         };
 
+        let registered = self.callers.register(handle.pid, principal);
+
         // Start exit monitor (cleans up session map when shell exits)
         let exit_rx = handle.exit_rx.clone();
         let sessions = self.sessions.clone();
@@ -449,6 +453,7 @@ impl Engine {
                     break;
                 }
             }
+            drop(registered);
             sessions.lock().await.remove(&aid);
         });
 
@@ -948,7 +953,13 @@ impl Engine {
                 }
                 None => None,
             };
-            match self.accept_run(&agent_id, "spawn", source_commit).await {
+            let subject = crate::callers::Subject {
+                agent_id: agent_id.clone(),
+                project_root: project_root.clone(),
+                terminal: agent_type == "terminal" || terminal_command.is_some(),
+                started_by: launched_by.agents.clone(),
+            };
+            match self.accept_run(subject, "spawn", source_commit).await {
                 Ok(run) => run,
                 Err(error) => return error,
             }
@@ -1004,7 +1015,10 @@ impl Engine {
             }
 
             env_files_not_copied = self.furnish_worktree(root_path, &wt_path, &cfg).await;
-            if let Err(error) = self.set_up_worktree(&wt_path, &cfg).await {
+            if let Err(error) = self
+                .set_up_worktree(&project_root, &wt_path, &cfg, &launched_by)
+                .await
+            {
                 let removed = self
                     .rollback_worktree(root_path, Some(&wt_id), Some(&branch))
                     .await;
@@ -1333,7 +1347,8 @@ impl Engine {
             bare_launch: no_auto,
             has_chat_launch_args: false,
             placement,
-            launched_by: launched_by.clone(),
+            launched_by: launched_by.by.clone(),
+            started_by: launched_by.agents.clone(),
         };
 
         #[cfg(test)]
@@ -1892,7 +1907,7 @@ mod chat_spawn_tests {
                 placement: None,
                 origin: None,
                 current_mode: None,
-                launched_by: pu_core::types::LaunchedBy::Local,
+                launched_by: crate::principal::Launcher::default(),
             })
             .await;
 

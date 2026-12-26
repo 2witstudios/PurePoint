@@ -147,6 +147,8 @@ pub(crate) struct Updates {
     dir: OnceLock<PathBuf>,
     current: Mutex<Current>,
     apps: Mutex<Apps>,
+    /// The app this daemon opened last, as its child.
+    app: Mutex<Option<crate::callers::Registered>>,
     connections: AtomicU64,
     pub(super) tools: Tools,
 }
@@ -534,11 +536,11 @@ impl Engine {
         tracing::info!(id = %state.id, phase = ?state.phase, outcome, "update");
         self.mesh_audit(format!(
             "admin op={OP_DAEMON_UPDATE} by={} id={} from={} to={} outcome={}",
-            crate::mesh::ingress::field(by),
-            crate::mesh::ingress::field(&state.id),
-            crate::mesh::ingress::field(&state.from_version),
-            crate::mesh::ingress::field(state.to_version.as_deref().unwrap_or("-")),
-            crate::mesh::ingress::field(outcome),
+            pu_core::audit::field(by),
+            pu_core::audit::field(&state.id),
+            pu_core::audit::field(&state.from_version),
+            pu_core::audit::field(state.to_version.as_deref().unwrap_or("-")),
+            pu_core::audit::field(outcome),
         ));
     }
 
@@ -821,7 +823,7 @@ async fn ask_app(engine: Weak<Engine>, id: String, path: PathBuf) {
         .as_ref()
         .is_some_and(|(_, app)| app.send(id.clone()).is_ok());
     let host = this.updates.tools.app.clone();
-    let mut opened = Ok(());
+    let mut opened = Ok(None);
     if !told {
         let (host, id) = (host.clone(), id.clone());
         opened = tokio::task::spawn_blocking(move || {
@@ -831,10 +833,15 @@ async fn ask_app(engine: Weak<Engine>, id: String, path: PathBuf) {
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
     }
+    // The app is the person's, whoever started it.
+    if let Ok(Some(pid)) = opened {
+        let app = this.callers.register(pid, &Principal::Local);
+        *lock(&this.updates.app) = Some(app);
+    }
     let pickup = this.updates.tools.limits.pickup;
     drop(this);
     match opened {
-        Ok(()) => tokio::time::sleep(pickup).await,
+        Ok(_) => tokio::time::sleep(pickup).await,
         Err(why) => tracing::warn!(%why, "the desktop app did not open for an update"),
     }
     let Some(this) = engine.upgrade() else { return };
@@ -927,6 +934,11 @@ async fn installed(engine: &Weak<Engine>, id: &str, mut command: Command) -> Res
     command.process_group(0);
     let mut child = command.spawn().map_err(not_started)?;
     let pid = child.id();
+    // It restarts this daemon when it is done, for the person.
+    let _registered = engine
+        .upgrade()
+        .zip(pid)
+        .map(|(engine, pid)| engine.callers.register(pid, &Principal::Local));
     let said = Arc::new(Mutex::new(Said::default()));
     let out = child.stdout.take().map(|pipe| {
         let (engine, id, said) = (engine.clone(), id.to_string(), said.clone());

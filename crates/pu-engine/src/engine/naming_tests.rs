@@ -215,7 +215,7 @@ async fn given_a_first_message_by_any_path_should_name_the_agent_from_it() {
     let receipt = f
         .ask(json!({
             "type": "conversation_submit", "agent_id": submitted, "request_id": "one",
-            "text": "Fix the footer", "sender_agent_id": sent,
+            "text": "Fix the footer",
         }))
         .await;
     assert!(
@@ -354,7 +354,7 @@ async fn given_a_fork_or_an_opened_session_should_name_it_after_where_it_came_fr
     let sibling = async |parent: &str, origin| {
         let id = f
             .engine
-            .spawn_sibling(parent, origin, LaunchedBy::Local)
+            .spawn_sibling(parent, origin, LaunchedBy::Local.into())
             .await
             .unwrap();
         f.named(&id)

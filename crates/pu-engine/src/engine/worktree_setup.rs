@@ -13,6 +13,7 @@ use pu_core::types::Config;
 
 use super::Engine;
 use crate::git;
+use crate::principal::Launcher;
 
 /// How much of a failed setup's output its error carries: the end, where
 /// commands say what went wrong.
@@ -126,15 +127,22 @@ impl Engine {
     /// command's output; the caller removes the worktree.
     pub(super) async fn set_up_worktree(
         &self,
+        project_root: &str,
         worktree: &Path,
         cfg: &Config,
+        launcher: &Launcher,
     ) -> Result<(), Response> {
         let Some(command) = cfg.setup.as_deref().filter(|c| !c.trim().is_empty()) else {
             return Ok(());
         };
         let mut env = self.terminal_env().await;
         crate::build_cache::apply_cargo_target_env(&mut env, Some(worktree));
-        run_setup(command, worktree, env, SETUP_TIMEOUT)
+        // It acts for whoever asked for the worktree.
+        let started = |pid| {
+            let caller = launcher.principal(project_root);
+            self.callers.register(pid, &caller)
+        };
+        run_setup(command, worktree, env, SETUP_TIMEOUT, started)
             .await
             .map_err(|reason| Response::Error {
                 code: "WORKTREE_SETUP_FAILED".into(),
@@ -216,6 +224,7 @@ async fn run_setup(
     worktree: &Path,
     env: Vec<(String, String)>,
     limit: std::time::Duration,
+    started: impl FnOnce(u32) -> crate::callers::Registered,
 ) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("could not run: {e}");
     let mut output = tempfile::tempfile().map_err(failed)?;
@@ -251,6 +260,7 @@ async fn run_setup(
     );
     let mut child = child.spawn().map_err(failed)?;
     let pid = child.id();
+    let _registered = pid.map(started);
     let ended = match tokio::time::timeout(limit, child.wait()).await {
         Ok(status) => {
             let status = status.map_err(failed)?;

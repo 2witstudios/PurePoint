@@ -13,6 +13,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use pu_core::audit::field;
 use pu_core::protocol::Response;
 
 use crate::engine::Engine;
@@ -94,7 +95,7 @@ impl Ingress {
     fn principal_id(&self) -> &str {
         match &self.principal {
             Principal::Peer(peer) => peer.member_id(),
-            Principal::Local => "local",
+            Principal::Local | Principal::Agent(_) => "local",
         }
     }
 }
@@ -175,7 +176,7 @@ pub(crate) struct RequestAudit<'a> {
 
 /// `peer=<member> session=<id> op=<op> project=<p-…|-> agent=<ag-…|->
 /// policy=<e{admin_epoch}v{version}|-> outcome=<…> ms=<n>`. The log adds the time.
-/// Every field is escaped ([`field`]), so nothing a peer sends can end a
+/// Every field is escaped ([`pu_core::audit::field`]), so nothing a peer sends can end a
 /// line or forge another field.
 pub(crate) fn request_line(audit: &RequestAudit<'_>) -> String {
     let mut line = format!(
@@ -212,27 +213,6 @@ pub(crate) fn valid_agent_id(id: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
     })
-}
-
-/// One audit field: control characters, whitespace, `=` and `\` escaped as
-/// `\xNN` / `\u{…}`, empty as `-`, so a field is always one token.
-pub(crate) fn field(text: &str) -> String {
-    if text.is_empty() {
-        return "-".into();
-    }
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() || c.is_whitespace() || c == '=' || c == '\\' {
-            if (c as u32) < 0x80 {
-                out.push_str(&format!("\\x{:02x}", c as u32));
-            } else {
-                out.push_str(&format!("\\u{{{:x}}}", c as u32));
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// The audit outcome of a first response line: `ok`, `not_granted`,

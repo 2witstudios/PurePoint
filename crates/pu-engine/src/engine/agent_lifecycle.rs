@@ -564,7 +564,13 @@ impl Engine {
             None
         };
         // A resume is a new run (C11): accepted, starting, then running.
-        let run = match self.accept_run(agent_id, "resume", None).await {
+        let subject = crate::callers::Subject {
+            agent_id: agent_id.to_owned(),
+            project_root: project_root.to_owned(),
+            terminal: launch_type == "terminal",
+            started_by: agent_entry.started_by.clone(),
+        };
+        let run = match self.accept_run(subject, "resume", None).await {
             Ok(run) => run,
             Err(error) => return error,
         };

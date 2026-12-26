@@ -221,12 +221,12 @@ where
             machine.clone()
         };
         let answer = ask(machine);
-        answers.spawn(async move {
+        answers.spawn(crate::client::same_call(async move {
             // Past the deadline every request ends at once, so the machines
             // still waiting here end soon after it.
             let _permit = permits.acquire_owned().await;
             (index, answer.await)
-        });
+        }));
     }
     answers
 }

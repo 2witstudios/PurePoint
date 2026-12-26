@@ -1,5 +1,6 @@
 mod batches;
 mod browser;
+mod caller;
 mod encoding;
 mod inventory;
 mod payloads;
@@ -18,6 +19,7 @@ mod tests;
 
 pub use batches::*;
 pub use browser::*;
+pub use caller::*;
 pub use inventory::*;
 pub use payloads::*;
 pub use placement::*;
@@ -35,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, CommitCheckPhase, CommitChecks, TriggerDraft, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 27;
+pub const PROTOCOL_VERSION: u32 = 28;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -43,6 +45,38 @@ pub const PROTOCOL_VERSION: u32 = 27;
 // Every `Option` field may be left out of a request (serde reads it as `None`).
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
 pub enum Request {
+    /// The first line of a connection, from a caller with something to say
+    /// of who it is. The daemon knows it by its process as well, and takes
+    /// neither field as a way to be more than that. Nothing answers it; one
+    /// that is refused gets an `Error` and the connection closes.
+    Identify {
+        /// A chat's `pu mcp` proves its agent with this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        credential: Option<Credential>,
+        /// The run the caller's environment names (`PU_RUN_ID`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        run_id: Option<String>,
+        /// What the connection's requests are for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        call: Option<ToolCall>,
+    },
+    /// Which agent the daemon takes this caller for.
+    WhoAmI,
+    /// What agents and other machines did through this daemon, newest last.
+    Audit {
+        /// Only what this agent or machine did, or what was done to it.
+        #[serde(default)]
+        about: Option<String>,
+        /// Unix seconds.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(type = "number | null", optional))]
+        since: Option<i64>,
+        /// The most entries: the newest are kept.
+        limit: u32,
+    },
     Read {
         project_root: String,
         agent_id: String,
@@ -367,9 +401,6 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         follow_up_turn_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        sender_agent_id: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         attachments: Vec<crate::conversation::Attachment>,
@@ -392,9 +423,6 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         expected_turn_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        sender_agent_id: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         attachments: Vec<crate::conversation::Attachment>,
@@ -1882,6 +1910,15 @@ pub struct PresenceEntry {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    /// `None` for the person.
+    Caller {
+        agent: Option<CallingAgent>,
+    },
+    Audit {
+        entries: Vec<AuditEntry>,
+        /// Older ones matched too.
+        more: bool,
+    },
     Inventory(InventoryReport),
     /// The answer to `Request::MachineStats`, and each frame of
     /// `Request::SubscribeMachineStats`.

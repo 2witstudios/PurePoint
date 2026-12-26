@@ -195,6 +195,7 @@ async fn daemon_run() {
             Ok(choice) => engine.init_machine_identity(state_dir, enrol.then_some(choice)),
             Err(error) => engine.machine_identity_failed(&error),
         }
+        engine.init_agents_audit(state_dir);
         // This computer's mesh membership and the revocations in force.
         engine.init_mesh(state_dir);
         // The person's agent skills belong to the daemon that owns this home.

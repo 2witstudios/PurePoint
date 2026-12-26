@@ -194,6 +194,7 @@ impl ServerHandler for Server {
         let call = self.tools.call(Call {
             name: request.name.into_owned(),
             arguments: request.arguments.unwrap_or_default(),
+            id: call_id(&context),
             caller: self.caller.clone(),
             progress,
             answers: request.input_responses,
@@ -226,6 +227,13 @@ impl ServerHandler for Server {
             }
         }
     }
+}
+
+/// The ID Claude's own record of the chat has for this call. No other harness
+/// says one.
+fn call_id(context: &RequestContext<RoleServer>) -> Option<String> {
+    let id = context.meta.get("claudecode/toolUseId")?;
+    id.as_str().map(str::to_owned)
 }
 
 fn stopped() -> ErrorData {

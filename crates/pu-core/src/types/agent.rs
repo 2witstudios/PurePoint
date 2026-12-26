@@ -175,6 +175,13 @@ pub struct AgentEntry {
     #[serde(default, skip_serializing_if = "LaunchedBy::is_local")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub launched_by: LaunchedBy,
+    /// Who is between this agent and the person: the agent that started it,
+    /// the one that started that, and so on, ending with the machine or phone
+    /// that asked, if one did. Empty when the person started it here.
+    /// Written once, whole, so it outlives any of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+    pub started_by: Vec<String>,
     /// A chat's triggers, in the order they run. Not in status reports,
     /// which carry `trigger_summary`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -284,6 +291,8 @@ impl<'de> Deserialize<'de> for AgentEntry {
             #[serde(default)]
             launched_by: LaunchedBy,
             #[serde(default)]
+            started_by: Vec<String>,
+            #[serde(default)]
             triggers: Vec<StoredTrigger>,
             #[serde(default)]
             trigger_revision: u64,
@@ -326,6 +335,7 @@ impl<'de> Deserialize<'de> for AgentEntry {
             command: raw.command,
             plan_mode: raw.plan_mode,
             launched_by: raw.launched_by,
+            started_by: raw.started_by,
             triggers: raw.triggers,
             trigger_revision: raw.trigger_revision,
             trigger_turn: raw.trigger_turn,
@@ -446,6 +456,7 @@ mod tests {
             has_chat_launch_args: false,
             placement: None,
             launched_by: Default::default(),
+            started_by: Vec::new(),
         };
         let json = serde_json::to_string(&entry).unwrap();
         // Should use camelCase per manifest compat
@@ -526,6 +537,7 @@ mod tests {
             has_chat_launch_args: false,
             placement: None,
             launched_by: Default::default(),
+            started_by: Vec::new(),
         };
 
         // when

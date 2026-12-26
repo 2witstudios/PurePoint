@@ -29,9 +29,10 @@ use std::sync::Arc;
 use tokio::io::{AsyncWriteExt as _, BufReader};
 use tokio::sync::{Semaphore, watch};
 
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::Response;
 use pu_transport::{Endpoint, Listener, Stream};
 
+use super::caller::{Caller, Said};
 use super::relay::{self, Carry};
 use super::{
     FIRST_LINE_TIMEOUT, Frame, IpcReader, IpcWriter, PeerCheck, confirm_peer, conn, read_frame,
@@ -341,10 +342,12 @@ async fn accept_loop(
         let closed = closed.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let pid = peer.pid;
             if !confirm_peer(&stream, peer, peer_allowed, FIRST_LINE_TIMEOUT).await {
                 return;
             }
-            handle_connection(stream, engine, member, closed).await;
+            let caller = Caller::of(&engine, pid).await;
+            handle_connection(stream, engine, caller, member, closed).await;
         });
     }
 }
@@ -366,12 +369,13 @@ async fn removed(closed: &mut watch::Receiver<Option<&'static str>>) -> &'static
 async fn handle_connection(
     stream: Stream,
     engine: Arc<Engine>,
+    mut caller: Caller,
     member: String,
     mut closed: watch::Receiver<Option<&'static str>>,
 ) {
     let (reader, writer) = stream.into_split();
     let mut reader: IpcReader = BufReader::new(conn::ConnReader::Local(reader));
-    let mut writer: IpcWriter = conn::ConnWriter::machine(writer);
+    let mut writer: IpcWriter = conn::ConnWriter::local(writer);
     let mut pending = Vec::new();
     let mut first = true;
     loop {
@@ -396,17 +400,25 @@ async fn handle_connection(
             Some(Ok(Frame::TooLarge)) => return reject_frame_too_large(&mut writer).await,
             _ => return,
         };
-        first = false;
-        let request: Request = match serde_json::from_str(line.trim()) {
-            Ok(request) => request,
-            Err(error) => {
-                let refused = Response::error("PARSE_ERROR", error.to_string());
+        let (request, entry) = match caller.said(&engine, &line, Some(&member)).await {
+            // It may still take its time over its first request.
+            Said::Identified => continue,
+            Said::Request(request, entry) => (request, entry),
+            Said::Unreadable(refused, entry) => {
+                first = false;
+                writer.answers(entry);
                 if write_response(&mut writer, &refused).await.is_err() {
                     return;
                 }
                 continue;
             }
+            Said::Refused(refused) => {
+                let _ = write_response(&mut writer, &refused).await;
+                return;
+            }
         };
+        first = false;
+        writer.answers(entry);
         let relayed = tokio::select! {
             keep = relay::relay(
                 &mut reader,

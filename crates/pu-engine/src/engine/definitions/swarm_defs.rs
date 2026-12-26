@@ -1,4 +1,4 @@
-use pu_core::types::LaunchedBy;
+use crate::principal::Launcher;
 use std::path::Path;
 
 use pu_core::paths;
@@ -190,7 +190,7 @@ impl Engine {
         swarm_name: &str,
         vars: std::collections::HashMap<String, String>,
         base_commit: Option<String>,
-        launched_by: LaunchedBy,
+        launched_by: Launcher,
     ) -> Response {
         // Read the swarm definition
         let pr = project_root.to_string();
@@ -483,7 +483,7 @@ pub(in crate::engine) fn swarm_spawn_params(
     prompt: String,
     agent_type: String,
     terminal_command: Option<String>,
-    launched_by: LaunchedBy,
+    launched_by: Launcher,
 ) -> SpawnParams {
     SpawnParams {
         mode: None,

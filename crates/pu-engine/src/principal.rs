@@ -22,8 +22,11 @@ use pu_core::protocol::{Request, Response};
 /// Who is asking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
-    /// A client on this computer's owner-only socket or pipe.
+    /// The person, on this computer's owner-only socket or pipe.
     Local,
+    /// One of this daemon's agents, on the same socket, as the daemon
+    /// established it ([`crate::callers`]): nothing here is its own claim.
+    Agent(AgentCaller),
     /// A mesh member calling over a session (MESH-INGRESS builds it from the
     /// session's verified certificate).
     Peer(PeerContext),
@@ -33,34 +36,47 @@ impl Principal {
     /// Who a launch made for this principal is for (MESH-BRIDGE).
     pub fn launched_by(&self) -> pu_core::types::LaunchedBy {
         match self {
-            Self::Local => pu_core::types::LaunchedBy::Local,
+            Self::Local | Self::Agent(_) => pu_core::types::LaunchedBy::Local,
             Self::Peer(peer) => pu_core::types::LaunchedBy::Peer {
                 member: peer.cert.member_id.clone(),
             },
         }
     }
 
-    /// Drop what a peer can only claim (P3 ruling 12.1): a submission's
-    /// `sender_agent_id` (which this computer would resolve against its own
-    /// agents) and `ui` (the person at this computer). The sender is the
-    /// calling computer, from its certificate.
-    pub fn strip_peer_claims(&self, request: &mut Request) {
-        if !matches!(self, Self::Peer(_)) {
+    /// [`Self::launched_by`], and the agents between a launch and the person.
+    pub fn launcher(&self) -> Launcher {
+        Launcher {
+            by: self.launched_by(),
+            agents: match self {
+                Self::Local => Vec::new(),
+                Self::Agent(agent) => agent.and_above(),
+                Self::Peer(peer) => vec![peer.member_id().to_owned()],
+            },
+        }
+    }
+
+    /// The calling agent, if one is.
+    pub fn agent(&self) -> Option<&AgentCaller> {
+        match self {
+            Self::Agent(agent) => Some(agent),
+            Self::Local | Self::Peer(_) => None,
+        }
+    }
+
+    /// Replace what a request only claims about its sender with what is
+    /// known of it: a peer's `ui` (P3 ruling 12.1) and an agent's. Neither is
+    /// the person at this computer, and an agent is only ever itself.
+    pub fn settle_claims(&self, request: &mut Request) {
+        if matches!(self, Self::Local) {
             return;
         }
         match request {
-            Request::ConversationSubmit {
-                sender_agent_id,
-                ui,
-                ..
-            }
-            | Request::ConversationSubmitSteered {
-                sender_agent_id,
-                ui,
-                ..
-            } => {
-                *sender_agent_id = None;
-                *ui = false;
+            Request::ConversationSubmit { ui, .. }
+            | Request::ConversationSubmitSteered { ui, .. } => *ui = false,
+            Request::Workspace { caller, .. } | Request::Sim { caller, .. } => {
+                if let Self::Agent(agent) = self {
+                    *caller = Some(agent.agent_id.clone());
+                }
             }
             _ => {}
         }
@@ -116,17 +132,89 @@ impl Principal {
     /// for a local client.
     pub fn peer_member_id(&self) -> Option<&str> {
         match self {
-            Self::Local => None,
+            Self::Local | Self::Agent(_) => None,
             Self::Peer(peer) => Some(peer.member_id()),
         }
     }
 
     /// The principal as operation records and the revocation fence name it:
-    /// `local`, or `peer:<member ID>`.
+    /// `local` for anyone on this computer, or `peer:<member ID>`.
     pub fn key(&self) -> String {
         match self {
-            Self::Local => "local".into(),
+            Self::Local | Self::Agent(_) => "local".into(),
             Self::Peer(peer) => peer_key(&peer.cert.member_id),
+        }
+    }
+}
+
+/// An agent that called, from its credential or its process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCaller {
+    pub agent_id: String,
+    /// The run the call came from. A terminal the agent opened has its own.
+    pub run_id: String,
+    pub project_root: String,
+    /// Who started it, nearest first, empty when the person did ([`pu_core::types::AgentEntry::started_by`]).
+    pub started_by: Vec<String>,
+    /// The tool call this is for, by its own word: only the audit reads it.
+    pub call: Option<pu_core::protocol::ToolCall>,
+}
+
+/// The most agents a chain names. An agent this deep keeps the nearest ones
+/// and the first, which the person started.
+const LONGEST_CHAIN: usize = 32;
+
+impl AgentCaller {
+    /// What an agent it starts is started by.
+    fn and_above(&self) -> Vec<String> {
+        let mut chain = vec![self.agent_id.clone()];
+        chain.extend(self.started_by.iter().cloned());
+        if chain.len() > LONGEST_CHAIN {
+            let first = chain.pop();
+            chain.truncate(LONGEST_CHAIN - 1);
+            chain.extend(first);
+        }
+        chain
+    }
+}
+
+/// Who a launch is for, and the agents that asked for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Launcher {
+    pub by: pu_core::types::LaunchedBy,
+    /// [`pu_core::types::AgentEntry::started_by`] of what is launched.
+    pub agents: Vec<String>,
+}
+
+impl Launcher {
+    /// Who a command run in `project_root` for this launch acts for.
+    pub fn principal(&self, project_root: &str) -> Principal {
+        match self.agents.split_first() {
+            Some((agent, above)) if agent.starts_with("ag-") => Principal::Agent(AgentCaller {
+                agent_id: agent.clone(),
+                run_id: String::new(),
+                project_root: project_root.into(),
+                started_by: above.to_vec(),
+                call: None,
+            }),
+            _ => Principal::Local,
+        }
+    }
+}
+
+impl std::ops::Deref for Launcher {
+    type Target = pu_core::types::LaunchedBy;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by
+    }
+}
+
+impl From<pu_core::types::LaunchedBy> for Launcher {
+    fn from(by: pu_core::types::LaunchedBy) -> Self {
+        Self {
+            by,
+            agents: Vec::new(),
         }
     }
 }
@@ -300,6 +388,70 @@ pub fn operation_name(request: &Request) -> String {
     snake(variant_name(request))
 }
 
+/// Whether `request` only looks, for the audit: the same look is written once
+/// in a while. One that is missing here is written each time.
+pub(crate) fn only_reads(request: &Request) -> bool {
+    use pu_core::protocol::{BrowserOp, SimOp, WorkspaceCommand};
+    match request {
+        Request::Browser { op, .. } => matches!(op, BrowserOp::List | BrowserOp::Snapshot { .. }),
+        Request::Sim { op, .. } => matches!(op, SimOp::List | SimOp::Snapshot { .. }),
+        Request::Workspace { command, .. } => matches!(command, WorkspaceCommand::Snapshot { .. }),
+        _ => matches!(
+            request,
+            Request::WhoAmI
+                | Request::Audit { .. }
+                | Request::Health
+                | Request::MachineStats
+                | Request::SubscribeMachineStats
+                | Request::Inventory { .. }
+                | Request::ResolveAgent { .. }
+                | Request::SubscribeProjects
+                | Request::ProjectLocations { .. }
+                | Request::Status { .. }
+                | Request::SubscribeStatus { .. }
+                | Request::Pulse { .. }
+                | Request::Logs { .. }
+                | Request::Read { .. }
+                | Request::Diff { .. }
+                | Request::AgentHealth { .. }
+                | Request::AgentTriggersGet { .. }
+                | Request::Attach { .. }
+                | Request::ConversationGet { .. }
+                | Request::ConversationPoll { .. }
+                | Request::ConversationSubscribe { .. }
+                | Request::ConversationDelivery { .. }
+                | Request::ConversationAttachmentRead { .. }
+                | Request::ConversationReviewSources { .. }
+                | Request::GetConfig { .. }
+                | Request::GetGlobalAgentSettings
+                | Request::ListTemplates { .. }
+                | Request::GetTemplate { .. }
+                | Request::ListAgentDefs { .. }
+                | Request::GetAgentDef { .. }
+                | Request::ListSwarmDefs { .. }
+                | Request::GetSwarmDef { .. }
+                | Request::ListTriggerPresets { .. }
+                | Request::GetTriggerPreset { .. }
+                | Request::CommitChecksGet { .. }
+                | Request::SkillsList { .. }
+                | Request::SkillRead { .. }
+                | Request::FsList { .. }
+                | Request::FsStat { .. }
+                | Request::FsRead { .. }
+                | Request::SubscribeFs { .. }
+                | Request::SuggestCloneDir { .. }
+                | Request::PushDevices
+                | Request::DaemonUpdateStatus
+                | Request::MeshStatus
+                | Request::MeshPeers
+                | Request::MeshPresence
+                | Request::MeshPolicyGet
+                | Request::MeshProjectSettingsGet
+                | Request::SubscribeMesh
+        ),
+    }
+}
+
 /// Starting or ending a browser sign-in opens or closes a window on this machine's
 /// screen, so only a local client may, whatever a grant says. That includes anyone with a
 /// shell here as this user, over SSH too.
@@ -367,6 +519,11 @@ fn snake(variant: &str) -> String {
 
 request_classes! {
     admin: [
+        // Who a caller on this computer is, and what its agents did: another
+        // computer proves itself, and has an audit of its own.
+        Identify,
+        WhoAmI,
+        Audit,
         // Daemon lifecycle.
         Shutdown,
         // Releasing runs a dead daemon left (C12): local only.

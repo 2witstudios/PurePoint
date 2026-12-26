@@ -221,11 +221,13 @@ async fn run_attachment(
 /// frame that names no agent or project (`claim_size`) is judged there too
 /// (MESH-ISSUE.56). The first refused frame is answered with the refusal
 /// and its detail; later refused frames are dropped unanswered, and the
-/// stream stays open. A local principal is never refused.
+/// stream stays open. A local principal is never refused; what an agent does
+/// inside a stream is recorded, each kind of frame once.
 pub(super) struct FrameGate<'a> {
     pub(super) engine: &'a Engine,
     pub(super) principal: crate::principal::Principal,
     answered: bool,
+    recorded: std::collections::HashSet<String>,
 }
 
 impl<'a> FrameGate<'a> {
@@ -244,12 +246,26 @@ impl<'a> FrameGate<'a> {
             engine,
             principal,
             answered: false,
+            recorded: Default::default(),
         }
     }
 
     pub(super) async fn allows(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
-        if !matches!(self.principal, crate::principal::Principal::Peer(_)) {
-            return true;
+        match &self.principal {
+            crate::principal::Principal::Local => return true,
+            crate::principal::Principal::Agent(_) => {
+                let kind = crate::audit::kind_of(request);
+                if self.recorded.insert(kind)
+                    && let Some(entry) = self
+                        .engine
+                        .asked(&self.principal, Some(request), None)
+                        .await
+                {
+                    entry.answered_with(&Response::Ok);
+                }
+                return true;
+            }
+            crate::principal::Principal::Peer(_) => {}
         }
         let Err(refusal) = self
             .engine

@@ -486,10 +486,7 @@ fn given_a_repeated_bind_failure_should_log_it_loudly_once() {
 
 /// The `outcome=` of each refusal in `computer`'s audit, in order.
 async fn refusals(computer: &crate::test_helpers::MeshComputer) -> Vec<String> {
-    computer
-        .engine
-        .flush_mesh_audit(Duration::from_secs(5))
-        .await;
+    computer.engine.flush_audits(Duration::from_secs(5)).await;
     let path = pu_core::mesh::store::mesh_dir(&computer.home).join("audit.log");
     std::fs::read_to_string(path)
         .unwrap()

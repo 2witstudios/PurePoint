@@ -1,13 +1,69 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use pu_core::git_hook::GitHookInput;
-use pu_core::protocol::{Batches, Request, Response, SimOp};
+use pu_core::protocol::{Batches, Credential, Request, Response, SimOp, ToolCall};
 use pu_core::types::CommitCheckPhase;
 
 use crate::Error;
+
+/// What this process can say of who it acts for (ROLE-1). The daemon knows
+/// more of that from the process itself.
+#[derive(Debug, Default)]
+pub struct Identity {
+    /// Proves the chat that a `pu mcp` was started for.
+    pub credential: Option<Credential>,
+    /// The run this process says it is part of.
+    pub run_id: Option<String>,
+}
+
+static IDENTITY: OnceLock<Identity> = OnceLock::new();
+
+/// Say who this process is on every connection from now on. The first word
+/// counts.
+pub fn identify_as(identity: Identity) {
+    let _ = IDENTITY.set(identity);
+}
+
+tokio::task_local! {
+    static CALL: ToolCall;
+}
+
+/// Run `work` for the tool call `call`: its requests name it.
+pub async fn for_call<T>(call: ToolCall, work: impl Future<Output = T>) -> T {
+    CALL.scope(call, work).await
+}
+
+/// `work`, to run in a task of its own, still for the tool call this one
+/// runs for.
+pub fn same_call<T>(work: impl Future<Output = T>) -> impl Future<Output = T> {
+    let call = CALL.try_with(Clone::clone).ok();
+    async move {
+        match call {
+            Some(call) => CALL.scope(call, work).await,
+            None => work.await,
+        }
+    }
+}
+
+/// The line that goes before `request` on a new connection, if this process
+/// has anything to say. `Health` goes alone: it is asked of any daemon, also
+/// of one too old to read this.
+fn introduction(request: &Request) -> Option<Request> {
+    let identity = IDENTITY.get();
+    let credential = identity.and_then(|identity| identity.credential.clone());
+    let run_id = identity.and_then(|identity| identity.run_id.clone());
+    let call = CALL.try_with(Clone::clone).ok();
+    let nothing = credential.is_none() && run_id.is_none() && call.is_none();
+    (!nothing && !matches!(request, Request::Health)).then_some(Request::Identify {
+        credential,
+        run_id,
+        call,
+    })
+}
 
 /// Connect to the daemon behind `socket`: its Unix socket, or on Windows the
 /// private named pipe derived from that path (verified before any byte is
@@ -190,9 +246,7 @@ impl Daemon {
         request: &Request,
     ) -> Result<(BufReader<pu_transport::ReadHalf>, pu_transport::WriteHalf), Error> {
         let line = self.line(request)?;
-        let (reader, mut writer) = connect_to(&self.socket).await?.into_split();
-        writer.write_all(line.as_bytes()).await?;
-        writer.write_all(b"\n").await?;
+        let (reader, writer) = asked(&self.socket, request, &line).await?;
         Ok((BufReader::new(reader), writer))
     }
 
@@ -278,15 +332,26 @@ async fn connect_to(socket: &Path) -> Result<pu_transport::Stream, Error> {
     })
 }
 
+/// A new connection that `json`, which is `request`, was sent on.
+async fn asked(
+    socket: &Path,
+    request: &Request,
+    json: &str,
+) -> Result<(pu_transport::ReadHalf, pu_transport::WriteHalf), Error> {
+    let mut lines = match introduction(request) {
+        Some(first) => serde_json::to_string(&first)? + "\n",
+        None => String::new(),
+    };
+    lines.push_str(json);
+    lines.push('\n');
+    let (reader, mut writer) = connect_to(socket).await?.into_split();
+    writer.write_all(lines.as_bytes()).await?;
+    Ok((reader, writer))
+}
+
 async fn exchange(socket: &Path, request: &Request, json: String) -> Result<Response, Error> {
     let limit = timeout_for(request);
-    let sent = async {
-        let (reader, mut writer) = connect_to(socket).await?.into_split();
-        writer.write_all(json.as_bytes()).await?;
-        writer.write_all(b"\n").await?;
-        Ok((reader, writer))
-    };
-    let (reader, _writer) = within(limit, sent).await?;
+    let (reader, _writer) = within(limit, asked(socket, request, &json)).await?;
     read_reply(&mut BufReader::new(reader), &mut Batches::default(), limit)
         .await?
         .ok_or_else(closed_early)

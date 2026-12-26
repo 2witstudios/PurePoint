@@ -11,7 +11,7 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, SystemTime};
 
 use windows_sys::Wdk::System::Threading::{
-    NtQueryInformationProcess, ProcessCommandLineInformation,
+    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE, UNICODE_STRING,
@@ -26,8 +26,8 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessTimes,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PROCESS_QUERY_LIMITED_INFORMATION,
-    UpdateProcThreadAttribute,
+    PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PROCESS_BASIC_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, UpdateProcThreadAttribute,
 };
 
 pub(crate) mod contained;
@@ -244,6 +244,11 @@ fn snapshot_parents() -> Option<Vec<(u32, u32)>> {
     Some(pairs)
 }
 
+/// Whether there is a process `pid`, whoever may open it.
+pub(crate) fn is_listed(pid: u32) -> bool {
+    snapshot_parents().is_none_or(|pairs| pairs.iter().any(|(listed, _)| *listed == pid))
+}
+
 /// Parent→children map from `(pid, ppid)` pairs. Windows keeps a dead
 /// parent's PID in its children, and that PID can be reused by a process
 /// started later, so an edge is kept only when the parent is not younger
@@ -278,6 +283,28 @@ pub(crate) fn build_tree(
 /// Parent→children map of every process.
 pub(crate) fn process_tree() -> Option<HashMap<i32, Vec<i32>>> {
     Some(build_tree(&snapshot_parents()?, creation_filetime))
+}
+
+/// The process that started `pid`, which may be long gone and its ID another
+/// process's by now: compare their start times.
+pub(crate) fn parent_of(pid: u32) -> Option<u32> {
+    let process = open_process(pid)?;
+    // SAFETY: PROCESS_BASIC_INFORMATION is plain data.
+    let mut info: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32;
+    // SAFETY: the handle is open with query rights and `info` is `size` bytes.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.0,
+            ProcessBasicInformation,
+            (&raw mut info).cast(),
+            size,
+            null_mut(),
+        )
+    };
+    (status >= 0)
+        .then(|| u32::try_from(info.InheritedFromUniqueProcessId).ok())
+        .flatten()
 }
 
 /// `pid`'s full command line (`ProcessCommandLineInformation`), or None if it

@@ -62,12 +62,11 @@ pub async fn send(session: Session, args: Send) -> Outcome {
             When::Queue => How::Queue,
         },
         request_id: Some(request_id),
-        sender: session.agent().map(str::to_owned),
         ..Default::default()
     };
     // On its own, so that it ends the same way whether or not the call lasts:
     // typing into a terminal can take minutes.
-    let sending = tokio::spawn(deliver(found, message, args.when));
+    let sending = tokio::spawn(crate::client::same_call(deliver(found, message, args.when)));
     match tokio::time::timeout(PATIENCE, sending).await {
         Ok(Ok(outcome)) => outcome,
         Ok(Err(error)) => Err(Error::Other(error.to_string()).into()),

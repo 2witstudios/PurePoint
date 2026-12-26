@@ -173,7 +173,7 @@ async fn given_check_grant_from_a_computer_should_answer_not_granted() {
 
 /// The audit lines written so far.
 async fn audit_of(mesh: &crate::test_helpers::TestMesh, engine: &Engine) -> String {
-    engine.flush_mesh_audit(Duration::from_secs(5)).await;
+    engine.flush_audits(Duration::from_secs(5)).await;
     std::fs::read_to_string(pu_core::mesh::store::mesh_dir(&mesh.home).join("audit.log"))
         .unwrap_or_default()
 }

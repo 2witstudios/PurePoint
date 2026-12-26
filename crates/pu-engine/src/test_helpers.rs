@@ -494,6 +494,17 @@ impl MeshComputer {
     }
 }
 
+/// The agent `id`, as a connection from it would be established.
+pub(crate) fn agent_caller(id: &str, project_root: &str) -> crate::principal::Principal {
+    crate::principal::Principal::Agent(crate::principal::AgentCaller {
+        agent_id: id.into(),
+        run_id: format!("r-{id}"),
+        project_root: project_root.into(),
+        started_by: Vec::new(),
+        call: None,
+    })
+}
+
 /// A peer principal with a certificate that is never checked against a
 /// policy: enough where the request is refused before its grants are read
 /// (a revoked member, an admin request).

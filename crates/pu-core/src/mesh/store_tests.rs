@@ -1,4 +1,5 @@
 use super::*;
+use crate::audit::{AUDIT_KEEP, AUDIT_ROTATE_BYTES};
 use crate::mesh::join::MeshJoinRequest;
 use crate::mesh::policy::{Decision, authorize};
 
@@ -1100,8 +1101,10 @@ fn given_a_batch_of_audit_lines_should_append_them_in_order() {
     let store = MeshStore::new(home.path());
     store.audit(1, "first");
 
-    store.audit_lines(&[(2, "second".into()), (3, "third".into())]);
-    store.audit_lines(&[]);
+    store
+        .audit_log()
+        .append(&[(2, "second".into()), (3, "third".into())]);
+    store.audit_log().append(&[]);
 
     assert_eq!(
         std::fs::read_to_string(mesh_dir(home.path()).join("audit.log")).unwrap(),

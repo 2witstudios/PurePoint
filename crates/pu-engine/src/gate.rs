@@ -40,6 +40,7 @@ pub(crate) struct CommitCheckReport {
 /// Run `checks` one after another, up to the first that fails.
 pub(crate) async fn run_commit_checks(
     running: &RunningChecks,
+    caller: &crate::principal::Principal,
     checks: &[CommitCheck],
     cwd: &Path,
     env: &[(String, String)],
@@ -49,7 +50,7 @@ pub(crate) async fn run_commit_checks(
     for check in checks {
         let limit = Duration::from_secs(check.timeout_secs);
         let run = running
-            .start(None, &check.command, cwd, env, &hook_env)?
+            .start(caller, None, &check.command, cwd, env, &hook_env)?
             .finish(limit)
             .await?;
         if let Some(hook) = hook
@@ -280,6 +281,7 @@ impl HookSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::principal::Principal;
     use pu_core::types::CommitCheckPhase;
 
     fn env() -> Vec<(String, String)> {
@@ -293,7 +295,7 @@ mod tests {
         env: &[(String, String)],
     ) -> io::Result<CheckRun> {
         RunningChecks::default()
-            .start(None, command, cwd, env, &[])?
+            .start(&Principal::Local, None, command, cwd, env, &[])?
             .finish(timeout)
             .await
     }
@@ -329,6 +331,7 @@ mod tests {
     async fn report(checks: &[CommitCheck]) -> CommitCheckReport {
         run_commit_checks(
             &RunningChecks::default(),
+            &Principal::Local,
             checks,
             &std::env::temp_dir(),
             &env(),
@@ -465,7 +468,9 @@ mod tests {
     async fn given_the_daemon_is_stopping_should_kill_every_tree_and_start_no_more() {
         let checks = RunningChecks::default();
         let outlived = child_outlived(async |command, dir| {
-            let running = checks.start(None, command, dir, &env(), &[]).unwrap();
+            let running = checks
+                .start(&Principal::Local, None, command, dir, &env(), &[])
+                .unwrap();
             let run = tokio::spawn(running.finish(LONG));
             while !dir.join("started").exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -474,7 +479,11 @@ mod tests {
             let run = run.await.unwrap().unwrap();
             assert!(run.stopped);
             assert!(!run.timed_out);
-            assert!(checks.start(None, command, dir, &env(), &[]).is_err());
+            assert!(
+                checks
+                    .start(&Principal::Local, None, command, dir, &env(), &[])
+                    .is_err()
+            );
         })
         .await;
         assert!(!outlived);
@@ -486,7 +495,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let starts = |chat| {
             checks
-                .start(Some(chat), "exit 0", &dir, &env(), &[])
+                .start(&Principal::Local, Some(chat), "exit 0", &dir, &env(), &[])
                 .is_ok()
         };
         let held = checks.hold(&["held".to_owned()]);
@@ -504,10 +513,16 @@ mod tests {
             check("echo why; exit 3", 60),
             check("touch third", 60),
         ];
-        let report =
-            run_commit_checks(&RunningChecks::default(), &checks, dir.path(), &env(), None)
-                .await
-                .unwrap();
+        let report = run_commit_checks(
+            &RunningChecks::default(),
+            &Principal::Local,
+            &checks,
+            dir.path(),
+            &env(),
+            None,
+        )
+        .await
+        .unwrap();
         assert!(!report.passed);
         assert_eq!(
             report.output.replace('\r', ""),

@@ -201,9 +201,9 @@ impl Engine {
         };
         self.mesh_audit(format!(
             "admin op={op} member={} via={} outcome={}",
-            crate::mesh::ingress::field(member_id),
-            crate::mesh::ingress::field(via.unwrap_or("-")),
-            crate::mesh::ingress::field(outcome),
+            pu_core::audit::field(member_id),
+            pu_core::audit::field(via.unwrap_or("-")),
+            pu_core::audit::field(outcome),
         ));
     }
 

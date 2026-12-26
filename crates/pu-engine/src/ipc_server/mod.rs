@@ -28,9 +28,12 @@ use crate::parts::{Part, Parts};
 use crate::principal::Principal;
 use pu_core::protocol::{Request, Response};
 
+use caller::{Caller, Said};
+
 type IpcReader = BufReader<conn::ConnReader>;
 type IpcWriter = conn::ConnWriter;
 
+mod caller;
 pub(crate) mod conn;
 pub(crate) mod device;
 mod machines;
@@ -321,10 +324,15 @@ impl IpcServer {
                     let peer_allowed = self.peer_allowed;
                     tokio::spawn(async move {
                         let _permit = permit;
+                        let pid = peer.pid;
                         if !confirm_peer(&stream, peer, peer_allowed, first_line_timeout).await {
                             return; // dropping the stream closes it
                         }
-                        Self::handle_connection(stream, engine, shutdown, first_line_timeout).await;
+                        let caller = Caller::of(&engine, pid).await;
+                        Self::handle_connection(
+                            stream, engine, caller, shutdown, first_line_timeout,
+                        )
+                        .await;
                     });
                 }
                 _ = self.shutdown.notified() => {
@@ -346,42 +354,67 @@ impl IpcServer {
     async fn handle_connection(
         stream: Stream,
         engine: Arc<Engine>,
+        mut caller: Caller,
         shutdown: Arc<Notify>,
         first_line_timeout: std::time::Duration,
     ) {
         let (reader, writer) = stream.into_split();
         let mut reader = BufReader::new(conn::ConnReader::Local(reader));
-        let mut writer = conn::ConnWriter::Local(writer);
+        let mut writer = conn::ConnWriter::local(writer);
         let mut pending = Vec::new();
-
         // A connection that never sends a request would hold a permit forever.
-        let first = tokio::time::timeout(first_line_timeout, read_frame(&mut reader, &mut pending));
-        let mut frame = match first.await {
-            Ok(frame) => frame,
-            Err(_) => {
-                tracing::debug!("closing connection that sent no request");
-                return;
-            }
-        };
+        let mut asked = false;
         loop {
+            let next = read_frame(&mut reader, &mut pending);
+            let frame = if asked {
+                next.await
+            } else {
+                match tokio::time::timeout(first_line_timeout, next).await {
+                    Ok(frame) => frame,
+                    Err(_) => {
+                        tracing::debug!("closing connection that sent no request");
+                        return;
+                    }
+                }
+            };
             let line = match frame {
                 Ok(Frame::Line(line)) => line,
-                Ok(Frame::TooLarge) => return reject_frame_too_large(&mut writer).await,
+                Ok(Frame::TooLarge) => {
+                    writer.answers(engine.asked(caller.principal(), None, None).await);
+                    return reject_frame_too_large(&mut writer).await;
+                }
                 Ok(Frame::Eof) | Err(_) => return,
             };
-            if !Self::dispatch_request(
-                &line,
-                &mut reader,
-                &mut pending,
-                &mut writer,
-                &engine,
-                &shutdown,
-            )
-            .await
-            {
+            let more = match caller.said(&engine, &line, None).await {
+                Said::Identified => continue,
+                Said::Refused(refusal) => {
+                    let _ = write_response(&mut writer, &refusal).await;
+                    return;
+                }
+                Said::Unreadable(refusal, entry) => {
+                    writer.answers(entry);
+                    write_response(&mut writer, &refusal).await.is_ok()
+                }
+                Said::Request(request, entry) => {
+                    writer.answers(entry);
+                    Self::dispatch(
+                        *request,
+                        &mut reader,
+                        &mut pending,
+                        &mut writer,
+                        &engine,
+                        &shutdown,
+                        caller.principal(),
+                    )
+                    .await
+                }
+            };
+            // One that ended without a word is recorded as that.
+            writer.answers(None);
+            if !more {
                 return;
             }
-            frame = read_frame(&mut reader, &mut pending).await;
+            asked = true;
         }
     }
 
@@ -532,34 +565,34 @@ impl IpcServer {
         }
     }
 
-    /// Handles a single parsed request line. Returns `true` to continue the
-    /// connection loop, `false` to break.
-    ///
-    /// The socket admits only the daemon's own user, so every caller here is
-    /// [`Principal::Local`].
-    async fn dispatch_request(
+    /// Answer one request line on behalf of `principal`. Returns `true` to
+    /// continue the connection loop, `false` to break.
+    async fn dispatch_request_as(
         line: &str,
         reader: &mut IpcReader,
         pending: &mut Vec<u8>,
         writer: &mut IpcWriter,
         engine: &Arc<Engine>,
         shutdown: &Notify,
+        principal: &Principal,
     ) -> bool {
-        Self::dispatch_request_as(
-            line,
-            reader,
-            pending,
-            writer,
-            engine,
-            shutdown,
-            &Principal::Local,
-        )
-        .await
+        match serde_json::from_str(line.trim()) {
+            Ok(request) => {
+                Self::dispatch(
+                    request, reader, pending, writer, engine, shutdown, principal,
+                )
+                .await
+            }
+            Err(error) => {
+                let refusal = Response::error("PARSE_ERROR", error.to_string());
+                write_response(writer, &refusal).await.is_ok()
+            }
+        }
     }
 
-    /// [`Self::dispatch_request`] on behalf of `principal`.
-    async fn dispatch_request_as(
-        line: &str,
+    /// [`Self::dispatch_request_as`], once it is read.
+    async fn dispatch(
+        request: Request,
         reader: &mut IpcReader,
         pending: &mut Vec<u8>,
         writer: &mut IpcWriter,
@@ -570,7 +603,7 @@ impl IpcServer {
         // Each in memory of its own, held only as long as it runs: most
         // channels wait for a request, or stream.
         let answered = Box::pin(Self::answer(
-            line, reader, pending, writer, engine, shutdown, principal,
+            request, reader, pending, writer, engine, shutdown, principal,
         ))
         .await;
         match answered {
@@ -586,7 +619,7 @@ impl IpcServer {
 
     /// Answer a request, up to the start of the stream it asks for.
     async fn answer(
-        line: &str,
+        mut request: Request,
         reader: &mut IpcReader,
         pending: &mut Vec<u8>,
         writer: &mut IpcWriter,
@@ -594,18 +627,6 @@ impl IpcServer {
         shutdown: &Notify,
         principal: &Principal,
     ) -> Answered {
-        let mut request: Request = match serde_json::from_str(line.trim()) {
-            Ok(r) => r,
-            Err(e) => {
-                let resp = Response::Error {
-                    code: "PARSE_ERROR".into(),
-                    message: e.to_string(),
-                    detail: None,
-                };
-                return Answered::Done(write_response(writer, &resp).await.is_ok());
-            }
-        };
-
         // Before anything else looks at the request: a revoked peer gets REVOKED for
         // everything (C20), including the streamed requests below (clone, attach,
         // subscriptions), and an admin request a principal may not call must neither
