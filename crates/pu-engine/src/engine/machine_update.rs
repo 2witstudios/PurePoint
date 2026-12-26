@@ -147,8 +147,9 @@ pub(crate) struct Updates {
     dir: OnceLock<PathBuf>,
     current: Mutex<Current>,
     apps: Mutex<Apps>,
-    /// The app this daemon opened last, as its child.
-    app: Mutex<Option<crate::callers::Registered>>,
+    /// The apps this daemon opened as its children, while they run. An app
+    /// can still be open when the next one is.
+    opened: Mutex<Vec<crate::callers::Registered>>,
     connections: AtomicU64,
     pub(super) tools: Tools,
 }
@@ -836,7 +837,9 @@ async fn ask_app(engine: Weak<Engine>, id: String, path: PathBuf) {
     // The app is the person's, whoever started it.
     if let Ok(Some(pid)) = opened {
         let app = this.callers.register(pid, &Principal::Local);
-        *lock(&this.updates.app) = Some(app);
+        let mut opened = lock(&this.updates.opened);
+        opened.retain(crate::callers::Registered::lives);
+        opened.push(app);
     }
     let pickup = this.updates.tools.limits.pickup;
     drop(this);

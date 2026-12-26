@@ -449,3 +449,13 @@ async fn given_a_deep_process_should_be_found_at_once() {
     println!("{each:?} a connection");
     assert!(each < Duration::from_millis(20), "{each:?}");
 }
+
+#[test]
+fn given_a_registered_process_should_know_whether_it_still_runs() {
+    let callers = Arc::new(Callers::default());
+    let run = waits();
+    let registered = callers.register(run.pid(), &Principal::Local);
+    assert!(registered.lives());
+    drop(run);
+    assert!(!registered.lives());
+}

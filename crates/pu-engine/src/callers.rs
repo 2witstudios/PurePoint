@@ -171,6 +171,16 @@ pub(crate) struct Registered {
     tracked: bool,
 }
 
+impl Registered {
+    /// Whether its process still runs.
+    pub(crate) fn lives(&self) -> bool {
+        let runs = self.callers.runs();
+        let root = runs.live.get(&self.id).and_then(|run| run.root);
+        drop(runs);
+        root.is_some_and(|root| Process::of(root.pid).is_some_and(|now| now.belongs_to(&root)))
+    }
+}
+
 impl Drop for Registered {
     /// What it leaves running still stands for the agent. For the person that
     /// needs no telling.
