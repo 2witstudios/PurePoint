@@ -324,6 +324,25 @@ async fn given_a_socket_that_cannot_bind_should_retry_it_and_show_it_in_mesh_sta
     assert!(unbound().await.is_empty(), "no longer listed");
 }
 
+/// What can't be read just when the mesh changed (Windows holds a file that
+/// is being deleted) is read again: nothing else would close the sockets of
+/// a mesh that was left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_state_that_cannot_be_read_should_read_it_again() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let policy = b.store.dir().join("policy.json");
+    let good = std::fs::read(&policy).unwrap();
+    std::fs::write(&policy, "{").unwrap();
+    let _sockets = serve_sockets(&b);
+    let to_a = path(&b, &a.member_id);
+    tokio::time::sleep(BIND_RETRY * 2).await;
+    assert!(!served(&to_a).await);
+
+    std::fs::write(&policy, good).unwrap();
+    until_served("A's socket once the policy reads", &to_a, true).await;
+}
+
 fn unix_now() -> i64 {
     super::now()
 }

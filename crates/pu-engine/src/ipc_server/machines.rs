@@ -99,8 +99,8 @@ fn now() -> i64 {
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
-/// How long a virtual socket that could not be bound waits to be tried
-/// again.
+/// How long a virtual socket that could not be bound, or a mesh state that
+/// could not be read, waits to be tried again.
 const BIND_RETRY: std::time::Duration = if cfg!(test) {
     std::time::Duration::from_millis(100)
 } else {
@@ -179,14 +179,14 @@ async fn serve(
     served: Arc<std::sync::Mutex<HashMap<String, Served>>>,
 ) {
     let mut changes = engine.mesh_changes();
-    let mut retry = false;
     loop {
         let unbound = {
             let mut served = served.lock().unwrap_or_else(|e| e.into_inner());
             reconcile(&engine, &conn_limit, peer_allowed, &mut served)
         };
+        // A state that can't be read may be the one that ends them all.
+        let retry = unbound.as_ref().is_none_or(|unbound| !unbound.is_empty());
         if let Some(unbound) = unbound {
-            retry = !unbound.is_empty();
             engine.set_unbound_machine_sockets(unbound);
         }
         tokio::select! {

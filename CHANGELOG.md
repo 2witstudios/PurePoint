@@ -125,6 +125,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
+- **Leaving a mesh always closes the connections to its other machines.** If the mesh's files couldn't be read at that moment, they could stay open.
 - **Help and errors in the list on Agents & skills are shown in full** on the Mac and iPad, not cut to one line.
 
 ## [0.20.1] — 2026-12-25
