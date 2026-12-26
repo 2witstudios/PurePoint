@@ -53,6 +53,7 @@ pub struct Worktrees {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum State {
+    Starting,
     Working,
     Idle,
     NeedsInput,
@@ -67,12 +68,15 @@ fn state_of(agent: &AgentInventoryEntry) -> State {
         AgentQueryState::Broken => return State::Ended,
         AgentQueryState::Running | AgentQueryState::Unknown => {}
     }
-    let Some(signal) = agent
+    let chat = agent.mode.is_chat();
+    // A chat with no signal has had no message yet. A terminal's says
+    // something only while it is watched.
+    let signal = agent
         .signal
         .as_ref()
-        .filter(|signal| signal.observation.state == ObservationState::Current)
-    else {
-        return State::Running;
+        .filter(|signal| chat || signal.observation.state == ObservationState::Current);
+    let Some(signal) = signal else {
+        return if chat { State::Idle } else { State::Running };
     };
     if !signal.pending_attention.is_empty() {
         return State::NeedsInput;
@@ -80,6 +84,7 @@ fn state_of(agent: &AgentInventoryEntry) -> State {
     match signal.activity {
         SignalActivity::Working => State::Working,
         SignalActivity::Idle => State::Idle,
+        _ if chat => State::Starting,
         _ => State::Running,
     }
 }

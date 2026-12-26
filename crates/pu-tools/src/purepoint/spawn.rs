@@ -22,6 +22,8 @@ use crate::{Error, Here, Route, route};
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 pub struct Spawn {
+    /// Short name for the agent and its branch, such as `fix-login`.
+    name: String,
     /// The task. Needed unless `template` is given.
     prompt: Option<String>,
     /// Name of one of the project's saved prompts, to use instead of `prompt`.
@@ -33,8 +35,6 @@ pub struct Spawn {
     /// Which coding agent, such as `claude`, `codex` or `opencode`. Default:
     /// the project's.
     agent: Option<String>,
-    /// Short name for the agent and its branch.
-    name: Option<String>,
     /// Where it works. `new` (default): a new worktree, under yours if you
     /// are in one. `top_level`: a new worktree under none. `main_checkout`:
     /// no worktree. Or a worktree ID, to join that one.
@@ -223,6 +223,9 @@ fn check(args: &Spawn) -> Result<(), Failure> {
             "Give one of them.",
         ));
     }
+    if args.name.trim().is_empty() {
+        return Err(invalid("`name` is empty", "Give the agent a short name."));
+    }
     if args.template.is_none() && !args.variables.is_empty() {
         return Err(invalid(
             "`variables` are for a `template`",
@@ -392,7 +395,7 @@ async fn prepare(session: &Session, start: &Start) -> Result<(Route, Placed, Age
     let agent = Agent {
         prompt,
         agent: args.agent.clone().or(saved_agent).unwrap_or_default(),
-        name: args.name.clone(),
+        name: Some(args.name.clone()),
         command,
         op_id: Some(start.id.clone()),
         ..Default::default()

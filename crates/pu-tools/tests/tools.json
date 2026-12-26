@@ -1,0 +1,301 @@
+[
+  {
+    "name": "agent_list",
+    "title": "List agents",
+    "description": "List PurePoint agents, newest first: ID, name, state and worktree. Covers this project on all the person's machines. States: starting, working, idle (waiting for a message), needs_input (waiting for a person), running (a terminal), suspended, ended.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "all_projects": {
+          "default": false,
+          "description": "List every project's agents.",
+          "type": "boolean"
+        },
+        "cursor": {
+          "description": "`next_cursor` of the page before.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "Only this machine's agents. `local` is this one.",
+          "type": "string"
+        },
+        "project": {
+          "description": "Full path of another project. With `machine`, its path there.",
+          "type": "string"
+        },
+        "state": {
+          "description": "Only agents in this state.",
+          "enum": [
+            "starting",
+            "working",
+            "idle",
+            "needs_input",
+            "running",
+            "suspended",
+            "ended"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "agent_read",
+    "title": "Read agents",
+    "description": "Read what agents said, and any question or approval they are waiting on. Returns the latest messages; pass the returned cursor as `since` to get only what is new. To wait for an agent to finish, use agent_wait instead of reading repeatedly.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "description": "Agent IDs, up to 10.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "limit": {
+          "description": "How many of the latest messages of each. Default 10.",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "since": {
+          "description": "`cursor` of an earlier read of the same agents, for only what is new.",
+          "type": "string"
+        },
+        "tool_calls": {
+          "default": false,
+          "description": "Include tool calls and their results, shortened.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "agent_spawn",
+    "title": "Start an agent",
+    "description": "Start a new agent on a task. It starts at once, in a new git worktree and branch unless you say otherwise, and sees only the prompt: include the goal, the context it needs and what to report back. Uncommitted changes are not in the new worktree. If the result says `starting`, pass its start_id to agent_wait. If a start's outcome is unknown, repeat the call with the same start_id and arguments: that never starts a second agent. Cancelling this call does not stop an agent that has started.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "description": "Which coding agent, such as `claude`, `codex` or `opencode`. Default: the project's.",
+          "type": "string"
+        },
+        "base": {
+          "description": "Branch or full commit ID a new worktree starts from.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "Another of the person's machines to run on.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Short name for the agent and its branch, such as `fix-login`.",
+          "type": "string"
+        },
+        "parent_worktree": {
+          "description": "ID of the worktree to put the new one under.",
+          "type": "string"
+        },
+        "project": {
+          "description": "Full path of another project. With `machine`, its path there.",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "The task. Needed unless `template` is given.",
+          "type": "string"
+        },
+        "start_id": {
+          "description": "Only to repeat an earlier start: the ID it returned.",
+          "type": "string"
+        },
+        "template": {
+          "description": "Name of one of the project's saved prompts, to use instead of `prompt`.",
+          "type": "string"
+        },
+        "variables": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Values for the template's variables.",
+          "type": "object"
+        },
+        "worktree": {
+          "description": "Where it works. `new` (default): a new worktree, under yours if you are in one. `top_level`: a new worktree under none. `main_checkout`: no worktree. Or a worktree ID, to join that one.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "agent_send",
+    "title": "Message an agent",
+    "description": "Send an agent a message. Returns a message_id: pass it to agent_wait to get the reply. Sending again delivers it twice, so if the outcome is unknown, check with agent_wait first. Cancelling this call does not take the message back.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "description": "Agent ID.",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "when": {
+          "description": "When an agent that is working gets it. `now` (default): as soon as it can take a message. `steer`: into its current turn, to change what it is doing. `queue`: after its current turn.",
+          "enum": [
+            "now",
+            "steer",
+            "queue"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "message"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "agent_wait",
+    "title": "Wait for agents",
+    "description": "Wait until one of several agents, messages or starts finishes or needs a person, and get what the agent said last. Returns early when one is done, else lists what is still running after the time limit: call again to go on waiting. Cancelling only stops the waiting.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "description": "Agent IDs, message_ids and start_ids, up to 20. An agent's ID waits for its current turn, a message_id for the reply to that message.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "seconds": {
+          "description": "The longest to wait. Default 45. More only if your client lets a tool call run that long. 0 only checks.",
+          "maximum": 3600,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "agent_interrupt",
+    "title": "Stop an agent's turn",
+    "description": "Stop what a chat agent is doing now. It keeps its conversation and worktree and can be messaged again.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "description": "Agent ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "agent_end",
+    "title": "End an agent",
+    "description": "End an agent for good and remove it from PurePoint. Its worktree and branch stay. You can't end yourself. To stop only its current turn, use agent_interrupt.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "description": "Agent ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "worktree_list",
+    "title": "List worktrees",
+    "description": "List the project's PurePoint worktrees: ID, branch, the branch it was made from, folder, and the agents in it.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "`next_cursor` of the page before.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "Only this machine's worktrees. `local` is this one.",
+          "type": "string"
+        },
+        "project": {
+          "description": "Full path of another project. With `machine`, its path there.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  }
+]

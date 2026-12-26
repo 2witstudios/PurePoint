@@ -121,7 +121,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         tool::<list::Agents>(
             "agent_list",
             "List agents",
-            "List PurePoint agents, newest first: ID, name, state and worktree. Covers this project on all the person's machines. States: working, idle (waiting for a message), needs_input (waiting for a person), running (state not known), suspended, ended.",
+            "List PurePoint agents, newest first: ID, name, state and worktree. Covers this project on all the person's machines. States: starting, working, idle (waiting for a message), needs_input (waiting for a person), running (a terminal), suspended, ended.",
             reads(),
         ),
         tool::<read::Read>(
@@ -402,7 +402,13 @@ impl Session {
     }
 
     async fn start_daemon(&self) -> Result<(), Failure> {
-        Ok((self.shared.start_daemon)().await?)
+        (self.shared.start_daemon)().await.map_err(|error| {
+            let mut failure = Failure::from(error);
+            failure.next.get_or_insert_with(|| {
+                "PurePoint isn't running and couldn't be started. Tell the person what the message says, and call again once they have opened PurePoint.".into()
+            });
+            failure
+        })
     }
 
     /// Keep something the caller should know that is not the result.
@@ -462,6 +468,14 @@ impl Session {
             project,
         };
         let located = locate(&search, &wanted, &|note| self.note(note)).await?;
+        // Without a project, a worktree is always looked up.
+        if matches!(kind, IdKind::Worktree) && project.is_none() && !located.found {
+            return Err(Failure::new(
+                "WORKTREE_NOT_FOUND",
+                format!("there is no worktree {id}"),
+                "worktree_list shows the worktrees and their IDs.",
+            ));
+        }
         Ok(Found {
             route: located.route,
             id: bare.to_owned(),
@@ -573,3 +587,7 @@ async fn end(session: Session, End { agent }: End) -> Outcome {
     agent::end(&found.daemon(), "", target, None).await?;
     Ok(json!({"id": found.address(), "state": "ended"}))
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

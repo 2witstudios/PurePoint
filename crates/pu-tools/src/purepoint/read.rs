@@ -264,7 +264,8 @@ fn state(chat: &Snapshot) -> &'static str {
     if !chat.requests.is_empty() {
         "needs_input"
     } else if chat.is_running() {
-        "working"
+        let taken = chat.turn.as_ref().is_none_or(|turn| turn.acknowledged);
+        if taken { "working" } else { "starting" }
     } else {
         "idle"
     }

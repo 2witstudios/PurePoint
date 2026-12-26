@@ -12,7 +12,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rmcp::model::{
-    CacheScope, CallToolRequestParams, DiscoverResult, Implementation, ListToolsResult,
+    CacheScope, CallToolRequestParams, DiscoverResult, Implementation, ListToolsResult, MetaObject,
     PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion, ServerCapabilities,
     ServerConfig,
 };
@@ -43,6 +43,20 @@ const LIMIT_WITHIN: Duration = Duration::from_secs(60);
 
 /// How long calls have to finish once the client is gone.
 const LAST_WORDS: Duration = Duration::from_secs(1);
+
+fn me() -> Implementation {
+    Implementation::new("purepoint", pu_core::VERSION).with_title("PurePoint")
+}
+
+/// Name this server in a result's metadata. A client on the newest version
+/// may never have asked who it is; older ones learned it when they connected.
+fn sign(meta: &mut Option<MetaObject>, context: &RequestContext<RoleServer>) {
+    let version = context.protocol_version();
+    if version.is_some_and(|version| version >= ProtocolVersion::V_2026_07_28) {
+        let key = "io.modelcontextprotocol/serverInfo".to_owned();
+        meta.get_or_insert_default().insert(key, json!(me()));
+    }
+}
 
 /// Serve `tools` to the chat at the other end of `input` and `output`, until
 /// it closes them.
@@ -121,7 +135,7 @@ impl ServerHandler for Server {
     }
 
     fn get_info(&self) -> ServerConfig {
-        let me = Implementation::new("purepoint", pu_core::VERSION).with_title("PurePoint");
+        let me = me();
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(me)
             .with_instructions(self.instructions)
@@ -140,7 +154,7 @@ impl ServerHandler for Server {
     async fn list_tools(
         &self,
         request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         if request.is_some_and(|request| request.cursor.is_some()) {
             return Err(ErrorData::invalid_params("Unknown cursor", None));
@@ -148,6 +162,7 @@ impl ServerHandler for Server {
         let mut list = ListToolsResult::with_all_items(self.tools.tools(&self.caller).await);
         list.ttl_ms = Some(FRESH_FOR.as_millis() as u64);
         list.cache_scope = Some(CacheScope::Private);
+        sign(&mut list.meta, &context);
         Ok(list)
     }
 
@@ -162,7 +177,9 @@ impl ServerHandler for Server {
                 "message": format!("more than {LIMIT} calls in a minute"),
                 "next": "Wait a minute. To follow agents, use agent_wait instead of asking again and again.",
             });
-            return Ok(CallToolResult::structured_error(json!({"error": error})).into());
+            let mut refused = CallToolResult::structured_error(json!({"error": error}));
+            sign(&mut refused.meta, &context);
+            return Ok(refused.into());
         }
         let (report, mut updates) = mpsc::unbounded_channel::<Update>();
         let token = context.meta.get_progress_token();
@@ -194,7 +211,13 @@ impl ServerHandler for Server {
                     note.message = update.message;
                     let _ = context.peer.notify_progress(note).await;
                 }
-                answer = &mut call => return answer,
+                answer = &mut call => {
+                    let mut answer = answer?;
+                    if let CallToolResponse::Complete(result) = &mut answer {
+                        sign(&mut result.meta, &context);
+                    }
+                    return Ok(answer);
+                }
             }
         }
     }

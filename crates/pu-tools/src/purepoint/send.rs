@@ -54,7 +54,7 @@ pub async fn send(session: Session, args: Send) -> Outcome {
     let request_id = pu_core::id::message_id();
     // One ID that says both which agent and which message.
     let message_id = format!("{address}/{request_id}");
-    let message = Message {
+    let mut message = Message {
         text: Some(args.message),
         how: match args.when {
             When::Now => How::FollowUp,
@@ -65,7 +65,25 @@ pub async fn send(session: Session, args: Send) -> Outcome {
         sender: session.agent().map(str::to_owned),
         ..Default::default()
     };
-    match send::send(&found.route, found.project.as_deref(), &found.id, message).await {
+    let project = found.project.as_deref();
+    let mut sent = send::send(&found.route, project, &found.id, message.clone()).await;
+    if let Err(Error::DaemonError { code, .. }) = &sent
+        && matches!(code.as_str(), "NOT_A_CHAT" | "AGENT_NOT_FOUND")
+    {
+        // Refused, so nothing was sent. A terminal is typed into, and keeps
+        // no receipts to ask for by ID.
+        if !matches!(args.when, When::Now) && code == "NOT_A_CHAT" {
+            return Err(Failure::new(
+                "INVALID_ARGUMENT",
+                format!("{address} runs in a terminal, which has no turns to steer or queue for"),
+                "Leave `when` out.",
+            ));
+        }
+        message.request_id = None;
+        message.how = How::FollowUp;
+        sent = send::send(&found.route, project, &found.id, message).await;
+    }
+    match sent {
         Ok(Sent::Receipt(delivery)) => Ok(json!({
             "agent": address,
             "message_id": message_id,
