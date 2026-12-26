@@ -5,6 +5,8 @@ struct CommandPalettePresentation {
     let items: [CommandPaletteItem]
     /// Which computer a new agent or worktree starts on (MESH-FOUNDATION); nil for no choice.
     var location: SpawnLocationChoice? = nil
+    /// The roles an agent can start in there (ROLE-13); nil for no choice.
+    var roles: ((SpawnLocationChoice?) -> RoleSource)? = nil
     let onSelect: (CommandPaletteResult) -> Void
 }
 

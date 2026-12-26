@@ -64,6 +64,8 @@ struct Runs {
 struct Run {
     /// `None` when it acts for the person.
     agent: Option<AgentCaller>,
+    /// It is the desktop app, which the daemon only opened.
+    app: bool,
     /// It is no run of its own, but was started for this one, if that has an
     /// ID, and stands for the agent no longer than that lasts.
     of: Option<String>,
@@ -115,6 +117,8 @@ pub struct Subject {
     pub terminal: bool,
     /// [`pu_core::types::AgentEntry::started_by`].
     pub started_by: Vec<String>,
+    /// What its role lets it do.
+    pub access: Arc<pu_core::roles::Access>,
 }
 
 impl Subject {
@@ -122,9 +126,13 @@ impl Subject {
         let mut started_by = self.started_by;
         let agent_id = match self.terminal {
             false => self.agent_id,
+            true if started_by.first().is_some_and(|id| id.starts_with("ag-")) => {
+                started_by.remove(0)
+            }
             // Another machine or a phone opened it: the person, there.
-            true if !started_by.first()?.starts_with("ag-") => return None,
-            true => started_by.remove(0),
+            true if self.access.is_full() => return None,
+            // An agent, there. Here only the terminal has a name.
+            true => self.agent_id,
         };
         Some(AgentCaller {
             agent_id,
@@ -132,6 +140,7 @@ impl Subject {
             project_root: self.project_root,
             started_by,
             call: None,
+            access: self.access,
         })
     }
 }
@@ -143,6 +152,14 @@ pub struct Known {
     /// The daemon started it. Otherwise it is the person for want of any
     /// sign of an agent.
     by_daemon: bool,
+}
+
+impl Known {
+    /// Whether it is the person beyond what an agent could bring about by
+    /// typing into a terminal of theirs.
+    pub(crate) fn is_the_person(&self) -> bool {
+        self.caller == Principal::Local && !self.by_daemon
+    }
 }
 
 fn refused(message: &str) -> Refusal {
@@ -234,6 +251,7 @@ impl Callers {
     fn add(&self, id: &str, agent: Option<AgentCaller>, of: Option<String>, root: Option<Process>) {
         let run = Run {
             agent,
+            app: false,
             of,
             root,
             left: HashSet::new(),
@@ -265,11 +283,21 @@ impl Callers {
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut registered = self.enlist(pid, caller);
         #[cfg(unix)]
-        if caller.agent().is_some()
+        if caller.behind_a_process().agent().is_some()
             && let Some(root) = Process::of(pid)
         {
             crate::guardian::tracker::track(&registered.id, (pid, root.started));
             registered.tracked = true;
+        }
+        registered
+    }
+
+    /// The desktop app, which the daemon opened as its child. Whoever asked
+    /// for that, it is the person's.
+    pub(crate) fn register_app(self: &Arc<Self>, pid: u32) -> Registered {
+        let registered = self.register(pid, &Principal::Local);
+        if let Some(run) = self.runs().live.get_mut(&registered.id) {
+            run.app = true;
         }
         registered
     }
@@ -287,6 +315,7 @@ impl Callers {
 
     /// [`Self::register`], for one that leaves nothing behind.
     fn enlist(self: &Arc<Self>, pid: u32, caller: &Principal) -> Registered {
+        let caller = &caller.behind_a_process();
         let id = crate::engine_state::new_id("c");
         let agent = caller.agent().map(|agent| AgentCaller {
             run_id: id.clone(),
@@ -419,6 +448,7 @@ impl Callers {
                             by_daemon: true,
                         });
                     }
+                    Behind::TheApp => return Ok(person),
                     Behind::Nobody => return Ok(person),
                     Behind::TheDaemon => {}
                 },
@@ -446,6 +476,9 @@ impl Callers {
         // The nearest wins: a daemon inside an agent knows only its own.
         for process in line {
             if let Some((id, run)) = runs.live.iter().find(|(_, run)| run.has(process)) {
+                if run.app {
+                    return Ok(Behind::TheApp);
+                }
                 return runs
                     .lives(id)
                     .then(|| Behind::Registered(run.caller()))
@@ -537,6 +570,7 @@ fn hosted_by_a_test() -> bool {
 
 enum Behind {
     Registered(Principal),
+    TheApp,
     /// Something the daemon started and has not registered, or not yet.
     TheDaemon,
     Nobody,

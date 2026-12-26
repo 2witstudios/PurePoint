@@ -284,9 +284,10 @@ fn who(caller: Option<&AgentCaller>) -> String {
     let above = caller.started_by.iter().map(String::as_str);
     let above: Vec<_> = above.chain(person.then_some("person")).collect();
     format!(
-        "by={} run={} role=full from={}",
+        "by={} run={} role={} from={}",
         field(&caller.agent_id),
         field(&caller.run_id),
+        field(&caller.access.role),
         field(&above.join(",")),
     )
 }

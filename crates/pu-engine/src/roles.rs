@@ -1,0 +1,584 @@
+//! What each agent may do here (ROLE-6).
+//!
+//! An agent's [`Access`] is settled when it is created, from its role's file
+//! and from whoever starts it, and kept in the daemon's database. Neither a
+//! changed role file nor a changed manifest alters it afterwards. An agent
+//! without a row has everything; one whose manifest entry names a role and
+//! that has no row is not opened, as nobody knows any more what it was given.
+
+mod confine;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use pu_core::conversation::ConversationAction;
+use pu_core::protocol::{BrowserOp, Permission, Request, Response, RoleInfo, operations};
+use pu_core::roles::{self, Access, Found, Role, RolePlace};
+use rusqlite::OptionalExtension as _;
+use sha2::{Digest as _, Sha256};
+
+use crate::callers::Refusal;
+use crate::engine::Engine;
+use crate::engine_state::{EngineState, StateError, now_ms};
+use crate::principal::{AgentCaller, Launcher, Principal};
+
+pub(crate) use confine::{gate, git_env};
+
+/// The error code of what an agent's role doesn't allow.
+pub const ROLE_REFUSED: &str = "ROLE_REFUSED";
+/// The error code of a role that the person has not approved as it is now.
+pub const ROLE_NOT_APPROVED: &str = "ROLE_NOT_APPROVED";
+/// The error code of a role that isn't there or can't be used.
+pub const ROLE_INVALID: &str = "ROLE_INVALID";
+
+/// The access of every agent that has less than everything, and the roles
+/// the person approved.
+#[derive(Debug, Default)]
+pub(crate) struct Roles {
+    state: OnceLock<EngineState>,
+    /// `None`: what is stored for it can't be read.
+    limited: Mutex<HashMap<String, Option<Arc<Access>>>>,
+}
+
+fn unsaved(error: &StateError) -> Response {
+    Response::error(
+        "STATE_ERROR",
+        format!("can't keep the agent's role: {error}"),
+    )
+}
+
+impl Roles {
+    fn limited(&self) -> MutexGuard<'_, HashMap<String, Option<Arc<Access>>>> {
+        self.limited.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Read what earlier daemons kept in `state`, and keep it there from now
+    /// on. Called once, before the daemon answers anyone.
+    pub(crate) async fn open(&self, state: EngineState) -> Result<(), StateError> {
+        let rows = state
+            .call(|conn| {
+                let mut statement = conn.prepare("SELECT agent_id, access FROM agent_access")?;
+                let rows = statement
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<Vec<(String, String)>, _>>()?;
+                Ok(rows)
+            })
+            .await?;
+        let read = |(agent, access): (String, String)| {
+            let access = serde_json::from_str(&access).inspect_err(
+                |error| tracing::error!(%agent, %error, "an agent's role can't be read"),
+            );
+            (agent, access.ok().map(Arc::new))
+        };
+        self.limited().extend(rows.into_iter().map(read));
+        let _ = self.state.set(state);
+        Ok(())
+    }
+
+    /// `agent_id` was just made with `access`, for good. Called before
+    /// anything of it can run.
+    pub(crate) async fn give(&self, agent_id: &str, access: &Arc<Access>) -> Result<(), Response> {
+        if access.is_full() {
+            return Ok(());
+        }
+        if let Some(state) = self.state.get() {
+            let row = serde_json::to_string(&**access).map_err(|error| {
+                Response::error("INTERNAL_ERROR", format!("can't write the role: {error}"))
+            })?;
+            let id = agent_id.to_owned();
+            state
+                .call(move |conn| {
+                    conn.execute(
+                        "INSERT INTO agent_access (agent_id, access, given_at) VALUES (?1, ?2, ?3)",
+                        rusqlite::params![id, row, now_ms()],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .map_err(|error| unsaved(&error))?;
+        }
+        self.limited()
+            .insert(agent_id.to_owned(), Some(Arc::clone(access)));
+        Ok(())
+    }
+
+    /// The access of `agent_id`, whose manifest entry names `role`.
+    pub(crate) fn of(&self, agent_id: &str, role: Option<&str>) -> Result<Arc<Access>, Refusal> {
+        match (self.limited().get(agent_id), role) {
+            (Some(Some(access)), _) => Ok(Arc::clone(access)),
+            (None, None) => Ok(Arc::default()),
+            (Some(None), _) | (None, Some(_)) => Err(Box::new(Response::error(
+                ROLE_INVALID,
+                format!(
+                    "what the agent {agent_id} may do was kept by PurePoint and is gone, so it stays closed: start a new one"
+                ),
+            ))),
+        }
+    }
+
+    /// The agent is gone for good.
+    pub(crate) async fn forget(&self, agent_id: &str) {
+        if self.limited().remove(agent_id).is_none() {
+            return;
+        }
+        let Some(state) = self.state.get() else {
+            return;
+        };
+        let id = agent_id.to_owned();
+        let removed = state.call(move |conn| {
+            conn.execute("DELETE FROM agent_access WHERE agent_id = ?1", [id])?;
+            Ok(())
+        });
+        if let Err(error) = removed.await {
+            tracing::warn!(%agent_id, %error, "a removed agent's role stays in the database");
+        }
+    }
+
+    /// What the person approved of the name of `role`: its file as it was.
+    pub(crate) async fn approved(
+        &self,
+        root: &str,
+        role: &Found,
+    ) -> Result<Option<String>, Response> {
+        if role.place == RolePlace::BuiltIn {
+            return Ok(Some(role.content.clone()));
+        }
+        let Some(state) = self.state.get() else {
+            return Ok(None);
+        };
+        let (root, name) = (place(root, role), role.name.clone());
+        state
+            .call(move |conn| {
+                let content = conn.query_row(
+                    "SELECT content FROM approved_roles WHERE root = ?1 AND name = ?2",
+                    [root, name],
+                    |row| row.get(0),
+                );
+                Ok(content.optional()?)
+            })
+            .await
+            .map_err(|error| unsaved(&error))
+    }
+
+    /// `request` as another computer has to get it from `caller`: with what
+    /// `caller` may do, or the approvals here, when either matters there. A
+    /// daemon too old to know roles refuses it, and never starts an agent
+    /// that has more than it should.
+    pub(crate) async fn sent(
+        &self,
+        caller: &Principal,
+        request: Request,
+    ) -> Result<Request, Response> {
+        let access = caller.access();
+        let names_roles = match carried(&request) {
+            Request::Spawn { role, .. } => role.is_some(),
+            _ => false,
+        };
+        let starts_many = matches!(carried(&request), Request::RunSwarm { .. });
+        let approved = match self.state.get() {
+            Some(state) if names_roles || starts_many => state
+                .call(|conn| {
+                    let mut all = conn.prepare("SELECT DISTINCT content FROM approved_roles")?;
+                    let all = all.query_map([], |row| row.get::<_, String>(0))?;
+                    let all = all.map(|content| content.map(|content| digest(&content)));
+                    Ok(all.collect::<Result<Vec<String>, _>>()?)
+                })
+                .await
+                .map_err(|error| unsaved(&error))?,
+            _ => Vec::new(),
+        };
+        if access.is_full() && !names_roles && approved.is_empty() {
+            return Ok(request);
+        }
+        Ok(Request::Within {
+            access: (*access).clone(),
+            approved,
+            request: Box::new(request),
+        })
+    }
+
+    /// The person approved `role` as it is. That replaces what they approved
+    /// of that name before.
+    pub(crate) async fn approve(&self, root: &str, role: &Found) -> Result<(), Response> {
+        let state = self.state.get().ok_or_else(|| {
+            Response::error(
+                "STATE_ERROR",
+                "this daemon keeps nothing, so no approval either",
+            )
+        })?;
+        let (root, name, content) = (place(root, role), role.name.clone(), role.content.clone());
+        state
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO approved_roles (root, name, content, approved_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![root, name, content, now_ms()],
+                )?;
+                Ok(())
+            })
+            .await
+            .map_err(|error| unsaved(&error))
+    }
+}
+
+/// Which roles an approval is for: a project's, or this machine's.
+fn place(root: &str, role: &Found) -> String {
+    match role.place {
+        RolePlace::Project => root.to_owned(),
+        RolePlace::Machine | RolePlace::BuiltIn => String::new(),
+    }
+}
+
+/// What an approval names: these very contents.
+pub(crate) fn digest(content: &str) -> String {
+    let digest = Sha256::digest(content.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The access of an agent that `by` starts in the role `name`, or without
+/// naming one. `same` when it only is a terminal of theirs.
+pub(crate) async fn settle(
+    kept: &Roles,
+    project_root: &str,
+    name: Option<&str>,
+    by: &Launcher,
+    same: bool,
+) -> Result<Arc<Access>, Response> {
+    let above = &by.access;
+    if same {
+        return match name {
+            None => Ok(Arc::clone(above)),
+            Some(_) => Err(Response::error(
+                ROLE_INVALID,
+                "a terminal has no role: it is its owner's",
+            )),
+        };
+    }
+    let wanted = name.unwrap_or(&above.role);
+    if !above.may_start(wanted) {
+        return Err(cannot_start(above, wanted));
+    }
+    let Some(name) = name else {
+        return Ok(Arc::clone(above));
+    };
+    let role = find(project_root, name).await?;
+    let there = by.approved.contains(&digest(&role.content));
+    if !there && kept.approved(project_root, &role).await?.as_ref() != Some(&role.content) {
+        return Err(Response::error(
+            ROLE_NOT_APPROVED,
+            format!(
+                "the person has not approved the role `{name}` as its file is now. They can with `pu role approve {name}`"
+            ),
+        ));
+    }
+    let parsed = Role::parse(&role.content)
+        .map_err(|error| Response::error(ROLE_INVALID, format!("the role `{name}`: {error}")))?;
+    Ok(Arc::new(parsed.within(name, above)))
+}
+
+impl Engine {
+    pub(crate) async fn handle_role_list(&self, project_root: &str) -> Response {
+        let root = project_root.to_owned();
+        let found =
+            tokio::task::spawn_blocking(move || roles::list(Some(std::path::Path::new(&root))));
+        let found = match found.await {
+            Ok(found) => found,
+            Err(error) => return Response::error("INTERNAL_ERROR", error.to_string()),
+        };
+        let mut listed = Vec::with_capacity(found.len());
+        for role in found {
+            let approved = match self.roles().approved(project_root, &role).await {
+                Ok(approved) => approved,
+                Err(error) => return error,
+            };
+            let parsed = Role::parse(&role.content);
+            listed.push(RoleInfo {
+                digest: digest(&role.content),
+                name: role.name,
+                place: role.place,
+                problem: parsed.as_ref().err().cloned(),
+                role: parsed.ok(),
+                approved: approved.as_ref() == Some(&role.content),
+                approved_before: approved.filter(|before| *before != role.content),
+                content: role.content,
+            });
+        }
+        Response::RoleList { roles: listed }
+    }
+
+    pub(crate) async fn handle_role_approve(
+        &self,
+        principal: &Principal,
+        project_root: &str,
+        name: &str,
+        seen: &str,
+    ) -> Response {
+        if *principal != Principal::Local {
+            return not_the_person();
+        }
+        let role = match find(project_root, name).await {
+            Ok(role) => role,
+            Err(error) => return error,
+        };
+        if digest(&role.content) != seen {
+            return Response::error(
+                "ROLE_CHANGED",
+                format!("the role `{name}` changed since you looked at it: look again"),
+            );
+        }
+        if let Err(error) = Role::parse(&role.content) {
+            return Response::error(ROLE_INVALID, format!("the role `{name}`: {error}"));
+        }
+        match self.roles().approve(project_root, &role).await {
+            Ok(()) => {
+                tracing::info!(%name, digest = %seen, place = ?role.place, "the person approved a role");
+                Response::Ok
+            }
+            Err(error) => error,
+        }
+    }
+}
+
+async fn find(project_root: &str, name: &str) -> Result<Found, Response> {
+    let (root, wanted) = (project_root.to_owned(), name.to_owned());
+    let found = tokio::task::spawn_blocking(move || {
+        roles::find(Some(std::path::Path::new(&root)), &wanted)
+    });
+    match found.await {
+        Ok(Ok(Some(found))) => Ok(found),
+        Ok(Ok(None)) => Err(Response::error(
+            "NOT_FOUND",
+            format!("there is no role `{name}`: `pu role list` shows them"),
+        )),
+        Ok(Err(error)) => Err(Response::error(ROLE_INVALID, error)),
+        Err(error) => Err(Response::error("INTERNAL_ERROR", error.to_string())),
+    }
+}
+
+fn cannot_start(above: &Access, wanted: &str) -> Response {
+    if !above.allows(Permission::Start) {
+        return refuse(above, Permission::Start);
+    }
+    let may: Vec<_> = above
+        .may_start
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    let may = match may.as_slice() {
+        [] => "none".to_owned(),
+        names => format!("`{}`", names.join("`, `")),
+    };
+    Response::error(
+        ROLE_REFUSED,
+        format!(
+            "the role `{}` can't start an agent as `{wanted}`; it may start: {may}",
+            above.role
+        ),
+    )
+}
+
+pub(crate) fn refuse(access: &Access, needs: Permission) -> Response {
+    Response::error(
+        ROLE_REFUSED,
+        format!(
+            "the role `{}` doesn't have the permission `{needs}`. Ask the agent or person who started you to do this",
+            access.role
+        ),
+    )
+}
+
+/// Whether `agent` may ask for `request` at all, by what the request itself
+/// says. What depends on whom it is about is up to its handler.
+pub(crate) fn check(agent: &AgentCaller, request: &Request) -> Result<(), Refusal> {
+    let access = &agent.access;
+    if let Some(needs) = operations::operation(request).needs {
+        has(access, needs)?;
+    }
+    for also in also_needs(agent, request) {
+        has(access, also)?;
+    }
+    if answers_itself(agent, request) {
+        return Err(Box::new(Response::error(
+            ROLE_REFUSED,
+            "an agent can't answer its own questions or approve its own plan: someone else has to",
+        )));
+    }
+    if matches!(carried(request), Request::RoleApprove { .. }) {
+        return Err(Box::new(not_the_person()));
+    }
+    if access.is_confined()
+        && let Some(what) = breaks_out(agent, request)
+    {
+        return Err(Box::new(Response::error(
+            ROLE_REFUSED,
+            format!("the role `{}` is held to its lists, so {what}", access.role),
+        )));
+    }
+    Ok(())
+}
+
+fn has(access: &Access, needs: Permission) -> Result<(), Refusal> {
+    if access.allows(needs) {
+        Ok(())
+    } else {
+        Err(Box::new(refuse(access, needs)))
+    }
+}
+
+/// Approving a role, asked from where an agent could be asking.
+pub(crate) fn not_the_person() -> Response {
+    Response::error(
+        ROLE_REFUSED,
+        "only you can approve a role, and in PurePoint's own terminals an agent could type this too: approve it in the app, or in a terminal outside PurePoint",
+    )
+}
+
+/// The request that is carried out in the end.
+fn carried(request: &Request) -> &Request {
+    match request {
+        Request::NestedWorktree { request, .. }
+        | Request::MeshPeerCall { request, .. }
+        | Request::SpawnMachineHome {
+            launch: request, ..
+        }
+        | Request::Within { request, .. }
+        | Request::AsDevice { request, .. } => carried(request),
+        request => request,
+    }
+}
+
+/// Whether `request` is about the machine's Home, wherever it is carried.
+fn opens_home(request: &Request) -> bool {
+    match request {
+        Request::OpenMachineHome | Request::SpawnMachineHome { .. } => true,
+        Request::NestedWorktree { request, .. }
+        | Request::MeshPeerCall { request, .. }
+        | Request::Within { request, .. }
+        | Request::AsDevice { request, .. } => opens_home(request),
+        _ => false,
+    }
+}
+
+/// An address without what a browser ignores in it.
+fn plain(url: &str) -> String {
+    url.chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// What `request` takes beyond its operation's permission.
+fn also_needs(agent: &AgentCaller, request: &Request) -> Vec<Permission> {
+    let script = |url: &str| plain(url).starts_with("javascript:");
+    match carried(request) {
+        Request::Spawn {
+            agent,
+            command,
+            trigger,
+            ..
+        } => {
+            let command = command.as_deref().is_some_and(|c| !c.trim().is_empty());
+            let terminal = command || agent == "terminal";
+            [
+                terminal.then_some(Permission::TerminalInput),
+                trigger.as_ref().map(|_| Permission::Automate),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        }
+        // About its own loop anyone may speak.
+        Request::AgentTriggerReport { agent_id, .. } if *agent_id != agent.agent_id => {
+            vec![Permission::Automate]
+        }
+        Request::Browser {
+            op:
+                BrowserOp::Open { url: Some(url), .. }
+                | BrowserOp::SignIn { url: Some(url), .. }
+                | BrowserOp::Navigate { url, .. },
+            ..
+        } if script(url) => vec![Permission::BrowserScript],
+        _ => Vec::new(),
+    }
+}
+
+fn answers_itself(agent: &AgentCaller, request: &Request) -> bool {
+    match carried(request) {
+        Request::ConversationRespond { agent_id, .. }
+        | Request::ConversationAction {
+            agent_id,
+            action: ConversationAction::ImplementPlan { .. },
+        } => *agent_id == agent.agent_id,
+        _ => false,
+    }
+}
+
+/// Why a confined agent can't ask for `request`: with it the daemon would do
+/// what its lists keep from it.
+fn breaks_out(agent: &AgentCaller, request: &Request) -> Option<&'static str> {
+    const WRITES: &str = "it writes files with its own tools alone";
+    const LAUNCH: &str =
+        "it starts agents as they are set up: no command, no arguments and no terminal";
+    const READS: &str = "it opens web addresses alone: files it reads with its own tools";
+    // What the browser would be given, not what was typed.
+    let web = |url: &str| {
+        let url = plain(&crate::browser::normalize_url(url));
+        ["http://", "https://", "about:"]
+            .iter()
+            .any(|scheme| url.starts_with(scheme))
+    };
+    if opens_home(request) {
+        return Some("it stays out of your home folder");
+    }
+    // What it starts keeps its lists, but works on the files there. One on
+    // another machine is for that machine's grants to allow.
+    let starts = operations::operation(request).needs == Some(Permission::Start);
+    let elsewhere =
+        |root: &str| !root.is_empty() && !pu_core::canon::same_path(root, &agent.project_root);
+    if starts
+        && !matches!(request, Request::MeshPeerCall { .. })
+        && carried(request).project_root().is_some_and(elsewhere)
+    {
+        return Some("it starts agents in its own project alone");
+    }
+    match carried(request) {
+        Request::FsWrite { .. } | Request::FsDelete { .. } | Request::GitExec { .. } => {
+            Some(WRITES)
+        }
+        Request::Browser {
+            op: BrowserOp::Screenshot { path: Some(_), .. },
+            ..
+        } => Some("PurePoint chooses where its screenshots go"),
+        Request::Browser {
+            op:
+                BrowserOp::Open { url: Some(url), .. }
+                | BrowserOp::SignIn { url: Some(url), .. }
+                | BrowserOp::Navigate { url, .. },
+            ..
+        } if !web(url) => Some(READS),
+        Request::Spawn {
+            command,
+            extra_args,
+            no_auto,
+            mode,
+            ..
+        } if command.is_some()
+            || !extra_args.is_empty()
+            || *no_auto
+            || *mode == Some(pu_core::types::AgentMode::Terminal) =>
+        {
+            Some(LAUNCH)
+        }
+        // They are any command, and it could name any folder for them.
+        Request::EvaluateGate { .. } => Some("its project's checks run as it commits and pushes"),
+        Request::EvaluateHookGate { project_root, .. } if elsewhere(project_root) => {
+            Some("it runs its own project's checks alone")
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "roles/tests.rs"]
+mod tests;

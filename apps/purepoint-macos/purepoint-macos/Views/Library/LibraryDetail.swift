@@ -215,7 +215,11 @@ struct LibraryDetail: View {
                 def: Binding(
                     get: { if case .agent(let now) = draft.item { now } else { def } },
                     set: { draft.item = .agent($0) }),
-                prompts: library.prompts(for: def))
+                prompts: library.prompts(for: def),
+                readRoles: {
+                    guard let project = appState.libraryProject(at: def.root) else { return [] }
+                    return await appState.roles(from: project, at: nil).list()?.map(\.name) ?? []
+                })
             SettingsLine()
             if let name = draft.item.savedPrompt {
                 savedPrompt(name, of: def, draft: draft)
@@ -391,7 +395,8 @@ struct LibraryDetail: View {
 
     /// Its chat opens in the workspace area, which closes the page.
     private func start(_ launch: DefinitionsState.Launch, in project: ProjectState) {
-        project.createAgent(agent: launch.agent, prompt: launch.prompt, selection: nil, command: launch.command)
+        project.createAgent(agent: launch.agent, prompt: launch.prompt, selection: nil, command: launch.command,
+            role: launch.role)
     }
 
     private func run(_ def: SwarmDefinition, in project: ProjectState, draft: DefinitionSession) {

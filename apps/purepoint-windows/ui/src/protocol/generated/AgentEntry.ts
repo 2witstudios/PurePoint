@@ -42,6 +42,11 @@ export type AgentEntry = {
    */
   startedBy?: Array<string>;
   /**
+   * The name of its role, when that keeps anything from it. What the role
+   * lets it do is not here: the daemon settled that when it made the agent.
+   */
+  role?: string;
+  /**
    * In status reports only, for a chat; never saved.
    */
   triggerSummary?: TriggerSummary;

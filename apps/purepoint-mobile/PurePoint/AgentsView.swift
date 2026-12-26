@@ -1514,6 +1514,7 @@ struct AgentScreen: View {
             projectRoot: root, agentNames: agentNames(for: conversation),
             onOpenSignInTerminal: { await model.openSignInTerminal(agentId: $0, from: conversation.scope) },
             openAgent: openSpawnedAgent, showsHeader: !compact, onClose: {})
+            .environment(\.agentChatRole, model.agent?.role)
             .id(conversation.scope)
     }
 
@@ -1642,7 +1643,10 @@ struct AgentScreen: View {
     }
 
     private func compactHeader(_ target: WorkspaceTarget) -> some View {
-        let context = [target.projectName, target.branch ?? "", target.machineName].filter { !$0.isEmpty }.joined(separator: " · ")
+        // The role first: it is what the line must not cut off.
+        let role = isDisplayingAgent ? model.agent?.role.map { "Role: \($0)" } : nil
+        let names = [target.projectName, target.branch ?? "", target.machineName]
+        let context = ([role].compactMap(\.self) + names).filter { !$0.isEmpty }.joined(separator: " · ")
         let snapshot = displayedSnapshot
         let usage = snapshot?.session.usage
         let meter = usage?.reportedContextUsed != nil ? AgentChatContextUsage(usage: usage) : nil
@@ -1663,8 +1667,8 @@ struct AgentScreen: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(model.conversation?.snapshot == nil)
-                .accessibilityLabel(AgentChatHeaderText.placeLabel(
-                    project: target.projectName, branch: target.branch, machine: target.machineName))
+                .accessibilityLabel(([role].compactMap(\.self) + [AgentChatHeaderText.placeLabel(
+                    project: target.projectName, branch: target.branch, machine: target.machineName)]).joined(separator: ", "))
                 .accessibilityHint("Shows usage")
                 .accessibilityIdentifier("managed-chat-context")
                 if isDisplayingAgent, let summary = model.conversation?.triggers?.summary {

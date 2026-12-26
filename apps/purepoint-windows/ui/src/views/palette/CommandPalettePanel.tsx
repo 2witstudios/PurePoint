@@ -12,7 +12,15 @@
 //   380px) instead of `resizePanelHeight`; the prompt field grows from 60px to 120px.
 // - With an empty query the list never shows file rows, including right after the items load
 //   (Swift's `setItems` shows them all until the first keystroke).
-import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import {
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   type CommandPaletteItem,
   type CommandPaletteResult,
@@ -30,9 +38,11 @@ import {
   spawnLocationTitle,
 } from '../../model/locationPicker.ts';
 import { CommandPaletteFlow, type CommandPalettePhase } from '../../model/commandPaletteFlow.ts';
+import { type RoleSource, roleNote, startsInRole } from '../../model/roles.ts';
 import { normalizeWorktreeName } from '../../model/worktreeName.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { CommandPaletteRowView, paletteRowId } from './CommandPaletteRowView.tsx';
+import { PaletteRole, useRoles } from './PaletteRole.tsx';
 import { filterPaletteItems, paletteIcon } from './paletteFilter.ts';
 import { chooseLocation, cycleLocation, dismissPalette, usePaletteStore } from './paletteStore.ts';
 import './palette.css';
@@ -47,6 +57,8 @@ export interface CommandPalettePanelProps {
   initialItem?: CommandPaletteItem | null;
   /** Which computer a new agent or worktree starts on (MESH-FOUNDATION); null for no choice. */
   location?: SpawnLocationChoice | null;
+  /** The roles an agent can start in there; null for no choice. */
+  roles?: ((location: SpawnLocationChoice | null) => RoleSource) | null;
   onSelect: (result: CommandPaletteResult) => void;
   onDismiss: () => void;
 }
@@ -61,6 +73,7 @@ export function CommandPaletteHost() {
       items={presentation.items}
       initialItem={presentation.initialItem}
       location={presentation.location}
+      roles={presentation.roles}
       {...(presentation.scopeLabel === undefined ? {} : { scopeLabel: presentation.scopeLabel })}
       onSelect={presentation.onSelect}
       onDismiss={dismissPalette}
@@ -73,6 +86,7 @@ export function CommandPalettePanel({
   initialItem = null,
   scopeLabel,
   location = null,
+  roles: rolesAt = null,
   onSelect,
   onDismiss,
 }: CommandPalettePanelProps) {
@@ -112,7 +126,29 @@ export function CommandPalettePanel({
   /** Whether `item` can't start now: the Location's computer can't be used. The note says why. */
   const isBlocked = (item: CommandPaletteItem): boolean =>
     location !== null && itemStartsAtLocation(item) && blockedReason(location) !== null;
-  const blocked = phase.kind !== 'selection' && isBlocked(phase.item);
+  // Read again for each computer: a project's own roles are files in its checkout.
+  const starts = phase.kind === 'selection' ? null : startsInRole(phase.item);
+  const takesRole = starts !== null;
+  const placeId = location?.selectedId ?? null;
+  const roleSource = useMemo(
+    () => (takesRole ? (rolesAt?.(location) ?? null) : null),
+    // The Location's reasons and warnings change without its computer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [takesRole, rolesAt, placeId],
+  );
+  const { roles, reload } = useRoles(roleSource);
+  /** The person just approved a role: once that is read, they go on typing. */
+  const approved = useRef(false);
+  const roleSays =
+    starts === null || roles === null
+      ? null
+      : roleNote(
+          view.role,
+          roles.find((role) => role.name === view.role),
+          starts.agent,
+        );
+  const blocked =
+    phase.kind !== 'selection' && (isBlocked(phase.item) || roleSays?.blocks === true);
 
   /** Runs a flow transition, then shows its result; back in selection the list starts over. */
   const run = (step: () => void) => {
@@ -157,6 +193,14 @@ export function CommandPalettePanel({
     // Only a phase change moves focus.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phaseKey]);
+
+  const awaitsApproval = roleSays?.awaitsApproval === true;
+  useLayoutEffect(() => {
+    if (awaitsApproval || !approved.current) return;
+    approved.current = false;
+    focusField();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [awaitsApproval]);
 
   // Keep the highlighted row on screen (Swift `scrollRowToVisible`).
   useLayoutEffect(() => {
@@ -373,7 +417,24 @@ export function CommandPalettePanel({
                 </span>
               </div>
             )}
-            {view.promptVisible && (
+            {roleSource !== null && roles !== null && starts !== null && (
+              <PaletteRole
+                source={roleSource}
+                roles={roles}
+                agent={starts.agent}
+                value={view.role}
+                onChange={(role) => {
+                  setFlowText(flow, 'role', role);
+                  setView(flowView(flow));
+                }}
+                onApproved={() => {
+                  approved.current = true;
+                  reload();
+                }}
+              />
+            )}
+            {/* Hidden, not cleared: what there is to approve comes first, and needs the room. */}
+            {view.promptVisible && roleSays?.awaitsApproval !== true && (
               <>
                 <textarea
                   ref={promptRef}
@@ -481,6 +542,7 @@ interface FlowView {
   readonly phase: CommandPalettePhase;
   readonly name: string;
   readonly prompt: string;
+  readonly role: string;
   readonly nameVisible: boolean;
   readonly promptVisible: boolean;
 }
@@ -490,12 +552,17 @@ function flowView(flow: CommandPaletteFlow): FlowView {
     phase: flow.phase,
     name: flow.name,
     prompt: flow.prompt,
+    role: flow.role,
     nameVisible: flow.isNameFieldVisible,
     promptVisible: flow.isPromptFieldVisible,
   };
 }
 
 /** The field texts the view binds; the flow owns them, as the Mac's view controller does. */
-function setFlowText(flow: CommandPaletteFlow, field: 'name' | 'prompt', value: string): void {
+function setFlowText(
+  flow: CommandPaletteFlow,
+  field: 'name' | 'prompt' | 'role',
+  value: string,
+): void {
   flow[field] = value;
 }

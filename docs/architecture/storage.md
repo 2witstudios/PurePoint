@@ -20,6 +20,7 @@ PurePoint uses flat files for all storage:
 | `prompts/{agent_id}.md` | Agent prompt files | Markdown |
 | `templates/{name}.md` | Prompt templates with YAML frontmatter | Markdown |
 | `agents/{name}.yaml` | Agent definitions | YAML |
+| `roles/{name}.yaml` | Roles, each approved by the person before it counts | YAML |
 | `swarms/{name}.yaml` | Swarm definitions | YAML |
 | `triggers/{name}.yaml` | Trigger presets | YAML |
 
@@ -34,12 +35,13 @@ PurePoint uses flat files for all storage:
 | `worktrees/{name}-{hash8}/` | A project's worktree home: its worktrees, `.pu-project.json` marker and `.trash` (moved by `worktrees.dir`) |
 | `templates/` | Global prompt templates |
 | `agents/` | Global agent definitions |
+| `roles/` | This machine's roles |
 | `swarms/` | Global swarm definitions |
 | `triggers/` | Global trigger presets |
 
 ### Definition Lookup Order
 
-Local definitions (in `.pu/`) take priority over global definitions (in `~/.pu/`) for: templates, agents, swarms, and trigger presets.
+Local definitions (in `.pu/`) take priority over global definitions (in `~/.pu/`) for: templates, agents, roles, swarms, and trigger presets.
 
 ## Open Questions
 

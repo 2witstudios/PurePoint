@@ -4,11 +4,13 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use pu_core::protocol::{AuditEntry, CallingAgent, Credential, ToolCall};
+use pu_core::roles::{Access, Role};
 use pu_transport::{ReadHalf, WriteHalf};
 
 use super::*;
 use crate::callers::{CALLER_REFUSED, Subject};
-use crate::test_helpers::MeshComputer;
+use crate::roles::ROLE_REFUSED;
+use crate::test_helpers::{MeshComputer, wait_for_echo};
 
 const RUN: &str = "r-1";
 
@@ -53,11 +55,16 @@ impl Daemon {
 
     /// The run [`RUN`] of `ag-1`, which `ag-0` started.
     fn run(&self) {
+        self.run_as(Default::default());
+    }
+
+    fn run_as(&self, access: Arc<Access>) {
         let subject = Subject {
             agent_id: "ag-1".into(),
             project_root: self.project_root.clone(),
             terminal: false,
             started_by: vec!["ag-0".into()],
+            access,
         };
         self.engine.callers().accepted(RUN, subject);
     }
@@ -66,6 +73,27 @@ impl Daemon {
     fn run_here(&self) {
         self.run();
         self.engine.callers().started(RUN, std::process::id());
+    }
+
+    /// The same in a role with `permissions`.
+    fn run_here_with(&self, permissions: &str) {
+        self.run_as(role(permissions));
+        self.engine.callers().started(RUN, std::process::id());
+    }
+
+    /// The person starts a terminal that repeats what is typed.
+    async fn echo(&self) -> String {
+        let spawn = echo_in(&self.project_root);
+        match self.engine.handle_request(spawn).await {
+            Response::SpawnResult { agent_id, .. } => agent_id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn kill(&self, id: &str) {
+        self.engine
+            .handle_request(kill(&self.project_root, id))
+            .await;
     }
 
     async fn dial(&self) -> Client {
@@ -155,6 +183,36 @@ impl Client {
     }
 }
 
+fn role(permissions: &str) -> Arc<Access> {
+    let role = Role::parse(&format!("permissions: [{permissions}]")).unwrap();
+    Arc::new(role.within("tester", &Access::full()))
+}
+
+fn echo_in(project_root: &str) -> Request {
+    let spawn = serde_json::json!({
+        "type": "spawn", "project_root": project_root, "prompt": "",
+        "agent": "terminal", "root": true, "command": crate::test_helpers::ECHO_COMMAND,
+    });
+    serde_json::from_value(spawn).unwrap()
+}
+
+fn kill(project_root: &str, id: &str) -> Request {
+    Request::Kill {
+        project_root: project_root.into(),
+        target: pu_core::protocol::KillTarget::Agent(id.into()),
+        exclude: Vec::new(),
+    }
+}
+
+fn typed(agent_id: &str, text: &str) -> Request {
+    Request::Input {
+        agent_id: agent_id.into(),
+        data: text.into(),
+        submit: false,
+        cancel_on_disconnect: false,
+    }
+}
+
 fn me(answer: Response) -> Option<CallingAgent> {
     match answer {
         Response::Caller { agent } => agent,
@@ -213,6 +271,8 @@ async fn given_a_process_of_an_agents_run_should_be_it_whatever_it_says() {
             project_root: daemon.project_root.clone(),
             started_by: vec!["ag-0".into()],
             has_tools: false,
+            role: "full".into(),
+            permissions: pu_core::protocol::Permission::ALL.into(),
         }
     );
     let mut client = daemon.dial().await;
@@ -301,6 +361,7 @@ async fn given_a_run_of_an_earlier_daemons_should_refuse_an_agents_and_know_the_
             project_root: daemon.project_root.clone(),
             terminal: false,
             started_by: Vec::new(),
+            access: Default::default(),
         };
         let run = launcher.accept(subject, "spawn", None).await.unwrap();
         let run_id = run.run_id().to_owned();
@@ -517,6 +578,7 @@ async fn given_a_machines_own_socket_should_ask_who_is_calling_there_too() {
         project_root: "/work".into(),
         terminal: false,
         started_by: Vec::new(),
+        access: Default::default(),
     };
     a.engine.callers().accepted(RUN, subject);
     a.engine.callers().started(RUN, std::process::id());
@@ -556,4 +618,219 @@ async fn given_a_machines_own_socket_should_ask_who_is_calling_there_too() {
     ] {
         assert!(first.contains(part), "{part}: {log}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_with_a_role_should_do_what_it_allows_and_record_what_it_refused() {
+    let daemon = Daemon::start().await;
+    daemon.run_here_with("read");
+    let agent = me(daemon.ask(&Request::WhoAmI).await).unwrap();
+    assert_eq!(agent.role, "tester");
+    assert_eq!(
+        agent.permissions,
+        [pu_core::protocol::Permission::Read].into()
+    );
+
+    let mut client = daemon.dial().await;
+    let refused = client.ask(&kill(&daemon.project_root, "ag-2")).await;
+    assert_eq!(code(&refused), ROLE_REFUSED);
+    let status = Request::Status {
+        project_root: daemon.project_root.clone(),
+        agent_id: None,
+    };
+    let status = client.ask(&status).await;
+    assert!(!matches!(status, Response::Error { .. }), "{status:?}");
+    daemon.recorded().await;
+    let refused = format!("kill error:{ROLE_REFUSED}");
+    assert!(daemon.operations().await.contains(&refused));
+    assert_eq!(daemon.audit().await[0].fields["role"], "tester");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_that_watches_a_terminal_should_type_only_if_its_role_allows() {
+    for (permissions, types) in [("read", false), ("read, terminal_input", true)] {
+        let daemon = Daemon::start().await;
+        let terminal = daemon.echo().await;
+        daemon.run_here_with(permissions);
+        let mut client = daemon.dial().await;
+        let attach = Request::Attach {
+            agent_id: terminal.clone(),
+            replay: None,
+            client_id: None,
+        };
+        let ready = client.ask(&attach).await;
+        assert!(matches!(ready, Response::AttachReady { .. }), "{ready:?}");
+        // Its terminal's Enter: the console's line editing takes only `\r`.
+        let enter = if cfg!(windows) { "\r" } else { "\n" };
+        let line = format!("from-the-agent{enter}");
+        client.say(&typed(&terminal, &line)).await;
+        let mut seen = Vec::new();
+        let typed = loop {
+            match client.next().await.expect("the stream ended") {
+                Response::Error { code, .. } => {
+                    assert_eq!(code, ROLE_REFUSED);
+                    break false;
+                }
+                Response::Output { data, .. } => seen.extend(data),
+                _ => {}
+            }
+            if String::from_utf8_lossy(&seen).contains("from-the-agent") {
+                break true;
+            }
+        };
+        assert_eq!(typed, types);
+        wait_for_echo(&daemon.engine, &terminal, b"from-the-person").await;
+        let (buffer, ..) = daemon.engine.get_attach_handles(&terminal).await.unwrap();
+        let seen = String::from_utf8_lossy(&buffer.read_all()).into_owned();
+        assert_eq!(seen.contains("from-the-agent"), types, "{seen}");
+        daemon.kill(&terminal).await;
+    }
+}
+
+/// What it sends another machine goes there whole or not at all.
+#[tokio::test]
+async fn given_an_agent_with_a_role_should_send_another_machine_only_what_it_allows() {
+    let daemon = Daemon::start().await;
+    let Principal::Agent(mut agent) =
+        crate::test_helpers::agent_caller("ag-1", &daemon.project_root)
+    else {
+        unreachable!()
+    };
+    let status = serde_json::json!({"type": "status", "project_root": "/p"});
+    let typed = serde_json::to_string(&typed("ag-9", "hi")).unwrap();
+    let lines = format!("{typed}\nnot a request\n{status}\n{typed}\n{status}");
+    for (permissions, sent) in [
+        ("read", format!("{status}\n")),
+        (
+            "read, terminal_input",
+            format!("{typed}\n{status}\n{typed}\n"),
+        ),
+    ] {
+        agent.access = role(permissions);
+        let caller = Principal::Agent(agent.clone());
+        for size in [1, 7, lines.len()] {
+            let mut overheard = relay::Overheard::new(&daemon.engine, &caller, "m-mini");
+            let mut passed = Vec::new();
+            for bytes in lines.as_bytes().chunks(size) {
+                passed.extend(overheard.pass(bytes).await.unwrap());
+            }
+            assert_eq!(String::from_utf8(passed).unwrap(), sent);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_role_to_approve_should_take_only_the_persons_word() {
+    let state = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    engine.init_engine_state(state.path()).await.unwrap();
+    let daemon = Daemon::of(engine).await;
+    let roles = Path::new(&daemon.project_root).join(".pu/roles");
+    std::fs::create_dir_all(&roles).unwrap();
+    std::fs::write(roles.join("builder.yaml"), "permissions: [read]").unwrap();
+    let list = Request::RoleList {
+        project_root: daemon.project_root.clone(),
+    };
+    let builder = async || match daemon.ask(&list).await {
+        Response::RoleList { roles } => roles.into_iter().find(|r| r.name == "builder").unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let approve = Request::RoleApprove {
+        project_root: daemon.project_root.clone(),
+        name: "builder".into(),
+        digest: builder().await.digest,
+    };
+    // From a shell in one of PurePoint's terminals.
+    daemon.run();
+    let mut shell = daemon.dial().await;
+    shell.say(&from_shell_of("r-of-another")).await;
+    assert_eq!(code(&shell.ask(&approve).await), ROLE_REFUSED);
+    // By an agent that may do everything.
+    let credential = daemon.engine.callers().credential(RUN).unwrap();
+    let mut agent = daemon.dial().await;
+    agent.say(&with_credential(credential)).await;
+    assert_eq!(code(&agent.ask(&approve).await), ROLE_REFUSED);
+    assert!(!builder().await.approved);
+
+    let approved = daemon.ask(&approve).await;
+    assert!(matches!(approved, Response::Ok), "{approved:?}");
+    assert!(builder().await.approved);
+}
+
+/// An agent's role goes with it to another computer of the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_that_starts_one_elsewhere_should_give_it_no_more_than_it_has() {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use crate::mesh::edge::{Limits, ListenConfig, Listener};
+
+    let b = MeshComputer::create();
+    let a = MeshComputer::join(&b, "b");
+    let listener = Listener::start(
+        b.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0].to_string();
+    a.store.add_peer(&b.member_id, &address).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let project = pu_core::canon::canonicalize(dir.path()).unwrap();
+    let project_root = project.to_string_lossy().into_owned();
+    let init = Request::Init {
+        project_root: project_root.clone(),
+    };
+    b.engine.handle_request(init).await;
+
+    let access = role("read, start, terminal_input");
+    let subject = Subject {
+        agent_id: "ag-1".into(),
+        project_root: "/work".into(),
+        terminal: false,
+        started_by: Vec::new(),
+        access: Arc::clone(&access),
+    };
+    a.engine.callers().accepted(RUN, subject);
+    a.engine.callers().started(RUN, std::process::id());
+    let _sockets = machines::VirtualSockets::start(
+        a.engine.clone(),
+        Arc::new(Semaphore::new(8)),
+        PeerIdentity::is_same_user,
+    );
+    let machine = a.store.dir().join("machines").join(&b.member_id);
+    let path = machine.join("daemon.sock");
+    let endpoint = Endpoint::for_socket(&path).unwrap();
+    while pu_transport::connect(&endpoint).await.is_err() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let started = Client::dial(&path).await.ask(&echo_in(&project_root)).await;
+    let Response::SpawnResult { agent_id, .. } = started else {
+        panic!("{started:?}");
+    };
+    let manifest = pu_core::manifest::read_manifest(&project).unwrap();
+    assert_eq!(manifest.agents[&agent_id].role.as_deref(), Some("tester"));
+    // The apps show it by what the daemon reports.
+    for mut ask in [
+        serde_json::json!({"type": "status", "agent_id": agent_id}),
+        serde_json::json!({"type": "inventory", "kind": "agents"}),
+    ] {
+        ask["project_root"] = project_root.as_str().into();
+        let told = b
+            .engine
+            .handle_request(serde_json::from_value(ask).unwrap())
+            .await;
+        let told = serde_json::to_string(&told).unwrap();
+        assert!(told.contains(r#""role":"tester""#), "{told}");
+    }
+    let there = b.engine.roles().of(&agent_id, Some("tester")).unwrap();
+    assert_eq!(there, access);
+    let end = kill(&project_root, &agent_id);
+    let refused = Client::dial(&path).await.ask(&end).await;
+    assert_eq!(code(&refused), ROLE_REFUSED);
+    b.engine.handle_request(end).await;
 }

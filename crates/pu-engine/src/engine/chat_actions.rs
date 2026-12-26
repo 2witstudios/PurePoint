@@ -250,6 +250,12 @@ impl Engine {
         let Some((project_root, entry, cwd, _)) = self.find_chat_entry(agent_id).await else {
             return Self::agent_not_found(agent_id);
         };
+        // Approving a plan changes the mode.
+        if matches!(action, ConversationAction::ImplementPlan { .. })
+            && let Some(refusal) = super::chat::keeps_its_mode(&session)
+        {
+            return refusal;
+        }
         let capabilities = session.snapshot().await.capabilities;
         // Whether an agent lists sessions is known only once it has started;
         // the listing itself starts it and refuses if it cannot.
@@ -341,6 +347,11 @@ impl Engine {
         else {
             return Err(Self::agent_not_found(agent_id));
         };
+        // What it was made from may do, as far as whoever asks may too.
+        let own = self
+            .roles
+            .of(agent_id, entry.role.as_deref())
+            .map_err(|refused| *refused)?;
         let cfg = pu_core::config::load_config_strict(Path::new(&project_root)).map_err(|e| {
             Response::Error {
                 code: "CONFIG_ERROR".into(),
@@ -405,9 +416,10 @@ impl Engine {
                 placement: None,
                 origin: Some(origin),
                 current_mode,
+                access: Arc::new(own.within(&launched_by.access)),
                 launched_by: Launcher {
                     by: entry.launched_by.and(&launched_by),
-                    agents: launched_by.agents,
+                    ..launched_by
                 },
             })
             .await;
@@ -488,8 +500,10 @@ mod tests {
 
     use pu_core::conversation::{NativeSession, Snapshot};
     use pu_core::protocol::{Request, Response};
+    use pu_core::roles::Access;
 
     use super::*;
+    use crate::principal::Principal;
 
     /// A route that answers `list_sessions` and `stats`, counting its calls.
     struct Sessions {
@@ -583,6 +597,7 @@ mod tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await
         {
@@ -984,6 +999,7 @@ done
                 }),
                 current_mode: None,
                 launched_by: Launcher::default(),
+                access: Default::default(),
             })
             .await;
 
@@ -993,5 +1009,154 @@ done
             !Engine::chat_origin_path(Path::new(&pr), &agent_id).exists(),
             "the failed agent's origin file is left behind"
         );
+    }
+
+    fn limited(pr: &str, yaml: &str) -> (Principal, Arc<Access>) {
+        let role = pu_core::roles::Role::parse(yaml).unwrap();
+        let access = Arc::new(role.within("tester", &Access::full()));
+        let Principal::Agent(mut agent) = crate::test_helpers::agent_caller("ag-by", pr) else {
+            unreachable!()
+        };
+        agent.access = Arc::clone(&access);
+        (Principal::Agent(agent), access)
+    }
+
+    fn spawn_fake(pr: &str) -> Request {
+        let spawn = serde_json::json!({
+            "type": "spawn", "project_root": pr, "prompt": "", "agent": "fake",
+            "name": "Fake", "root": true,
+        });
+        serde_json::from_value(spawn).unwrap()
+    }
+
+    fn role_of(pr: &str, agent_id: &str) -> Option<String> {
+        let manifest = pu_core::manifest::read_manifest(Path::new(pr)).unwrap();
+        manifest.agents[agent_id].role.clone()
+    }
+
+    #[tokio::test]
+    async fn given_a_chat_an_agent_starts_should_have_its_role_and_keep_it_when_woken() {
+        let (engine, pr, _tmp) = project().await;
+        let (by, access) = limited(&pr, "permissions: [read, message, start]");
+        let started = engine.handle_request_as(&by, spawn_fake(&pr)).await;
+        let Response::SpawnResult { agent_id, .. } = started else {
+            panic!("{started:?}");
+        };
+        assert_eq!(role_of(&pr, &agent_id).as_deref(), Some("tester"));
+        assert_eq!(engine.chat(&agent_id).await.unwrap().access(), access);
+
+        let resume = async || {
+            let resume = Request::Resume {
+                project_root: pr.clone(),
+                agent_id: agent_id.clone(),
+                op_id: None,
+            };
+            engine.handle_request(resume).await
+        };
+        let suspend = Request::Suspend {
+            project_root: pr.clone(),
+            target: pu_core::protocol::SuspendTarget::Agent(agent_id.clone()),
+        };
+        engine.handle_request(suspend).await;
+        let resumed = resume().await;
+        assert!(!matches!(resumed, Response::Error { .. }), "{resumed:?}");
+        assert_eq!(engine.chat(&agent_id).await.unwrap().access(), access);
+
+        // Another daemon, which was never told what it may do: it stays
+        // closed rather than getting more.
+        engine
+            .shutdown(Duration::from_secs(5), Duration::from_secs(1))
+            .await;
+        let other = Engine::new();
+        let init = Request::Init {
+            project_root: pr.clone(),
+        };
+        other.handle_request(init).await;
+        let submit = serde_json::json!({
+            "type": "conversation_submit", "agent_id": agent_id, "request_id": "r-1",
+            "text": "go on",
+        });
+        let submit = serde_json::from_value(submit).unwrap();
+        let refused = other.handle_request(submit).await;
+        assert_eq!(code(&refused), crate::roles::ROLE_INVALID, "{refused:?}");
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_that_opens_a_session_beside_a_chat_should_give_it_no_more_than_both() {
+        let (engine, pr, _tmp) = project().await;
+        engine.register_action_route(
+            "fake",
+            Arc::new(Sessions {
+                calls: Arc::default(),
+                hang: false,
+            }),
+        );
+        let source = spawned(&engine, &pr).await;
+        let (by, access) = limited(
+            &pr,
+            "permissions: [read, message, start, configure, control]",
+        );
+        let open = Request::ConversationAction {
+            agent_id: source.clone(),
+            action: ConversationAction::OpenSession {
+                session_id: "ses_route".into(),
+            },
+        };
+        let opened = engine.handle_request_as(&by, open).await;
+        let Response::ConversationActionResult {
+            result: ActionResult::Spawned { agent_id, .. },
+            ..
+        } = opened
+        else {
+            panic!("{opened:?}");
+        };
+        let given = engine.chat(&agent_id).await.unwrap().access();
+        assert_eq!(given.permissions, access.permissions);
+        assert_eq!(role_of(&pr, &agent_id).as_deref(), Some("tester"));
+    }
+
+    /// Only a harness that PurePoint can hold gets a role with lists.
+    #[tokio::test]
+    async fn given_a_role_with_lists_should_not_start_what_cannot_be_held_to_them() {
+        let (engine, pr, _tmp) = project().await;
+        for (agent, mode) in [("fake", "chat"), ("claude", "terminal")] {
+            let mut spawn = serde_json::to_value(spawn_fake(&pr)).unwrap();
+            spawn["agent"] = agent.into();
+            spawn["mode"] = mode.into();
+            spawn["role"] = pu_core::roles::REVIEWER.into();
+            let refused = engine
+                .handle_request(serde_json::from_value(spawn).unwrap())
+                .await;
+            assert_eq!(code(&refused), crate::roles::ROLE_REFUSED, "{refused:?}");
+        }
+        let manifest = pu_core::manifest::read_manifest(Path::new(&pr)).unwrap();
+        assert!(manifest.agents.is_empty(), "{:?}", manifest.agents);
+    }
+
+    /// A trigger acts for its chat, so it could do what whoever adds it can't.
+    #[tokio::test]
+    async fn given_an_agent_should_change_the_triggers_only_of_chats_that_may_no_more_than_it() {
+        let (engine, pr, _tmp) = project().await;
+        let (by, _) = limited(&pr, "permissions: [read, message, start, automate]");
+        let above = spawned(&engine, &pr).await;
+        let started = engine.handle_request_as(&by, spawn_fake(&pr)).await;
+        let Response::SpawnResult { agent_id: own, .. } = started else {
+            panic!("{started:?}");
+        };
+        let add = |agent_id: &str| -> Request {
+            let trigger = serde_json::json!({
+                "event": "turn_finished", "repeat": "once",
+                "action": {"kind": "send", "message": {"text": "go on"}},
+            });
+            let add = serde_json::json!({
+                "type": "agent_trigger_add", "project_root": pr,
+                "agent_id": agent_id, "triggers": [trigger],
+            });
+            serde_json::from_value(add).unwrap()
+        };
+        let refused = engine.handle_request_as(&by, add(&above)).await;
+        assert_eq!(code(&refused), crate::roles::ROLE_REFUSED, "{refused:?}");
+        let allowed = engine.handle_request_as(&by, add(&own)).await;
+        assert!(!matches!(allowed, Response::Error { .. }), "{allowed:?}");
     }
 }

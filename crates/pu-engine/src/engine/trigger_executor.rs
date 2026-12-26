@@ -488,8 +488,8 @@ impl Engine {
         };
         let expected = expect_exit.unwrap_or(0);
         let timeout = timeout_secs.map_or(CHECK_TIMEOUT, Duration::from_secs);
-        let worktree = (cwd != Path::new(&chat.project_root)).then_some(cwd.as_path());
-        let env = self.check_env(worktree).await;
+        let root = Path::new(&chat.project_root);
+        let env = self.chat_check_env(&chat.access(), &cwd, root).await;
         let owner = Some(chat.agent_id.as_str());
         // The chat's own check acts for the chat.
         let caller = Principal::Agent(AgentCaller {
@@ -498,17 +498,17 @@ impl Engine {
             project_root: chat.project_root.clone(),
             started_by: agent.started_by.clone(),
             call: None,
+            access: chat.access(),
         });
-        let started = self.checks.start(
-            crate::gate::Whose {
+        // Looked at again now: the folder it runs in may have changed.
+        let allowed = chat.access().runs(&command, &cwd, &cwd);
+        let started = allowed.map_err(std::io::Error::other).and_then(|()| {
+            let whose = crate::gate::Whose {
                 caller: &caller,
                 chat: owner,
-            },
-            &command,
-            &cwd,
-            &env,
-            &[],
-        );
+            };
+            self.checks.start(whose, &command, &cwd, &env, &[])
+        });
         // Looked at again once it is listed: a chat that stops from here on
         // finds the check and kills it.
         if !self.is_still_due(chat, &agent, view).await {

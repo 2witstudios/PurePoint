@@ -196,6 +196,7 @@ pub(super) async fn world_served(
             fetch_base: false,
             allow_local_base: false,
             base_commit: None,
+            role: None,
             op_id: None,
         })
         .await

@@ -94,6 +94,9 @@ struct LibraryAgentFields: View {
     @Binding var def: AgentDefinition
     /// The saved prompts it can run.
     let prompts: [SavedPrompt]
+    /// The names of the roles they can start in, once they are read.
+    let readRoles: () async -> [String]
+    @State fileprivate var roles: [String] = []
 
     var body: some View {
         LibraryFieldGrid {
@@ -113,9 +116,25 @@ struct LibraryAgentFields: View {
                     }
                 }
             }
+            if def.takesRole || def.role != nil { roleField }
             Toggle("Available in command dialog", isOn: $def.availableInCommandDialog)
                 .fixedSize()
                 .padding(.top, 20)
+        }
+        .task(id: def.root) { roles = await readRoles() }
+    }
+}
+
+private extension LibraryAgentFields {
+    var roleField: some View {
+        let role = Binding(get: { def.role ?? Roles.full }, set: { def.role = Roles.sent($0) })
+        let listed = roles.contains(Roles.full) ? roles : [Roles.full] + roles
+        return LibraryField(name: "Role") {
+            Picker("Role", selection: role) {
+                ForEach(listed.contains(role.wrappedValue) ? listed : listed + [role.wrappedValue], id: \.self) {
+                    Text(Roles.title($0)).tag($0)
+                }
+            }
         }
     }
 }

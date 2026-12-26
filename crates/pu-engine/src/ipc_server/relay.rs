@@ -97,6 +97,28 @@ pub(super) async fn relay(
             .await
             .is_ok();
     }
+    // Whatever socket it came by.
+    if let Some(agent) = caller.agent()
+        && let Err(refusal) = crate::roles::check(agent, request)
+    {
+        return write_response(writer, &refusal).await.is_ok();
+    }
+    let sent = match device {
+        Some(device) => Request::AsDevice {
+            device: device.to_string(),
+            request: Box::new(request.clone()),
+        },
+        None => request.clone(),
+    };
+    let sent = match engine.roles().sent(caller, sent).await {
+        Ok(sent) => sent,
+        Err(error) => return write_response(writer, &error).await.is_ok(),
+    };
+    let needs_roles = matches!(sent, Request::Within { .. });
+    let detail = || Detail {
+        needs_roles,
+        ..detail()
+    };
     let route = match engine.mesh_route(member).await {
         Ok(route) => route,
         Err(error) => {
@@ -141,13 +163,6 @@ pub(super) async fn relay(
     // On a socket a plain request sends its line alone: what the client
     // sends next is its next request.
     let upload_after = carry == Carry::Call || streamed;
-    let sent = match device {
-        Some(device) => Request::AsDevice {
-            device: device.to_string(),
-            request: Box::new(request.clone()),
-        },
-        None => request.clone(),
-    };
     let Ok(mut line) = serde_json::to_vec(&sent) else {
         return false;
     };
@@ -160,7 +175,11 @@ pub(super) async fn relay(
         line.extend_from_slice(reader.buffer());
         let buffered = reader.buffer().len();
         reader.consume(buffered);
-        overheard.pass(&line[call..]).await;
+        let after = overheard.pass(&line[call..]).await;
+        if let Some(after) = after {
+            line.truncate(call);
+            line.extend_from_slice(&after);
+        }
     }
     // Sent or not, the read below ends when the session is gone.
     let sent = send_request_line(&mut remote_write, &line, member).await;
@@ -246,8 +265,10 @@ pub(super) async fn relay(
         while let Ok(bytes) = reader.fill_buf().await
             && !bytes.is_empty()
         {
-            overheard.pass(bytes).await;
-            let sent = remote_write.write_all(bytes).await;
+            let sent = match overheard.pass(bytes).await {
+                None => remote_write.write_all(bytes).await,
+                Some(allowed) => remote_write.write_all(&allowed).await,
+            };
             let passed = bytes.len();
             reader.consume(passed);
             if sent.is_err() || remote_write.flush().await.is_err() {
@@ -267,7 +288,8 @@ pub(super) async fn relay(
 
 /// What an agent sends another machine after its call, such as typing into a
 /// terminal there: that machine doesn't know the agent, so the audit here says
-/// so, once for each kind.
+/// so, once for each kind. And its role is checked here: of one that has less
+/// than everything only whole requests go on that its role allows.
 pub(super) struct Overheard<'a> {
     engine: &'a Engine,
     /// Set for an agent alone.
@@ -288,8 +310,11 @@ impl<'a> Overheard<'a> {
         }
     }
 
-    pub(super) async fn pass(&mut self, bytes: &[u8]) {
-        let Some(agent) = self.agent else { return };
+    /// Look at `bytes`. `Some` is what goes on in their place.
+    pub(super) async fn pass(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let agent = self.agent?;
+        let held = !agent.access().is_full();
+        let mut allowed = Vec::new();
         for part in bytes.split_inclusive(|byte| *byte == b'\n') {
             // No longer than the daemon there reads.
             if self.line.len() < super::MAX_MESSAGE_SIZE as usize {
@@ -298,18 +323,32 @@ impl<'a> Overheard<'a> {
             if !part.ends_with(b"\n") {
                 break;
             }
-            let request = serde_json::from_slice::<Request>(&self.line);
-            self.line.clear();
-            if let Ok(request) = request
-                && self.recorded.insert(crate::audit::kind_of(&request))
+            let line = std::mem::take(&mut self.line);
+            let Ok(request) = serde_json::from_slice::<Request>(&line) else {
+                continue;
+            };
+            let checked = match agent.agent() {
+                Some(agent) if held => crate::roles::check(agent, &request),
+                _ => Ok(()),
+            };
+            if checked.is_ok() {
+                allowed.extend_from_slice(&line);
+            }
+            if self.recorded.insert(crate::audit::kind_of(&request))
                 && let Some(entry) = self
                     .engine
                     .asked(agent, Some(&request), Some(self.member))
                     .await
             {
-                entry.answered_with(&Response::Ok);
+                entry.answered_with(
+                    checked
+                        .as_ref()
+                        .err()
+                        .map_or(&Response::Ok, |refused| &**refused),
+                );
             }
         }
+        held.then_some(allowed)
     }
 }
 
@@ -707,6 +746,8 @@ pub(super) struct Detail {
     /// This computer's member ID, when it holds the root key (an admin):
     /// only then is a grant hint filled (ruling 7).
     pub(super) admin_me: Option<String>,
+    /// The request went out as `Within`, which an older daemon can't read.
+    pub(super) needs_roles: bool,
 }
 
 impl Detail {
@@ -718,6 +759,7 @@ impl Detail {
             op: crate::principal::operation_name(request),
             member_id,
             admin_me: engine.mesh_admin_member_id(),
+            needs_roles: false,
         }
     }
 
@@ -735,6 +777,15 @@ impl Detail {
         else {
             return response;
         };
+        if self.needs_roles && code == "PARSE_ERROR" {
+            return Response::error(
+                crate::roles::ROLE_REFUSED,
+                format!(
+                    "the PurePoint on {} is too old to keep an agent to its role: update it there",
+                    self.member_id
+                ),
+            );
+        }
         let detailed = DETAILED.contains(&code.as_str());
         let Some(mut detail) = detail
             .map(|detail| *detail)

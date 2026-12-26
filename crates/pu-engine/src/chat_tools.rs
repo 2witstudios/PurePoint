@@ -11,6 +11,8 @@ use pu_core::protocol::Credential;
 /// The longest `agent_wait` waits, and time to answer.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60 * 60 + 60);
 /// The first pi with MCP servers of its own.
+/// What agents see its tools under.
+pub(crate) const SERVER: &str = "purepoint";
 const PI_WITH_SERVERS: [u64; 2] = [0, 99];
 
 /// What it takes to give a chat this daemon's tools.
@@ -120,7 +122,7 @@ impl ChatTools {
             env.push((CREDENTIAL_ENV.into(), credential.expose().into()));
         }
         let server = HostMcpServer {
-            name: "purepoint".into(),
+            name: SERVER.into(),
             command: text(&self.program)?,
             args: vec![
                 "--socket".into(),

@@ -164,7 +164,7 @@ nonisolated enum MeshGrants {
     /// What holding an operation allows besides (pu_core `mesh::policy::IMPLIED`).
     static let implied: [String: [String]] = [
         "projects": ["mesh_project_settings_get", "mesh_project_settings_update"],
-        "spawn": ["get_config", "list_agent_defs", "skills_list", "skill_read"],
+        "spawn": ["get_config", "list_agent_defs", "role_list", "skills_list", "skill_read"],
         "conversation_get": ["agent_triggers_get"],
         "conversation_submit": [
             "list_templates", "get_template", "agent_trigger_add", "agent_trigger_add_preset",

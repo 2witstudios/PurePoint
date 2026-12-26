@@ -836,7 +836,7 @@ async fn ask_app(engine: Weak<Engine>, id: String, path: PathBuf) {
     }
     // The app is the person's, whoever started it.
     if let Ok(Some(pid)) = opened {
-        let app = this.callers.register(pid, &Principal::Local);
+        let app = this.callers.register_app(pid);
         let mut opened = lock(&this.updates.opened);
         opened.retain(crate::callers::Registered::lives);
         opened.push(app);
@@ -941,7 +941,7 @@ async fn installed(engine: &Weak<Engine>, id: &str, mut command: Command) -> Res
     let _registered = engine
         .upgrade()
         .zip(pid)
-        .map(|(engine, pid)| engine.callers.register(pid, &Principal::Local));
+        .map(|(engine, pid)| engine.callers.register_app(pid));
     let said = Arc::new(Mutex::new(Said::default()));
     let out = child.stdout.take().map(|pipe| {
         let (engine, id, said) = (engine.clone(), id.to_string(), said.clone());

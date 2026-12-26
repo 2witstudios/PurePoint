@@ -210,11 +210,23 @@ enum CommandPaletteItem: Identifiable {
     }
 }
 
+extension CommandPaletteItem {
+    /// The agent this starts and the role it is set up with; nil when it has none.
+    var startsInRole: (agent: String, role: String)? {
+        switch self {
+        case .builtIn(let variant): variant.kind == .agent ? (variant.id, Roles.full) : nil
+        case .agentDef(let def): def.startsInRole.map { (def.agentType, $0) }
+        case .swarm, .files, .browser, .simulator, .addProject, .file: nil
+        }
+    }
+}
+
 // MARK: - CommandPaletteResult
 
 enum CommandPaletteResult {
-    case spawnBuiltIn(variant: AgentVariant, prompt: String?)
-    case spawnAgentDef(def: AgentDefinition, prompt: String?)
+    /// `role` is the one it starts in, here and below; nil for Full.
+    case spawnBuiltIn(variant: AgentVariant, prompt: String?, role: String? = nil)
+    case spawnAgentDef(def: AgentDefinition, prompt: String?, role: String? = nil)
     case runSwarm(def: SwarmDefinition)
     /// `nested` creates the worktree under the worktree the palette captured when it opened.
     /// Otherwise the worktree is created at the project level.

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
@@ -6,11 +7,13 @@ use pu_core::config;
 use pu_core::error::PuError;
 use pu_core::manifest;
 use pu_core::naming;
-use pu_core::protocol::{ChatSupport, Response};
+use pu_core::protocol::{ChatSupport, Permission, Response};
+use pu_core::roles::Access;
 use pu_core::types::{AgentEntry, AgentMode, AgentStatus, WorktreeEntry, WorktreeStatus};
 use pu_core::worktree_layout::WorktreeLayout;
 
 use crate::principal::{Launcher, Principal};
+use crate::roles;
 
 use super::SpawnParams;
 use super::worktree_ops::WorktreeBase;
@@ -81,6 +84,8 @@ pub(super) struct ChatSpawn {
     /// Launched for another computer in the mesh (MESH-BRIDGE): on macOS
     /// the host process disclaims responsibility.
     pub launched_by: Launcher,
+    /// What it may do.
+    pub access: Arc<Access>,
 }
 
 impl Engine {
@@ -108,6 +113,7 @@ impl Engine {
             origin,
             current_mode,
             launched_by,
+            access,
         } = spawn;
         // Reject missing working directories before recording the chat.
         if !Path::new(&cwd).is_dir() {
@@ -171,6 +177,7 @@ impl Engine {
             placement,
             launched_by: launched_by.by.clone(),
             started_by: launched_by.agents.clone(),
+            role: access.name().map(str::to_owned),
         };
         if !triggers.is_empty() {
             agent_entry.trigger_turn = Some(String::new());
@@ -194,8 +201,10 @@ impl Engine {
                 let _ = tokio::fs::remove_file(Self::chat_origin_path(root_path, &agent_id)).await;
             }
         };
-        let launch = match self
-            .chat_launch(
+        let given = self.roles.give(&agent_id, &access).await;
+        let launch = async {
+            given?;
+            self.chat_launch(
                 &project_root,
                 &agent_cfg,
                 &agent_entry,
@@ -204,9 +213,11 @@ impl Engine {
                 &extra_args,
             )
             .await
-        {
+        };
+        let launch = match launch.await {
             Ok(launch) => launch,
             Err(e) => {
+                self.roles.forget(&agent_id).await;
                 forget_origin().await;
                 if created_worktree {
                     self.rollback_worktree(
@@ -314,8 +325,18 @@ impl Engine {
         if has_trigger {
             self.watch_chat_triggers(&session);
         }
-        if !prompt.trim().is_empty()
-            && let Err(e) = session.send(&prompt).await
+        // A confined chat is told whose words these are: only the person's may
+        // bring files or be a command.
+        let the_persons = access.is_confined() && launched_by.agents.is_empty();
+        let first = pu_core::conversation::UserMessage {
+            sender: the_persons.then(|| {
+                pu_core::conversation::Sender::from_source(pu_core::conversation::SenderSource::Ui)
+            }),
+            text: prompt.clone(),
+            ..Default::default()
+        };
+        if !first.text.trim().is_empty()
+            && let Err(e) = session.send_message(first).await
         {
             let mut message = e.to_string();
             if let Some(id) = worktree_id.as_deref().filter(|_| created_worktree) {
@@ -489,6 +510,7 @@ impl Engine {
             fetch_base,
             base_commit,
             launched_by,
+            role,
         } = params;
         let _perf = crate::perf::span("spawn");
         // The project lock orders spawns against project removal. Removal
@@ -541,6 +563,34 @@ impl Engine {
                 };
             }
         };
+
+        let shell = agent_type == "terminal"
+            || terminal_command
+                .as_deref()
+                .is_some_and(|command| !command.trim().is_empty());
+        if shell && !launched_by.access.allows(Permission::TerminalInput) {
+            return roles::refuse(&launched_by.access, Permission::TerminalInput);
+        }
+        let by = &launched_by;
+        let settled = roles::settle(&self.roles, &project_root, role.as_deref(), by, shell);
+        let access = match settled.await {
+            Ok(access) => access,
+            Err(refused) => return refused,
+        };
+        if access.is_confined() {
+            let set_up = no_auto || !extra_args.is_empty() || mode == Some(AgentMode::Terminal);
+            if set_up {
+                return super::chat::cannot_confine(
+                    &access,
+                    "it starts as it is set up: leave out its arguments and `--terminal`",
+                );
+            }
+            if let Err(refused) = super::chat::confinable(&access, &agent_type, &agent_cfg) {
+                return refused;
+            }
+        }
+        // A confined agent is a chat or nothing.
+        let mode = access.is_confined().then_some(AgentMode::Chat).or(mode);
 
         let mut terminal_only = agent_type == "terminal"
             || terminal_command
@@ -656,7 +706,13 @@ impl Engine {
                 };
             }
             Some(preset) => match self.resolve_preset(&project_root, preset).await {
-                Ok(triggers) => triggers,
+                Ok(triggers) => {
+                    let allowed = super::triggers::checks_allowed(&access, root_path, &triggers);
+                    if let Err(refused) = allowed {
+                        return *refused;
+                    }
+                    triggers
+                }
                 Err(refused) => return *refused,
             },
         };
@@ -959,6 +1015,7 @@ impl Engine {
                 project_root: project_root.clone(),
                 terminal: agent_type == "terminal" || terminal_command.is_some(),
                 started_by: launched_by.agents.clone(),
+                access: Arc::clone(&access),
             };
             match self.accept_run(subject, "spawn", source_commit).await {
                 Ok(run) => run,
@@ -1073,6 +1130,7 @@ impl Engine {
                     origin: None,
                     current_mode: None,
                     launched_by,
+                    access,
                 })
                 .await;
             if let Response::SpawnResult {
@@ -1094,13 +1152,15 @@ impl Engine {
             agent_type.as_str()
         };
         let mut env = self.pty_env(launch_type).await;
-        let context = self.workspace_context(
-            &project_root,
-            &agent_id,
-            &agent_name,
-            worktree_id.as_deref(),
-            &cwd,
-        );
+        let context = self
+            .workspace_context(
+                &project_root,
+                &agent_id,
+                &agent_name,
+                worktree_id.as_deref(),
+                &cwd,
+            )
+            .with_access(Arc::clone(&access));
         context.set_env(&mut env);
         if let Some(run) = &run {
             run.set_env(&mut env);
@@ -1167,9 +1227,9 @@ impl Engine {
 
         // C12 step 3, then step 4 as soon as the process exists: the prompt
         // is delivered only after the run is recorded as running.
-        let started = match &run {
-            Some(run) => run.starting().await,
-            None => Ok(()),
+        let started = match (self.roles.give(&agent_id, &access).await, &run) {
+            (Ok(()), Some(run)) => run.starting().await,
+            (given, _) => given,
         };
         let spawned = match started {
             Ok(()) => self
@@ -1350,6 +1410,7 @@ impl Engine {
             placement,
             launched_by: launched_by.by.clone(),
             started_by: launched_by.agents.clone(),
+            role: access.name().map(str::to_owned),
         };
 
         #[cfg(test)]
@@ -1909,6 +1970,7 @@ mod chat_spawn_tests {
                 origin: None,
                 current_mode: None,
                 launched_by: crate::principal::Launcher::default(),
+                access: Default::default(),
             })
             .await;
 

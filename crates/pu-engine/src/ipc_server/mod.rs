@@ -454,6 +454,32 @@ impl IpcServer {
         };
         let mut request = serde_json::from_str::<Request>(line.trim()).ok();
         let mut line = line;
+        // For an agent there with a role, or in a role approved there
+        // (ROLE-6). Its own computer has checked what its role allows; what
+        // depends on whom it is about is checked here.
+        let mut principal = principal;
+        if let Principal::Peer(peer) = &mut principal
+            && peer.cert.kind == pu_core::mesh::root::MemberKind::Computer
+        {
+            request = match request {
+                Some(Request::Within {
+                    access,
+                    approved,
+                    request: inner,
+                }) => {
+                    let Ok(inner_line) = serde_json::to_string(&inner) else {
+                        return PeerExchange::default();
+                    };
+                    peer.within = crate::principal::Within {
+                        access: Arc::new(access),
+                        approved: approved.into(),
+                    };
+                    line = inner_line;
+                    Some(*inner)
+                }
+                request => request,
+            };
+        }
         // A computer relaying for a device (MESH-AGG): the request runs as
         // the device, once the relaying computer may make it too.
         let mut relayed = None;
@@ -516,6 +542,9 @@ impl IpcServer {
             None => principal,
             Some(mut device) => {
                 device.project = Some(resolved);
+                if let Principal::Peer(relay) = &principal {
+                    device.within = relay.within.clone();
+                }
                 let device = Principal::Peer(device);
                 // A grant check is the device's own (ruling 25); anything else
                 // runs as the device, checked for the relaying computer too.

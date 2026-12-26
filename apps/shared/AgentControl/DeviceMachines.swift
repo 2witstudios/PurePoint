@@ -212,7 +212,7 @@ nonisolated final class DeviceMachines: AgentService {
                   !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, prompt.utf8.count <= Self.maxInput,
                   agents.contains(where: { $0.id == def.agentType && $0.available })
             else { return nil }
-            return .init(id: def.name, name: def.name, agentType: def.agentType, prompt: prompt)
+            return .init(id: def.name, name: def.name, agentType: def.agentType, prompt: prompt, role: def.role)
         }
         return WorkspaceCatalog(agents: agents, presets: presets, terminalAvailable: terminalAvailable, complete: true)
     }
@@ -420,18 +420,18 @@ nonisolated final class DeviceMachines: AgentService {
             guard preset == nil || chosen != nil else {
                 throw AgentControlFailure(message: "That preset isn't available on the machine any more.")
             }
-            return try await launch(request, agent: agentType, prompt: chosen?.prompt ?? "", worktree, placement)
+            return try await launch(request, agent: agentType, prompt: chosen?.prompt ?? "", role: chosen?.role, worktree, placement)
         }
     }
 
     private func launch(
-        _ request: WorkspaceRequest, agent: String, prompt: String, _ worktree: String?, _ placement: AgentWorkspacePlacement?
+        _ request: WorkspaceRequest, agent: String, prompt: String, role: String? = nil, _ worktree: String?, _ placement: AgentWorkspacePlacement?
     ) async throws -> Prepared {
         if request.home {
             guard worktree == nil, placement == nil, let id = UUID(uuidString: request.id) else {
                 throw AgentControlFailure(message: "Home launches start at the machine account's root.")
             }
-            let launch = DaemonRequest.spawn(projectRoot: "", prompt: prompt, agent: agent, root: true)
+            let launch = DaemonRequest.spawn(projectRoot: "", prompt: prompt, agent: agent, root: true, role: role)
             return Prepared(request: .spawnMachineHome(scope: request.project, requestId: id, launch: launch), limit: Limit.delivery)
         }
         if let worktree { try await active(worktree, request) } else { _ = try await registered(request.machine, project: request.project) }
@@ -444,7 +444,8 @@ nonisolated final class DeviceMachines: AgentService {
             placed = (placement, worktree, saved)
         }
         let spawn = DaemonRequest.spawn(
-            projectRoot: request.project, prompt: prompt, agent: agent, root: worktree == nil, worktree: worktree)
+            projectRoot: request.project, prompt: prompt, agent: agent, root: worktree == nil, worktree: worktree,
+            role: role)
         return Prepared(request: spawn, limit: Limit.delivery, placement: placed)
     }
 
@@ -806,7 +807,7 @@ nonisolated extension ControlledAgent {
         self.init(id: entry.id, name: entry.name, agentType: entry.agentType, state: entry.state, projectRoot: entry.projectRoot,
                   worktreeId: entry.worktreeId, screenAware: entry.screenAware == true, phase: entry.phase, idleSeconds: entry.idleSeconds,
                   startedAt: entry.startedAt, signal: entry.signal, mode: entry.mode, cwd: entry.cwd,
-                  exitCode: entry.exitCode, triggers: entry.triggers)
+                  exitCode: entry.exitCode, triggers: entry.triggers, role: entry.role)
     }
 }
 

@@ -91,6 +91,8 @@ export interface AgentDefinition extends Placement {
   readonly availableInCommandDialog: boolean;
   readonly icon: string | null;
   readonly command: string | null;
+  /** The role its agents start in; null for Full. */
+  readonly role: string | null;
 }
 
 export interface SwarmRosterItem {
@@ -203,6 +205,7 @@ export function agentDefinition(info: AgentDefInfo, root: string): AgentDefiniti
     availableInCommandDialog: info.available_in_command_dialog,
     icon: info.icon,
     command: info.command ?? null,
+    role: info.role ?? null,
   };
 }
 
@@ -266,6 +269,7 @@ export function newDefinition(
         availableInCommandDialog: true,
         icon: null,
         command: null,
+        role: null,
       };
     case 'swarm':
       return {
@@ -359,6 +363,7 @@ export function saveRequest(item: Definition): Request {
         available_in_command_dialog: item.availableInCommandDialog,
         icon: item.icon,
         command: item.command,
+        ...(item.role === null ? {} : { role: item.role }),
       };
     case 'swarm':
       return {

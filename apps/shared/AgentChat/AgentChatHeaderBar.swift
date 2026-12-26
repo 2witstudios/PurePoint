@@ -20,6 +20,7 @@ struct AgentChatHeaderBar: View {
     var agentName: String = ""
     var project: String? = nil
 
+    @Environment(\.agentChatRole) private var role
     @State private var showsUsage = false
     @State private var showsPlan = false
     @State private var showsTriggers = false
@@ -53,7 +54,10 @@ struct AgentChatHeaderBar: View {
     private var headerRow: some View {
         HStack(alignment: .center, spacing: AgentChatTheme.space12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(AgentChatTheme.titleFont).lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(title).font(AgentChatTheme.titleFont).lineLimit(1)
+                    if let role { AgentChatRoleBadge(role: role) }
+                }
                 if !subtitle.isEmpty {
                     Text(subtitle).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
                         .lineLimit(1).truncationMode(.middle)
@@ -237,6 +241,21 @@ struct AgentChatHeaderBar: View {
                 .accessibilityLabel(
                     AgentChatContextLine(usage: snapshot?.session.usage)?.accessibilityLabel ?? "Usage")
         }
+    }
+}
+
+/// The role an agent is held to, beside its title.
+struct AgentChatRoleBadge: View {
+    let role: String
+
+    var body: some View {
+        // A role's name is short: the title gives way.
+        Text(role).font(.system(size: 11)).foregroundStyle(AgentChatTheme.textSecondary)
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .outline(AgentChatTheme.border, in: .capsule)
+            .help(Roles.enforcement(role))
+            .accessibilityLabel("Role: \(role)")
     }
 }
 

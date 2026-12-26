@@ -20,6 +20,8 @@ Created by `pu init` in your project root.
 │   └── {name}.md         # Markdown with YAML frontmatter
 ├── agents/                # Saved agent definitions (local scope)
 │   └── {name}.yaml       # Agent def YAML
+├── roles/                 # What agents may do, approved by the person
+│   └── {name}.yaml       # Role YAML
 ├── swarms/                # Saved swarm definitions (local scope)
 │   └── {name}.yaml       # Swarm def YAML
 └── triggers/              # Trigger presets (local scope)
@@ -61,6 +63,7 @@ Created automatically. Holds daemon runtime files and global-scope definitions.
 │       └── wt-{id}/      # Individual worktree checkout
 ├── templates/             # Global prompt templates
 ├── agents/                # Global agent definitions
+├── roles/                 # This machine's roles
 ├── swarms/                # Global swarm definitions
 └── triggers/              # Global trigger presets
 ```

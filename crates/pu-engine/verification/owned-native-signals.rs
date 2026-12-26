@@ -491,6 +491,7 @@ fn main() {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
         save(dir, "spawn.json", &response)?;

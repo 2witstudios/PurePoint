@@ -1410,6 +1410,7 @@ done
             &cwd,
             Launch {
                 started_by: Vec::new(),
+                access: Default::default(),
                 kind: DriverKind::Codex,
                 command: "sh".into(),
                 project_program: false,

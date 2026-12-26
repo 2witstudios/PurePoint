@@ -38,6 +38,35 @@ pub struct AgentDefInfo {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The role its agents start in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<String>,
+}
+
+/// A role as its file is now, for choosing and approving it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RoleInfo {
+    pub name: String,
+    pub place: crate::roles::RolePlace,
+    /// What the file says, unless `problem` says why it can't be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<crate::roles::Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub problem: Option<String>,
+    /// The person approved exactly this, or it is built in.
+    pub approved: bool,
+    /// What the person approved of this name before, when it is not this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub approved_before: Option<String>,
+    /// Names these contents, for `RoleApprove`.
+    pub digest: String,
+    /// The file.
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +117,10 @@ pub struct AgentStatusReport {
     pub placement: Option<crate::types::SpawnPlacement>,
     #[serde(default, skip_serializing_if = "crate::types::AgentMode::is_terminal")]
     pub mode: crate::types::AgentMode,
+    /// The name of its role, when that keeps anything from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<String>,
     /// Durable run and control state (C11); every field absent when unknown.
     #[serde(flatten, default)]
     pub run: AgentRunState,

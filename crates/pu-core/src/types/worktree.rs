@@ -93,6 +93,7 @@ mod tests {
                 placement: None,
                 launched_by: Default::default(),
                 started_by: Vec::new(),
+                role: None,
             },
         );
         let entry = WorktreeEntry {

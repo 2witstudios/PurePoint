@@ -29,6 +29,10 @@ impl Engine {
         &self.callers
     }
 
+    pub(crate) fn roles(&self) -> &crate::roles::Roles {
+        &self.roles
+    }
+
     /// Start the audit line of `request`, or of a line that is none, which is
     /// for the mesh member `machine` if one is given. `None` for the person:
     /// their own requests are not recorded.
@@ -101,6 +105,8 @@ impl Engine {
             project_root: agent.project_root.clone(),
             started_by: agent.started_by.clone(),
             has_tools: self.callers.has_tools(&agent.agent_id),
+            role: agent.access.role.clone(),
+            permissions: agent.access.permissions.clone(),
         });
         Response::Caller { agent }
     }

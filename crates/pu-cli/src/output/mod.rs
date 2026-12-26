@@ -529,6 +529,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
             available_in_command_dialog,
             icon,
             command,
+            role,
         } => {
             definitions::print_agent_def_detail(
                 name,
@@ -540,8 +541,10 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 *available_in_command_dialog,
                 icon,
                 command,
+                role,
             );
         }
+        Response::RoleList { roles } => crate::commands::role::print(roles),
         Response::SkillList { skills, conflicts } => {
             print!("{}", skills::skill_list_lines(skills, conflicts));
         }

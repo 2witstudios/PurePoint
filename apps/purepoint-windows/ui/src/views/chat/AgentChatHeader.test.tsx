@@ -247,3 +247,25 @@ describe('compaction in the transcript', () => {
     );
   });
 });
+
+describe('the role in AgentChatHeader', () => {
+  it('names what the agent is held to, and what holds it', () => {
+    const header = (role: string | null) => (
+      <AgentChatHeader
+        title="Review the login"
+        subtitle="Claude"
+        role={role}
+        status={working}
+        usage={null}
+        cost={null}
+        contextLine={null}
+      />
+    );
+    const { rerender } = render(header('reviewer'));
+    const badge = screen.getByText('reviewer');
+    expect(badge).toHaveTextContent('Role: reviewer');
+    expect(badge.title).toContain('not by a sandbox');
+    rerender(header(null));
+    expect(screen.queryByText('reviewer')).toBeNull();
+  });
+});

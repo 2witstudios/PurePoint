@@ -201,7 +201,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         /// Start the agent in plan mode, which needs a prompt.
         planMode: Bool = false,
         /// Run the command as given: no launch args added (a sign-in terminal).
-        bare: Bool = false)
+        bare: Bool = false,
+        /// The role it starts in; nil for Full.
+        role: String? = nil)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
     /// What Review… can target in the agent's folder (protocol 20).
@@ -287,8 +289,12 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case skillResolveConflict(id: String, keep: String)
     case saveAgentDef(
         projectRoot: String, name: String, agentType: String, template: String?, inlinePrompt: String?, tags: [String],
-        scope: String, availableInCommandDialog: Bool, icon: String?, command: String? = nil)
+        scope: String, availableInCommandDialog: Bool, icon: String?, command: String? = nil, role: String? = nil)
     case deleteAgentDef(projectRoot: String, name: String, scope: String)
+    /// The roles that count in a project, each as its file is now.
+    case roleList(projectRoot: String)
+    /// The person read the role with this digest and approves it.
+    case roleApprove(projectRoot: String, name: String, digest: String)
     case listSwarmDefs(projectRoot: String)
     case saveSwarmDef(
         projectRoot: String, name: String, worktreeCount: Int, worktreeTemplate: String,
@@ -534,7 +540,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .spawn(
             let projectRoot, let prompt, let agent, let name, let base, let root, let worktree, let command,
             let placement, let mode, let preferChat, let fetchBase, let allowLocalBase, let baseCommit,
-            let planMode, let bare
+            let planMode, let bare, let role
         ):
             try container.encode("spawn", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -553,6 +559,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encodeIfPresent(baseCommit, forKey: .key("base_commit"))
             if planMode { try container.encode(true, forKey: .key("plan_mode")) }
             if bare { try container.encode(true, forKey: .key("no_auto")) }
+            try container.encodeIfPresent(role, forKey: .key("role"))
         case .conversationGet(let agentId, let limit, let beforeItemId):
             try container.encode("conversation_get", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -765,7 +772,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(keep, forKey: .key("keep"))
         case .saveAgentDef(
             let projectRoot, let name, let agentType, let template, let inlinePrompt, let tags, let scope,
-            let availableInCommandDialog, let icon, let command):
+            let availableInCommandDialog, let icon, let command, let role):
             try container.encode("save_agent_def", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(name, forKey: .key("name"))
@@ -777,6 +784,15 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(availableInCommandDialog, forKey: .key("available_in_command_dialog"))
             if let icon { try container.encode(icon, forKey: .key("icon")) }
             if let command { try container.encode(command, forKey: .key("command")) }
+            try container.encodeIfPresent(role, forKey: .key("role"))
+        case .roleList(let projectRoot):
+            try container.encode("role_list", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+        case .roleApprove(let projectRoot, let name, let digest):
+            try container.encode("role_approve", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(digest, forKey: .key("digest"))
         case .deleteAgentDef(let projectRoot, let name, let scope):
             try container.encode("delete_agent_def", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -1084,6 +1100,7 @@ nonisolated enum DaemonResponse: Decodable {
         name: String, description: String, agent: String, body: String, source: String, variables: [String],
         command: String?)
     case agentDefList(agentDefs: [AgentDefInfo])
+    case roleList(roles: [RoleInfo])
     case skillList(skills: [SkillInfo], conflicts: [SkillConflict])
     case skillDetail(skill: SkillInfo)
     case skillImportResult(imported: [String], skipped: [String], failed: [String])
@@ -1276,6 +1293,8 @@ nonisolated enum DaemonResponse: Decodable {
         case "agent_def_list":
             let p = try AgentDefListPayload(from: decoder)
             self = .agentDefList(agentDefs: p.agentDefs)
+        case "role_list":
+            self = .roleList(roles: try RoleListPayload(from: decoder).roles)
         case "skill_list":
             let p = try SkillListPayload(from: decoder)
             self = .skillList(skills: p.skills, conflicts: p.conflicts)
@@ -1519,9 +1538,10 @@ nonisolated struct AgentDefInfo: Decodable {
     let availableInCommandDialog: Bool
     let icon: String?
     let command: String?
+    let role: String?
 
     enum CodingKeys: String, CodingKey {
-        case name, template, tags, scope, icon, command
+        case name, template, tags, scope, icon, command, role
         case agentType = "agent_type"
         case inlinePrompt = "inline_prompt"
         case availableInCommandDialog = "available_in_command_dialog"
@@ -1674,6 +1694,10 @@ private nonisolated struct SkillImportResultPayload: Decodable {
     let imported: [String]
     let skipped: [String]
     let failed: [String]
+}
+
+private nonisolated struct RoleListPayload: Decodable {
+    let roles: [RoleInfo]
 }
 
 private nonisolated struct AgentDefListPayload: Decodable {
@@ -2081,9 +2105,11 @@ nonisolated struct InventoryAgentPayload: Decodable, Sendable {
     /// How its process ended, once it has (`state` is then `broken`).
     let exitCode: Int?
     let triggers: TriggerSummary?
+    /// Its role, when that keeps anything from it.
+    let role: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, state, cwd, phase, mode, signal, triggers
+        case id, name, state, cwd, phase, mode, signal, triggers, role
         case exitCode = "exit_code"
         case agentType = "agent_type"
         case projectRoot = "project_root"

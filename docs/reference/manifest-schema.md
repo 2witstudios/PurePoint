@@ -82,6 +82,7 @@ A retry can finish from the backup after an interrupted conversion.
 | `suspendedAt` | datetime | no | When suspended |
 | `command` | string | no | Shell command used to spawn |
 | `planMode` | bool | no | Whether spawned in plan/architect mode |
+| `role` | string | no | The [role](../guide/roles.md) it was started in, unless that is `full`. What it may do is in the daemon's database, not here |
 | `triggers` | StoredTrigger[] | no | A chat's triggers, in the order they run |
 | `triggerRevision` | number | no | Goes up with every change to `triggers` |
 | `triggerTurn` | string | no | The last turn its triggers took into account; empty before the first |

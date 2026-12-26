@@ -1219,3 +1219,25 @@ async fn given_a_status_too_large_to_send_should_close_the_connection_after_the_
     assert_eq!(code(&refused), Some("REPLY_TOO_LARGE"));
     assert!(client.next().await.is_none(), "the connection stays open");
 }
+
+/// Only a computer may say which of its agents a request is for: a device
+/// has none, and what it wraps doesn't run.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_device_that_speaks_for_an_agent_should_refuse_it() {
+    let (_mesh, engine, open, _close) = device_session(&["push_register"]);
+    let mut client = channel(&engine, &open.id).await;
+    let inner = Request::CheckGrant {
+        op: "push_register".into(),
+        project_id: None,
+        any_project: false,
+    };
+    let within = Request::Within {
+        access: pu_core::roles::Access::default(),
+        approved: vec!["anything".into()],
+        request: Box::new(inner.clone()),
+    };
+    let refused = client.call(&within).await;
+    assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+    let granted = client.call(&inner).await;
+    assert!(matches!(granted, Response::Ok), "{granted:?}");
+}

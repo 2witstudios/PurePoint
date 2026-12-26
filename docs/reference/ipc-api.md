@@ -145,6 +145,24 @@ What agents and other machines did here.
 
 **Response**: `{"type": "audit", "entries": [{"at": 1766000000, "fields": {"by": "ag-…", "op": "kill", "outcome": "ok"}}], "more": false}`, oldest first. `more` says older ones were left out.
 
+### RoleList, RoleApprove
+
+The [roles](../guide/roles.md) an agent can be started in.
+
+**Request**: `{"type": "role_list", "project_root": "/path"}`
+
+**Response**: `{"type": "role_list", "roles": [{"name": "fixer", "place": "project", "role": {…}, "approved": false, "approved_before": "…", "digest": "…", "content": "…"}]}`. `place` is `built_in`, `machine` or `project`. `role` is the parsed file, or `problem` says why it can't be used. `approved_before` is what the person approved of this name earlier, when it isn't this.
+
+**Request**: `{"type": "role_approve", "project_root": "/path", "name": "fixer", "digest": "…"}`
+
+`digest` names the contents the person saw; if the file is another by now, the answer is `ROLE_CHANGED`. It is for the person alone, on this machine: not for an agent, a peer, or anything the daemon started.
+
+### Within
+
+`{"type": "within", "access": {"role": "reviewer", "permissions": ["message", "read"], "may_start": ["reviewer"], "confines": [{"commands": [], "tools": []}]}, "approved": ["<digest>"], "request": {…}}`
+
+How a daemon sends another machine a request of an agent with a role, or one that names a role. `access` applies to `request`, to what follows on the connection and to what it starts. `approved` are the roles approved where it comes from. Accepted from a machine's daemon only, never from a device.
+
 ### MachineStats / SubscribeMachineStats
 
 This machine's load, so an agent can choose where to run work (MESH-LOAD). Facts about the machine only, never a project: the answer has no project roots. Sampled on demand and cached for 2 s; nothing samples while nobody asks. Between mesh machines both are default reads like `health`: a peer needs no grant (`machine_stats`, `subscribe_machine_stats`), and `MeshPeerCall` routes either to a member. A device reads them through the View preset, which holds both; an admin signs v0.17's View, Control and Manage grants once as today's presets, on top of the newest policy (once it has heard from the other machines after it starts and has caught up with them), so a device granted one then gets them too.
@@ -325,11 +343,12 @@ Spawn a new agent, optionally in a new worktree.
   "extra_args": null,
   "plan_mode": false,
   "trigger": null,
-  "placement": {"workspace": "ws-ag-abc", "surface": 2}
+  "placement": {"workspace": "ws-ag-abc", "surface": 2},
+  "role": "reviewer"
 }
 ```
 
-`agent` (optional) is an agent type; left out or blank, the project's `defaultAgent` starts. `no_auto: true` launches the agent's bare command, ignoring project and machine-level launch args; `extra_args` still apply. `trigger` optionally names a trigger preset to add to the new chat. `placement` (optional) names the app tab the agent was spawned for; the daemon only records it on the agent's manifest entry and status report, so every app showing the project puts the agent in that tab rather than giving it a workspace of its own.
+`role` (optional) limits what the agent may do ([roles](../guide/roles.md)); left out, it is `full`, or the starting agent's own. It is refused with `ROLE_REFUSED`, `ROLE_NOT_APPROVED` or `ROLE_INVALID`. `agent` (optional) is an agent type; left out or blank, the project's `defaultAgent` starts. `no_auto: true` launches the agent's bare command, ignoring project and machine-level launch args; `extra_args` still apply. `trigger` optionally names a trigger preset to add to the new chat. `placement` (optional) names the app tab the agent was spawned for; the daemon only records it on the agent's manifest entry and status report, so every app showing the project puts the agent in that tab rather than giving it a workspace of its own.
 
 **Response**:
 ```json
@@ -357,6 +376,8 @@ Get workspace or single-agent status.
   "agents": [...]
 }
 ```
+
+An agent's record here and in the inventory has `role` when it was started in one other than `full`.
 
 ### Kill
 

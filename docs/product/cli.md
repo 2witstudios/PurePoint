@@ -67,6 +67,7 @@ Key behaviors:
 | `pu send <agent_id> [text]` | `--request-id <id>`, `--steer`, `--no-enter`, `--keys <key>`, `--json` | Report the current delivery state for chat text or send text and keys to a terminal. Claude terminal agents get screen-confirmed submission or a nonzero exit |
 | `pu mcp` | — | Serve PurePoint's agent tools to a harness over MCP on stdin and stdout. The daemon gives every chat its own (`--for-chat`, hidden); one added by hand offers nothing in a chat that has it. Refuses `--machine`. See [the guide](../guide/mcp.md) |
 | `pu audit` | `--about <id>`, `--since <time>`, `--limit <n>` (default 100), `--json` | What agents and other machines did through this daemon, oldest first (DAEMON-021). The person's own requests are not recorded |
+| `pu role list\|show\|approve` | `<name>`, `--yes` (approve), `--json` (list, show) | What agents may do (DAEMON-022). Approving is the person's alone. See [the guide](../guide/roles.md) |
 | `pu health` | `--json` | Check daemon health |
 | `pu pulse` | `--project <root>`, `--timeout <s>`, `--json` | Every machine by default (per-project agent runtimes and git stats); `--project` narrows to one project |
 | `pu diff` | `--project <root>`, `--worktree <id>`, `--stat`, `--timeout <s>`, `--json` | Every machine by default (labeled sections per project); `--project` narrows |

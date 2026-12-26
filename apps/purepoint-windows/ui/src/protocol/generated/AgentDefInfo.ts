@@ -10,4 +10,8 @@ export type AgentDefInfo = {
   available_in_command_dialog: boolean;
   icon: string | null;
   command?: string | null;
+  /**
+   * The role its agents start in.
+   */
+  role?: string;
 };

@@ -1,0 +1,116 @@
+# Roles
+
+A role limits what one agent may do. Give a reviewer the role `reviewer`, and it can read the code and comment on the pull request, but it can't edit, push or start agents. Without a role an agent may do everything you can do with PurePoint, as before. That is the role `full`.
+
+```sh
+pu spawn "review PR 42" --role reviewer
+```
+
+In the Mac, Windows and iPad apps, choose the role in the command palette when you start an agent. A chat shows its role beside its name. A [saved agent](workflows/templates-and-definitions.md#agent-defs) can have one too.
+
+An agent keeps the role it was started in. To change it, start another agent.
+
+## The roles that are there
+
+| Role | What it allows |
+|---|---|
+| `full` | Everything. What an agent has unless you choose another role |
+| `reviewer` | Read, message other agents, a list of Git and GitHub commands that only read, and commenting on a pull request. Claude Code only |
+
+`pu role list` shows these and your own, and `pu role show <name>` what one allows.
+
+## Make your own
+
+Write `.pu/roles/<name>.yaml` in the project, or `~/.pu/roles/<name>.yaml` for every project on this machine. The project's counts if both exist. The file is read from the project's main folder, not from a worktree.
+
+```yaml
+# .pu/roles/fixer.yaml
+description: Fixes a bug and tests it, but can't push
+permissions: [read, message, files]
+commands:
+  - cargo test
+  - git status
+  - git add
+  - git commit
+  - run: git diff
+    without: [--output]
+    here: true
+tools: [linear]
+```
+
+Then approve it with `pu role approve fixer`, or in the app when you choose it. **A role has to be approved again each time its file changes**, and you are shown what changed. Only you can approve one: no agent can, nor another machine or phone. In the terminal, run it outside PurePoint, because an agent could type into a terminal inside it.
+
+| Field | What it does |
+|---|---|
+| `description` | Shown where you choose the role |
+| `permissions` | What the agent may do through PurePoint, from the list below |
+| `commands` | The only shell commands it may run, by their first words. Left out, its shell isn't limited |
+| `tools` | Which of your own MCP servers it has, as `server` or `server/tool`. Needs `commands` |
+| `may_start` | The roles it may start agents in. Left out, only its own. Needs `start` |
+
+A command can also be written as `run`, with `without` (arguments that begin with one of these are refused) and `here: true` (no path outside its folder).
+
+### Permissions
+
+| Permission | Allows |
+|---|---|
+| `read` | See agents, chats, worktrees, files and machines |
+| `message` | Message an agent |
+| `start` | Start agents and create worktrees |
+| `control` | Stop, end and rename agents, and undo or compact their chats |
+| `configure` | Change a chat's model and mode, saved agents, skills and commit checks |
+| `approve` | Answer another agent's questions and requests for approval |
+| `terminal_input` | Open terminals and type into them, which runs any command |
+| `files` | Edit files. Without `commands`, only what it does through PurePoint is limited |
+| `delete` | Delete worktrees and their branches |
+| `workspace` | Arrange panes and tabs |
+| `browser` | Use the browser, with your sign-ins |
+| `browser_script` | Run code in its pages |
+| `simulator` | Use simulators |
+| `automate` | Set up triggers and loops |
+| `admin` | Change projects, machines, the mesh and the daemon |
+
+## With `commands` and without
+
+**Without `commands`**, a role limits what the agent does through PurePoint: its tools and the `pu` command. Its own shell and file tools work as always. That suits an agent you trust with the code but not with starting ten others.
+
+**With `commands`**, PurePoint also checks everything the agent does itself, before it happens:
+
+- It runs only the commands on the list. Each part of a line is checked, and a line PurePoint can't read for certain is refused: `$(…)`, variables, unquoted wildcards, writing to a file with `>`. The refusal says what to write instead.
+- It edits files only with `files`, only in its own folder, and never what sets up Git, PurePoint or the agents (`.git`, `.pu`, `.claude`, `.mcp.json` and the like).
+- It gets your own MCP servers only if `tools` names them. The branch's Claude settings, hooks, skills and MCP servers aren't loaded, so a branch can't change the rules. Yours are.
+- Git runs hooks only from the repository's own hooks folder. If the project keeps its hooks elsewhere, as Husky does, they don't run for this agent.
+- It isn't opened in a terminal, and its mode and launch options can't be changed.
+- `configure`, `terminal_input`, `simulator` and `admin` can't go with it, because each runs any command.
+
+Only Claude Code, 2.1.358 or later, can be held to `commands`. PurePoint refuses to start another agent in such a role.
+
+## What an agent starts
+
+An agent never starts one that may do more than itself. A new agent gets the role you or the agent names, cut down to what the one that started it has, also over several steps and on another machine. An agent without `start` starts none.
+
+## On another machine
+
+The machine the agent runs on has the role: a project's role comes from the project there. You approve it at that machine, unless this machine has the same file and you approved it here. A machine whose PurePoint is too old for roles refuses, and never starts the agent without its limits.
+
+An agent with a role can't start one in another project on this machine. On another machine, what that machine [grants this one](cli-reference.md#mesh) decides that.
+
+## What a role doesn't stop
+
+A role is held by PurePoint's checks, not by a sandbox. Your agents still run as you.
+
+- **A command that runs the project's code does whatever that code does.** With `cargo test` on the list, a test the agent wrote can push. So leave test commands off the list of an agent that must not.
+- **An agent that can read and comment can publish what it read.**
+- **An agent with a role can ask one without to do something for it.** `pu audit` shows each such message. Leave `message` out if that matters.
+- **Without `commands`, the agent's shell can do anything you can.**
+
+## When something is refused
+
+The refusal names the role and what was missing, and the agent sees it too. `pu audit` lists them.
+
+| Code | What it means |
+|---|---|
+| `ROLE_REFUSED` | The role doesn't allow it, or the agent can't be held to the role |
+| `ROLE_NOT_APPROVED` | You haven't approved the role as its file is now |
+| `ROLE_CHANGED` | The file changed while you were looking at it. Look again |
+| `ROLE_INVALID` | The file has a mistake, which the message names |

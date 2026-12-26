@@ -174,7 +174,13 @@ pub const IMPLIED: &[(&str, &[&str])] = &[
     ),
     (
         "spawn",
-        &["get_config", "list_agent_defs", "skills_list", "skill_read"],
+        &[
+            "get_config",
+            "list_agent_defs",
+            "role_list",
+            "skills_list",
+            "skill_read",
+        ],
     ),
     ("conversation_get", &["agent_triggers_get"]),
     (

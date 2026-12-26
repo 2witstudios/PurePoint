@@ -255,6 +255,32 @@
   overflow: hidden;
 }
 
+.agent-chat-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+/* A role's name is short: the title gives way. */
+.agent-chat-role {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--ac-border);
+  border-radius: 999px;
+  color: var(--ac-text-2);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.agent-chat-role-word {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .agent-chat-title {
   overflow: hidden;
   font-size: 14px;

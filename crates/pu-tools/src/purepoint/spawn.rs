@@ -35,6 +35,9 @@ pub struct Spawn {
     /// Which coding agent, such as `claude`, `codex` or `opencode`. Default:
     /// the project's.
     agent: Option<String>,
+    /// What it may do, by a role's name, such as `reviewer`: reads and
+    /// comments only. Default: the same as you.
+    role: Option<String>,
     /// Where it works. `new` (default): a new worktree, under yours if you
     /// are in one. `top_level`: a new worktree under none. `main_checkout`:
     /// no worktree. Or a worktree ID, to join that one.
@@ -405,6 +408,7 @@ async fn prepare(session: &Session, start: &Start) -> Result<(Route, Placed, Age
         name: Some(args.name.clone()),
         command,
         op_id: Some(start.id.clone()),
+        role: args.role.clone(),
         ..Default::default()
     };
     Ok((to.route, placed, agent))

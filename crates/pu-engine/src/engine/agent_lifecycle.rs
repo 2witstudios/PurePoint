@@ -563,12 +563,17 @@ impl Engine {
             crate::signals::strip_inherited(&mut env);
             None
         };
+        let access = match self.roles.of(agent_id, agent_entry.role.as_deref()) {
+            Ok(access) => access,
+            Err(error) => return *error,
+        };
         // A resume is a new run (C11): accepted, starting, then running.
         let subject = crate::callers::Subject {
             agent_id: agent_id.to_owned(),
             project_root: project_root.to_owned(),
             terminal: launch_type == "terminal",
             started_by: agent_entry.started_by.clone(),
+            access,
         };
         let run = match self.accept_run(subject, "resume", None).await {
             Ok(run) => run,
@@ -1135,6 +1140,7 @@ mod bare_launch_resume_tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await
         {
@@ -1299,6 +1305,7 @@ exec /bin/cat
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = result else {

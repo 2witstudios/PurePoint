@@ -110,6 +110,8 @@ nonisolated struct ControlledAgent: Codable, Identifiable, Sendable {
     var exitCode: Int? = nil
     /// How many of its triggers are on and paused; nil when it can't have any.
     var triggers: TriggerSummary? = nil
+    /// Its role, when that keeps anything from it.
+    var role: String? = nil
     var isChat: Bool { mode == "chat" }
 
     func signalPresentation(available: Bool = true, now: Date = Date()) -> AgentSignalPresentation {
@@ -526,7 +528,7 @@ nonisolated struct WorkspaceInventory: Decodable, Sendable {
 }
 nonisolated struct WorkspaceCatalog: Decodable, Sendable {
     struct Agent: Decodable, Identifiable, Sendable { let id: String; let name: String; let available: Bool }
-    struct Preset: Decodable, Identifiable, Sendable { let id: String; let name: String; let agentType: String; let prompt: String }
+    struct Preset: Decodable, Identifiable, Sendable { let id: String; let name: String; let agentType: String; let prompt: String; var role: String? = nil }
     let agents: [Agent]
     let presets: [Preset]
     let terminalAvailable: Bool

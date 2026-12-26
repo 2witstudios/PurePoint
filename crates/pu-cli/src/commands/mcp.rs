@@ -43,9 +43,10 @@ pub async fn run(socket: &Path, for_chat: bool) -> Result<(), CliError> {
         })
     });
     let tools = PurePoint::new(socket.to_owned(), super::here()?, start_daemon);
-    let caller = Caller {
-        agent: agent.map(|agent| agent.agent_id),
-    };
+    let caller = agent.map_or_else(Caller::default, |agent| Caller {
+        agent: Some(agent.agent_id),
+        permissions: Some(agent.permissions),
+    });
     mcp::serve(mcp::purepoint(tools), caller, INSTRUCTIONS, input, output).await
 }
 

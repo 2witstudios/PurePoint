@@ -143,6 +143,7 @@ impl Engine {
             suspended: agent.suspended,
             triggers: agent.summarize_triggers(),
             placement: agent.placement.clone(),
+            role: agent.role.clone(),
             run: self.run_state(&agent.id),
         }
     }

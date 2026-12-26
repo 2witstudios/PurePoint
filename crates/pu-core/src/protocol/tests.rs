@@ -359,6 +359,7 @@ fn given_spawn_request_with_all_fields_should_round_trip() {
         allow_local_base: false,
         base_commit: None,
         op_id: None,
+        role: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -416,6 +417,7 @@ fn given_spawn_request_with_no_auto_true_should_round_trip() {
         allow_local_base: false,
         base_commit: None,
         op_id: None,
+        role: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -457,6 +459,7 @@ fn given_spawn_request_with_extra_args_should_round_trip() {
         allow_local_base: false,
         base_commit: None,
         op_id: None,
+        role: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -490,6 +493,7 @@ fn given_spawn_request_with_plan_mode_should_round_trip() {
         allow_local_base: false,
         base_commit: None,
         op_id: None,
+        role: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -1425,6 +1429,7 @@ fn given_agent_def_info_should_round_trip() {
         available_in_command_dialog: true,
         icon: Some("magnifyingglass".into()),
         command: None,
+        role: None,
     };
 
     // when
@@ -1614,6 +1619,7 @@ fn given_save_agent_def_request_should_round_trip() {
         available_in_command_dialog: true,
         icon: Some("magnifyingglass".into()),
         command: None,
+        role: None,
     };
 
     // when
@@ -1939,6 +1945,7 @@ fn given_agent_def_list_response_should_round_trip() {
             available_in_command_dialog: true,
             icon: None,
             command: None,
+            role: None,
         }],
     };
 
