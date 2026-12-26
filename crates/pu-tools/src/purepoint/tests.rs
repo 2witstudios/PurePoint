@@ -6,7 +6,7 @@ use super::*;
 
 /// This machine's daemon as its answers alone. `answer` gives none to a
 /// request that is never answered.
-fn daemon(
+pub(super) fn daemon(
     answer: impl Fn(&Value) -> Option<Value> + Send + Sync + 'static,
 ) -> (tempfile::TempDir, PurePoint) {
     let dir = tempfile::tempdir().unwrap();
@@ -52,7 +52,7 @@ async fn call(tools: &PurePoint, name: &str, arguments: Value) -> Value {
 }
 
 /// Machines in a mesh, each with one agent named after it.
-fn mesh(request: &Value, machines: &[&str]) -> Option<Value> {
+pub(super) fn mesh(request: &Value, machines: &[&str]) -> Option<Value> {
     if request["type"] == "mesh_status" {
         let entry = |name: &&str| {
             json!({"id": format!("m-{name}"), "kind": "computer", "name": name,
@@ -103,7 +103,7 @@ fn mesh(request: &Value, machines: &[&str]) -> Option<Value> {
     })
 }
 
-fn join_mesh(dir: &tempfile::TempDir) {
+pub(super) fn join_mesh(dir: &tempfile::TempDir) {
     let marker = pu_core::mesh::store::mesh_dir(dir.path());
     std::fs::create_dir_all(&marker).unwrap();
     std::fs::write(marker.join("root.pem"), "").unwrap();
@@ -481,6 +481,13 @@ async fn given_a_sandboxed_chat_should_look_and_not_act() {
             sent["error"]["code"] != "SANDBOXED",
             may_act,
             "{about}: {sent:#}"
+        );
+        // It only looks, and yet has the person's sign-ins.
+        let tabs = ask("browser_tabs", json!({})).await;
+        assert_eq!(
+            tabs["error"]["code"] != "SANDBOXED",
+            may_act,
+            "{about}: {tabs:#}"
         );
         let list = ask("agent_list", json!({})).await;
         assert_ne!(list["error"]["code"], "SANDBOXED", "{about}");

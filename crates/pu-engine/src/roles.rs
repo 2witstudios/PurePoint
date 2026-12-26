@@ -401,7 +401,7 @@ pub(crate) fn check(agent: &AgentCaller, request: &Request) -> Result<(), Refusa
     if answers_itself(agent, request) {
         return Err(Box::new(Response::error(
             ROLE_REFUSED,
-            "an agent can't answer its own questions or approve its own plan: someone else has to",
+            "an agent can't answer its own questions, approve its own plan or change what it is asked approval for: someone else has to",
         )));
     }
     if matches!(carried(request), Request::RoleApprove { .. }) {
@@ -509,7 +509,10 @@ fn answers_itself(agent: &AgentCaller, request: &Request) -> bool {
         | Request::ConversationAction {
             agent_id,
             action: ConversationAction::ImplementPlan { .. },
-        } => *agent_id == agent.agent_id,
+        }
+        // They say what it is asked about at all.
+        | Request::ConversationSetMode { agent_id, .. }
+        | Request::ConversationSetSetting { agent_id, .. } => *agent_id == agent.agent_id,
         _ => false,
     }
 }

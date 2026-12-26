@@ -759,6 +759,10 @@ pub enum Request {
     DeleteWorktreeLocal {
         project_root: String,
         worktree_id: String,
+        /// Refused with `WORKTREE_CHANGED` when more, or other work, would be
+        /// lost than this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agreed: Option<AgreedLoss>,
     },
     // Template/Prompt CRUD
     ListTemplates {
@@ -1435,6 +1439,17 @@ pub enum Request {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         stat: bool,
+    },
+    /// What a worktree holds that its base branch does not: each file with its
+    /// counts, and with `file` that one's patch. Unlike `Diff` it includes files
+    /// Git doesn't track yet, and says what would be lost with the worktree.
+    /// → `WorktreeChanges`
+    WorktreeChanges {
+        project_root: String,
+        worktree_id: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        file: Option<String>,
     },
     Pulse {
         project_root: String,
@@ -2142,6 +2157,17 @@ pub enum Response {
         /// A PNG on the daemon's machine.
         path: String,
     },
+    /// What a page or a simulator looks like (`Picture`).
+    Pictures {
+        /// The tab's or simulator's ID.
+        of: String,
+        /// One, or a long page from top to bottom in several.
+        pictures: Vec<Picture>,
+        /// The page goes on below the last one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        goes_on: bool,
+    },
     BrowserConsole {
         tab_id: String,
         entries: Vec<BrowserConsoleEntry>,
@@ -2476,6 +2502,9 @@ pub enum Response {
     },
     DiffResult {
         diffs: Vec<WorktreeDiffEntry>,
+    },
+    WorktreeChanges {
+        changes: WorktreeChanges,
     },
     PulseReport {
         worktrees: Vec<WorktreePulseEntry>,
@@ -2942,6 +2971,10 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::DeleteWorktreeLocal {
+                project_root: $root,
+                ..
+            }
+            | Self::WorktreeChanges {
                 project_root: $root,
                 ..
             }

@@ -17,6 +17,17 @@ pub struct Read {
     pub session_id: Option<String>,
 }
 
+/// Which of `offered`, each an ID and its label, `asked` names. An exact ID
+/// comes before a label or another case.
+pub fn named<'a>(asked: &str, offered: &[(&'a str, &str)]) -> Option<&'a str> {
+    let same = |(id, label): &&(&str, &str)| {
+        id.eq_ignore_ascii_case(asked) || label.eq_ignore_ascii_case(asked)
+    };
+    let exact = offered.iter().find(|(id, _)| *id == asked);
+    let found = exact.or_else(|| offered.iter().find(same));
+    found.map(|(id, _)| *id)
+}
+
 /// `project` narrows the lookup; empty looks in every project.
 pub async fn read(daemon: &Daemon, project: &str, read: Read) -> Result<ReadReport, Error> {
     let request = Request::Read {

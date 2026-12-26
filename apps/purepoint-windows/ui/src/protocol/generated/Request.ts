@@ -2,6 +2,7 @@
 import type { Access } from './Access';
 import type { AgentMode } from './AgentMode';
 import type { AgentQueryState } from './AgentQueryState';
+import type { AgreedLoss } from './AgreedLoss';
 import type { Attachment } from './Attachment';
 import type { BrowserOp } from './BrowserOp';
 import type { CommitCheckPhase } from './CommitCheckPhase';
@@ -455,7 +456,16 @@ export type Request =
     }
   | { type: 'nested_worktree'; project_root: string; parent_worktree_id: string; request: Request }
   | { type: 'delete_worktree'; project_root: string; worktree_id: string }
-  | { type: 'delete_worktree_local'; project_root: string; worktree_id: string }
+  | {
+      type: 'delete_worktree_local';
+      project_root: string;
+      worktree_id: string;
+      /**
+       * Refused with `WORKTREE_CHANGED` when more, or other work, would be
+       * lost than this.
+       */
+      agreed?: AgreedLoss | null;
+    }
   | { type: 'list_templates'; project_root: string }
   | { type: 'get_template'; project_root: string; name: string }
   | {
@@ -687,6 +697,7 @@ export type Request =
   | { type: 'subscribe_mesh' }
   | { type: 'mesh_peer_call'; member: string; request: Request }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }
+  | { type: 'worktree_changes'; project_root: string; worktree_id: string; file?: string | null }
   | { type: 'pulse'; project_root: string }
   | {
       type: 'fs_list';

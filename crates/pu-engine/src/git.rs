@@ -1,7 +1,9 @@
+use std::collections::{BTreeSet, HashSet};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use pu_core::protocol::{ChangedFile, SubmoduleWork, WorktreeChanges};
 use pu_core::types::{CommitCheckPhase, CommitHooks};
 
 #[cfg(windows)]
@@ -429,17 +431,21 @@ pub(crate) async fn holds_no_work(worktree: &Path) -> std::io::Result<bool> {
     .await?;
     Ok(status.lines().all(|line| {
         line.strip_prefix("!! ").is_some_and(|path| {
-            // Git quotes unusual paths, and ends a folder's path with `/`: whatever
-            // follows the last `/` is a file, which no name makes safe to lose.
-            path.trim_matches('"')
-                .rsplit_once('/')
-                .is_some_and(|(folders, _file)| {
-                    folders
-                        .split('/')
-                        .any(|folder| BUILD_DIRS.contains(&folder))
-                })
+            // Git quotes unusual paths.
+            is_rebuilt(path.trim_matches('"'))
         })
     }))
+}
+
+/// Whether the ignored `path` is in a folder of [`BUILD_DIRS`], or is one.
+/// Git ends a folder's path with `/`: whatever follows the last `/` is a file,
+/// which no name makes safe to lose.
+fn is_rebuilt(path: &str) -> bool {
+    path.rsplit_once('/').is_some_and(|(folders, _file)| {
+        folders
+            .split('/')
+            .any(|folder| BUILD_DIRS.contains(&folder))
+    })
 }
 
 /// The repository's `.git/worktrees` directory.
@@ -1147,6 +1153,333 @@ pub async fn diff_worktree(
     })
 }
 
+/// What the worktree at `worktree_path` holds that `base` does not, and with
+/// `file` the patch of that one. The caller names the worktree. `project` is
+/// the folder whose ignored files it was given copies of.
+///
+/// The person's own Git filters run, as in any `git status` of theirs: without
+/// them every file of Git LFS would count as changed.
+pub async fn worktree_changes(
+    worktree_path: &Path,
+    project: &Path,
+    branch: &str,
+    base: Option<&str>,
+    file: Option<&str>,
+) -> Result<WorktreeChanges, std::io::Error> {
+    // No diff programs of the repository's settings, and names as they are.
+    const PLAIN: &[&str] = &[
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--ignore-submodules=none",
+    ];
+    let commit = async |name: &str| {
+        let name = format!("{name}^{{commit}}");
+        git_succeeds(&["rev-parse", "--verify", "--quiet", &name], worktree_path).await
+    };
+    let born = commit("HEAD").await?;
+    let head = if born.is_some() { "HEAD" } else { EMPTY_TREE };
+    let base = base.filter(|base| born.is_some() && !base.is_empty() && !base.starts_with('-'));
+    let shared = match base {
+        Some(base) => git_succeeds(&["merge-base", "HEAD", base], worktree_path).await?,
+        None => None,
+    };
+    let from = shared.as_deref().map_or(head, str::trim);
+
+    let numstat_args = [GUARD, &["diff", "--numstat", "-z"], PLAIN, &[from]].concat();
+    let all = run_git_up_to(&numstat_args, worktree_path, MAX_DIFF).await?;
+    let unsaved = Unsaved::of(worktree_path).await?;
+    let mut files: Vec<ChangedFile> = numstat(&all)
+        .map(|(path, added, removed)| ChangedFile {
+            path: path.into(),
+            added,
+            removed,
+            uncommitted: unsaved.changed.contains(path),
+            untracked: false,
+        })
+        .collect();
+    // The same as the base, and not committed: undone since the last commit,
+    // or staged and undone after that.
+    let listed: HashSet<&str> = numstat(&all).map(|(path, ..)| path).collect();
+    files.extend(
+        unsaved
+            .changed
+            .iter()
+            .filter(|path| !listed.contains(&***path))
+            .map(|path| ChangedFile {
+                path: path.clone(),
+                added: Some(0),
+                removed: Some(0),
+                uncommitted: true,
+                untracked: false,
+            }),
+    );
+    let (folder, project) = (worktree_path.to_path_buf(), project.to_path_buf());
+    let Unsaved {
+        untracked, ignored, ..
+    } = unsaved.clone();
+    let looked = tokio::task::spawn_blocking(move || {
+        let mut left = MAX_COUNTED;
+        let new: Vec<_> = untracked
+            .into_iter()
+            .map(|path| {
+                let lines = lines_of(&folder.join(&path), &mut left);
+                ChangedFile {
+                    path,
+                    added: lines,
+                    removed: lines.map(|_| 0),
+                    uncommitted: true,
+                    untracked: true,
+                }
+            })
+            .collect();
+        let copied = |path: &String| is_copy(&folder.join(path), &project.join(path));
+        let ignored: Vec<_> = ignored.into_iter().filter(|path| !copied(path)).collect();
+        (new, ignored)
+    });
+    let (new, ignored) = looked.await.map_err(std::io::Error::other)?;
+    files.extend(new);
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let patch = match file {
+        None => None,
+        Some(file) => {
+            let found = files.iter().find(|changed| changed.path == file);
+            let Some(changed) = found else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("{file} is not one of the changed files"),
+                ));
+            };
+            let diff = ["--literal-pathspecs", "diff"];
+            let whole = ["--no-index", "--", "/dev/null", file];
+            let since = [from, "--", file];
+            let which: &[&str] = if changed.untracked { &whole } else { &since };
+            let args = [GUARD, &diff, PLAIN, which].concat();
+            // `--no-index` says with 1 that there is a difference.
+            let differs = changed.untracked.then_some(1);
+            Some(run_git_ending(&args, worktree_path, MAX_DIFF, differs).await?)
+        }
+    };
+
+    let own = format!("refs/heads/{branch}");
+    let except = format!("--exclude={branch}");
+    let tip = commit(&own).await?;
+    let mut only = vec!["rev-list", "--count"];
+    if born.is_some() {
+        only.push("HEAD");
+    }
+    if tip.is_some() {
+        only.push(&own);
+    }
+    let commits_only_here = if only.len() > 2 {
+        only.extend(["--not", &except, "--branches", "--remotes"]);
+        count(&only, worktree_path).await?
+    } else {
+        0
+    };
+    let mut submodules = Vec::new();
+    let mut within = Vec::new();
+    for path in submodules_of(worktree_path).await? {
+        let folder = worktree_path.join(&path);
+        let unsaved = Unsaved::of(&folder).await?;
+        let head = git_succeeds(&["rev-parse", "HEAD"], &folder).await?;
+        // Its repository is the worktree's own, and goes with it.
+        let commits = [
+            "rev-list",
+            "--count",
+            "HEAD",
+            "--branches",
+            "--not",
+            "--remotes",
+        ];
+        let work = SubmoduleWork {
+            path,
+            commits_only_here: match head {
+                Some(_) => count(&commits, &folder).await?,
+                None => 0,
+            },
+            uncommitted_files: unsaved.len(),
+        };
+        within.push((folder, unsaved, head));
+        if work.commits_only_here > 0 || work.uncommitted_files > 0 {
+            submodules.push(work);
+        }
+    }
+
+    within.push((worktree_path.to_path_buf(), unsaved, born));
+    let seen = format!("{tip:?} {commits_only_here} {submodules:?}");
+    let state = tokio::task::spawn_blocking(move || {
+        let mut text = seen;
+        for (folder, unsaved, head) in &within {
+            text.push_str(&format!("\0{head:?}\0{}", unsaved.raw));
+            unsaved.stamp(folder, &mut text);
+        }
+        crate::roles::digest(&text)
+    });
+    Ok(WorktreeChanges {
+        worktree_id: String::new(),
+        branch: branch.into(),
+        base_branch: base
+            .filter(|_| shared.is_some())
+            .map(|base| base.trim_start_matches("refs/heads/").into()),
+        files,
+        ignored,
+        submodules,
+        commits_only_here,
+        state: state.await.map_err(std::io::Error::other)?,
+        patch,
+    })
+}
+
+async fn count(args: &[&str], cwd: &Path) -> std::io::Result<u32> {
+    let count = run_git(&[GUARD, args].concat(), cwd).await?;
+    count.trim().parse().map_err(std::io::Error::other)
+}
+
+/// What a checkout holds that is in no commit.
+#[derive(Debug, Clone, Default)]
+struct Unsaved {
+    /// Git's own words, with the contents of what is staged.
+    raw: String,
+    changed: BTreeSet<String>,
+    untracked: Vec<String>,
+    /// Outside [`BUILD_DIRS`]. A folder that is ignored whole ends with `/`.
+    ignored: Vec<String>,
+}
+
+impl Unsaved {
+    async fn of(checkout: &Path) -> std::io::Result<Self> {
+        let status = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-renames",
+            // Whatever the repository's settings hide.
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--ignore-submodules=none",
+        ];
+        let raw = run_git_up_to(&[GUARD, &status].concat(), checkout, MAX_DIFF).await?;
+        let mut unsaved = Self::default();
+        for record in raw.split('\0').filter(|record| !record.is_empty()) {
+            // `<kind> <fields> <path>`, where only the path may hold spaces.
+            let fields = match record.as_bytes()[0] {
+                b'1' => 9,
+                b'u' => 11,
+                b'?' | b'!' => 2,
+                _ => return Err(std::io::Error::other("can't read git's status")),
+            };
+            let path = record.splitn(fields, ' ').nth(fields - 1);
+            let path = path.ok_or_else(|| std::io::Error::other("can't read git's status"))?;
+            match record.as_bytes()[0] {
+                b'?' => unsaved.untracked.push(path.into()),
+                b'!' if is_rebuilt(path) => {}
+                b'!' => unsaved.ignored.push(path.into()),
+                _ => {
+                    unsaved.changed.insert(path.into());
+                }
+            }
+        }
+        unsaved.raw = raw;
+        Ok(unsaved)
+    }
+
+    fn len(&self) -> usize {
+        self.changed.len() + self.untracked.len() + self.ignored.len()
+    }
+
+    /// Add when each file was last written, and its size.
+    fn stamp(&self, folder: &Path, text: &mut String) {
+        /// How many files of ignored folders are looked at.
+        const MOST: usize = 20_000;
+        let mut waiting: Vec<_> = [&self.untracked, &self.ignored]
+            .into_iter()
+            .flatten()
+            .chain(&self.changed)
+            .map(|path| folder.join(path))
+            .collect();
+        let mut within = 0;
+        while let Some(path) = waiting.pop() {
+            let Ok(found) = path.symlink_metadata() else {
+                continue;
+            };
+            let written = found.modified().ok();
+            text.push_str(&format!("\0{path:?} {} {written:?}", found.len()));
+            if found.is_dir() && within < MOST {
+                let entries = std::fs::read_dir(&path).into_iter().flatten().flatten();
+                let mut entries: Vec<_> = entries.map(|entry| entry.path()).collect();
+                entries.sort();
+                within += entries.len();
+                waiting.extend(entries);
+            }
+        }
+    }
+}
+
+/// The submodules that are checked out in `checkout`.
+async fn submodules_of(checkout: &Path) -> std::io::Result<Vec<String>> {
+    if !checkout.join(".gitmodules").exists() {
+        return Ok(Vec::new());
+    }
+    let index =
+        run_git_allow_empty(&[GUARD, &["ls-files", "--stage", "-z"]].concat(), checkout).await?;
+    let paths = index.split('\0').filter_map(|entry| {
+        let (about, path) = entry.split_once('\t')?;
+        (about.starts_with("160000 ") && checkout.join(path).join(".git").exists())
+            .then(|| path.to_owned())
+    });
+    Ok(paths.collect())
+}
+
+/// Whether `here` is a small file that `there` is the same as.
+fn is_copy(here: &Path, there: &Path) -> bool {
+    const MOST: u64 = 1024 * 1024;
+    let size = |path: &Path| {
+        let found = path.symlink_metadata().ok()?;
+        (found.is_file() && found.len() <= MOST).then_some(found.len())
+    };
+    size(here).is_some()
+        && size(here) == size(there)
+        && matches!((std::fs::read(here), std::fs::read(there)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The most read to count the lines of files git doesn't know, in bytes.
+const MAX_COUNTED: u64 = 16 * 1024 * 1024;
+
+/// The lines of the text file at `path`, while `left` allows reading it. Not
+/// where a link leads: that may be outside the worktree.
+fn lines_of(path: &Path, left: &mut u64) -> Option<u64> {
+    use std::io::Read as _;
+
+    let size = path
+        .symlink_metadata()
+        .ok()
+        .filter(|it| it.is_file())?
+        .len();
+    *left = left.checked_sub(size)?;
+    let mut text = Vec::new();
+    // It may have grown.
+    let mut file = std::fs::File::open(path).ok()?.take(size);
+    file.read_to_end(&mut text).ok()?;
+    if text.contains(&0) {
+        return None;
+    }
+    let ends = text.iter().filter(|byte| **byte == b'\n').count();
+    Some((ends + usize::from(text.last().is_some_and(|last| *last != b'\n'))) as u64)
+}
+
+/// `git diff --numstat -z`, without renames: each path with the lines added
+/// and removed, which a binary file has none of.
+fn numstat(text: &str) -> impl Iterator<Item = (&str, Option<u64>, Option<u64>)> {
+    text.split('\0').filter_map(|record| {
+        let mut fields = record.splitn(3, '\t');
+        let (added, removed, path) = (fields.next()?, fields.next()?, fields.next()?);
+        Some((path, added.parse().ok(), removed.parse().ok()))
+    })
+}
+
 /// The empty tree: what a branch with no commits yet is compared against.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -1302,6 +1635,16 @@ async fn run_git_allow_empty(args: &[&str], cwd: &Path) -> Result<String, std::i
 /// Like [`run_git_allow_empty`], but git is stopped, and it is an error, once
 /// it wrote more than `most` bytes.
 async fn run_git_up_to(args: &[&str], cwd: &Path, most: usize) -> Result<String, std::io::Error> {
+    run_git_ending(args, cwd, most, None).await
+}
+
+/// [`run_git_up_to`], where ending with `or` is no failure either.
+async fn run_git_ending(
+    args: &[&str],
+    cwd: &Path,
+    most: usize,
+    or: Option<i32>,
+) -> Result<String, std::io::Error> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt as _;
     let mut child = noninteractive_git(args, cwd)
@@ -1340,7 +1683,7 @@ async fn run_git_up_to(args: &[&str], cwd: &Path, most: usize) -> Result<String,
                 format!("git {} timed out", args.join(" ")),
             )
         })??;
-    if !status.success() {
+    if !status.success() && (or.is_none() || status.code() != or) {
         return Err(std::io::Error::other(format!(
             "git {} failed: {}",
             args.join(" "),
@@ -2255,6 +2598,213 @@ mod tests {
             .unwrap()
             .success();
         assert!(ok, "git {args:?}");
+    }
+
+    /// Everything an agent did, committed or not, and only what it did.
+    #[tokio::test]
+    async fn given_a_worktree_should_list_all_it_holds_that_its_base_does_not() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        git_in(dir, &["init", "-q", "-b", "main"]);
+        let write = |name: &str, text: &[u8]| std::fs::write(dir.join(name), text).unwrap();
+        for name in ["same", "committed", "undone", "deleted", "logo.png", "[a]b"] {
+            write(name, b"one\ntwo\n");
+        }
+        git_in(dir, &["add", "."]);
+        git_in(dir, &["commit", "-qm", "base"]);
+        git_in(dir, &["checkout", "-qb", "pu/work"]);
+        write("committed", b"one\n2\nthree\n");
+        write("undone", b"changed\n");
+        write("logo.png", b"\0\x01\x02");
+        git_in(dir, &["commit", "-qam", "work"]);
+        // The base goes on without it.
+        git_in(dir, &["checkout", "-q", "main"]);
+        write("same", b"the base's own change\n");
+        git_in(dir, &["commit", "-qam", "later"]);
+        git_in(dir, &["checkout", "-q", "pu/work"]);
+        write("undone", b"one\ntwo\n");
+        std::fs::remove_file(dir.join("deleted")).unwrap();
+        write("[a]b", b"one\n");
+        write("new \u{e9}.txt", b"hello\n");
+        write("new.bin", b"\0");
+        write(".gitignore", b"ignored\n");
+        write("ignored", b"x");
+
+        let changes = async |file: Option<&str>| {
+            worktree_changes(
+                dir,
+                Path::new("elsewhere"),
+                "pu/work",
+                Some("refs/heads/main"),
+                file,
+            )
+            .await
+        };
+        let all = changes(None).await.unwrap();
+        let files: Vec<_> = all
+            .files
+            .iter()
+            .map(|f| (&*f.path, f.added, f.removed, f.uncommitted, f.untracked))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (".gitignore", Some(1), Some(0), true, true),
+                ("[a]b", Some(0), Some(1), true, false),
+                ("committed", Some(2), Some(1), false, false),
+                ("deleted", Some(0), Some(2), true, false),
+                ("logo.png", None, None, false, false),
+                ("new \u{e9}.txt", Some(1), Some(0), true, true),
+                ("new.bin", None, None, true, true),
+                ("undone", Some(0), Some(0), true, false),
+            ]
+        );
+        assert_eq!((all.commits_only_here, all.patch), (1, None));
+        assert_eq!(all.base_branch.as_deref(), Some("main"));
+
+        for (file, expected) in [
+            ("committed", "+three"),
+            ("deleted", "-two"),
+            ("[a]b", "-two"),
+            ("new \u{e9}.txt", "+hello"),
+        ] {
+            let patch = changes(Some(file)).await.unwrap().patch.unwrap();
+            assert!(patch.contains(expected), "{file}: {patch}");
+            assert_eq!(patch.matches("diff --git").count(), 1, "{patch}");
+        }
+        for not_changed in ["same", "ignored", "../outside", "--output=x"] {
+            let error = changes(Some(not_changed)).await.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{not_changed}");
+        }
+
+        assert_eq!(all.ignored, ["ignored"]);
+
+        // Another branch has the commits, so they aren't lost with this one.
+        git_in(dir, &["branch", "copy"]);
+        assert_eq!(changes(None).await.unwrap().commits_only_here, 0);
+    }
+
+    /// All that goes with a worktree counts, whatever the repository's own
+    /// settings hide, and any change to it is another state.
+    #[tokio::test]
+    async fn given_work_git_does_not_show_should_list_it_and_tell_each_state_apart() {
+        let tmp = TempDir::new().unwrap();
+        let (project, dir) = (&tmp.path().join("project"), &tmp.path().join("work"));
+        let library = &tmp.path().join("library");
+        for repo in [project, library] {
+            std::fs::create_dir_all(repo).unwrap();
+            git_in(repo, &["init", "-q", "-b", "main"]);
+            std::fs::write(repo.join("a"), "one\n").unwrap();
+            git_in(repo, &["add", "."]);
+            git_in(repo, &["commit", "-qm", "first"]);
+        }
+        std::fs::write(project.join(".gitignore"), ".env*\ndata\ntarget\n").unwrap();
+        std::fs::write(project.join(".env"), "copied").unwrap();
+        let from = library.to_str().unwrap();
+        let file = ["-c", "protocol.file.allow=always"];
+        git_in(
+            project,
+            &[&file[..], &["submodule", "add", "-q", from, "lib"]].concat(),
+        );
+        git_in(
+            project,
+            &["config", "-f", ".gitmodules", "submodule.lib.ignore", "all"],
+        );
+        git_in(project, &["add", "."]);
+        git_in(project, &["commit", "-qm", "second"]);
+        git_in(project, &["config", "status.showUntrackedFiles", "no"]);
+        git_in(
+            project,
+            &["worktree", "add", "-q", "-b", "pu/w", dir.to_str().unwrap()],
+        );
+        git_in(
+            dir,
+            &[&file[..], &["submodule", "update", "-q", "--init"]].concat(),
+        );
+
+        let mut seen = HashSet::new();
+        let mut now = async |what: &str| {
+            let changes = worktree_changes(dir, project, "pu/w", Some("main"), None)
+                .await
+                .unwrap();
+            assert!(
+                seen.insert(changes.state.clone()),
+                "not a new state: {what}"
+            );
+            changes
+        };
+        let write = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(".env", "copied");
+        write("target/out", "built");
+        let clean = now("nothing").await;
+        assert!(clean.files.is_empty() && clean.ignored.is_empty() && clean.submodules.is_empty());
+        assert_eq!(clean.commits_only_here, 0);
+
+        write(".env.local", "secret");
+        write("data/db", "rows");
+        assert_eq!(now("ignored files").await.ignored, [".env.local", "data/"]);
+        write("data/db", "more rows");
+        now("within an ignored folder").await;
+
+        write("a", "staged\n");
+        git_in(dir, &["add", "a"]);
+        write("a", "one\n");
+        let undone = now("staged, and undone in the file").await;
+        assert!(
+            undone
+                .files
+                .iter()
+                .any(|file| file.path == "a" && file.uncommitted)
+        );
+        write("a", "staged again\n");
+        git_in(dir, &["add", "a"]);
+        write("a", "one\n");
+        now("other contents staged").await;
+
+        write("new", "1\n");
+        now("a new file").await;
+        write("new", "1\n2\n");
+        now("more in it").await;
+
+        write("lib/new", "x");
+        let within = now("a new file in a submodule").await;
+        assert_eq!(within.submodules[0].uncommitted_files, 1, "{within:?}");
+        git_in(&dir.join("lib"), &["add", "."]);
+        git_in(&dir.join("lib"), &["commit", "-qm", "only here"]);
+        let within = now("a commit in a submodule").await;
+        assert_eq!(within.submodules[0].commits_only_here, 1, "{within:?}");
+    }
+
+    /// No diff program that the repository configures runs, and nothing it lacks
+    /// fails.
+    #[tokio::test]
+    async fn given_an_unborn_branch_or_a_lost_base_should_still_list_files() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        git_in(dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a"), "one\n").unwrap();
+        git_in(dir, &["add", "a"]);
+        let unborn = worktree_changes(dir, Path::new("elsewhere"), "main", None, Some("a"))
+            .await
+            .unwrap();
+        assert_eq!((unborn.files.len(), unborn.commits_only_here), (1, 0));
+        assert!(unborn.patch.unwrap().contains("+one"));
+
+        git_in(dir, &["commit", "-qm", "first"]);
+        git_in(dir, &["config", "diff.external", "false"]);
+        std::fs::write(dir.join("a"), "two\n").unwrap();
+        for base in [Some("gone"), Some("--output=x"), Some("")] {
+            let changes = worktree_changes(dir, Path::new("elsewhere"), "main", base, Some("a"))
+                .await
+                .unwrap();
+            assert_eq!(changes.files.len(), 1, "{base:?}");
+            assert_eq!(changes.base_branch, None, "compared with its own commit");
+            assert!(changes.patch.unwrap().contains("+two"));
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

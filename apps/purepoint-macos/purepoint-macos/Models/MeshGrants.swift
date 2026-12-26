@@ -164,7 +164,11 @@ nonisolated enum MeshGrants {
     /// What holding an operation allows besides (pu_core `mesh::policy::IMPLIED`).
     static let implied: [String: [String]] = [
         "projects": ["mesh_project_settings_get", "mesh_project_settings_update"],
-        "spawn": ["get_config", "list_agent_defs", "role_list", "skills_list", "skill_read"],
+        "spawn": [
+            "get_config", "list_agent_defs", "get_agent_def", "list_swarm_defs", "get_swarm_def", "run_swarm",
+            "role_list", "skills_list", "skill_read",
+        ],
+        "diff": ["worktree_changes"],
         "conversation_get": ["agent_triggers_get"],
         "conversation_submit": [
             "list_templates", "get_template", "agent_trigger_add", "agent_trigger_add_preset",
@@ -177,9 +181,7 @@ nonisolated enum MeshGrants {
 
     /// Every operation a grant can name: the ones listed here are in no preset, group or `implied`.
     static let operations: Set<String> = Set(Preset.manage.ops + groupOps + implied.values.joined()).union([
-        "answer_workspace", "evaluate_gate", "get_agent_def", "get_swarm_def", "list_swarm_defs",
-        "mesh_join_announce", "mesh_project_settings_push", "run_swarm",
-        "workspace",
+        "answer_workspace", "evaluate_gate", "mesh_join_announce", "mesh_project_settings_push", "workspace",
     ])
 
     /// What `ops` really allow: what each implies too, and none this version doesn't know.

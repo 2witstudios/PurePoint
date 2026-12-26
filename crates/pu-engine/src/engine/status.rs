@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
-use pu_core::protocol::{AgentStatusReport, Response};
+use pu_core::protocol::{AgentStatusReport, ChangedFile, Request, Response};
 use pu_core::types::{AgentEntry, AgentStatus, WorktreeEntry, WorktreeStatus};
 
 use crate::agent_monitor;
@@ -11,6 +11,9 @@ use crate::parts::TooLarge;
 use crate::pty_manager::AgentHandle;
 
 use super::Engine;
+
+/// A worktree's folder is gone.
+pub(super) const WORKTREE_MISSING: &str = "WORKTREE_MISSING";
 
 /// Reported for a manifest worktree path the daemon would not have created.
 const UNTRUSTED_WORKTREE: &str = "worktree path is outside the project's worktree home; not diffed";
@@ -278,6 +281,69 @@ impl Engine {
         Response::PulseReport {
             worktrees,
             root_agents,
+        }
+    }
+
+    /// Reading a file, when that is what `answer` comes to: the patch of one
+    /// Git doesn't track is all of it, which a grant for diffs doesn't cover.
+    pub(super) fn whole_file(answer: &Response, file: Option<&str>) -> Option<Request> {
+        let Response::WorktreeChanges { changes } = answer else {
+            return None;
+        };
+        let whole = |one: &&ChangedFile| one.untracked && Some(&*one.path) == file;
+        let found = changes.files.iter().find(whole)?;
+        Some(Request::FsRead {
+            path: found.path.clone(),
+            max_bytes: 0,
+        })
+    }
+
+    /// `WorktreeChanges`.
+    pub(super) async fn handle_worktree_changes(
+        &self,
+        project_root: &str,
+        worktree_id: &str,
+        file: Option<&str>,
+    ) -> Response {
+        let manifest = match self.read_manifest_async(project_root).await {
+            Ok(manifest) => manifest,
+            Err(error) => return Self::error_response(&error),
+        };
+        let Some(worktree) = manifest.worktrees.get(worktree_id) else {
+            return Response::error(
+                "WORKTREE_NOT_FOUND",
+                format!("worktree {worktree_id} not found"),
+            );
+        };
+        let path = std::path::PathBuf::from(&worktree.path);
+        if !path.exists() {
+            return Response::error(
+                WORKTREE_MISSING,
+                format!("its folder is gone: {}", worktree.path),
+            );
+        }
+        // Only a worktree the daemon made: the manifest is client-writable.
+        if !super::fs_ops::is_trusted_worktree(project_root, &path).await {
+            return Response::error("WORKTREE_UNTRUSTED", UNTRUSTED_WORKTREE);
+        }
+        let base = diff_base(worktree);
+        match git::worktree_changes(
+            &path,
+            std::path::Path::new(project_root),
+            &worktree.branch,
+            base.as_deref(),
+            file,
+        )
+        .await
+        {
+            Ok(mut changes) => {
+                changes.worktree_id = worktree_id.into();
+                Response::WorktreeChanges { changes }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Response::error("FILE_NOT_CHANGED", error.to_string())
+            }
+            Err(error) => Response::error("GIT_FAILED", error.to_string()),
         }
     }
 

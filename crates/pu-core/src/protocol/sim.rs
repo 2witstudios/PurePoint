@@ -530,6 +530,11 @@ pub enum SimOp {
         #[serde(default)]
         path: Option<String>,
     },
+    /// What the screen looks like, in the answer itself, with no file. → `Pictures`
+    Picture {
+        #[serde(default)]
+        sim_id: Option<String>,
+    },
     /// What is at a point of the screen, given in fractions (0–1) of it upright, as a pane's
     /// input is: the smallest element holding the point, and a PNG of it with a margin, saved
     /// on the daemon's machine as `screenshot` saves without a path. It only reads. Nothing
@@ -709,6 +714,7 @@ macro_rules! with_sim_id {
             | Self::Rotate { sim_id: $id, .. }
             | Self::Appearance { sim_id: $id, .. }
             | Self::Screenshot { sim_id: $id, .. }
+            | Self::Picture { sim_id: $id }
             | Self::Pick { sim_id: $id, .. }
             | Self::Record { sim_id: $id, .. }
             | Self::Install { sim_id: $id, .. }
@@ -769,6 +775,7 @@ impl SimOp {
             | Self::Close { .. }
             | Self::Snapshot { .. }
             | Self::Screenshot { .. }
+            | Self::Picture { .. }
             | Self::Pick { .. }
             | Self::Record { .. }
             | Self::Apps { .. }

@@ -1834,14 +1834,15 @@ impl Engine {
                 project_root,
                 worktree_id,
             } => {
-                self.handle_delete_worktree(&project_root, &worktree_id, true)
+                self.handle_delete_worktree(&project_root, &worktree_id, true, None)
                     .await
             }
             Request::DeleteWorktreeLocal {
                 project_root,
                 worktree_id,
+                agreed,
             } => {
-                self.handle_delete_worktree(&project_root, &worktree_id, false)
+                self.handle_delete_worktree(&project_root, &worktree_id, false, agreed.as_ref())
                     .await
             }
             // Template CRUD
@@ -2052,6 +2053,27 @@ impl Engine {
                         "the diff",
                         "ask for its summary (`--stat`), or for one worktree",
                     )
+                })
+            }
+            Request::WorktreeChanges {
+                project_root,
+                worktree_id,
+                file,
+            } => {
+                let changes = || async {
+                    let answer = self
+                        .handle_worktree_changes(&project_root, &worktree_id, file.as_deref())
+                        .await;
+                    match Self::whole_file(&answer, file.as_deref()) {
+                        Some(reads) => match self.authorize_request(principal, &reads).await {
+                            Ok(()) => answer,
+                            Err(refusal) => *refusal,
+                        },
+                        None => answer,
+                    }
+                };
+                parts.diff(changes).await.unwrap_or_else(|too_large| {
+                    too_large.tell("what changed", "read the files themselves")
                 })
             }
             Request::Pulse { project_root } => self.handle_pulse(&project_root).await,

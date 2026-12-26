@@ -15,7 +15,7 @@ use crate::ops::agent;
 use crate::{Daemon, Error};
 
 /// Records asked for at once: the most the daemon gives.
-const RECORDS: usize = 200;
+pub(super) const RECORDS: usize = 200;
 /// The most shown of one tool call or its result.
 const TOOL_TEXT: usize = 600;
 /// The most shown of a request's detail.

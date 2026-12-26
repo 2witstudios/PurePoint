@@ -98,7 +98,7 @@ async fn given_a_new_chat_should_have_this_daemons_tools_as_itself() {
     let note = std::fs::read_to_string(note).unwrap();
     assert!(note.contains("You are \"Host\""), "{note}");
     assert!(
-        note.contains("`agent_read`") && !note.contains("pu status"),
+        note.contains("`agent_*`") && !note.contains("pu status"),
         "{note}"
     );
 

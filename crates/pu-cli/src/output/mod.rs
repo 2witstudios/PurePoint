@@ -651,6 +651,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::ReadRecords { .. }
         | Response::ConversationActionResult { .. }
         | Response::ConversationReviewSources { .. }
+        | Response::WorktreeChanges { .. }
+        | Response::Pictures { .. }
         | Response::FsWriteResult { .. }
         | Response::FsSubscribed
         | Response::FsEvent { .. }

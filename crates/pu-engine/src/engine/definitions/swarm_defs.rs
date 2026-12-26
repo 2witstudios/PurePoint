@@ -450,7 +450,7 @@ impl Engine {
                     .iter()
                     .any(|(wt, terminal, _)| wt == worktree_id && !terminal);
             if !started {
-                self.handle_delete_worktree(project_root, worktree_id, false)
+                self.handle_delete_worktree(project_root, worktree_id, false, None)
                     .await;
                 spawned.retain(|(wt, ..)| wt != worktree_id);
             }

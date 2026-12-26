@@ -645,6 +645,7 @@ request_classes! {
         DeleteWorktree,
         DeleteWorktreeLocal,
         Diff,
+        WorktreeChanges,
         Pulse,
         EvaluateGate,
         RunSwarm,

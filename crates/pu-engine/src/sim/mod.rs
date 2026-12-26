@@ -1297,6 +1297,25 @@ impl SimManager {
                     path: file.keep()?.to_string_lossy().into_owned(),
                 })
             }
+            SimOp::Picture { .. } => {
+                let file = NewFile::new(&self.0.dirs.run, Default::default(), "png")?;
+                host.screenshot(native, file.writing()).await?;
+                right.check(false)?;
+                let made = tokio::task::spawn_blocking(move || {
+                    let png = std::fs::read(file.writing()).map_err(|e| e.to_string())?;
+                    crate::picture::pictures(&png, false).map_err(|e| e.to_string())
+                });
+                let (pictures, goes_on) = made
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|made| made)
+                    .map_err(|e| SimError::new("SIM_FAILED", e))?;
+                Ok(Response::Pictures {
+                    of: sim.id.clone(),
+                    pictures,
+                    goes_on,
+                })
+            }
             SimOp::Pick { x, y, .. } => {
                 let (element, path) = self.pick(platform, &right, (x, y)).await?;
                 Ok(Response::SimPicked { element, path })

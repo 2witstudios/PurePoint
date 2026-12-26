@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use pu_core::git_hook::GitHookInput;
-use pu_core::protocol::{Batches, Credential, Request, Response, SimOp, ToolCall};
+use pu_core::protocol::{Batches, BrowserOp, Credential, Request, Response, SimOp, ToolCall};
 use pu_core::types::CommitCheckPhase;
 
 use crate::Error;
@@ -161,6 +161,10 @@ fn timeout_for(request: &Request) -> Duration {
                 op: SimOp::Open { .. },
                 ..
             } => SIM_OPEN_TIMEOUT,
+            Request::Browser {
+                op: BrowserOp::Wait { timeout_ms, .. },
+                ..
+            } => REQUEST_TIMEOUT + Duration::from_millis(timeout_ms.unwrap_or_default()),
             // Reading a screen starts a test runner the first time, and an app may be large.
             Request::Sim { .. } => SIM_TIMEOUT,
             _ => REQUEST_TIMEOUT,

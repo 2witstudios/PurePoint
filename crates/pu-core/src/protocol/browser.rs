@@ -281,6 +281,15 @@ pub enum BrowserOp {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         full_page: bool,
     },
+    /// What the page looks like, in the answer itself, with no file. → `Pictures`
+    Picture {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        tab_id: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        full_page: bool,
+    },
     /// Console messages, uncaught exceptions and dialogs since the tab opened
     /// (or the last `clear`), oldest first. → `BrowserConsole`
     Console {
@@ -355,6 +364,7 @@ impl BrowserOp {
             | Self::Press { tab_id, .. }
             | Self::Scroll { tab_id, .. }
             | Self::Screenshot { tab_id, .. }
+            | Self::Picture { tab_id, .. }
             | Self::Console { tab_id, .. }
             | Self::Eval { tab_id, .. }
             | Self::Wait { tab_id, .. }
@@ -379,6 +389,7 @@ impl BrowserOp {
             | Self::Press { tab_id, .. }
             | Self::Scroll { tab_id, .. }
             | Self::Screenshot { tab_id, .. }
+            | Self::Picture { tab_id, .. }
             | Self::Console { tab_id, .. }
             | Self::Eval { tab_id, .. }
             | Self::Wait { tab_id, .. }

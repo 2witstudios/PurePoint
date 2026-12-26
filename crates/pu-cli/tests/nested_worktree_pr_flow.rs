@@ -546,6 +546,7 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
         &Request::DeleteWorktreeLocal {
             project_root: project_root.clone(),
             worktree_id: parent_id.clone(),
+            agreed: None,
         },
     )
     .await;
@@ -557,6 +558,7 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
                 &Request::DeleteWorktreeLocal {
                     project_root: project_root.clone(),
                     worktree_id: id,
+                    agreed: None,
                 }
             )
             .await,

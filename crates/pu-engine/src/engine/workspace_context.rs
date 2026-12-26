@@ -155,11 +155,17 @@ impl WorkspaceContext {
             // The rest is done with commands.
             return note;
         }
-        if self.browser {
+        if self.browser && tools {
+            note.push_str("- Browser (its sign-ins are shared by every project on this machine; your tabs are your project's): `browser_open`, then `browser_act` by the refs in the outline it returns. A login page is the person's to complete: show it to them with `page_show` and ask them to click Sign In… in its pane, on the machine this project runs on.\n");
+        } else if self.browser {
             note.push_str("- Browser (its sign-ins are shared by every project on this machine; your tabs are your project's): `pu browser open <url>`, `pu browser tabs`, then `pu browser --tab <tab-id> snapshot`. Use the snapshot refs with `click` or `type` and refresh the snapshot after the page changes. A login page is the person's to complete: show it to them and ask them to click Sign In… in its pane, on the machine this project runs on.\n");
+        }
+        if self.browser {
             note.push_str("- To design an interface (a mock-up the person can look at), use the `pu-design` skill.\n");
         }
-        if self.simulator {
+        if self.simulator && tools {
+            note.push_str("- Phone simulator: `sim_power` starts one and shows it to the person, then `sim_act` by the refs in the outlines of `sim_snapshot`.\n");
+        } else if self.simulator {
             note.push_str("- Phone simulator: `pu sim open` starts one and shows it to the person, then `pu sim snapshot` and `tap` or `type` by its refs. `pu sim --help` has the rest.\n");
         }
         note.push_str("- PurePoint's skills reach every agent, whatever its harness: the `pu` skill has the CLI reference.");
@@ -172,7 +178,10 @@ impl WorkspaceContext {
         });
         if self.browser {
             note.push('\n');
-            note.push_str(pu_core::guidance::WORKSPACE);
+            note.push_str(match tools {
+                true => pu_core::guidance::WORKSPACE_TOOLS,
+                false => pu_core::guidance::WORKSPACE,
+            });
         }
         note
     }
@@ -310,7 +319,7 @@ impl WorkspaceContext {
 /// How an agent with PurePoint's tools works with other agents. The tools'
 /// own descriptions say how each is used.
 const TOOLS: &str = "\
-- You have PurePoint's tools: `agent_list`, `agent_read`, `agent_send`, `agent_spawn`, `agent_wait`, `agent_interrupt`, `agent_end` and `worktree_list`. Use them to work with other agents and worktrees, not the `pu` commands that do the same. If you don't see them, search your tools for `purepoint`; if they aren't there either, the `pu` skill has the commands.
+- You have PurePoint's tools: `agent_*` and `worktree_*` to work with other agents, `browser_*` and `sim_*` to check your work, `workspace_*` and `page_show` for the person's screen, and `trigger_*`, `swarm_run`, `machine_list` and others. Use them, not the `pu` commands that do the same. If you don't see them, search your tools for `purepoint`; if they aren't there either, the `pu` skill has the commands.
 - `agent_list` marks you with `you`, and shows your current name if you were renamed. `PU_AGENT_ID` is your own ID, and this note is at the path in `PU_AGENT_CONTEXT`.
 ";
 
@@ -495,11 +504,20 @@ mod tests {
         context.set_tools(true);
         let note = renamed.write().await.unwrap();
         assert!(note.contains("You are \"Ada\" (\"ag-design\")"));
-        assert!(note.contains("`agent_read`"));
-        for command in ["pu status", "pu read", "pu send", "pu --project"] {
-            assert!(!note.contains(command), "{command}");
+        assert!(note.contains("`agent_*`"));
+        for command in [
+            "status",
+            "read",
+            "send",
+            "--project",
+            "browser",
+            "sim",
+            "tab",
+        ] {
+            assert!(!note.contains(&format!("pu {command}")), "{command}");
         }
-        assert!(note.contains(pu_core::guidance::WORKSPACE));
+        assert!(note.contains("`browser_open`") && note.contains("`sim_power`"));
+        assert!(note.contains(pu_core::guidance::WORKSPACE_TOOLS));
 
         // Reopened without them.
         context.set_tools(false);

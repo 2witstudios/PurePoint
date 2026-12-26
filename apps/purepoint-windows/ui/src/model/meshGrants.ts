@@ -106,7 +106,18 @@ export const MESH_GROUP_OPS: readonly string[] = [
 /** What holding an operation allows besides (pu_core `mesh::policy::IMPLIED`). */
 export const MESH_IMPLIED: Readonly<Record<string, readonly string[]>> = {
   projects: ['mesh_project_settings_get', 'mesh_project_settings_update'],
-  spawn: ['get_config', 'list_agent_defs', 'role_list', 'skills_list', 'skill_read'],
+  spawn: [
+    'get_config',
+    'list_agent_defs',
+    'get_agent_def',
+    'list_swarm_defs',
+    'get_swarm_def',
+    'run_swarm',
+    'role_list',
+    'skills_list',
+    'skill_read',
+  ],
+  diff: ['worktree_changes'],
   conversation_get: ['agent_triggers_get'],
   conversation_submit: [
     'list_templates',
@@ -133,12 +144,8 @@ export const MESH_OPERATIONS: ReadonlySet<string> = new Set([
   ...Object.values(MESH_IMPLIED).flat(),
   'answer_workspace',
   'evaluate_gate',
-  'get_agent_def',
-  'get_swarm_def',
-  'list_swarm_defs',
   'mesh_join_announce',
   'mesh_project_settings_push',
-  'run_swarm',
   'workspace',
 ]);
 

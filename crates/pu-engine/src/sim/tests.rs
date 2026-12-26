@@ -689,6 +689,20 @@ async fn given_a_point_should_pick_the_element_there_and_save_its_picture() {
         let folder = std::fs::read_dir(w.dir.path().join("shared/screenshots"));
         folder.map_or(0, |folder| folder.count())
     };
+    let seen = format!(r#"{{"action":"picture","sim_id":"{}"}}"#, sim.sim_id);
+    let Ok(Response::Pictures {
+        of,
+        pictures,
+        goes_on,
+    }) = w.run(A, &ag, &seen).await
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (of, pictures.len(), goes_on),
+        (sim.sim_id.clone(), 1, false)
+    );
+    assert_eq!(saved(), 0, "it is in the answer, not in a file");
     let pick = |x: f64, y: f64| {
         serde_json::json!({ "action": "pick", "x": x, "y": y, "sim_id": sim.sim_id }).to_string()
     };
@@ -1462,6 +1476,7 @@ async fn given_a_peer_should_do_nothing_to_another_projects_simulator() {
     let ops = [
         r#""action":"snapshot""#,
         r#""action":"screenshot""#,
+        r#""action":"picture""#,
         r#""action":"location","at":{"latitude":1,"longitude":2}"#,
         r#""action":"text_size","size":"large""#,
         r#""action":"permission","app":"com.x","permission":"camera","decision":"grant""#,
@@ -1920,6 +1935,7 @@ async fn given_a_simulator_that_does_not_exist_should_say_not_found_to_attach_an
         r#""action":"rotate""#,
         r#""action":"appearance","appearance":"dark""#,
         r#""action":"screenshot""#,
+        r#""action":"picture""#,
         r#""action":"location","at":{"latitude":1,"longitude":2}"#,
         r#""action":"text_size","size":"large""#,
         r#""action":"permission","app":"com.x","permission":"camera","decision":"grant""#,

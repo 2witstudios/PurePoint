@@ -348,7 +348,7 @@ fn input_request(
     }
 }
 
-fn translate_keys(keys: &str) -> Result<Vec<u8>, Error> {
+pub(crate) fn translate_keys(keys: &str) -> Result<Vec<u8>, Error> {
     let mut result = Vec::new();
     for key in keys.split_whitespace() {
         match key {
