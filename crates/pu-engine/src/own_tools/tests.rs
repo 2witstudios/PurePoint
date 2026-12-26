@@ -987,3 +987,38 @@ async fn given_what_harnesses_have_should_bring_in_those_chosen() {
     };
     assert_eq!(found[0].already.as_deref(), Some("one"));
 }
+
+/// What the person has is never written over, and mending the file is enough.
+#[tokio::test]
+async fn given_a_file_that_cannot_be_read_should_say_so_until_it_is_mended() {
+    let world = World::new();
+    let saved = world.tools.save(world.tool("fake"), secrets(), None, None);
+    assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+    let path = world.dir.path().join("kept/secrets.json");
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "{ \"sesame-open").unwrap();
+
+    let tools = open(world.dir.path(), &world.callers);
+    for told in [
+        tools.list(),
+        tools.save(world.tool("other"), Secrets::new(), None, None),
+    ] {
+        let Response::Error { code, message, .. } = &told else {
+            panic!("{told:?}")
+        };
+        assert_eq!(code, "IO_ERROR");
+        assert!(
+            message.contains("secrets.json") && message.contains("Mend"),
+            "{message}"
+        );
+        assert!(!message.contains("sesame"), "{message}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"{ \"sesame-open");
+
+    std::fs::write(&path, good).unwrap();
+    let Response::OwnTools { tools, .. } = tools.list() else {
+        panic!()
+    };
+    assert_eq!(tools.len(), 1);
+    assert!(tools[0].missing.is_empty(), "{tools:?}");
+}

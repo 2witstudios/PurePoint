@@ -77,7 +77,10 @@ const LIST_WAIT: Duration = Duration::from_secs(20);
 const LIST_LOOK: Duration = Duration::from_secs(1);
 
 pub struct OwnTools {
-    store: Mutex<Result<Store, String>>,
+    /// Where it is kept, unless only in memory.
+    dir: Option<PathBuf>,
+    /// `None` while its files can't be read.
+    store: Mutex<Option<Store>>,
     /// Running, or about to.
     copies: Mutex<HashMap<Whose, Arc<Copy>>>,
     /// What last went wrong with an entry, by [`key`].
@@ -146,6 +149,10 @@ fn failed(error: std::io::Error) -> Response {
     refused("IO_ERROR", error.to_string())
 }
 
+fn open(dir: Option<&Path>) -> std::io::Result<Store> {
+    dir.map_or_else(|| Ok(Store::in_memory()), |dir| Store::open(dir.to_owned()))
+}
+
 impl OwnTools {
     pub(crate) fn new(
         dir: Option<PathBuf>,
@@ -153,15 +160,11 @@ impl OwnTools {
         login_env: Arc<LoginEnvironment>,
         home: PathBuf,
     ) -> Arc<Self> {
-        let store = match dir {
-            Some(dir) => Store::open(dir).map_err(|error| {
-                tracing::error!(%error, "the person's tools can't be read");
-                error.to_string()
-            }),
-            None => Ok(Store::in_memory()),
-        };
+        let store = open(dir.as_deref())
+            .inspect_err(|error| tracing::error!(%error, "the person's tools can't be read"));
         Arc::new_cyclic(|me| Self {
-            store: Mutex::new(store),
+            dir,
+            store: Mutex::new(store.ok()),
             copies: Mutex::default(),
             trouble: Mutex::default(),
             waiting: Mutex::default(),
@@ -177,12 +180,18 @@ impl OwnTools {
         })
     }
 
-    /// Work on what is kept. Files that can't be read are never written over.
+    /// Work on what is kept. Files that can't be read are never written over,
+    /// and are read again each time, so mending them is enough.
     fn store<T>(&self, work: impl FnOnce(&mut Store) -> T) -> Result<T, Refusal> {
-        match &mut *lock(&self.store) {
-            Ok(store) => Ok(work(store)),
-            Err(error) => Err(Box::new(refused("IO_ERROR", error.clone()))),
-        }
+        let mut kept = lock(&self.store);
+        let store = match kept.take() {
+            Some(store) => store,
+            None => open(self.dir.as_deref()).map_err(|error| {
+                let told = format!("{error}. Mend that file, or move it away to start without it");
+                Box::new(refused("IO_ERROR", told))
+            })?,
+        };
+        Ok(work(kept.insert(store)))
     }
 
     fn get(&self, name: &str) -> Result<Kept, Refusal> {
