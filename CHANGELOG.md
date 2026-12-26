@@ -117,7 +117,7 @@ This release gives every agent PurePoint as tools, lets you add your own tools o
 - **Agents have PurePoint as tools.** Every chat with Claude Code, Codex, pi, OpenCode or another ACP agent can start, message, wait for and end other agents, look at worktrees, use the browser and simulators, and show you a page, without the `pu` commands. Pictures come straight into the answer, and an agent waits for several others at once instead of checking on them again and again. There is nothing to set up, and the commands stay as they are. A Codex chat in a sandbox can look but not act. Claude Code on a computer whose organization sets its MCP servers goes without them and uses the commands. Turn them off under **PurePoint tools in chats** in Settings › Agents. See [PurePoint's tools over MCP](docs/guide/mcp.md).
 - **The same tools in a coding agent outside PurePoint**: add `pu mcp` to Claude Code, Codex, OpenCode or another harness that takes MCP servers.
 - **Your own tools, added once for every agent.** Add an MCP server or a program under **Agents & skills › Tools** on the Mac, iPad or Windows, or with `pu tool`, and agents have it in every harness and on every machine in your mesh. You sign in once, and no agent is shown the key. You can bring in the servers that Claude Code, Codex and OpenCode already have, and ask an agent to add one. See [Your own tools](docs/guide/your-tools.md).
-- **Roles limit what an agent may do.** Start one as `reviewer`, and it can read the code and comment on the pull request, but can't edit, push or start agents. Choose a role in the palette, or with `pu spawn --role`, or write your own in `.pu/roles/`. A role counts only once you have approved it, and again after each change. An agent never starts one that may do more than itself. Only Claude Code can be held to a list of commands, as `reviewer` has. A role isn't a sandbox: see [what it doesn't stop](docs/guide/roles.md#what-a-role-doesnt-stop).
+- **Roles limit what an agent may do.** Start one as `reviewer`, and it can read the code and comment on the pull request, but can't edit, push or start agents. Agents have full access unless you say otherwise, as before. Give a saved agent a role, use `pu spawn --role`, or write your own in `.pu/roles/`; the palette asks for a role only once you have one of your own. A role counts only once you have approved it, and again after each change. An agent never starts one that may do more than itself. Only Claude Code can be held to a list of commands, as `reviewer` has. A role isn't a sandbox: see [what it doesn't stop](docs/guide/roles.md#what-a-role-doesnt-stop).
 - **See what your agents did in PurePoint** with `pu audit`: who started, messaged, stopped or removed what, and what was refused. It records no message, path or output.
 
 ### Changed
@@ -129,7 +129,7 @@ This release gives every agent PurePoint as tools, lets you add your own tools o
 
 ### Fixed
 
-- **Leaving a mesh always closes the connections to its other machines.** If the mesh's files couldn't be read at that moment, they could stay open.
+- **Leaving a mesh always closes the connections to its other machines.** If the mesh's files couldn't be read at that moment, or a connection had only just been made, it could stay open.
 - **Help and errors in the list on Agents & skills are shown in full** on the Mac and iPad, not cut to one line.
 
 ## [0.20.1] — 2026-12-25

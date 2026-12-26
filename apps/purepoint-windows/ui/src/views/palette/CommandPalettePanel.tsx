@@ -38,7 +38,7 @@ import {
   spawnLocationTitle,
 } from '../../model/locationPicker.ts';
 import { CommandPaletteFlow, type CommandPalettePhase } from '../../model/commandPaletteFlow.ts';
-import { type RoleSource, roleNote, startsInRole } from '../../model/roles.ts';
+import { type RoleSource, roleNote, rolesAreOffered, startsInRole } from '../../model/roles.ts';
 import { normalizeWorktreeName } from '../../model/worktreeName.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { CommandPaletteRowView, paletteRowId } from './CommandPaletteRowView.tsx';
@@ -136,7 +136,11 @@ export function CommandPalettePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [takesRole, rolesAt, placeId],
   );
-  const { roles, reload } = useRoles(roleSource);
+  const { roles: found, reload } = useRoles(roleSource);
+  const roles =
+    found !== null && starts !== null && rolesAreOffered(found, starts.role, view.role)
+      ? found
+      : null;
   /** The person just approved a role: once that is read, they go on typing. */
   const approved = useRef(false);
   const roleSays =

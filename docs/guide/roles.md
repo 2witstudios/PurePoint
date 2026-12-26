@@ -6,7 +6,7 @@ A role limits what one agent may do. Give a reviewer the role `reviewer`, and it
 pu spawn "review PR 42" --role reviewer
 ```
 
-In the Mac, Windows and iPad apps, choose the role in the command palette when you start an agent. A chat shows its role beside its name. A [saved agent](workflows/templates-and-definitions.md#agent-defs) can have one too.
+In the Mac, Windows and iPad apps, give a [saved agent](workflows/templates-and-definitions.md#agent-defs) a role under Agents & skills. Once you have written a role of your own, the command palette also asks which one an agent starts in; until then it doesn't mention them. A chat shows its role beside its name.
 
 An agent keeps the role it was started in. To change it, start another agent.
 

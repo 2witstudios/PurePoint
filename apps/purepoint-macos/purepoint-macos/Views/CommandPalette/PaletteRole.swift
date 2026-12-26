@@ -10,8 +10,13 @@ final class PaletteRole {
     var name: String {
         didSet { if name != oldValue { changed() } }
     }
-    /// Nil until they are read, and where that computer has none to offer: then nothing is shown.
-    private(set) var roles: [RoleInfo]?
+    /// Nil until they are read, and where there is nothing to choose: then nothing is shown.
+    var roles: [RoleInfo]? {
+        found.flatMap { Roles.areOffered($0, starts: starts, chosen: name) ? $0 : nil }
+    }
+    private var found: [RoleInfo]?
+    /// The role its definition says.
+    private let starts: String
     /// Why the last approval didn't go through.
     private(set) var failure: String?
     private(set) var isApproving = false
@@ -26,6 +31,7 @@ final class PaletteRole {
     init(agent: String, name: String) {
         self.agent = agent
         self.name = name
+        starts = name
     }
 
     var chosen: RoleInfo? { roles?.first { $0.name == name } }
@@ -39,7 +45,7 @@ final class PaletteRole {
 
     func read(from source: RoleSource) async {
         self.source = source
-        roles = nil
+        found = nil
         failure = nil
         changed()
         await read()
@@ -49,9 +55,9 @@ final class PaletteRole {
         guard let source else { return }
         reads += 1
         let read = reads
-        let found = await source.list()
+        let listed = await source.list()
         guard read == reads else { return }
-        roles = found
+        found = listed
         changed()
     }
 

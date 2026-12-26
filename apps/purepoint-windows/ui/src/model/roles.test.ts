@@ -4,7 +4,7 @@ import { CLAUDE, TERMINAL, WORKTREE } from './agentVariant.ts';
 import { agentDefItem, builtInItem, swarmItem } from './commandPalette.ts';
 import { CommandPaletteFlow } from './commandPaletteFlow.ts';
 import { agentDef, swarmDef } from './commandPaletteFixtures.ts';
-import { roleNote, roleReview, startsInRole } from './roles.ts';
+import { roleNote, roleReview, rolesAreOffered, startsInRole } from './roles.ts';
 
 export function roleInfo(name: string, more: Partial<RoleInfo> = {}): RoleInfo {
   return {
@@ -125,4 +125,20 @@ describe('what there is to approve', () => {
       'same a\\u{202e}b\\u{200b}\tc\\u{1b}[2K',
     ]);
   });
+});
+
+it('is asked for in the palette only where there is a role of one’s own', () => {
+  const role = (name: string, place: RoleInfo['place']): RoleInfo => ({
+    name,
+    place,
+    approved: true,
+    digest: name,
+    content: '',
+  });
+  const builtIn = [role('full', 'built_in'), role('reviewer', 'built_in')];
+  expect(rolesAreOffered(builtIn, 'full', 'full')).toBe(false);
+  expect(rolesAreOffered(builtIn, 'reviewer', 'full')).toBe(true);
+  expect(rolesAreOffered(builtIn, 'full', 'lead')).toBe(true);
+  expect(rolesAreOffered([...builtIn, role('lead', 'project')], 'full', 'full')).toBe(true);
+  expect(rolesAreOffered([...builtIn, role('lead', 'machine')], 'full', 'full')).toBe(true);
 });

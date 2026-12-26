@@ -324,6 +324,25 @@ async fn given_a_socket_that_cannot_bind_should_retry_it_and_show_it_in_mesh_sta
     assert!(unbound().await.is_empty(), "no longer listed");
 }
 
+/// A client that has connected, and that the daemon hasn't got to yet, is told
+/// too. (On Windows its pipe could otherwise stay open with nobody behind it.)
+#[tokio::test]
+async fn given_a_client_still_waiting_when_its_socket_ends_should_be_told() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let mut served = HashMap::new();
+    let limit = Arc::new(Semaphore::new(64));
+    reconcile(&b.engine, &limit, PeerIdentity::is_same_user, &mut served);
+    let to_a = path(&b, &a.member_id);
+    // One thread, and nothing gives it to the accept loop before the removal.
+    let mut open = Client::connect(&to_a).await;
+    remove(served.remove(&a.member_id).unwrap(), NOT_IN_MESH);
+
+    let last = open.line().await.expect("a closing line");
+    assert_eq!(refusal(&last).0, NOT_IN_MESH);
+    until_served("A's socket removed", &to_a, false).await;
+}
+
 /// What can't be read just when the mesh changed (Windows holds a file that
 /// is being deleted) is read again: nothing else would close the sockets of
 /// a mesh that was left.

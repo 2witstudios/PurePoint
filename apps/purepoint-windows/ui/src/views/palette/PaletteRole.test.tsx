@@ -72,13 +72,20 @@ const enter = () => {
 
 describe('the palette Role', () => {
   it('is Full until another is chosen, which goes with the agent', async () => {
-    const { onSelect } = await open(builtInItem(CLAUDE), [full, reviewer]);
+    const { onSelect } = await open(builtInItem(CLAUDE), [full, reviewer, changed]);
     expect(screen.getByRole('combobox', { name: 'Role' })).toHaveValue('full');
     expect(screen.queryByRole('status')).toBeNull();
     choose('reviewer');
     expect(screen.getByRole('status')).toHaveTextContent('not by a sandbox');
     enter();
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ role: 'reviewer' }));
+  });
+
+  it('is not mentioned to someone who has written none', async () => {
+    const { onSelect } = await open(builtInItem(CLAUDE), [full, reviewer]);
+    expect(screen.queryByRole('combobox', { name: 'Role' })).toBeNull();
+    enter();
+    expect(onSelect).toHaveBeenCalledOnce();
   });
 
   it('is what an agent is set up with', async () => {
@@ -118,7 +125,7 @@ describe('the palette Role', () => {
   });
 
   it('starts nothing in a role that this kind of agent cannot be held to', async () => {
-    const { onSelect } = await open(builtInItem(CODEX), [full, reviewer]);
+    const { onSelect } = await open(builtInItem(CODEX), [full, reviewer, changed]);
     choose('reviewer');
     expect(screen.getByRole('status')).toHaveTextContent('only Claude');
     enter();

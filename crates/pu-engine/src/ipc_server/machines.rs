@@ -107,6 +107,10 @@ const BIND_RETRY: std::time::Duration = if cfg!(test) {
     std::time::Duration::from_secs(5)
 };
 
+/// How long an endpoint that was removed still takes connections: whoever had
+/// connected by then is told why it ends.
+const LAST_ACCEPTS: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// One served endpoint.
 struct Served {
     /// The socket file (a Windows pipe has none), removed with the
@@ -299,10 +303,10 @@ fn bind(path: &Path) -> std::io::Result<Listener> {
     Listener::bind(&Endpoint::for_socket(path)?)
 }
 
-/// Stop serving: no new connection, and every open one ends with `code`.
+/// Stop serving: every open connection ends with `code`, and so does one that
+/// waits to be accepted ([`accept_loop`] ends by itself).
 fn remove(endpoint: Served, code: &'static str) {
     let _ = endpoint.close.send(Some(code));
-    endpoint.accept.abort();
     remove_files(&endpoint.path);
 }
 
@@ -324,8 +328,18 @@ async fn accept_loop(
     member: String,
     closed: watch::Receiver<Option<&'static str>>,
 ) {
+    let mut ends = closed.clone();
+    let mut last = None;
     loop {
-        let (stream, peer) = match listener.accept().await {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            _ = removed(&mut ends), if last.is_none() => {
+                last = Some(tokio::time::Instant::now() + LAST_ACCEPTS);
+                continue;
+            }
+            () = until(last) => return,
+        };
+        let (stream, peer) = match accepted {
             Ok(accepted) => accepted,
             Err(error) => {
                 tracing::warn!(%member, "virtual socket accept failed: {error}");
@@ -349,6 +363,13 @@ async fn accept_loop(
             let caller = Caller::of(&engine, pid);
             handle_connection(stream, engine, caller, member, closed).await;
         });
+    }
+}
+
+async fn until(end: Option<tokio::time::Instant>) {
+    match end {
+        Some(end) => tokio::time::sleep_until(end).await,
+        None => std::future::pending().await,
     }
 }
 

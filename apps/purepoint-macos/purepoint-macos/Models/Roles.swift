@@ -32,6 +32,8 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
     }
 
     let name: String
+    /// Where it comes from: `built_in`, `machine` or `project`.
+    var place: String? = nil
     /// Nil when `problem` says why the file can't be used.
     var role: Role? = nil
     var problem: String? = nil
@@ -45,7 +47,7 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
     let content: String
 
     private enum CodingKeys: String, CodingKey {
-        case name, role, problem, approved, digest, content
+        case name, place, role, problem, approved, digest, content
         case approvedBefore = "approved_before"
     }
 }
@@ -67,6 +69,12 @@ nonisolated enum Roles {
 
     /// `name` as a request carries it: nothing for Full.
     static func sent(_ name: String) -> String? { name == full ? nil : name }
+
+    /// Whether the palette asks for a role at all. Someone who has written none and starts a plain
+    /// agent sees nothing of them.
+    static func areOffered(_ roles: [RoleInfo], starts: String, chosen: String) -> Bool {
+        starts != full || chosen != full || roles.contains { $0.place != "built_in" }
+    }
 
     static let held = "Held to it by PurePoint's checks, not by a sandbox."
 

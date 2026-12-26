@@ -60,6 +60,16 @@ struct RolesTests {
 
     // MARK: - What starts in a role
 
+    @Test func thePaletteShouldAskOnlyWhereThereIsARoleOfOnesOwn() {
+        let role = { RoleInfo(name: $0, place: $1, approved: true, digest: $0, content: "") }
+        let builtIn = [role("full", "built_in"), role("reviewer", "built_in")]
+        #expect(!Roles.areOffered(builtIn, starts: "full", chosen: "full"))
+        #expect(Roles.areOffered(builtIn, starts: "reviewer", chosen: "full"))
+        #expect(Roles.areOffered(builtIn, starts: "full", chosen: "lead"))
+        #expect(Roles.areOffered(builtIn + [role("lead", "project")], starts: "full", chosen: "full"))
+        #expect(Roles.areOffered(builtIn + [role("lead", "machine")], starts: "full", chosen: "full"))
+    }
+
     @Test func anItemStartsInFullUnlessItsDefinitionSaysAnother() throws {
         let role = { (item: CommandPaletteItem) in item.startsInRole?.role }
         #expect(role(.builtIn(.claude)) == "full")

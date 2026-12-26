@@ -17,6 +17,20 @@ export interface RoleSource {
   approve(role: RoleInfo): Promise<string | null>;
 }
 
+/**
+ * Whether the palette asks for a role at all. Someone who has written none and starts a plain
+ * agent sees nothing of them.
+ */
+export function rolesAreOffered(
+  roles: readonly RoleInfo[],
+  starts: string,
+  chosen: string,
+): boolean {
+  return (
+    starts !== FULL_ROLE || chosen !== FULL_ROLE || roles.some((role) => role.place !== 'built_in')
+  );
+}
+
 /** The agent `item` starts and the role it is set up with; null when it has none. */
 export function startsInRole(
   item: CommandPaletteItem,
