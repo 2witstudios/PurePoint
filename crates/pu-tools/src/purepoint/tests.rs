@@ -1,6 +1,5 @@
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-
 use super::*;
 
 /// This machine's daemon as its answers alone. `answer` gives none to a
