@@ -653,7 +653,7 @@ impl IpcServer {
         {
             return Answered::Done(
                 Box::pin(relay::handle_peer_call(
-                    reader, pending, writer, engine, member, call,
+                    reader, pending, writer, engine, principal, member, call,
                 ))
                 .await,
             );
@@ -741,7 +741,11 @@ impl IpcServer {
         // What a long reply holds until its end is written.
         let (parts, mut batches) = Parts::wire(writer.account());
         // Boxed, or a request that waits for room holds this twice over.
-        let reply = Box::pin(engine.answer_in_parts(principal, request, &parts));
+        let reply = Box::pin(crate::callers::acting_for(
+            engine.callers(),
+            principal,
+            engine.answer_in_parts(principal, request, &parts),
+        ));
         let response = if cancel_on_disconnect {
             tokio::select! {
                 biased;

@@ -65,6 +65,15 @@ fn introduction(request: &Request) -> Option<Request> {
     })
 }
 
+/// Send `request` to the local daemon and hand over the connection, for one
+/// whose answer is a stream. Says who asks, like every request.
+pub async fn open(
+    socket: &Path,
+    request: &Request,
+) -> Result<(pu_transport::ReadHalf, pu_transport::WriteHalf), Error> {
+    asked(socket, request, &serde_json::to_string(request)?).await
+}
+
 /// Connect to the daemon behind `socket`: its Unix socket, or on Windows the
 /// private named pipe derived from that path (verified before any byte is
 /// sent). Never starts a daemon.

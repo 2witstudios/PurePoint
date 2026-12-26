@@ -109,7 +109,16 @@ impl Caller {
             }) => {
                 let mut principal = match credential {
                     Some(credential) => callers.by_credential(&process, credential)?,
-                    None => callers.by_environment(process, run_id.as_deref())?,
+                    None => {
+                        let caller = callers.by_environment(process, run_id.as_deref())?;
+                        if caller == Principal::Local
+                            && let Some(run_id) = run_id
+                            && engine.was_an_agents(run_id).await
+                        {
+                            return Err(crate::callers::old_shell());
+                        }
+                        caller
+                    }
                 };
                 if let Principal::Agent(agent) = &mut principal {
                     agent.call.clone_from(call);

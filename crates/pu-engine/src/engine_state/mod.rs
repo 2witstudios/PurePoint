@@ -33,6 +33,7 @@ use rusqlite::{Connection, OpenFlags};
 pub use operations::{OpBegin, OpState, Operation};
 pub use process_identity::ProcessIdentity;
 pub use reconcile::{ReconcileReport, RunSweeper, SweepOutcome, WorktreeOutcome};
+pub(crate) use runs::get_run;
 pub use runs::{AgentControl, CurrentRun, Launch, LaunchAccepted, RunRecord, RunStage};
 
 pub use pu_core::config::RUN_ID_ENV;

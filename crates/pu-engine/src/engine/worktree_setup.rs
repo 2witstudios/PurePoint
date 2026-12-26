@@ -138,10 +138,9 @@ impl Engine {
         let mut env = self.terminal_env().await;
         crate::build_cache::apply_cargo_target_env(&mut env, Some(worktree));
         // It acts for whoever asked for the worktree.
-        let started = |pid| {
-            let caller = launcher.principal(project_root);
-            self.callers.register(pid, &caller)
-        };
+        let caller = launcher.principal(project_root);
+        env.extend(self.callers.environment(&caller));
+        let started = |pid| self.callers.register(pid, &caller);
         run_setup(command, worktree, env, SETUP_TIMEOUT, started)
             .await
             .map_err(|reason| Response::Error {

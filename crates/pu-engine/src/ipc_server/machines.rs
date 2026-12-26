@@ -426,6 +426,7 @@ async fn handle_connection(
                 &mut pending,
                 &mut writer,
                 &engine,
+                caller.principal(),
                 &member,
                 &request,
                 Carry::Socket,

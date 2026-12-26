@@ -5,7 +5,7 @@ use std::path::Path;
 
 use pu_core::protocol::{Request, Response};
 
-pub use pu_tools::client::{Daemon, connect, send_local_request};
+pub use pu_tools::client::{Daemon, open, send_local_request};
 
 use crate::error::CliError;
 

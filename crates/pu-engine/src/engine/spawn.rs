@@ -415,7 +415,8 @@ impl Engine {
         let shell = crate::os::login_shell();
         let agent_id = pu_core::id::agent_id();
 
-        let env = self.terminal_env().await;
+        let mut env = self.terminal_env().await;
+        env.extend(self.callers.environment(principal));
         let spawn_config = SpawnConfig {
             args: crate::os::interactive_shell_args(&shell),
             command: shell,

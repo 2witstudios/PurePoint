@@ -64,12 +64,34 @@ struct Runs {
 struct Run {
     /// `None` when it acts for the person.
     agent: Option<AgentCaller>,
+    /// It is no run of its own, but was started for this one, if that has an
+    /// ID, and stands for the agent no longer than that lasts.
+    of: Option<String>,
     /// `None` until its process exists.
     root: Option<Process>,
     /// What an ending run left: process IDs with their start times.
     left: HashSet<(u32, u64)>,
     /// SHA-256 of its credential's secret, once it has one.
     secret: Option<[u8; 32]>,
+}
+
+impl Runs {
+    /// Whether `run_id` may still ask for anything.
+    fn lives(&self, run_id: &str) -> bool {
+        let run = self.live.get(run_id);
+        run.is_some_and(|run| match run.of.as_deref() {
+            None | Some("") => true,
+            Some(of) => self.lives(of),
+        })
+    }
+
+    fn end(&mut self, run_id: &str) -> Option<Run> {
+        let run = self.live.remove(run_id)?;
+        if run.agent.is_some() && run.of.is_none() {
+            self.over.insert(run_id.to_owned());
+        }
+        Some(run)
+    }
 }
 
 impl Run {
@@ -132,6 +154,10 @@ pub(crate) fn unknown() -> Refusal {
     refused("the calling process ended before PurePoint could tell whose it is")
 }
 
+pub(crate) fn old_shell() -> Refusal {
+    refused("this shell was started by an agent that has ended: open a new one")
+}
+
 const ENDED: &str = "the agent run this comes from has ended";
 
 /// A process the daemon started for itself or for someone, for as long as
@@ -141,12 +167,53 @@ const ENDED: &str = "the agent run this comes from has ended";
 pub(crate) struct Registered {
     callers: Arc<Callers>,
     id: String,
+    #[cfg(unix)]
+    tracked: bool,
 }
 
 impl Drop for Registered {
+    /// What it leaves running still stands for the agent. For the person that
+    /// needs no telling.
     fn drop(&mut self) {
-        self.callers.ended(&self.id, HashSet::new());
+        let (callers, id) = (Arc::clone(&self.callers), std::mem::take(&mut self.id));
+        #[cfg(unix)]
+        if self.tracked {
+            let looks = move || {
+                let of = id.clone();
+                crate::guardian::tracker::until_gone(&of, move || callers.forget(&id));
+            };
+            // It looks at every process, which takes some milliseconds.
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => drop(runtime.spawn_blocking(looks)),
+                Err(_) => looks(),
+            }
+            return;
+        }
+        callers.forget(&id);
     }
+}
+
+tokio::task_local! {
+    /// Whom the request being answered is for.
+    static ACTING: (Arc<Callers>, Principal);
+}
+
+/// Answer a request of `caller`. What is started meanwhile with
+/// [`started_for_the_caller`] stands for them.
+pub(crate) async fn acting_for<T>(
+    callers: &Arc<Callers>,
+    caller: &Principal,
+    answer: impl Future<Output = T>,
+) -> T {
+    let acting = (Arc::clone(callers), caller.clone());
+    ACTING.scope(acting, answer).await
+}
+
+/// The process `pid` stands for whoever's request this is part of, if it is
+/// part of one, until what this returns is dropped.
+pub(crate) fn started_for_the_caller(pid: u32) -> Option<Registered> {
+    let start = |(callers, caller): &(Arc<Callers>, Principal)| callers.enlist(pid, caller);
+    ACTING.try_with(start).ok()
 }
 
 impl Callers {
@@ -154,9 +221,10 @@ impl Callers {
         self.runs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn add(&self, id: &str, agent: Option<AgentCaller>, root: Option<Process>) {
+    fn add(&self, id: &str, agent: Option<AgentCaller>, of: Option<String>, root: Option<Process>) {
         let run = Run {
             agent,
+            of,
             root,
             left: HashSet::new(),
             secret: None,
@@ -167,7 +235,7 @@ impl Callers {
 
     /// A run is about to start its process.
     pub(crate) fn accepted(&self, run_id: &str, subject: Subject) {
-        self.add(run_id, subject.caller(run_id), None);
+        self.add(run_id, subject.caller(run_id), None, None);
     }
 
     /// Its process is `pid`. To be called as soon as that exists: until then
@@ -181,28 +249,65 @@ impl Callers {
     }
 
     /// The process `pid` that the daemon started is not a run, and acts for
-    /// `caller` until what this returns is dropped.
+    /// `caller` until what this returns is dropped, and what it started until
+    /// that ends. It leads its own session or group.
     pub(crate) fn register(self: &Arc<Self>, pid: u32, caller: &Principal) -> Registered {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut registered = self.enlist(pid, caller);
+        #[cfg(unix)]
+        if caller.agent().is_some()
+            && let Some(root) = Process::of(pid)
+        {
+            crate::guardian::tracker::track(&registered.id, (pid, root.started));
+            registered.tracked = true;
+        }
+        registered
+    }
+
+    /// What to add to the environment of a process that is started for
+    /// `caller`: the run it stands for, which it keeps however it detaches.
+    pub(crate) fn environment(&self, caller: &Principal) -> Option<(String, String)> {
+        let mut run_id = caller.agent()?.run_id.clone();
+        let runs = self.runs();
+        while let Some(of) = runs.live.get(&run_id).and_then(|run| run.of.clone()) {
+            run_id = of;
+        }
+        (!run_id.is_empty()).then(|| (pu_core::config::RUN_ID_ENV.to_owned(), run_id))
+    }
+
+    /// [`Self::register`], for one that leaves nothing behind.
+    fn enlist(self: &Arc<Self>, pid: u32, caller: &Principal) -> Registered {
         let id = crate::engine_state::new_id("c");
         let agent = caller.agent().map(|agent| AgentCaller {
             run_id: id.clone(),
             ..agent.clone()
         });
-        self.add(&id, agent, Process::of(pid));
+        let of = caller.agent().map(|agent| agent.run_id.clone());
+        self.add(&id, agent, of, Process::of(pid));
         Registered {
             callers: Arc::clone(self),
             id,
+            #[cfg(unix)]
+            tracked: false,
         }
+    }
+
+    /// As a daemon that has just started.
+    #[cfg(test)]
+    pub(crate) fn forget_all(&self) {
+        *self.runs() = Runs::default();
+    }
+
+    fn forget(&self, id: &str) {
+        self.runs().live.remove(id);
+        self.changed.notify_waiters();
     }
 
     /// Its process is gone, so its credential no longer counts. What it
     /// `left` is about to be stopped, and may ask for nothing meanwhile.
     pub(crate) fn ending(&self, run_id: &str, left: HashSet<(u32, u64)>) {
         let mut runs = self.runs();
-        if let Some(mut run) = runs.live.remove(run_id) {
-            if run.agent.is_some() {
-                runs.over.insert(run_id.to_owned());
-            }
+        if let Some(mut run) = runs.end(run_id) {
             run.left = left;
             runs.ending.insert(run_id.to_owned(), run);
         }
@@ -217,8 +322,13 @@ impl Callers {
         if left.is_empty() {
             runs.ending.remove(run_id);
         } else if let Some(run) = runs.ending.get_mut(run_id) {
-            run.left = left;
+            // Its own ID, and that of its session, can be another's from now.
+            (run.root, run.left) = (None, left);
         }
+        let alive =
+            |(pid, at): &(u32, u64)| Process::of(*pid).is_some_and(|now| now.started == *at);
+        runs.ending
+            .retain(|_, run| run.root.is_some() || run.left.iter().any(alive));
     }
 
     /// A new credential for a live run, the only one that counts. The secret
@@ -252,9 +362,7 @@ impl Callers {
     /// run ends.
     pub(crate) fn still(&self, caller: &Principal) -> Result<(), Refusal> {
         match caller {
-            Principal::Agent(agent) if !self.runs().live.contains_key(&agent.run_id) => {
-                Err(refused(ENDED))
-            }
+            Principal::Agent(agent) if !self.runs().lives(&agent.run_id) => Err(refused(ENDED)),
             _ => Ok(()),
         }
     }
@@ -265,7 +373,7 @@ impl Callers {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if !self.runs().live.contains_key(&run_id) {
+            if !self.runs().lives(&run_id) {
                 return;
             }
             changed.await;
@@ -279,9 +387,14 @@ impl Callers {
             caller: Principal::Local,
             by_daemon: false,
         };
-        // The system named no process, as for one outside this container.
         let Some(pid) = pid.filter(|pid| *pid > 0) else {
-            return Ok(person);
+            // Linux names none for a process outside this container. Windows
+            // always can, but for one that is gone.
+            return if cfg!(windows) {
+                Err(unknown())
+            } else {
+                Ok(person)
+            };
         };
         let deadline = tokio::time::Instant::now() + REGISTERED_WITHIN;
         loop {
@@ -322,8 +435,11 @@ impl Callers {
         let runs = self.runs();
         // The nearest wins: a daemon inside an agent knows only its own.
         for process in line {
-            if let Some(run) = runs.live.values().find(|run| run.has(process)) {
-                return Ok(Behind::Registered(run.caller()));
+            if let Some((id, run)) = runs.live.iter().find(|(_, run)| run.has(process)) {
+                return runs
+                    .lives(id)
+                    .then(|| Behind::Registered(run.caller()))
+                    .ok_or_else(|| refused(ENDED));
             }
             if let Some(run) = runs.ending.values().find(|run| run.has(process)) {
                 return match run.agent {
@@ -335,16 +451,15 @@ impl Callers {
         // Detached, so the line to its run is broken.
         for process in line {
             for run_id in process::runs_that_left(process) {
-                if let Some(run) = runs.live.get(&run_id) {
+                if let Some(run) = runs.live.get(&run_id).filter(|_| runs.lives(&run_id)) {
                     return Ok(Behind::Registered(run.caller()));
                 }
-                if runs.over.contains(&run_id) {
+                if runs.live.contains_key(&run_id) || runs.over.contains(&run_id) {
                     return Err(refused(ENDED));
                 }
             }
         }
-        let own = std::process::id();
-        if line.iter().any(|process| process.parent == own) && !hosted_by_a_test() {
+        if line.iter().any(process::is_the_daemons) && !hosted_by_a_test() {
             return Ok(Behind::TheDaemon);
         }
         Ok(Behind::Nobody)
@@ -362,13 +477,17 @@ impl Callers {
         let runs = self.runs();
         match runs.live.get(run_id) {
             Some(run) => Ok(run.caller()),
-            None if runs.over.contains(run_id) => Err(refused(
-                "this shell was started by an agent that has ended: open a new one",
-            )),
-            // An earlier daemon's, or another's as when PurePoint's own tests
-            // run inside an agent.
+            None if runs.over.contains(run_id) => Err(old_shell()),
+            // An earlier daemon's ([`Self::never_had`]), or another's as when
+            // PurePoint's own tests run inside an agent.
             None => Ok(known.caller),
         }
+    }
+
+    /// Whether `run_id` is none that began since this daemon did.
+    pub(crate) fn never_had(&self, run_id: &str) -> bool {
+        let runs = self.runs();
+        !runs.live.contains_key(run_id) && !runs.over.contains(run_id)
     }
 
     /// The agent `credential` proves. A caller that presents one that proves

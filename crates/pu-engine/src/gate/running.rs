@@ -116,6 +116,7 @@ impl RunningChecks {
             .current_dir(cwd)
             .env_clear()
             .envs(env.iter().map(|(name, value)| (name, value)))
+            .envs(self.0.callers.environment(caller))
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer)

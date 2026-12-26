@@ -255,6 +255,49 @@ async fn given_a_credential_that_proves_nothing_should_refuse_and_close() {
     assert_eq!(daemon.operations().await, [refused]);
 }
 
+/// A process that outlived the last daemon, or a `tmux` server of the
+/// person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_run_of_an_earlier_daemons_should_refuse_an_agents_and_know_the_persons() {
+    let state = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    engine.init_engine_state(state.path()).await.unwrap();
+    let daemon = Daemon::of(engine).await;
+    for (id, by) in [("ag-shell", None), ("ag-theirs", Some("ag-1"))] {
+        let entry = serde_json::json!({
+            "id": id, "name": id, "agentType": "terminal", "status": "broken",
+            "startedAt": "2026-10-10T00:00:00Z", "startedBy": by.as_slice(),
+        });
+        let entry = serde_json::from_value(entry).unwrap();
+        pu_core::manifest::update_manifest(Path::new(&daemon.project_root), |mut manifest| {
+            manifest.agents.insert(id.into(), entry);
+            manifest
+        })
+        .unwrap();
+    }
+    for (agent, refused) in [("ag-shell", false), ("ag-theirs", true), ("ag-gone", true)] {
+        let launcher = daemon.engine.run_launcher().unwrap();
+        let subject = Subject {
+            agent_id: agent.into(),
+            project_root: daemon.project_root.clone(),
+            terminal: false,
+            started_by: Vec::new(),
+        };
+        let run = launcher.accept(subject, "spawn", None).await.unwrap();
+        let run_id = run.run_id().to_owned();
+        drop(run);
+        daemon.engine.callers().forget_all();
+        let mut client = daemon.dial().await;
+        client.say(&from_shell_of(&run_id)).await;
+        let answer = client.ask(&Request::WhoAmI).await;
+        assert_eq!(
+            matches!(answer, Response::Error { .. }),
+            refused,
+            "{agent}: {answer:?}"
+        );
+    }
+}
+
 /// A `pu` that got no answer would start a second daemon.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -379,6 +422,27 @@ async fn given_a_request_for_another_machine_should_record_it_and_the_machine() 
     assert_eq!(fields["op"], "status");
     assert_eq!(fields["machine"], "m-gone");
     assert_eq!(fields["outcome"], format!("error:{}", code(&answer)));
+}
+
+/// What follows a call goes to the other machine, which doesn't know the
+/// agent.
+#[tokio::test]
+async fn given_what_an_agent_sends_after_a_call_should_record_each_kind_once() {
+    let daemon = Daemon::start().await;
+    daemon.run_here();
+    let agent = crate::test_helpers::agent_caller("ag-1", &daemon.project_root);
+    let typed = serde_json::json!({"type": "input", "agent_id": "ag-9", "data": "6869"});
+    let resized = serde_json::json!({"type": "resize", "agent_id": "ag-9", "cols": 80, "rows": 24});
+    let lines = format!("{typed}\nnot a request\n{typed}\n{resized}\n{typed}");
+    for caller in [&agent, &Principal::Local] {
+        let mut overheard = relay::Overheard::new(&daemon.engine, caller, "m-mini");
+        for bytes in lines.as_bytes().chunks(7) {
+            overheard.pass(bytes).await;
+        }
+    }
+    assert_eq!(daemon.operations().await, ["input ok", "resize ok"]);
+    let fields = &daemon.audit().await[0].fields;
+    assert_eq!((&*fields["machine"], &*fields["agent"]), ("m-mini", "ag-9"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

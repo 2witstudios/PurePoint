@@ -41,6 +41,21 @@ impl Process {
     }
 }
 
+/// Whether the daemon started `process`, whoever for: it is a child of the
+/// daemon, or in the session or group that the daemon leads.
+pub(super) fn is_the_daemons(process: &Process) -> bool {
+    let daemon = std::process::id();
+    if process.pid == daemon {
+        return false;
+    }
+    if process.parent == daemon {
+        // On Windows it can be the child of an earlier process with that ID.
+        return !cfg!(windows)
+            || Process::of(daemon).is_none_or(|daemon| process.started >= daemon.started);
+    }
+    cfg!(unix) && (process.group == daemon || process.session == daemon)
+}
+
 /// `pid` and the processes above it, nearest first.
 pub(super) fn line_of(pid: u32, deepest: usize) -> Result<Vec<Process>, Unread> {
     let mut line = vec![imp::read(pid)?];
@@ -75,8 +90,11 @@ pub(super) fn line_of(pid: u32, deepest: usize) -> Result<Vec<Process>, Unread> 
 pub(super) fn runs_that_left(process: &Process) -> Vec<String> {
     #[cfg(unix)]
     {
-        let ids = [process.pid, process.session, process.group];
-        let mut runs = crate::guardian::tracker::runs_of(ids, process.started);
+        let mut runs = crate::guardian::tracker::runs_of(
+            (process.pid, process.started),
+            [process.session, process.group],
+            |pid| Process::of(pid).map(|now| now.started),
+        );
         runs.extend(imp::cgroup_names(process.pid));
         if crate::guardian::table::ENVIRONMENT_READABLE {
             runs.extend(crate::guardian::table::run_id_of(process.pid));

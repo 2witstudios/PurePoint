@@ -230,17 +230,111 @@ async fn given_a_process_of_the_daemons_that_nobody_stands_for_should_refuse_it(
 async fn given_a_command_the_daemon_runs_for_someone_should_be_them_while_it_runs() {
     let run = waits();
     let callers = Arc::new(Callers::default());
+    callers.accepted("r-ag-1", subject("ag-1", &[]));
     let asker = crate::test_helpers::agent_caller("ag-1", "/work");
     let registered = callers.register(run.pid(), &asker);
     let known = callers.by_process(Some(run.pid())).await.unwrap();
     assert_eq!(known.caller.agent().unwrap().agent_id, "ag-1");
     callers.still(&known.caller).unwrap();
-    drop(registered);
-    assert_eq!(refusal(callers.still(&known.caller)), ENDED);
+    drop((run, registered));
+    let started = std::time::Instant::now();
+    while callers.still(&known.caller).is_ok() {
+        assert!(started.elapsed() < Duration::from_secs(20), "never over");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
+    let run = waits();
     let _registered = callers.register(run.pid(), &Principal::Local);
     let known = callers.by_process(Some(run.pid())).await.unwrap();
     assert_eq!(known.caller, Principal::Local);
+}
+
+/// A setup command that leaves a server running, say.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_what_an_agents_command_left_running_should_still_be_the_agent() {
+    let mut run = start(Command::new("sh").args(["-c", "(sleep 30 & echo $!)"]));
+    let callers = Arc::new(Callers::default());
+    callers.accepted("r-ag-1", subject("ag-1", &[]));
+    let asker = crate::test_helpers::agent_caller("ag-1", "/work");
+    let registered = callers.register(run.pid(), &asker);
+    let left = printed(&mut run);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let _ = run.0.try_wait();
+    drop(registered);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let known = callers.by_process(Some(left)).await.unwrap();
+    assert_eq!(known.caller.agent().unwrap().agent_id, "ag-1");
+
+    // Only as long as the agent's own run lasts.
+    callers.ended("r-ag-1", HashSet::new());
+    assert_eq!(refusal(callers.still(&known.caller)), ENDED);
+    assert_eq!(refusal(callers.by_process(Some(left)).await), ENDED);
+
+    // SAFETY: a plain kill of the process this test made.
+    unsafe { libc::kill(left.cast_signed(), libc::SIGKILL) };
+    let started = std::time::Instant::now();
+    while !callers.runs().live.is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "never forgotten"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// It names the agent's own run also from a command inside a command, whose
+/// own ID nothing knows once it is over.
+#[tokio::test]
+async fn given_a_command_within_a_command_should_name_the_agents_run() {
+    let (outer, inner) = (waits(), waits());
+    let callers = Arc::new(Callers::default());
+    callers.accepted("r-ag-1", subject("ag-1", &[]));
+    let asker = crate::test_helpers::agent_caller("ag-1", "/work");
+    let _outer = callers.register(outer.pid(), &asker);
+    let within = callers.by_process(Some(outer.pid())).await.unwrap().caller;
+    let _inner = callers.register(inner.pid(), &within);
+    let deepest = callers.by_process(Some(inner.pid())).await.unwrap().caller;
+    let named = Some(("PU_RUN_ID".to_owned(), "r-ag-1".to_owned()));
+    for caller in [&asker, &within, &deepest] {
+        assert_eq!(callers.environment(caller), named);
+    }
+    assert_eq!(callers.environment(&Principal::Local), None);
+    callers.ended("r-ag-1", HashSet::new());
+    assert_eq!(refusal(callers.still(&deepest)), ENDED);
+}
+
+/// Git runs hooks, and those may run `pu`.
+#[tokio::test]
+async fn given_what_a_request_starts_should_be_whoever_asked() {
+    let run = waits();
+    let callers = Arc::new(Callers::default());
+    callers.accepted("r-ag-1", subject("ag-1", &[]));
+    let asker = crate::test_helpers::agent_caller("ag-1", "/work");
+    assert!(started_for_the_caller(run.pid()).is_none());
+    let answer = async {
+        let _registered = started_for_the_caller(run.pid()).unwrap();
+        callers.by_process(Some(run.pid())).await
+    };
+    let known = acting_for(&callers, &asker, answer).await.unwrap();
+    assert_eq!(agent_of(Ok(known.caller)).as_deref(), Some("ag-1"));
+}
+
+#[tokio::test]
+async fn given_a_run_that_left_something_should_know_that_alone() {
+    let run = waits();
+    let left = waits();
+    let callers = running(run.pid());
+    let at = Process::of(left.pid()).unwrap().started;
+    callers.ended("r-1", HashSet::from([(left.pid(), at)]));
+    assert_eq!(refusal(callers.by_process(Some(left.pid())).await), ENDED);
+    // Its root's ID is anybody's now.
+    let runs = callers.runs();
+    assert!(!runs.ending["r-1"].has(&Process::of(run.pid()).unwrap()));
+    drop(runs);
+    drop(left);
+    callers.ended("r-2", HashSet::new());
+    assert!(callers.runs().ending.is_empty());
 }
 
 #[test]

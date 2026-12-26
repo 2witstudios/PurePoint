@@ -977,17 +977,14 @@ async fn hub(socket: &Path, action: HubAction) -> Result<(), CliError> {
 /// `pu mesh call`: relay one request to `member` and print every line the
 /// daemon writes back until the connection ends.
 async fn call(socket: &Path, member: String, request: &str) -> Result<(), CliError> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, BufReader};
     let request: Request = serde_json::from_str(request)?;
     let call = Request::MeshPeerCall {
         member,
         request: Box::new(request),
     };
-    let stream = client::connect(socket).await.map_err(CliError::Io)?;
-    let (read, mut write) = stream.into_split();
-    let mut line = serde_json::to_vec(&call)?;
-    line.push(b'\n');
-    write.write_all(&line).await.map_err(CliError::Io)?;
+    // Held open: closing it ends the call.
+    let (read, _write) = client::open(socket, &call).await?;
     let mut lines = BufReader::new(read).lines();
     let mut failed = None;
     while let Some(line) = lines.next_line().await.map_err(CliError::Io)? {

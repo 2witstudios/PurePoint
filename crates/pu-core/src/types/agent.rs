@@ -291,8 +291,6 @@ impl<'de> Deserialize<'de> for AgentEntry {
             #[serde(default)]
             launched_by: LaunchedBy,
             #[serde(default)]
-            started_by: Vec<String>,
-            #[serde(default)]
             triggers: Vec<StoredTrigger>,
             #[serde(default)]
             trigger_revision: u64,
@@ -312,6 +310,9 @@ impl<'de> Deserialize<'de> for AgentEntry {
             placement: Option<SpawnPlacement>,
             #[serde(default)]
             mode: AgentMode,
+            // Last, as an old manifest can hold an entry as a list.
+            #[serde(default)]
+            started_by: Vec<String>,
         }
         let raw = Raw::deserialize(deserializer)?;
         // Backward compat: old manifests have suspended_at set but no suspended field.

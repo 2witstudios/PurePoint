@@ -256,3 +256,32 @@ fn given_a_full_queue_should_count_the_line_and_go_on() {
     writer.push(2, "dropped".into());
     assert_eq!(writer.dropped.load(Ordering::Relaxed), 1);
 }
+
+/// Only the start of a long answer is kept, and a failed setup's is long.
+#[tokio::test]
+async fn given_an_error_too_long_to_keep_should_still_record_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = audit(&dir);
+    let long = |response: &Response| serde_json::to_vec(response).unwrap()[..4096].to_vec();
+    let failed = long(&Response::error("WORKTREE_SETUP_FAILED", "x".repeat(5000)));
+    let answers = [
+        failed,
+        format!("{{\"type\":\"audit\",{}", "x".repeat(5000)).into_bytes(),
+    ];
+    for answer in answers {
+        audit
+            .asked(Some(&caller()), Asked::unreadable())
+            .answered(&answer);
+    }
+    audit.flush(Duration::from_secs(5)).await;
+    let log = std::fs::read_to_string(dir.path().join("audit/agents.log")).unwrap();
+    let mut lines = log.lines();
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .contains(" outcome=error:WORKTREE_SETUP_FAILED "),
+        "{log}"
+    );
+    assert!(lines.next().unwrap().contains(" outcome=ok "), "{log}");
+}

@@ -76,10 +76,13 @@ impl AuditWriter {
     /// Wait, at most `within`, until every line queued so far is written.
     pub(crate) async fn flush(&self, within: Duration) {
         let (done, written) = sync_channel(1);
-        if self.queue.try_send(Item::Flush(done)).is_err() {
-            return;
-        }
-        let _ = tokio::task::spawn_blocking(move || written.recv_timeout(within)).await;
+        let queue = self.queue.clone();
+        let flush = tokio::task::spawn_blocking(move || {
+            // Waits for room in a full queue.
+            let _ = queue.send(Item::Flush(done));
+            let _ = written.recv_timeout(within);
+        });
+        let _ = tokio::time::timeout(within, flush).await;
     }
 }
 
@@ -180,7 +183,13 @@ impl AgentsAudit {
                     opened: Instant::now(),
                     lines: 0,
                     read: HashSet::new(),
-                    who: entry.who.clone(),
+                    // Not the call: what is left out can be from others.
+                    who: entry
+                        .who
+                        .split(" via=")
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
                     left_out: HashMap::new(),
                 })
             }
@@ -395,9 +404,10 @@ pub(crate) struct Entry {
 impl Entry {
     /// It was answered with `line`, or as much of it as was kept.
     pub(crate) fn answered(self, line: &[u8]) {
-        let response = serde_json::from_slice::<Response>(line).ok();
-        // An answer too long to keep whole is no error.
-        self.answered_with(response.as_ref().unwrap_or(&Response::Ok));
+        match serde_json::from_slice::<Response>(line) {
+            Ok(response) => self.answered_with(&response),
+            Err(_) => self.answered_with(&beginning_of(line)),
+        }
     }
 
     pub(crate) fn answered_with(mut self, response: &Response) {
@@ -410,6 +420,17 @@ impl Entry {
         self.audit
             .write(&self, &crate::mesh::ingress::outcome_of(response), made);
     }
+}
+
+/// The answer that starts with `line`, which was too long to keep whole: an
+/// error by its code, and anything else as [`Response::Ok`].
+fn beginning_of(line: &[u8]) -> Response {
+    let code = line
+        .strip_prefix(br#"{"type":"error","code":""#)
+        .and_then(|rest| rest.split(|byte| *byte == b'"').next());
+    code.map_or(Response::Ok, |code| {
+        Response::error(String::from_utf8_lossy(code), "")
+    })
 }
 
 impl Drop for Entry {

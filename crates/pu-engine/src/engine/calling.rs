@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use pu_core::audit::{AuditLog, Wanted};
 use pu_core::protocol::{CallingAgent, Request, Response};
+use pu_core::types::AgentLocation;
 
 use super::Engine;
 use crate::audit::{Asked, Entry};
@@ -59,6 +60,34 @@ impl Engine {
         let asked =
             request.map_or_else(Asked::unreadable, |request| Asked::new(request, None, None));
         self.agents_audit.asked(None, asked).answered_with(refusal);
+    }
+
+    /// Whether an earlier daemon had `run_id`, as an agent's. Not a terminal
+    /// that the person opened.
+    pub(crate) async fn was_an_agents(&self, run_id: &str) -> bool {
+        let Some(state) = self
+            .engine_state()
+            .filter(|_| self.callers.never_had(run_id))
+        else {
+            return false;
+        };
+        let id = run_id.to_owned();
+        let run = state.call(move |conn| crate::engine_state::get_run(conn, &id));
+        let Ok(Some(run)) = run.await else {
+            return false;
+        };
+        let Ok((Some(root), _)) = self.resolve_agent(&run.agent_id, None).await else {
+            return true;
+        };
+        let Ok(manifest) = self.read_manifest_async(&root).await else {
+            return true;
+        };
+        let agent = manifest.find_agent(&run.agent_id);
+        agent.is_none_or(|found| {
+            let (AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. }) = found;
+            let by_an_agent = agent.started_by.first();
+            agent.agent_type != "terminal" || by_an_agent.is_some_and(|by| by.starts_with("ag-"))
+        })
     }
 
     pub(super) fn who_am_i(&self, principal: &Principal) -> Response {
