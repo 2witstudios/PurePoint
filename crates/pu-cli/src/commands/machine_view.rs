@@ -1,64 +1,15 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use owo_colors::OwoColorize;
-use pu_core::canon::canonicalize;
-use pu_core::protocol::{
-    AgentInventoryEntry, InventoryKind, ProjectInventoryEntry, Request, Response,
-};
+use pu_core::protocol::{AgentInventoryEntry, InventoryKind, Request, Response};
+
+pub(crate) use pu_tools::machines::{MachineProject, registered_projects};
 
 use crate::client::{self, Daemon};
 use crate::commands::{self, machines};
 use crate::error::CliError;
-
-/// One registered project as its daemon reports it.
-#[derive(Debug, Clone)]
-pub(crate) struct MachineProject {
-    pub root: String,
-    pub name: String,
-    pub available: bool,
-    pub error: Option<String>,
-    /// Its repository: what joins checkouts on several machines.
-    pub remote_key: Option<String>,
-    /// It has no agents and no worktrees.
-    pub empty: bool,
-}
-
-impl MachineProject {
-    /// A root its daemon was asked about without the registry.
-    pub fn unlisted(root: &str) -> Self {
-        Self {
-            root: root.into(),
-            name: Path::new(root)
-                .file_name()
-                .map_or(root.into(), |name| name.to_string_lossy().into_owned()),
-            available: true,
-            error: None,
-            remote_key: None,
-            empty: false,
-        }
-    }
-}
-
-impl From<ProjectInventoryEntry> for MachineProject {
-    fn from(entry: ProjectInventoryEntry) -> Self {
-        Self {
-            root: entry.project_root,
-            name: entry.name,
-            available: entry.available,
-            error: entry.error,
-            remote_key: entry.identity.remote_key,
-            empty: entry.counts.agents == 0 && entry.counts.worktrees == 0,
-        }
-    }
-}
-
-/// The projects a daemon serves, in registry order.
-pub(crate) async fn registered_projects(daemon: &Daemon) -> Result<Vec<MachineProject>, CliError> {
-    let report = machines::inventory(daemon, None, InventoryKind::Projects, None).await?;
-    Ok(report.projects.into_iter().map(Into::into).collect())
-}
 
 /// Run one request per project, at most eight at a time. Every
 /// result keeps its project root, so callers can match replies to sections.
@@ -146,7 +97,7 @@ pub(crate) fn inventory_extras(
 /// project can serve (registry empty or every project unavailable). Lets
 /// `--scope global` definition commands run from anywhere.
 pub(crate) async fn global_scope_root(socket: &Path) -> Result<String, CliError> {
-    global_scope_root_for(&registered_projects(&Daemon::selected(socket)).await?)
+    global_scope_root_for(&registered_projects(&client::selected(socket)).await?)
 }
 
 /// The pure core of [`global_scope_root`], over an already-fetched registry.
@@ -167,7 +118,7 @@ pub(crate) async fn execution_root(socket: &Path, scope: &str) -> Result<String,
     if scope == "global"
         && root_is_cwd_fallback()
         && !is_served(
-            &registered_projects(&Daemon::selected(socket)).await?,
+            &registered_projects(&client::selected(socket)).await?,
             &resolved,
         )
     {
@@ -220,7 +171,7 @@ pub(crate) async fn print_machine_definitions(
     empty_note: &str,
     json: bool,
 ) -> Result<(), CliError> {
-    let projects = registered_projects(&Daemon::selected(socket)).await?;
+    let projects = registered_projects(&client::selected(socket)).await?;
 
     // The global inventory comes from its own scoped request, so a local
     // definition shadowing a global name in one project cannot hide that
@@ -230,7 +181,7 @@ pub(crate) async fn print_machine_definitions(
     // The probe runs first so the request builder is free for the fan-out.
     let fetchable: Vec<MachineProject> = projects.iter().filter(|p| p.available).cloned().collect();
     let probed_globals = request_globals(socket, &request_for, extract, scope_key).await;
-    let results = fan_out(&Daemon::selected(socket), &fetchable, request_for).await;
+    let results = fan_out(&client::selected(socket), &fetchable, request_for).await;
     let replies: std::collections::HashMap<String, Result<Response, CliError>> =
         results.into_iter().collect();
     let mut global = match probed_globals {
@@ -375,37 +326,12 @@ pub(crate) fn root_is_cwd_fallback() -> bool {
     std::env::var_os("PU_PROJECT_ROOT").is_none_or(|value| value.is_empty())
 }
 
-/// True when `root` is, or sits under, a registered project.
-pub(crate) fn is_served(projects: &[MachineProject], root: &str) -> bool {
-    let canonical = canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
-    projects.iter().any(|p| {
-        canonicalize(&p.root)
-            .map(|project| canonical == project || canonical.starts_with(&project))
-            .unwrap_or(false)
-    })
-}
+pub(crate) use pu_tools::machines::is_served;
 
 /// Folder-inherent commands resolve their project from the current directory.
-/// When that directory is not one the daemon serves, report the real options
-/// — the registered projects — instead of letting a manifest error surface.
+/// When that directory is not one the daemon serves, report the real options.
 pub(crate) async fn ensure_registered_project(socket: &Path, root: &str) -> Result<(), CliError> {
-    let projects = registered_projects(&Daemon::selected(socket)).await?;
-    if projects.is_empty() {
-        return Err(CliError::Other(format!(
-            "{root} is not registered with this daemon — add it with `pu init` or `pu projects add`"
-        )));
-    }
-    if is_served(&projects, root) {
-        return Ok(());
-    }
-    let mut message = format!("{root} is not a project this daemon serves. Registered projects:");
-    for project in &projects {
-        message.push_str(&format!("\n  {}", project.root));
-    }
-    message.push_str(
-        "\n\ncd into a project or pass --project <root>; `pu status` shows the machine view from anywhere",
-    );
-    Err(CliError::Other(message))
+    pu_tools::machines::ensure_registered(&client::selected(socket), root).await
 }
 
 /// The machine Home workspace's agents, when this daemon has restored a Home

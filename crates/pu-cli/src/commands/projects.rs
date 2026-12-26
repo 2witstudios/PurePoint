@@ -4,6 +4,7 @@ use pu_core::protocol::{InventoryKind, Request, Response};
 
 use crate::error::CliError;
 use crate::{ProjectsAction, client, daemon_ctrl, output};
+use pu_tools::ops::spawn::clone_project as clone_on;
 
 pub async fn run(socket: &Path, action: ProjectsAction) -> Result<(), CliError> {
     match action {
@@ -89,7 +90,7 @@ async fn clone(
 
 /// Clone `remote` on the machine this command talks to, and answer what its
 /// daemon did, a refusal included. `quiet` leaves out the progress.
-pub(super) async fn clone_project(
+async fn clone_project(
     socket: &Path,
     remote: String,
     dir: Option<String>,
@@ -102,46 +103,14 @@ pub(super) async fn clone_project(
         "cloning a project",
     )
     .await?;
-    let dest_dir = match dir {
-        Some(dir) => resolve(Some(dir), RootDefault::Explicit)?,
-        None => {
-            let suggested = client::send_request(
-                socket,
-                &Request::SuggestCloneDir {
-                    remote_url: remote.clone(),
-                },
-            )
-            .await?;
-            match suggested {
-                Response::SuggestedCloneDir { path } => path,
-                refused @ Response::Error { .. } => return Ok(refused),
-                other => {
-                    return Err(CliError::Other(format!(
-                        "unexpected reply to suggest_clone_dir: {other:?}"
-                    )));
-                }
-            }
+    let dest_dir = dir
+        .map(|dir| resolve(Some(dir), RootDefault::Explicit))
+        .transpose()?;
+    clone_on(&client::selected(socket), remote, dest_dir, |update| {
+        if !quiet {
+            let _ = output::print_response(update, false);
         }
-    };
-    let request = Request::CloneProject {
-        request_id: format!(
-            "cli-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_millis()
-        ),
-        remote_url: remote,
-        dest_dir,
-    };
-    client::send_streaming(
-        socket,
-        &request,
-        |response| matches!(response, Response::CloneProgress { .. }),
-        |update| {
-            if !quiet {
-                let _ = output::print_response(update, false);
-            }
-        },
-    )
+    })
     .await
 }
 

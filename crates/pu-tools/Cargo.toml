@@ -1,0 +1,28 @@
+[package]
+name = "pu-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Used by the `pu` program today, and by the daemon later: never depend on
+# `pu-cli` or `pu-engine` here.
+[dependencies]
+pu-core = { path = "../pu-core" }
+pu-transport = { path = "../pu-transport" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tokio = { workspace = true }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+# MCP's own types are the tool system's: there is no PurePoint format beside
+# them. `server` also brings the JSON Schema generator.
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
+
+[dev-dependencies]
+# test-support: tests that embed an Engine keep worktrees out of ~/.pu (#594).
+pu-engine = { path = "../pu-engine", features = ["test-support"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }

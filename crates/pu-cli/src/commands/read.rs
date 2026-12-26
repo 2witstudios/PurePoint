@@ -1,29 +1,19 @@
 use crate::{client, daemon_ctrl, error::CliError, output};
-use pu_core::protocol::Request;
+use pu_core::protocol::Response;
 use pu_core::read::{ReadReport, RecordKind, SourceKind};
+use pu_tools::ops::agent::{self, Read};
 use std::path::Path;
 
-pub async fn run(
-    socket: &Path,
-    agent_id: &str,
-    limit: usize,
-    since: Option<String>,
-    session_id: Option<String>,
-    json: bool,
-) -> Result<(), CliError> {
+pub async fn run(socket: &Path, read: Read, json: bool) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
-    let response = client::send_request(
-        socket,
-        &Request::Read {
-            project_root: super::agent_project_root(),
-            agent_id: agent_id.into(),
-            limit,
-            since,
-            session_id,
-        },
+    let report = agent::read(
+        &client::selected(socket),
+        &super::agent_project_root(),
+        read,
     )
-    .await?;
-    output::print_response(&output::check_response(response, json)?, json)
+    .await
+    .map_err(|error| output::refused(error, json))?;
+    output::print_response(&Response::ReadResult(report), json)
 }
 
 pub fn format_report(report: &ReadReport) -> String {

@@ -1,0 +1,8 @@
+//! The operations: each returns data or a typed error, and prints nothing.
+
+pub mod agent;
+pub mod chat;
+pub mod list;
+pub mod send;
+pub mod spawn;
+pub mod wait;

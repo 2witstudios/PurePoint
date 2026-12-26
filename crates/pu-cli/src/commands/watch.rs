@@ -1,4 +1,3 @@
-use crate::client;
 use crate::commands::machines::{self, Checkout, Machine, Pick, Unanswered};
 use crate::daemon_ctrl;
 use crate::error::CliError;
@@ -135,7 +134,7 @@ async fn read(machine: &Machine, pick: &Pick) -> Result<Vec<Checkout>, CliError>
     let mut checkouts = machines::checkouts(machine, projects, pick, &question).await;
     // Cut off by the deadline part-way: the last whole answer says more.
     let late = checkouts.iter().position(
-        |c| matches!(&c.answer, Err(CliError::DaemonError { code, .. }) if code == client::TIMEOUT),
+        |c| matches!(&c.answer, Err(CliError::DaemonError { code, .. }) if code == pu_tools::client::TIMEOUT),
     );
     match late.map(|index| checkouts.swap_remove(index).answer) {
         Some(Err(error)) => Err(error),
